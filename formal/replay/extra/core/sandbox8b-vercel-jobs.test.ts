@@ -126,7 +126,7 @@ describe("vercel background jobs", () => {
 
   test("reports what a failed launch printed", async (): Promise<void> => {
     useStoredName("vercel-box");
-    outputs = [{ exitCode: 0 }, { ...result(7, "", "no room") }];
+    outputs = [{ ...result(7, "", "no room") }];
 
     await expect(
       new VercelSandboxExecutor(config(true)).runBackground(
@@ -137,7 +137,7 @@ describe("vercel background jobs", () => {
 
   test("falls back when a failed launch printed nothing", async (): Promise<void> => {
     useStoredName("vercel-box");
-    outputs = [{ exitCode: 0 }, { ...result(7) }];
+    outputs = [{ ...result(7) }];
 
     await expect(
       new VercelSandboxExecutor(config(true)).runBackground(

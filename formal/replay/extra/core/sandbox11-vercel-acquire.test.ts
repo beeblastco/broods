@@ -1,3 +1,4 @@
+import { sessionStdout } from "../../../../apps/core/tests/helpers/byeol.ts";
 import {
   afterEach,
   beforeEach,
@@ -50,9 +51,9 @@ let createCalls: unknown[] = [];
 function fakeSandbox(name: string, ageMs = 0): FakeSandbox {
   const box: FakeSandbox = {
     name: name,
-    runCommand: async (): Promise<FakeResult> => ({
+    runCommand: async (input: unknown): Promise<FakeResult> => ({
       exitCode: 0,
-      stdout: async (): Promise<string> => "",
+      stdout: async (): Promise<string> => sessionStdout(JSON.stringify(input)),
       stderr: async (): Promise<string> => "",
     }),
     extendTimeout: async (): Promise<void> => {},

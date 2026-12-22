@@ -4,7 +4,10 @@ import { WorkdirSandboxExecutor } from "../../../../apps/core/src/harness/sandbo
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
 import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
-import { startFakeByeol } from "../../../../apps/core/tests/helpers/byeol.ts";
+import {
+  sessionStdout,
+  startFakeByeol,
+} from "../../../../apps/core/tests/helpers/byeol.ts";
 
 type Spy = { mockRestore: () => void };
 
@@ -75,7 +78,9 @@ async function fakeFetch(
 
     return reply({
       exit_code: execExit,
-      stdout: execOutputs.shift() ?? "ok\n",
+      stdout:
+        execOutputs.shift() ??
+        (sessionStdout(String(execBodies.at(-1)?.cmd)) || "ok\n"),
       stderr: execExit === 0 ? "" : "launch refused",
     });
   }
@@ -297,7 +302,7 @@ describe("workdir workspace mount", () => {
         network: { egress: "allowlist", allow: ["127.0.0.1/32"] },
       });
       const [mount, command] = execBodies;
-      expect(String(mount?.cmd)).toContain("byeol mount --server");
+      expect(String(mount?.cmd)).toContain("byeol session up --json --server");
       expect(JSON.stringify(mount)).toContain("BYEOL_TOKEN");
       expect(JSON.stringify(command)).not.toContain("BYEOL_TOKEN");
       expect(byeol.disks.has("ns-1")).toBe(true);
@@ -307,12 +312,12 @@ describe("workdir workspace mount", () => {
     }
   });
 
-  test("a failed mount reports what it printed", async (): Promise<void> => {
+  test("a failed mount runs no command", async (): Promise<void> => {
     const byeol = startFakeByeol();
     execExit = 3;
     try {
-      await expect(run()).rejects.toThrow("launch refused");
-      expect(execBodies).toHaveLength(1);
+      await expect(run()).rejects.toThrow("nothing was run");
+      expect(JSON.stringify(execBodies)).not.toContain("session exec");
     } finally {
       byeol.stop();
       clearByeolEnv();

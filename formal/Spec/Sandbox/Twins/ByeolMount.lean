@@ -3,8 +3,9 @@ import Spec.Access.Twins.Crypto
 import Spec.Sandbox.Twins.Wave11
 
 /-!
-Twins of `apps/core/src/harness/sandbox/byeol-mount.ts`: where a sandbox dials Byeol, the shell
-that mounts a disk, the disk tokens core signs and checks, and the disk handle core reads through.
+Twins of `apps/core/src/harness/sandbox/byeol-mount.ts` and `byeol-session.ts`: where a sandbox dials
+Byeol, the `byeol session` commands core sends, the disk tokens core signs and checks, and the disk
+handle core reads through.
 -/
 
 namespace Spec.Sandbox.ByeolMount
@@ -29,12 +30,8 @@ private def truthy (value : Json) : Bool :=
   | .num n => n.mantissa != 0
   | other => !isUndef other
 
-/-- `TOKEN_TTL_SECONDS` and `MOUNT_WAIT_TENTHS`. -/
+/-- `TOKEN_TTL_SECONDS`. -/
 def tokenTtlSeconds : Nat := 24 * 60 * 60
-def mountWaitTenths : Nat := 150
-/-- `DRAIN_STEP_SECONDS` and `SWAP_STEP_SECONDS`. -/
-def drainStepSeconds : Nat := 30
-def swapStepSeconds : Nat := 5
 
 /-- `TLS_SCHEME`. -/
 def tlsScheme : String := "tls://"
@@ -95,203 +92,63 @@ def byeolMountCidrs (_call : Json) : Prog Json := do
   return toJson (addresses.map fun entry =>
     Json.str s!"{str (field entry "address")}/{if same (field entry "family") (toJson (6 : Nat)) then 128 else 32}")
 
-/-- `WRITES_LOST_EXIT`: how a drain ends once no retry can save the writes. -/
+/-- `WRITES_LOST_EXIT`: how a session command ends once no retry can save the writes. -/
 def writesLostExit : Nat := 3
 
-/-- `REMOUNTED`, how stderr starts when a workspace's mount was replaced. -/
-def remounted : String := "The workspace was mounted again before this command"
+private def sessionSource (name : String) : String :=
+  "apps/core/src/harness/sandbox/byeol-session.ts#" ++ name
 
-/-- `flushFunctions`: shell functions over `$m`. `flush` ships what the mount holds; it answers 1 when
-a retry may still save it and `writesLostExit` when the mount was cut off with unsent writes or its
-process was killed. -/
-def flushFunctionsText (stepSeconds : Nat) : String :=
-  let within := s!"timeout -k 1 {stepSeconds}"
-  "\n".intercalate
-    [r#"live() { [ -n "$1" ] && grep -qa byeol "/proc/$1/cmdline" 2>/dev/null; }"#,
-     r#"lost() { timeout -k 1 5 byeol status "$m" 2>/dev/null | grep -q '"lost": true'; }"#,
-     r#"dead() { [ -e "$m.killed" ] || LC_ALL=C timeout -k 1 5 stat -f "$m" 2>&1 | grep -q 'not connected'; }"#,
-     "gone() {",
-     r#"if lost; then why="was cut off from its disk, and what was not saved by then is lost"; return "# ++ toString writesLostExit ++ "; fi",
-     r#"if dead; then why="had its mount killed, so its last writes may be lost"; return "# ++ toString writesLostExit ++ "; fi",
-     "}",
-     "flush() {",
-     "gone || return $?",
-     r#"mountpoint -q "$m" || return 0"#,
-     within ++ r#" sync -f "$m" && "# ++ within ++ r#" sync "$m" && return 0"#,
-     "gone || return $?",
-     r#"why="could not be saved to its disk"; return 1"#,
-     "}"]
-
-/-- `flushFunctions`. -/
-def flushFunctions (call : Json) : Prog Json :=
-  match (Twin.callArg call 0).getNat?.toOption with
-  | some seconds => return .str (flushFunctionsText seconds)
-  | none => Prog.unsupported "a step that is not whole seconds"
-
-/-- `byeolMountScript`: the shell that writes the mount's token file before it touches the mount, runs
-`drain` on a mount of another `sub` than `owner` (quoted), one that was cut off and one whose process
-is gone, says what those lost, mounts the disk at `mountPath` unless a live mount is there, and leaves
-the shell standing in it with the token unset. -/
-def mountScript (mountPath server : String) (tls : Bool) (owner functions drain : String) : String :=
-  "\n".intercalate
-    ["m=" ++ mountPath,
-     r#"mkdir -p "$(dirname "$m")" || exit 1"#,
-     "(",
-     r#"exec 9>"$m.lock" && flock 9"#,
-     r#"put() { rm -f "$m.token.new" && (umask 077 && printf '%s\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && printf '%s\n' "# ++
-       owner ++ r#" >"$m.token-sub"; }"#,
-     r#"same=0; [ "$(cat "$m.token-sub" 2>/dev/null)" = "# ++ owner ++ " ] && same=1",
-     "[ $same = 0 ] || put || exit 1",
-     functions,
-     r#"up=0; pid=$(cat "$m.pid" 2>/dev/null)"#,
-     r#"mountpoint -q "$m" && live "$pid" && up=1"#,
-     r#"if if [ $up = 1 ]; then [ $same = 0 ] || lost; else ! live "$pid"; fi; then"#,
-     "said=$( ( " ++ drain ++ " ) 2>&1 ); saved=$?",
-     r#"if [ $up = 1 ] && [ $saved = 1 ]; then kill -9 "$pid" 2>/dev/null; fusermount3 -uz "$m" 2>/dev/null; rm -f "$m.pid"; echo "$said" >&2; exit 1; fi"#,
-     "[ $saved != " ++ toString writesLostExit ++ " ] || echo \"" ++ remounted ++
-       r#" ($(echo "$said" | tail -n 1)): what an earlier command wrote just before that may be lost." >&2"#,
-     "up=0",
-     "fi",
-     "[ $same = 1 ] || put || exit 1",
-     "if [ $up = 0 ]; then",
-     r#"command -v byeol >/dev/null 2>&1 || { echo "this sandbox has no byeol binary on its PATH, so it cannot mount the workspace: install byeol and fusermount3" >&2; exit 127; }"#,
-     r#"fusermount3 -uz "$m" 2>/dev/null"#,
-     r#"live "$pid" || rm -rf "$m.cache""#,
-     r#"mkdir -p "$m" && rm -f "$m.pid""#,
-     r#"setsid sh -c 'echo $$ > "$1.pid"; unset BYEOL_TOKEN; exec byeol mount --server "$2" $3 --no-writeback-cache --token-file "$1.token" --cache-dir "$1.cache" "$1"' sh "$m" "# ++
-       server ++ " " ++ (if tls then "--tls" else "''") ++ r#" </dev/null >"$m.log" 2>&1 9>&- &"#,
-     "n=0",
-     r#"until mountpoint -q "$m"; do"#,
-     r#"pid=$(cat "$m.pid" 2>/dev/null)"#,
-     r#"if { [ -n "$pid" ] && ! live "$pid"; } || [ $n -ge "# ++ toString mountWaitTenths ++
-       r#" ]; then live "$pid" || rm -f "$m.pid"; echo "byeol mount failed: $(tail -n 3 "$m.log")" >&2; exit 1; fi"#,
-     "sleep 0.1; n=$((n + 1))",
-     "done",
-     "fi",
-     ") || exit $?",
-     "unset BYEOL_TOKEN",
-     r#"cd "$m" || exit 1"#]
-
-/-- `byeolDrainScript`: flush the mount at `mountPath`, then stop its process and wait for it. It fails
-when a flush fails or the process outlives `stepSeconds`, and ends with `writesLostExit` when the writes
-are gone. -/
-def drainScript (mountPath : String) (stepSeconds : Nat) (functions : String) : String :=
-  let lost := toString writesLostExit
-  "\n".intercalate
-    ["m=" ++ mountPath,
-     functions,
-     r#"pid=$(cat "$m.pid" 2>/dev/null)"#,
-     "flush; saved=$?",
-     r#"[ $saved != 1 ] || { echo "the workspace at $m $why" >&2; exit 1; }"#,
-     r#"if live "$pid"; then"#,
-     r#"[ $saved = 0 ] && kill -TERM "$pid" || kill -KILL "$pid""#,
-     "n=0",
-     r#"while live "$pid"; do"#,
-     "if [ $n -ge " ++ toString (stepSeconds * 10) ++ r#" ]; then echo "the workspace mount at $m did not stop in time" >&2; exit 1; fi"#,
-     "sleep 0.1; n=$((n + 1))",
-     "done",
-     r#"elif [ -n "$pid" ] && [ $saved = 0 ] && ! grep -q 'byeol: unmounted' "$m.log" 2>/dev/null && grep -q 'lost, retrying' "$m.log" 2>/dev/null; then"#,
-     "saved=" ++ lost ++ r#"; why="lost its connection before the sandbox restarted, so its last writes may be lost""#,
-     "fi",
-     r#"[ $saved = 0 ] || fusermount3 -uz "$m" 2>/dev/null"#,
-     r#"rm -f "$m.pid" "$m.killed""#,
-     r#"if [ -n "$pid" ] && [ $saved = 0 ] && line=$(grep -E 'NOT SHIPPED|lease was lost' "$m.log" 2>/dev/null); then"#,
-     "saved=" ++ lost ++ r#"; why="stopped with changes that were not saved: $(echo "$line" | tail -n 1)""#,
-     "fi",
-     r#"[ $saved = 0 ] || { echo "the workspace at $m $why" >&2; exit $saved; }"#]
-
-/-- `byeolDrainScript`. -/
-def byeolDrainScript (call : Json) : Prog Json := do
-  let seconds := (Twin.callArg call 1).getNat?.toOption.getD drainStepSeconds
-  let functions ← Prog.effect "flushFunctions" [toJson seconds]
-  return .str (drainScript (str (Twin.callArg call 0)) seconds (str functions))
-
-/-- `eachMountScript`: `script` in a subshell for every `fuse.byeol` mount, `$p` its path, and with a
-`root` for every mount whose state files are under it. It ends with `writesLostExit` only when no mount
-ended any other way but 0. -/
-def eachMountScript (call : Json) : Prog Json := do
-  let root := Twin.callArg call 1
-  let known ← if truthy root then do
-      pure s!"; timeout 5 find {str (← Prog.effect "shellQuote" [root])} -xdev -maxdepth 6 -name '*.token-sub' 2>/dev/null | sed 's/\\.token-sub$//'"
-    else pure ""
-  let lost := toString writesLostExit
-  return .str ("\n".intercalate
-    ["rc=0",
-     r#"for p in $({ awk '$3 == "fuse.byeol" { print $2 }' /proc/mounts 2>/dev/null"# ++ known ++ "; } | sort -u); do",
-     s!"( {str (Twin.callArg call 0)} ); c=$?",
-     s!"case $c$rc in 0*) ;; {lost}0 | {lost}{lost}) rc={lost} ;; *) rc=1 ;; esac",
-     "done",
-     "exit $rc"])
-
-/-- `byeolFlushAllScript`: ship what every mount holds and leave it mounted. -/
-def byeolFlushAllScript (_call : Json) : Prog Json := do
-  let functions ← Prog.effect "flushFunctions" [toJson drainStepSeconds]
-  Prog.effect "eachMountScript" [.str ("\n".intercalate ["m=$p", str functions, "flush; saved=$?",
-    r#"[ $saved = 0 ] || { echo "the workspace at $m $why" >&2; exit $saved; }"#])]
-
-/-- `byeolDrainAllScript`: `byeolDrainScript` for every mount, those known under `root` too. -/
-def byeolDrainAllScript (call : Json) : Prog Json := do
-  let drain ← Prog.effect "byeolDrainScript" [.str "\"$p\""]
-  Prog.effect "eachMountScript" [drain, Twin.callArg call 0]
-
-/-- `byeolUnmountAllScript`: drains every mount and deletes its token, cache and log, so a copy of the
-disk holds none. Fails while a process uses a mount. -/
-def byeolUnmountAllScript (call : Json) : Prog Json := do
-  let drain ← Prog.effect "byeolDrainScript" [.str "\"$p\""]
-  Prog.effect "eachMountScript" [.str ("\n".intercalate
-    [s!"exec 9>\"$p.lock\" && flock -w {drainStepSeconds} 9 || exit 1",
-     r#"if find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 \( -lname "$p" -o -lname "$p/*" \) 2>/dev/null | grep -q .; then echo "a running command, job or terminal still uses the workspace at $p: stop it first" >&2; exit 1; fi"#,
-     s!"( {str drain} ) || exit $?",
-     r#"rm -rf "$p.token" "$p.token.new" "$p.token-sub" "$p.cache" "$p.log" && { [ ! -e "$p" ] || rmdir "$p"; } || { echo "the workspace at $p could not be cleared from the disk: it is still mounted, or files were written there while it was not" >&2; exit 1; }"#]),
-    Twin.callArg call 0]
-
-/-- `withoutMounts`: runs the capture and lets waiting commands go on however it ends. -/
-def withoutMounts (_call : Json) : Prog Json := do
-  let outcome ← Prog.attempt "capture"
-  Prog.spawn "resolve"
-  match outcome with
-  | .ok value => return value
-  | .threw error _ => Prog.fail error
-  | .pending => Prog.unsupported "a capture that never settled"
-
-/-- `byeolMountPointScript`: unmounts a dead mount, noting it in `$m.killed`, and makes the mount point
-the sandbox user's own. A live mount is left alone. -/
-def byeolMountPointScript (call : Json) : Prog Json := do
+/-- `inWorkspace`: the code runs through `byeol session exec`, or as it is without a mount point. -/
+def inWorkspace (call : Json) : Prog Json := do
   let path := Twin.callArg call 0
-  let m := str (← Prog.effect "shellQuote" [path])
-  let parent := str (← Prog.effect "shellQuote" [← Prog.effect "posix.dirname" [path]])
-  return .str (s!"mountpoint -q {m} || \{ fusermount3 -uz {m} 2>/dev/null && touch {m}.killed; " ++
-    s!"sudo mkdir -p {parent} {m} && sudo chown \"$(id -u)\":\"$(id -g)\" {parent} {m}; }")
+  if !truthy path then return Twin.callArg call 1
+  let quoted ← Prog.effect "shellQuote" [Twin.callArg call 1]
+  return .str s!"exec byeol session exec {str path} -- bash -c {str quoted}"
+
+/-- `workspacePoint`: a command's own mount, else the workspace its sandbox is reserved for. -/
+def workspacePoint (call : Json) : Prog Json := do
+  let mount := Twin.callArg call 0
+  let dir := Twin.callArg call 1
+  if truthy mount then return field mount "path"
+  if !truthy dir then return undef
+  let base ← Prog.effect "posix.basename" [dir]
+  if !truthy (← Prog.effect "workspaceDiskBase" [base]) then return undef
+  Prog.effect "shellQuote" [dir]
+
+/-- `sessionText`: each mount's error and its loss, one a line. -/
+def sessionText (call : Json) : Prog Json :=
+  return .str ("\n".intercalate ((items (Twin.callArg call 0)).flatMap fun mount =>
+    ([field mount "error", field (field mount "notice") "text"].filter truthy).map fun text =>
+      s!"{str (field mount "mount")}: {str text}"))
+
+/-- `flushSessions`, `endSessions` and `clearSessions` differ in the command they send. -/
+def flushSessions (call : Json) : Prog Json :=
+  Prog.effect "sessionEnd" [Twin.callArg call 0, .str "flush"]
+
+def endSessions (call : Json) : Prog Json :=
+  Prog.effect "sessionEnd" [Twin.callArg call 0, .str "down --stop-users 10"]
+
+/-- `clearSessions`: anything but a clean end stops the capture, a loss too. -/
+def clearSessions (call : Json) : Prog Json := do
+  let ended ← Prog.effect "sessionEnd" [Twin.callArg call 0, .str "down --clear"]
+  if same (field ended "exitCode") (toJson (0 : Nat)) then return undef
+  Prog.fail (← Prog.effect "new ClientError"
+    [.str s!"Nothing was captured: {str (field ended "output")}", .str "conflict"])
+
+/-- `sessionEnd`: a command over every mount under the root, none on a sandbox without byeol. -/
+def sessionEnd (call : Json) : Prog Json := do
+  let sessions := Twin.callArg call 0
+  let root ← Prog.effect "shellQuote" [field sessions "root"]
+  let ended ← Prog.effect "session" [field sessions "shell",
+    .str s!"command -v byeol >/dev/null || \{ echo '\{\"mounts\":[]}'; exit 0; }; exec byeol session {str (Twin.callArg call 1)} --json --all {str root}"]
+  let text ← Prog.effect "sessionText" [field ended "mounts"]
+  return Json.mkObj [("exitCode", field ended "exitCode"), ("output", text)]
 
 /-- `byeolHostCidr`: the Byeol host alone, as its family writes it. -/
 def byeolHostCidr (call : Json) : Prog Json := do
   let host := field (Twin.callArg call 0) "host"
   let family ← Prog.effect "isIP" [host]
   return .str s!"{str host}/{if same family (toJson (6 : Nat)) then 128 else 32}"
-
-/-- `afterRemount`: the command, after an `echo` of what its mount script said was lost. -/
-def afterRemount (call : Json) : Prog Json := do
-  let code := Twin.callArg call 1
-  let notice ← Prog.effect "remountNotice" [Twin.callArg call 0]
-  if !truthy notice then return code
-  let quoted ← Prog.effect "shellQuote" [.str (str notice).trimAsciiEnd.toString]
-  return .str s!"echo {str quoted} >&2\n{str code}"
-
-/-- `remountNotice`: the lines of a stderr that say the mount was replaced. -/
-def remountNotice (call : Json) : Prog Json :=
-  return .str ("".intercalate (((str (Twin.callArg call 0)).splitOn "\n").filterMap fun line =>
-    if line.startsWith remounted then some (line ++ "\n") else none))
-
-/-- `byeolMountScript`. -/
-def byeolMountScript (call : Json) : Prog Json := do
-  let address := str (Twin.callArg call 1)
-  let tls := address.startsWith tlsScheme
-  let server ← Prog.effect "shellQuote"
-    [.str (if tls then String.ofList (address.toList.drop tlsScheme.length) else address)]
-  let owner ← Prog.effect "shellQuote" [.str (str (Twin.callArg call 2))]
-  let functions ← Prog.effect "flushFunctions" [toJson swapStepSeconds]
-  let drain ← Prog.effect "byeolDrainScript" [.str "\"$m\"", toJson swapStepSeconds]
-  return .str (mountScript (str (Twin.callArg call 0)) (str server) tls (str owner) (str functions) (str drain))
 
 /-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, account? })` of a token's claims, Byeol's
 own order, when the twin can spell it: each optional claim only when set. -/
@@ -406,23 +263,21 @@ def byeolDiskToken (call : Json) : Prog Json := do
       ("write", .bool true)] ++ grant)]
   return Json.mkObj [("disk", id), ("token", token)]
 
-/-- `byeolMount`: a token for the namespace's disk, and the script that mounts it at `mountPath`. -/
-def byeolMount (call : Json) : Prog Json := do
+/-- `byeolMountTarget`: where a sandbox mounts the namespace's disk, and a token for it. -/
+def byeolMountTarget (call : Json) : Prog Json := do
   let address ← Prog.effect "optionalEnv" [.str "BYEOL_MOUNT_ADDRESS"]
-  let secret ← Prog.effect "optionalEnv" [.str "BYEOL_TOKEN_SECRET"]
-  if !truthy address || !truthy secret then
+  if !truthy address then
     return ← Prog.throwError "Error"
       "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET"
   let minted ← Prog.effect "byeolDiskToken"
     [Twin.callArg call 0, Twin.callArg call 1, toJson tokenTtlSeconds,
      Json.mkObj ([("aud", .str "mount")] ++
-       (if truthy (Twin.callArg call 4) then [("sub", Twin.callArg call 4)] else [])),
-     Twin.callArg call 3]
-  let path ← Prog.effect "mountPath" [field minted "disk"]
-  let script ← Prog.effect "byeolMountScript" [path, address, Twin.callArg call 4]
-  let drain ← Prog.effect "byeolDrainScript" [path]
-  return Json.mkObj [("env", Json.mkObj [("BYEOL_TOKEN", field minted "token")]), ("script", script),
-    ("path", path), ("drain", drain)]
+       (if truthy (Twin.callArg call 3) then [("sub", Twin.callArg call 3)] else [])),
+     Twin.callArg call 2]
+  let tls := (str address).startsWith tlsScheme
+  let server := if tls then String.ofList ((str address).toList.drop tlsScheme.length) else str address
+  return Json.mkObj [("server", .str server), ("tls", .bool tls), ("disk", field minted "disk"),
+    ("token", field minted "token")]
 
 /-- A recorded promise's settled value as `(await p.catch(() => null)) ?? 0` reads it, in
 milliseconds: a rejection or a disk found gone reads as 0. -/
@@ -605,17 +460,16 @@ def markSandboxUnsaved (call : Json) : Prog Json :=
         ("externalId", Twin.callArg call 2)]])
     fun _ => Prog.effect "Date.now"
 
-/-- `drainBeforeRelease`: what a sandbox's mounts hold ships before its delete. A failed drain stops
+/-- `drain`: what a sandbox's mounts hold ships before its delete. A failed drain stops
 the delete while the disk and the session live, for an hour; after that, or once nothing can ship or the
 writes are already lost, it
 goes on and an audit event says the writes are lost. -/
-def drainBeforeRelease (call : Json) : Prog Json := do
+def drainBeforeDelete (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
-  let provider := Twin.callArg call 1
-  let externalId := Twin.callArg call 2
-  let key ← Prog.effect "sandboxReservationKey" [request]
-  if truthy (field request "discard") || !truthy key then return undef
-  let (reason, lost) ← match ← Prog.attempt "drain" with
+  let key := Twin.callArg call 1
+  let provider := Twin.callArg call 2
+  let externalId := Twin.callArg call 3
+  let (reason, lost) ← match ← Prog.attempt "end" with
     | .ok value =>
       if same (field value "exitCode") (toJson (0 : Nat)) then return undef
       pure (field value "output", same (field value "exitCode") (toJson writesLostExit))
@@ -643,7 +497,7 @@ def drainBeforeRelease (call : Json) : Prog Json := do
       pure (decide (now - (since.getInt?.toOption.getD 0) < unsavedGiveUpMs))
     else pure false
   let kept ← if within then Prog.effect "new WorkspaceUnsavedError" [reason, since] else pure undef
-  let accountId := orElse (field request "accountId") (if within then undef else Twin.callArg call 3)
+  let accountId := orElse (field request "accountId") (if within then undef else Twin.callArg call 4)
   if truthy accountId then
     let why := if lost then "they were gone before the release"
       else if canShip then "saving them failed for an hour"
@@ -687,31 +541,27 @@ def deleteLegacyFiles (call : Json) : Prog Json := do
 def twins : List Spec.Twin :=
   [Twin.traced (source "byeolMountHost") byeolMountHost,
    Twin.traced (source "byeolMountCidrs") byeolMountCidrs,
-   Twin.traced (source "byeolMountScript") byeolMountScript,
-   Twin.traced (source "byeolDrainScript") byeolDrainScript,
-   Twin.traced (source "byeolDrainAllScript") byeolDrainAllScript,
-   Twin.traced (source "byeolFlushAllScript") byeolFlushAllScript,
-   Twin.traced (source "eachMountScript") eachMountScript,
-   Twin.traced (source "flushFunctions") flushFunctions,
-   Twin.traced (source "byeolUnmountAllScript") byeolUnmountAllScript,
-   Twin.traced (source "withoutMounts") withoutMounts,
-   Twin.traced (source "byeolMountPointScript") byeolMountPointScript,
+   Twin.traced (sessionSource "inWorkspace") inWorkspace,
+   Twin.traced (sessionSource "workspacePoint") workspacePoint,
+   Twin.traced (sessionSource "sessionText") sessionText,
+   Twin.traced (sessionSource "flushSessions") flushSessions,
+   Twin.traced (sessionSource "endSessions") endSessions,
+   Twin.traced (sessionSource "clearSessions") clearSessions,
+   Twin.traced (sessionSource "sessionEnd") sessionEnd,
    Twin.traced (source "byeolHostCidr") byeolHostCidr,
-   Twin.traced (source "afterRemount") afterRemount,
-   Twin.traced "apps/core/src/harness/sandbox/utils.ts#remountNotice" remountNotice,
    Twin.traced (source "mintByeolToken") mintByeolToken,
    Twin.traced (source "verifyByeolToken") verifyByeolToken,
    Twin.traced (source "parseClaims") parseClaims,
    Twin.traced (source "tokenPrefix") tokenPrefix,
    Twin.traced (source "byeolDiskToken") byeolDiskToken,
-   Twin.traced (source "byeolMount") byeolMount,
+   Twin.traced (source "byeolMountTarget") byeolMountTarget,
    Twin.traced (source "workspaceDisk") workspaceDisk,
    Twin.traced (source "plainDiskKey") plainDiskKey,
    Twin.traced (source "attachKeys") attachKeys,
    Twin.traced (source "revokeSandboxTokens") revokeSandboxTokens,
    Twin.traced (source "mountCanShip") mountCanShip,
    Twin.traced (drainSource "markSandboxUnsaved") markSandboxUnsaved,
-   Twin.traced (drainSource "drainBeforeRelease") drainBeforeRelease,
+   Twin.traced (drainSource "drain") drainBeforeDelete,
    Twin.traced "apps/core/src/shared/legacy-import.ts#deleteLegacyFiles" deleteLegacyFiles]
 
 end Spec.Sandbox.ByeolMount

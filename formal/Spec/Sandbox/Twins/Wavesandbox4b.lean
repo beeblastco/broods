@@ -123,7 +123,7 @@ private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
 private def runLifecycle (cfg : Json) (dir : String) : Prog Unit := do
   let script ← Prog.effect "lifecycleScript" [jsStr dir, field cfg "onCreate", field cfg "onResume"]
   if !truthy script then return
-  let result ← Prog.effect "sandbox.exec" [script]
+  let result ← Prog.effect "sandbox.exec" [← Prog.effect "inWorkspace" [nothing, script]]
   if field result "exit_code" != toJson (0 : Nat) then
     let stderr := field result "stderr"
     let stdout := field result "stdout"
@@ -164,18 +164,25 @@ private def workdirResume (call : Json) : Prog Json := do
   harnessGuard request
   return sandbox
 
+/-- `#workspaceRoot` of the workdir executor. -/
+private def workdirRoot (cfg : Json) : Prog Json := do
+  let configured ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
+  Prog.effect "stripTrailingSlashes"
+    [if nullish configured then jsStr "/mnt/workspaces" else configured]
+
 private def workdirRelease (call : Json) : Prog Json :=
   let cfg := config call
   releaseWith "sandbox" cfg (Twin.callArg call 0) fun externalId => do
     let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
     let mapped ← Prog.effect "mapWorkdirState" [workdirState sandbox]
-    -- A running sandbox's mounts ship what they hold first; a failed drain stops the delete.
-    if mapped == jsStr "running" then
-      Wavesandbox4a.drainCallback [Twin.callArg call 0, jsStr "sandbox", externalId, accountOf cfg] do
-        let script ← Prog.effect "byeolDrainAllScript" [Wavesandbox4a.workspaceRoot cfg]
-        let _ ← Prog.effect "sandbox.exec" [script]
-    if mapped != jsStr "terminating" then
-      let _ ← Prog.effect "sandbox.delete"
+    -- A running sandbox's mounts are saved first; what could still be saved stops the delete.
+    let sessions ← if mapped == jsStr "running" then
+        Prog.effect "workdirSessions" [sandbox, ← workdirRoot cfg]
+      else pure nothing
+    let _ ← Wavesandbox4a.runsLast "deleteSaved"
+      [Twin.callArg call 0, jsStr "sandbox", externalId, accountOf cfg, sessions] do
+        if mapped != jsStr "terminating" then
+          let _ ← Prog.effect "sandbox.delete"
 
 private def sessionField (call : Json) (name : String) : Json :=
   Twin.field (Twin.self call) ("#" ++ name)
@@ -324,19 +331,11 @@ private def workerRelease (call : Json) : Prog Json := do
 
 private def fnRef : Json := Json.mkObj [("$fn", jsStr "")]
 
-private def promiseOf (value : Json) : Json :=
-  obj [("$opaque", jsStr "Promise"), ("$fields", obj [("$resolved", value)])]
-
 private def mountEntries (mounts : Json) : List Json :=
   ((field mounts "$map").getArr?.toOption.getD #[]).toList
 
 private def mountOf (mounts ns : Json) : Option Json :=
   (mountEntries mounts).find? fun entry => (entry.getArrVal? 0).toOption == some ns
-
-/-- A connection's `mounts` with the promise of `sub` under `ns`, which one asked before keeps. -/
-private def withMount (mounts ns sub : Json) : Json :=
-  if (mountOf mounts ns).isSome then mounts
-  else obj [("$map", .arr (mountEntries mounts ++ [Json.arr #[ns, promiseOf sub]]).toArray)]
 
 /-- `mountSub`: the session a workspace's token names on this computer, recorded once a connection. -/
 private def mountSub (call : Json) : Prog Json := do
@@ -363,40 +362,45 @@ private def checkReply (reply : Json) (wanted what : String) : Prog Unit := do
   if field reply "type" != jsStr wanted then
     let _ ← fail s!"machine sandbox answered {what} with {str (field reply "type")}"
 
+private def promiseOf (value : Json) : Json :=
+  obj [("$opaque", jsStr "Promise"), ("$fields", obj [("$resolved", value)])]
+
+/-- A connection's `mounts` with the promise of `sub` under `ns`, which one asked before keeps. -/
+private def withMount (mounts ns sub : Json) : Json :=
+  if (mountOf mounts ns).isSome then mounts
+  else obj [("$map", .arr (mountEntries mounts ++ [Json.arr #[ns, promiseOf sub]]).toArray)]
+
 private def machineExecutorRun (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
   let found ← Prog.effect "connectedMachine" [cfg]
+  let ns := field request "namespace"
   -- Its own exec: a token in the command's env stays readable in /proc after `unset`.
-  let (code, connection) : Json × Json ← if truthy (field request "namespace") then do
-      let attribution ← Prog.effect "mountAttribution" [cfg, request]
-      let sub ← Prog.effect "mountSub" [found, field request "namespace"]
-      Prog.drain (fun label _ =>
-        if label == "arg2" then pure () else Prog.unsupported s!"callback {label}") 1
+  let (mount, connection) : Json × Json ← if truthy ns then do
+      let sub ← Prog.effect "mountSub" [found, ns]
       -- `mountSub` remembers it on the connection, which every later frame is sent over.
-      let connection := found.setObjVal! "mounts"
-        (withMount (field found "mounts") (field request "namespace") sub)
-      let mount ← Prog.effect "byeolMount"
-        [field cfg "storage", field request "namespace", fnRef, attribution, sub]
-      let setupId ← Prog.effect "crypto.randomUUID"
-      let mounted ← Prog.effect "sendFrame"
-        [connection, obj [("type", jsStr "exec"), ("id", setupId), ("code", field mount "script"),
-          ("env", field mount "env"), ("timeoutSeconds", toJson (30 : Nat)),
-          ("outputLimitBytes", field request "outputLimitBytes")],
-         toJson (35000 : Nat)]
-      if field mounted "type" != jsStr "result" || field mounted "exitCode" != toJson (0 : Nat) then
-        let detail := if field mounted "type" == jsStr "result" then str (field mounted "stderr")
-          else str (field mounted "type")
-        Prog.throwError "Error" s!"machine workspace mount failed\n{detail}"
-      let code ← Prog.effect "afterRemount" [field mounted "stderr", field request "code"]
-      pure (jsStr s!"cd {str (field mount "path")} || exit 1\n{str code}", connection)
-    else pure (field request "code", found)
-  let id ← Prog.effect "crypto.randomUUID"
+      let connection := found.setObjVal! "mounts" (withMount (field found "mounts") ns sub)
+      Prog.drain (fun label args => do
+        if label != "shell" then return
+        let id ← Prog.effect "crypto.randomUUID"
+        let reply ← Prog.effect "sendFrame"
+          [connection, obj [("code", Twin.arg args 0), ("env", Twin.arg args 1),
+            ("timeoutSeconds", toJson (40 : Nat)), ("outputLimitBytes", toJson (65536 : Nat)),
+            ("type", jsStr "exec"), ("id", id)], toJson (45000 : Nat)]
+        checkReply reply "result" "an exec") 2
+      let mount ← Prog.effect "mountWorkspace"
+        [Json.mkObj [("shell", Json.mkObj [("$fn", jsStr "shell")]), ("root", jsStr "")],
+         cfg, request, sub, fnRef]
+      pure (mount, connection)
+    else pure (nothing, found)
+  let code ← Prog.effect "inWorkspace"
+    [if truthy mount then field mount "path" else nothing, field request "code"]
   let cwd ← Prog.effect "configString" [field (field cfg "options") "cwd"]
   let env ← Prog.effect "mergeSandboxEnv"
     [field cfg "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
   let seconds := field request "timeoutSeconds"
   let some whole := wholeNumber seconds | Prog.unsupported "a fractional timeout"
+  let id ← Prog.effect "crypto.randomUUID"
   let frame := obj
     [("type", jsStr "exec"), ("id", id),
      ("code", code),
@@ -408,14 +412,15 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   let stdout ← Prog.effect "truncateText" [field reply "stdout", limit]
   let stderr ← Prog.effect "truncateText" [field reply "stderr", limit]
   return Json.mkObj
-    [("ok", toJson (field reply "exitCode" == toJson (0 : Nat))),
+    ([("ok", toJson (field reply "exitCode" == toJson (0 : Nat))),
      ("runtime", jsStr "bash"),
      ("exitCode", field reply "exitCode"), ("stdout", field stdout "value"),
      ("stderr", field stderr "value"), ("durationMs", field reply "durationMs"),
      ("timedOut", field reply "timedOut"),
      ("truncated", toJson (truthy (field reply "truncated") || truthy (field stdout "truncated") ||
        truthy (field stderr "truncated"))),
-     ("provider", jsStr "machine")]
+     ("provider", jsStr "machine")] ++
+    if truthy (field mount "notice") then [("notice", field mount "notice")] else [])
 
 private def machineComputerAction (call : Json) : Prog Json := do
   let input := Twin.callArg call 1
@@ -729,7 +734,8 @@ private def workdirError (call : Json) : Prog Json := do
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
-  [Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.release") e2bRelease,
+  [Twin.traced (sandboxSource "machine-executor" "MachineSandboxExecutor.run") machineExecutorRun,
+   Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.release") e2bRelease,
    Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.snapshot") e2bSnapshot,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.resumeHarnessReservation") workdirResume,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.release") workdirRelease,
@@ -745,7 +751,6 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxSource "worker-executor" "WorkerSandboxExecutor.getInstanceInfo") workerInstanceInfo,
    Twin.traced (sandboxSource "worker-executor" "WorkerSandboxExecutor.release") workerRelease,
    Twin.traced (sandboxSource "worker-executor" "WorkerSandboxExecutor.run") workerRun,
-   Twin.traced (sandboxSource "machine-executor" "MachineSandboxExecutor.run") machineExecutorRun,
    Twin.traced (sandboxSource "machine-executor" "mountSub") mountSub,
    Twin.traced (sandboxSource "machine-executor" "endMounts") endMounts,
    Twin.traced (sandboxSource "machine-executor" "runMachineComputerAction") machineComputerAction,

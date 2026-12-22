@@ -48,9 +48,6 @@ private def catching {α : Type} (body : Prog α) (handler : Json → Prog α) :
 
 private def daytona : Json := jsStr "daytona"
 
-/-- `MAX_CONCURRENT_BACKGROUND_JOBS`. -/
-private def maxConcurrentJobs : Nat := 10
-
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def persistent (cfg request : Json) : Prog Bool := do
   if field cfg "persistent" != toJson true then return false
@@ -193,9 +190,6 @@ private def workspaceRoot (cfg : Json) : Prog String := do
   let chosen := if nullish root then "/mnt/workspaces" else str root
   return String.ofList (chosen.toList.reverse.dropWhile (· == '/')).reverse
 
-private def workDir (cfg : Json) (ns : String) : Prog String := do
-  return (← workspaceRoot cfg) ++ "/" ++ ns
-
 private def jobsDir (cfg : Json) (ns : String) : Prog String := do
   return (← workspaceRoot cfg) ++ "/.fp-jobs/" ++ ns
 
@@ -334,20 +328,6 @@ private def acquire (cfg request : Json) : Prog Json := do
     return ← fail "failed to reserve daytona sandbox (lost create race)"
   reconnect cfg winner (← jobsDir cfg (str ns))
 
-/-- `response.output || fallback`. -/
-private def printed (response : Json) (fallback : String) : String :=
-  let output := field response "output"
-  if truthy output then str output else fallback
-
-/-- `#runLifecycle`. -/
-private def runLifecycle (cfg sandbox : Json) (dir : String) : Prog Unit := do
-  let script ← Prog.effect "lifecycleScript"
-    [jsStr dir, field cfg "onCreate", field cfg "onResume"]
-  if !truthy script then return
-  let response ← Prog.effect "sandbox.process.run" [script]
-  if !truthy (← Prog.effect "exitedCleanly" [response]) then
-    return ← fail (printed response "daytona lifecycle hook failed")
-
 /-- `#reserved`: the reservation's sandbox, reconnected, and its jobs directory. -/
 private def reserved (cfg request : Json) : Prog (Json × String) := do
   let key ← Prog.effect "sandboxReservationKey" [request]
@@ -404,81 +384,8 @@ private def stopJob (call : Json) : Prog Json := do
   let stdout ← shell script
   settledStatus cfg sandbox request dir stdout
 
-private def runBackground (call : Json) : Prog Json := do
-  let cfg := config call
-  let request := Twin.callArg call 0
-  if !(← persistent cfg request) then
-    return ← fail "background jobs require a persistent daytona sandbox reservation key"
-  let ns := str (← Prog.effect "sandboxReservationKey" [request])
-  let sandbox ← acquire cfg request
-  let mount ← Prog.effect "mountWorkspace" [sandbox, request, cfg]
-  runLifecycle cfg sandbox (← workDir cfg ns)
-  let jobId := field request "jobId"
-  let jobs ← jobsDir cfg ns
-  let work ← workDir cfg ns
-  let callback := field request "callback"
-  let said := field mount "stderr"
-  let code ← Prog.effect "afterRemount" [if nullish said then jsStr "" else said, field request "code"]
-  let script ← Prog.effect "launchScript"
-    [jsStr jobs, jobId, jsStr work, code,
-     Json.mkObj ([("maxConcurrentJobs", toJson maxConcurrentJobs)] ++
-       (if truthy callback then [("callback", callback)] else []))]
-  let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
-    [Json.mkObj [("idleExpirySeconds", toJson disabled)]]
-  let base ← Prog.effect "mergeSandboxEnv" [field cfg "envVars"]
-  let extra ← Prog.effect "callbackEnv" [callback]
-  let response ← Prog.effect "sandbox.process.run"
-    [script, Json.mkObj [("env", Tools.spread base extra)]]
-  if !truthy (← Prog.effect "exitedCleanly" [response]) then
-    return ← fail (printed response "failed to launch background job")
-  let _ ← Prog.effect "sandbox.updateLifecyclePolicy"
-    [Json.mkObj [("idleExpirySeconds", toJson disabled)]]
-  return Json.mkObj [("jobId", jobId), ("externalId", field sandbox "id")]
-
-/-- The `() => daytonaSpecs(sandbox)` callback, entered when the meter reads the specs. -/
-private def meterCallback (sandbox : Json) : Prog Unit :=
-  Prog.drain (fun label _ =>
-    if label == "arg4" then do let _ ← Prog.effect "daytonaSpecs" [sandbox]
-    else Prog.unsupported s!"callback {label}") 1
-
-private def elapsed (later earlier : Json) : Json :=
-  match later.getInt?, earlier.getInt? with
-  | .ok finish, .ok start => toJson (finish - start)
-  | _, _ => Json.null
-
-private def isEmptyObject (value : Json) : Bool :=
-  match value with
-  | .obj entries => entries.toArray.all (fun entry => entry.1.startsWith "$")
-  | _ => false
-
-private def run (call : Json) : Prog Json := do
-  let cfg := config call
-  let request := Twin.callArg call 0
-  let startedAt ← Prog.effect "Date.now"
-  let isPersistent ← persistent cfg request
-  let sandbox ← acquire cfg request
-  let endMeter ←
-    if isPersistent then pure nothing
-    else
-      meterCallback sandbox
-      Prog.effect "meterEphemeralSandbox"
-        [field cfg "controlPlane", daytona, field sandbox "id", field request "metadata",
-         Json.mkObj [("$fn", jsStr "")]]
-  let cleanup : Prog Unit := do
-    if !isPersistent then
-      let deleted ← Prog.attempt "sandbox.delete"
-      let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", jsStr "Promise")]]
-      match deleted with
-      | .ok _ => if truthy endMeter then
-          let _ ← Prog.effect "endMeter"
-      | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
-      | .pending => pure ()
-  -- The rest runs as a `withDrain` callback, whose own calls the recording shows only in part.
-  let _ := (cleanup, startedAt)
-  Prog.unsupported "the command runs inside withDrain"
-
 /-- `release`: a sandbox on a removed `apiUrl` is forgotten without asking Daytona; otherwise its
-mounts are drained, which stops the release while their writes could still be saved, and only a gone
+mounts are saved first, which stops the release while that could still work, and only a gone
 sandbox is forgotten. -/
 private def release (call : Json) : Prog Json := do
   let cfg := config call
@@ -500,12 +407,13 @@ private def release (call : Json) : Prog Json := do
       (do
         let client ← Prog.effect "daytonaClient" [cfg]
         let sandbox ← Prog.effect "client.get" [externalId]
-        if field sandbox "state" == jsStr "started" then
-          Wavesandbox4a.drainCallback [request, daytona, externalId, accountOf cfg] do
-            let script ← Prog.effect "byeolDrainAllScript" [Wavesandbox4a.workspaceRoot cfg]
-            let _ ← Prog.effect "sandbox.process.run" [script]
         let _ := client
-        let _ ← Prog.effect "client.delete" [externalId])
+        let sessions ← if field sandbox "state" == jsStr "started" then
+            Prog.effect "daytonaSessions" [sandbox, ← Wavesandbox4a.workspaceRoot cfg]
+          else pure nothing
+        let _ ← Wavesandbox4a.runsLast "deleteSaved"
+          [request, daytona, externalId, accountOf cfg, sessions] do
+            let _ ← Prog.effect "client.delete" [externalId])
       fun error => do
         let gone ← Prog.effect "isSandboxGoneError" [error]
         if truthy gone then return
@@ -517,12 +425,10 @@ private def release (call : Json) : Prog Json := do
 /-- `SNAPSHOT_TIMEOUT_SECONDS`. -/
 private def snapshotTimeoutSeconds : Nat := 300
 
-/-- `snapshot`'s capture: every mount is drained and cleared from the disk, then the image is taken. -/
-private def capture (cfg name : Json) : Prog Unit := do
-  let unmount ← Prog.effect "byeolUnmountAllScript" [Wavesandbox4a.workspaceRoot cfg]
-  let unmounted ← Prog.effect "sandbox.process.run" [unmount]
-  if !truthy (← Prog.effect "exitedCleanly" [unmounted]) then
-    fail s!"Daytona snapshot stopped\n{str (field unmounted "output")}"
+/-- `snapshot`'s capture: every mount is saved and cleared from the disk, then the image is taken. -/
+private def capture (cfg sandbox name : Json) : Prog Unit := do
+  let sessions ← Prog.effect "daytonaSessions" [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg)]
+  let _ ← Prog.effect "clearSessions" [sessions]
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
   let _ ← Prog.effect "daytonaClient" [cfg]
   let read ← Prog.attempt "client.images .get"
@@ -549,7 +455,7 @@ private def snapshot (call : Json) : Prog Json := do
   let uuid ← Prog.effect "randomUUID"
   let name := jsStr ("broods-" ++ str uuid)
   let (sandbox, _) ← reserved cfg (Twin.callArg call 0)
-  let _ ← Wavesandbox4a.captureWithoutMounts (field sandbox "id") (capture cfg name)
+  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field sandbox "id"] (capture cfg sandbox name)
   return Json.mkObj [("snapshotId", name)]
 
 /-- `#workspaceRoot` of the workdir executor. -/
@@ -644,9 +550,7 @@ private def wdSource (name : String) : String :=
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
-  [Twin.traced (source "run") run,
-   Twin.traced (source "runBackground") runBackground,
-   Twin.traced (source "jobStatus") jobStatus,
+  [Twin.traced (source "jobStatus") jobStatus,
    Twin.traced (source "jobLogs") jobLogs,
    Twin.traced (source "jobFinished") jobFinished,
    Twin.traced (source "stopJob") stopJob,

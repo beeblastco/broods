@@ -239,14 +239,14 @@ private def reserved (request : Json) : Prog (Option Json) := do
 that could still be saved stop the pause. -/
 private def workdirSuspend (call : Json) : Prog Json := do
   let some sandbox ← reserved (Twin.callArg call 0) | return undef
-  if (← Prog.effect "mapWorkdirState" [sandboxState sandbox]) == toJson "running" then
-    let flush ← Prog.effect "byeolFlushAllScript"
-    let flushed ← Prog.effect "sandbox.exec" [flush]
-    let code := field flushed "exit_code"
-    if code != toJson (0 : Nat) && code != toJson (3 : Nat) then
-      let said := if truthy (field flushed "stderr") then field flushed "stderr" else field flushed "stdout"
-      return ← Prog.throwError "Error" (if truthy said then str said else "workdir workspace flush failed")
-  let _ ← Prog.effect "sandbox.pause"
+  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field (Twin.field sandbox "data") "id"] do
+    if (← Prog.effect "mapWorkdirState" [sandboxState sandbox]) == toJson "running" then
+      let flushed ← Prog.effect "flushSessions" [← Prog.effect "workdirSessions"
+        [sandbox, toJson (Wavesandbox4a.rootInCallback (Twin.field (Twin.self call) "#config"))]]
+      let code := field flushed "exitCode"
+      if code != toJson (0 : Nat) && code != toJson (3 : Nat) then
+        let _ ← Prog.throwError (α := Json) "Error" (str (field flushed "output"))
+    let _ ← Prog.effect "sandbox.pause"
   return undef
 
 /-- `WorkdirSandboxExecutor.resume`. -/
@@ -337,12 +337,13 @@ private def workdirWriteFile (call : Json) : Prog Json := do
     let encoded ← contentBase64 options
     let _ ← Prog.effect "this.#sandbox.writeFile" [toJson temporaryName, toJson encoded]
     abortCheck options
-    let dir ← Prog.effect "dirname" [field options "path"]
-    let quotedDir := str (← Prog.effect "shellQuote" [dir])
-    let quotedTemporary := str (← Prog.effect "shellQuote" [toJson temporaryPath])
-    let quotedPath := str (← Prog.effect "shellQuote" [field options "path"])
-    let result ← Prog.effect "this.#sandbox.exec"
-      [toJson s!"mkdir -p {quotedDir} && base64 -d {quotedTemporary} > {quotedPath}"]
+    let result ← Wavesandbox4a.runsLast "inSandbox" [Twin.field (Twin.self call) "id"] do
+      let dir ← Prog.effect "dirname" [field options "path"]
+      let quotedDir := str (← Prog.effect "shellQuote" [dir])
+      let quotedTemporary := str (← Prog.effect "shellQuote" [toJson temporaryPath])
+      let quotedPath := str (← Prog.effect "shellQuote" [field options "path"])
+      let _ ← Prog.effect "this.#sandbox.exec"
+        [toJson s!"mkdir -p {quotedDir} && base64 -d {quotedTemporary} > {quotedPath}"]
     abortCheck options
     if num? (field result "exit_code") != some 0 then
       Prog.fail (← Prog.effect "workdirError" [toJson "write file", result])

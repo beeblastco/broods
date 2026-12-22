@@ -12,7 +12,8 @@ apps/cloudflare-worker/src/limits.ts	decision	open			Whole-file model and replay
 apps/cloudflare-worker/src/modules.d.ts	glue	excluded			Ambient module types only.
 apps/cloudflare-worker/src/runtime.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/src/vfs-state.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
-apps/core/src/harness/sandbox/byeol-mount.ts	adapter	open			Byeol mount script, token and plain-disk keys; no model yet, covered by tests/byeol-mount.test.ts and the workspace-sharing verify case.
+apps/core/src/harness/sandbox/byeol-mount.ts	adapter	open			Byeol token and plain-disk keys; no model yet, covered by tests/byeol-mount.test.ts and the workspace-sharing verify case.
+apps/core/src/harness/sandbox/byeol-session.ts	adapter	open			The byeol session commands and the turns of commands and captures; no model yet, covered by tests/byeol-session.test.ts and the workspace-lost-mount verify case.
 apps/core/src/harness/sandbox/cloudflare-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/daytona-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/e2b-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.

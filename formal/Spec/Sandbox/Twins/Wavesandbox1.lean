@@ -236,8 +236,7 @@ private def isExecResponse (args : Json) : Json :=
   let fields := [("ok", "boolean", true), ("runtime", "string", false),
     ("exit_code", "number", false), ("timed_out", "boolean", true),
     ("duration_ms", "number", true), ("stdout", "string", true),
-    ("stderr", "string", true), ("truncated", "boolean", false), ("cpu_usec", "number", false),
-    ("remounted", "string", false)]
+    ("stderr", "string", true), ("truncated", "boolean", false), ("cpu_usec", "number", false)]
   toJson (fields.all fun (key, ty, required) =>
     let value := get obj key
     (!required && nullish value) || match value, ty with
@@ -426,14 +425,6 @@ private def isReservedStandalone (call : Json) : Prog Json := do
   let key ← Prog.effect "statelessReservationKeyFor" [cfg]
   return toJson (!missing key)
 
-private def executeDaytonaSetupCommand (call : Json) : Prog Json := do
-  let command := Twin.callArg call 1
-  let response ← Prog.effect "sandbox.process.run" [command]
-  let clean ← Prog.effect "exitedCleanly" [response]
-  if !truthy clean then
-    return ← Prog.throwError "Error" s!"Daytona setup command failed: {text command}\n{text (get response "output")}"
-  return Twin.undefinedJson
-
 private def deleteSandboxInstance (call : Json) : Prog Json := do
   let account := Twin.callArg call 2
   if !truthy account then return toJson false
@@ -502,11 +493,7 @@ private def execRunResult (call : Json) : Prog Json := do
   let req := Twin.callArg call 0
   let response := Twin.callArg call 1
   let stdout ← Prog.effect "truncateText" [get response "stdout", get req "outputLimitBytes"]
-  let remounted := get response "remounted"
-  let said := if truthy remounted then
-      toJson s!"The workspace was mounted again before this command ({text remounted}): what an earlier command wrote just before that may be lost.\n{text (get response "stderr")}"
-    else get response "stderr"
-  let stderr ← Prog.effect "truncateText" [said, get req "outputLimitBytes"]
+  let stderr ← Prog.effect "truncateText" [get response "stderr", get req "outputLimitBytes"]
   let duration ← if truthy (get response "duration_ms") then pure (get response "duration_ms")
     else do
       let now ← Prog.effect "Date.now"
@@ -517,7 +504,12 @@ private def execRunResult (call : Json) : Prog Json := do
     ("exitCode", fallback (get response "exit_code") .null), ("stdout", get stdout "value"),
     ("stderr", get stderr "value"), ("durationMs", duration), ("timedOut", get response "timed_out"),
     ("truncated", toJson (truthy (get response "truncated") || truthy (get stdout "truncated") || truthy (get stderr "truncated"))),
-    ("provider", Twin.callArg call 2)] ++ if hasCpu == true then [("cpuUsec", cpu)] else [])
+    ("provider", Twin.callArg call 2)] ++ (if hasCpu == true then [("cpuUsec", cpu)] else []) ++
+    let notice := get response "notice"
+    let sandbox := Twin.callArg call 4
+    if truthy notice && truthy sandbox then
+      [("notice", Json.mkObj [("id", get notice "id"), ("text", get notice "text"), ("mount", sandbox)])]
+    else [])
 
 private def normalizeTask (call : Json) : Prog Json := do
   let task := Twin.callArg call 0
@@ -1550,29 +1542,6 @@ private def pulledImageName (call : Json) : Prog Json := do
     [image, Json.mkObj [("name", name), ("timeoutSeconds", toJson (600 : Nat))]]
   return name
 
-/-- `mountWorkspace`: on every call, since a restarted sandbox keeps its disk but not its mounts. -/
-private def mountWorkspace (call : Json) : Prog Json := do
-  let sandbox := Twin.callArg call 0
-  let request := Twin.callArg call 1
-  let config := Twin.callArg call 2
-  let ns := get request "namespace"
-  if !truthy ns then return voidJson
-  let root := Rt.dropTrailingSlashes (text (fallback (get request "workspaceRoot") (toJson "/mnt/workspaces")))
-  let path := toJson s!"{root}/{text ns}"
-  let attribution ← Prog.effect "mountAttribution" [config, request]
-  Prog.drain (fun label _ => do
-    if label != "arg2" then Prog.unsupported s!"callback {label}"
-    let _ ← Prog.effect "shellQuote" [path]) 1
-  let mount ← Prog.effect "byeolMount"
-    [get config "storage", ns, Json.mkObj [("$fn", toJson "")], attribution, get sandbox "id"]
-  let _ ← Prog.effect "executeDaytonaSetupCommand"
-    [sandbox, ← Prog.effect "byeolMountPointScript" [path]]
-  let response ← Prog.effect "sandbox.process.run"
-    [get mount "script", Json.mkObj [("env", get mount "env")]]
-  if !truthy (← Prog.effect "exitedCleanly" [response]) then
-    return ← Prog.throwError "Error" s!"Daytona workspace mount failed\n{text (get response "output")}"
-  return Json.mkObj [("drain", get mount "drain"), ("stderr", get response "stderr")]
-
 private def workdirClient (call : Json) : Prog Json := do
   let connection ← Prog.effect "workdirConnection" [Twin.callArg call 0]
   Prog.effect "new Client" [get connection "baseUrl", get connection "apiKey"]
@@ -1623,7 +1592,6 @@ def twins : List Twin :=
    Twin.traced (sandbox "workdir-executor" "workdirClient") workdirClient,
    Twin.traced (sandbox "daytona-executor" "daytonaClient") daytonaClient,
    Twin.traced (sandbox "daytona-executor" "daytonaCreateOptions") daytonaCreateOptions,
-   Twin.traced (sandbox "daytona-executor" "mountWorkspace") mountWorkspace,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#timeoutNote" timeoutNote,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#description" bashDescription,
    Twin.traced "apps/core/src/harness/tools/ask-questions.tool.ts#postToChannel" postToChannel,
@@ -1701,7 +1669,6 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    plain (sandbox "workdir-executor" "workdirPtyUrl") workdirPtyUrl,
    plain "packages/convex/model/workspaceRules.ts#r2AccountId" r2AccountId,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#isReservedStandalone" isReservedStandalone,
-   Twin.traced (sandbox "daytona-executor" "executeDaytonaSetupCommand") executeDaytonaSetupCommand,
    Twin.traced (sandbox "instance-store" "deleteSandboxInstance") deleteSandboxInstance,
    Twin.traced (sandbox "microvm-websocket-proxy" "sendUpstreamMessage") sendUpstreamMessage,
    plain (sandbox "utils" "configuredSandboxSpecs") (fun a =>

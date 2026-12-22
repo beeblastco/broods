@@ -1,3 +1,4 @@
+import { sessionStdout } from "../../../../apps/core/tests/helpers/byeol.ts";
 import {
   afterAll,
   afterEach,
@@ -74,7 +75,10 @@ function executor(
 
 function fakeFetch(): typeof fetch {
   return Object.assign(
-    async (url: string | URL | Request): Promise<Response> => {
+    async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
       const target = url instanceof Request ? url.url : url.toString();
       if (target.endsWith("/healthz")) {
         return healthy
@@ -92,14 +96,16 @@ function fakeFetch(): typeof fetch {
         });
       }
 
+      const ended = sessionStdout(JSON.stringify(init?.body));
+
       return new Response(
         JSON.stringify({
           ok: true,
           runtime: "bash",
-          exit_code: execExit,
+          exit_code: ended ? 0 : execExit,
           timed_out: false,
           duration_ms: 5,
-          stdout: execStdout,
+          stdout: ended || execStdout,
           stderr: "",
           truncated: execTruncated,
         }),

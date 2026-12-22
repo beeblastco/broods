@@ -379,27 +379,24 @@ private def vercelAuth (config : Json) : Prog (List (String × Json)) := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
   return spread auth
 
-/-- `drainBeforeRelease`, which runs `body` as its drain. A throw of the drain is that function's to
-handle; its own throw stops the release. -/
-def drainCallback (args : List Json) (body : Prog Unit) : Prog Unit := do
+/-- `deleteSaved`, `closeSandbox` or `inSandbox`, which runs `body`, the argument after `args`, once it
+may, and answers what that did. Its own throw stops the caller. -/
+def runsLast (name : String) (args : List Json) (body : Prog Unit) (rest : List Json := []) :
+    Prog Json := do
   Prog.drain (fun _ _ => Prog.catchFail body fun error =>
     if isUndef (field error "$unsupported") then pure () else Prog.fail error) 1
-  match ← Prog.attempt "drainBeforeRelease" (args ++ [Json.mkObj [("$fn", toJson "")]]) with
-  | .ok _ => pure ()
-  | .threw error _ => Prog.fail error
-  | .pending => Prog.unsupported "a drain that never settled"
+  Prog.effect name (args ++ [Json.mkObj [("$fn", toJson "")]] ++ rest)
 
-/-- `withoutMounts`, which runs `body` as its capture and hands on how that ended. -/
-def captureWithoutMounts (sandboxId : Json) (body : Prog Unit) : Prog Json := do
-  Prog.drain (fun _ _ => Prog.catchFail body fun error =>
-    if isUndef (field error "$unsupported") then pure () else Prog.fail error) 1
-  Prog.effect "withoutMounts" [sandboxId, Json.mkObj [("$fn", toJson "")]]
-
-/-- An executor's `#workspaceRoot`, as a callback reads it: the recording shows no reads of its own. -/
-def workspaceRoot (config : Json) : Json :=
+/-- An executor's `#workspaceRoot` as a callback reads it: no trace shows a private method there. -/
+def rootInCallback (config : Json) : String :=
   let configured := (str (field (field config "options") "workspaceRoot")).trimAscii.toString
   let text := if configured.isEmpty then "/mnt/workspaces" else configured
-  toJson (String.ofList (text.toList.reverse.dropWhile (· == '/')).reverse)
+  String.ofList (text.toList.reverse.dropWhile (· == '/')).reverse
+
+/-- An executor's `#workspaceRoot`. -/
+def workspaceRoot (config : Json) : Prog Json := do
+  let _ ← Prog.effect "configString" [field (field config "options") "workspaceRoot"]
+  return toJson (rootInCallback config)
 
 /-- `VercelSandboxExecutor.release`. -/
 def vercelRelease (call : Json) : Prog Json := do
@@ -418,15 +415,13 @@ def vercelRelease (call : Json) : Prog Json := do
     let auth ← vercelAuth config
     let sandbox ← Prog.effect "Sandbox.get"
       [Json.mkObj ([("name", name), ("resume", toJson false)] ++ auth)]
-    -- A running sandbox's mounts ship what they hold first; a failed drain stops the delete.
-    if field sandbox "status" == toJson "running" then
-      drainCallback [request, toJson "vercel", name, field (field config "controlPlane") "accountId"] do
-        let script ← Prog.effect "byeolDrainAllScript" [workspaceRoot config]
-        let drained ← Prog.effect "sandbox.runCommand"
-          [Json.mkObj [("cmd", toJson "bash"), ("args", .arr #[toJson "-lc", script]), ("cwd", toJson "/")]]
-        if field drained "exitCode" != toJson (0 : Nat) then
-          let _ ← Prog.effect "commandError" [drained, toJson "the drain failed"]
-    let _ ← Prog.effect "sandbox.delete"
+    -- A running sandbox's mounts are saved first; what could still be saved stops the delete.
+    let running ← if field sandbox "status" == toJson "running" then
+        Prog.effect "vercelSessions" [sandbox, ← workspaceRoot config]
+      else pure undef
+    let _ ← runsLast "deleteSaved"
+      [request, toJson "vercel", name, field (field config "controlPlane") "accountId", running] do
+        let _ ← Prog.effect "sandbox.delete"
     return undef
   let _ ← Prog.catchFail body (rethrowingUnsupported fun error => do
     let gone ← Prog.effect "isSandboxGoneError" [error]
@@ -456,8 +451,14 @@ def vercelSnapshot (call : Json) : Prog Json := do
     if !isUndef (field sandbox "expiresAt") then
       return ← Prog.unsupported "keep-alive path has no recording"
     let _ ← Prog.effect "configString" [field (field config "options") "workspaceRoot"]
-    -- `#shell` decides inside it whether the capture runs, and the recording does not show that.
-    Prog.unsupported "the capture runs inside withoutMounts"
+    let snapshot ← runsLast "closeSandbox" [field sandbox "name"] do
+      let sessions ← Prog.effect "vercelSessions" [sandbox, toJson (rootInCallback config)]
+      let _ ← Prog.effect "clearSessions" [sessions]
+      let _ ← Prog.effect "sandbox.snapshot" [Json.mkObj [("expiration", toJson (0 : Nat))]]
+    if field snapshot "status" != toJson "created" then
+      return ← Prog.throwError "Error"
+        s!"Vercel snapshot {str (field snapshot "snapshotId")} ended {str (field snapshot "status")}"
+    return Json.mkObj [("snapshotId", field snapshot "snapshotId")]
   Prog.catchFail body (rethrowingUnsupported fun error => do
     let classified ← Prog.effect "classifyVercelError" [error]
     Prog.fail classified)

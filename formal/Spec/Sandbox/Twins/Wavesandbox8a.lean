@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
+import Spec.Sandbox.Twins.Wavesandbox4a
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign8/sandbox8a.tsv`.
@@ -58,10 +59,6 @@ private def controlPlaneField (call : Json) (name : String) : Json :=
 /-- `shellQuote`, for the one site that passes it to `map` where the recorder cannot see it. -/
 private def shellQuoted (text : String) : String :=
   "'" ++ text.replace "'" "'\\''" ++ "'"
-
-/-- Removes the trailing slashes `replace(/\/+$/, "")` strips. -/
-private def dropTrailingSlashes (text : String) : String :=
-  String.ofList (text.toList.reverse.dropWhile (· == '/')).reverse
 
 /-- `sandbox.id`: the SDK reads it from the sandbox's record. -/
 private def sandboxData (sandbox : Json) : Json := Twin.field sandbox "data"
@@ -275,7 +272,7 @@ private def runLifecycle (call : Json) (dir : String) : Prog Unit := do
   let script ← Prog.effect "lifecycleScript"
     [toJson dir, field (config call) "onCreate", field (config call) "onResume"]
   if !truthy script then return ()
-  let result ← Prog.effect "sandbox.exec" [script]
+  let result ← Prog.effect "sandbox.exec" [← Prog.effect "inWorkspace" [Twin.undefinedJson, script]]
   if !same (field result "exit_code") (toJson (0 : Nat)) then
     let stderr := field result "stderr"
     let stdout := field result "stdout"
@@ -283,39 +280,10 @@ private def runLifecycle (call : Json) (dir : String) : Prog Unit := do
       (if truthy stderr then str stderr else if truthy stdout then str stdout
        else "workdir lifecycle hook failed")
 
-private def floorSeconds (now : Json) : Prog Int :=
-  match asInt now with
-  | some ms => pure (ms / 1000)
-  | none => Prog.unsupported "a clock that is not an integer"
-
-/-- `#ensureMount`: mounts the workspace in its own exec, so the token never reaches the command.
-Answers what the mount said on stderr. -/
-private def ensureMount (call sandbox request : Json) : Prog (Option Json) := do
-  if !truthy (field request "namespace") then return none
-  let attribution ← Prog.effect "mountAttribution" [config call, request]
-  -- The recording shows only the callback's `shellQuote`, so the path is read off the config here.
-  let path ←
-    match field request "workspaceRoot", field (options call) "workspaceRoot" with
-    | .str given, _ => pure s!"{dropTrailingSlashes given}/{str (field request "namespace")}"
-    | given, configured =>
-      if isUndef given && isUndef configured then pure s!"/mnt/workspaces/{str (field request "namespace")}"
-      else Prog.unsupported "a mount root the recording does not show being read"
-  let mountPathWord : String → Json → Prog Unit := fun label _ => do
-    if label != "arg2" then Prog.unsupported s!"callback {label}"
-    let _ ← Prog.effect "shellQuote" [toJson path]
-  Prog.drain mountPathWord 1
-  let mount ← Prog.effect "byeolMount"
-    [field (config call) "storage", field request "namespace", fnRef, attribution, sandboxId sandbox]
-  let result ← Prog.effect "sandbox.exec"
-    [field mount "script", Json.mkObj [("env", field mount "env")]]
-  if !same (field result "exit_code") (toJson (0 : Nat)) then
-    let stderr := field result "stderr"
-    let stdout := field result "stdout"
-    Prog.throwError "Error"
-      (if truthy stderr then str stderr else if truthy stdout then str stdout
-       else "workdir workspace mount failed")
-  let said := field result "stderr"
-  return some (if isUndef said || said == .null then toJson "" else said)
+private def mounted (call sandbox request : Json) : Prog Json := do
+  let sessions ← Prog.effect "workdirSessions"
+    [sandbox, toJson (Wavesandbox4a.rootInCallback (config call))]
+  Prog.effect "mountWorkspace" [sessions, config call, request, sandboxId sandbox]
 
 /-- Handles the metering callback, which reads the configured specs. -/
 private def meterCallback (call : Json) (label : String) (_args : Json) : Prog Unit :=
@@ -325,21 +293,55 @@ private def meterCallback (call : Json) (label : String) (_args : Json) : Prog U
     pure ()
   | other => Prog.unsupported s!"callback {other}"
 
-/-- `WorkdirSandboxExecutor.run`. -/
+/-- `WorkdirSandboxExecutor.run`. Its command runs as an `inSandbox` callback, which answers for it: the trace
+shows what that calls, but not the executor's private methods (L33). -/
 def workdirRun (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
-  let startedAt ← match asInt (← Prog.effect "Date.now") with
-    | some now => pure now
-    | none => Prog.unsupported "a clock that is not an integer"
+  let _ ← Prog.effect "Date.now"
   let isPersistent ← persistent call request
   let (sandbox, _) ← acquireWithState call request
-  if !isPersistent then
+  if !same (sandboxState sandbox) (toJson "running") then
+    Prog.unsupported "a resume that changes the SDK's sandbox in place"
+  let endMeter ← if isPersistent then pure Twin.undefinedJson else do
     Prog.drain (meterCallback call) 2
-    let _ ← Prog.effect "meterEphemeralSandbox"
+    Prog.effect "meterEphemeralSandbox"
       [field (config call) "controlPlane", toJson "sandbox", sandboxId sandbox, metadataOf request, fnRef]
-  -- The rest runs as a `withDrain` callback, whose own calls the recording shows only in part.
-  let _ := startedAt
-  Prog.unsupported "the command runs inside withDrain"
+  let throwaway ← if !isPersistent && truthy (field request "namespace") then
+      Prog.effect "workdirSessions" [sandbox, ← workspaceRoot call]
+    else pure Twin.undefinedJson
+  let command : Prog Unit := do
+    let dir ← if isPersistent then do
+        let key ← Prog.effect "sandboxReservationKey" [request]
+        pure (toJson s!"{Wavesandbox4a.rootInCallback (config call)}/{str key}")
+      else pure Twin.undefinedJson
+    let mount ← mounted call sandbox request
+    let point ← Prog.effect "workspacePoint" [mount, dir]
+    let _ ← Prog.effect "Date.now"
+    let guarded ← Prog.effect "inWorkspace" [point, field request "code"]
+    let quoted ← Prog.effect "shellQuote" [guarded]
+    let env ← Prog.effect "mergeSandboxEnv" [field (config call) "envVars",
+      objWhen [("principal", field request "principal", !isUndef (field request "principal"))]]
+    let result ← Prog.effect "sandbox.exec"
+      [toJson s!"timeout -k 5 {(field request "timeoutSeconds").compress} bash -c {str quoted}",
+       Json.mkObj [("env", env)]]
+    for stream in ["stdout", "stderr"] do
+      let text := orElse (field result stream) (toJson "")
+      let _ ← Prog.effect "truncateText" [text, field request "outputLimitBytes"]
+    let _ ← Prog.effect "Date.now"
+    let _ ← Prog.effect "Date.now"
+  let cleanup : Prog Unit := do
+    if isPersistent then return
+    let _ := endMeter
+    Prog.spawn "sandbox.delete"
+    let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", toJson "Promise")]]
+    Prog.spawn "revokeSandboxTokens" [field request "namespace", sandboxId sandbox]
+    let _ ← Prog.effect "waitUntil" [Json.mkObj [("$opaque", toJson "Promise")]]
+  let result ← tryCatch
+    (Wavesandbox4a.runsLast "inSandbox" [sandboxId sandbox] command [throwaway]) fun error => do
+      if (error.getObjVal? "$unsupported").toOption.isNone then cleanup
+      Prog.fail error
+  cleanup
+  return result
 
 /-- `#requirePersistent`. -/
 private def requirePersistent (call request : Json) : Prog Json := do
@@ -352,33 +354,27 @@ def workdirRunBackground (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let key ← requirePersistent call request
   let (sandbox, _) ← acquireWithState call request
-  let said ← ensureMount call sandbox request
-  runLifecycle call (← workDir call key)
-  let jobId := field request "jobId"
-  let jobsDir := s!"{str (← workspaceRoot call)}/.fp-jobs/{str key}"
-  let dir ← workDir call key
-  let callback := field request "callback"
-  let code ← Prog.effect "afterRemount" [said.getD (toJson ""), field request "code"]
-  let script ← Prog.effect "launchScript"
-    [toJson jobsDir, jobId, toJson dir, code,
-     objWhen [("maxConcurrentJobs", toJson (10 : Nat), true),
-              ("callback", callback, truthy callback)]]
-  let merged ← Prog.effect "mergeSandboxEnv" [field (config call) "envVars"]
-  let callbackVars ← Prog.effect "callbackEnv" [callback]
-  let entries (value : Json) : List (String × Json) :=
-    match value with
-    | .obj items => items.toList
-    | _ => []
-  let keep := (entries merged).filter fun item => !(entries callbackVars).any (·.1 == item.1)
-  let result ← Prog.effect "sandbox.exec"
-    [script, Json.mkObj [("env", Json.mkObj (keep ++ entries callbackVars))]]
-  if !same (field result "exit_code") (toJson (0 : Nat)) then
-    let stderr := field result "stderr"
-    let stdout := field result "stdout"
-    Prog.throwError "Error"
-      (if truthy stderr then str stderr else if truthy stdout then str stdout
-       else "failed to launch background job")
-  return Json.mkObj [("jobId", jobId), ("externalId", sandboxId sandbox)]
+  Wavesandbox4a.runsLast "inSandbox" [sandboxId sandbox] do
+    let mount ← mounted call sandbox request
+    let root := Wavesandbox4a.rootInCallback (config call)
+    let dir := s!"{root}/{str key}"
+    let point ← Prog.effect "workspacePoint" [mount, toJson dir]
+    let jobsDir := s!"{root}/.fp-jobs/{str key}"
+    let callback := field request "callback"
+    let script ← Prog.effect "launchScript"
+      [toJson jobsDir, field request "jobId", toJson dir, field request "code",
+       objWhen [("maxConcurrentJobs", toJson (10 : Nat), true),
+                ("callback", callback, truthy callback)]]
+    let guarded ← Prog.effect "inWorkspace" [point, script]
+    let merged ← Prog.effect "mergeSandboxEnv" [field (config call) "envVars"]
+    let callbackVars ← Prog.effect "callbackEnv" [callback]
+    let entries (value : Json) : List (String × Json) :=
+      match value with
+      | .obj items => items.toList
+      | _ => []
+    let keep := (entries merged).filter fun item => !(entries callbackVars).any (·.1 == item.1)
+    let _ ← Prog.effect "sandbox.exec"
+      [guarded, Json.mkObj [("env", Json.mkObj (keep ++ entries callbackVars))]]
 
 /-- `WorkdirSandboxExecutor.acquireHarnessReservation`. A signal needs recorded aborts it lacks. -/
 def workdirAcquireHarness (call : Json) : Prog Json := do

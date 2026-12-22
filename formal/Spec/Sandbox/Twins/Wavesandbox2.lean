@@ -774,17 +774,18 @@ private def launchScript (call : Json) : Prog Json := do
       pure [str snippet]
     else pure []
   let running ← f "running"
-  let wrapper := String.intercalate "\n" (["echo $$ > " ++ pid, "cd " ++ work,
-    "{\n" ++ str (Twin.callArg call 3) ++ "\n} > " ++ log ++ " 2>&1", "__rc=$?",
+  let wrapper := String.intercalate "\n" (["echo $$ > " ++ pid,
+    "{ cd " ++ work ++ " && {\n" ++ str (Twin.callArg call 3) ++ "\n}\n} > " ++ log ++ " 2>&1", "__rc=$?",
     "echo $__rc > " ++ exit] ++ callback ++ ["rm -f " ++ running])
   let max := (field options "maxConcurrentJobs").compress
   let mkdir ← quoteVia "q" dir
+  let mkWork ← quoteVia "q" (str (Twin.callArg call 2))
   let ls ← quoteVia "q" dir
   let boot ← quoteVia "q" bootIdFile
   let running1 ← f "running"
   let running2 ← f "running"
   let encoded ← quoteVia "q" (Tools.toBase64 wrapper)
-  return toJson (String.intercalate "\n" ["mkdir -p " ++ mkdir,
+  return toJson (String.intercalate "\n" ["mkdir -p " ++ mkdir ++ " " ++ mkWork,
     "__running=$(ls " ++ ls ++ "/*.running 2>/dev/null | wc -l)",
     "if [ \"$__running\" -ge " ++ max ++ " ]; then echo \"background job limit reached (" ++ max ++ " concurrent)\" >&2; exit 1; fi",
     "cat " ++ boot ++ " > " ++ running1 ++ " 2>/dev/null || : > " ++ running2,

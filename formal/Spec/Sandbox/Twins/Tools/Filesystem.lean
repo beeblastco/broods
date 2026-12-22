@@ -339,7 +339,10 @@ def isFatalSandboxSetupError (value : String) : Bool :=
 def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
   let stdout := text (field result "stdout")
   let stderr := text (field result "stderr")
-  let output := stdout ++ stderr
+  let notice := field result "notice"
+  let told := if truthy notice
+    then s!"Before this command, writes to this workspace were lost: {text (field notice "text")}\n" else ""
+  let output := told ++ stdout ++ stderr
   let separator := if output == "" || isSuffix output "\n" then "" else "\n"
   if truthy (field result "timedOut") then
     jsThrow s!"{output}{separator}[timed out after {text timeoutSeconds}s, the per-call limit; any output past it is lost]"

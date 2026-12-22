@@ -1,3 +1,4 @@
+import { sessionStdout } from "../../../../apps/core/tests/helpers/byeol.ts";
 import {
   afterAll,
   afterEach,
@@ -100,6 +101,9 @@ function fakeFetch(): typeof fetch {
       }
       const sent = typeof init?.body === "string" ? init.body : "";
       const mounted = sent.includes("mountpoint -q ");
+      const ended = sessionStdout(sent);
+      if (ended)
+        return Response.json({ ...execBody, exit_code: 0, stdout: ended });
       const body = mounted
         ? { ...execBody, ok: mountLive, exit_code: mountLive ? 0 : 1 }
         : execBody;

@@ -12,7 +12,10 @@ import type { DaytonaSandboxExecutor as Executor } from "../../../../apps/core/s
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
 import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
-import { startFakeByeol } from "../../../../apps/core/tests/helpers/byeol.ts";
+import {
+  sessionStdout,
+  startFakeByeol,
+} from "../../../../apps/core/tests/helpers/byeol.ts";
 
 interface Reply {
   exitCode: number;
@@ -79,7 +82,10 @@ function box(id: string, state = "started"): FakeDaytona {
     process: {
       run: async (...args: unknown[]): Promise<Ran> => {
         commands.push(args);
-        const reply = replies.shift() ?? { exitCode: 0, output: "ok\n" };
+        const reply = replies.shift() ?? {
+          exitCode: 0,
+          output: sessionStdout(String(args[0])) || "ok\n",
+        };
         const output = reply.output ?? "";
 
         return {
@@ -489,9 +495,8 @@ describe("daytona run", () => {
       expect(creates[0]).toMatchObject({
         networkPolicy: { blockAll: true, allowCidrs: ["127.0.0.1/32"] },
       });
-      const [setup, mount, command] = commands;
-      expect(String(setup?.[0])).toContain("sudo mkdir -p '/mnt/workspaces'");
-      expect(String(mount?.[0])).toContain("byeol mount --server");
+      const [mount, command] = commands;
+      expect(String(mount?.[0])).toContain("byeol session up --json --server");
       expect(JSON.stringify(mount?.[1])).toContain("BYEOL_TOKEN");
       expect(JSON.stringify(command)).not.toContain("BYEOL_TOKEN");
       expect(byeol.disks.has("ns-1")).toBe(true);
@@ -501,9 +506,16 @@ describe("daytona run", () => {
     }
   });
 
-  test("a mount that fails names Daytona's output", async (): Promise<void> => {
+  test("a mount that fails says why", async (): Promise<void> => {
     const byeol = startFakeByeol();
-    replies = [{ exitCode: 0 }, { exitCode: 1, output: "no fusermount3" }];
+    replies = [
+      {
+        exitCode: 7,
+        output: sessionStdout("exec byeol session up x", {
+          error: "no fusermount3",
+        }),
+      },
+    ];
     try {
       await expect(
         new DaytonaSandboxExecutor(config({ persistent: false })).run({
@@ -512,7 +524,7 @@ describe("daytona run", () => {
           timeoutSeconds: 30,
           outputLimitBytes: 1024,
         }),
-      ).rejects.toThrow("Daytona workspace mount failed\nno fusermount3");
+      ).rejects.toThrow("nothing was run: /ws: no fusermount3");
       expect(deletes).toHaveLength(1);
     } finally {
       byeol.stop();
@@ -520,7 +532,7 @@ describe("daytona run", () => {
     }
   });
 
-  test("names the setup command that failed", async (): Promise<void> => {
+  test("an image without byeol session says so", async (): Promise<void> => {
     const byeol = startFakeByeol();
     replies = [{ exitCode: 1, output: "denied" }];
     try {
@@ -531,7 +543,7 @@ describe("daytona run", () => {
           timeoutSeconds: 30,
           outputLimitBytes: 1024,
         }),
-      ).rejects.toThrow("Daytona setup command failed");
+      ).rejects.toThrow("put a current byeol");
       expect(deletes).toHaveLength(1);
     } finally {
       byeol.stop();

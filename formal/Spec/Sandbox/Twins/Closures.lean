@@ -74,10 +74,11 @@ private def trimText (text : String) : String := text.trimAscii.toString
 /-- `JSON.stringify` of a string. -/
 private def quoteJson (text : String) : String := (toJson text).compress
 
-/-- `` `${r.stderr}${r.stdout}`.trim() || fallback ``, the text of a failed run. -/
-private def failureText (result : Json) (fallback : String) : String :=
-  let output := trimText (textOr (get result "stderr") ++ textOr (get result "stdout"))
-  if output == "" then fallback else output
+/-- `` `${notice}${r.stderr}${r.stdout}`.trim() || fallback ``, the text of a failed run. -/
+private def failureText (result : Json) (fallback : String) : Prog String := do
+  let notice := textOr (← Prog.effect "tellNotice" [result])
+  let output := trimText (notice ++ textOr (get result "stderr") ++ textOr (get result "stdout"))
+  return if output == "" then fallback else output
 
 /-- `runSandbox` with the metadata `sandboxRunMetadata` gives for this workspace. -/
 private def runWithMetadata (runner : Json) (context ws : Json) (code : String) : Prog Json := do
@@ -333,8 +334,8 @@ private def globExecute (call : Json) : Prog Json := do
     let code ← Prog.effect "globScript" [patternB64, rootB64]
     let result ← runWithMetadata runner context ws (render code)
     if !truthy (get result "ok") then
-      return ← toolError (failureText result "Error: glob failed")
-    pure (get result "stdout"))
+      return ← toolError (← failureText result "Error: glob failed")
+    return toJson (textOr (← Prog.effect "tellNotice" [result]) ++ textOr (get result "stdout")))
 
 /-! ## async-status.tool.ts -/
 
@@ -498,7 +499,7 @@ private def positiveOr (value : Json) (fallback : Int) : Prog Int :=
 
 /-- `readTool/execute`: numbered lines of one file, from storage or through the sandbox. -/
 private def withNotice (result : Json) (stdout : String) : Prog Json := do
-  return toJson (textOr (← Prog.effect "remountNotice" [get result "stderr"]) ++ stdout)
+  return toJson (textOr (← Prog.effect "tellNotice" [result]) ++ stdout)
 
 private def readExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
@@ -523,7 +524,7 @@ private def readExecute (call : Json) : Prog Json := do
       s!"sed -n '{start},{last}p' {render quotedPath} | nl -ba -v {start}"
     let result ← runWithMetadata runner context ws code
     if !truthy (get result "ok") then
-      return ← toolError (failureText result "Error: read failed")
+      return ← toolError (← failureText result "Error: read failed")
     withNotice result (render (get result "stdout")))
 
 /-- `searchCommand`'s count filter: drops lines that are `0` or end in `:0`. -/
@@ -547,14 +548,16 @@ private def grepExecute (call : Json) : Prog Json := do
     let result ← Prog.effect "runSandbox"
       [get ws "sandbox", get ws "namespace", code, runOptions context metadata]
     if get result "exitCode" == toJson (1 : Nat) then
+      let notice := trimText (textOr (← Prog.effect "tellNotice" [result]))
       let stderr := trimText (textOr (get result "stderr"))
-      return ← pure (toJson ("\n".intercalate (["No matches found", stderr].filter fun part => part != "")))
+      return ← pure (toJson ("\n".intercalate ([notice, "No matches found", stderr].filter fun part => part != "")))
     if !truthy (get result "ok") then
-      return ← toolError (failureText result "Error: grep failed")
+      return ← toolError (← failureText result "Error: grep failed")
     let stdout := textOr (get result "stdout")
     let output := if get input "output_mode" == toJson "count" then dropZeroCounts stdout else stdout
     let trimmed := trimText output
-    pure (toJson (if trimmed == "" then "No matches found" else trimmed)))
+    let notice := textOr (← Prog.effect "tellNotice" [result])
+    pure (toJson (notice ++ if trimmed == "" then "No matches found" else trimmed)))
 
 /-- `writeTool/execute`: writes on Byeol from core, or base64 content through the sandbox. -/
 private def writeExecute (call : Json) : Prog Json := do
@@ -580,7 +583,7 @@ private def writeExecute (call : Json) : Prog Json := do
     let result ← Prog.effect "runSandbox"
       [sandbox, get ws "namespace", toJson code, runOptions context metadata]
     if !truthy (get result "ok") then
-      return ← toolError (failureText result "Error: write failed")
+      return ← toolError (← failureText result "Error: write failed")
     withNotice result (trimText (textOr (get result "stdout"))))
 
 /-- `writeScript`: the content lands in a temp file beside the target, is checked whole and synced,
@@ -628,7 +631,7 @@ private def editExecute (call : Json) : Prog Json := do
     let result ← Prog.effect "runSandbox"
       [sandbox, get ws "namespace", code, runOptions context metadata]
     if !truthy (get result "ok") then
-      return ← toolError (failureText result "Error: edit failed")
+      return ← toolError (← failureText result "Error: edit failed")
     withNotice result (trimText (textOr (get result "stdout"))))
 
 /-! ## computer.tool.ts -/
