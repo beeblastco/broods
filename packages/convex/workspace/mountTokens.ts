@@ -49,11 +49,8 @@ export const create = internalMutation({
   returns: mountTokenView,
   handler: async (ctx, args): Promise<MountTokenView> => {
     const { actor, now, ...fields } = args;
-    const rows = await tokenRows(ctx, args.accountId, args.workspaceId);
-    if (
-      rows.filter((row) => statusOf(row, now) === "active").length >=
-      MAX_LIVE_TOKENS
-    )
+    const live = await unexpiredRows(ctx, args, undefined, now);
+    if (live.length >= MAX_LIVE_TOKENS)
       throw new ClientError(
         `At most ${MAX_LIVE_TOKENS} live mount tokens per workspace; revoke one first`,
         "conflict",
@@ -89,9 +86,19 @@ export const list = internalQuery({
   },
   returns: v.array(mountTokenView),
   handler: async (ctx, args): Promise<MountTokenView[]> => {
-    const rows = await tokenRows(ctx, args.accountId, args.workspaceId);
+    const recent = await ctx.db
+      .query("workspaceMountTokens")
+      .withIndex("by_accountId_and_workspaceId", (q) =>
+        q.eq("accountId", args.accountId).eq("workspaceId", args.workspaceId),
+      )
+      .order("desc")
+      .take(LIST_LIMIT);
+    const listed = new Set(recent.map((row) => row._id));
+    const live = await unexpiredRows(ctx, args, undefined, args.now);
 
-    return rows.map((row) => view(row, args.now));
+    return [...recent, ...live.filter((row) => !listed.has(row._id))].map(
+      (row) => view(row, args.now),
+    );
   },
 });
 
@@ -136,17 +143,15 @@ export const revoke = internalMutation({
   },
 });
 
-/** Sets `revokedAt` on the workspace's tokens that have `from` there: its delete ends them all. */
+/** Sets `revokedAt` on the live tokens that have `from` there: a workspace delete ends them all. */
 export async function markMountTokensRevoked(
   ctx: MutationCtx,
   workspace: Pick<Doc<"workspaceMountTokens">, "accountId" | "workspaceId">,
   revokedAt: number | undefined,
   from?: number,
 ): Promise<void> {
-  const { accountId, workspaceId } = workspace;
-  for (const row of await tokenRows(ctx, accountId, workspaceId))
-    if (row.revokedAt === from)
-      await ctx.db.patch(row._id, { revokedAt: revokedAt });
+  for (const row of await unexpiredRows(ctx, workspace, from, revokedAt ?? 0))
+    await ctx.db.patch(row._id, { revokedAt: revokedAt });
 }
 
 async function ownToken(
@@ -162,20 +167,6 @@ async function ownToken(
     : null;
 }
 
-async function tokenRows(
-  ctx: Pick<QueryCtx, "db">,
-  accountId: Doc<"workspaceMountTokens">["accountId"],
-  workspaceId: Doc<"workspaceMountTokens">["workspaceId"],
-): Promise<Doc<"workspaceMountTokens">[]> {
-  return await ctx.db
-    .query("workspaceMountTokens")
-    .withIndex("by_accountId_and_workspaceId", (q) =>
-      q.eq("accountId", accountId).eq("workspaceId", workspaceId),
-    )
-    .order("desc")
-    .take(LIST_LIMIT);
-}
-
 function statusOf(
   row: Doc<"workspaceMountTokens">,
   now: number,
@@ -183,6 +174,27 @@ function statusOf(
   if (row.revokedAt !== undefined) return "revoked";
 
   return row.expiresAt <= now ? "expired" : "active";
+}
+
+// At most MAX_LIVE_TOKENS: only live ones are ever marked revoked at one same time.
+async function unexpiredRows(
+  ctx: Pick<QueryCtx, "db">,
+  workspace: Pick<Doc<"workspaceMountTokens">, "accountId" | "workspaceId">,
+  revokedAt: number | undefined,
+  now: number,
+): Promise<Doc<"workspaceMountTokens">[]> {
+  return await ctx.db
+    .query("workspaceMountTokens")
+    .withIndex(
+      "by_accountId_and_workspaceId_and_revokedAt_and_expiresAt",
+      (q) =>
+        q
+          .eq("accountId", workspace.accountId)
+          .eq("workspaceId", workspace.workspaceId)
+          .eq("revokedAt", revokedAt)
+          .gt("expiresAt", now),
+    )
+    .collect();
 }
 
 function view(row: Doc<"workspaceMountTokens">, now: number): MountTokenView {

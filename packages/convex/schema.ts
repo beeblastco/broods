@@ -1848,10 +1848,14 @@ export default defineSchema({
     .index("by_tokenHash", ["tokenHash"])
     .index("by_accountId", ["accountId"])
     .index("by_expiresAt", ["expiresAt"]),
-  workspaceMountTokens: defineTable(workspaceMountTokensFields).index(
-    "by_accountId_and_workspaceId",
-    ["accountId", "workspaceId"],
-  ),
+  workspaceMountTokens: defineTable(workspaceMountTokensFields)
+    .index("by_accountId_and_workspaceId", ["accountId", "workspaceId"])
+    .index("by_accountId_and_workspaceId_and_revokedAt_and_expiresAt", [
+      "accountId",
+      "workspaceId",
+      "revokedAt",
+      "expiresAt",
+    ]),
   uploadGrants: defineTable(uploadGrantsFields)
     .index("by_accountId_and_expiresAt", ["accountId", "expiresAt"])
     .index("by_expiresAt", ["expiresAt"]),
