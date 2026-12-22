@@ -49,8 +49,12 @@ export async function workspaceRevoke(context: VerifyContext): Promise<void> {
     const lateMs = await seenIn(
       async () => (await files.read(disk, "after.txt")) !== null,
     );
-    const old = mountDisk(context.byeol, disk, stale, before - 1);
-    const renewed = mountDisk(context.byeol, disk, fresh, before);
+    const old = mountDisk(context.byeol, disk, stale, {
+      issuedAt: before - 1,
+    });
+    const renewed = mountDisk(context.byeol, disk, fresh, {
+      issuedAt: before,
+    });
     assertStep(
       `once the grace after a revoke passes, a live mount's writes no longer reach the disk and its token is refused, while a token issued since mounts (shipped before in ${shippedMs} ms)`,
       mount.ok &&

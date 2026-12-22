@@ -3,8 +3,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { byeolMountScript } from "../../../apps/core/src/harness/sandbox/byeol-mount.ts";
-import { shellQuote } from "../../../apps/core/src/harness/sandbox/utils.ts";
 import { startBroodsCli } from "../cli.ts";
 import {
   assertStep,
@@ -166,13 +164,12 @@ function mountWithToken(
   mountPath: string,
 ): { ok: boolean; detail: string } {
   const result = spawnSync(
-    "bash",
-    ["-c", byeolMountScript(shellQuote(mountPath), server)],
+    bin,
+    ["session", "up", "--server", server, mountPath],
     {
       encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${join(bin, "..")}:${process.env.PATH}`,
         BYEOL_TOKEN: token,
       },
     },

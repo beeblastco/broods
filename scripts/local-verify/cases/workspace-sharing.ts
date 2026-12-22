@@ -3,13 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { mintByeolToken } from "../../../apps/core/src/harness/sandbox/byeol-mount.ts";
 import {
-  byeolDrainScript,
-  byeolMountScript,
-  mintByeolToken,
-} from "../../../apps/core/src/harness/sandbox/byeol-mount.ts";
+  endSessions,
+  type SandboxSessions,
+  type WorkspaceNotice,
+} from "../../../apps/core/src/harness/sandbox/byeol-session.ts";
 import { editScript } from "../../../apps/core/src/harness/tools/edit.tool.ts";
-import { shellQuote } from "../../../apps/core/src/harness/sandbox/utils.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
 import { signUserToken } from "../../../packages/broods/src/user-token.ts";
@@ -258,27 +258,21 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     await editsKeepApiWrites(byeol, userDisk, machineMount);
     await appendsFromTwoMountsAllLand(byeol, userDisk, scratch, mounts);
 
-    const drained = join(scratch, "drained");
+    const drained = join(scratch, "vm", "drained");
     mounts.push(drained);
     const drainMount = mountDisk(byeol, userDisk, drained);
     writeFileSync(join(drained, "saved.txt"), "saved\n");
-    const drain = spawnSync(
-      "sh",
-      ["-c", byeolDrainScript(shellQuote(drained))],
-      {
-        encoding: "utf8",
-      },
-    );
+    const drain = await endSessions(hostSessions(byeol, dirname(drained)));
     const savedOnServer = await admin.read(userDisk, "saved.txt");
     assertStep(
       "the drain an ephemeral sandbox runs ships a write made just before it and stops the mount",
       drainMount.ok &&
-        drain.status === 0 &&
+        drain.exitCode === 0 &&
         savedOnServer === "saved\n" &&
         !mounted(drained),
       JSON.stringify({
         mount: drainMount.detail,
-        drain: `${drain.status} ${drain.stderr}`,
+        drain: drain,
         savedOnServer: savedOnServer,
       }),
     );
@@ -479,8 +473,8 @@ async function appendsFromTwoMountsAllLand(
   const headers = { Authorization: `Bearer ${byeol.adminSecret}` };
   const diskUrl = `${byeol.url}/v1/disks/${appendDisk}`;
   await fetch(`${diskUrl}?mode=511`, { method: "PUT", headers: headers });
-  const early = join(scratch, "early");
-  const late = join(scratch, "late");
+  const early = join(scratch, "appends", "early");
+  const late = join(scratch, "appends", "late");
   mounts.push(early, late);
   const first = mountDisk(byeol, appendDisk, early);
   const lines = (tag: string, count: number, nap: string): string =>
@@ -492,8 +486,7 @@ async function appendsFromTwoMountsAllLand(
   await Bun.sleep(150);
   const second = mountDisk(byeol, appendDisk, late);
   await Promise.all([running, runIn(late, lines("late", 300, ":"))]);
-  for (const mount of [early, late])
-    await runIn(scratch, byeolDrainScript(shellQuote(mount)));
+  await endSessions(hostSessions(byeol, dirname(early)));
   const text = (await adminClient(byeol).read(appendDisk, "log.txt")) ?? "";
   const count = (tag: string): number => text.split(`${tag}-`).length - 1;
   await fetch(`${diskUrl}?purge=1`, { method: "DELETE", headers: headers });
@@ -552,37 +545,79 @@ export function byeolMountTable(): string[] {
     .filter((line) => line.includes("byeol"));
 }
 
-// The script core puts before a sandbox command, run here with a token for `disk`.
+/** Runs core's session commands on this host, for the mounts under `root`. */
+export function hostSessions(
+  byeol: Byeol,
+  root: string,
+  extraEnv: Record<string, string> = {},
+): SandboxSessions {
+  return {
+    root: root,
+    shell: (script, env) =>
+      new Promise((resolve): void => {
+        const child = spawn("bash", ["-c", script], {
+          env: {
+            ...process.env,
+            PATH: `${dirname(byeol.bin)}:${process.env.PATH}`,
+            ...extraEnv,
+            ...env,
+          },
+        });
+        const output = { stdout: "", stderr: "" };
+        for (const name of ["stdout", "stderr"] as const)
+          child[name].on("data", (chunk: Buffer): void => {
+            output[name] += chunk.toString();
+          });
+        child.on("close", (code): void =>
+          resolve({ exitCode: code, ...output }),
+        );
+      }),
+  };
+}
+
+/** What core runs before a sandbox command, here with a token for `disk`. */
 export function mountDisk(
   byeol: Byeol,
   disk: string,
   mountPath: string,
-  issuedAt?: number,
-): { ok: boolean; detail: string } {
+  options: { ack?: number; issuedAt?: number; sub?: string } = {},
+): { ok: boolean; detail: string; notice?: { id: number; text: string } } {
   const now = Math.floor(Date.now() / 1000);
   const result = spawnSync(
-    "bash",
-    ["-c", byeolMountScript(shellQuote(mountPath), byeol.mountAddress)],
+    byeol.bin,
+    [
+      "session",
+      "up",
+      "--json",
+      "--server",
+      byeol.mountAddress,
+      ...(options.ack ? ["--ack", String(options.ack)] : []),
+      mountPath,
+    ],
     {
       encoding: "utf8",
       timeout: MOUNT_TIMEOUT_MS,
       env: {
         ...process.env,
-        PATH: `${dirname(byeol.bin)}:${process.env.PATH}`,
         BYEOL_TOKEN: mintByeolToken(byeol.tokenSecret, {
           aud: "mount",
           disk: disk,
           exp: now + 3600,
-          iat: issuedAt ?? now,
+          iat: options.issuedAt ?? now,
           write: true,
+          ...(options.sub ? { sub: options.sub } : {}),
         }),
       },
     },
   );
+  const notice = result.stdout
+    ? (JSON.parse(result.stdout) as { notice: null | WorkspaceNotice }).notice
+    : null;
 
   return {
     ok: result.status === 0 && mounted(mountPath),
-    detail: `${result.status} ${result.stderr}`,
+    detail: `${result.status} ${result.stdout} ${result.stderr}`,
+    ...(notice ? { notice: notice } : {}),
   };
 }
 

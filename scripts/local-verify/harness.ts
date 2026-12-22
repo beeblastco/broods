@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import type { BroodsAccountClient } from "../../packages/broods/src/account.ts";
 import { runMachineDaemon } from "../../packages/broods/src/cli/machine.ts";
@@ -503,22 +504,11 @@ export function mountsUnder(root: string): string[] {
 }
 
 export function unmountWorkspace(mountPath: string): void {
+  const state = join(dirname(mountPath), `.${basename(mountPath)}.byeol`);
   spawnSync("fusermount3", ["-u", mountPath]);
-  spawnSync("sh", [
-    "-c",
-    'p=$(cat "$1.pid" 2>/dev/null); n=0; while [ -n "$p" ] && kill -0 "$p" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.1; n=$((n + 1)); done',
-    "sh",
-    mountPath,
-  ]);
+  // The mount holds this lock until everything is sent and it is gone.
+  spawnSync("flock", ["-w", "5", join(state, "alive"), "true"]);
   if (spawnSync("mountpoint", ["-q", mountPath]).status === 0) return;
-  for (const suffix of [
-    "",
-    ".lock",
-    ".log",
-    ".pid",
-    ".cache",
-    ".token",
-    ".token-sub",
-  ])
-    rmSync(`${mountPath}${suffix}`, { recursive: true, force: true });
+  for (const path of [mountPath, state])
+    rmSync(path, { recursive: true, force: true });
 }
