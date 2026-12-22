@@ -203,7 +203,7 @@ The daemon starts a server on its first call and keeps it running. The platform 
 
 ## Limits
 
-- A [workspace](../workspaces.md) mounts on a computer that has the `byeol` binary and FUSE (Linux), at `~/.broods/workspaces/<disk>`, and the file tools work in it. The mount stays until you unmount it (`fusermount3 -u ~/.broods/workspaces/<disk>`).
+- A [workspace](../workspaces.md) mounts on a computer that has the `byeol` binary and FUSE (Linux), at `~/.broods/workspaces/<disk>`, and the file tools work in it. The mount stays until you end it with `byeol session down ~/.broods/workspaces/<disk>`, which saves everything first.
 - No background jobs, snapshots, suspend or resume.
 - The dashboard lists a connected computer under Sandboxes, Instances. Its detail panel shows the connection state, whether it is a terminal session or a registered computer, the stages and agents it serves, host, size, what it serves, connect, last seen and disconnect times, and the commands to run on that computer. The size is the CPU count, memory and home disk the daemon reports when it connects; a daemon from an older CLI reports none, and the size shows `?` until you update and restart it. It has no image, trace or lifecycle controls.
 

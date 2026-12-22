@@ -2792,7 +2792,10 @@ paths:
           {
             description: Reservation does not belong to this account or sandbox config,
           }
-        "409": { description: Provider does not support suspend }
+        "409":
+          {
+            description: "Provider does not support suspend, or a command still runs in the sandbox after 30 s",
+          }
 
   /v1/sandboxes/{sandboxId}/resume:
     post:
