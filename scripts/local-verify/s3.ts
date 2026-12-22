@@ -69,7 +69,12 @@ export async function ensureBucket(
   bucket: string,
   options: { public?: boolean } = {},
 ): Promise<void> {
-  const made = await s3Request(store, "PUT", `/${bucket}`);
+  let made = await s3Request(store, "PUT", `/${bucket}`);
+  // MinIO says it is ready a moment before it takes requests.
+  for (let tries = 0; made.status === 503 && tries < 50; tries++) {
+    await Bun.sleep(100);
+    made = await s3Request(store, "PUT", `/${bucket}`);
+  }
   if (!made.ok && made.status !== 409)
     throw new Error(
       `create bucket ${bucket}: ${made.status} ${await made.text()}`,
