@@ -27,7 +27,8 @@ const UNSAVED_GIVE_UP_MS = 60 * 60 * 1000;
 /**
  * Deletes a sandbox once what its mounts hold is saved. `open`, asked once no command can start it,
  * answers nothing when it does not run. Throws `WorkspaceUnsavedError` and deletes nothing while a
- * retry could still save the writes; lost ones leave an audit event and a notice.
+ * retry could still save the writes; lost ones leave an audit event and a notice. With `waits` a
+ * running command is not stopped, and one that goes on refuses the delete as a conflict.
  */
 export async function deleteSaved(
   request: SandboxReleaseRequest,
@@ -36,6 +37,7 @@ export async function deleteSaved(
   ownerId: string | undefined,
   open: () => Promise<SandboxSessions | undefined>,
   remove: () => Promise<void>,
+  waits = false,
 ): Promise<void> {
   const key = sandboxReservationKey(request);
   if (request.discard || !key) return await remove();
@@ -49,10 +51,12 @@ export async function deleteSaved(
         );
       await remove();
     },
-    async (): Promise<void> => {
-      const sessions = await open();
-      if (sessions) await endSessions(sessions);
-    },
+    waits
+      ? undefined
+      : async (): Promise<void> => {
+          const sessions = await open();
+          if (sessions) await endSessions(sessions);
+        },
   );
 }
 

@@ -114,7 +114,6 @@ import {
   sandboxReservationKey,
   shellQuote,
   truncateText,
-  WorkspaceUnsavedError,
 } from "./utils.ts";
 
 const MICROVM_PROXY_PORT = 8080;
@@ -1851,7 +1850,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  // Ends a VM on another image. False for one that cannot save its writes: it serves on.
+  // Ends a VM on another image. False for one that cannot save its writes, or whose command goes
+  // on: it serves on.
   async #replaced(
     { externalId: microvmId, mountRoot, mountSub }: SandboxReservationRecord,
     reservationKey: string,
@@ -1871,12 +1871,13 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         async (): Promise<void> => {
           await this.#terminate(microvmId);
         },
+        true,
       );
 
       return true;
     } catch (error) {
-      if (!(error instanceof WorkspaceUnsavedError)) throw error;
-      logWarn("MicroVM on an old image kept: its workspace is not saved", {
+      if (!(error instanceof ClientError)) throw error;
+      logWarn("MicroVM on an old image kept", {
         microvmId: microvmId,
         error: error.message,
       });

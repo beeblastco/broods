@@ -54,6 +54,7 @@ import type {
   SandboxReservationRef,
   SandboxExecutorConfig,
   SandboxRunRequest,
+  SandboxRunResult,
 } from "../src/harness/sandbox/types.ts";
 import type {
   removeSandboxInstance,
@@ -1424,6 +1425,64 @@ describe("createSandboxExecutor", () => {
       "arn:aws:lambda:us-east-1:123456789012:microvm-image:sandbox-obscura",
     );
   });
+
+  it.each([
+    ["ends", true],
+    ["does not end in time", false],
+  ])(
+    "an image change waits for a running command, which %s",
+    async (_name, ends) => {
+      jest.useFakeTimers();
+      const ns = microvmNamespace();
+      storedSandboxExternalId = "microvm-1";
+      storedMounts = { ...WORKSPACE_MOUNTS };
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const events: string[] = [];
+      const answer = microvmFetchMock.getMockImplementation()!;
+      const started = Promise.withResolvers<void>();
+      const command = Promise.withResolvers<void>();
+      microvmFetchMock.mockImplementation(async (url, init) => {
+        if (url.endsWith("/workspace/end")) events.push("end");
+        if (init?.body?.includes("echo long")) {
+          started.resolve();
+          await command.promise;
+          events.push("command ended");
+        }
+
+        return await answer(url, init);
+      });
+      const run = (code: string, image?: string): Promise<SandboxRunResult> =>
+        createSandboxExecutor({
+          provider: "lambda",
+          persistent: true,
+          image: image,
+        }).run({
+          code: code,
+          namespace: ns,
+          timeoutSeconds: 600,
+          outputLimitBytes: 4096,
+        });
+      try {
+        const long = run("echo long");
+        await started.promise;
+        if (ends) setTimeout(() => command.resolve(), 5_000);
+        const next = await settleOnFakeClock(run("echo next", "obscura"));
+        command.resolve();
+
+        expect([(await long).ok, next.ok]).toEqual([true, true]);
+      } finally {
+        microvmFetchMock.mockImplementation(answer);
+      }
+
+      expect(events).toEqual(
+        ends ? ["command ended", "end"] : ["command ended"],
+      );
+      const types = microvmSendMock.mock.calls.map(([sent]) => sent._type);
+      expect(types.includes("TerminateMicrovm")).toBe(ends);
+    },
+  );
 
   it("stops a suspended MicroVM on another image without resuming it", async () => {
     const ns = microvmNamespace();
