@@ -7732,6 +7732,7 @@ export declare const internal: {
       {
         accountId: Id<"accounts">;
         externalId: string;
+        mountSub?: string;
         provider:
           | "sandbox"
           | "lambda"
@@ -8085,6 +8086,7 @@ export declare const internal: {
           ownCredentials: boolean;
           sandboxConfigId?: Id<"sandboxConfigs">;
         } | null;
+        mountSub?: string;
       }
     >;
     getSandboxReservation: FunctionReference<
@@ -8121,7 +8123,12 @@ export declare const internal: {
           | "custom";
         reservationKey: string;
       },
-      { claimedAt: number; expiresAt: number; externalId: string } | null
+      {
+        claimedAt: number;
+        expiresAt: number;
+        externalId: string;
+        mountSub?: string;
+      } | null
     >;
     listAccountSandboxReservations: FunctionReference<
       "query",
@@ -8133,6 +8140,7 @@ export declare const internal: {
         page: Array<{
           accountId: Id<"accounts">;
           externalId: string;
+          mountSub?: string;
           provider:
             | "sandbox"
             | "lambda"
@@ -8194,6 +8202,7 @@ export declare const internal: {
       Array<{
         accountId: Id<"accounts">;
         externalId: string;
+        mountSub?: string;
         provider:
           | "sandbox"
           | "lambda"
@@ -8218,6 +8227,7 @@ export declare const internal: {
         page: Array<{
           accountId: Id<"accounts">;
           externalId: string;
+          mountSub?: string;
           provider:
             | "sandbox"
             | "lambda"

@@ -1336,6 +1336,8 @@ export const sandboxReservationsFields = {
   externalId: v.string(),
   expiresAt: v.number(),
   ttlSeconds: v.optional(v.number()),
+  // The session its Byeol mount tokens name, made before the machine had an id.
+  mountSub: v.optional(v.string()),
 };
 
 export const cronsFields = {

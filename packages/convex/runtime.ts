@@ -98,10 +98,12 @@ const sandboxReservationSummary = v.object({
   ...reservedSandboxValidator.fields,
   accountId: v.id("accounts"),
   ttlSeconds: v.optional(v.number()),
+  mountSub: v.optional(v.string()),
 });
 
 const sandboxReleaseTarget = v.object({
   externalId: v.union(v.string(), v.null()),
+  mountSub: v.optional(v.string()),
   instance: v.union(
     v.object({
       ownCredentials: v.boolean(),
@@ -1065,6 +1067,10 @@ export const getSandboxReleaseTarget = internalQuery({
 
     return {
       externalId: externalId,
+      mountSub:
+        reservation?.externalId === externalId
+          ? reservation.mountSub
+          : undefined,
       instance: instance
         ? {
             ownCredentials: instance.ownCredentials === true,
@@ -1080,6 +1086,7 @@ export const getSandboxReservationRecord = internalQuery({
   returns: v.union(
     v.object({
       externalId: v.string(),
+      mountSub: v.optional(v.string()),
       claimedAt: v.number(),
       expiresAt: v.number(),
     }),
@@ -1090,6 +1097,7 @@ export const getSandboxReservationRecord = internalQuery({
     args,
   ): Promise<{
     externalId: string;
+    mountSub?: string;
     claimedAt: number;
     expiresAt: number;
   } | null> => {
@@ -1105,6 +1113,7 @@ export const getSandboxReservationRecord = internalQuery({
 
     return {
       externalId: reservation.externalId,
+      mountSub: reservation.mountSub,
       // A reconnect only patches the row and a replacement re-inserts it: this is machine age.
       claimedAt: reservation._creationTime,
       expiresAt: reservation.expiresAt,
@@ -1131,6 +1140,7 @@ export const listExpiredSandboxReservations = internalQuery({
       reservationKey: row.reservationKey,
       externalId: row.externalId,
       ttlSeconds: row.ttlSeconds,
+      mountSub: row.mountSub,
     }));
   },
 });
@@ -1279,6 +1289,7 @@ export const claimSandboxReservation = internalMutation({
     externalId: v.string(),
     accountId: v.id("accounts"),
     ttlSeconds: v.optional(v.number()),
+    mountSub: v.optional(v.string()),
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
@@ -1302,6 +1313,7 @@ export const claimSandboxReservation = internalMutation({
       externalId: args.externalId,
       expiresAt: reservationExpiresAt(args.ttlSeconds),
       ttlSeconds: args.ttlSeconds,
+      mountSub: args.mountSub,
     });
 
     return true;

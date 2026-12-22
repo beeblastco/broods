@@ -398,13 +398,13 @@ sequenceDiagram
   VM->>B: byeol mount --token-file, token in a 0600 file
   E->>VM: check the mount, up to 30 s
   Note over E,VM: a failed check releases the reservation
-  loop later calls, at most every 6 h, never while idle
+  loop later calls, at most every 12 h, never while idle
     E->>VM: POST /workspace/token {token}
     VM->>VM: replace the token file, no remount
   end
 ```
 
-The payload carries `server` (`BYEOL_MOUNT_ADDRESS` without `tls://`), `tls`, `disk` and a write token for that one disk; core's Byeol secrets never enter the VM. The image writes the token to `/var/lib/byeol/<namespace>.token` (mode 0600, outside the workspace) and runs `byeol mount --token-file`, which reads the file on every reconnect and again shortly before its token expires. `/workspace/token` only replaces that file (write beside it, rename over it), so the live mount picks up the new token with no flush and no remount. Once `/run` was asked for a workspace, the image refuses a namespaced exec while the mount is down. Stateless runs skip the mount and work in `/tmp`. See [storage](storage.md).
+The payload carries `server` (`BYEOL_MOUNT_ADDRESS` without `tls://`), `tls`, `disk` and a write token for that one disk; core's Byeol secrets never enter the VM. The image writes the token to `/var/lib/byeol/<namespace>.token` (mode 0600, outside the workspace) and runs `byeol mount --token-file`, which reads the file on every reconnect and again shortly before its token expires. `/workspace/token` only replaces that file (write beside it, rename over it), so the live mount picks up the new token with no flush and no remount. Every token of one VM names the same session, kept on its reservation, so the live mount never moves to another one. Before a command in the workspace the image checks its mount. One that died it mounts again and says why in `remounted`, which core puts on top of the command's stderr, because what an earlier command had not synced may be lost. When it cannot, it answers 409 `workspace_unmounted` and runs nothing: core pushes a fresh token and tries once more, then releases the VM and runs the command on a new one. Stateless runs skip the mount and work in `/tmp`. See [storage](storage.md).
 
 ### Image, snapshots and network
 

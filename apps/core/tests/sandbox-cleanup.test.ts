@@ -1,5 +1,6 @@
 import * as realMicrovms from "@aws-sdk/client-lambda-microvms";
-import { afterAll, beforeEach, expect, it, mock } from "bun:test";
+import { afterAll, beforeEach, expect, it, mock, spyOn } from "bun:test";
+import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import type { SandboxReleaseTarget } from "../src/harness/sandbox/types.ts";
 import type { SandboxConfigRecord } from "../src/shared/domain/sandbox-config.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
@@ -24,6 +25,7 @@ const claimSandboxInstanceMock = mock(
     _externalId: string,
     _accountId: string | undefined,
     _ttlSeconds?: number,
+    _mountSub?: string,
   ): Promise<boolean> => true,
 );
 const deleteSandboxInstanceMock = mock(
@@ -190,6 +192,38 @@ it("keeps a machine reserved for the sweeper when a run took its key during a fa
     ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60],
   ]);
   expect(removeSandboxInstanceMock).not.toHaveBeenCalled();
+});
+
+it("a machine left to the sweeper loses its mount session, which its new key cannot name", async () => {
+  const revoke = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
+  e2bKillMock.mockImplementation(async () => {
+    throw new Error("connection reset");
+  });
+  claimSandboxInstanceMock.mockImplementationOnce(async () => false);
+  try {
+    await releaseExpiredSandboxes("acct-1", [
+      {
+        provider: "e2b",
+        reservationKey: "fs-a",
+        externalId: "sbx-a",
+        ttlSeconds: 3600,
+        mountSub: "session-a",
+      },
+    ]);
+
+    // Handed back with it first, so a run that reconnects keeps the same session.
+    expect(claimSandboxInstanceMock.mock.calls[0]).toEqual([
+      "e2b",
+      "fs-a",
+      "sbx-a",
+      "acct-1",
+      3600,
+      "session-a",
+    ]);
+    expect(revoke.mock.calls).toEqual([["fs-a", "session-a"]]);
+  } finally {
+    revoke.mockRestore();
+  }
 });
 
 it("adds no second reservation when a hand-back that threw had landed", async () => {

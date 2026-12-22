@@ -1027,10 +1027,25 @@ describe("runtime persistence", () => {
       reservationKey: `acct:${accountId}:workspace:one`,
       externalId: "sandbox-1",
       accountId: accountId,
+      mountSub: "session-1",
     };
     expect(
       await t.mutation(internal.runtime.claimSandboxReservation, args),
     ).toBe(true);
+    // Both the run that reconnects and the one that releases learn the mount session.
+    expect(
+      await t.query(internal.runtime.getSandboxReservationRecord, {
+        provider: args.provider,
+        reservationKey: args.reservationKey,
+      }),
+    ).toMatchObject({ externalId: "sandbox-1", mountSub: "session-1" });
+    expect(
+      await t.query(internal.runtime.getSandboxReleaseTarget, {
+        accountId: accountId,
+        provider: args.provider,
+        reservationKey: args.reservationKey,
+      }),
+    ).toMatchObject({ externalId: "sandbox-1", mountSub: "session-1" });
     expect(
       await t.mutation(internal.runtime.claimSandboxReservation, args),
     ).toBe(false);

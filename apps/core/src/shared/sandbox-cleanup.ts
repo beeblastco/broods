@@ -3,6 +3,7 @@ import {
   SANDBOX_PROVIDERS,
   STATELESS_SANDBOX_PROVIDERS,
 } from "@broods/convex/model/sandboxRules";
+import { revokeSandboxTokens } from "../harness/sandbox/byeol-mount.ts";
 import { providerExecutor } from "../harness/sandbox/index.ts";
 import {
   claimSandboxInstance,
@@ -34,6 +35,7 @@ const TEARDOWN_RETRY_SECONDS = 60;
 
 interface ReleaseOutcome {
   externalId: string;
+  mountSub?: string;
   released: boolean;
 }
 
@@ -75,6 +77,7 @@ export async function releaseExpiredSandboxes(
       configs,
       key,
       reservation.externalId,
+      reservation.mountSub,
     );
     if (!outcome?.released) {
       const handedBack = await claimSandboxInstance(
@@ -83,6 +86,7 @@ export async function releaseExpiredSandboxes(
         reservation.externalId,
         accountId,
         reservation.ttlSeconds,
+        reservation.mountSub,
       ).catch(() => false);
       if (!handedBack) {
         await keepForSweep(
@@ -90,6 +94,7 @@ export async function releaseExpiredSandboxes(
           reservation.provider,
           key,
           reservation.externalId,
+          reservation.mountSub,
         );
       }
       continue;
@@ -137,7 +142,13 @@ export async function releaseReservedSandboxes(
         accountId,
       ).catch(() => false);
       if (dropped && outcome && !outcome.released) {
-        await keepForSweep(accountId, provider, namespace, outcome.externalId);
+        await keepForSweep(
+          accountId,
+          provider,
+          namespace,
+          outcome.externalId,
+          outcome.mountSub,
+        );
       }
     }
     released += machines.length;
@@ -153,12 +164,14 @@ export async function releaseReservedSandboxes(
   return released;
 }
 
-// Reserves the machine under a key no run uses, so only the sweeper reaches it again.
+// Reserves the machine under a key no run uses, so only the sweeper reaches it again. That key
+// names no workspace, so its mount tokens are revoked here.
 async function keepForSweep(
   accountId: string,
   provider: SandboxProvider,
   key: string,
   externalId: string,
+  mountSub?: string,
 ): Promise<void> {
   try {
     // A hand-back that threw may still have landed, and then a run can reconnect to the machine.
@@ -170,6 +183,7 @@ async function keepForSweep(
       accountId,
       TEARDOWN_RETRY_SECONDS,
     );
+    await revokeSandboxTokens(key, mountSub ?? externalId);
   } catch (error) {
     logWarn("Unreleased sandbox left without a reservation", {
       provider: provider,
@@ -222,6 +236,7 @@ async function releaseOnProvider(
   records: SandboxConfigRecord[],
   namespace: string,
   expectedExternalId?: string,
+  reservedMountSub?: string,
 ): Promise<ReleaseOutcome | undefined | null> {
   const target = await getSandboxReleaseTarget(
     accountId,
@@ -241,6 +256,7 @@ async function releaseOnProvider(
   if (!target.externalId) {
     return undefined;
   }
+  const mountSub = reservedMountSub ?? target.mountSub;
   for (const config of releaseCandidates(provider, records, target.instance)) {
     try {
       const executor = providerExecutor(config);
@@ -248,6 +264,7 @@ async function releaseOnProvider(
       await executor.release({
         namespace: namespace,
         expectedExternalId: target.externalId,
+        ...(mountSub ? { mountSub: mountSub } : {}),
       });
 
       return { externalId: target.externalId, released: true };
@@ -260,7 +277,11 @@ async function releaseOnProvider(
     }
   }
 
-  return { externalId: target.externalId, released: false };
+  return {
+    externalId: target.externalId,
+    released: false,
+    ...(mountSub ? { mountSub: mountSub } : {}),
+  };
 }
 
 async function sandboxConfigs(

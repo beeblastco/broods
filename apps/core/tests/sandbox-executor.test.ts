@@ -6,6 +6,7 @@ import {
   it,
   jest,
   mock,
+  setSystemTime,
   spyOn,
 } from "bun:test";
 import {
@@ -15,6 +16,7 @@ import {
 } from "@daytona/sdk/v2";
 import { parseLogStream } from "../../lambda/sandbox-log-forwarder.mjs";
 import { drainInFlight } from "../src/shared/in-flight.ts";
+import type { SandboxExecResponse } from "../src/shared/domain/sandbox-config.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
@@ -170,6 +172,7 @@ function vercelCommandIncludes(text: string): boolean {
   });
 }
 let storedSandboxExternalId: string | null = null;
+let storedMountSub: string | undefined;
 const getSandboxExternalIdMock = mock(
   async (_provider: string, _key: string) => storedSandboxExternalId,
 );
@@ -177,14 +180,30 @@ const getSandboxReservationRecordMock = mock(
   async (
     _provider: string,
     _key: string,
-  ): Promise<{ externalId: string; claimedAt: number } | null> =>
+  ): Promise<{
+    externalId: string;
+    claimedAt: number;
+    mountSub?: string;
+  } | null> =>
     storedSandboxExternalId === null
       ? null
-      : { externalId: storedSandboxExternalId, claimedAt: Date.now() },
+      : {
+          externalId: storedSandboxExternalId,
+          claimedAt: Date.now(),
+          mountSub: storedMountSub,
+        },
 );
 const claimSandboxInstanceMock = mock(
-  async (_provider: string, _key: string, externalId: string) => {
+  async (
+    _provider: string,
+    _key: string,
+    externalId: string,
+    _accountId?: string,
+    _ttlSeconds?: number,
+    mountSub?: string,
+  ) => {
     storedSandboxExternalId = externalId;
+    storedMountSub = mountSub;
 
     return true;
   },
@@ -241,7 +260,7 @@ const stsSendMock = mock(async (_command: unknown) => ({
     SessionToken: "scoped-session-token",
   },
 }));
-let microvmExecPayload = {
+let microvmExecPayload: SandboxExecResponse = {
   ok: true,
   runtime: "bash",
   exit_code: 0,
@@ -560,6 +579,7 @@ beforeEach(() => {
   vercelUpdateMock.mockClear();
   vercelCreateMock.mockClear();
   vercelGetMock.mockClear();
+  storedMountSub = undefined;
   storedSandboxExternalId = null;
   getSandboxExternalIdMock.mockClear();
   getSandboxReservationRecordMock.mockClear();
@@ -1175,6 +1195,7 @@ describe("createSandboxExecutor", () => {
       "microvm-1",
       undefined,
       undefined,
+      undefined,
     );
 
     microvmExecPayload = {
@@ -1342,7 +1363,7 @@ describe("createSandboxExecutor", () => {
     await createSandboxExecutor({ provider: "lambda", persistent: true }).run(
       request,
     );
-    const lookups = getSandboxExternalIdMock.mock.calls.length;
+    const lookups = getSandboxReservationRecordMock.mock.calls.length;
     await createSandboxExecutor({
       provider: "lambda",
       persistent: true,
@@ -1350,7 +1371,7 @@ describe("createSandboxExecutor", () => {
     }).run(request);
 
     // The cached VM booted the default image: reconnect stops it before the new launch.
-    expect(getSandboxExternalIdMock.mock.calls.length).toBe(lookups + 1);
+    expect(getSandboxReservationRecordMock.mock.calls.length).toBe(lookups + 1);
     const types = microvmSendMock.mock.calls.map(
       (c) => (c[0] as { _type?: string })?._type,
     );
@@ -1854,6 +1875,7 @@ describe("createSandboxExecutor", () => {
   it("reuses one auth token across execs on the same MicroVM", async () => {
     const ns = microvmNamespace();
     storedSandboxExternalId = "microvm-token";
+    storedMountSub = "session-token";
     microvmGetResponses = [
       {
         microvmId: "microvm-token",
@@ -1887,7 +1909,7 @@ describe("createSandboxExecutor", () => {
     const types = microvmSendMock.mock.calls.map(
       (c) => (c[0] as { _type?: string })?._type,
     );
-    // Two execs plus the one-off mount assertion the create paid for.
+    // Two execs plus the mount token the reconnect pushed.
     expect(microvmFetchMock).toHaveBeenCalledTimes(3);
     expect(
       types.filter((type) => type === "CreateMicrovmAuthToken"),
@@ -1948,7 +1970,7 @@ describe("createSandboxExecutor", () => {
       request,
     );
     const controlPlaneCalls = microvmSendMock.mock.calls.length;
-    const lookups = getSandboxExternalIdMock.mock.calls.length;
+    const lookups = getSandboxReservationRecordMock.mock.calls.length;
     const posts = microvmFetchMock.mock.calls.length;
     await createSandboxExecutor({ provider: "lambda", persistent: true }).run(
       request,
@@ -1957,7 +1979,7 @@ describe("createSandboxExecutor", () => {
     // The cached call's only network operation is the POST that runs the code.
     expect(microvmFetchMock.mock.calls.length - posts).toBe(1);
     expect(microvmSendMock.mock.calls.length).toBe(controlPlaneCalls);
-    expect(getSandboxExternalIdMock.mock.calls.length).toBe(lookups);
+    expect(getSandboxReservationRecordMock.mock.calls.length).toBe(lookups);
     expect(lookups).toBe(1);
     expect(
       microvmSendMock.mock.calls.map(
@@ -2010,7 +2032,7 @@ describe("createSandboxExecutor", () => {
     const result = await settleOnFakeClock(executor.run(request));
 
     expect(result).toMatchObject({ ok: true, provider: "lambda" });
-    expect(getSandboxExternalIdMock).toHaveBeenCalledTimes(2);
+    expect(getSandboxReservationRecordMock).toHaveBeenCalledTimes(2);
     expect(posted.at(-1)).toContain("microvm-1");
   });
 
@@ -2072,7 +2094,7 @@ describe("createSandboxExecutor", () => {
     });
     await executor.postReserved(request);
 
-    expect(getSandboxExternalIdMock).toHaveBeenCalledTimes(1);
+    expect(getSandboxReservationRecordMock).toHaveBeenCalledTimes(1);
     expect(posts.map((post) => post.url)).toEqual([
       "https://microvm-1.lambda-microvm.us-east-1.on.aws/mcp",
       "https://microvm-1.lambda-microvm.us-east-1.on.aws/mcp",
@@ -2601,10 +2623,8 @@ describe("createSandboxExecutor", () => {
     expect(types).toContain("TerminateMicrovm");
     expect(deleteSandboxInstanceMock).toHaveBeenCalled();
     expect(storedSandboxExternalId).toBeNull();
-    // Both the VM's own session and the one its boot token named are revoked.
-    expect(revokeSpy.mock.calls.map((call) => call[1])).toEqual([
-      "microvm-1",
-      mountTargetSpy.mock.calls[0]?.[3] ?? "",
+    expect(revokeSpy.mock.calls).toEqual([
+      [ns, mountTargetSpy.mock.calls[0]![3]!],
     ]);
   });
 
@@ -2724,8 +2744,9 @@ describe("createSandboxExecutor", () => {
     ).rejects.toThrow("hook failed");
   });
 
-  it("pushes a fresh, bounded mount token to a reconnected MicroVM", async () => {
+  it("pushes a fresh, bounded mount token of the reserved session to a reconnected MicroVM", async () => {
     storedSandboxExternalId = "microvm-1";
+    storedMountSub = "session-1";
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
@@ -2745,11 +2766,54 @@ describe("createSandboxExecutor", () => {
       body: JSON.stringify({ token: MOUNT_TARGET.token }),
       signal: expect.any(AbortSignal),
     });
-    expect(mountTargetSpy.mock.calls.at(-1)?.[3]).toBe("microvm-1");
+    expect(mountTargetSpy.mock.calls.at(-1)?.[3]).toBe("session-1");
   });
 
-  it("swaps a new reserved MicroVM's boot token for one naming the VM, then revokes the boot one", async () => {
+  it("keeps one mount session for a reserved MicroVM's whole life and revokes it on release", async () => {
     const ns = microvmNamespace();
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const executor = createSandboxExecutor({
+      provider: "lambda",
+      persistent: true,
+    });
+    const request = {
+      code: "echo ok",
+      namespace: ns,
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    };
+
+    await executor.run(request);
+    // The live mount keeps its boot token: no push, and nothing of it is revoked.
+    const session = mountTargetSpy.mock.calls[0]![3]!;
+    expect(session).toMatch(/^[0-9a-f-]{36}$/);
+    expect(storedMountSub).toBe(session);
+    expect(mountTargetSpy).toHaveBeenCalledTimes(1);
+    expect(revokeSpy).not.toHaveBeenCalled();
+
+    setSystemTime(new Date(Date.now() + 13 * 60 * 60 * 1000));
+    try {
+      await executor.run(request);
+    } finally {
+      setSystemTime();
+    }
+    expect(mountTargetSpy.mock.calls.map((call) => call[3])).toEqual([
+      session,
+      session,
+    ]);
+
+    await executor.release({ namespace: ns });
+    expect(revokeSpy.mock.calls).toEqual([[ns, session]]);
+  });
+
+  it("revokes the mount session of a reserved MicroVM found gone", async () => {
+    const ns = microvmNamespace();
+    storedSandboxExternalId = "microvm-dead";
+    storedMountSub = "session-dead";
+    microvmGetResponses = [{ microvmId: "microvm-dead", state: "TERMINATED" }];
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
@@ -2762,50 +2826,106 @@ describe("createSandboxExecutor", () => {
       outputLimitBytes: 4096,
     });
 
-    const [boot, pushed] = mountTargetSpy.mock.calls.map((call) => call[3]);
-    expect(boot).toMatch(/^[0-9a-f-]{36}$/);
-    expect(pushed).toBe("microvm-1");
-    expect(
-      microvmFetchMock.mock.calls.some((call) =>
-        String(call[0]).endsWith("/workspace/token"),
-      ),
-    ).toBe(true);
-    expect(revokeSpy.mock.calls).toEqual([[ns, boot!]]);
+    expect(revokeSpy.mock.calls).toEqual([[ns, "session-dead"]]);
   });
 
-  it("releases a new reserved MicroVM whose mount refuses its own token, revoking the boot one", async () => {
-    const ns = microvmNamespace();
-    const {
-      createSandboxExecutor,
-    } = require("../src/harness/sandbox/index.ts");
-    const answer = microvmFetchMock.getMockImplementation()!;
-    microvmFetchMock.mockImplementation(
-      async (url: string, init?: RequestInit & { body?: string }) =>
-        url.endsWith("/workspace/token")
-          ? new Response("no", { status: 500 })
-          : await answer(url, init),
-    );
+  it.each([
+    { name: "takes a fresh token and runs", refusals: 1, launches: 1 },
+    { name: "is replaced and runs on the new one", refusals: 2, launches: 2 },
+  ])(
+    "a reserved MicroVM whose workspace died $name",
+    async ({ refusals, launches }) => {
+      const ns = microvmNamespace();
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const answer = microvmFetchMock.getMockImplementation()!;
+      const events: string[] = [];
+      let refused = 0;
+      microvmFetchMock.mockImplementation(
+        async (url: string, init?: RequestInit & { body?: string }) => {
+          if (url.endsWith("/workspace/token")) events.push("token");
+          const body = JSON.parse(init?.body ?? "{}") as {
+            code?: string;
+            namespace?: string;
+          };
+          if (body.code !== "echo ok") return await answer(url, init);
+          expect(body.namespace).toBeDefined();
+          if (refused++ < refusals) {
+            events.push("refused");
 
-    try {
-      await expect(
-        createSandboxExecutor({ provider: "lambda", persistent: true }).run({
+            return Response.json(
+              {
+                ok: false,
+                timed_out: false,
+                duration_ms: 0,
+                stdout: "",
+                stderr: "the mount ended",
+                error: "workspace_unmounted",
+              },
+              { status: 409 },
+            );
+          }
+          events.push("ran");
+
+          return await answer(url, init);
+        },
+      );
+
+      try {
+        const result = await createSandboxExecutor({
+          provider: "lambda",
+          persistent: true,
+        }).run({
           code: "echo ok",
           namespace: ns,
           workspaceRoot: "/mnt/workspaces",
           timeoutSeconds: 30,
           outputLimitBytes: 4096,
-        }),
-      ).rejects.toThrow("did not take its own token");
-    } finally {
-      microvmFetchMock.mockImplementation(answer);
-    }
+        });
+        expect(result.ok).toBe(true);
+      } finally {
+        microvmFetchMock.mockImplementation(answer);
+      }
 
-    const boot = mountTargetSpy.mock.calls[0]?.[3];
-    expect(storedSandboxExternalId).toBeNull();
-    expect(revokeSpy.mock.calls.map((call) => call[1])).toEqual([
-      "microvm-1",
-      boot!,
-    ]);
+      expect(events).toEqual(
+        launches === 1
+          ? ["refused", "token", "ran"]
+          : ["refused", "token", "refused", "ran"],
+      );
+      const types = microvmSendMock.mock.calls.map(
+        (c) => (c[0] as { _type?: string })?._type,
+      );
+      expect(types.filter((type) => type === "RunMicrovm")).toHaveLength(
+        launches,
+      );
+      expect(revokeSpy).toHaveBeenCalledTimes(launches - 1);
+    },
+  );
+
+  it("says so when the guest mounted the workspace again before the command", async () => {
+    microvmExecPayload = {
+      ...microvmExecPayload,
+      remounted: "killed by signal 9",
+    };
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    const result = await createSandboxExecutor({
+      provider: "lambda",
+      persistent: true,
+    }).run({
+      code: "echo ok",
+      namespace: microvmNamespace(),
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+
+    expect(result.stderr).toStartWith(
+      "The workspace was mounted again before this command (killed by signal 9)",
+    );
   });
 
   it("launches a detached background job in the persistent MicroVM and returns a jobId", async () => {

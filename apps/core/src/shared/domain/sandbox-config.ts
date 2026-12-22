@@ -50,9 +50,11 @@ export interface SandboxExecResponse {
   cpu_usec?: number;
   /** MicroVM only: vCPU-s and GB-s above the machine's baseline since boot. */
   burst?: { vcpu_seconds: number; gb_seconds: number };
+  /** MicroVM only: why the workspace mount had died; the guest mounted it again first. */
+  remounted?: string;
 }
 
 // Required, so a field added to the response fails the Worker's own `check`.
 export type SandboxExecAnswer = Required<
-  Omit<SandboxExecResponse, "burst" | "cpu_usec" | "runtime">
+  Omit<SandboxExecResponse, "burst" | "cpu_usec" | "remounted" | "runtime">
 >;

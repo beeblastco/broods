@@ -89,7 +89,12 @@ export function execRunResult(
   startedAt: number,
 ): SandboxRunResult {
   const stdout = truncateText(response.stdout, request.outputLimitBytes);
-  const stderr = truncateText(response.stderr, request.outputLimitBytes);
+  const stderr = truncateText(
+    response.remounted
+      ? `The workspace was mounted again before this command (${response.remounted}): what an earlier command wrote just before that may be lost.\n${response.stderr}`
+      : response.stderr,
+    request.outputLimitBytes,
+  );
 
   return {
     ok: response.ok,
@@ -313,6 +318,7 @@ function isExecResponse(value: object): value is SandboxExecResponse {
     [type: string, required: boolean]
   > = {
     ok: ["boolean", true],
+    remounted: ["string", false],
     runtime: ["string", false],
     exit_code: ["number", false],
     timed_out: ["boolean", true],

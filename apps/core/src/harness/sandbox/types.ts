@@ -146,15 +146,20 @@ export interface ReservedSandbox {
   reservationKey: string;
   externalId: string;
   ttlSeconds?: number;
+  /** The `sub` of its mount tokens when that is not `externalId`: a MicroVM's. */
+  mountSub?: string;
 }
 
 export interface SandboxReleaseTarget {
   externalId: string | null;
+  mountSub?: string;
   instance: { ownCredentials: boolean; sandboxConfigId?: string } | null;
 }
 
 export interface SandboxReleaseRequest extends SandboxReservationRef {
   expectedExternalId?: string;
+  /** Set when the reservation row that kept it is already gone. */
+  mountSub?: string;
 }
 
 export type SandboxSnapshotBuildState = "building" | "active" | "build_failed";
