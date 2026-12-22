@@ -41,6 +41,13 @@ const PLATFORM_ROLE_ARN_ENV_NAMES = [
 const ROLE_ARN_PATTERN = /^arn:[a-z-]+:iam::(\d+):role\/.+$/;
 const R2_HOSTNAME_PATTERN =
   /^([a-f0-9]{32})(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com$/;
+// A store's bucket and region end up in the URL Byeol calls, so neither may hold URL syntax.
+const BUCKET_PATTERNS = {
+  s3: /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/,
+  gcs: /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/,
+  azure: /^(?=.{3,63}$)[a-z0-9]+(?:-[a-z0-9]+)*$/,
+};
+const REGION_PATTERN = /^[a-z0-9-]{1,32}$/;
 const AZURE_ACCOUNT_PATTERN = /^[a-z0-9]{3,24}$/;
 // The auth types each provider takes; `anonymous` reads a public bucket of any of them.
 const PROVIDER_AUTH_TYPES = {
@@ -54,6 +61,8 @@ export const UPLOAD_ROUTE_PREFIX = "/v1/uploads/";
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
 // Byeol's default `--trash-days`: a deleted workspace can come back for this long.
 export const WORKSPACE_TRASH_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long after a workspace's delete its disks are first looked for again. */
+export const PURGE_FIRST_RETRY_MS = 60_000;
 export const WORKSPACE_STORAGE_PROVIDERS = ["s3", "gcs", "azure"] as const;
 
 const optionalString = z.optional(z.string());
@@ -400,6 +409,10 @@ export function normalizeUpdateWorkspaceConfigInput(
 export function workspaceStorageOwnAuth(
   storage: WorkspaceStorageConfig,
 ): WorkspaceStorageOwnAuth | undefined {
+  if (storage.region !== undefined && !REGION_PATTERN.test(storage.region))
+    throw new ClientError(
+      "config.storage.region must be 1 to 32 lowercase letters, digits and hyphens",
+    );
   if (storage.endpoint) {
     if (!storage.bucket) {
       throw new ClientError(
@@ -432,6 +445,10 @@ export function workspaceStorageOwnAuth(
       "config.storage.bucket must be a bucket you own; omit it to use the managed bucket",
     );
   }
+  if (!BUCKET_PATTERNS[storage.provider].test(storage.bucket))
+    throw new ClientError(
+      `config.storage.bucket must be a ${storage.provider === "azure" ? "container" : "bucket"} name as provider "${storage.provider}" allows it: lowercase letters, digits and hyphens, at least 3`,
+    );
   const allowed: readonly string[] = PROVIDER_AUTH_TYPES[storage.provider];
   const auth = storage.auth;
   if (!auth || auth.type === "managed" || !allowed.includes(auth.type)) {

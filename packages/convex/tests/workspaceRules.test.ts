@@ -227,7 +227,7 @@ describe("workspace config", () => {
       normalizeWorkspaceConfig({
         storage: {
           provider: "s3",
-          bucket: "b",
+          bucket: "acme",
           prefix: "p",
           auth: { type: "assumeRole", roleArn: "arn:aws:iam::1:role/r" },
         },
@@ -235,11 +235,51 @@ describe("workspace config", () => {
     ).toEqual({
       storage: {
         provider: "s3",
-        bucket: "b",
+        bucket: "acme",
         prefix: "p",
         auth: { type: "assumeRole", roleArn: "arn:aws:iam::1:role/r" },
       },
     });
+  });
+
+  it("refuses a region or a bucket that could change the URL a disk is reached at", () => {
+    const own = (storage: Record<string, unknown>): unknown =>
+      normalizeWorkspaceConfig({
+        storage: {
+          provider: "s3",
+          bucket: "acme",
+          prefix: "p",
+          auth: { type: "assumeRole", roleArn: "arn:aws:iam::1:role/r" },
+          ...storage,
+        },
+      });
+    const gcs = {
+      provider: "gcs",
+      auth: { type: "gcs", serviceAccountKey: "${GCS_KEY}" },
+    };
+    const azure = {
+      provider: "azure",
+      account: "acmefiles",
+      auth: { type: "azure", accountKey: "${AZURE_KEY}" },
+    };
+
+    for (const region of ["x@127.0.0.1:7071/v1/disks?", "EU", "a".repeat(33)])
+      expect(() => own({ region: region }), region).toThrow("storage.region");
+    for (const storage of [
+      { bucket: "platform-files/sub" },
+      { bucket: "acme?x" },
+      { bucket: "ab" },
+      { ...gcs, bucket: "acme/sub" },
+      { ...azure, bucket: "acme/sub" },
+      { ...azure, bucket: "acme--files" },
+    ])
+      expect(() => own(storage), storage.bucket).toThrow("storage.bucket");
+    for (const storage of [
+      { bucket: "acme.files-1", region: "us-gov-west-1" },
+      { ...gcs, bucket: "acme_files.example.com" },
+      { ...azure, bucket: "acme-files" },
+    ])
+      expect(() => own(storage), storage.bucket).not.toThrow();
   });
 
   it("rejects malformed storage auth and fields", () => {
