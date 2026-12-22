@@ -10458,6 +10458,12 @@ export declare const internal: {
         { attempt?: number; namespaces: Array<string>; sub: string },
         null
       >;
+      revokeLater: FunctionReference<
+        "mutation",
+        "internal",
+        { namespace: string; sub: string },
+        null
+      >;
     };
     machines: {
       connected: FunctionReference<

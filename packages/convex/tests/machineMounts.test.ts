@@ -108,6 +108,22 @@ test("removing the sandbox record or refusing the daemon revokes with no socket 
   );
 });
 
+test("a revoke core could not make is tried again until Byeol answers", async () => {
+  const { t } = await seed();
+  let refusals = 2;
+  byeol.before = (_method, path): Response | undefined =>
+    path.endsWith("/revoke") && refusals-- > 0
+      ? new Response(null, { status: 502 })
+      : undefined;
+  await t.mutation(internal.sandbox.machineMounts.revokeLater, {
+    sub: "sbx-1",
+    namespace: DISKS[0],
+  });
+  await settle(t);
+
+  expect(revoked()[0]).toEqual(["sbx-1"]);
+});
+
 function connect(t: T, daemon: Daemon): Promise<null> {
   return t.mutation(internal.sandbox.machines.connected, {
     ...daemon,

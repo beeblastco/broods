@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
 import { createHmac } from "node:crypto";
 import {
   mkdtempSync,
@@ -18,10 +26,12 @@ import {
   byeolMountTarget,
   mintByeolToken,
   refreshPlainDisks,
+  revokeSandboxTokens,
   verifyByeolToken,
   workspaceDisk,
 } from "../src/harness/sandbox/byeol-mount.ts";
 import { shellQuote } from "../src/harness/sandbox/utils.ts";
+import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
 
 // Printed by the real binary: `BYEOL_TOKEN_SECRET=fixture-secret-0123456789abcdef0123456789 byeol
@@ -333,6 +343,82 @@ describe("workspaceDisk on an own bucket", () => {
       "PUT /v1/disks/fs-expiring/credentials",
     ]);
   });
+});
+
+test("static own-bucket keys are read again every hour, by a use or by the sweep", async () => {
+  let secret = "before";
+  const mint = spyOn(
+    getStorage().workspaceConfigs,
+    "mintBucketCredentials",
+  ).mockImplementation(async () => ({
+    accessKeyId: "key-id",
+    secretAccessKey: secret,
+  }));
+  const sent = (): string[] =>
+    calls
+      .filter((call) => call.path === "/v1/disks/fs-static/credentials")
+      .map((call) => JSON.parse(call.body).secret_access_key);
+  const minutes = (count: number): void => {
+    setSystemTime(new Date(Date.now() + count * 60_000));
+  };
+  const storage = {
+    ...R2_STORAGE,
+    endpoint: "https://s3.example.com",
+    auth: {
+      type: "keys" as const,
+      accessKeyId: "${ID}",
+      secretAccessKey: "${SECRET}",
+    },
+  };
+  try {
+    await workspaceDisk(storage, "fs-static");
+    secret = "rotated";
+    minutes(59);
+    await workspaceDisk(storage, "fs-static");
+    expect(sent()).toEqual(["before"]);
+
+    minutes(2);
+    refreshPlainDisks();
+    await Bun.sleep(20);
+    expect(sent()).toEqual(["before", "rotated"]);
+  } finally {
+    mint.mockRestore();
+    setSystemTime();
+  }
+});
+
+test("a revoke Byeol does not answer is handed to Convex, which tries it again", async () => {
+  const namespace = `fs-${"a".repeat(40)}`;
+  const answer = globalThis.fetch;
+  const mutations: unknown[] = [];
+  process.env.CONVEX_URL = "https://convex.test";
+  process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
+  resetConvexClientForTests();
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    if (!String(url).startsWith("https://convex.test"))
+      return await answer(String(url), init);
+    const { path, args } = JSON.parse(String(init?.body));
+    mutations.push([path, args[0]]);
+
+    return Response.json({ status: "success", value: null });
+  }) as typeof fetch;
+  try {
+    await revokeSandboxTokens(namespace, "sbx-1");
+    expect(mutations).toEqual([]);
+
+    failOnce.set(`POST /v1/disks/${namespace}/revoke`, 503);
+    await revokeSandboxTokens(namespace, "sbx-1");
+    expect(mutations).toEqual([
+      [
+        "sandbox/machineMounts:revokeLater",
+        { sub: "sbx-1", namespace: namespace },
+      ],
+    ]);
+  } finally {
+    delete process.env.CONVEX_URL;
+    delete process.env.CONVEX_DEPLOY_KEY;
+    resetConvexClientForTests();
+  }
 });
 
 describe("plain disk keys Byeol lost", () => {

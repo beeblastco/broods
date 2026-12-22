@@ -79,7 +79,7 @@ export const revoke = internalAction({
       try {
         await (await byeolDisk(namespace)).revokeSub(args.sub);
       } catch (error) {
-        console.warn(`computer mount token on ${namespace} not revoked`, error);
+        console.warn(`mount token on ${namespace} not revoked`, error);
         left.push(namespace);
       }
     }
@@ -89,6 +89,21 @@ export const revoke = internalAction({
         internal.sandbox.machineMounts.revoke,
         { sub: args.sub, namespaces: left, attempt: attempt + 1 },
       );
+
+    return null;
+  },
+});
+
+/** For a sandbox core released while Byeol did not answer: the same revoke, tried again later. */
+export const revokeLater = internalMutation({
+  args: { sub: v.string(), namespace: v.string() },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    await ctx.scheduler.runAfter(
+      REVOKE_FIRST_RETRY_MS,
+      internal.sandbox.machineMounts.revoke,
+      { sub: args.sub, namespaces: [args.namespace] },
+    );
 
     return null;
   },

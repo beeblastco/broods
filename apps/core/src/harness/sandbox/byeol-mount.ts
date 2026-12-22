@@ -16,6 +16,7 @@ import {
   workspaceStoreIdentity,
   type WorkspaceBucketKeys,
 } from "@broods/convex/model/workspaceRules";
+import { adminMutation, internal } from "../../shared/convex/client.ts";
 import { getStorage } from "../../shared/storage.ts";
 import type { WorkspaceStorageConfig } from "../../shared/domain/workspace-config.ts";
 import { optionalEnv } from "../../shared/env.ts";
@@ -42,6 +43,8 @@ const SWAP_STEP_SECONDS = 5;
 const TLS_SCHEME = "tls://";
 // Own-bucket keys last an hour; a disk used within a mount's life gets new ones this early.
 const KEYS_REFRESH_MARGIN_MS = 15 * 60 * 1000;
+// Static keys do not expire, but their account may rotate them: they are read again this often.
+const STATIC_KEYS_REREAD_MS = 60 * 60 * 1000;
 // Byeol holds a plain disk's keys in memory only, so the sweep also finds a restarted server.
 const KEYS_SWEEP_MS = 60 * 1000;
 const plainDisks = new Map<string, PlainDisk>();
@@ -356,7 +359,7 @@ export async function mountCanShip(
 
 /**
  * Ends the tokens one sandbox was handed for a namespace's disk, so a copy taken out of a
- * sandbox stops working once it is gone. Best effort: a failure only logs.
+ * sandbox stops working once it is gone. Convex tries again what Byeol does not answer.
  */
 export async function revokeSandboxTokens(
   namespace: string | undefined,
@@ -367,7 +370,12 @@ export async function revokeSandboxTokens(
     const disk = await byeolDisk(namespace);
     // A reservation key that names no workspace has no disk to revoke on.
     if (!workspaceDiskBase(disk.id)) return;
-    await disk.revokeSub(sub);
+    await disk.revokeSub(sub).catch(async (): Promise<void> => {
+      await adminMutation(internal.sandbox.machineMounts.revokeLater, {
+        sub: sub,
+        namespace: namespace,
+      });
+    });
   } catch (error) {
     logWarn("sandbox token revoke failed", {
       namespace: namespace,
@@ -515,8 +523,11 @@ async function attachKeys(
   if (!(await disk.attachPlain(store, create, isolatedFolder(namespace))))
     return null;
   const expiration = keys && "expiration" in keys ? keys.expiration : undefined;
+  if (expiration) return Date.parse(expiration);
 
-  return expiration ? Date.parse(expiration) : Number.POSITIVE_INFINITY;
+  return keys
+    ? Date.now() + STATIC_KEYS_REREAD_MS + KEYS_REFRESH_MARGIN_MS
+    : Number.POSITIVE_INFINITY;
 }
 
 function eachMountScript(script: string): string {
