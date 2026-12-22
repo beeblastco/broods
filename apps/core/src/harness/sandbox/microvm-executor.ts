@@ -106,6 +106,7 @@ import {
   configString,
   EXEC_GRACE_MS,
   execRunResult,
+  isSandboxGoneError,
   mergeSandboxEnv,
   parseExecResponse,
   SandboxCapacityError,
@@ -739,7 +740,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
 
       return { externalId: microvmId, state: mapMicrovmState(info.state) };
     } catch (error) {
-      if (isMicrovmGone(error)) {
+      if (isSandboxGoneError(error)) {
         return null;
       }
 
@@ -966,7 +967,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       } catch (error) {
         // Recreate only a VM gone for good. Replacing a still-allocated (e.g. suspended) one
         // leaks it and burns the MicroVM memory quota until nothing can launch.
-        if (!isMicrovmGone(error)) throw error;
+        if (!isSandboxGoneError(error)) throw error;
         await deleteSandboxInstance(
           PROVIDER,
           key,
@@ -1841,7 +1842,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
           })
         : undefined;
     } catch (error) {
-      if (isMicrovmGone(error)) return undefined;
+      if (isSandboxGoneError(error)) return undefined;
       throw error;
     }
   }
@@ -1889,7 +1890,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       .send(new TerminateMicrovmCommand({ microvmIdentifier: microvmId }))
       .then(
         (): boolean => true,
-        (error: unknown): boolean => isMicrovmGone(error),
+        (error: unknown): boolean => isSandboxGoneError(error),
       );
   }
 
@@ -1982,20 +1983,6 @@ function evictToCap<T extends { expiresAt: number }>(
 // HOME and TMPDIR for an exec the guest would otherwise give a throwaway home.
 function homeEnv(home: string | undefined): Record<string, string> {
   return home ? { HOME: home, TMPDIR: "/tmp" } : {};
-}
-
-function isMicrovmGone(error: unknown): boolean {
-  if (error instanceof MicrovmGoneError) return true;
-  const name =
-    error && typeof error === "object"
-      ? (error as { name?: unknown }).name
-      : undefined;
-  const message = error instanceof Error ? error.message : String(error);
-
-  return (
-    name === "ResourceNotFoundException" ||
-    /not found|does not exist|not exist/i.test(message)
-  );
 }
 
 function isTerminalMicrovmState(state: MicrovmState | undefined): boolean {

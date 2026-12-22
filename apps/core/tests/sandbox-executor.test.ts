@@ -9,6 +9,9 @@ import {
   setSystemTime,
   spyOn,
 } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   ConflictError,
   OverloadedError,
@@ -30,6 +33,7 @@ import * as s3 from "../src/shared/s3.ts";
 import {
   guestSession,
   inMount,
+  runWithoutByeol,
   sessionStdout,
   startFakeByeol,
   startScriptHost,
@@ -241,18 +245,16 @@ const claimSandboxInstanceMock = mock(
   },
 );
 const saveSandboxInstanceMock = mock(
-  async (_provider: string, _key: string, externalId: string) => {
-    storedSandboxExternalId = externalId;
-  },
+  async (_provider: string, _key: string, _externalId: string) => {},
 );
 const deleteSandboxInstanceMock = mock(
   async (
     _provider: string,
     _key: string,
     _accountId?: string,
-    _externalId?: string,
+    externalId = storedSandboxExternalId,
   ) => {
-    storedSandboxExternalId = null;
+    if (externalId === storedSandboxExternalId) storedSandboxExternalId = null;
   },
 );
 let resolveSandboxInstanceUpsert: (() => void) | undefined;
@@ -4747,13 +4749,34 @@ describe("background job scripts", () => {
 });
 
 describe("isSandboxGoneError", () => {
-  it("treats not-found / gone errors as terminal (drop the instance row)", async () => {
+  it("takes only what a provider's API says for gone", async () => {
     const { isSandboxGoneError } =
       await import("../src/harness/sandbox/utils.ts");
+    const named = (name: string): Error =>
+      Object.assign(new Error("away"), { name: name });
+    const vercel = Object.assign(new Error("Status code 404 is not ok"), {
+      response: { status: 404 },
+    });
+
     expect(isSandboxGoneError({ statusCode: 404 })).toBe(true);
     expect(isSandboxGoneError({ status: 410 })).toBe(true);
-    expect(isSandboxGoneError(new Error("Sandbox not found"))).toBe(true);
-    expect(isSandboxGoneError(new Error("sandbox already deleted"))).toBe(true);
+    expect(isSandboxGoneError(vercel)).toBe(true);
+    expect(isSandboxGoneError(named("SandboxNotFoundError"))).toBe(true);
+    expect(isSandboxGoneError(named("ResourceNotFoundException"))).toBe(true);
+  });
+
+  it.each([
+    "exec: byeol: not found",
+    "ls: cannot access '/x': No such file or directory",
+    "Status code 401 is not ok: The network was not found",
+    "MicroVM /workspace/end failed (404): not found",
+    "sandbox already deleted",
+  ])("does not read a text as gone: %s", async (text) => {
+    const { isSandboxGoneError } =
+      await import("../src/harness/sandbox/utils.ts");
+
+    expect(isSandboxGoneError(new Error(text))).toBe(false);
+    expect(isSandboxGoneError(text)).toBe(false);
   });
 
   it("treats auth / transient errors as non-terminal (keep the row, try next config)", async () => {
@@ -4926,6 +4949,26 @@ describe("MicroVM capacity refusal", () => {
       resetPlanLimitsForTests();
     }
   });
+});
+
+it("keeps a Vercel sandbox whose configured network is what is not found", async () => {
+  storedSandboxExternalId = "vercel-1";
+  const { createSandboxExecutor } = require("../src/harness/sandbox/index.ts");
+  vercelUpdateMock.mockImplementationOnce(async () => {
+    throw Object.assign(new Error("Status code 404 is not ok: no such net"), {
+      response: { status: 404 },
+    });
+  });
+  const config = persistentVercelConfig();
+
+  await expect(
+    createSandboxExecutor({
+      ...config,
+      options: { ...config.options, networkId: "net_gone" },
+    }).run(persistentVercelRun()),
+  ).rejects.toThrow("no such net");
+  expect(vercelDeleteMock).not.toHaveBeenCalled();
+  expect(vercelCreateMock).not.toHaveBeenCalled();
 });
 
 describe("classifyVercelError", () => {
@@ -5374,6 +5417,93 @@ describe("a release whose workspace cannot be saved", () => {
     failDrain("daytona");
     await release("daytona");
     expect(deletes()).toBe(2);
+  });
+
+  describe("in an image without byeol", () => {
+    let root: string;
+    const sandbox = (provider: string): SandboxExecutor => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+
+      return createSandboxExecutor(config(provider));
+    };
+
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "no-byeol-"));
+      vercelSession = { ...vercelSession, status: "running" };
+      daytonaRunMock.mockImplementation(async (script) => ({
+        reason: "exited",
+        ...runWithoutByeol(script),
+        output: "",
+      }));
+      vercelRunCommandMock.mockImplementation(async (params) => {
+        const ran = runWithoutByeol((params.args as string[])[1]!);
+
+        return {
+          exitCode: ran.exitCode,
+          stdout: async () => ran.stdout,
+          stderr: async () => ran.stderr,
+        };
+      });
+    });
+    afterEach(() => {
+      daytonaRunMock.mockImplementation(daytonaAnswer);
+      vercelRunCommandMock.mockImplementation(vercelAnswer);
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it.each(["daytona", "vercel"])(
+      "%s has nothing to save: it is deleted at once and nothing counts as lost",
+      async (provider) => {
+        // What an earlier test left owed.
+        tellNotice(withOwed(NS, {}));
+        await release(provider, { mountRoot: root });
+
+        expect(deletes()).toBe(1);
+        expect(auditSpy).not.toHaveBeenCalled();
+        expect(withOwed(NS, {})).toEqual({});
+      },
+    );
+
+    it.each(["daytona", "vercel"])(
+      "%s is kept, never taken for gone, once a workspace was mounted in it",
+      async (provider) => {
+        mkdirSync(join(root, NS, "agent", ".one.byeol"), { recursive: true });
+
+        await expect(release(provider, { mountRoot: root })).rejects.toThrow(
+          "The sandbox was kept",
+        );
+        expect(deletes()).toBe(0);
+        expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["daytona", "vercel"])(
+      "%s can be snapshotted",
+      async (provider) => {
+        storedSandboxExternalId = "sbx-1";
+        storedMounts = { mountRoot: root };
+        const captured = await sandbox(provider).snapshot!({ namespace: NS });
+
+        expect(captured.snapshotId).toBeTruthy();
+      },
+    );
+  });
+
+  it("keeps a MicroVM with a workspace whose image has no such route", async () => {
+    const answer = microvmFetchMock.getMockImplementation()!;
+    microvmFetchMock.mockImplementation(async (url, init) =>
+      url.endsWith("/workspace/end")
+        ? new Response("not found", { status: 404 })
+        : await answer(url, init),
+    );
+    try {
+      await expect(release("lambda")).rejects.toThrow("The sandbox was kept");
+    } finally {
+      microvmFetchMock.mockImplementation(answer);
+    }
+    expect(deletes()).toBe(0);
   });
 
   it("drains nothing when the workspace's files are deleted too", async () => {

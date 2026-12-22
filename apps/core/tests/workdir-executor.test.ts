@@ -10,14 +10,18 @@ import {
   mock,
   setSystemTime,
 } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { requestBodyText } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import {
   inSandbox,
   tellNotice,
+  withOwed,
   WRITES_LOST_EXIT,
 } from "../src/harness/sandbox/byeol-session.ts";
-import { inMount, sessionStdout } from "./helpers/byeol.ts";
+import { inMount, runWithoutByeol, sessionStdout } from "./helpers/byeol.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
 import type { SandboxSnapshotRecord } from "../src/shared/convex/sandbox-snapshots.ts";
 import type { SandboxRunResult } from "../src/harness/sandbox/types.ts";
@@ -106,6 +110,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
+let imageHasNoByeol = false;
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
     const full = String(url);
@@ -158,6 +163,11 @@ const fetchMock = mock(
           stdout: sessionStdout(script, mountAnswer),
           stderr: "",
         });
+      if (imageHasNoByeol && script.includes("byeol session ")) {
+        const { exitCode, ...output } = runWithoutByeol(script);
+
+        return jsonResponse({ exit_code: exitCode, ...output });
+      }
       if (/byeol session (down|flush) /.test(script))
         return jsonResponse({
           exit_code: drainExitCode,
@@ -227,7 +237,11 @@ const getSandboxReservationRecordMock = mock(
   async (
     _provider: string,
     _key: string,
-  ): Promise<{ externalId: string; claimedAt: number } | null> =>
+  ): Promise<{
+    externalId: string;
+    claimedAt: number;
+    mountRoot?: string;
+  } | null> =>
     storedSandboxExternalId === null
       ? null
       : { externalId: storedSandboxExternalId, claimedAt: storedReservedAt },
@@ -325,6 +339,7 @@ beforeEach(() => {
   mountExitCode = 0;
   drainExitCode = 0;
   drainError = "";
+  imageHasNoByeol = false;
   mountAnswer = {};
   byeolCalls = [];
   process.env.BYEOL_URL = BYEOL_URL;
@@ -1281,6 +1296,42 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(
       fetchCalls.some((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
     ).toBe(false);
+  });
+
+  it("has nothing to save in an image without byeol, unless a workspace was mounted there", async (): Promise<void> => {
+    const root = mkdtempSync(join(tmpdir(), "no-byeol-"));
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const release = async (): Promise<void> => {
+      storedSandboxExternalId = "sbx_stored";
+      await executor.release({ namespace: NS, mountRoot: root });
+    };
+    const deletes = (): number =>
+      fetchCalls.filter((c) => c.method === "DELETE").length;
+    imageHasNoByeol = true;
+    try {
+      getSandboxReservationRecordMock.mockResolvedValueOnce({
+        externalId: "sbx_stored",
+        claimedAt: Date.now(),
+        mountRoot: root,
+      });
+      expect(await executor.snapshot({ namespace: NS })).toMatchObject({
+        snapshotId: "snap_1",
+      });
+      await release();
+      expect(deletes()).toBe(1);
+      expect(withOwed(NS, {})).toEqual({});
+
+      mkdirSync(join(root, `.${NS}.byeol`));
+      await expect(release()).rejects.toThrow("The sandbox was kept");
+      expect(deletes()).toBe(1);
+      expect(deleteSandboxInstanceMock).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("keeps a reserved sandbox that is still inside its max lifetime", async (): Promise<void> => {

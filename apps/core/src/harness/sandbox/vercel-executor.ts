@@ -421,40 +421,39 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     const reserved = await getSandboxReservationRecord("vercel", key);
     if (reserved) {
       const storedName = reserved.externalId;
-      try {
-        const sandbox = await Sandbox.get({
-          name: storedName,
-          ...vercelAuthOptions(this.#config),
-        });
-        if (
-          !outlivedMaxLifetime(this.#lifecycle, sandbox.createdAt.getTime())
-        ) {
-          await this.#moveNetwork(sandbox);
-          await saveSandboxInstance(
-            "vercel",
-            key,
-            storedName,
-            this.#config.controlPlane?.accountId,
-            undefined,
-            configured,
-          ).catch(() => {});
-          void queueMirrorUpsert({
-            controlPlane: this.#config.controlPlane,
-            provider: "vercel",
-            reservationKey: key,
-            externalId: storedName,
-            metadata: request.metadata,
-            options: { specs: vercelSpecs(sandbox) },
-          });
-
-          return {
-            sandbox: sandbox,
-            mountRoot: reserved.mountRoot ?? configured,
-          };
-        }
-      } catch (error) {
+      const sandbox = await Sandbox.get({
+        name: storedName,
+        ...vercelAuthOptions(this.#config),
+      }).catch((error: unknown): undefined => {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
+      });
+      if (
+        sandbox &&
+        !outlivedMaxLifetime(this.#lifecycle, sandbox.createdAt.getTime())
+      ) {
+        await this.#moveNetwork(sandbox);
+        await saveSandboxInstance(
+          "vercel",
+          key,
+          storedName,
+          this.#config.controlPlane?.accountId,
+          undefined,
+          configured,
+        ).catch(() => {});
+        void queueMirrorUpsert({
+          controlPlane: this.#config.controlPlane,
+          provider: "vercel",
+          reservationKey: key,
+          externalId: storedName,
+          metadata: request.metadata,
+          options: { specs: vercelSpecs(sandbox) },
+        });
+
+        return {
+          sandbox: sandbox,
+          mountRoot: reserved.mountRoot ?? configured,
+        };
       }
       // Gone, or past its lifetime: retired at acquire, never on a timer, so no command is cut.
       await this.release({
@@ -781,7 +780,6 @@ function vercelSessions(
       };
     },
     root: mountRoot ?? configRoot,
-    holdsWorkspace: mountRoot !== undefined,
   };
 }
 

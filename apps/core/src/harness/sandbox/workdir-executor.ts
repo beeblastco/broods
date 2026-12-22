@@ -941,7 +941,6 @@ function workdirSessions(
       };
     },
     root: mountRoot ?? configRoot,
-    holdsWorkspace: mountRoot !== undefined,
   };
 }
 

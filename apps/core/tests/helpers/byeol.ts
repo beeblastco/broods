@@ -81,6 +81,21 @@ export function startScriptHost(): ScriptHost {
   };
 }
 
+/** Runs a script for real on a machine whose image has no byeol. */
+export function runWithoutByeol(
+  script: string,
+): ShellResult & { exitCode: number } {
+  const ran = Bun.spawnSync(["/bin/bash", "-c", script], {
+    env: { PATH: "/usr/bin:/bin" },
+  });
+
+  return {
+    exitCode: ran.exitCode,
+    stdout: ran.stdout.toString(),
+    stderr: ran.stderr.toString(),
+  };
+}
+
 /** What `byeol session` prints for a script core sent; empty for any other script. */
 export function sessionStdout(
   script: string,

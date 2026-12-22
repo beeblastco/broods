@@ -33,11 +33,16 @@ import type {
 
 // A provider SDK's thrown error, read leniently: any of these fields may be missing.
 const ERROR_FIELDS = z.looseObject({
-  message: z.optional(z.unknown()),
+  name: z.optional(z.unknown()),
   statusCode: z.optional(z.unknown()),
   status: z.optional(z.unknown()),
-  code: z.optional(z.unknown()),
+  response: z.optional(z.unknown()),
 });
+// E2B's SDK and the MicroVM API name a missing sandbox, with no status on the error.
+const GONE_ERROR_NAMES: ReadonlySet<unknown> = new Set([
+  "ResourceNotFoundException",
+  "SandboxNotFoundError",
+]);
 
 const textEncoder = new TextEncoder();
 
@@ -157,25 +162,20 @@ export function configuredSandboxSpecs(
     : undefined;
 }
 
+/**
+ * Whether a provider's API said the sandbox is gone. Ask it only about an error of a call to that
+ * API. No text counts: a command, a guest and a network answer "not found" too.
+ */
 export function isSandboxGoneError(error: unknown): boolean {
   if (error instanceof SandboxGoneError) return true;
-  if (error instanceof WorkspaceUnsavedError) return false;
   const fields = parseOr(ERROR_FIELDS, error);
-  if (!fields) {
-    return (
-      typeof error === "string" &&
-      /not ?found|does not exist|no such/i.test(error)
-    );
-  }
-  const status = fields.statusCode ?? fields.status ?? fields.code;
-  if (status === 404 || status === 410) {
-    return true;
-  }
-  const message = typeof fields.message === "string" ? fields.message : "";
+  if (!fields) return false;
+  const status =
+    fields.statusCode ??
+    fields.status ??
+    parseOr(ERROR_FIELDS, fields.response)?.status;
 
-  return /not ?found|does not exist|no such|already (deleted|destroyed)/i.test(
-    message,
-  );
+  return status === 404 || status === 410 || GONE_ERROR_NAMES.has(fields.name);
 }
 
 export function mergeSandboxEnv(

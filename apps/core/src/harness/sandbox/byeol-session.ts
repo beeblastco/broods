@@ -19,7 +19,6 @@ const BAD_CALL_EXIT = 7;
 // How long a snapshot, a pause or a release waits for the commands that already run.
 const LEAVE_WAIT_MS = 30_000;
 const STOP_USERS_SECONDS = 10;
-const NOTHING_WITHOUT_BYEOL = `command -v byeol >/dev/null || { echo '{"mounts":[]}'; exit 0; }; `;
 /** The `--timeout` of a session command, for each mount: Byeol's own default. */
 export const SESSION_WAIT_SECONDS = 30;
 // What a sandbox may take past that to run the command and answer.
@@ -46,8 +45,6 @@ export type SandboxShell = (
 export interface SandboxSessions {
   shell: SandboxShell;
   root: string;
-  /** It was made for a workspace: without byeol the answer is an error, not "nothing to end". */
-  holdsWorkspace?: boolean;
   /** Ends every mount in place of a command: a MicroVM runs one at a time. */
   end?: SandboxShell;
 }
@@ -302,6 +299,15 @@ function gateOf(sandboxId: string): Gate {
   return gate;
 }
 
+// An image without byeol never mounted anything, unless a mount left its folder under `root`.
+function nothingWithoutByeol(root: string): string {
+  const folders = ["", "/*", "/*/*", "/*/*/*"]
+    .map((depth): string => `${shellQuote(root)}${depth}/.*.byeol`)
+    .join(" ");
+
+  return `if ! command -v byeol >/dev/null; then for d in ${folders}; do [ -e "$d" ] && break; done; [ -e "$d" ] || { echo '{"mounts":[]}'; exit 0; }; fi; `;
+}
+
 async function session(
   shell: SandboxShell,
   script: string,
@@ -340,12 +346,12 @@ async function session(
 }
 
 async function sessionEnd(
-  { shell, root, holdsWorkspace }: SandboxSessions,
+  { shell, root }: SandboxSessions,
   command: string,
 ): Promise<SessionEnd> {
   const { exitCode, mounts } = await session(
     shell,
-    `${holdsWorkspace ? "" : NOTHING_WITHOUT_BYEOL}exec byeol session ${command} --json --all ${shellQuote(root)}`,
+    `${nothingWithoutByeol(root)}exec byeol session ${command} --json --all ${shellQuote(root)}`,
     MOUNTS_MAX,
   );
 

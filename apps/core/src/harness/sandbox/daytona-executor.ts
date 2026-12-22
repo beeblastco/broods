@@ -785,7 +785,6 @@ function daytonaSessions(
     shell: (script, env) =>
       sandbox.process.run(script, env ? { env: env } : {}),
     root: mountRoot ?? configRoot,
-    holdsWorkspace: mountRoot !== undefined,
   };
 }
 

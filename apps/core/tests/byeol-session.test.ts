@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -143,9 +143,11 @@ test("a sandbox without byeol has nothing to end, and a command runs only throug
       exitCode: 0,
       output: "",
     });
-    await expect(
-      endSessions({ shell: shell, root: "/ws", holdsWorkspace: true }),
-    ).rejects.toThrow("put a current byeol");
+    const root = join(bin, "it's ws");
+    mkdirSync(join(root, "a/b/c/.d.byeol"), { recursive: true });
+    await expect(endSessions({ shell: shell, root: root })).rejects.toThrow(
+      "put a current byeol",
+    );
 
     writeFileSync(
       join(bin, "byeol"),

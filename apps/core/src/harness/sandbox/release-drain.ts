@@ -18,11 +18,7 @@ import type {
   SandboxReleaseRequest,
   SandboxReservationRecord,
 } from "./types.ts";
-import {
-  isSandboxGoneError,
-  sandboxReservationKey,
-  WorkspaceUnsavedError,
-} from "./utils.ts";
+import { sandboxReservationKey, WorkspaceUnsavedError } from "./utils.ts";
 
 // Past it a sandbox that cannot save is deleted, so nobody pays for one that never goes.
 const UNSAVED_GIVE_UP_MS = 60 * 60 * 1000;
@@ -93,7 +89,6 @@ async function drain(
     lost = exitCode === WRITES_LOST_EXIT;
     reason = output;
   } catch (error) {
-    if (isSandboxGoneError(error)) throw error;
     reason = toErrorMessage(error);
   }
   const [canShip, since] = await Promise.all([
