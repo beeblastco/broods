@@ -11,6 +11,11 @@ const SUFFIX_HEX_LENGTH = 20;
 // After a revoke Byeol keeps a connection its 5 s token grace, then the writer's lease 5 s more.
 const WRITER_GRACE_MS = 15_000;
 const DESTROY_RETRY_MS = 500;
+// Over Byeol's own 45 s wait for a mount to share its lease, plus a second per MiB sent.
+const ANSWER_SECONDS = 60;
+// A listing, an import and a relist work before they answer; a file's bytes take long to come.
+const SLOW_SECONDS = 600;
+const SLOW_ROUTE = /^\/(?:files|import\/|relist)/;
 // The most entries one page of a recursive listing takes.
 const LIST_PAGE = 10_000;
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -802,14 +807,18 @@ export class ByeolDisk {
     await settled(response, "fork checkpoint");
   }
 
-  /** Deletes all but the newest `AUTOMATIC_CHECKPOINTS_KEPT` automatic checkpoints. */
-  async pruneAutomaticCheckpoints(): Promise<number> {
+  /**
+   * Makes room for one more automatic checkpoint: of the others the newest stay, so that
+   * `AUTOMATIC_CHECKPOINTS_KEPT` are left with it. `restoring` stays too.
+   */
+  async pruneAutomaticCheckpoints(restoring?: string): Promise<number> {
     const stale = (await this.checkpoints())
       .filter((checkpoint): boolean =>
         AUTOMATIC_CHECKPOINT.test(checkpoint.name),
       )
       .sort((a, b): number => Date.parse(b.created) - Date.parse(a.created))
-      .slice(AUTOMATIC_CHECKPOINTS_KEPT);
+      .slice(AUTOMATIC_CHECKPOINTS_KEPT - 1)
+      .filter((checkpoint): boolean => checkpoint.name !== restoring);
     for (const checkpoint of stale)
       await this.deleteCheckpoint(checkpoint.name);
 
@@ -914,14 +923,18 @@ export class ByeolDisk {
     route: string,
     init: { body?: Blob | string; headers?: Record<string, string> } = {},
   ): Promise<Response> {
-    return fetch(`${this.#server.url}/v1/disks/${this.id}${route}`, {
-      method: method,
-      headers: {
-        ...init.headers,
-        Authorization: `Bearer ${this.#server.bearer}`,
+    return reach(
+      `${this.#server.url}/v1/disks/${this.id}${route}`,
+      {
+        method: method,
+        headers: {
+          ...init.headers,
+          Authorization: `Bearer ${this.#server.bearer}`,
+        },
+        ...(init.body === undefined ? {} : { body: init.body }),
       },
-      ...(init.body === undefined ? {} : { body: init.body }),
-    });
+      SLOW_ROUTE.test(route),
+    );
   }
 
   async #status(): Promise<ByeolDiskStatus | null> {
@@ -1070,7 +1083,7 @@ export async function undeleteByeolWorkspace(
     );
   for (const id of owned)
     await settled(
-      await fetch(`${server.url}/v1/disks/${id}/undelete`, {
+      await reach(`${server.url}/v1/disks/${id}/undelete`, {
         method: "POST",
         headers: { Authorization: `Bearer ${server.bearer}` },
       }),
@@ -1108,7 +1121,7 @@ export async function listByeolDisks(
     ...(prefix ? [`prefix=${encode(prefix)}`] : []),
     ...(usage ? ["usage=1"] : []),
   ].join("&");
-  const response = await fetch(
+  const response = await reach(
     `${server.url}/v1/disks${query ? `?${query}` : ""}`,
     {
       headers: { Authorization: `Bearer ${server.bearer}` },
@@ -1298,6 +1311,46 @@ function encode(path: string): string {
   return encodeURIComponent(path);
 }
 
+// `fetch` with a deadline on the answer, so a server that takes a call and hangs holds no turn.
+async function reach(
+  url: string,
+  init: RequestInit & { body?: Blob | string },
+  slow = false,
+): Promise<Response> {
+  const body = init.body ?? "";
+  const bytes = typeof body === "string" ? body.length : body.size;
+  const seconds = slow
+    ? SLOW_SECONDS
+    : ANSWER_SECONDS + Math.ceil(bytes / 2 ** 20);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject): void => {
+    timer = setTimeout(
+      (): void =>
+        reject(
+          new ClientError(
+            `The workspace could not be reached: the file server did not answer within ${seconds} s. Retry in a few minutes`,
+            "service_unavailable",
+          ),
+        ),
+      seconds * 1000,
+    );
+  });
+  try {
+    return await Promise.race([
+      fetch(url, {
+        ...init,
+        // A file's bytes may still come long after the answer; a write is given up with it.
+        signal: AbortSignal.timeout(
+          (seconds + (init.method === "GET" ? SLOW_SECONDS : 1)) * 1000,
+        ),
+      }),
+      late,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function settled(response: Response, action: string): Promise<void> {
   if (response.ok) return;
   // An empty body reads as null in some runtimes.
@@ -1308,7 +1361,9 @@ async function settled(response: Response, action: string): Promise<void> {
   if (response.status === 412) throw new ByeolChangedError();
   if (response.status === 507)
     throw new ClientError(
-      `${WORKSPACE_FULL}: delete files, or raise its storage limit, to write more`,
+      message?.includes("--max-snapshots")
+        ? message
+        : `${WORKSPACE_FULL}: delete files, or raise its storage limit, to write more`,
       "conflict",
     );
   if (response.status === 403)

@@ -63,10 +63,11 @@ export async function takeTurnCheckpoints(
     if (!workspace.sandbox || !workspaceCheckpointsEachTurn(workspace.config))
       continue;
     try {
+      if (!workspace.config.storage?.bucket)
+        await (await runDisk(workspace)).pruneAutomaticCheckpoints();
       taken.push(
         await checkpointWorkspace(workspace, checkpointNameAt("turn", now)),
       );
-      await (await runDisk(workspace)).pruneAutomaticCheckpoints();
     } catch (error) {
       logWarn("Turn checkpoint failed", {
         workspace: workspace.workspaceId,

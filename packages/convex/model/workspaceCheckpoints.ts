@@ -205,6 +205,8 @@ export async function restoreCheckpoint(
   const disk = await checkpointDisk(ref);
   const restored = checkpointName(name);
   const savedAs = `${defaultCheckpointName("before-restore", now)}-${crypto.randomUUID().slice(0, RESTORE_SUFFIX_LENGTH)}`;
+  // Before, as the server may cap how many a disk has. One left behind is not worth failing it.
+  await disk.pruneAutomaticCheckpoints(restored).catch((): number => 0);
   try {
     await disk.restoreCheckpoint(restored, savedAs);
   } catch (error) {
@@ -215,8 +217,6 @@ export async function restoreCheckpoint(
       "service_unavailable",
     );
   }
-  // The restore happened: an older automatic checkpoint left behind is not worth failing it.
-  await disk.pruneAutomaticCheckpoints().catch((): number => 0);
 
   return { restored: restored, savedAs: savedAs };
 }

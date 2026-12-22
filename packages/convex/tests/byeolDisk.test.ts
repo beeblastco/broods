@@ -46,6 +46,40 @@ test("a read past the limit throws even when the server sends no length", async 
   expect(await disk().read("grew.log", 11)).toHaveLength(11);
 });
 
+test("a server that takes a call and never answers is given up on, a listing later than a write", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", () => new Promise(() => {}));
+  const late = (call: Promise<unknown>): Promise<string> =>
+    call.then(
+      () => "answered",
+      (error: Error) => error.message,
+    );
+  const write = late(disk().write("a.txt", "a"));
+  const list = late(disk().list());
+
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(await Promise.race([write, "waiting"])).toContain(
+    "The workspace could not be reached",
+  );
+  expect(await Promise.race([list, "waiting"])).toBe("waiting");
+  await vi.advanceTimersByTimeAsync(540_000);
+  expect(await Promise.race([list, "waiting"])).toContain(
+    "The workspace could not be reached",
+  );
+});
+
+test("a checkpoint past the server's cap says so, not that files must go", async () => {
+  const reason =
+    "the disk has 20 checkpoints, the most this server keeps for one (--max-snapshots): delete one first";
+  byeol.before = (): Response =>
+    Response.json({ error: reason }, { status: 507 });
+
+  await expect(disk().createCheckpoint("v1")).rejects.toThrow(reason);
+  byeol.before = (): Response =>
+    Response.json({ error: "disk full" }, { status: 507 });
+  await expect(disk().write("a.txt", "a")).rejects.toThrow("delete files");
+});
+
 test("a disk delete waits out a writer lease that is still draining", async () => {
   vi.useFakeTimers();
   diskConflicts = 2;

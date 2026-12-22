@@ -129,7 +129,9 @@ it("a turn keeps the newest automatic checkpoints only, and never one somebody n
   );
 
   expect(seen).toHaveLength(1);
+  // Room for this turn's own, made before it is taken: the server may cap how many a disk has.
   expect(deleted).toEqual([
+    "/v1/disks/fs-a/snapshots/turn-20261213-080200-abc123",
     "/v1/disks/fs-a/snapshots/turn-20261213-080100-abc123",
     "/v1/disks/fs-a/snapshots/turn-20261213-080000-abc123",
   ]);

@@ -213,8 +213,9 @@ test("a restore saves live in the same call, and a refused one leaves no checkpo
   // Two restores in one second keep two checkpoints instead of colliding.
   expect(second.savedAs).not.toBe(first.savedAs);
   // One call each: no write can land between saving live and restoring. A list for the prune
-  // follows each.
+  // comes before each.
   expect(requests).toEqual([
+    expect.stringMatching(/^GET \/v1\/disks\/.+\/snapshots$/),
     expect.stringMatching(
       new RegExp(
         `^POST /v1/disks/.+/snapshots/v1/restore\\?save_as=${first.savedAs}$`,
@@ -222,7 +223,6 @@ test("a restore saves live in the same call, and a refused one leaves no checkpo
     ),
     expect.stringMatching(/^GET \/v1\/disks\/.+\/snapshots$/),
     expect.stringMatching(/\/snapshots\/v1\/restore\?save_as=before-restore-/),
-    expect.stringMatching(/^GET \/v1\/disks\/.+\/snapshots$/),
   ]);
 
   stuck = true;
@@ -260,6 +260,33 @@ test("a restore keeps the newest automatic checkpoints only, and never one someb
   );
   expect(names).toContainEqual(expect.stringMatching(/^before-restore-/));
   expect(names).toEqual(expect.arrayContaining(["v1", "turn-by-hand"]));
+});
+
+test("a restore makes room before it saves live, and keeps the checkpoint it restores", async () => {
+  await createCheckpoint(REF, "v1");
+  const disk = [...disks.values()][0]!;
+  for (let minute = 10; minute < 10 + AUTOMATIC_CHECKPOINTS_KEPT; minute++)
+    disk.set(
+      `turn-20261211-09${minute}00-abc123`,
+      `2026-12-11T09:${minute}:00Z`,
+    );
+  const oldest = "turn-20261211-091000-abc123";
+  let held = 0;
+  const set = disk.set.bind(disk);
+  disk.set = (name, created) => {
+    held = Math.max(held, disk.size + 1);
+
+    return set(name, created);
+  };
+
+  await restoreCheckpoint(REF, "v1", Date.UTC(2026, 11, 12, 14, 30, 5));
+  // v1 and the automatic ones: never one more than that, even for a moment.
+  expect(held).toBe(1 + AUTOMATIC_CHECKPOINTS_KEPT);
+  expect(disk.has(oldest)).toBe(false);
+
+  const next = "turn-20261211-091100-abc123";
+  await restoreCheckpoint(REF, next, Date.UTC(2026, 11, 12, 14, 30, 6));
+  expect(disk.has(next)).toBe(true);
 });
 
 test("a restore whose answer is lost keeps its safety checkpoint and says it may have happened", async () => {
