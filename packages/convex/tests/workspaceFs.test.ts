@@ -253,7 +253,8 @@ test("a listing opens only the isolated disks under its prefix, eight at a time"
   byeol.before = async (_method, path): Promise<undefined> => {
     if (!path.includes("/files?") || path.includes(`${base}/`)) return;
     most = Math.max(most, ++open);
-    await new Promise((resolve) => setTimeout(resolve, 1));
+    // Long enough for a slow machine to start the other seven.
+    await new Promise((resolve) => setTimeout(resolve, 50));
     open--;
   };
   const opened = async (options: ListOptions): Promise<number> => {
