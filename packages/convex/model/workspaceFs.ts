@@ -107,23 +107,16 @@ export async function listWorkspaceFiles(
   ]);
   const folders = labels.map((label): string => label.replace(/\/$/, ""));
   const opened = folders.filter((folder) => opens(folder, options));
-  const listed: WorkspaceFileEntry[] = [];
+  const files = async (folder: string): Promise<WorkspaceFileEntry[]> =>
+    ((await (await isolatedDisk(ref, namespace, folder))?.list()) ?? []).map(
+      (file) => fileEntry({ ...file, path: `${folder}/${file.path}` }),
+    );
+  const listed: WorkspaceFileEntry[][] = [];
   for (let next = 0; next < opened.length; next += LISTS_AT_ONCE)
     listed.push(
-      ...(
-        await Promise.all(
-          opened
-            .slice(next, next + LISTS_AT_ONCE)
-            .map(async (folder): Promise<WorkspaceFileEntry[]> =>
-              (
-                (await (await isolatedDisk(ref, namespace, folder))?.list()) ??
-                []
-              ).map((file) =>
-                fileEntry({ ...file, path: `${folder}/${file.path}` }),
-              ),
-            ),
-        )
-      ).flat(),
+      ...(await Promise.all(
+        opened.slice(next, next + LISTS_AT_ONCE).map(files),
+      )),
     );
   // A path in an isolated folder is read from that folder's disk, so only that one lists it.
   const entries = new Map(
@@ -145,7 +138,7 @@ export async function listWorkspaceFiles(
       });
     }
   }
-  for (const entry of listed) entries.set(entry.path, entry);
+  for (const entry of listed.flat()) entries.set(entry.path, entry);
 
   return [...entries.values()];
 }
