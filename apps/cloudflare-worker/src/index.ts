@@ -3,8 +3,11 @@ import { z } from "zod";
 import RUNTIME from "../.generated/runtime.txt";
 import {
   ByeolDisk,
+  ByeolFileTooLargeError,
+  WORKSPACE_UNREACHABLE,
   type ByeolWriteOptions,
 } from "../../../packages/convex/model/byeol.ts";
+import { ClientError } from "../../../packages/convex/model/clientError.ts";
 import { bearerMatches } from "../../cloudflare-sandbox/src/bearer.ts";
 import type { SandboxExecAnswer } from "../../core/src/shared/domain/sandbox-config.ts";
 import type {
@@ -72,38 +75,38 @@ class DiskFiles extends RpcTarget implements WorkspaceFiles {
     body: Uint8Array | string,
     create?: boolean,
   ): ReturnType<ByeolDisk["append"]> {
-    return this.#disk.append(path, body, create);
+    return reached(this.#disk.append(path, body, create));
   }
 
   chmod(path: string, executable: boolean): ReturnType<ByeolDisk["chmod"]> {
-    return this.#disk.chmod(path, executable);
+    return reached(this.#disk.chmod(path, executable));
   }
 
   entries(path: string): ReturnType<ByeolDisk["entries"]> {
-    return this.#disk.entries(path);
+    return reached(this.#disk.entries(path));
   }
 
   read(path: string, maxBytes?: number): ReturnType<ByeolDisk["read"]> {
-    return this.#disk.read(path, maxBytes);
+    return reached(this.#disk.read(path, maxBytes));
   }
 
   readVersioned(
     path: string,
     maxBytes?: number,
   ): ReturnType<ByeolDisk["readVersioned"]> {
-    return this.#disk.readVersioned(path, maxBytes);
+    return reached(this.#disk.readVersioned(path, maxBytes));
   }
 
   remove(path: string): ReturnType<ByeolDisk["remove"]> {
-    return this.#disk.remove(path);
+    return reached(this.#disk.remove(path));
   }
 
   rename(path: string, newPath: string): ReturnType<ByeolDisk["rename"]> {
-    return this.#disk.rename(path, newPath);
+    return reached(this.#disk.rename(path, newPath));
   }
 
   unlink(path: string): ReturnType<ByeolDisk["unlink"]> {
-    return this.#disk.unlink(path);
+    return reached(this.#disk.unlink(path));
   }
 
   write(
@@ -111,7 +114,7 @@ class DiskFiles extends RpcTarget implements WorkspaceFiles {
     body: Uint8Array | string,
     options?: ByeolWriteOptions,
   ): ReturnType<ByeolDisk["write"]> {
-    return this.#disk.write(path, body, options);
+    return reached(this.#disk.write(path, body, options));
   }
 }
 
@@ -209,6 +212,24 @@ async function exec(
     return new Response(`the sandbox's isolate failed: ${message}`, {
       status: 500,
     });
+  }
+}
+
+// A refusal Byeol gave is the shell's to handle. A 429, a 5xx, a dead token or no answer at all
+// says nothing about the file, and must not read as "missing".
+async function reached<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    if (
+      error instanceof ByeolFileTooLargeError ||
+      (error instanceof ClientError &&
+        error.data.code !== "service_unavailable")
+    )
+      throw error;
+    throw new Error(
+      `${WORKSPACE_UNREACHABLE}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 

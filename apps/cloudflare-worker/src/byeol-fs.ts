@@ -1,6 +1,7 @@
 import {
   DIRECTORY_NOT_EMPTY,
   PERMISSION_DENIED,
+  WORKSPACE_UNREACHABLE,
   type ByeolFile,
 } from "../../../packages/convex/model/byeol.ts";
 import {
@@ -33,13 +34,14 @@ type ReadOptions = Parameters<IFileSystem["readFile"]>[1];
 type WriteOptions = Parameters<IFileSystem["writeFile"]>[2];
 
 /**
- * A workspace disk as just-bash sees it, mounted at the workspace path for one command. Reads
- * and listings are cached for that command; every write goes to Byeol before it returns, and
- * none sends bytes it did not get from the shell: append and chmod are Byeol's own. A write of a
- * file this command read names the version read, so it fails instead of overwriting a change.
+ * A workspace disk as just-bash sees it for one command, which caches what it reads. A write
+ * goes to Byeol before it returns and names the version read, so it never overwrites a change.
+ * `lost` aborts on the first call Byeol did not answer, and every later call then fails: a shell
+ * takes one for a missing file, and `cat x || echo default > x` would overwrite x.
  */
 export class ByeolFs implements IFileSystem {
   readonly #files: WorkspaceFiles;
+  readonly #lost = new AbortController();
   // Paths here are the mount's own ("/a/b"); it holds the bytes of files read or written.
   readonly #cache = new InMemoryFs();
   readonly #listings = new Map<string, Promise<Map<string, ByeolFile>>>();
@@ -48,6 +50,10 @@ export class ByeolFs implements IFileSystem {
 
   constructor(files: WorkspaceFiles) {
     this.#files = files;
+  }
+
+  get lost(): AbortSignal {
+    return this.#lost.signal;
   }
 
   /** Lists the root first: a shell reads any failed call as a missing file, this fails loudly. */
@@ -70,7 +76,7 @@ export class ByeolFs implements IFileSystem {
     await this.#allowed(
       path,
       "open",
-      this.#files.append(keyOf(path), bytes, true),
+      this.#call((files) => files.append(keyOf(path), bytes, true)),
     );
     await this.#forget(path);
   }
@@ -82,7 +88,7 @@ export class ByeolFs implements IFileSystem {
     await this.#allowed(
       path,
       "chmod",
-      this.#files.chmod(keyOf(path), executable),
+      this.#call((files) => files.chmod(keyOf(path), executable)),
     );
     // A mode change is a new version: the next write reads the file again first.
     await this.#forget(path);
@@ -131,9 +137,9 @@ export class ByeolFs implements IFileSystem {
     await this.#allowed(
       path,
       "mkdir",
-      this.#files.write(marker, new Uint8Array()),
+      this.#call((files) => files.write(marker, new Uint8Array())),
     );
-    await this.#files.unlink(marker);
+    await this.#call((files) => files.unlink(marker));
     this.#listings.clear();
   }
 
@@ -147,7 +153,7 @@ export class ByeolFs implements IFileSystem {
     await this.#allowed(
       dest,
       "rename",
-      this.#files.rename(keyOf(src), keyOf(dest)),
+      this.#call((files) => files.rename(keyOf(src), keyOf(dest))),
     );
     await this.#forget(src, dest);
   }
@@ -230,7 +236,11 @@ export class ByeolFs implements IFileSystem {
           (child): string => child.path,
         );
     for (const each of removed)
-      await this.#allowed(path, "rm", this.#files.remove(each));
+      await this.#allowed(
+        path,
+        "rm",
+        this.#call((files) => files.remove(each)),
+      );
     await this.#forget(path);
   }
 
@@ -274,13 +284,28 @@ export class ByeolFs implements IFileSystem {
     }
   }
 
+  async #call<T>(run: (files: WorkspaceFiles) => Promise<T>): Promise<T> {
+    this.#lost.signal.throwIfAborted();
+    try {
+      return await run(this.#files);
+    } catch (error) {
+      // Over RPC an error keeps only its message.
+      if (
+        error instanceof Error &&
+        error.message.startsWith(WORKSPACE_UNREACHABLE)
+      )
+        this.#lost.abort(error);
+      throw error;
+    }
+  }
+
   async #cached(path: string, entry: ByeolFile): Promise<void> {
     if (entry.isFolder) throw fsError("EISDIR", "read", path);
     if (await this.#cache.exists(path)) return;
     const read = await this.#allowed(
       path,
       "open",
-      this.#files.readVersioned(keyOf(path), MAX_FS_BYTES),
+      this.#call((files) => files.readVersioned(keyOf(path), MAX_FS_BYTES)),
     );
     if (read === null) throw fsError("ENOENT", "open", path);
     await this.#cache.mkdir(parentOf(path), { recursive: true });
@@ -319,12 +344,10 @@ export class ByeolFs implements IFileSystem {
     const key = keyOf(path);
     let listing = this.#listings.get(key);
     if (!listing) {
-      listing = this.#files
-        .entries(key)
-        .then(
-          (entries): Map<string, ByeolFile> =>
-            new Map(entries.map((entry) => [nameOf(entry.path), entry])),
-        );
+      listing = this.#call((files) => files.entries(key)).then(
+        (entries): Map<string, ByeolFile> =>
+          new Map(entries.map((entry) => [nameOf(entry.path), entry])),
+      );
       this.#listings.set(key, listing);
       // A failed listing is not kept: the next call asks again.
       listing.catch((): void => {
@@ -342,7 +365,7 @@ export class ByeolFs implements IFileSystem {
 
   async #unlink(path: string): Promise<void> {
     try {
-      await this.#files.unlink(keyOf(path));
+      await this.#call((files) => files.unlink(keyOf(path)));
     } catch (error) {
       // Over RPC an error keeps only its message.
       if (error instanceof Error && error.message === DIRECTORY_NOT_EMPTY)
@@ -360,10 +383,12 @@ export class ByeolFs implements IFileSystem {
       await this.#allowed(
         path,
         "open",
-        this.#files.write(keyOf(path), bytes, {
-          mode: exists ? "keep" : "file",
-          ...(ifVersion ? { ifVersion: ifVersion } : {}),
-        }),
+        this.#call((files) =>
+          files.write(keyOf(path), bytes, {
+            mode: exists ? "keep" : "file",
+            ...(ifVersion ? { ifVersion: ifVersion } : {}),
+          }),
+        ),
       );
     } finally {
       await this.#forget(path);

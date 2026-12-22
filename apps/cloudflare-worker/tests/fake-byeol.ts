@@ -16,6 +16,8 @@ export interface FakeByeol {
   afterCall?: (call: string) => void;
   /** A key prefix another disk owns: file calls under it answer 403, as Byeol's exclude does. */
   excluded?: string;
+  /** Answers a call with this status instead of doing it, as a limiter or a broken server does. */
+  failWith?: (call: string) => number | undefined;
   /** Every write answers 507, as a disk past its limit does. */
   full?: boolean;
   handle(request: Request): Promise<Response>;
@@ -58,7 +60,7 @@ export function fakeByeol(disk: string, bearer: string): FakeByeol {
       const node = nodes.get(path);
 
       return node?.kind === "file"
-        ? new TextDecoder().decode(node.bytes)
+        ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(node.bytes)
         : null;
     },
     mode: (path: string): number | null => nodes.get(path)?.mode ?? null,
@@ -88,7 +90,11 @@ export function fakeByeol(disk: string, bearer: string): FakeByeol {
       .split("/")
       .filter(Boolean)
       .join("/");
-    calls.push(`${request.method} ${match[2]} ${path}`);
+    const call = `${request.method} ${match[2]} ${path}`;
+    calls.push(call);
+    const failed = fake.failWith?.(call);
+    if (failed)
+      return Response.json({ error: "try later" }, { status: failed });
     const node = path ? nodes.get(path) : undefined;
     const isDir = path === "" || node?.kind === "dir";
     if (fake.excluded && path.startsWith(fake.excluded))

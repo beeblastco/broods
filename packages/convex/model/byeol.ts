@@ -32,6 +32,8 @@ export const AUTOMATIC_CHECKPOINTS_KEPT = 20;
 export const DIRECTORY_NOT_EMPTY = "directory not empty";
 /** How every refused file call starts, so a shell can answer EACCES. */
 export const PERMISSION_DENIED = "Permission denied";
+/** How a file call Byeol did not answer fails, so no caller takes it for a missing file. */
+export const WORKSPACE_UNREACHABLE = "The workspace could not be reached";
 /** How a write over the disk's limit is refused, so a shell can answer EDQUOT. */
 export const WORKSPACE_FULL = "The workspace is full";
 

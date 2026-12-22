@@ -54,6 +54,14 @@ export const ROUTERS: readonly EdgeRouter[] = [
       },
     ],
   },
+  // A Worker sandbox's file calls, several per command and all from Cloudflare's shared egress
+  // addresses, hence no limit: the disk token core checks on each is the gate.
+  {
+    name: "byeol-files",
+    upstream: "core",
+    limit: "none",
+    rules: [{ path: "/v1/byeol/.*[^/]" }],
+  },
   // Unauthenticated by design: the token in the path is the credential. Core streams the bytes.
   {
     name: "downloads",

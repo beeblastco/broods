@@ -212,6 +212,34 @@ it("mounts the workspace disk in an isolate with no internet, stores none of it,
   expect(await refused.text()).toContain("Byeol list failed (401)");
 });
 
+it.each([429, 502, 503])(
+  "fails the whole command when a file call answers %i, and never writes a default over the file",
+  async (status): Promise<void> => {
+    byeol.write("config.json", '{"kept":true}\n');
+    byeol.failWith = (call): number | undefined =>
+      call === "GET file config.json" ? status : undefined;
+    const result = await exec("sb-fail", {
+      script:
+        "cat config.json || echo '{}' > config.json; touch after.txt; echo done",
+      cwd: "/workspace/fs-shared",
+      workspace: {
+        path: "/workspace/fs-shared",
+        url: `${BYEOL_ORIGIN}/v1/byeol`,
+        disk: "fs-shared",
+        token: DISK_TOKEN,
+      },
+    }).finally((): void => {
+      byeol.failWith = undefined;
+    });
+
+    expect(byeol.read("config.json")).toBe('{"kept":true}\n');
+    expect(byeol.read("after.txt")).toBeNull();
+    expect(result.ok).toBe(false);
+    expect(result.exit_code).not.toBe(0);
+    expect(result.stderr).toContain("The workspace could not be reached");
+  },
+);
+
 it("caps each stream at the output limit on a character boundary", async (): Promise<void> => {
   const result = await exec("sb-big", {
     script: "yes | head -c 5000",

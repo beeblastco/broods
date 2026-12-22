@@ -46,17 +46,19 @@ export class Runtime extends WorkerEntrypoint {
   ): Promise<RuntimeExecResult> {
     const before = state === null ? null : await decodeState(state);
     const scratch = before === null ? emptyFs() : before.fs;
-    const fs = workspace
-      ? new MountableFs({
-          base: scratch,
-          mounts: [
-            {
-              mountPoint: workspace.path,
-              filesystem: await ByeolFs.open(workspace.files),
-            },
-          ],
-        })
-      : scratch;
+    const disk = workspace ? await ByeolFs.open(workspace.files) : null;
+    const fs =
+      workspace && disk
+        ? new MountableFs({
+            base: scratch,
+            mounts: [
+              {
+                mountPoint: workspace.path,
+                filesystem: disk,
+              },
+            ],
+          })
+        : scratch;
     await fs.mkdir(request.cwd, { recursive: true });
     const bash = new Bash({
       fs: fs,
@@ -76,6 +78,7 @@ export class Runtime extends WorkerEntrypoint {
       .exec(withPositionals(request.script, request.args), {
         cwd: request.cwd,
         rawScript: true,
+        ...(disk ? { signal: disk.lost } : {}),
       })
       .then(
         (finished): RuntimeExecResult["result"] =>
@@ -96,6 +99,16 @@ export class Runtime extends WorkerEntrypoint {
             pastDeadline(),
           ),
       );
+    // Whatever the script made of it, a command that lost its workspace did not succeed.
+    if (disk?.lost.aborted) {
+      const reason = `${String(disk.lost.reason?.message)}\nThe command was stopped; what it did before that stays.\n`;
+      result.ok = false;
+      result.exit_code = 1;
+      result.stderr = capped(
+        `${reason}${result.stderr}`,
+        request.outputLimitBytes,
+      ).text;
+    }
     if (!request.persist) return { result: result, state: null };
     const after = await packState(scratch, request.cwd);
     if (samePacked(before?.packed ?? null, after))

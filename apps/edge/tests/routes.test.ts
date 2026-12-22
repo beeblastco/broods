@@ -109,6 +109,17 @@ const CASES: [string, string, Upstream | null][] = [
   ["PUT", "/v1/skills/x//", "config"],
 ];
 
+// A Worker's file calls share Cloudflare's egress addresses; the disk token is their gate.
+test("a worker's file calls have a router of their own with no per-address limit", (): void => {
+  const router = resolveRouter("GET", "/v1/byeol/v1/disks/fs-a/file");
+
+  expect(router).toMatchObject({
+    name: "byeol-files",
+    upstream: "core",
+    limit: "none",
+  });
+});
+
 test("each request reaches its upstream", (): void => {
   for (const [method, path, upstream] of CASES) {
     expect(
