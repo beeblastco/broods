@@ -148,6 +148,8 @@ export interface ReservedSandbox {
   ttlSeconds?: number;
   /** The `sub` of its mount tokens when that is not `externalId`: a MicroVM's. */
   mountSub?: string;
+  /** When a release first kept it for its unsaved writes, in Unix ms. */
+  unsavedSince?: number;
 }
 
 export interface SandboxReleaseTarget {
@@ -160,6 +162,12 @@ export interface SandboxReleaseRequest extends SandboxReservationRef {
   expectedExternalId?: string;
   /** Set when the reservation row that kept it is already gone. */
   mountSub?: string;
+  /** When its mounts first failed to save, when the row that kept it is already gone. */
+  unsavedSince?: number;
+  /** The workspace's files go too, so nothing its mounts hold is saved first. */
+  discard?: boolean;
+  /** Who an audit event is for when the config names no account. */
+  accountId?: string;
 }
 
 export type SandboxSnapshotBuildState = "building" | "active" | "build_failed";

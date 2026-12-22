@@ -7759,6 +7759,7 @@ export declare const internal: {
           | "custom";
         reservationKey: string;
         ttlSeconds?: number;
+        unsavedSince?: number;
       },
       boolean
     >;
@@ -8167,6 +8168,7 @@ export declare const internal: {
             | "custom";
           reservationKey: string;
           ttlSeconds?: number;
+          unsavedSince?: number;
         }>;
       }
     >;
@@ -8229,6 +8231,7 @@ export declare const internal: {
           | "custom";
         reservationKey: string;
         ttlSeconds?: number;
+        unsavedSince?: number;
       }>
     >;
     listOrphanedSandboxInstances: FunctionReference<
@@ -8254,6 +8257,7 @@ export declare const internal: {
             | "custom";
           reservationKey: string;
           ttlSeconds?: number;
+          unsavedSince?: number;
         }>;
       }
     >;
@@ -8497,6 +8501,25 @@ export declare const internal: {
       "internal",
       { handback: "detached" | "stored"; resultId: string },
       null
+    >;
+    markSandboxUnsaved: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        externalId: string;
+        provider:
+          | "sandbox"
+          | "lambda"
+          | "e2b"
+          | "daytona"
+          | "vercel"
+          | "cloudflare"
+          | "worker"
+          | "machine"
+          | "custom";
+        reservationKey: string;
+      },
+      number
     >;
     pruneExpired: FunctionReference<"mutation", "internal", {}, number>;
     pruneHarnessSessionEntries: FunctionReference<

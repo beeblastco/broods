@@ -26,6 +26,7 @@ const claimSandboxInstanceMock = mock(
     _accountId: string | undefined,
     _ttlSeconds?: number,
     _mountSub?: string,
+    _unsavedSince?: number,
   ): Promise<boolean> => true,
 );
 const deleteSandboxInstanceMock = mock(
@@ -118,6 +119,10 @@ await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
 
 const { releaseExpiredSandboxes, releaseReservedSandboxes } =
   await import("../src/shared/sandbox-cleanup.ts");
+const { E2BSandboxExecutor } =
+  await import("../src/harness/sandbox/e2b-executor.ts");
+const { WorkspaceUnsavedError } =
+  await import("../src/harness/sandbox/utils.ts");
 
 setStorageForTests({
   sandboxConfigs: { list: async () => accountConfigs },
@@ -223,6 +228,65 @@ it("a machine left to the sweeper loses its mount session, which its new key can
     expect(revoke.mock.calls).toEqual([["fs-a", "session-a"]]);
   } finally {
     revoke.mockRestore();
+  }
+});
+
+it("a machine kept for unsaved writes goes back with its session and the time", async () => {
+  const release = spyOn(
+    E2BSandboxExecutor.prototype,
+    "release",
+  ).mockRejectedValue(new WorkspaceUnsavedError("the server is away", 1_000));
+  const revoke = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
+  const reservation = {
+    provider: "e2b" as const,
+    reservationKey: "fs-a",
+    externalId: "sbx-a",
+    ttlSeconds: 3600,
+    mountSub: "session-a",
+  };
+  try {
+    await releaseExpiredSandboxes("acct-1", [reservation]);
+    // Tried once: another credential would only drain the same mounts again.
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(claimSandboxInstanceMock.mock.calls).toEqual([
+      ["e2b", "fs-a", "sbx-a", "acct-1", 3600, "session-a", 1_000],
+    ]);
+
+    // Also when a run took the key meanwhile: only that key's sessions would be revoked.
+    claimSandboxInstanceMock.mockImplementationOnce(async () => false);
+    await releaseExpiredSandboxes("acct-1", [
+      { ...reservation, unsavedSince: 1_000 },
+    ]);
+    expect(release.mock.calls[1]?.[0]).toMatchObject({
+      accountId: "acct-1",
+      unsavedSince: 1_000,
+    });
+    expect(claimSandboxInstanceMock.mock.calls.at(-1)).toEqual([
+      "e2b",
+      "teardown:sbx-a",
+      "sbx-a",
+      "acct-1",
+      60,
+      "session-a",
+      1_000,
+    ]);
+    expect(revoke).not.toHaveBeenCalled();
+  } finally {
+    release.mockRestore();
+    revoke.mockRestore();
+  }
+});
+
+it("an account or conversation delete never waits for writes it deletes", async () => {
+  const release = spyOn(
+    E2BSandboxExecutor.prototype,
+    "release",
+  ).mockResolvedValue();
+  try {
+    expect(await releaseReservedSandboxes("acct-1", ["key-live"])).toBe(1);
+    expect(release.mock.calls[0]?.[0]).toMatchObject({ discard: true });
+  } finally {
+    release.mockRestore();
   }
 });
 
@@ -363,7 +427,7 @@ it("releases a MicroVM through the platform's credentials with no instance row",
   expect(released.map((r) => r.reservationKey)).toEqual(["key-a"]);
   expect(
     microvmSendMock.mock.calls.map((c) => c[0].input.microvmIdentifier),
-  ).toEqual(["mvm-a"]);
+  ).toEqual(["mvm-a", "mvm-a"]);
 });
 
 // Account delete disables the account first, so Convex refuses the row take: tear down anyway.

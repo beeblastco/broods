@@ -56,6 +56,7 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
+  byeolDrainAllScript,
   byeolDrainScript,
   byeolMountTarget,
   MOUNT_TOKEN_REWRITE_SECONDS,
@@ -63,6 +64,7 @@ import {
   type ByeolMountTarget,
 } from "./byeol-mount.ts";
 import { snapshotCapture } from "./microvm-snapshot.ts";
+import { drainBeforeRelease } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
@@ -131,6 +133,8 @@ const LOG_STREAM_MAC_LENGTH = 16;
 // a push rewrites that file as often as a mount script would, so a VM in use stays ahead of expiry.
 const MOUNT_TOKEN_REFRESH_MS = MOUNT_TOKEN_REWRITE_SECONDS * 1000;
 const MOUNT_TOKEN_PATH = "/workspace/token";
+// Over the drain script's two steps of 30 s.
+const DRAIN_TIMEOUT_SECONDS = 70;
 
 const MOUNT_ASSERT_BUDGET_MS = 30_000;
 const MOUNT_ASSERT_MIN_DELAY_MS = 250;
@@ -738,6 +742,16 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     reservedEndpoints.delete(key);
     mountTokenRefreshes.delete(key);
     if (!microvmId) return;
+    const target = await this.#running(microvmId);
+    // Revoked last: the image's /terminate hook may still ship for longer than Byeol then allows.
+    if (target)
+      await drainBeforeRelease(
+        { ...request, mountSub: mountSub },
+        PROVIDER,
+        microvmId,
+        this.#config.controlPlane?.accountId,
+        () => this.#drain(target),
+      );
     if (!(await this.#terminate(microvmId))) {
       throw new Error(`failed to terminate MicroVM ${microvmId}`);
     }
@@ -1031,7 +1045,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     if (
       !isTerminalMicrovmState(info.state) &&
       info.imageArn &&
-      microvmImageName(info.imageArn) !== this.#imageName()
+      microvmImageName(info.imageArn) !== this.#imageName() &&
+      (await this.#savedForReplace(info, microvmId))
     ) {
       await this.#terminate(microvmId);
       throw new MicrovmGoneError(
@@ -1587,7 +1602,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       );
     } catch (error) {
       // Release it, or every later call reuses a VM writing to local disk.
-      await this.release(request).catch(() => {});
+      await this.release({ ...request, discard: true }).catch(() => {});
       throw error;
     }
     this.#markMountTokenFresh(request);
@@ -1606,7 +1621,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         namespace: request.namespace,
         error: error.message,
       });
-      if (this.#persistent(request)) await this.release(request);
+      if (this.#persistent(request))
+        await this.release({ ...request, discard: true });
     }
 
     return await run();
@@ -1733,6 +1749,55 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       endpoint: endpoint,
       jobsDir: this.#jobsDir(key),
     };
+  }
+
+  // Answers why the VM's mounts could not ship what they hold. They stay up: /terminate ends them.
+  async #drain(target: MicrovmTarget): Promise<string | undefined> {
+    const drained = await this.#shell(
+      target.microvmId,
+      target.endpoint,
+      byeolDrainAllScript(),
+      { timeoutSeconds: DRAIN_TIMEOUT_SECONDS },
+    );
+
+    return drained.exitCode === 0
+      ? undefined
+      : drained.stderr || drained.stdout || "the drain failed";
+  }
+
+  // Null for a VM that is gone, or suspended: its /suspend hook shipped what the mount held.
+  async #running(microvmId: string): Promise<MicrovmTarget | null> {
+    try {
+      const info = await this.#client.send(
+        new GetMicrovmCommand({ microvmIdentifier: microvmId }),
+      );
+
+      return info.state === "RUNNING" && info.endpoint
+        ? { microvmId: microvmId, endpoint: info.endpoint }
+        : null;
+    } catch (error) {
+      if (isMicrovmGone(error)) return null;
+      throw error;
+    }
+  }
+
+  // Whether a VM on another image may go now; one that cannot save its writes serves on.
+  async #savedForReplace(
+    info: { state?: MicrovmState; endpoint?: string },
+    microvmId: string,
+  ): Promise<boolean> {
+    if (info.state !== "RUNNING" || !info.endpoint) return true;
+    const unsaved = await this.#drain({
+      microvmId: microvmId,
+      endpoint: info.endpoint,
+    }).catch(toErrorMessage);
+    if (unsaved !== undefined)
+      logWarn("MicroVM on an old image kept: its workspace is not saved", {
+        microvmId: microvmId,
+        error: unsaved,
+      });
+
+    return unsaved === undefined;
   }
 
   async #terminate(microvmId: string): Promise<boolean> {

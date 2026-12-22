@@ -19,6 +19,7 @@ import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { SandboxExecResponse } from "../src/shared/domain/sandbox-config.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
+import * as sandboxAuditEvents from "../src/shared/convex/sandbox-audit-events.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
 import * as s3 from "../src/shared/s3.ts";
 import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
@@ -4839,6 +4840,9 @@ describe("conditional release", () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
+    microvmGetResponses = [{ state: "SUSPENDED" }];
+    const answer = microvmSendMock.getMockImplementation()!;
+    microvmSendMock.mockImplementationOnce(answer);
     microvmSendMock.mockImplementationOnce(async () => {
       throw Object.assign(new Error("Rate exceeded"), {
         name: "ThrottlingException",
@@ -4853,6 +4857,170 @@ describe("conditional release", () => {
       executor.release({ namespace: NS, expectedExternalId: "sbx-old" }),
     ).rejects.toThrow("failed to terminate MicroVM sbx-old");
     expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("a release whose workspace cannot be saved", () => {
+  const config = (provider: string): SandboxExecutorConfig => ({
+    ...(persistentVercelConfig() as SandboxExecutorConfig),
+    provider: provider as "vercel",
+    controlPlane: { accountId: "acct_1" } as never,
+    ...(provider === "vercel" ? {} : { options: {} }),
+  });
+  const failDrain = (provider: string): void => {
+    const reason = "sync: No such file or directory";
+    microvmMountLive = false;
+    microvmExecPayload = { ...microvmExecPayload, stderr: reason };
+    vercelSession = { ...vercelSession, status: "running" };
+    if (provider === "daytona")
+      daytonaRunMock.mockImplementationOnce(async () => ({
+        reason: "exited",
+        exitCode: 1,
+        stdout: "",
+        stderr: reason,
+        output: reason,
+      }));
+    if (provider === "vercel")
+      vercelRunCommandMock.mockImplementationOnce(async () => ({
+        exitCode: 1,
+        stdout: async () => "",
+        stderr: async () => reason,
+      }));
+  };
+  const terminated = (): number =>
+    microvmSendMock.mock.calls.filter(
+      ([command]) => command._type === "TerminateMicrovm",
+    ).length;
+  const deletes = (): number =>
+    daytonaDeleteMock.mock.calls.length +
+    vercelDeleteMock.mock.calls.length +
+    terminated();
+  const release = async (
+    provider: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    await createSandboxExecutor(config(provider)).release({
+      namespace: NS,
+      expectedExternalId: "sbx-1",
+      mountSub: "session-1",
+      ...extra,
+    });
+  };
+  let auditSpy: ReturnType<
+    typeof spyOn<typeof sandboxAuditEvents, "recordSandboxAuditEvent">
+  >;
+
+  beforeEach(() => {
+    byeol.disks.set(NS, new Map());
+    auditSpy = spyOn(
+      sandboxAuditEvents,
+      "recordSandboxAuditEvent",
+    ).mockResolvedValue();
+  });
+  afterEach(() => {
+    auditSpy.mockRestore();
+  });
+
+  it.each(["daytona", "vercel", "lambda"])(
+    "%s keeps the sandbox, its reservation and its mount session",
+    async (provider) => {
+      failDrain(provider);
+
+      await expect(release(provider)).rejects.toThrow(
+        "its workspace's last writes could not be saved: sync: No such file",
+      );
+      expect(deletes()).toBe(0);
+      expect(revokeSpy).not.toHaveBeenCalled();
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["daytona", "vercel", "lambda"])(
+    "%s is deleted an hour after the first failure, and an audit event says writes were lost",
+    async (provider) => {
+      failDrain(provider);
+      await release(provider, {
+        unsavedSince: Date.now() - 60 * 60 * 1000 - 1,
+      });
+
+      expect(deletes()).toBe(1);
+      expect(revokeSpy).toHaveBeenCalledTimes(1);
+      expect(auditSpy.mock.calls[0]?.[0]).toMatchObject({
+        accountId: "acct_1",
+        action: "terminate",
+        result: "error",
+        errorMessage: expect.stringContaining("were not saved, which are lost"),
+      });
+    },
+  );
+
+  it("writes an audit event for a failure no API caller sees", async () => {
+    failDrain("daytona");
+    await expect(release("daytona")).rejects.toThrow("could not be saved");
+    expect(auditSpy).not.toHaveBeenCalled();
+
+    failDrain("daytona");
+    await expect(release("daytona", { accountId: "acct_1" })).rejects.toThrow(
+      "could not be saved",
+    );
+    expect(auditSpy.mock.calls[0]?.[0]).toMatchObject({
+      reservationKey: NS,
+      result: "error",
+      errorMessage: expect.stringContaining("The sandbox was kept"),
+    });
+  });
+
+  it("goes on when the disk is gone or the session is revoked, as nothing can ship any more", async () => {
+    failDrain("daytona");
+    byeol.disks.delete(NS);
+    await release("daytona");
+    expect(deletes()).toBe(1);
+
+    byeol.disks.set(NS, new Map());
+    await fetch(`${byeol.url}/v1/disks/${NS}/revoke`, {
+      method: "POST",
+      body: JSON.stringify({ sub: "session-1" }),
+    });
+    failDrain("daytona");
+    await release("daytona");
+    expect(deletes()).toBe(2);
+  });
+
+  it("drains nothing when the workspace's files are deleted too", async () => {
+    await release("daytona", { discard: true });
+
+    expect(daytonaRunMock).not.toHaveBeenCalled();
+    expect(deletes()).toBe(1);
+  });
+
+  it("drains a running MicroVM, then terminates it, then revokes its session", async () => {
+    const order: string[] = [];
+    const send = microvmSendMock.getMockImplementation()!;
+    const answer = microvmFetchMock.getMockImplementation()!;
+    microvmSendMock.mockImplementation(async (command) => {
+      if (command._type === "TerminateMicrovm") order.push("terminate");
+
+      return await send(command);
+    });
+    microvmFetchMock.mockImplementation(async (url, init) => {
+      if (init?.body?.includes("fuse.byeol")) order.push("drain");
+
+      return await answer(url, init);
+    });
+    revokeSpy.mockImplementation(async (_namespace, sub) => {
+      order.push(`revoke ${sub}`);
+    });
+    try {
+      await release("lambda");
+    } finally {
+      microvmSendMock.mockImplementation(send);
+      microvmFetchMock.mockImplementation(answer);
+    }
+
+    expect(order).toEqual(["drain", "terminate", "revoke session-1"]);
   });
 });
 

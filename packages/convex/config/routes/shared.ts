@@ -29,7 +29,7 @@ import {
   methodNotAllowed,
   rateLimitHeaders,
 } from "../../model/httpJson";
-import { ClientError } from "../../model/clientError";
+import { CLIENT_ERROR_STATUS, ClientError } from "../../model/clientError";
 import type { AccountCipher, WrappedAccountKey } from "../../model/envelope";
 
 export { json, jsonError, methodNotAllowed, rateLimitHeaders };
@@ -317,8 +317,9 @@ export function runTokenRefusal(req: Request): Response | null {
     : null;
 }
 
-// Best-effort, through core: it holds the provider credentials. Ephemeral rows are removed
-// by their own call; `error` rows are still tried, they may hold a machine.
+// Through core, which holds the provider credentials. Best effort, but for a sandbox core kept
+// because its workspace's last writes are not saved: that throws, so its records stay too.
+// Ephemeral rows are removed by their own call; `error` rows are still tried.
 export async function terminateReservedInstances(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
@@ -335,7 +336,7 @@ export async function terminateReservedInstances(
     },
   );
   const baseUrl = url.replace(/\/+$/, "");
-  await Promise.all(
+  const refusals = await Promise.all(
     instances
       .filter(
         (instance) =>
@@ -345,7 +346,7 @@ export async function terminateReservedInstances(
           matches(instance),
       )
       .map(async (instance) => {
-        await fetch(
+        const response = await fetch(
           `${baseUrl}/v1/sandboxes/${encodeURIComponent(instance.sandboxConfigId as string)}/terminate`,
           {
             method: "POST",
@@ -357,8 +358,18 @@ export async function terminateReservedInstances(
             body: JSON.stringify({ reservationKey: instance.reservationKey }),
           },
         ).catch(() => undefined);
+        if (response?.status !== CLIENT_ERROR_STATUS.workspace_unsaved) return;
+        const body = (await response.json().catch(() => null)) as {
+          error?: { code?: string; message?: string };
+        } | null;
+
+        return body?.error?.code === "workspace_unsaved"
+          ? body.error.message
+          : undefined;
       }),
   );
+  const refusal = refusals.find((message) => message !== undefined);
+  if (refusal) throw new ClientError(refusal, "workspace_unsaved");
 }
 
 export async function unauthorizedResponse(

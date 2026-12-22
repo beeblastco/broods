@@ -45,6 +45,7 @@ export function claimSandboxInstance(
   accountId: string | undefined,
   ttlSeconds?: number,
   mountSub?: string,
+  unsavedSince?: number,
 ): Promise<boolean> {
   if (!accountId) return Promise.resolve(false);
 
@@ -55,6 +56,7 @@ export function claimSandboxInstance(
     accountId: accountId,
     ttlSeconds: ttlSeconds,
     mountSub: mountSub,
+    unsavedSince: unsavedSince,
   });
 }
 // Drops the reservation row while it still names `expectedExternalId`; with

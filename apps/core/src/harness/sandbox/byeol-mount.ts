@@ -341,6 +341,19 @@ export async function byeolMountTarget(
   };
 }
 
+/** Whether a sandbox's mount could still save its writes: its disk and its session are there. */
+export async function mountCanShip(
+  namespace: string,
+  sub: string,
+): Promise<boolean> {
+  const disk = await byeolDisk(namespace);
+  // A key that names no workspace says nothing about the disk.
+  if (!workspaceDiskBase(disk.id)) return true;
+  const revocation = await disk.revocation();
+
+  return revocation !== null && !revocation.subs?.includes(sub);
+}
+
 /**
  * Ends the tokens one sandbox was handed for a namespace's disk, so a copy taken out of a
  * sandbox stops working once it is gone. Best effort: a failure only logs.

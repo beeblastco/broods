@@ -79,7 +79,7 @@ const fetchMock = mock(
     }
     if (method === "POST" && path === "/v1/sandboxes/sbx_handler/exec") {
       return fetchResponse({
-        exit_code: 7,
+        exit_code: String(body?.cmd).includes("fuse.byeol") ? 0 : 7,
         stdout: "stdout text",
         stderr: "stderr text",
       });

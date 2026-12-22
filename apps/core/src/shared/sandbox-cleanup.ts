@@ -14,8 +14,10 @@ import {
 import { queueMirrorRemove } from "../harness/sandbox/mirror-writes.ts";
 import type {
   ReservedSandbox,
+  SandboxReleaseRequest,
   SandboxReleaseTarget,
 } from "../harness/sandbox/types.ts";
+import { WorkspaceUnsavedError } from "../harness/sandbox/utils.ts";
 import { toErrorMessage } from "./errors.ts";
 import type {
   SandboxConfig,
@@ -37,6 +39,8 @@ interface ReleaseOutcome {
   externalId: string;
   mountSub?: string;
   released: boolean;
+  /** Kept for writes its mounts could not save since then. */
+  unsavedSince?: number;
 }
 
 // Takes the row first, a CAS on the listed id and deadline: a run that reconnected since then
@@ -76,8 +80,11 @@ export async function releaseExpiredSandboxes(
       reservation.provider,
       configs,
       key,
-      reservation.externalId,
-      reservation.mountSub,
+      {
+        expectedExternalId: reservation.externalId,
+        mountSub: reservation.mountSub,
+        unsavedSince: reservation.unsavedSince,
+      },
     );
     if (!outcome?.released) {
       const handedBack = await claimSandboxInstance(
@@ -87,6 +94,7 @@ export async function releaseExpiredSandboxes(
         accountId,
         reservation.ttlSeconds,
         reservation.mountSub,
+        outcome?.unsavedSince,
       ).catch(() => false);
       if (!handedBack) {
         await keepForSweep(
@@ -95,6 +103,7 @@ export async function releaseExpiredSandboxes(
           key,
           reservation.externalId,
           reservation.mountSub,
+          outcome?.unsavedSince,
         );
       }
       continue;
@@ -107,6 +116,7 @@ export async function releaseExpiredSandboxes(
   return released;
 }
 
+// For keys whose workspace files are deleted next, so what their mounts hold is not saved first.
 export async function releaseReservedSandboxes(
   accountId: string,
   namespaces: string[],
@@ -127,6 +137,7 @@ export async function releaseReservedSandboxes(
         provider,
         configs,
         namespace,
+        { discard: true },
       );
       // Unknown machine: its reservation stays for the expiry sweep.
       if (outcome === null) {
@@ -165,13 +176,14 @@ export async function releaseReservedSandboxes(
 }
 
 // Reserves the machine under a key no run uses, so only the sweeper reaches it again. That key
-// names no workspace, so its mount tokens are revoked here.
+// names no workspace, so its mount tokens are revoked here, unless its writes still wait for them.
 async function keepForSweep(
   accountId: string,
   provider: SandboxProvider,
   key: string,
   externalId: string,
   mountSub?: string,
+  unsavedSince?: number,
 ): Promise<void> {
   try {
     // A hand-back that threw may still have landed, and then a run can reconnect to the machine.
@@ -182,8 +194,10 @@ async function keepForSweep(
       externalId,
       accountId,
       TEARDOWN_RETRY_SECONDS,
+      unsavedSince ? mountSub : undefined,
+      unsavedSince,
     );
-    await revokeSandboxTokens(key, mountSub ?? externalId);
+    if (!unsavedSince) await revokeSandboxTokens(key, mountSub ?? externalId);
   } catch (error) {
     logWarn("Unreleased sandbox left without a reservation", {
       provider: provider,
@@ -235,14 +249,16 @@ async function releaseOnProvider(
   provider: SandboxProvider,
   records: SandboxConfigRecord[],
   namespace: string,
-  expectedExternalId?: string,
-  reservedMountSub?: string,
+  request: Pick<
+    SandboxReleaseRequest,
+    "discard" | "expectedExternalId" | "mountSub" | "unsavedSince"
+  >,
 ): Promise<ReleaseOutcome | undefined | null> {
   const target = await getSandboxReleaseTarget(
     accountId,
     provider,
     namespace,
-    expectedExternalId,
+    request.expectedExternalId,
   ).catch((error: unknown): null => {
     logWarn("Reserved sandbox lookup failed", {
       provider: provider,
@@ -256,12 +272,14 @@ async function releaseOnProvider(
   if (!target.externalId) {
     return undefined;
   }
-  const mountSub = reservedMountSub ?? target.mountSub;
+  const mountSub = request.mountSub ?? target.mountSub;
   for (const config of releaseCandidates(provider, records, target.instance)) {
     try {
       const executor = providerExecutor(config);
       if (!executor.release) continue;
       await executor.release({
+        ...request,
+        accountId: accountId,
         namespace: namespace,
         expectedExternalId: target.externalId,
         ...(mountSub ? { mountSub: mountSub } : {}),
@@ -269,6 +287,13 @@ async function releaseOnProvider(
 
       return { externalId: target.externalId, released: true };
     } catch (error) {
+      if (error instanceof WorkspaceUnsavedError) {
+        return {
+          externalId: target.externalId,
+          released: false,
+          unsavedSince: error.since,
+        };
+      }
       logWarn("Reserved sandbox release failed", {
         provider: provider,
         namespace: namespace,

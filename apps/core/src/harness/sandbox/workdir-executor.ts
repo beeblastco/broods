@@ -44,6 +44,7 @@ import {
   revokeSandboxTokens,
   withDrain,
 } from "./byeol-mount.ts";
+import { drainBeforeRelease } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
@@ -396,12 +397,17 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       const sandbox = await this.#client.sandboxes.get(externalId);
       const state = mapWorkdirState(sandbox.state);
       if (state === "running")
-        await this.#drain(sandbox, byeolDrainAllScript()).catch(
-          (error: unknown): void => {
-            logWarn("workdir workspace drain before release failed", {
-              sandboxId: sandbox.id,
-              error: toErrorMessage(error),
-            });
+        await drainBeforeRelease(
+          request,
+          "sandbox",
+          externalId,
+          this.#config.controlPlane?.accountId,
+          async (): Promise<string | undefined> => {
+            const drained = await sandbox.exec(byeolDrainAllScript());
+
+            return drained.exit_code === 0
+              ? undefined
+              : drained.stderr || drained.stdout || "the drain failed";
           },
         );
       // workdir keeps the record of a deleted sandbox and refuses a second delete.

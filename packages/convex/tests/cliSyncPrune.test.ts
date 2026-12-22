@@ -2,6 +2,7 @@
 
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { fakeByeolServer } from "../../../apps/core/tests/helpers/fake-byeol";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
@@ -84,6 +85,51 @@ describe("cli prune and delete terminate reserved instances first", () => {
     expect(response.status).toBe(409);
     expect(body.error.code).toBe("sandbox_instance_reserved");
     expect(await remainingNames(tt)).toEqual(["box", "manual", "ws"]);
+  });
+
+  test("a sandbox kept for unsaved writes keeps its config and its workspace, but not from a purge", async () => {
+    const tt = t();
+    const seeded = await seedStage(tt);
+    const byeol = fakeByeolServer();
+    vi.stubEnv("BYEOL_URL", "http://byeol.test");
+    vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret");
+    vi.stubGlobal(
+      "fetch",
+      async (url: string, init?: RequestInit): Promise<Response> =>
+        url.startsWith(CORE_URL)
+          ? Response.json(
+              { error: { code: "workspace_unsaved", message: "not saved" } },
+              { status: 409 },
+            )
+          : await byeol.handle(new Request(url, init)),
+    );
+    const workspaceId = await tt.run(
+      async (ctx) => (await ctx.db.query("workspaceConfigs").first())!._id,
+    );
+    const remove = async (path: string): Promise<[number, string?]> => {
+      const response = await tt.fetch(path, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${SECRET}` },
+      });
+      const body: { error?: { message: string } } = await response.json();
+
+      return [response.status, body.error?.message];
+    };
+
+    expect(await remove(`/v1/sandboxes/${seeded.sandboxId}`)).toEqual([
+      409,
+      "not saved",
+    ]);
+    expect(await remove(`/v1/workspaces/${workspaceId}`)).toEqual([
+      409,
+      "not saved",
+    ]);
+    expect(await remainingNames(tt)).toEqual(["box", "manual", "ws"]);
+
+    expect(await remove(`/v1/workspaces/${workspaceId}?purge=1`)).toEqual([
+      200,
+      undefined,
+    ]);
   });
 
   test("a prune keeps a still-reserved sandbox and reports it", async () => {

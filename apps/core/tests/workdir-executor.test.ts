@@ -1227,6 +1227,37 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(fetchCalls.some((c) => c.path.endsWith("/resume"))).toBe(false);
   });
 
+  it("keeps a sandbox whose workspace cannot be saved: a release and a run past its lifetime both fail", async (): Promise<void> => {
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      lifecycle: { idleTimeoutSeconds: 120, maxLifetimeSeconds: 900 },
+      options: { workdirUrl: BASE },
+    });
+    storedSandboxExternalId = "sbx_stored";
+    storedReservedAt = Date.now() - 901_000;
+    drainResult = { exit_code: 1, stdout: "", stderr: "the server is away" };
+
+    await expect(executor.release({ namespace: NS })).rejects.toThrow(
+      "its workspace's last writes could not be saved: the server is away",
+    );
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    expect(byeolCalls).not.toContain(`POST /v1/disks/${NS}/revoke`);
+
+    await expect(
+      executor.run({
+        code: "echo still here",
+        reservationKey: NS,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("The sandbox was kept");
+    expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+    expect(
+      fetchCalls.some((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
+    ).toBe(false);
+  });
+
   it("keeps a reserved sandbox that is still inside its max lifetime", async (): Promise<void> => {
     const executor = await newExecutor({
       provider: "sandbox",

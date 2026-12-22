@@ -45,6 +45,7 @@ import {
   revokeSandboxTokens,
   withDrain,
 } from "./byeol-mount.ts";
+import { drainBeforeRelease } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
@@ -273,8 +274,22 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       });
     } else {
       try {
-        await drainBeforeRelease(daytonaClient(this.#config), externalId);
-        await daytonaClient(this.#config).delete(externalId);
+        const client = daytonaClient(this.#config);
+        const sandbox = await client.get(externalId);
+        // Only a started one runs a mount.
+        if (sandbox.state === "started")
+          await drainBeforeRelease(
+            request,
+            "daytona",
+            externalId,
+            this.#config.controlPlane?.accountId,
+            async (): Promise<string | undefined> => {
+              const drained = await sandbox.process.run(byeolDrainAllScript());
+
+              return exitedCleanly(drained) ? undefined : drained.output;
+            },
+          );
+        await client.delete(externalId);
       } catch (err) {
         // Only a gone sandbox is forgotten; wrong creds throw so the caller tries its next config.
         if (!isSandboxGoneError(err) && !isV0Gone(err)) throw err;
@@ -750,25 +765,6 @@ function isV0Gone(error: unknown): boolean {
 
 // Every call: a restarted sandbox keeps its disk but loses its FUSE mounts. The token rides
 // only this setup command's env, never the agent's. Answers the drain script.
-// A started sandbox's mounts ship what they hold before the delete; a failure only logs.
-async function drainBeforeRelease(
-  client: DaytonaV2Client,
-  externalId: string,
-): Promise<void> {
-  try {
-    const sandbox = await client.get(externalId);
-    if (sandbox.state !== "started") return;
-    const drained = await sandbox.process.run(byeolDrainAllScript());
-    if (!exitedCleanly(drained)) throw new Error(drained.output);
-  } catch (error) {
-    if (isSandboxGoneError(error) || isV0Gone(error)) return;
-    logWarn("daytona workspace drain before release failed", {
-      externalId: externalId,
-      error: toErrorMessage(error),
-    });
-  }
-}
-
 async function mountWorkspace(
   sandbox: Sandbox,
   request: Pick<SandboxRunRequest, "namespace" | "workspaceRoot" | "metadata">,

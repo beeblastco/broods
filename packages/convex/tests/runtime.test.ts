@@ -1221,6 +1221,70 @@ describe("runtime persistence", () => {
     );
   });
 
+  test("a machine kept for unsaved writes is swept again soon, until a run uses it", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const lookup = {
+      provider: "sandbox" as const,
+      reservationKey: `acct:${accountId}:workspace:one`,
+    };
+    const claim = {
+      ...lookup,
+      accountId: accountId,
+      externalId: "sandbox-1",
+      ttlSeconds: 86_400,
+      mountSub: "session-1",
+    };
+    const secondsLeft = async (): Promise<number> => {
+      const row = await t.query(
+        internal.runtime.getSandboxReservationRecord,
+        lookup,
+      );
+
+      return row!.expiresAt - Math.floor(Date.now() / 1000);
+    };
+    const mark = (externalId: string): Promise<number> =>
+      t.mutation(internal.runtime.markSandboxUnsaved, {
+        ...lookup,
+        externalId: externalId,
+      });
+    await t.mutation(internal.runtime.claimSandboxReservation, claim);
+
+    await mark("sandbox-replaced");
+    expect(await secondsLeft()).toBeGreaterThan(80_000);
+    const since = await mark("sandbox-1");
+    expect(await secondsLeft()).toBeLessThanOrEqual(60);
+    expect(await mark("sandbox-1")).toBe(since);
+
+    // The sweeper's own hand-back and deferral keep the short wait and the first time.
+    await t.mutation(internal.runtime.deleteSandboxReservation, {
+      ...lookup,
+      accountId: accountId,
+    });
+    await t.mutation(internal.runtime.claimSandboxReservation, {
+      ...claim,
+      unsavedSince: since,
+    });
+    await t.mutation(internal.runtime.deferSandboxReservations, {
+      accountId: accountId,
+      reservations: [lookup],
+    });
+    expect(await secondsLeft()).toBeLessThanOrEqual(60);
+    expect(await mark("sandbox-1")).toBe(since);
+
+    await t.mutation(internal.runtime.saveSandboxReservation, {
+      ...lookup,
+      accountId: accountId,
+      externalId: "sandbox-1",
+    });
+    expect(await secondsLeft()).toBeGreaterThan(80_000);
+    const row = await t.run((ctx) =>
+      ctx.db.query("sandboxReservations").first(),
+    );
+    expect(row?.unsavedSince).toBeUndefined();
+    expect(row?.mountSub).toBe("session-1");
+  });
+
   test("rejects admitted runtime writes after account disable or removal", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);

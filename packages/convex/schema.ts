@@ -1352,6 +1352,8 @@ export const sandboxReservationsFields = {
   ttlSeconds: v.optional(v.number()),
   // The session its Byeol mount tokens name, made before the machine had an id.
   mountSub: v.optional(v.string()),
+  // When a release first kept the machine for writes its mounts could not save.
+  unsavedSince: v.optional(v.number()),
 };
 
 export const cronsFields = {

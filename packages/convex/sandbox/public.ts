@@ -236,6 +236,10 @@ async function callLifecycle(
 
     return null;
   }
+  if (res.status === 409) {
+    const refused = (await res.json()) as { error: { message: string } };
+    throw new ClientError(refused.error.message, "conflict");
+  }
   if (!res.ok) {
     throw new Error(
       `Broods sandbox ${op} failed: ${res.status} ${await res.text()}`,

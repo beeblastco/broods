@@ -79,6 +79,19 @@ export class SandboxCapacityError extends Error {}
 
 export class SandboxGoneError extends Error {}
 
+/** A sandbox kept because its mount holds writes that could not be saved, `since` (Unix ms). */
+export class WorkspaceUnsavedError extends ClientError {
+  readonly since: number;
+
+  constructor(reason: string, since: number) {
+    super(
+      `The sandbox was kept, because its workspace's last writes could not be saved: ${reason.trim() || "the mount did not say why"}. Release it again: an hour after the first try it is deleted without them`,
+      "workspace_unsaved",
+    );
+    this.since = since;
+  }
+}
+
 // The server answers `timed_out` itself; this only catches a server that never answers.
 export const EXEC_GRACE_MS = 15_000;
 
@@ -146,6 +159,7 @@ export function configuredSandboxSpecs(
 
 export function isSandboxGoneError(error: unknown): boolean {
   if (error instanceof SandboxGoneError) return true;
+  if (error instanceof WorkspaceUnsavedError) return false;
   const fields = parseOr(ERROR_FIELDS, error);
   if (!fields) {
     return (

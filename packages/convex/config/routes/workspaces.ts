@@ -213,7 +213,8 @@ async function deleteWorkspace(
     });
   try {
     if (live) {
-      // Sandboxes first: Byeol refuses to delete a disk a mount still writes.
+      // Sandboxes first: Byeol refuses to delete a disk a mount still writes. One kept for
+      // unsaved writes stops a delete that can be undone; a purge deletes those writes too.
       const namespace = await workspaceNamespace(accountId, existing._id);
       await terminateReservedInstances(
         ctx,
@@ -221,7 +222,9 @@ async function deleteWorkspace(
         (instance) =>
           instance.reservationKey === namespace ||
           instance.reservationKey.startsWith(`${namespace}/`),
-      ).catch(() => undefined);
+      ).catch((error: unknown): void => {
+        if (!purge) throw error;
+      });
     }
     const disks = await ctx.runAction(internal.aws.workspaceFiles.purge, {
       ...ref,

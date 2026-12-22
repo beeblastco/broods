@@ -38,6 +38,7 @@ import {
   revokeSandboxTokens,
   withDrain,
 } from "./byeol-mount.ts";
+import { drainBeforeRelease } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxBackgroundRequest,
@@ -235,12 +236,21 @@ export class VercelSandboxExecutor implements SandboxExecutor {
         ...vercelAuthOptions(this.#config),
       });
       if (sandbox.status === "running")
-        await this.#shell(sandbox, byeolDrainAllScript(), { cwd: "/" }).catch(
-          (error: unknown): void => {
-            logWarn("vercel workspace drain before release failed", {
-              sandbox: name,
-              error: toErrorMessage(error),
+        await drainBeforeRelease(
+          request,
+          "vercel",
+          name,
+          this.#config.controlPlane?.accountId,
+          async (): Promise<string | undefined> => {
+            const drained = await sandbox.runCommand({
+              cmd: "bash",
+              args: ["-lc", byeolDrainAllScript()],
+              cwd: "/",
             });
+
+            return drained.exitCode === 0
+              ? undefined
+              : await commandError(drained, "the drain failed");
           },
         );
       await sandbox.delete();

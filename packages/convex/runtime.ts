@@ -99,6 +99,7 @@ const sandboxReservationSummary = v.object({
   accountId: v.id("accounts"),
   ttlSeconds: v.optional(v.number()),
   mountSub: v.optional(v.string()),
+  unsavedSince: v.optional(v.number()),
 });
 
 const sandboxReleaseTarget = v.object({
@@ -1141,6 +1142,7 @@ export const listExpiredSandboxReservations = internalQuery({
       externalId: row.externalId,
       ttlSeconds: row.ttlSeconds,
       mountSub: row.mountSub,
+      unsavedSince: row.unsavedSince,
     }));
   },
 });
@@ -1290,6 +1292,7 @@ export const claimSandboxReservation = internalMutation({
     accountId: v.id("accounts"),
     ttlSeconds: v.optional(v.number()),
     mountSub: v.optional(v.string()),
+    unsavedSince: v.optional(v.number()),
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
@@ -1311,12 +1314,43 @@ export const claimSandboxReservation = internalMutation({
       provider: args.provider,
       reservationKey: args.reservationKey,
       externalId: args.externalId,
-      expiresAt: reservationExpiresAt(args.ttlSeconds),
+      expiresAt: reservationExpiresAt(args.ttlSeconds, args.unsavedSince),
       ttlSeconds: args.ttlSeconds,
       mountSub: args.mountSub,
+      unsavedSince: args.unsavedSince,
     });
 
     return true;
+  },
+});
+
+// A release kept the machine for its unsaved writes: the next sweep tries again. Answers when
+// that first happened; a run that uses the machine since clears it.
+export const markSandboxUnsaved = internalMutation({
+  args: {
+    provider: sandboxProviderValidator,
+    reservationKey: v.string(),
+    externalId: v.string(),
+  },
+  returns: v.number(),
+  handler: async (ctx, args): Promise<number> => {
+    const now = Date.now();
+    const row = await ctx.db
+      .query("sandboxReservations")
+      .withIndex("by_provider_and_reservationKey", (q) =>
+        q
+          .eq("provider", args.provider)
+          .eq("reservationKey", args.reservationKey),
+      )
+      .unique();
+    if (row?.externalId !== args.externalId) return now;
+    const since = row.unsavedSince ?? now;
+    await ctx.db.patch(row._id, {
+      expiresAt: reservationExpiresAt(row.ttlSeconds, since),
+      unsavedSince: since,
+    });
+
+    return since;
   },
 });
 
@@ -1348,6 +1382,7 @@ export const saveSandboxReservation = internalMutation({
     }
     await ctx.db.patch(row._id, {
       expiresAt: reservationExpiresAt(args.ttlSeconds ?? row.ttlSeconds),
+      unsavedSince: undefined,
     });
 
     return null;
@@ -1380,7 +1415,7 @@ export const deferSandboxReservations = internalMutation({
         .unique();
       if (!row || row.accountId !== args.accountId) continue;
       await ctx.db.patch(row._id, {
-        expiresAt: reservationExpiresAt(row.ttlSeconds),
+        expiresAt: reservationExpiresAt(row.ttlSeconds, row.unsavedSince),
       });
       deferred += 1;
     }
@@ -1718,7 +1753,12 @@ function hideCompletionTokenHash<T extends { completionTokenHash?: string }>(
   return publicRow;
 }
 
-function reservationExpiresAt(ttlSeconds: number | undefined): number {
+// A machine kept for unsaved writes gets the least, so each sweep tries it again.
+function reservationExpiresAt(
+  ttlSeconds: number | undefined,
+  unsavedSince?: number,
+): number {
+  if (unsavedSince) return reservationExpiresAt(0);
   const ttl = Math.min(
     Math.max(ttlSeconds ?? SANDBOX_RESERVATION_TTL_SECONDS, 60),
     SANDBOX_RESERVATION_TTL_SECONDS,
