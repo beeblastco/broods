@@ -24,6 +24,7 @@ import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import {
   tellNotice,
   withOwed,
+  type WorkspaceNotice,
   WRITES_LOST_EXIT,
 } from "../src/harness/sandbox/byeol-session.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
@@ -5511,8 +5512,25 @@ describe("a release whose workspace cannot be saved", () => {
       expect(deletes()).toBe(1);
       expect(auditSpy.mock.calls[0]?.[0]).toMatchObject({
         result: "error",
-        errorMessage: expect.stringContaining("gone before the release"),
+        errorMessage: expect.stringMatching(
+          /gone before the release.*deleted with the sandbox.*: \/ws: the server/,
+        ),
       });
+      const { notice } = withOwed<{ notice?: WorkspaceNotice }>(NS, {});
+      expect(notice?.text).toContain("moved aside are deleted with it: /ws:");
+    },
+  );
+
+  it.each(["daytona", "vercel", "lambda"])(
+    "%s is deleted with nothing said when byeol answers saved, whatever it says of other mounts",
+    async (provider) => {
+      tellNotice(withOwed(NS, {}));
+      failDrain(provider, 0);
+      await release(provider);
+
+      expect(deletes()).toBe(1);
+      expect(auditSpy).not.toHaveBeenCalled();
+      expect(withOwed(NS, {})).toEqual({});
     },
   );
 
