@@ -194,14 +194,26 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       writtenMs >= 0 && modes.join() === "666,666,640",
       modes.join(),
     );
+    let seen = 0;
+    // The ledger is read oldest first, and other cases write to it too.
     const audited = await pollUntil(
-      { initialIntervalMs: 100, maxIntervalMs: 500, timeoutMs: 5_000 },
-      async () =>
-        (await account.audit.list({ limit: 100 })).events.find(
-          (event) =>
-            event.action === "file-uploaded" &&
-            event.resource.name === "plain.txt",
-        ) ?? null,
+      { initialIntervalMs: 50, maxIntervalMs: 500, timeoutMs: 15_000 },
+      async () => {
+        const { events } = await account.audit.list({
+          since: seen,
+          limit: 500,
+        });
+        seen = events.at(-1)?.seq ?? seen;
+
+        return (
+          events.find(
+            (event) =>
+              event.action === "file-uploaded" &&
+              event.resource.id === workspaceId &&
+              event.resource.name === "plain.txt",
+          ) ?? null
+        );
+      },
     );
     assertStep(
       "a raw write leaves the audit event an upload leaves",
