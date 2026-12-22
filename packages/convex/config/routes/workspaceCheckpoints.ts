@@ -1,7 +1,7 @@
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
-import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
+import type { AuditActor } from "../../model/auditEvents";
 import {
   checkpointChanges,
   createCheckpoint,
@@ -15,11 +15,11 @@ import { diskLimits } from "../../model/diskLimits";
 import { normalizeWorkspaceConfig } from "../../model/workspaceRules";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
 import {
+  auditCheckpoint,
   json,
   jsonError,
   methodNotAllowed,
   parseJsonRequest,
-  writeAudit,
 } from "./shared";
 
 export interface CheckpointRoute {
@@ -57,19 +57,11 @@ export async function handleWorkspaceCheckpointsRoute(
     name: string,
     summary: string,
   ): Promise<void> =>
-    await writeAudit(ctx, {
-      accountId: accountId,
-      projectId: workspace.projectId,
-      stageId: workspace.stageId,
-      actor: actor,
+    await auditCheckpoint(ctx, workspace, actor, {
       action: action,
-      resource: { kind: "workspace", id: workspace._id, name: name },
+      name: name,
       summary: summary,
-      detailsJson: auditDetailsJson({
-        workspaceId: workspace._id,
-        checkpoint: name,
-        ...(ref.folder === undefined ? {} : { folder: ref.folder }),
-      }),
+      folder: ref.folder,
     });
   const name = route.name;
 

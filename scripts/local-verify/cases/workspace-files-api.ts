@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import {
   assertStep,
+  pollUntil,
   unmountWorkspace,
   type VerifyContext,
 } from "../harness.ts";
@@ -192,6 +193,20 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       "a file made by the raw API or a link is writable by every sandbox user, and a rewrite keeps the mode a file has",
       writtenMs >= 0 && modes.join() === "666,666,640",
       modes.join(),
+    );
+    const audited = await pollUntil(
+      { initialIntervalMs: 100, maxIntervalMs: 500, timeoutMs: 5_000 },
+      async () =>
+        (await account.audit.list({ limit: 100 })).events.find(
+          (event) =>
+            event.action === "file-uploaded" &&
+            event.resource.name === "plain.txt",
+        ) ?? null,
+    );
+    assertStep(
+      "a raw write leaves the audit event an upload leaves",
+      audited?.actor.kind === "apiAccountSecret",
+      JSON.stringify(audited),
     );
     const invented = `agent/fs-${"0".repeat(40)}/x.txt`;
     const refused = await account

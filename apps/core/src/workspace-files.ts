@@ -6,6 +6,7 @@ import {
   rolePrincipal,
 } from "@broods/convex/model/apiAuthorization";
 import { sha256Hex } from "@broods/convex/model/accountSecrets";
+import { auditDetailsJson } from "@broods/convex/model/auditEvents";
 import {
   FILE_MODE,
   NoIsolatedDiskError,
@@ -25,7 +26,10 @@ import {
 import { workspaceDisk } from "./harness/sandbox/byeol-mount.ts";
 import { type AuthContext, resolveBearerAuth } from "./shared/auth.ts";
 import { resolveCliLoginAuth } from "./shared/cli-login.ts";
-import { adminQuery, internal } from "./shared/convex/client.ts";
+import { adminMutation, adminQuery, internal } from "./shared/convex/client.ts";
+import { toErrorMessage } from "./shared/errors.ts";
+import { waitUntil } from "./shared/in-flight.ts";
+import { logWarn } from "./shared/log.ts";
 import type { WorkspaceConfigRecord } from "./shared/domain/workspace-config.ts";
 import { errorResponse, methodNotAllowed } from "./shared/http.ts";
 import { inlineContentType } from "./shared/media-types.ts";
@@ -122,7 +126,32 @@ async function fileRequest(
   const ifMatch = request.headers.get("if-match")?.replace(/^"|"$/g, "");
   if (ifMatch) query.set("if_version", ifMatch);
 
-  return await byeolFile(request, target, query);
+  const response = await byeolFile(request, target, query);
+  if (response.ok && request.method !== "GET" && request.method !== "HEAD")
+    waitUntil(
+      adminMutation(internal.audit.ledger.record, {
+        accountId: workspace.accountId,
+        actor: auditActorOf(auth),
+        action: "file-uploaded",
+        resource: {
+          kind: "workspaceFile",
+          id: workspaceId,
+          name: normalizeFilePath(url.searchParams.get("path")),
+        },
+        summary: "Workspace file uploaded",
+        detailsJson: auditDetailsJson({
+          workspaceId: workspaceId,
+          path: normalizeFilePath(url.searchParams.get("path")),
+        }),
+      }).catch((error: unknown): void => {
+        logWarn("Workspace file audit write failed", {
+          workspaceId: workspaceId,
+          error: toErrorMessage(error),
+        });
+      }),
+    );
+
+  return response;
 }
 
 // The token is the only credential. Any bad token is a flat 404: the route is no oracle.
@@ -233,6 +262,14 @@ async function byeolFile(
     status: upstream.status,
     headers: headers,
   });
+}
+
+export function auditActorOf(
+  auth: Extract<AuthContext, { kind: "account" | "role" }>,
+): { kind: "apiAccountSecret" | "role"; id?: string } {
+  return auth.kind === "role"
+    ? { kind: "role", id: auth.role.roleId }
+    : { kind: "apiAccountSecret" };
 }
 
 // The account key, a CLI login, or a role allowed `workspaces:*` on this workspace.

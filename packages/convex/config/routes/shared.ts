@@ -19,7 +19,11 @@ import { collectEnvPlaceholderNames } from "../../model/agentConfigCodec";
 import type { ScopedPolicy } from "../../model/access";
 import { stableJson } from "../../model/objects";
 import type { StageScopedRef } from "../../model/projectScope";
-import type { AuditActor, AuditResource } from "../../model/auditEvents";
+import {
+  auditDetailsJson,
+  type AuditActor,
+  type AuditResource,
+} from "../../model/auditEvents";
 import { RUN_TOKEN_PREFIX } from "../../model/principal";
 import { ROLE_SESSION_TOKEN_PREFIX } from "../../model/roleRules";
 import { VIA_GATEWAY_HEADER } from "../../model/serviceBridge";
@@ -395,6 +399,32 @@ export async function unauthorizedResponse(
 
 // The config write has already committed: a failed audit write is logged, never a 500
 // that a client retry of the POST would turn into a duplicate resource.
+/** The event of a change to a workspace's checkpoint, for the API and the dashboard alike. */
+export async function auditCheckpoint(
+  ctx: ActionCtx,
+  workspace: Pick<Doc<"workspaceConfigs">, "accountId" | "_id"> & {
+    projectId?: Id<"projects">;
+    stageId?: Id<"stages">;
+  },
+  actor: AuditActor,
+  change: { action: string; name: string; summary: string; folder?: string },
+): Promise<void> {
+  await writeAudit(ctx, {
+    accountId: workspace.accountId,
+    projectId: workspace.projectId,
+    stageId: workspace.stageId,
+    actor: actor,
+    action: change.action,
+    resource: { kind: "workspace", id: workspace._id, name: change.name },
+    summary: change.summary,
+    detailsJson: auditDetailsJson({
+      workspaceId: workspace._id,
+      checkpoint: change.name,
+      ...(change.folder === undefined ? {} : { folder: change.folder }),
+    }),
+  });
+}
+
 export async function writeAudit(
   ctx: ActionCtx,
   event: {

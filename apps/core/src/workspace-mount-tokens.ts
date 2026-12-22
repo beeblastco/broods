@@ -20,7 +20,7 @@ import {
 } from "./shared/http.ts";
 import { getStorage } from "./shared/storage.ts";
 import { workspaceNamespace } from "./shared/workspaces.ts";
-import { callerAuth, roleRefusal } from "./workspace-files.ts";
+import { auditActorOf, callerAuth, roleRefusal } from "./workspace-files.ts";
 
 const ROUTE = /^\/v1\/workspaces\/([^/]+)\/mount-tokens(?:\/([^/]+))?$/;
 const MAX_TTL_SECONDS = 24 * 60 * 60;
@@ -126,7 +126,7 @@ async function mint(
     sub: sub,
     readOnly: readOnly,
     expiresAt: (issuedAt + ttlSeconds) * 1000,
-    actor: actorOf(auth),
+    actor: auditActorOf(auth),
   });
   const tls = address.startsWith(TLS_SCHEME);
 
@@ -163,19 +163,10 @@ async function revoke(
   const revoked = await adminMutation(internal.workspace.mountTokens.revoke, {
     ...keys,
     tokenId: tokenId,
-    actor: actorOf(auth),
+    actor: auditActorOf(auth),
   });
 
   return revoked
     ? jsonResponse(200, revoked)
     : errorResponse(404, "Mount token not found");
-}
-
-function actorOf(auth: TokenAuth): {
-  kind: "apiAccountSecret" | "role";
-  id?: string;
-} {
-  return auth.kind === "role"
-    ? { kind: "role", id: auth.role.roleId }
-    : { kind: "apiAccountSecret" };
 }

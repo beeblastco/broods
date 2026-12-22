@@ -18,7 +18,7 @@ import {
   type WorkspaceCheckpoints,
   type WorkspaceRestore,
 } from "../model/workspaceCheckpoints";
-import { writeAudit } from "../config/routes/shared";
+import { auditCheckpoint, writeAudit } from "../config/routes/shared";
 import { auditDetailsJson, dashboardAuditActor } from "../model/auditEvents";
 import { diskLimits } from "../model/diskLimits";
 import {
@@ -112,7 +112,16 @@ export const createCheckpoint = action({
   handler: async (ctx, args): Promise<WorkspaceCheckpoint> => {
     const workspace = await findWorkspace(ctx, args, "admin");
 
-    return await createWorkspaceCheckpoint(workspace, args.name);
+    const checkpoint = await createWorkspaceCheckpoint(workspace, args.name);
+    await auditCheckpointChange(
+      ctx,
+      args,
+      workspace,
+      "checkpoint-created",
+      "Workspace checkpoint created",
+    );
+
+    return checkpoint;
   },
 });
 
@@ -122,7 +131,17 @@ export const deleteCheckpoint = action({
   handler: async (ctx, args): Promise<boolean> => {
     const workspace = await findWorkspace(ctx, args, "admin");
 
-    return await deleteWorkspaceCheckpoint(workspace, args.name);
+    const deleted = await deleteWorkspaceCheckpoint(workspace, args.name);
+    if (deleted)
+      await auditCheckpointChange(
+        ctx,
+        args,
+        workspace,
+        "checkpoint-deleted",
+        "Workspace checkpoint deleted",
+      );
+
+    return deleted;
   },
 });
 
@@ -253,7 +272,20 @@ export const restoreCheckpoint = action({
   handler: async (ctx, args): Promise<WorkspaceRestore> => {
     const workspace = await findWorkspace(ctx, args, "admin");
 
-    return await restoreWorkspaceCheckpoint(workspace, args.name, Date.now());
+    const restored = await restoreWorkspaceCheckpoint(
+      workspace,
+      args.name,
+      Date.now(),
+    );
+    await auditCheckpointChange(
+      ctx,
+      args,
+      workspace,
+      "checkpoint-restored",
+      "Workspace checkpoint restored",
+    );
+
+    return restored;
   },
 });
 
@@ -266,6 +298,13 @@ export const forkCheckpoint = action({
   ): Promise<{ workspaceId: string; name: string }> => {
     const workspace = await findWorkspace(ctx, args, "admin");
     const fork = await forkWorkspace(ctx, workspace, args.name, args.forkName);
+    await auditCheckpointChange(
+      ctx,
+      args,
+      workspace,
+      "checkpoint-forked",
+      `Workspace forked as ${fork.name}`,
+    );
 
     return { workspaceId: fork._id, name: fork.name };
   },
@@ -289,6 +328,21 @@ export const upload = action({
     });
   },
 });
+
+async function auditCheckpointChange(
+  ctx: ActionCtx,
+  args: { projectId: Id<"projects">; name: string },
+  workspace: RuntimeWorkspace,
+  action: string,
+  summary: string,
+): Promise<void> {
+  await auditCheckpoint(
+    ctx,
+    { ...workspace, _id: workspace.workspaceId, projectId: args.projectId },
+    dashboardAuditActor(await requireActionUser(ctx)),
+    { action: action, name: args.name, summary: summary },
+  );
+}
 
 // Checkpoints skip `withStorageAccess`: an own bucket has none, so its keys are never needed.
 async function findWorkspace(

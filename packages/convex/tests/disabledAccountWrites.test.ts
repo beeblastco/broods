@@ -47,7 +47,14 @@ const diskCalls = vi.hoisted(() => ({
     },
   ]),
   remove: vi.fn().mockResolvedValue(1),
+  branch: vi.fn().mockResolvedValue(undefined),
+  checkpoints: vi.fn().mockResolvedValue([]),
+  create: vi.fn().mockResolvedValue(undefined),
+  createCheckpoint: vi.fn().mockResolvedValue(undefined),
+  deleteCheckpoint: vi.fn().mockResolvedValue(true),
+  pruneAutomaticCheckpoints: vi.fn().mockResolvedValue(0),
   rename: vi.fn().mockResolvedValue(1),
+  restoreCheckpoint: vi.fn().mockResolvedValue(undefined),
   size: vi.fn().mockResolvedValue(2),
   write: vi.fn().mockResolvedValue(undefined),
 }));
@@ -198,6 +205,23 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
       resource: { kind: "workspaceFile", id: workspaceId, name: "notes.md" },
     },
   ]);
+  const checkpoint = { ...workspace, name: "v1" };
+  await caller.action(api.workspace.filesPublic.createCheckpoint, checkpoint);
+  await caller.action(api.workspace.filesPublic.restoreCheckpoint, checkpoint);
+  await caller.action(api.workspace.filesPublic.forkCheckpoint, checkpoint);
+  await caller.action(api.workspace.filesPublic.deleteCheckpoint, checkpoint);
+  const audited = await t.run((ctx) => ctx.db.query("auditEvents").collect());
+  expect(
+    audited
+      .filter((event) => event.action.startsWith("checkpoint-"))
+      .map((event) => [event.action, event.actor.kind, event.resource.name]),
+  ).toEqual(
+    ["created", "restored", "forked", "deleted"].map((change) => [
+      `checkpoint-${change}`,
+      "dashboardUser",
+      "v1",
+    ]),
+  );
   await disable(t, accountId);
   await expect(
     caller.action(api.workspace.filesPublic.upload, {
