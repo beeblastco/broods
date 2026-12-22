@@ -615,7 +615,7 @@ function eachMountScript(script: string, root?: string): string {
     // /proc/mounts writes a space in a path as \040, so a mount path is one word here.
     `for p in $({ ${mounted}${known}; } | sort -u); do`,
     `( ${script} ); c=$?`,
-    `[ $c = 0 ] || [ $rc = 1 ] || rc=$c`,
+    `case $c$rc in 0*) ;; ${WRITES_LOST_EXIT}0 | ${WRITES_LOST_EXIT}${WRITES_LOST_EXIT}) rc=${WRITES_LOST_EXIT} ;; *) rc=1 ;; esac`,
     `done`,
     `exit $rc`,
   ].join("\n");

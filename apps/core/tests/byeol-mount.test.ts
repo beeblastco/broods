@@ -18,6 +18,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  byeolDrainAllScript,
   byeolDrainScript,
   byeolMount,
   byeolMountCidrs,
@@ -518,6 +519,29 @@ test("a command waits to mount while its sandbox's disk is copied", async () => 
   await mount();
 
   expect(order).toEqual(["captured", "mount", "mount"]);
+});
+
+test("a drain of several mounts answers lost only when no other one could still be saved", () => {
+  const drains = (exits: number[]): number | null => {
+    const root = mkdtempSync(join(tmpdir(), "byeol-each-"));
+    try {
+      for (const exit of exits)
+        writeFileSync(join(root, `m${exit}.token-sub`), "");
+      // Each mount's own drain is swapped for an exit with the code its name holds.
+      const script = byeolDrainAllScript(root)
+        .replace("/proc/mounts", "/dev/null")
+        .replace(/\( m=[\s\S]*?; \} \); c=\$\?/, '( exit "${p##*m}" ); c=$?');
+
+      return Bun.spawnSync(["sh", "-c", script]).exitCode;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  expect(drains([])).toBe(0);
+  expect(drains([0, 3])).toBe(WRITES_LOST_EXIT);
+  expect(drains([1, 3])).toBe(1);
+  expect(drains([137, 3])).toBe(1);
 });
 
 // Runs the real script in sh, which is dash on CI as in most images.
