@@ -5061,6 +5061,8 @@ describe("a persistent sandbox's scripts", () => {
     timeoutSeconds: 30,
     outputLimitBytes: 4096,
   });
+  const within = (cwd: unknown, script: string): string =>
+    typeof cwd === "string" ? `cd '${cwd}' && ${script}` : script;
   const jobLog = async (path: string): Promise<string> => {
     for (let tries = 0; tries < 50; tries += 1) {
       const text = await Bun.file(path)
@@ -5077,7 +5079,7 @@ describe("a persistent sandbox's scripts", () => {
     host = startScriptHost();
     daytonaRunMock.mockImplementation(async (script, options) => {
       const ran = await host.run(
-        options?.cwd ? `cd '${options.cwd}' && ${script}` : script,
+        within(options?.cwd, script),
         options?.env as Record<string, string>,
       );
 
@@ -5086,7 +5088,7 @@ describe("a persistent sandbox's scripts", () => {
     vercelRunCommandMock.mockImplementation(async (params) => {
       const script = (params.args as string[])[1] ?? "";
       const ran = await host.run(
-        params.cwd ? `cd '${params.cwd}' && ${script}` : script,
+        within(params.cwd, script),
         params.env as Record<string, string>,
       );
 
