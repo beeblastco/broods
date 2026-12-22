@@ -4,7 +4,14 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
-import { byeolDisk, isolatedFolderCandidates, type ByeolDisk } from "./byeol";
+import {
+  AUTOMATIC_CHECKPOINT_PREFIX,
+  NoIsolatedDiskError,
+  RESERVED_CHECKPOINT_NAME,
+  byeolDisk,
+  isolatedFolderCandidates,
+  type ByeolDisk,
+} from "./byeol";
 import { ClientError } from "./clientError";
 import type { WorkspaceFsRef } from "./workspaceFs";
 import { workspaceNamespace } from "./workspaceRules";
@@ -85,6 +92,8 @@ export async function createCheckpoint(
 ): Promise<WorkspaceCheckpoint> {
   const disk = await checkpointDisk(ref);
   const checkpoint = checkpointName(name);
+  if (AUTOMATIC_CHECKPOINT_PREFIX.test(checkpoint))
+    throw new ClientError(RESERVED_CHECKPOINT_NAME);
   await disk.createCheckpoint(checkpoint);
   const created = (await disk.checkpoints()).find(
     (entry) => entry.name === checkpoint,
@@ -106,7 +115,7 @@ export function defaultCheckpointName(prefix: string, now: number): string {
 /**
  * Forks a workspace from one of its checkpoints into a new workspace in the same project and
  * stage, with the same config, whose disk is a Byeol branch at that checkpoint. A failed branch
- * takes the new row back. The caller must be allowed to create a workspace there.
+ * takes the new row and its disk back. The caller must be allowed to create a workspace there.
  */
 export async function forkWorkspace(
   ctx: ActionCtx,
@@ -128,6 +137,7 @@ export async function forkWorkspace(
       name: forkName?.trim() || `${source.name}-${name}`,
       ...(source.description ? { description: source.description } : {}),
       config: source.config,
+      forkedFrom: [source._id, ...(source.forkedFrom ?? [])],
       ...(source.projectId && source.stageId
         ? { projectId: source.projectId, stageId: source.stageId }
         : {}),
@@ -139,9 +149,11 @@ export async function forkWorkspace(
     // A branch starts with no limits.
     await (await byeolDisk(branch, undefined, ref.limits)).create();
   } catch (error) {
-    await ctx.runMutation(internal.workspace.configs.remove, {
-      accountId: ref.accountId,
-      workspaceId: forkId,
+    const fork = { accountId: ref.accountId, workspaceId: forkId };
+    await ctx.runMutation(internal.workspace.configs.remove, fork);
+    await ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.purgeDeleted, {
+      ...fork,
+      purge: true,
     });
     throw error;
   }
@@ -222,11 +234,15 @@ async function checkpointDisk(ref: CheckpointRef): Promise<ByeolDisk> {
       "folder must be an isolated agent's or user's folder, as the files list names it",
     );
 
-  return await byeolDisk(
+  const disk = await byeolDisk(
     ref.folder === undefined ? namespace : `${namespace}/${ref.folder}`,
     undefined,
     ref.limits,
   );
+  if (ref.folder !== undefined && (await disk.bytes()) === null)
+    throw new NoIsolatedDiskError(ref.folder);
+
+  return disk;
 }
 
 function checkpointName(name: string): string {

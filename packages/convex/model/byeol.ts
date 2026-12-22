@@ -6,8 +6,6 @@ import { sha256Hex } from "./accountSecrets";
 import { ClientError } from "./clientError";
 
 const DISK_ROOT_MODE = 0o777;
-// A sandbox user is not the API's uid 0, so files it must edit are writable by all.
-const FILE_MODE = 0o666;
 const EXECUTABLE_MODE = 0o777;
 const SUFFIX_HEX_LENGTH = 20;
 // After a revoke Byeol keeps a connection its 5 s token grace, then the writer's lease 5 s more.
@@ -28,8 +26,14 @@ const AUTOMATIC_CHECKPOINT =
 const settledImports = new Set<string>();
 let legacyKeys: LegacyKeys | undefined;
 
+/** A sandbox user is not the API's uid 0, so files it must edit are writable by all. */
+export const FILE_MODE = 0o666;
 /** Automatic checkpoints kept per disk; one a person or an agent named is never pruned. */
 export const AUTOMATIC_CHECKPOINTS_KEPT = 20;
+/** Starts a name `pruneAutomaticCheckpoints` may delete, so nobody else may take one. */
+export const AUTOMATIC_CHECKPOINT_PREFIX = /^(?:turn|before-restore)-/;
+export const RESERVED_CHECKPOINT_NAME =
+  "Checkpoint names starting with turn- or before-restore- are for the checkpoints Broods takes and deletes on its own";
 /** Byeol's refusal to delete a folder with entries, as `ByeolDisk.unlink` throws it. */
 export const DIRECTORY_NOT_EMPTY = "directory not empty";
 /** How every refused file call starts, so a shell can answer EACCES. */
@@ -426,9 +430,8 @@ export class ByeolDisk {
     };
   }
 
-  /** Deletes a file, or a folder with all it holds. Answers how many files went, 0 if none. */
+  /** Deletes a file, or a folder with all it holds. Answers how many of both went, 0 if none. */
   async remove(path: string): Promise<number> {
-    const inside = await this.list(path);
     const response = await this.#call(
       "DELETE",
       `/file?path=${encode(path)}&recursive=1`,
@@ -440,7 +443,7 @@ export class ByeolDisk {
     }
     await settled(response, "delete");
 
-    return inside.filter((entry): boolean => !entry.isFolder).length || 1;
+    return ((await response.json()) as { deleted: number }).deleted;
   }
 
   /** Deletes a file or an empty folder in one call; false when there is none. */
@@ -456,17 +459,16 @@ export class ByeolDisk {
     return true;
   }
 
-  /** Moves a file or a folder in one commit. Answers how many files went. */
-  async rename(path: string, newPath: string): Promise<number> {
-    const inside = await this.list(path);
+  /** Moves a file or a folder in one commit; false when there is none. */
+  async rename(path: string, newPath: string): Promise<boolean> {
     const response = await this.#call("POST", "/rename", {
       body: JSON.stringify({ from: path, to: newPath }),
       headers: JSON_HEADERS,
     });
-    if (response.status === 404) return 0;
+    if (response.status === 404) return false;
     await settled(response, "rename");
 
-    return inside.filter((file) => !file.isFolder).length || 1;
+    return true;
   }
 
   /** A file's size in bytes. Null for a folder or a path that is not there. */
@@ -564,10 +566,17 @@ export class ByeolDisk {
     return ((await response.json()) as { deleted: number }).deleted;
   }
 
-  /** Sends an unfinished import fresh platform keys; false when the disk imports nothing. */
-  async refreshImport(): Promise<boolean> {
+  /**
+   * Sends an unfinished import fresh platform keys, or with `complete` a finished one too, whose
+   * old objects are still to be read; false when the disk imports nothing.
+   */
+  async refreshImport(complete = false): Promise<boolean> {
     const status = await this.#status();
-    if (!legacyKeys || !status?.import || status.import.state === "complete")
+    if (
+      !legacyKeys ||
+      !status?.import ||
+      (status.import.state === "complete" && !complete)
+    )
       return false;
     const source = status.import;
     const prefix = new URL(source.store).pathname.replace(/^\//, "");
@@ -929,6 +938,16 @@ export class ByeolChangedError extends ClientError {
   }
 }
 
+/** A write or a checkpoint of an isolated folder whose agent or user never made its disk. */
+export class NoIsolatedDiskError extends ClientError {
+  constructor(folder: string) {
+    super(
+      `${folder} is an isolated agent's or user's folder that does not exist yet: its first run makes it`,
+      "not_found",
+    );
+  }
+}
+
 export class ByeolFileTooLargeError extends Error {
   readonly maxBytes: number;
 
@@ -1006,33 +1025,42 @@ export function byeolServer(): ByeolServer {
 
 /**
  * Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash.
- * `purge` deletes them now, those already in the trash too.
+ * `purge` deletes them now, those already in the trash too. `onlyIf` is asked once the disks are
+ * listed. Answers how many are deleted, those that were in the trash before included.
  */
 export async function destroyByeolWorkspace(
   baseNamespace: string,
-  options: { purge?: boolean } = {},
+  options: { purge?: boolean; onlyIf?: () => Promise<boolean> } = {},
 ): Promise<number> {
   const server = byeolServer();
   const { disks, trash } = await listByeolDisks(server, baseNamespace);
-  const owned = workspaceDiskIds(
-    baseNamespace,
-    options.purge ? [...disks, ...Object.keys(trash)] : disks,
-  );
-  for (const id of owned) await new ByeolDisk(server, id).destroy(options);
+  if (options.onlyIf && !(await options.onlyIf())) return 0;
+  const live = workspaceDiskIds(baseNamespace, disks);
+  const trashed = workspaceDiskIds(baseNamespace, Object.keys(trash));
+  for (const id of options.purge ? [...live, ...trashed] : live)
+    await new ByeolDisk(server, id).destroy({ purge: options.purge });
 
-  return owned.length;
+  return live.length + trashed.length;
 }
 
 /**
  * Takes a workspace's disks out of Byeol's trash; tokens issued before the delete stay dead.
- * Answers how many disks it has now, those an earlier try brought back included.
+ * Answers how many disks it has now, those an earlier try brought back included, and brings back
+ * none when that is under `expected`.
  */
 export async function undeleteByeolWorkspace(
   baseNamespace: string,
+  expected = 0,
 ): Promise<number> {
   const server = byeolServer();
   const { disks, trash } = await listByeolDisks(server, baseNamespace);
   const owned = workspaceDiskIds(baseNamespace, Object.keys(trash));
+  const found = owned.length + workspaceDiskIds(baseNamespace, disks).length;
+  if (found < expected)
+    throw new ClientError(
+      `${expected - found} of the workspace's ${expected} disks are gone from the trash, so it cannot be restored: create a new workspace`,
+      "conflict",
+    );
   for (const id of owned)
     await settled(
       await fetch(`${server.url}/v1/disks/${id}/undelete`, {
@@ -1042,7 +1070,7 @@ export async function undeleteByeolWorkspace(
       "undelete disk",
     );
 
-  return owned.length + workspaceDiskIds(baseNamespace, disks).length;
+  return found;
 }
 
 /** Ends every token issued before `before` (Unix seconds) on these workspaces' disks. */

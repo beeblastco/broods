@@ -11,7 +11,10 @@ import {
   orphanWorkspaceDisks,
   type ByeolDiskSummary,
 } from "../model/byeol";
-import { workspaceNamespace } from "../model/workspaceRules";
+import {
+  PURGE_FIRST_RETRY_MS,
+  workspaceNamespace,
+} from "../model/workspaceRules";
 import { workspaceStorageValidator } from "../workspace/files";
 import {
   deleteWorkspacePath,
@@ -29,8 +32,8 @@ import {
 
 // A disk is deleted as an orphan only when two sweeps this far apart both saw it orphaned.
 const ORPHAN_CONFIRM_MS = 24 * 60 * 60 * 1000;
-const PURGE_ATTEMPTS = 6;
-const PURGE_FIRST_RETRY_MS = 60_000;
+// Doubling from a minute, the last look is two hours after the delete: a run lives 90 minutes.
+const PURGE_PASSES = 8;
 const WORKSPACE_PAGE_SIZE = 500;
 
 // Per-workspace storage, so an own bucket's disk gets that bucket's keys.
@@ -80,10 +83,20 @@ const fileEntry = v.object({
 });
 
 export const list = internalAction({
-  args: workspaceRef,
+  args: {
+    ...workspaceRef,
+    prefix: v.optional(v.string()),
+    shallow: v.optional(v.boolean()),
+  },
   returns: v.array(fileEntry),
-  handler: async (ctx, args): Promise<WorkspaceFileEntry[]> => {
-    return await listWorkspaceFiles(await withStorageAccess(ctx, args));
+  handler: async (
+    ctx,
+    { prefix, shallow, ...ref },
+  ): Promise<WorkspaceFileEntry[]> => {
+    return await listWorkspaceFiles(await withStorageAccess(ctx, ref), {
+      prefix: prefix,
+      shallow: shallow,
+    });
   },
 });
 
@@ -173,38 +186,44 @@ export const purge = internalAction({
 });
 
 export const undelete = internalAction({
-  args: workspaceRef,
+  args: { ...workspaceRef, expected: v.optional(v.number()) },
   returns: v.number(),
-  handler: async (ctx, args): Promise<number> => {
-    return await undeleteWorkspaceFilesystem(args);
+  handler: async (ctx, { expected, ...ref }): Promise<number> => {
+    return await undeleteWorkspaceFilesystem(ref, expected);
   },
 });
 
-// For a workspace whose record is already gone: Convex never retries an action, so this does,
-// doubling the wait each time. The daily sweep catches a disk that outlasts every attempt.
+// For a workspace whose record is gone or in the trash. Every pass looks again, as a run admitted
+// before the delete may still make a disk; it ends early once the workspace is back. The daily
+// sweep catches a disk that outlasts every pass.
 export const purgeDeleted = internalAction({
   args: {
     accountId: v.id("accounts"),
     workspaceId: v.id("workspaceConfigs"),
+    purge: v.optional(v.boolean()),
     attempt: v.optional(v.number()),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const attempt = args.attempt ?? 1;
+    const ref = { accountId: args.accountId, workspaceId: args.workspaceId };
+    const isDeleted = async (): Promise<boolean> =>
+      (await ctx.runQuery(internal.workspace.configs.getById, ref)) === null;
     try {
-      await purgeWorkspaceFilesystem(args);
+      await purgeWorkspaceFilesystem(ref, {
+        purge: args.purge,
+        onlyIf: isDeleted,
+      });
     } catch (error) {
-      if (attempt >= PURGE_ATTEMPTS) throw error;
+      if (attempt >= PURGE_PASSES) throw error;
+      console.warn(`disks of workspace ${args.workspaceId} remain`, error);
+    }
+    if (attempt < PURGE_PASSES && (await isDeleted()))
       await ctx.scheduler.runAfter(
         PURGE_FIRST_RETRY_MS * 2 ** (attempt - 1),
         internal.aws.workspaceFiles.purgeDeleted,
-        {
-          accountId: args.accountId,
-          workspaceId: args.workspaceId,
-          attempt: attempt + 1,
-        },
+        { ...args, attempt: attempt + 1 },
       );
-    }
 
     return null;
   },
@@ -293,12 +312,14 @@ export const attach = internalAction({
 
 export const renamePath = internalAction({
   args: { ...workspaceRef, path: v.string(), newPath: v.string() },
-  returns: v.number(),
-  handler: async (ctx, args): Promise<number> => {
-    return await renameWorkspacePath(
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    await renameWorkspacePath(
       await withStorageAccess(ctx, args),
       args.path,
       args.newPath,
     );
+
+    return null;
   },
 });

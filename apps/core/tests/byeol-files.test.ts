@@ -154,7 +154,22 @@ it("refuses a token the disk revoked, by its cut or its sandbox, and a body over
     }),
   );
 
+  const streamed = await handleByeolFilesRequest(
+    new Request(`http://core/v1/byeol/v1/disks/fs-too-big/file?path=big`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${token("fs-too-big", true)}` },
+      body: new ReadableStream({
+        start: function (controller): void {
+          for (let mib = 0; mib <= 64; mib++)
+            controller.enqueue(new Uint8Array(1024 * 1024));
+          controller.close();
+        },
+      }),
+    }),
+  );
+
   expect([bySub.status, byCut.status, tooBig.status]).toEqual([401, 401, 413]);
+  expect(streamed.status).toBe(413);
   expect(seen).toHaveLength(0);
 });
 

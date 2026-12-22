@@ -200,9 +200,14 @@ export async function handleWorkspaceFilesRoute(
       });
     }
 
-    const files = await ctx.runAction(internal.aws.workspaceFiles.list, target);
+    const query = new URL(req.url).searchParams;
+    const files = await ctx.runAction(internal.aws.workspaceFiles.list, {
+      ...target,
+      prefix: query.get("prefix") ?? "",
+      shallow: query.get("delimiter") === "/",
+    });
 
-    return json(filesPage(files, new URL(req.url).searchParams));
+    return json(filesPage(files, query));
   }
   if (req.method === "POST") {
     const body = (await req.json()) as {
@@ -245,14 +250,11 @@ export async function handleWorkspaceFilesRoute(
     if (typeof body.path !== "string" || typeof body.newPath !== "string") {
       return jsonError(400, "path and newPath are required");
     }
-    const renamed = await ctx.runAction(
-      internal.aws.workspaceFiles.renamePath,
-      {
-        ...target,
-        path: body.path,
-        newPath: body.newPath,
-      },
-    );
+    await ctx.runAction(internal.aws.workspaceFiles.renamePath, {
+      ...target,
+      path: body.path,
+      newPath: body.newPath,
+    });
     await writeAudit(ctx, {
       accountId: accountId,
       projectId: workspace.projectId,
@@ -272,7 +274,7 @@ export async function handleWorkspaceFilesRoute(
       }),
     });
 
-    return json({ renamed: renamed });
+    return json({ renamed: true });
   }
   if (req.method === "DELETE") {
     const body = (await req.json()) as { path?: unknown; paths?: unknown };

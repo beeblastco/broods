@@ -1,3 +1,7 @@
+import {
+  AUTOMATIC_CHECKPOINT_PREFIX,
+  RESERVED_CHECKPOINT_NAME,
+} from "@broods/convex/model/byeol";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import { workspaceCheckpointTool } from "../../shared/domain/workspace-config.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
@@ -29,6 +33,8 @@ export default function workspaceCheckpointToolSet(
       execute: async function ({ name, workspace }): Promise<string> {
         const ws = resolveWorkspace(offered, workspace);
         if (!ws) return toolError("Error: no workspace takes checkpoints");
+        if (name && AUTOMATIC_CHECKPOINT_PREFIX.test(name.trim()))
+          return toolError(`Error: ${RESERVED_CHECKPOINT_NAME}`);
         const taken = await checkpointWorkspace(
           ws,
           name?.trim() || checkpointNameAt("agent", Date.now()),

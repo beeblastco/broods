@@ -9,6 +9,7 @@ import { diskLimits } from "./diskLimits";
 import { assumeScopedS3Credentials, platformBucketKeys } from "./aws";
 import {
   ByeolFileTooLargeError,
+  NoIsolatedDiskError,
   byeolDisk,
   byeolServer,
   destroyByeolWorkspace,
@@ -36,6 +37,7 @@ import { ClientError } from "./clientError";
 
 // As long as a presigned S3 link lasted.
 const DOWNLOAD_URL_TTL_MS = 300_000;
+const LISTS_AT_ONCE = 8;
 
 importLegacyFilesWith(platformBucketKeys);
 
@@ -65,6 +67,10 @@ export interface ListOptions {
    * left out is only named, so nothing is asked of its disk.
    */
   isolated?: readonly string[];
+  /** Only paths starting with it are wanted: no isolated folder outside it is opened. */
+  prefix?: string;
+  /** Only the entries right at `prefix` are wanted, not what their folders hold. */
+  shallow?: boolean;
 }
 
 export async function deleteWorkspacePath(
@@ -100,15 +106,25 @@ export async function listWorkspaceFiles(
     isolatedFolders(byeolServer(), namespace),
   ]);
   const folders = labels.map((label): string => label.replace(/\/$/, ""));
-  const listed = await Promise.all(
-    folders
-      .filter((folder) => options.isolated?.includes(folder) ?? true)
-      .map(async (folder): Promise<WorkspaceFileEntry[]> =>
-        (
-          (await (await isolatedDisk(ref, namespace, folder))?.list()) ?? []
-        ).map((file) => fileEntry({ ...file, path: `${folder}/${file.path}` })),
-      ),
-  );
+  const opened = folders.filter((folder) => opens(folder, options));
+  const listed: WorkspaceFileEntry[] = [];
+  for (let next = 0; next < opened.length; next += LISTS_AT_ONCE)
+    listed.push(
+      ...(
+        await Promise.all(
+          opened
+            .slice(next, next + LISTS_AT_ONCE)
+            .map(async (folder): Promise<WorkspaceFileEntry[]> =>
+              (
+                (await (await isolatedDisk(ref, namespace, folder))?.list()) ??
+                []
+              ).map((file) =>
+                fileEntry({ ...file, path: `${folder}/${file.path}` }),
+              ),
+            ),
+        )
+      ).flat(),
+    );
   // A path in an isolated folder is read from that folder's disk, so only that one lists it.
   const entries = new Map(
     shared
@@ -129,7 +145,7 @@ export async function listWorkspaceFiles(
       });
     }
   }
-  for (const entry of listed.flat()) entries.set(entry.path, entry);
+  for (const entry of listed) entries.set(entry.path, entry);
 
   return [...entries.values()];
 }
@@ -138,7 +154,7 @@ export async function listWorkspaceFiles(
 // customer's bucket.
 export async function purgeWorkspaceFilesystem(
   ref: WorkspaceFsRef,
-  options: { purge?: boolean } = {},
+  options: { purge?: boolean; onlyIf?: () => Promise<boolean> } = {},
 ): Promise<number> {
   return await destroyByeolWorkspace(
     await workspaceNamespace(ref.accountId, ref.workspaceId),
@@ -148,9 +164,11 @@ export async function purgeWorkspaceFilesystem(
 
 export async function undeleteWorkspaceFilesystem(
   ref: WorkspaceFsRef,
+  expected?: number,
 ): Promise<number> {
   return await undeleteByeolWorkspace(
     await workspaceNamespace(ref.accountId, ref.workspaceId),
+    expected,
   );
 }
 
@@ -182,21 +200,19 @@ export async function renameWorkspacePath(
   ref: WorkspaceFsRef,
   rawPath: unknown,
   rawNewPath: unknown,
-): Promise<number> {
+): Promise<void> {
   const path = normalizeFilePath(rawPath);
   const newPath = normalizeFilePath(rawNewPath);
   if (newPath === path || newPath.startsWith(`${path}/`))
     throw new ClientError("Invalid destination path");
   const from = await workspacePathDisk(ref, path);
-  const to = await workspacePathDisk(ref, newPath);
+  const to = await workspacePathDisk(ref, newPath, true);
   if (from.disk.id !== to.disk.id)
     throw new ClientError(
       "A file cannot move between an isolated agent's or user's folder and the shared files",
     );
-  const renamed = await from.disk.rename(from.path, to.path);
-  if (renamed === 0) throw new ClientError("Workspace path not found");
-
-  return renamed;
+  if (!(await from.disk.rename(from.path, to.path)))
+    throw new ClientError("Workspace path not found");
 }
 
 export async function uploadWorkspaceFile(
@@ -209,8 +225,9 @@ export async function uploadWorkspaceFile(
   const content = Buffer.from(input.contentBase64, "base64");
   if (content.byteLength > MAX_WORKSPACE_FILE_BYTES)
     throw new ClientError("Workspace uploads must not exceed 512 KiB");
-  const at = await workspacePathDisk(ref, path);
-  await at.disk.write(at.path, content);
+  const at = await workspacePathDisk(ref, path, true);
+  const isNew = (await at.disk.size(at.path)) === null;
+  await at.disk.write(at.path, content, { mode: isNew ? "file" : "keep" });
 
   return {
     path: path,
@@ -277,15 +294,20 @@ export async function workspaceDisk(ref: WorkspaceFsRef): Promise<ByeolDisk> {
   return disk;
 }
 
-/** The disk a workspace path lives on and its path there: an isolated folder is its own disk. */
+/**
+ * The disk a workspace path lives on and its path there: an isolated folder is its own disk. A
+ * `write` into one with no disk yet is refused: that disk, once made, would hide the file.
+ */
 export async function workspacePathDisk(
   ref: WorkspaceFsRef,
   path: string,
+  write = false,
 ): Promise<{ disk: ByeolDisk; path: string }> {
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   for (const folder of isolatedFolderCandidates(path)) {
     const disk = await isolatedDisk(ref, namespace, folder);
     if (disk) return { disk: disk, path: path.slice(folder.length + 1) };
+    if (write) throw new NoIsolatedDiskError(folder);
   }
 
   return { disk: await workspaceDisk(ref), path: path };
@@ -368,6 +390,18 @@ async function isolatedDisk(
   if (plain) return (await disk.attachPlain(plain, false)) ? disk : null;
 
   return (await disk.bytes()) === null ? null : disk;
+}
+
+// A folder's disk is asked for its files only when the caller wants a path inside it.
+function opens(folder: string, options: ListOptions): boolean {
+  if (options.isolated) return options.isolated.includes(folder);
+  const prefix = options.prefix ?? "";
+  const inside = `${folder}/`;
+
+  return (
+    prefix.startsWith(inside) ||
+    (options.shallow !== true && inside.startsWith(prefix))
+  );
 }
 
 function tooLargeToPreview(): ClientError {

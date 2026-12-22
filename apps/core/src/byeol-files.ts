@@ -38,6 +38,7 @@ const revocations = new Map<
   string,
   { revoked: Promise<ByeolRevocation | null>; at: number }
 >();
+export const BODY_TOO_LARGE = "A file write takes up to 64 MiB per call";
 const PASSED_HEADERS = [
   "accept-ranges",
   "content-length",
@@ -45,6 +46,13 @@ const PASSED_HEADERS = [
   "content-type",
   "x-byeol-version",
 ];
+
+/** What a body cut off by `byteCap` rejects its fetch with. */
+export class BodyTooLargeError extends Error {
+  constructor() {
+    super(BODY_TOO_LARGE);
+  }
+}
 
 export function routesToByeolFiles(pathname: string): boolean {
   return pathname.startsWith(`${BYEOL_FILES_PREFIX}/`);
@@ -78,7 +86,7 @@ export async function handleByeolFilesRequest(
   )
     return errorResponse(401, "the disk token was revoked");
   if (Number(request.headers.get("content-length")) > BYEOL_BODY_LIMIT_BYTES)
-    return errorResponse(413, "Byeol takes files up to 64 MiB through its API");
+    return errorResponse(413, BODY_TOO_LARGE);
   const query = new URLSearchParams();
   const path = url.searchParams.get("path");
   const mode = url.searchParams.get("mode");
@@ -108,7 +116,11 @@ export async function handleByeolFilesRequest(
         ? { body: request.body.pipeThrough(byteCap(BYEOL_BODY_LIMIT_BYTES)) }
         : {}),
     },
-  );
+  ).catch((error: unknown): Response => {
+    if (error instanceof BodyTooLargeError)
+      return errorResponse(413, error.message);
+    throw error;
+  });
   const headers = new Headers();
   for (const name of PASSED_HEADERS) {
     const value = upstream.headers.get(name);
@@ -157,10 +169,7 @@ export function byteCap(max: number): TransformStream<Uint8Array, Uint8Array> {
   return new TransformStream({
     transform: function (chunk, controller): void {
       seen += chunk.byteLength;
-      if (seen > max)
-        controller.error(
-          new Error("Byeol takes files up to 64 MiB through its API"),
-        );
+      if (seen > max) controller.error(new BodyTooLargeError());
       else controller.enqueue(chunk);
     },
   });

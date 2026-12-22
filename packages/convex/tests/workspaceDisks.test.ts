@@ -118,15 +118,15 @@ test("an isolated folder's checkpoints are listed, compared and restored with fo
   const at = `folder=${encodeURIComponent(FOLDER)}`;
 
   expect(
-    (await call(t, "POST", `${base}?${at}`, { name: "turn-1" })).status,
+    (await call(t, "POST", `${base}?${at}`, { name: "mine-1" })).status,
   ).toBe(201);
   files.set("moved.txt", files.get("mine.txt")!);
   files.delete("mine.txt");
-  const changes = await call(t, "GET", `${base}/turn-1/changes?${at}`);
+  const changes = await call(t, "GET", `${base}/mine-1/changes?${at}`);
   const shared = await call(t, "GET", base);
-  const restored = await call(t, "POST", `${base}/turn-1/restore?${at}`);
+  const restored = await call(t, "POST", `${base}/mine-1/restore?${at}`);
   const wrong = await call(t, "GET", `${base}?folder=agent`);
-  const forked = await call(t, "POST", `${base}/turn-1/fork?${at}`, {});
+  const forked = await call(t, "POST", `${base}/mine-1/fork?${at}`, {});
 
   expect(changes.body).toEqual({
     changes: [
@@ -143,6 +143,148 @@ test("an isolated folder's checkpoints are listed, compared and restored with fo
   expect([...byeol.disks.get(id)!.keys()]).toEqual(["mine.txt"]);
   expect(byeol.disks.get(seeded.disk)!.has("kept.txt")).toBe(true);
   expect([wrong.status, forked.status]).toEqual([400, 400]);
+
+  // An invented folder makes no disk, and an automatic name would be pruned.
+  const invented = `folder=agent%2Ffs-${"d".repeat(40)}`;
+  const held = byeol.disks.size;
+  expect((await call(t, "GET", `${base}?${invented}`)).status).toBe(404);
+  expect(
+    (await call(t, "POST", `${base}?${invented}`, { name: "x" })).status,
+  ).toBe(404);
+  expect(byeol.disks.size).toBe(held);
+  const reserved = await call(t, "POST", base, { name: "turn-1" });
+  expect(reserved.status).toBe(400);
+});
+
+test("a delete hides the workspace before its disks go, and later passes take a disk made meanwhile", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, modules);
+    const seeded = await seed(t);
+    const path = `/v1/workspaces/${seeded.workspaceId}`;
+    const late = await byeolDiskId(`${seeded.disk}/${FOLDER}`);
+    const seenDuring: number[] = [];
+    byeol.before = async (method, url): Promise<undefined> => {
+      if (method === "DELETE" && url === `/v1/disks/${seeded.disk}`)
+        seenDuring.push((await call(t, "GET", path)).status);
+    };
+
+    expect((await call(t, "DELETE", path)).status).toBe(200);
+    // An operation admitted before the delete makes its isolated disk only now.
+    byeol.disks.set(late, new Map());
+    await t.finishAllScheduledFunctions(() =>
+      vi.advanceTimersByTime(2 * 60 * 60 * 1000),
+    );
+
+    expect(seenDuring).toEqual([404]);
+    expect(byeol.disks.size).toBe(0);
+    expect([...byeol.trash.keys()].sort()).toEqual([seeded.disk, late].sort());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a delete whose disks do not go puts the workspace back, and a restored one is left alone", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, modules);
+    const seeded = await seed(t);
+    const path = `/v1/workspaces/${seeded.workspaceId}`;
+    for (const query of ["", "?purge=1"]) {
+      byeol.before = (method): Response | undefined =>
+        method === "DELETE" ? new Response(null, { status: 500 }) : undefined;
+      expect((await call(t, "DELETE", path + query)).status).toBe(500);
+      byeol.before = undefined;
+      expect((await call(t, "GET", path)).status).toBe(200);
+    }
+
+    await call(t, "DELETE", path);
+    expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+    vi.advanceTimersByTime(60_000);
+    await t.finishInProgressScheduledFunctions();
+    expect(byeol.disks.has(seeded.disk)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a restore brings back nothing and says how many disks are missing, also after a retried delete", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  const isolated = await byeolDiskId(`${seeded.disk}/${FOLDER}`);
+  byeol.disks.set(isolated, new Map());
+  // The first try trashes one disk, fails on the other and cannot bring the first back.
+  byeol.before = (method, url): Response | undefined =>
+    (method === "DELETE" && url.includes(isolated)) || url.endsWith("/undelete")
+      ? new Response(null, { status: 500 })
+      : undefined;
+  expect((await call(t, "DELETE", path)).status).toBe(500);
+  expect(byeol.trash.size).toBe(1);
+  byeol.before = undefined;
+  expect((await call(t, "DELETE", path)).status).toBe(200);
+  byeol.trash.delete(isolated);
+
+  const partial = await call(t, "POST", `${path}/undelete`);
+
+  expect(partial.status).toBe(409);
+  expect(JSON.stringify(partial.body)).toContain(
+    "1 of the workspace's 2 disks are gone from the trash",
+  );
+  expect(byeol.trash.has(seeded.disk)).toBe(true);
+  expect(byeol.disks.size).toBe(0);
+});
+
+test("a workspace with forks is not purged and names them, a failed fork leaves no disk", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, modules);
+    const seeded = await seed(t);
+    const purge = (id: string) =>
+      call(t, "DELETE", `/v1/workspaces/${id}?purge=1`);
+    const forked = await call(t, "POST", fork(seeded), { name: "child" });
+    const childId = (forked.body as { workspace: { workspaceId: string } })
+      .workspace.workspaceId;
+    byeol.requests.length = 0;
+
+    const refused = await purge(seeded.workspaceId);
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(refused.body)).toContain("child");
+    expect(byeol.requests).toEqual([]);
+    expect((await purge(childId)).status).toBe(200);
+
+    const held = byeol.disks.size;
+    byeol.before = (method, url): Response | undefined =>
+      method === "PUT" && !url.includes(seeded.disk)
+        ? new Response(null, { status: 500 })
+        : undefined;
+    expect((await call(t, "POST", fork(seeded), {})).status).toBe(500);
+    vi.advanceTimersByTime(0);
+    await t.finishInProgressScheduledFunctions();
+    expect(byeol.disks.size).toBe(held);
+    expect((await purge(seeded.workspaceId)).status).toBe(200);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a disabled account's download links stop answering", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const link = await call(
+    t,
+    "POST",
+    `/v1/workspaces/${seeded.workspaceId}/download-links`,
+    { path: "kept.txt" },
+  );
+  const { downloadPath } = link.body as { downloadPath: string };
+  expect((await t.fetch(downloadPath, { method: "HEAD" })).status).toBe(200);
+
+  await t.run((ctx) =>
+    ctx.db.patch(seeded.accountId, { status: "disabled" as const }),
+  );
+
+  expect((await t.fetch(downloadPath, { method: "HEAD" })).status).toBe(404);
 });
 
 test("a workspace reads without its status while Byeol does not answer", async () => {

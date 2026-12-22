@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   deleteWorkspacePath,
   listWorkspaceFiles,
+  type ListOptions,
   purgeWorkspaceFilesystem,
   readWorkspaceFile,
   renameWorkspacePath,
@@ -221,14 +222,55 @@ test("an isolated agent's disk lists as a folder at its old path, and reads and 
   ]);
   expect(byeol.requests.some((call) => call.includes(isolated))).toBe(false);
   expect(await listWorkspaceFiles(REF, { isolated: [folder] })).toHaveLength(5);
-  // Without an isolated disk the same shape of path is the shared disk's.
-  await uploadWorkspaceFile(REF, {
-    path: `agent/fs-${"b".repeat(40)}/x.txt`,
-    contentBase64: btoa("x"),
-  });
-  expect(byeol.disks.get(base)?.has(`agent/fs-${"b".repeat(40)}/x.txt`)).toBe(
-    true,
+  // A write before that disk exists would sit in the shared one and vanish behind it later.
+  await expect(
+    uploadWorkspaceFile(REF, {
+      path: `agent/fs-${"b".repeat(40)}/x.txt`,
+      contentBase64: btoa("x"),
+    }),
+  ).rejects.toThrow("does not exist yet");
+  expect([...byeol.disks.get(base)!.keys()]).toEqual(["shared.txt"]);
+});
+
+test("a listing opens only the isolated disks under its prefix, eight at a time", async () => {
+  const base = await workspaceNamespace(REF.accountId, REF.workspaceId);
+  byeol.disks.set(base, new Map());
+  const folders = Array.from(
+    { length: 20 },
+    (_, index) => `users/fs-${String(index).padStart(40, "0")}`,
   );
+  for (const folder of folders) {
+    const id = await byeolDiskId(`${base}/${folder}`);
+    byeol.disks.set(id, new Map([["a.txt", new Uint8Array(1)]]));
+    byeol.settings.set(id, {
+      label: `${folder}/`,
+      snapshots: new Map(),
+      revokedSubs: [],
+    });
+  }
+  let open = 0;
+  let most = 0;
+  byeol.before = async (_method, path): Promise<undefined> => {
+    if (!path.includes("/files?") || path.includes(`${base}/`)) return;
+    most = Math.max(most, ++open);
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    open--;
+  };
+  const opened = async (options: ListOptions): Promise<number> => {
+    byeol.requests.length = 0;
+    await listWorkspaceFiles(REF, options);
+
+    return byeol.requests.filter(
+      (call) => call.endsWith("/files") && !call.includes(`${base}/`),
+    ).length;
+  };
+
+  expect(await listWorkspaceFiles(REF)).toHaveLength(41);
+  expect(most).toBe(8);
+  expect(await opened({ prefix: `${folders[3]}/` })).toBe(1);
+  expect(await opened({ prefix: `${folders[3]}/`, shallow: true })).toBe(1);
+  expect(await opened({ prefix: "users/", shallow: true })).toBe(0);
+  expect(await opened({ prefix: "docs/" })).toBe(0);
 });
 
 test("a folder of many files lists and deletes in one call each", async () => {
@@ -253,8 +295,8 @@ test("a folder of many files lists and deletes in one call each", async () => {
     "keep.txt",
   ]);
   byeol.requests.length = 0;
-  // Files, not entries: the folders that went with them are not counted.
-  expect(await deleteWorkspacePath(REF, "a")).toBe(3);
+  // Entries, as Byeol counts them: three files and three folders, with no listing first.
+  expect(await deleteWorkspacePath(REF, "a")).toBe(6);
   expect([...byeol.disks.get(disk)!.keys()]).toEqual(["keep.txt"]);
-  expect(byeol.requests).toHaveLength(2);
+  expect(byeol.requests).toHaveLength(1);
 });

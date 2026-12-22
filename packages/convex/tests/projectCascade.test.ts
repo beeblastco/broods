@@ -95,11 +95,14 @@ test("project deletion drops the Byeol disks of every workspace it held", async 
     });
     await t.finishAllScheduledFunctions(() => vi.runAllTimers());
 
-    expect(destroyed.mock.calls.map(([namespace]) => namespace).sort()).toEqual(
-      [
+    // More than once each: a run admitted before the delete may still make a disk.
+    expect(
+      new Set(destroyed.mock.calls.map(([namespace]) => namespace)),
+    ).toEqual(
+      new Set([
         await workspaceNamespace(accountId, workspaceId),
         await workspaceNamespace(accountId, ownBucketId),
-      ].sort(),
+      ]),
     );
   } finally {
     vi.useRealTimers();

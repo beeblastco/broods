@@ -60,6 +60,7 @@ function workspace(
       storage: { provider: "s3", ...(bucket ? { bucket: bucket } : {}) },
       ...(checkpoints ? { checkpoints: checkpoints } : {}),
     },
+    sandbox: { provider: "sandbox", permissionMode: "bypass" },
   };
 }
 
@@ -82,16 +83,23 @@ it("the tool checkpoints the disk an isolated run writes and names its folder, a
   );
   expect(await run({})).toMatch(/as agent-\d{8}-\d{6}-[0-9a-f]{6}\.$/);
   await expect(run({ name: "head" })).rejects.toThrow("are not head");
+  await expect(run({ name: "turn-mine" })).rejects.toThrow(
+    "Broods takes and deletes",
+  );
   expect(seen[0]).toBe(`/v1/disks/${disk}/snapshots before-merge`);
   expect(seen).toHaveLength(2);
 });
 
-it("a turn checkpoints only the workspaces with eachTurn, and an own bucket is skipped", async () => {
+it("a turn checkpoints only the writable workspaces with eachTurn, and an own bucket is skipped", async () => {
   seen.length = 0;
   const taken = await takeTurnCheckpoints(
     [
       workspace("notes", "fs-a", { eachTurn: true }),
       workspace("plain", "fs-c"),
+      {
+        ...workspace("read-only", "fs-e", { eachTurn: true }),
+        sandbox: undefined,
+      },
       workspace("byo", "fs-d", { eachTurn: true }, "own-bucket"),
     ],
     Date.UTC(2026, 11, 13, 8, 15, 30),

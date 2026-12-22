@@ -179,8 +179,8 @@ export async function handleWorkspaceConfigRoute(
 
 // To the trash, where the record reads as gone and Byeol keeps the disks for 7 days, or with
 // `purge` gone for good now, a workspace already in the trash too. An own bucket's files stay
-// the customer's either way. A failed disk delete fails the DELETE, so the record is never
-// removed while its disks linger.
+// the customer's either way. The record goes to the trash first, so no new run makes a disk
+// meanwhile, and comes back when a disk delete fails.
 async function deleteWorkspace(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
@@ -197,28 +197,46 @@ async function deleteWorkspace(
   const live = await lookup(false);
   const existing = live ?? (purge ? await lookup(true) : null);
   if (!existing) return jsonError(404, "Workspace not found");
-  if (live) {
-    // Sandboxes first: Byeol refuses to delete a disk a mount still writes.
-    const namespace = await workspaceNamespace(accountId, existing._id);
-    await terminateReservedInstances(
-      ctx,
-      accountId,
-      (instance) =>
-        instance.reservationKey === namespace ||
-        instance.reservationKey.startsWith(`${namespace}/`),
-    ).catch(() => undefined);
-  }
   const ref = { accountId: accountId, workspaceId: existing._id };
-  const disks = await ctx.runAction(internal.aws.workspaceFiles.purge, {
-    ...ref,
-    purge: purge,
-  });
-  if (purge) await ctx.runMutation(internal.workspace.configs.remove, ref);
-  else
+  if (purge) {
+    const forks = await ctx.runQuery(internal.workspace.configs.forks, ref);
+    if (forks.length > 0)
+      throw new ClientError(
+        `Forks of this workspace still read its files: ${forks.join(", ")}. Purge them first`,
+        "conflict",
+      );
+  }
+  if (live)
     await ctx.runMutation(internal.workspace.configs.trash, {
       ...ref,
-      disks: disks,
+      purge: purge,
     });
+  try {
+    if (live) {
+      // Sandboxes first: Byeol refuses to delete a disk a mount still writes.
+      const namespace = await workspaceNamespace(accountId, existing._id);
+      await terminateReservedInstances(
+        ctx,
+        accountId,
+        (instance) =>
+          instance.reservationKey === namespace ||
+          instance.reservationKey.startsWith(`${namespace}/`),
+      ).catch(() => undefined);
+    }
+    const disks = await ctx.runAction(internal.aws.workspaceFiles.purge, {
+      ...ref,
+      purge: purge,
+    });
+    if (purge) await ctx.runMutation(internal.workspace.configs.remove, ref);
+    else
+      await ctx.runMutation(internal.workspace.configs.countTrashedDisks, {
+        ...ref,
+        disks: disks,
+      });
+  } catch (error) {
+    if (live) await putBack(ctx, ref, purge);
+    throw error;
+  }
   await writeAudit(ctx, {
     accountId: accountId,
     projectId: existing.projectId,
@@ -275,6 +293,21 @@ async function diskStatus(
   }
 }
 
+// Best effort, so the delete's own error is the one answered. A name taken meanwhile leaves the
+// workspace in the trash, where a restore still finds it.
+async function putBack(
+  ctx: ActionCtx,
+  ref: { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+  purge: boolean,
+): Promise<void> {
+  try {
+    await ctx.runMutation(internal.workspace.configs.untrash, ref);
+    if (!purge) await ctx.runAction(internal.aws.workspaceFiles.undelete, ref);
+  } catch (error) {
+    console.warn(`workspace ${ref.workspaceId} is not fully back`, error);
+  }
+}
+
 // The record first, which refuses a name taken meanwhile; then the disks, putting the record
 // back in the trash when Byeol fails.
 async function undeleteWorkspace(
@@ -290,21 +323,16 @@ async function undeleteWorkspace(
   if (!trashed) return jsonError(404, "Workspace is not in the trash");
   const ref = { accountId: accountId, workspaceId: trashed._id };
   await ctx.runMutation(internal.workspace.configs.untrash, ref);
-  const trashedDisks = trashed.trashedDisks ?? 0;
   try {
-    const disks = await ctx.runAction(
-      internal.aws.workspaceFiles.undelete,
-      ref,
-    );
-    if (disks === 0 && trashedDisks > 0 && isManaged(trashed))
-      throw new ClientError(
-        "The workspace's files are gone from the trash, so it cannot be restored: create a new workspace",
-        "conflict",
-      );
+    await ctx.runAction(internal.aws.workspaceFiles.undelete, {
+      ...ref,
+      // An own bucket still holds the files of a disk that is gone.
+      ...(isManaged(trashed) ? { expected: trashed.trashedDisks } : {}),
+    });
   } catch (error) {
     await ctx.runMutation(internal.workspace.configs.trash, {
       ...ref,
-      disks: trashedDisks,
+      disks: trashed.trashedDisks,
     });
     throw error;
   }

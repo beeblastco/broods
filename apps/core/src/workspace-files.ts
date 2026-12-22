@@ -7,6 +7,8 @@ import {
 } from "@broods/convex/model/apiAuthorization";
 import { sha256Hex } from "@broods/convex/model/accountSecrets";
 import {
+  FILE_MODE,
+  NoIsolatedDiskError,
   type ByeolDisk,
   byeolDisk,
   byeolServer,
@@ -14,7 +16,12 @@ import {
 } from "@broods/convex/model/byeol";
 import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { normalizeFilePath } from "@broods/convex/model/workspaceRules";
-import { BYEOL_BODY_LIMIT_BYTES, byteCap } from "./byeol-files.ts";
+import {
+  BODY_TOO_LARGE,
+  BYEOL_BODY_LIMIT_BYTES,
+  BodyTooLargeError,
+  byteCap,
+} from "./byeol-files.ts";
 import { workspaceDisk } from "./harness/sandbox/byeol-mount.ts";
 import { type AuthContext, resolveBearerAuth } from "./shared/auth.ts";
 import { resolveCliLoginAuth } from "./shared/cli-login.ts";
@@ -72,6 +79,9 @@ export async function handleWorkspaceFilesRequest(
 
     return await fileRequest(request, url, decodeURIComponent(workspaceId));
   } catch (err) {
+    if (err instanceof BodyTooLargeError)
+      return errorResponse(413, err.message);
+
     return clientErrorResponse(err) ?? errorResponse(502, "File call failed");
   }
 }
@@ -182,7 +192,14 @@ async function byeolFile(
   query: URLSearchParams,
 ): Promise<Response> {
   if (Number(request.headers.get("content-length")) > BYEOL_BODY_LIMIT_BYTES)
-    return errorResponse(413, "A file write takes up to 64 MiB per call");
+    return errorResponse(413, BODY_TOO_LARGE);
+  // Byeol makes a new file its API's own; the sandbox user is another uid and must edit it.
+  if (
+    (request.method === "PUT" || request.method === "POST") &&
+    !query.has("mode") &&
+    (await target.disk.size(target.path)) === null
+  )
+    query.set("mode", String(FILE_MODE));
   query.set("path", target.path);
   const server = byeolServer();
   const range = request.headers.get("range");
@@ -242,8 +259,9 @@ export async function callerAuth(
   return auth;
 }
 
-// An isolated folder's path is read from that folder's own disk, as the files route does. A
-// write makes a managed disk that is not there yet; the body streams, so it cannot be retried.
+// An isolated folder's path is read from that folder's own disk, and a write refused while it has
+// none, as the files route does. A write makes a managed shared disk that is not there yet; the
+// body streams, so it cannot be retried.
 async function fileTarget(
   workspace: WorkspaceConfigRecord,
   rawPath: unknown,
@@ -262,6 +280,7 @@ async function fileTarget(
         disk: await workspaceDisk(storage, isolated),
         path: path.slice(folder.length + 1),
       };
+    if (write) throw new NoIsolatedDiskError(folder);
   }
   const disk = await workspaceDisk(storage, namespace);
   if (write && !storage?.bucket && (await disk.bytes()) === null)

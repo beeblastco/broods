@@ -263,6 +263,8 @@ async function verifyAll(
   const reports: (ByeolImportReport & { disk: string })[] = [];
   for (const disk of await workspaceDisks(ctx, accountId, workspaceId)) {
     if (!(await disk.summary())?.import) continue;
+    // Its keys are gone an hour after the copy or a Byeol restart, and this reads the old objects.
+    await disk.refreshImport(true);
     reports.push({ disk: disk.id, ...(await disk.verifyImport()) });
   }
 

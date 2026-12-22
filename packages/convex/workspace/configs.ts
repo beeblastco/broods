@@ -14,6 +14,7 @@ import { ACCOUNT_ENV_REF_PATTERN } from "../model/envRefs";
 import { loadEnvironmentVariableValues } from "../model/environmentValues";
 import { createR2Credentials } from "../model/r2Credentials";
 import {
+  PURGE_FIRST_RETRY_MS,
   WORKSPACE_TRASH_MS,
   normalizeWorkspaceConfig,
   normalizeWorkspacePrefix,
@@ -208,6 +209,7 @@ export const create = internalMutation({
     config: v.any(),
     projectId: v.optional(v.id("projects")),
     stageId: v.optional(v.id("stages")),
+    forkedFrom: workspaceConfigsFields.forkedFrom,
   },
   returns: v.id("workspaceConfigs"),
   handler: async (ctx, args): Promise<Id<"workspaceConfigs">> => {
@@ -236,6 +238,7 @@ export const create = internalMutation({
       description: args.description,
       config: args.config,
       ...workspaceEnvRefFields(args.config),
+      ...(args.forkedFrom ? { forkedFrom: args.forkedFrom } : {}),
       createdAt: now,
       updatedAt: now,
     });
@@ -308,12 +311,32 @@ export const remove = internalMutation({
   },
 });
 
-// Into the trash for as long as Byeol keeps its disks; the row goes for good after that.
+/** Names of the workspaces, in the trash too, that read this one's data as forks of it. */
+export const forks = internalQuery({
+  args: { accountId: v.id("accounts"), workspaceId: v.id("workspaceConfigs") },
+  returns: v.array(v.string()),
+  handler: async (ctx, args): Promise<string[]> => {
+    const rows = await ctx.db
+      .query("workspaceConfigs")
+      .withIndex("by_accountId_and_name", (q) =>
+        q.eq("accountId", args.accountId),
+      )
+      .collect();
+
+    return rows
+      .filter((row) => row.forkedFrom?.includes(args.workspaceId))
+      .map((row) => (row.deletedAt ? `${row.name} (in the trash)` : row.name));
+  },
+});
+
+// Into the trash for as long as Byeol keeps its disks; the row goes for good after that. Before
+// its disks: no run is admitted from here on, and later passes take the disks of those that were.
 export const trash = internalMutation({
   args: {
     accountId: v.id("accounts"),
     workspaceId: v.id("workspaceConfigs"),
-    disks: v.number(),
+    disks: v.optional(v.number()),
+    purge: v.optional(v.boolean()),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
@@ -327,10 +350,36 @@ export const trash = internalMutation({
       updatedAt: now,
     });
     await ctx.scheduler.runAfter(
+      PURGE_FIRST_RETRY_MS,
+      internal.aws.workspaceFiles.purgeDeleted,
+      {
+        accountId: args.accountId,
+        workspaceId: args.workspaceId,
+        ...(args.purge ? { purge: true } : {}),
+      },
+    );
+    await ctx.scheduler.runAfter(
       WORKSPACE_TRASH_MS,
       internal.workspace.configs.expireTrashed,
       { workspaceId: args.workspaceId, deletedAt: now },
     );
+
+    return null;
+  },
+});
+
+/** How many disks a trashed workspace has in Byeol's trash. */
+export const countTrashedDisks = internalMutation({
+  args: {
+    accountId: v.id("accounts"),
+    workspaceId: v.id("workspaceConfigs"),
+    disks: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, args): Promise<null> => {
+    const doc = await ctx.db.get(args.workspaceId);
+    if (doc?.accountId === args.accountId && doc.deletedAt !== undefined)
+      await ctx.db.patch(args.workspaceId, { trashedDisks: args.disks });
 
     return null;
   },

@@ -212,6 +212,28 @@ test("fresh keys go flat beside the store they are for, as Byeol reads them", as
   });
 });
 
+test("a verify hands a complete import's keys to Byeol again, which drops them after an hour", async () => {
+  status = {
+    import: { store: "s3://platform-files/fs-done", state: "complete" },
+  };
+  const disk = new ByeolDisk(SERVER, "fs-done");
+
+  expect(await disk.refreshImport()).toBe(false);
+  expect(await disk.refreshImport(true)).toBe(true);
+
+  expect(calls.filter((call) => call.method === "PUT")).toEqual([
+    {
+      method: "PUT",
+      route: "/credentials",
+      body: {
+        store: "s3://platform-files/fs-done",
+        access_key_id: "key-for-fs-done/",
+        secret_access_key: "secret",
+      },
+    },
+  ]);
+});
+
 test("the old objects are never deleted while a copy does not verify", async () => {
   await expect(
     new ByeolDisk(SERVER, "fs-x").deleteImportSource(),
