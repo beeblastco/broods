@@ -490,6 +490,7 @@ function managesCredentials(method: string, pathname: string): boolean {
       pathname === "/v1/account" ||
       pathname === "/v1/account/keys" ||
       pathname.startsWith("/v1/audit/") ||
+      /^\/v1\/workspaces\/[^/]+\/(?:download|upload)-links$/.test(pathname) ||
       pathname.endsWith("/rotate-secret"))
   );
 }

@@ -336,6 +336,24 @@ describe("minting a stage key over the config plane", () => {
     expect((await mintStageKey(t, lent, input)).status).toBe(403);
   });
 
+  test("a lent login may not make a workspace link, which anyone holding it can use", async () => {
+    const t = keyTest();
+    const seeded = await seed(t);
+    const cli = await seedCliLogin(t, seeded, "bcli_owner");
+    const lent = await seedCliLogin(t, seeded, "bcli_lent", true);
+    const ask = async (token: string, link: string): Promise<number> =>
+      (
+        await t.fetch(`/v1/workspaces/missing/${link}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ path: "a.txt" }),
+        })
+      ).status;
+
+    for (const link of ["download-links", "upload-links"])
+      expect([await ask(cli, link), await ask(lent, link)]).toEqual([404, 403]);
+  });
+
   test("an unknown stage, a missing expiry or one past a year is refused", async () => {
     const t = keyTest();
     await seed(t);
