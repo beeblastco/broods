@@ -139,12 +139,8 @@ describe("byeol mount", () => {
   });
 
   test("dials TLS only for a tls:// address, mounts at the given path and never prints the token", () => {
-    const plain = byeolMountScript(
-      "'/mnt/workspaces/fs-a'",
-      "127.0.0.1:7001",
-      1_797_000_000,
-    );
-    const tls = byeolMountScript('"$HOME/w"', "tls://byeol.example:7443", 1);
+    const plain = byeolMountScript("'/mnt/workspaces/fs-a'", "127.0.0.1:7001");
+    const tls = byeolMountScript('"$HOME/w"', "tls://byeol.example:7443");
     expect(plain).toStartWith("m='/mnt/workspaces/fs-a'\n");
     expect(tls).toStartWith('m="$HOME/w"\n');
     expect(plain).toContain(`sh "$m" '127.0.0.1:7001' '' <`);
@@ -421,7 +417,7 @@ describe("plain disk keys Byeol lost", () => {
 // Runs the real script in sh, which is dash on CI as in most images.
 // skip: flock and setsid come from util-linux, so macOS has none; CI runs this on Linux.
 test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
-  "mounts once on a 0600 token file and later only rewrites that file once it is 12 hours old",
+  "mounts once on a 0600 token file and gives a running mount every command's token before it touches it",
   (): void => {
     const root = mkdtempSync(join(tmpdir(), "byeol-mount-"));
     const mark = join(root, "mounted");
@@ -430,13 +426,12 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
     const stubs = {
       byeol: `for last; do :; done; [ -z "$BYEOL_TOKEN" ] && [ -d "$last" ] || exit 1; echo "$@" > '${root}/args'; touch '${mark}'; exec sleep 30`,
       fusermount3: "exit 0",
-      mountpoint: `[ -e '${mark}' ]`,
+      mountpoint: `cat '${mountPath}.token' >> '${root}/seen' 2>/dev/null; [ -e '${mark}' ]`,
     };
     for (const [name, body] of Object.entries(stubs)) {
       writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     }
     const run = (
-      now: number,
       token: string,
       sub = "sandbox-a",
     ): Bun.SyncSubprocess<"pipe", "pipe"> =>
@@ -446,7 +441,7 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
           "5",
           "sh",
           "-c",
-          `${byeolMountScript(shellQuote(mountPath), "127.0.0.1:7001", now, sub)}\npwd; echo "[$BYEOL_TOKEN]"`,
+          `${byeolMountScript(shellQuote(mountPath), "127.0.0.1:7001", sub)}\npwd; echo "[$BYEOL_TOKEN]"`,
         ],
         {
           env: { PATH: `${root}:${process.env.PATH}`, BYEOL_TOKEN: token },
@@ -457,7 +452,7 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
     const tokenFile = `${mountPath}.token`;
     const pid = (): string => readFileSync(`${mountPath}.pid`, "utf8");
     try {
-      const first = run(1_797_000_000, "token-1");
+      const first = run("token-1");
       expect(first.stderr.toString()).toBe("");
       expect(first.exitCode).toBe(0);
       expect(first.stdout.toString()).toBe(`${mountPath}\n[]\n`);
@@ -468,26 +463,23 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
       expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
       const daemon = pid();
 
-      expect(run(1_797_000_000 + 43_199, "token-2").exitCode).toBe(0);
-      expect(readFileSync(tokenFile, "utf8")).toBe("token-1\n");
-      expect(run(1_797_000_000 + 43_200, "token-3").exitCode).toBe(0);
-      expect(readFileSync(tokenFile, "utf8")).toBe("token-3\n");
+      rmSync(join(root, "seen"));
+      expect(run("token-2").exitCode).toBe(0);
+      expect(readFileSync(tokenFile, "utf8")).toBe("token-2\n");
       expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
       expect(pid()).toBe(daemon);
+      // A mount whose token was revoked answers nothing until it reads a newer one.
+      expect(readFileSync(join(root, "seen"), "utf8")).toBe("token-2\n");
 
       // A fork carries its parent's running mount: that one stops and its own takes over.
-      expect(run(1_797_000_000 + 43_201, "token-4", "sandbox-b").exitCode).toBe(
-        0,
-      );
+      expect(run("token-4", "sandbox-b").exitCode).toBe(0);
       expect(readFileSync(tokenFile, "utf8")).toBe("token-4\n");
       expect(Bun.spawnSync(["kill", "-0", daemon.trim()]).exitCode).not.toBe(0);
       expect(pid()).not.toBe(daemon);
-      // A mount that died starts again on a new token, however young the old one.
+      // A mount that died starts again on a new token.
       Bun.spawnSync(["kill", pid().trim()]);
       rmSync(mark);
-      expect(run(1_797_000_000 + 43_202, "token-5", "sandbox-b").exitCode).toBe(
-        0,
-      );
+      expect(run("token-5", "sandbox-b").exitCode).toBe(0);
       expect(readFileSync(tokenFile, "utf8")).toBe("token-5\n");
     } finally {
       Bun.spawnSync([
@@ -523,7 +515,7 @@ test.skipIf(!Bun.which("flock") || !Bun.which("setsid"))(
         stdout: "pipe",
         stderr: "pipe",
       });
-    const mount = byeolMountScript(shellQuote(mountPath), "127.0.0.1:7001", 1);
+    const mount = byeolMountScript(shellQuote(mountPath), "127.0.0.1:7001");
     const drain = byeolDrainScript(shellQuote(mountPath));
     try {
       expect(sh(mount).exitCode).toBe(0);

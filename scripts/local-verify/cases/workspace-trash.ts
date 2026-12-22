@@ -1,9 +1,19 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
 import { listByeolDisks } from "../../../packages/convex/model/byeol.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
-import { assertStep, type VerifyContext } from "../harness.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  assertStep,
+  unmountWorkspace,
+  type VerifyContext,
+} from "../harness.ts";
+import { adminClient, mountDisk, seenIn } from "./workspace-sharing.ts";
 
 const NOTE = "kept through the trash\n";
+// Byeol ends a live connection whose token was revoked within its 5 s token grace.
+const TOKEN_GRACE_MS = 5_000;
 
 // A deleted workspace's disk sits in Byeol's trash, a restore brings the same workspace and its
 // files back, and a purge deletes the disk, from the trash too.
@@ -85,6 +95,8 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
     JSON.stringify(back),
   );
 
+  await mountSurvivesUndelete(context, workspaceId, accountId);
+
   await account.deleteWorkspace(workspaceId);
   await context.measure("purge a workspace in the trash", () =>
     account.deleteWorkspace(workspaceId, { purge: true }),
@@ -112,4 +124,36 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
       purged.undelete === 404,
     JSON.stringify(purged),
   );
+}
+
+// The delete revoked the mount's token, and the mount stays on the sandbox: its next command must
+// hand it one the restored disk takes.
+async function mountSurvivesUndelete(
+  context: VerifyContext,
+  workspaceId: string,
+  accountId: string,
+): Promise<void> {
+  const disk = await workspaceNamespace(accountId, workspaceId);
+  const files = adminClient(context.byeol);
+  const scratch = mkdtempSync(join(tmpdir(), "broods-undelete-"));
+  const path = join(scratch, "live");
+  try {
+    const first = mountDisk(context.byeol, disk, path);
+    await context.account.deleteWorkspace(workspaceId);
+    await Bun.sleep(TOKEN_GRACE_MS + 1_000);
+    await context.account.undeleteWorkspace(workspaceId);
+    const again = mountDisk(context.byeol, disk, path);
+    if (again.ok) writeFileSync(join(path, "after.txt"), "after\n");
+    const shippedMs = await seenIn(
+      async () => (await files.read(disk, "after.txt")) === "after\n",
+    );
+    assertStep(
+      "a mount that lived through a delete and a restore writes again from its next command",
+      first.ok && again.ok && shippedMs >= 0,
+      JSON.stringify({ first: first, again: again, shippedMs: shippedMs }),
+    );
+  } finally {
+    unmountWorkspace(path);
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }

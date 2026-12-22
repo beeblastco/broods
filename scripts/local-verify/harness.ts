@@ -518,7 +518,6 @@ export function unmountWorkspace(mountPath: string): void {
     ".pid",
     ".cache",
     ".token",
-    ".token-at",
     ".token-sub",
   ])
     rmSync(`${mountPath}${suffix}`, { recursive: true, force: true });

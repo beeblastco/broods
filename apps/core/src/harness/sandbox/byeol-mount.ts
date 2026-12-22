@@ -30,9 +30,8 @@ import {
 } from "./s3-mount.ts";
 import { shellQuote } from "./utils.ts";
 
-// `byeol mount --token-file` reads the file on every reconnect and before its token expires, so
-// rewriting the file once it is 12 h old leaves a mount at least 12 h of token past the last
-// command. A revoke ends a token early: account and workspace deletes send one.
+// A MicroVM's token is pushed again once it is 12 h old, so its mount has at least 12 h of token
+// past the last command. Every other mount's token file is written on each command.
 export const MOUNT_TOKEN_REWRITE_SECONDS = 12 * 60 * 60;
 const TOKEN_TTL_SECONDS = 24 * 60 * 60;
 const MOUNT_WAIT_TENTHS = 150;
@@ -222,7 +221,6 @@ export async function byeolMount(
     throw new Error(
       "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET",
     );
-  const now = Math.floor(Date.now() / 1000);
   const { disk, token } = await byeolDiskToken(
     storage,
     namespace,
@@ -234,7 +232,7 @@ export async function byeolMount(
 
   return {
     env: { BYEOL_TOKEN: token },
-    script: byeolMountScript(path, address, now, sub),
+    script: byeolMountScript(path, address, sub),
     path: path,
     drain: byeolDrainScript(path),
   };
@@ -265,14 +263,13 @@ export function byeolMountHost(): ByeolMountHost {
   return { host: host, port: Number(url.port), ip: isIP(host) !== 0 };
 }
 
-// `mountPath` is a shell word. The lock keeps parallel calls from mounting twice; the mount runs
-// in its own session so a sandbox's kill of a finished command's group spares it. The token file
-// sits beside the mount, never in it, and is replaced whole so the mount never reads half of one.
-// A mount running for another `sub` (a fork's copy) is stopped first: Byeol refuses it this token.
+// `mountPath` is a shell word. The mount runs in its own session, so a kill of a finished
+// command's group spares it. Its token file is replaced whole on every command, before anything
+// touches the mount: one whose token a delete revoked waits for a newer one. A mount running for
+// another `sub` (a fork's copy) is stopped first: Byeol refuses it this token.
 export function byeolMountScript(
   mountPath: string,
   address: string,
-  now: number,
   sub = "",
 ): string {
   const tls = address.startsWith(TLS_SCHEME);
@@ -284,21 +281,18 @@ export function byeolMountScript(
     `mkdir -p "$(dirname "$m")" || exit 1`,
     `(`,
     `exec 9>"$m.lock" && flock 9`,
+    `put() { rm -f "$m.token.new" && (umask 077 && printf '%s\\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && printf '%s\\n' ${owner} >"$m.token-sub"; }`,
+    `same=0; [ "$(cat "$m.token-sub" 2>/dev/null)" = ${owner} ] && same=1`,
+    `[ $same = 0 ] || put || exit 1`,
     `up=0`,
     `mountpoint -q "$m" && kill -0 "$(cat "$m.pid" 2>/dev/null)" 2>/dev/null && up=1`,
-    `if [ $up = 1 ] && [ "$(cat "$m.token-sub" 2>/dev/null)" != ${owner} ]; then`,
+    `if [ $up = 1 ] && [ $same = 0 ]; then`,
     `up=0; ( ${byeolDrainScript('"$m"', SWAP_STEP_SECONDS)} ); saved=$?`,
     `pid=$(cat "$m.pid" 2>/dev/null); [ -z "$pid" ] || kill -9 "$pid" 2>/dev/null`,
     `fusermount3 -uz "$m" 2>/dev/null; rm -f "$m.pid"`,
     `[ $saved = 0 ] || exit 1`,
     `fi`,
-    // Agent-writable, so anything but a plain epoch is 0 (dash reads a leading 0 as octal).
-    `stamp=$(cat "$m.token-at" 2>/dev/null || echo 0)`,
-    `case "$stamp" in '' | *[!0-9]* | 0?* | ???????????*) stamp=0 ;; esac`,
-    `age=$((${now} - stamp))`,
-    `if [ $up = 0 ] || ! { [ -s "$m.token" ] && [ "$age" -ge 0 ] && [ "$age" -lt ${MOUNT_TOKEN_REWRITE_SECONDS} ]; }; then`,
-    `rm -f "$m.token.new" && (umask 077 && printf '%s\\n' "$BYEOL_TOKEN" >"$m.token.new") && mv -f "$m.token.new" "$m.token" && echo ${now} >"$m.token-at" && printf '%s\\n' ${owner} >"$m.token-sub" || exit 1`,
-    `fi`,
+    `[ $same = 1 ] || put || exit 1`,
     `if [ $up = 0 ]; then`,
     `command -v byeol >/dev/null 2>&1 || { echo "this sandbox has no byeol binary on its PATH, so it cannot mount the workspace: install byeol and fusermount3" >&2; exit 127; }`,
     `fusermount3 -uz "$m" 2>/dev/null`,

@@ -167,14 +167,7 @@ function mountWithToken(
 ): { ok: boolean; detail: string } {
   const result = spawnSync(
     "bash",
-    [
-      "-c",
-      byeolMountScript(
-        shellQuote(mountPath),
-        server,
-        Math.floor(Date.now() / 1000),
-      ),
-    ],
+    ["-c", byeolMountScript(shellQuote(mountPath), server)],
     {
       encoding: "utf8",
       env: {

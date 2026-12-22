@@ -35,6 +35,7 @@ const MACHINE_MOUNTS = join(homedir(), ".broods", "workspaces");
 const SEEN_WITHIN_MS = 5_000;
 const RACING_EDITS = 6;
 const API_RACE_EDITS = 40;
+const MOUNT_TIMEOUT_MS = 40_000;
 
 type Byeol = VerifyContext["byeol"];
 
@@ -534,9 +535,10 @@ export function mountDisk(
   const now = Math.floor(Date.now() / 1000);
   const result = spawnSync(
     "bash",
-    ["-c", byeolMountScript(shellQuote(mountPath), byeol.mountAddress, now)],
+    ["-c", byeolMountScript(shellQuote(mountPath), byeol.mountAddress)],
     {
       encoding: "utf8",
+      timeout: MOUNT_TIMEOUT_MS,
       env: {
         ...process.env,
         PATH: `${dirname(byeol.bin)}:${process.env.PATH}`,
