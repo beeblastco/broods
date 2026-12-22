@@ -3117,10 +3117,10 @@ paths:
                         endpoint:
                           type: string
                           format: uri
-                          description: "The store's endpoint for `bucket`: an S3-compatible one (`https://storage.googleapis.com` for GCS by HMAC keys), or on Azure one replacing `https://<account>.blob.core.windows.net`. Must be a public https URL; only valid together with `bucket`."
+                          description: "The store's endpoint for `bucket`: an S3-compatible one (`https://storage.googleapis.com` for GCS by HMAC keys), or on Azure one replacing `https://<account>.blob.core.windows.net`. Must be a public https URL without user, query or fragment; only valid together with `bucket`."
                         prefix:
                           type: string
-                          description: Key prefix the workspace is scoped to. Required with `bucket`.
+                          description: "Key prefix the workspace is scoped to. Required with `bucket`. No `*`, `?`, `#`, backslash, control character, percent-encoding, or `.` and `..` segment."
                         auth:
                           oneOf:
                             - type: object

@@ -11,8 +11,8 @@ const SUFFIX_HEX_LENGTH = 20;
 // After a revoke Byeol keeps a connection its 5 s token grace, then the writer's lease 5 s more.
 const WRITER_GRACE_MS = 15_000;
 const DESTROY_RETRY_MS = 500;
-// Over Byeol's own 45 s wait for a mount to share its lease, plus a second per MiB sent.
-const ANSWER_SECONDS = 60;
+// Over Byeol's own 45 s wait for a mount to share its lease, with time to send 64 MiB.
+const ANSWER_SECONDS = 90;
 // A listing, an import and a relist work before they answer; a file's bytes take long to come.
 const SLOW_SECONDS = 600;
 const SLOW_ROUTE = /^\/(?:files|import\/|relist)/;
@@ -1314,14 +1314,10 @@ function encode(path: string): string {
 // `fetch` with a deadline on the answer, so a server that takes a call and hangs holds no turn.
 async function reach(
   url: string,
-  init: RequestInit & { body?: Blob | string },
+  init: RequestInit,
   slow = false,
 ): Promise<Response> {
-  const body = init.body ?? "";
-  const bytes = typeof body === "string" ? body.length : body.size;
-  const seconds = slow
-    ? SLOW_SECONDS
-    : ANSWER_SECONDS + Math.ceil(bytes / 2 ** 20);
+  const seconds = slow ? SLOW_SECONDS : ANSWER_SECONDS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_resolve, reject): void => {
     timer = setTimeout(

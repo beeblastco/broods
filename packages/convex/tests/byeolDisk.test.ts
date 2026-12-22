@@ -57,12 +57,12 @@ test("a server that takes a call and never answers is given up on, a listing lat
   const write = late(disk().write("a.txt", "a"));
   const list = late(disk().list());
 
-  await vi.advanceTimersByTimeAsync(61_000);
+  await vi.advanceTimersByTimeAsync(91_000);
   expect(await Promise.race([write, "waiting"])).toContain(
     "The workspace could not be reached",
   );
   expect(await Promise.race([list, "waiting"])).toBe("waiting");
-  await vi.advanceTimersByTimeAsync(540_000);
+  await vi.advanceTimersByTimeAsync(510_000);
   expect(await Promise.race([list, "waiting"])).toContain(
     "The workspace could not be reached",
   );

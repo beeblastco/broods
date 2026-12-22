@@ -188,7 +188,7 @@ The dashboard's Apply deploys approved files without handing a deploy key to any
 
 ### The dock agent reading logs
 
-Logs carry end users' chats, and the runtime key cannot open them. The dock agent reads them with a login lent by the signed-in owner or admin, under rules enforced in code, not in its prompt. `verification/Broods/LentObservability.lean` proves them over any sequence of steps.
+Logs carry end users' chats, and the runtime key cannot open them. The dock agent reads them with a login lent by the signed-in owner or admin, under rules enforced in code, not in its prompt. `verification/Broods/LentObservability.lean` proves them over any sequence of steps. A lent login also mints no credential: no key, role or mount token, and no workspace download or upload link (`managesCredentials`).
 
 - **A separate ticket.** `POST /v1/account/observability-session` trades a login for a `bdob_` ticket (`model/observabilityTicket.ts`) under its own key context, for one stage. Core's auth resolves it to nothing, so every route refuses it except the log socket's scope check. It cannot start a run, reach a sandbox or touch the account.
 - **It dies with the login.** Its expiry is 5 minutes or the login's, whichever comes first, and the socket closes then.
