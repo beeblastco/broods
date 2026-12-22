@@ -48,6 +48,7 @@ const diskCalls = vi.hoisted(() => ({
   ]),
   remove: vi.fn().mockResolvedValue(1),
   rename: vi.fn().mockResolvedValue(1),
+  size: vi.fn().mockResolvedValue(2),
   write: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -165,9 +166,39 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
       }),
     };
   });
-  await disable(t, accountId);
-
   const workspace = { projectId: projectId, workspaceId: workspaceId };
+  const share = (): Promise<unknown> =>
+    caller.action(api.workspace.filesPublic.shareLink, {
+      ...workspace,
+      path: "notes.md",
+    });
+  const setRole = (role: "member" | "owner"): Promise<void> =>
+    t.run(async (ctx) => {
+      const row = await ctx.db
+        .query("orgMembers")
+        .filter((q) => q.eq(q.field("orgId"), orgId))
+        .unique();
+      await ctx.db.patch(row!._id, { role: role });
+      // An org's owner is its owner whatever the membership says.
+      await ctx.db.patch(orgId, {
+        ownerAuthId: role === "owner" ? AUTH_ID : "someone-else",
+      });
+    });
+  // The link is public for a day, so a member who may only read cannot make one.
+  await setRole("member");
+  await expect(share()).rejects.toThrow("by an org admin");
+  await setRole("owner");
+  await share();
+  const events = await t.run((ctx) => ctx.db.query("auditEvents").collect());
+  expect(
+    events.filter((event) => event.action === "file-link-created"),
+  ).toMatchObject([
+    {
+      actor: { kind: "dashboardUser", id: AUTH_ID },
+      resource: { kind: "workspaceFile", id: workspaceId, name: "notes.md" },
+    },
+  ]);
+  await disable(t, accountId);
   await expect(
     caller.action(api.workspace.filesPublic.upload, {
       ...workspace,

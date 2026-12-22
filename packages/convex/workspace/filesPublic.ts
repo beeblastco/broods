@@ -18,6 +18,8 @@ import {
   type WorkspaceCheckpoints,
   type WorkspaceRestore,
 } from "../model/workspaceCheckpoints";
+import { writeAudit } from "../config/routes/shared";
+import { auditDetailsJson, dashboardAuditActor } from "../model/auditEvents";
 import { diskLimits } from "../model/diskLimits";
 import {
   deleteWorkspacePath,
@@ -31,7 +33,10 @@ import {
   type WorkspaceFileEntry,
   type WorkspaceFsRef,
 } from "../model/workspaceFs";
-import { DOWNLOAD_ROUTE_PREFIX } from "../model/workspaceRules";
+import {
+  DOWNLOAD_ROUTE_PREFIX,
+  normalizeFilePath,
+} from "../model/workspaceRules";
 
 const fileEntry = v.object({
   path: v.string(),
@@ -55,6 +60,7 @@ const checkpointArgs = {
 type RuntimeWorkspace = WorkspaceFsRef & {
   accountId: Id<"accounts">;
   workspaceId: Id<"workspaceConfigs">;
+  stageId?: Id<"stages">;
 };
 
 export const checkpointChanges = action({
@@ -146,13 +152,33 @@ export const shareLink = action({
     ctx,
     args,
   ): Promise<{ downloadPath: string; expiresInSeconds: number }> => {
-    const workspace = await resolveWorkspace(ctx, args);
+    // Anyone can open the link, so it needs what the API's download-link route needs: write.
+    const workspace = await resolveWorkspace(ctx, args, "admin");
     const token = await workspaceFileLink(
       ctx,
       workspace,
       args.path,
       SHARE_LINK_SECONDS * 1000,
     );
+    const path = normalizeFilePath(args.path);
+    await writeAudit(ctx, {
+      accountId: workspace.accountId,
+      projectId: args.projectId,
+      stageId: workspace.stageId,
+      actor: dashboardAuditActor(await requireActionUser(ctx)),
+      action: "file-link-created",
+      resource: {
+        kind: "workspaceFile",
+        id: workspace.workspaceId,
+        name: path,
+      },
+      summary: "Workspace download link created",
+      detailsJson: auditDetailsJson({
+        workspaceId: workspace.workspaceId,
+        path: path,
+        expiresInSeconds: SHARE_LINK_SECONDS,
+      }),
+    });
 
     return {
       downloadPath: `${DOWNLOAD_ROUTE_PREFIX}${token}`,

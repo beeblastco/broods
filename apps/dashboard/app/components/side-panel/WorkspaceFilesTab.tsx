@@ -529,7 +529,7 @@ export function WorkspaceFilesTab({
       onRename={handleRename}
       loadFile={loadFile}
       fileUrl={fileUrl}
-      onShare={workspaceId ? shareLink : undefined}
+      onShare={workspaceId && canWrite ? shareLink : undefined}
       openRequest={openRequest}
     />
   );

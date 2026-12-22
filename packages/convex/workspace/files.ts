@@ -444,6 +444,7 @@ export const resolveRuntimeWorkspaceInternal = internalQuery({
     v.object({
       accountId: v.id("accounts"),
       workspaceId: v.id("workspaceConfigs"),
+      stageId: v.optional(v.id("stages")),
       storage: workspaceStorageValidator,
     }),
     v.null(),
@@ -474,6 +475,7 @@ export const resolveRuntimeWorkspaceInternal = internalQuery({
     return {
       accountId: workspace.accountId,
       workspaceId: workspace._id,
+      stageId: workspace.stageId,
       storage: normalizeWorkspaceConfig(workspace.config).storage,
     };
   },
