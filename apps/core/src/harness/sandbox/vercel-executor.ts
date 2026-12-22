@@ -535,7 +535,9 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     code: string,
     opts: { cwd?: string } = {},
   ): Promise<string> {
-    return await (await this.#setup(sandbox, code, opts)).stdout();
+    const result = await this.#setup(sandbox, code, opts);
+
+    return await result.stdout();
   }
 
   async #setup(
