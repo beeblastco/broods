@@ -7,11 +7,17 @@ import { mountCanShip } from "./byeol-mount.ts";
 import {
   closeSandbox,
   endSessions,
+  oweNotice,
   WRITES_LOST_EXIT,
   type SandboxSessions,
   type SessionEnd,
 } from "./byeol-session.ts";
-import type { SandboxProvider, SandboxReleaseRequest } from "./types.ts";
+import { getSandboxReservationRecord } from "./instance-store.ts";
+import type {
+  SandboxProvider,
+  SandboxReleaseRequest,
+  SandboxReservationRecord,
+} from "./types.ts";
 import {
   isSandboxGoneError,
   sandboxReservationKey,
@@ -22,29 +28,53 @@ import {
 const UNSAVED_GIVE_UP_MS = 60 * 60 * 1000;
 
 /**
- * Deletes a sandbox once what its mounts hold is saved; `sessions` is missing when it does not run.
- * Throws `WorkspaceUnsavedError` and deletes nothing while a retry could still save the writes;
- * lost ones only leave an audit event.
+ * Deletes a sandbox once what its mounts hold is saved. `open`, asked once no command can start it,
+ * answers nothing when it does not run. Throws `WorkspaceUnsavedError` and deletes nothing while a
+ * retry could still save the writes; lost ones leave an audit event and a notice.
  */
 export async function deleteSaved(
   request: SandboxReleaseRequest,
   provider: SandboxProvider,
   externalId: string,
   ownerId: string | undefined,
-  sessions: SandboxSessions | undefined,
+  open: () => Promise<SandboxSessions | undefined>,
   remove: () => Promise<void>,
 ): Promise<void> {
   const key = sandboxReservationKey(request);
-  if (request.discard || !key || !sessions) return await remove();
-  const end = (): Promise<SessionEnd> => endSessions(sessions);
+  if (request.discard || !key) return await remove();
   await closeSandbox(
     externalId,
     async (): Promise<void> => {
-      await drain(request, key, provider, externalId, ownerId, end);
+      const sessions = await open();
+      if (sessions)
+        await drain(request, key, provider, externalId, ownerId, () =>
+          endSessions(sessions),
+        );
       await remove();
     },
-    end,
+    async (): Promise<void> => {
+      const sessions = await open();
+      if (sessions) await endSessions(sessions);
+    },
   );
+}
+
+/** The machine to release and what is known of its mounts; null when there is none. */
+export async function releaseTarget(
+  provider: SandboxProvider,
+  key: string,
+  request: SandboxReleaseRequest,
+): Promise<Omit<SandboxReservationRecord, "claimedAt" | "expiresAt"> | null> {
+  const reserved = await getSandboxReservationRecord(provider, key);
+  const externalId = request.expectedExternalId ?? reserved?.externalId;
+  if (!externalId) return null;
+  const row = reserved?.externalId === externalId ? reserved : undefined;
+
+  return {
+    externalId: externalId,
+    mountRoot: request.mountRoot ?? row?.mountRoot,
+    mountSub: request.mountSub ?? row?.mountSub,
+  };
 }
 
 async function drain(
@@ -67,10 +97,11 @@ async function drain(
     reason = toErrorMessage(error);
   }
   const [canShip, since] = await Promise.all([
-    mountCanShip(
-      request.namespace ?? key,
-      request.mountSub ?? externalId,
-    ).catch(() => true),
+    request.mountRoot === undefined ||
+      mountCanShip(
+        request.namespace ?? key,
+        request.mountSub ?? externalId,
+      ).catch(() => true),
     request.unsavedSince ?? markSandboxUnsaved(provider, key, externalId),
   ]);
   const kept =
@@ -92,6 +123,10 @@ async function drain(
         `Deleted with workspace writes that were not saved, which are lost (${lost ? "they were gone before the release" : canShip ? "saving them failed for an hour" : "the workspace's disk or the sandbox's access to it is gone"}): ${reason}`,
     });
   if (kept) throw kept;
+  oweNotice(
+    request.namespace ?? key,
+    `its sandbox was deleted before everything was saved: ${reason}`,
+  );
 }
 
 // Answers when a release first kept this machine for its unsaved writes. The row keeps the time, so

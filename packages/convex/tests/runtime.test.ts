@@ -1027,25 +1027,31 @@ describe("runtime persistence", () => {
       reservationKey: `acct:${accountId}:workspace:one`,
       externalId: "sandbox-1",
       accountId: accountId,
+      mountRoot: "/data/ws",
+      mountSub: "session-1",
+    };
+    const mounts = {
+      externalId: "sandbox-1",
+      mountRoot: "/data/ws",
       mountSub: "session-1",
     };
     expect(
       await t.mutation(internal.runtime.claimSandboxReservation, args),
     ).toBe(true);
-    // Both the run that reconnects and the one that releases learn the mount session.
+    // Both the run that reconnects and the one that releases learn of its mounts.
     expect(
       await t.query(internal.runtime.getSandboxReservationRecord, {
         provider: args.provider,
         reservationKey: args.reservationKey,
       }),
-    ).toMatchObject({ externalId: "sandbox-1", mountSub: "session-1" });
+    ).toMatchObject(mounts);
     expect(
       await t.query(internal.runtime.getSandboxReleaseTarget, {
         accountId: accountId,
         provider: args.provider,
         reservationKey: args.reservationKey,
       }),
-    ).toMatchObject({ externalId: "sandbox-1", mountSub: "session-1" });
+    ).toMatchObject(mounts);
     expect(
       await t.mutation(internal.runtime.claimSandboxReservation, args),
     ).toBe(false);
@@ -1272,17 +1278,21 @@ describe("runtime persistence", () => {
     expect(await secondsLeft()).toBeLessThanOrEqual(60);
     expect(await mark("sandbox-1")).toBe(since);
 
-    await t.mutation(internal.runtime.saveSandboxReservation, {
-      ...lookup,
-      accountId: accountId,
-      externalId: "sandbox-1",
-    });
+    for (const mountRoot of ["/first", "/moved"])
+      await t.mutation(internal.runtime.saveSandboxReservation, {
+        ...lookup,
+        accountId: accountId,
+        externalId: "sandbox-1",
+        mountRoot: mountRoot,
+      });
     expect(await secondsLeft()).toBeGreaterThan(80_000);
     const row = await t.run((ctx) =>
       ctx.db.query("sandboxReservations").first(),
     );
     expect(row?.unsavedSince).toBeUndefined();
     expect(row?.mountSub).toBe("session-1");
+    // The machine keeps the root it was mounted under.
+    expect(row?.mountRoot).toBe("/first");
   });
 
   test("rejects admitted runtime writes after account disable or removal", async () => {

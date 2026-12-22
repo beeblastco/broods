@@ -29,6 +29,7 @@ import type { SandboxStandIn } from "../src/harness/tools/sandbox-stand-in.ts";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import {
+  guestSession,
   sessionStdout,
   startFakeByeol,
   type FakeByeol,
@@ -192,7 +193,7 @@ beforeEach(() => {
   globalThis.fetch = (async (url: string, init: { body: string }) => {
     if (url.startsWith(process.env.BYEOL_URL ?? "-"))
       return await ORIGINAL_FETCH(url, init);
-    const ended = sessionStdout(init.body);
+    const ended = sessionStdout(guestSession(url, init.body));
 
     return ended
       ? microvmExecResponse(ended)

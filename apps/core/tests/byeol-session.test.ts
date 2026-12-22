@@ -13,7 +13,6 @@ import {
   type ShellResult,
   workspacePoint,
 } from "../src/harness/sandbox/byeol-session.ts";
-import { shellQuote } from "../src/harness/sandbox/utils.ts";
 import {
   sessionStdout,
   startFakeByeol,
@@ -73,6 +72,11 @@ describe("mounting", () => {
     ["an old byeol", answered(1, "", "usage: byeol"), 'knows "byeol session"'],
     ["a byeol that says nothing", answered(0, "ok"), "put a current byeol"],
     ["a killed exec", answered(null), "did not answer in time"],
+    [
+      "folders for root that it does not name",
+      answered(6, `${sessionStdout(up)}{logout\n`),
+      "byeol session up ended with 6",
+    ],
     ["a bad call", answered(7, "", "byeol: bad --ack"), "byeol: bad --ack"],
     [
       "a cut off mount",
@@ -81,6 +85,31 @@ describe("mounting", () => {
     ],
   ])("says why on %s", async (_name, shell, message) => {
     await expect(mount(shell)).rejects.toThrow(message);
+  });
+});
+
+test("a sandbox that never answers does not hold its caller", async () => {
+  jest.useFakeTimers();
+  try {
+    const ended = endSessions({
+      shell: () => new Promise((): void => {}),
+      root: "/ws",
+    }).catch((error: Error) => error.message);
+    jest.advanceTimersByTime(135_000);
+
+    expect(await ended).toContain("no answer within 135 s");
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("a snapshot byeol refuses is the caller's to solve, not a fault of the server", async () => {
+  const refused = clearSessions({
+    shell: answered(7, "", "byeol: cannot read /ws/a"),
+    root: "/ws",
+  });
+  await expect(refused).rejects.toMatchObject({
+    data: { code: "conflict", message: "byeol: cannot read /ws/a" },
   });
 });
 
@@ -114,6 +143,9 @@ test("a sandbox without byeol has nothing to end, and a command runs only throug
       exitCode: 0,
       output: "",
     });
+    await expect(
+      endSessions({ shell: shell, root: "/ws", holdsWorkspace: true }),
+    ).rejects.toThrow("put a current byeol");
 
     writeFileSync(
       join(bin, "byeol"),
@@ -129,10 +161,9 @@ test("a sandbox without byeol has nothing to end, and a command runs only throug
   }
 });
 
-test("a command of a sandbox reserved for a workspace needs that workspace", () => {
-  expect(workspacePoint(undefined, `/ws/${NS}`)).toBe(shellQuote(`/ws/${NS}`));
-  expect(workspacePoint(undefined, "/ws/acct:agent:key")).toBeUndefined();
-  expect(workspacePoint({ path: "'/own'" }, `/ws/${NS}`)).toBe("'/own'");
+test("a command runs in the workspace its sandbox was made for, whatever the key looks like", () => {
+  expect(workspacePoint("/ws", { reservationKey: NS })).toBe(`'/ws/${NS}'`);
+  expect(workspacePoint(undefined, { reservationKey: NS })).toBeUndefined();
 });
 
 describe("commands and a capture of one sandbox", () => {

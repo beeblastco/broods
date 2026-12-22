@@ -150,24 +150,40 @@ export interface ReservedSandbox {
   reservationKey: string;
   externalId: string;
   ttlSeconds?: number;
+  /** The folder its workspace is mounted under. Unset when it holds none: a key never says. */
+  mountRoot?: string;
   /** The `sub` of its mount tokens when that is not `externalId`: a MicroVM's. */
   mountSub?: string;
   /** When a release first kept it for its unsaved writes, in Unix ms. */
   unsavedSince?: number;
 }
 
+/** What a reservation row says about its machine's mounts. */
+export type ReservedMounts = Pick<
+  ReservedSandbox,
+  "mountRoot" | "mountSub" | "unsavedSince"
+>;
+
+export interface SandboxReservationRecord {
+  externalId: string;
+  mountRoot?: string;
+  mountSub?: string;
+  claimedAt: number;
+  /** Unix seconds, the sweeper's clock. */
+  expiresAt: number;
+}
+
 export interface SandboxReleaseTarget {
   externalId: string | null;
+  mountRoot?: string;
   mountSub?: string;
   instance: { ownCredentials: boolean; sandboxConfigId?: string } | null;
 }
 
-export interface SandboxReleaseRequest extends SandboxReservationRef {
+/** The mounts are set when the reservation row that kept them is already gone. */
+export interface SandboxReleaseRequest
+  extends SandboxReservationRef, ReservedMounts {
   expectedExternalId?: string;
-  /** Set when the reservation row that kept it is already gone. */
-  mountSub?: string;
-  /** When its mounts first failed to save, when the row that kept it is already gone. */
-  unsavedSince?: number;
   /** Nothing is saved first: the workspace's files go too, or it has no live mount. */
   discard?: boolean;
   /** Who an audit event is for when the config names no account. */

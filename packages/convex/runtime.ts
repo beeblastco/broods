@@ -98,12 +98,14 @@ const sandboxReservationSummary = v.object({
   ...reservedSandboxValidator.fields,
   accountId: v.id("accounts"),
   ttlSeconds: v.optional(v.number()),
+  mountRoot: v.optional(v.string()),
   mountSub: v.optional(v.string()),
   unsavedSince: v.optional(v.number()),
 });
 
 const sandboxReleaseTarget = v.object({
   externalId: v.union(v.string(), v.null()),
+  mountRoot: v.optional(v.string()),
   mountSub: v.optional(v.string()),
   instance: v.union(
     v.object({
@@ -1066,12 +1068,13 @@ export const getSandboxReleaseTarget = internalQuery({
           row.accountId === args.accountId && row.provider === args.provider,
       );
 
+    const reserved =
+      reservation?.externalId === externalId ? reservation : undefined;
+
     return {
       externalId: externalId,
-      mountSub:
-        reservation?.externalId === externalId
-          ? reservation.mountSub
-          : undefined,
+      mountRoot: reserved?.mountRoot,
+      mountSub: reserved?.mountSub,
       instance: instance
         ? {
             ownCredentials: instance.ownCredentials === true,
@@ -1087,6 +1090,7 @@ export const getSandboxReservationRecord = internalQuery({
   returns: v.union(
     v.object({
       externalId: v.string(),
+      mountRoot: v.optional(v.string()),
       mountSub: v.optional(v.string()),
       claimedAt: v.number(),
       expiresAt: v.number(),
@@ -1098,6 +1102,7 @@ export const getSandboxReservationRecord = internalQuery({
     args,
   ): Promise<{
     externalId: string;
+    mountRoot?: string;
     mountSub?: string;
     claimedAt: number;
     expiresAt: number;
@@ -1114,6 +1119,7 @@ export const getSandboxReservationRecord = internalQuery({
 
     return {
       externalId: reservation.externalId,
+      mountRoot: reservation.mountRoot,
       mountSub: reservation.mountSub,
       // A reconnect only patches the row and a replacement re-inserts it: this is machine age.
       claimedAt: reservation._creationTime,
@@ -1141,6 +1147,7 @@ export const listExpiredSandboxReservations = internalQuery({
       reservationKey: row.reservationKey,
       externalId: row.externalId,
       ttlSeconds: row.ttlSeconds,
+      mountRoot: row.mountRoot,
       mountSub: row.mountSub,
       unsavedSince: row.unsavedSince,
     }));
@@ -1291,6 +1298,7 @@ export const claimSandboxReservation = internalMutation({
     externalId: v.string(),
     accountId: v.id("accounts"),
     ttlSeconds: v.optional(v.number()),
+    mountRoot: v.optional(v.string()),
     mountSub: v.optional(v.string()),
     unsavedSince: v.optional(v.number()),
   },
@@ -1316,6 +1324,7 @@ export const claimSandboxReservation = internalMutation({
       externalId: args.externalId,
       expiresAt: reservationExpiresAt(args.ttlSeconds, args.unsavedSince),
       ttlSeconds: args.ttlSeconds,
+      mountRoot: args.mountRoot,
       mountSub: args.mountSub,
       unsavedSince: args.unsavedSince,
     });
@@ -1361,6 +1370,7 @@ export const saveSandboxReservation = internalMutation({
     externalId: v.string(),
     accountId: v.id("accounts"),
     ttlSeconds: v.optional(v.number()),
+    mountRoot: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
@@ -1383,6 +1393,7 @@ export const saveSandboxReservation = internalMutation({
     await ctx.db.patch(row._id, {
       expiresAt: reservationExpiresAt(args.ttlSeconds ?? row.ttlSeconds),
       unsavedSince: undefined,
+      mountRoot: row.mountRoot ?? args.mountRoot,
     });
 
     return null;

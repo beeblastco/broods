@@ -1,7 +1,10 @@
 import * as realMicrovms from "@aws-sdk/client-lambda-microvms";
 import { afterAll, beforeEach, expect, it, mock, spyOn } from "bun:test";
 import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
-import type { SandboxReleaseTarget } from "../src/harness/sandbox/types.ts";
+import type {
+  ReservedMounts,
+  SandboxReleaseTarget,
+} from "../src/harness/sandbox/types.ts";
 import type { SandboxConfigRecord } from "../src/shared/domain/sandbox-config.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 
@@ -25,8 +28,7 @@ const claimSandboxInstanceMock = mock(
     _externalId: string,
     _accountId: string | undefined,
     _ttlSeconds?: number,
-    _mountSub?: string,
-    _unsavedSince?: number,
+    _mounts?: ReservedMounts,
   ): Promise<boolean> => true,
 );
 const deleteSandboxInstanceMock = mock(
@@ -172,7 +174,7 @@ it("takes the row for the id it read before the teardown, and drops the mirror o
     ["acct-1", "key-b", "sbx-b"],
   ]);
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "key-a", "sbx-a", "acct-1"],
+    ["e2b", "key-a", "sbx-a", "acct-1", undefined, {}],
   ]);
 });
 
@@ -193,8 +195,8 @@ it("keeps a machine reserved for the sweeper when a run took its key during a fa
 
   expect(released).toEqual([]);
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "key-a", "sbx-a", "acct-1", 3600],
-    ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60],
+    ["e2b", "key-a", "sbx-a", "acct-1", 3600, {}],
+    ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60, {}],
   ]);
   expect(removeSandboxInstanceMock).not.toHaveBeenCalled();
 });
@@ -212,6 +214,7 @@ it("a machine left to the sweeper loses its mount session, which its new key can
         reservationKey: "fs-a",
         externalId: "sbx-a",
         ttlSeconds: 3600,
+        mountRoot: "/data",
         mountSub: "session-a",
       },
     ]);
@@ -223,7 +226,7 @@ it("a machine left to the sweeper loses its mount session, which its new key can
       "sbx-a",
       "acct-1",
       3600,
-      "session-a",
+      { mountRoot: "/data", mountSub: "session-a" },
     ]);
     expect(revoke.mock.calls).toEqual([["fs-a", "session-a"]]);
   } finally {
@@ -242,14 +245,20 @@ it("a machine kept for unsaved writes goes back with its session and the time", 
     reservationKey: "fs-a",
     externalId: "sbx-a",
     ttlSeconds: 3600,
+    mountRoot: "/data",
     mountSub: "session-a",
+  };
+  const mounts = {
+    mountRoot: "/data",
+    mountSub: "session-a",
+    unsavedSince: 1_000,
   };
   try {
     await releaseExpiredSandboxes("acct-1", [reservation]);
     // Tried once: another credential would only drain the same mounts again.
     expect(release).toHaveBeenCalledTimes(1);
     expect(claimSandboxInstanceMock.mock.calls).toEqual([
-      ["e2b", "fs-a", "sbx-a", "acct-1", 3600, "session-a", 1_000],
+      ["e2b", "fs-a", "sbx-a", "acct-1", 3600, mounts],
     ]);
 
     // Also when a run took the key meanwhile: only that key's sessions would be revoked.
@@ -267,8 +276,7 @@ it("a machine kept for unsaved writes goes back with its session and the time", 
       "sbx-a",
       "acct-1",
       60,
-      "session-a",
-      1_000,
+      mounts,
     ]);
     expect(revoke).not.toHaveBeenCalled();
   } finally {
@@ -315,7 +323,7 @@ it("keeps a machine reserved for the sweeper when a released key's teardown fail
 
   expect(released).toBe(0);
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "teardown:sbx-live", "sbx-live", "acct-1", 60],
+    ["e2b", "teardown:sbx-live", "sbx-live", "acct-1", 60, {}],
   ]);
 });
 
@@ -333,7 +341,7 @@ it("re-reserves a kept machine whose retried teardown fails again with the same 
   ]);
 
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60],
+    ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60, {}],
   ]);
 });
 
@@ -398,7 +406,7 @@ it("never tries the platform's credentials on a tenant's machine", async () => {
   expect(released).toEqual([]);
   expect(e2bKillMock).not.toHaveBeenCalled();
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "key-a", "sbx-a", "acct-1"],
+    ["e2b", "key-a", "sbx-a", "acct-1", undefined, {}],
   ]);
 });
 
@@ -474,7 +482,7 @@ it("hands the reservation back when the executor cannot be built", async () => {
 
   expect(released).toEqual([]);
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["sandbox", "key-a", "sbx-a", "acct-1"],
+    ["sandbox", "key-a", "sbx-a", "acct-1", undefined, {}],
   ]);
 });
 

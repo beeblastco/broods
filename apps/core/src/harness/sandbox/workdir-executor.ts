@@ -23,7 +23,6 @@ import {
 import {
   claimSandboxInstance,
   deleteSandboxInstance,
-  getSandboxExternalId,
   getSandboxReservationRecord,
   saveSandboxInstance,
 } from "./instance-store.ts";
@@ -52,7 +51,7 @@ import {
   workspacePoint,
   WRITES_LOST_EXIT,
 } from "./byeol-session.ts";
-import { deleteSaved } from "./release-drain.ts";
+import { deleteSaved, releaseTarget } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -64,6 +63,7 @@ import type {
   SandboxJobStatus,
   SandboxNetworkConfig,
   SandboxReleaseRequest,
+  SandboxReservationRecord,
   SandboxReservationRef,
   SandboxRunRequest,
   SandboxRunResult,
@@ -104,6 +104,8 @@ interface WorkdirPtyToken {
 export interface WorkdirHarnessReservation {
   readonly sandbox: Sandbox;
   readonly isFirstCreate: boolean;
+  /** The folder its workspace is mounted under; unset when it was made for none. */
+  readonly mountRoot?: string;
 }
 
 export class WorkdirSandboxExecutor implements SandboxExecutor {
@@ -132,7 +134,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     try {
       await this.#runLifecycle(
         reservation.sandbox,
-        this.#workDir(request.reservationKey),
+        request.reservationKey,
+        reservation.mountRoot,
       );
     } catch (error) {
       if (reservation.isFirstCreate && request.shared !== true) {
@@ -156,17 +159,18 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "Harness sessions require a persistent workdir sandbox reservation key",
       );
     }
-    const externalId = await getSandboxExternalId(
+    const reserved = await getSandboxReservationRecord(
       "sandbox",
       request.reservationKey,
     );
-    if (!externalId) {
+    if (!reserved) {
       throw new SandboxGoneError(
         "no reserved workdir sandbox for this Harness session",
       );
     }
+    const { externalId, mountRoot } = reserved;
     const sandbox = await this.#reconnect(externalId);
-    await this.#runLifecycle(sandbox, this.#workDir(request.reservationKey));
+    await this.#runLifecycle(sandbox, request.reservationKey, mountRoot);
     await saveSandboxInstance(
       "sandbox",
       request.reservationKey,
@@ -189,7 +193,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
     const persistent = this.#persistent(request);
-    const { sandbox } = await this.#acquireWithState(request);
+    const { sandbox, mountRoot } = await this.#acquireWithState(request);
+    const sessions = this.#sessions(sandbox, mountRoot);
     const endMeter = persistent
       ? undefined
       : meterEphemeralSandbox(
@@ -204,17 +209,19 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       return await inSandbox(
         sandbox.id,
         async () => {
-          const workDir = persistent
-            ? this.#workDir(sandboxReservationKey(request)!)
-            : undefined;
           const mount = await mountWorkspace(
-            workdirSessions(sandbox, this.#workspaceRoot()),
+            sessions,
             this.#config,
             request,
             sandbox.id,
           );
-          const point = workspacePoint(mount, workDir);
-          if (workDir) await this.#runLifecycle(sandbox, workDir, point);
+          const point = workspacePoint(mountRoot, request);
+          if (persistent)
+            await this.#runLifecycle(
+              sandbox,
+              sandboxReservationKey(request)!,
+              mountRoot,
+            );
           // The workdir API has no exec timeout, so the command carries its own.
           const execStartedAt = Date.now();
           const result = await sandbox.exec(
@@ -254,9 +261,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             ...(mount?.notice ? { notice: mount.notice } : {}),
           };
         },
-        !persistent && request.namespace
-          ? workdirSessions(sandbox, this.#workspaceRoot())
-          : undefined,
+        !persistent && request.namespace ? sessions : undefined,
       );
     } finally {
       // Off the tool clock, but shutdown drains it: workdir has no TTL to reap a stranded VM.
@@ -281,22 +286,22 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     request: SandboxBackgroundRequest,
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
-    const { sandbox } = await this.#acquireWithState(request);
+    const { sandbox, mountRoot } = await this.#acquireWithState(request);
 
     return await inSandbox(sandbox.id, async () => {
       const mount = await mountWorkspace(
-        workdirSessions(sandbox, this.#workspaceRoot()),
+        this.#sessions(sandbox, mountRoot),
         this.#config,
         request,
         sandbox.id,
       );
-      const point = workspacePoint(mount, this.#workDir(ns));
-      await this.#runLifecycle(sandbox, this.#workDir(ns), point);
+      const point = workspacePoint(mountRoot, request);
+      await this.#runLifecycle(sandbox, ns, mountRoot);
       const jobId = request.jobId;
       const script = launchScript(
-        this.#jobsDir(ns),
+        this.#jobsDir(ns, mountRoot),
         jobId,
-        this.#workDir(ns),
+        this.#workDir(ns, mountRoot),
         request.code,
         {
           maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
@@ -358,14 +363,15 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async suspend(request: SandboxReservationRef): Promise<void> {
-    const sandbox = await this.#reserved(request);
-    if (!sandbox) return;
+    const reserved = await this.#reservedRecord(request);
+    if (!reserved) return;
     // Paused, a mount answers no other writer and loses its unsent writes. The next command says
     // what is already lost, so only what could still be saved stops the pause.
-    await closeSandbox(sandbox.id, async (): Promise<void> => {
+    await closeSandbox(reserved.externalId, async (): Promise<void> => {
+      const sandbox = await this.#client.sandboxes.get(reserved.externalId);
       if (mapWorkdirState(sandbox.state) === "running") {
         const flushed = await flushSessions(
-          workdirSessions(sandbox, this.#workspaceRoot()),
+          this.#sessions(sandbox, reserved.mountRoot),
         );
         if (flushed.exitCode !== 0 && flushed.exitCode !== WRITES_LOST_EXIT)
           throw new Error(flushed.output);
@@ -375,21 +381,25 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async resume(request: SandboxReservationRef): Promise<void> {
-    const sandbox = await this.#reserved(request);
-    if (sandbox) await resumeWithClock(sandbox);
+    const reserved = await this.#reservedRecord(request);
+    if (reserved)
+      await resumeWithClock(
+        await this.#client.sandboxes.get(reserved.externalId),
+      );
   }
 
   async snapshot(
     request: SandboxReservationRef,
   ): Promise<SandboxSnapshotResult> {
-    const sandbox = await this.#reserved(request);
-    if (!sandbox)
+    const reserved = await this.#reservedRecord(request);
+    if (!reserved)
       throw new ClientError(
         "no reserved workdir sandbox to snapshot for this workspace",
         "not_found",
       );
-    const data = await closeSandbox(sandbox.id, async () => {
-      await clearSessions(workdirSessions(sandbox, this.#workspaceRoot()));
+    const data = await closeSandbox(reserved.externalId, async () => {
+      const sandbox = await this.#reconnect(reserved.externalId);
+      await clearSessions(this.#sessions(sandbox, reserved.mountRoot));
 
       return (await sandbox.snapshot()) as Record<string, unknown>;
     });
@@ -407,7 +417,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async getInstanceInfo(
     request: SandboxReservationRef,
   ): Promise<SandboxInstanceInfo | null> {
-    const externalId = await this.#reservedId(request);
+    const externalId = (await this.#reservedRecord(request))?.externalId;
     if (!externalId) return null;
     try {
       const sandbox = await this.#client.sandboxes.get(externalId);
@@ -429,24 +439,27 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async release(request: SandboxReleaseRequest): Promise<void> {
     const key = sandboxReservationKey(request);
     if (!key) return;
-    const externalId =
-      request.expectedExternalId ??
-      (await getSandboxExternalId("sandbox", key));
-    if (!externalId) return;
+    const target = await releaseTarget("sandbox", key, request);
+    if (!target) return;
+    const { externalId, mountRoot } = target;
     try {
       const sandbox = await this.#client.sandboxes.get(externalId);
-      const state = mapWorkdirState(sandbox.state);
       await deleteSaved(
-        request,
+        { ...request, mountRoot: mountRoot },
         "sandbox",
         externalId,
         this.#config.controlPlane?.accountId,
-        state === "running"
-          ? workdirSessions(sandbox, this.#workspaceRoot())
-          : undefined,
+        async (): Promise<SandboxSessions | undefined> => {
+          await sandbox.refresh();
+
+          return mapWorkdirState(sandbox.state) === "running"
+            ? this.#sessions(sandbox, mountRoot)
+            : undefined;
+        },
         async (): Promise<void> => {
           // workdir keeps the record of a deleted sandbox and refuses a second delete.
-          if (state !== "terminating") await sandbox.delete();
+          if (mapWorkdirState(sandbox.state) !== "terminating")
+            await sandbox.delete();
         },
       );
     } catch (err) {
@@ -491,12 +504,29 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     );
   }
 
-  #workDir(namespace: string): string {
-    return `${this.#workspaceRoot()}/${namespace}`;
+  // `mountRoot` is where the reservation's workspace is: the config's own root may have changed.
+  #workDir(key: string, mountRoot = this.#workspaceRoot()): string {
+    return `${mountRoot}/${key}`;
   }
 
-  #jobsDir(reservationKey: string): string {
-    return `${this.#workspaceRoot()}/.fp-jobs/${reservationKey}`;
+  #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
+    return `${mountRoot}/.fp-jobs/${key}`;
+  }
+
+  #sessions(sandbox: Sandbox, mountRoot: string | undefined): SandboxSessions {
+    return {
+      shell: async (script, env) => {
+        const result = await sandbox.exec(script, env ? { env: env } : {});
+
+        return {
+          exitCode: result.exit_code,
+          stdout: result.stdout ?? "",
+          stderr: result.stderr ?? "",
+        };
+      },
+      root: mountRoot ?? this.#workspaceRoot(),
+      holdsWorkspace: mountRoot !== undefined,
+    };
   }
 
   #createOptions(
@@ -535,21 +565,12 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  async #reservedId(
+  async #reservedRecord(
     request: SandboxReservationRef,
-  ): Promise<string | undefined> {
+  ): Promise<SandboxReservationRecord | null> {
     const key = sandboxReservationKey(request);
-    if (!key) return undefined;
 
-    return (await getSandboxExternalId("sandbox", key)) ?? undefined;
-  }
-
-  async #reserved(
-    request: SandboxReservationRef,
-  ): Promise<Sandbox | undefined> {
-    const externalId = await this.#reservedId(request);
-
-    return externalId ? this.#client.sandboxes.get(externalId) : undefined;
+    return key ? await getSandboxReservationRecord("sandbox", key) : null;
   }
 
   async #create(options: CreateOptions): Promise<Sandbox> {
@@ -573,10 +594,12 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       | SandboxRunRequest
       | { namespace?: string; reservationKey?: string },
   ): Promise<WorkdirHarnessReservation> {
+    const mountRoot = request.namespace ? this.#workspaceRoot() : undefined;
     if (!this.#persistent(request)) {
       return {
         sandbox: await this.#create(this.#createOptions(request, false)),
         isFirstCreate: true,
+        mountRoot: mountRoot,
       };
     }
     const ns = sandboxReservationKey(request)!;
@@ -605,6 +628,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           externalId,
           this.#config.controlPlane?.accountId,
           this.#config.controlPlane?.releaseAfterIdleSeconds,
+          mountRoot,
         ).catch(() => {});
         void queueMirrorUpsert({
           controlPlane: this.#config.controlPlane,
@@ -614,7 +638,11 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           metadata: "metadata" in request ? request.metadata : undefined,
         });
 
-        return { sandbox: sandbox, isFirstCreate: false };
+        return {
+          sandbox: sandbox,
+          isFirstCreate: false,
+          mountRoot: reserved?.mountRoot ?? mountRoot,
+        };
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
@@ -634,6 +662,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           created.id,
           this.#config.controlPlane?.accountId,
           this.#config.controlPlane?.releaseAfterIdleSeconds,
+          { mountRoot: mountRoot },
         )
       ) {
         void queueMirrorUpsert({
@@ -645,7 +674,11 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           options: { specs: configuredSandboxSpecs(this.#config) },
         });
 
-        return { sandbox: created, isFirstCreate: true };
+        return {
+          sandbox: created,
+          isFirstCreate: true,
+          mountRoot: mountRoot,
+        };
       }
     } catch (error) {
       // The claim may have committed even though it rejected.
@@ -660,7 +693,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       ]);
       throw error;
     }
-    const winner = await getSandboxExternalId("sandbox", ns);
+    const winner = await getSandboxReservationRecord("sandbox", ns);
     await created.delete().catch((error: unknown): void => {
       logWarn("workdir sandbox delete failed", {
         sandboxId: created.id,
@@ -671,8 +704,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       throw new Error("failed to reserve workdir sandbox (lost create race)");
 
     return {
-      sandbox: await this.#reconnect(winner),
+      sandbox: await this.#reconnect(winner.externalId),
       isFirstCreate: false,
+      mountRoot: winner.mountRoot ?? mountRoot,
     };
   }
 
@@ -722,13 +756,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       throw new Error(
         "job operations require a persistent sandbox reservation key",
       );
-    const externalId = await getSandboxExternalId("sandbox", key);
-    if (!externalId)
+    const reserved = await this.#reservedRecord(request);
+    if (!reserved)
       throw new Error("no reserved workdir sandbox for this workspace");
 
     return {
-      sandbox: await this.#reconnect(externalId),
-      jobsDir: this.#jobsDir(key),
+      sandbox: await this.#reconnect(reserved.externalId),
+      jobsDir: this.#jobsDir(key, reserved.mountRoot),
     };
   }
 
@@ -738,15 +772,16 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
   async #runLifecycle(
     sandbox: Sandbox,
-    workDir: string,
-    point = workspacePoint(undefined, workDir),
+    key: string,
+    mountRoot: string | undefined,
   ): Promise<void> {
     const script = lifecycleScript(
-      workDir,
+      this.#workDir(key, mountRoot),
       this.#config.onCreate,
       this.#config.onResume,
     );
     if (!script) return;
+    const point = workspacePoint(mountRoot, { reservationKey: key });
     const result = await sandbox.exec(inWorkspace(point, script));
     if (result.exit_code !== 0) {
       throw new Error(
@@ -901,21 +936,6 @@ function resumeWithClock(sandbox: Sandbox): Promise<void> {
 
 function clockScript(): string {
   return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
-}
-
-function workdirSessions(sandbox: Sandbox, root: string): SandboxSessions {
-  return {
-    shell: async (script, env) => {
-      const result = await sandbox.exec(script, env ? { env: env } : {});
-
-      return {
-        exitCode: result.exit_code,
-        stdout: result.stdout ?? "",
-        stderr: result.stderr ?? "",
-      };
-    },
-    root: root,
-  };
 }
 
 // The SDK types `data` private, and a failed sandbox's `error` in it has no getter.

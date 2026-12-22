@@ -1350,6 +1350,8 @@ export const sandboxReservationsFields = {
   externalId: v.string(),
   expiresAt: v.number(),
   ttlSeconds: v.optional(v.number()),
+  // The folder its workspace is mounted under; unset when it holds none.
+  mountRoot: v.optional(v.string()),
   // The session its Byeol mount tokens name, made before the machine had an id.
   mountSub: v.optional(v.string()),
   // When a release first kept the machine for writes its mounts could not save.

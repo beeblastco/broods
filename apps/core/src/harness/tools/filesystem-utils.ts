@@ -26,7 +26,7 @@ import type {
   ResolvedWorkspace,
 } from "../../shared/workspaces.ts";
 import type { AsyncToolDelivery } from "../async-tool-result.ts";
-import { tellNotice } from "../sandbox/byeol-session.ts";
+import { tellNotice, withOwed } from "../sandbox/byeol-session.ts";
 import { createSandboxExecutor } from "../sandbox/index.ts";
 import { isMachineConnected } from "../sandbox/machine-executor.ts";
 import { configString, SandboxCapacityError } from "../sandbox/utils.ts";
@@ -283,7 +283,7 @@ export async function runSandbox(
     });
   }
 
-  return result;
+  return withOwed(namespace, result);
 }
 
 export async function runSandboxBackground(
@@ -302,7 +302,7 @@ export async function runSandboxBackground(
   }
   const limits = workspaceSandboxLimits(config.provider);
 
-  return executor.runBackground({
+  const handle = await executor.runBackground({
     code: code,
     namespace: namespace,
     jobId: options.jobId,
@@ -316,6 +316,8 @@ export async function runSandboxBackground(
       limits.maxOutputLimitBytes,
     ),
   });
+
+  return withOwed(namespace, handle);
 }
 
 export function editNeedsApproval(
@@ -595,7 +597,8 @@ export function formatRunText(
   result: SandboxRunResult,
   timeoutSeconds: number,
 ): string {
-  const output = `${tellNotice(result)}${result.stdout}${result.stderr}`;
+  const notice = tellNotice(result);
+  const output = `${notice}${result.stdout}${result.stderr}`;
   const separator = output === "" || output.endsWith("\n") ? "" : "\n";
   if (result.timedOut) {
     throw new Error(
@@ -610,7 +613,7 @@ export function formatRunText(
     const error =
       `${result.stderr}${result.stdout}`.trim() || "sandbox command failed";
     if (isFatalSandboxSetupError(error)) {
-      throw new Error(error);
+      throw new Error(`${notice}${error}`);
     }
   }
   const status =

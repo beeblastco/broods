@@ -7746,6 +7746,7 @@ export declare const internal: {
       {
         accountId: Id<"accounts">;
         externalId: string;
+        mountRoot?: string;
         mountSub?: string;
         provider:
           | "sandbox"
@@ -8101,6 +8102,7 @@ export declare const internal: {
           ownCredentials: boolean;
           sandboxConfigId?: Id<"sandboxConfigs">;
         } | null;
+        mountRoot?: string;
         mountSub?: string;
       }
     >;
@@ -8142,6 +8144,7 @@ export declare const internal: {
         claimedAt: number;
         expiresAt: number;
         externalId: string;
+        mountRoot?: string;
         mountSub?: string;
       } | null
     >;
@@ -8155,6 +8158,7 @@ export declare const internal: {
         page: Array<{
           accountId: Id<"accounts">;
           externalId: string;
+          mountRoot?: string;
           mountSub?: string;
           provider:
             | "sandbox"
@@ -8218,6 +8222,7 @@ export declare const internal: {
       Array<{
         accountId: Id<"accounts">;
         externalId: string;
+        mountRoot?: string;
         mountSub?: string;
         provider:
           | "sandbox"
@@ -8244,6 +8249,7 @@ export declare const internal: {
         page: Array<{
           accountId: Id<"accounts">;
           externalId: string;
+          mountRoot?: string;
           mountSub?: string;
           provider:
             | "sandbox"
@@ -8560,6 +8566,7 @@ export declare const internal: {
       {
         accountId: Id<"accounts">;
         externalId: string;
+        mountRoot?: string;
         provider:
           | "sandbox"
           | "lambda"

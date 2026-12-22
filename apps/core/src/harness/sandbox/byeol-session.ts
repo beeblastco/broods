@@ -1,27 +1,38 @@
 // A workspace's mount in a sandbox, from first command to delete: every executor builds its
 // `byeol session` commands, reads their answers and keeps commands and captures apart here.
 
-import { posix } from "node:path";
-import { workspaceDiskBase } from "@broods/convex/model/byeol";
 import { ClientError } from "@broods/convex/model/clientError";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { byeolMountTarget } from "./byeol-mount.ts";
 import { mountAttribution } from "./s3-mount.ts";
-import type { SandboxExecutorConfig, SandboxRunRequest } from "./types.ts";
-import { shellQuote } from "./utils.ts";
+import type {
+  SandboxExecutorConfig,
+  SandboxReservationRef,
+  SandboxRunRequest,
+} from "./types.ts";
+import { sandboxReservationKey, shellQuote } from "./utils.ts";
 
 /** Exit code of a `byeol session` whose writes are gone: trying again saves nothing. */
 export const WRITES_LOST_EXIT = 3;
 const NEEDS_ROOT_EXIT = 6;
+const BAD_CALL_EXIT = 7;
 // How long a snapshot, a pause or a release waits for the commands that already run.
 const LEAVE_WAIT_MS = 30_000;
 const STOP_USERS_SECONDS = 10;
-/** The longest `byeol session up` waits: for the server, or for a killed mount's place. */
+const NOTHING_WITHOUT_BYEOL = `command -v byeol >/dev/null || { echo '{"mounts":[]}'; exit 0; }; `;
+/** The `--timeout` of a session command, for each mount: Byeol's own default. */
 export const SESSION_WAIT_SECONDS = 30;
+// What a sandbox may take past that to run the command and answer.
+const ANSWER_SLACK_SECONDS = 15;
+// Under one root: the workspace, and what a user mounted there.
+const MOUNTS_MAX = 4;
+const TOLD_MAX = 10_000;
 
-// The newest notice a reader got per sandbox: its next `up` acknowledges it. Lost with core, the
-// notice is only told again.
+// The newest notice a reader got per sandbox: its next `up` acknowledges it. Lost with core or
+// past `TOLD_MAX`, the notice is only told again.
 const told = new Map<string, number>();
+// By workspace: writes lost with a sandbox that was deleted, for the next reader in the new one.
+const owed = new Map<string, string>();
 // By sandbox. Core runs one replica, so it sees every command.
 const gates = new Map<string, Gate>();
 
@@ -35,6 +46,10 @@ export type SandboxShell = (
 export interface SandboxSessions {
   shell: SandboxShell;
   root: string;
+  /** It was made for a workspace: without byeol the answer is an error, not "nothing to end". */
+  holdsWorkspace?: boolean;
+  /** Ends every mount in place of a command: a MicroVM runs one at a time. */
+  end?: () => Promise<ShellResult>;
 }
 
 export interface ShellResult {
@@ -56,6 +71,8 @@ export interface WorkspaceNotice {
   mount: string;
   id: number;
   text: string;
+  /** Set when `text` holds what this workspace is owed. */
+  workspace?: string;
 }
 
 export interface WorkspaceMount {
@@ -157,13 +174,15 @@ export async function mountWorkspace(
   const mount = `${sub} ${path}`;
   const up = (): Promise<{ exitCode: number; mounts: SessionAnswer[] }> =>
     session(
-      shell,
-      `exec byeol session up --json --server ${shellQuote(server)}${tls ? " --tls" : ""}${ackFlag(mount)} ${path}`,
-      { BYEOL_TOKEN: token },
+      shell(
+        `exec byeol session up --json --server ${shellQuote(server)}${tls ? " --tls" : ""}${ackFlag(mount)} ${path}`,
+        { BYEOL_TOKEN: token },
+      ),
     );
   let answer = await up();
-  if (answer.exitCode === NEEDS_ROOT_EXIT) {
-    const folders = answer.mounts[0]?.needs_root.map(shellQuote).join(" ");
+  const needsRoot = answer.mounts[0]?.needs_root ?? [];
+  if (answer.exitCode === NEEDS_ROOT_EXIT && needsRoot.length > 0) {
+    const folders = needsRoot.map(shellQuote).join(" ");
     await shell(
       `sudo mkdir -p ${folders} && sudo chown "$(id -u):$(id -g)" ${folders}`,
     );
@@ -171,7 +190,7 @@ export async function mountWorkspace(
   }
   if (answer.exitCode !== 0 || !answer.mounts[0])
     throw new Error(
-      `The workspace could not be mounted, so nothing was run: ${sessionText(answer.mounts)}`,
+      `The workspace could not be mounted, so nothing was run: ${sessionText(answer.mounts) || `byeol session up ended with ${answer.exitCode}`}`,
     );
   const { notice } = answer.mounts[0];
 
@@ -192,7 +211,14 @@ export async function flushSessions(
 export async function endSessions(
   sessions: SandboxSessions,
 ): Promise<SessionEnd> {
-  return await sessionEnd(sessions, `down --stop-users ${STOP_USERS_SECONDS}`);
+  if (!sessions.end)
+    return await sessionEnd(
+      sessions,
+      `down --stop-users ${STOP_USERS_SECONDS}`,
+    );
+  const { exitCode, mounts } = await session(sessions.end(), MOUNTS_MAX);
+
+  return { exitCode: exitCode, output: sessionText(mounts) };
 }
 
 /**
@@ -205,24 +231,45 @@ export async function clearSessions(sessions: SandboxSessions): Promise<void> {
     throw new ClientError(`Nothing was captured: ${output}`, "conflict");
 }
 
+/** A sandbox was deleted with writes to `workspace` it could not save: the next command says so. */
+export function oweNotice(workspace: string, text: string): void {
+  const before = owed.get(workspace);
+  owed.set(workspace, before ? `${before}\n${text}` : text);
+}
+
 /** What a tool puts before its answer. The notice counts as told from then on. */
 export function tellNotice({ notice }: { notice?: WorkspaceNotice }): string {
   if (!notice) return "";
-  told.set(notice.mount, notice.id);
+  if (notice.workspace) owed.delete(notice.workspace);
+  if (notice.mount) told.set(notice.mount, notice.id);
+  if (told.size > TOLD_MAX) told.delete(told.keys().next().value ?? "");
 
-  return `Before this command, writes to this workspace were lost: ${notice.text}\n`;
+  return `About this workspace, from before this command: ${notice.text}\n`;
 }
 
-/** Where a command has to find a workspace: its own, or the one its sandbox is reserved for. */
-export function workspacePoint(
-  mount: WorkspaceMount | undefined,
-  reservedDir?: string,
-): string | undefined {
-  if (mount || !reservedDir) return mount?.path;
+/** `result` with what `workspace` is still owed from a sandbox that was deleted. */
+export function withOwed<T extends { notice?: WorkspaceNotice }>(
+  workspace: string | undefined,
+  result: T,
+): T {
+  const lost = workspace && owed.get(workspace);
+  if (!lost) return result;
+  const { mount, id, text } = result.notice ?? { mount: "", id: 0, text: "" };
+  const notice = { mount: mount, id: id, workspace: workspace };
 
-  return workspaceDiskBase(posix.basename(reservedDir))
-    ? shellQuote(reservedDir)
-    : undefined;
+  return { ...result, notice: { ...notice, text: `${lost}\n${text}`.trim() } };
+}
+
+/** Where every command of a sandbox made for a workspace runs, also one that asks for none. */
+export function workspacePoint(
+  mountRoot: string | undefined,
+  request: SandboxReservationRef,
+): string | undefined {
+  return mountRoot === undefined
+    ? undefined
+    : shellQuote(
+        `${mountRoot}/${request.namespace ?? sandboxReservationKey(request)}`,
+      );
 }
 
 /** The newest notice of `mount` a reader got. */
@@ -256,14 +303,19 @@ function gateOf(sandboxId: string): Gate {
 }
 
 async function session(
-  shell: SandboxShell,
-  script: string,
-  env?: Record<string, string>,
+  running: Promise<ShellResult>,
+  mounts = 1,
 ): Promise<{ exitCode: number; mounts: SessionAnswer[] }> {
-  const { exitCode, stdout, stderr } = await shell(script, env);
-  // A login shell may print before it.
-  const json = stdout.trim().split("\n").at(-1) ?? "";
-  if (typeof exitCode === "number" && json.startsWith("{")) {
+  const seconds = SESSION_WAIT_SECONDS * mounts + ANSWER_SLACK_SECONDS;
+  const late = new Promise<ShellResult>((resolve): void => {
+    const stderr = `no answer within ${seconds} s`;
+    const answer = (): void => resolve({ stdout: "", stderr: stderr });
+    setTimeout(answer, seconds * 1000).unref();
+  });
+  const { exitCode, stdout, stderr } = await Promise.race([running, late]);
+  // A login shell may print around it.
+  const json = stdout.split("\n").findLast((line) => line.startsWith('{"'));
+  if (typeof exitCode === "number" && json) {
     const answer = JSON.parse(json) as
       | SessionAnswer
       | { mounts: SessionAnswer[] };
@@ -276,20 +328,21 @@ async function session(
   const why = stderr.trim();
   if (typeof exitCode !== "number")
     throw new Error(`the workspace did not answer in time: ${why}`);
-  if (exitCode === 7) throw new Error(why);
+  if (exitCode === BAD_CALL_EXIT) throw new ClientError(why, "conflict");
   throw new Error(
     `this sandbox has no byeol that knows "byeol session", so it cannot hold a workspace: put a current byeol and fusermount3 in its image (exit ${exitCode}: ${why})`,
   );
 }
 
-// A sandbox without byeol never held a workspace.
 async function sessionEnd(
-  { shell, root }: SandboxSessions,
+  { shell, root, holdsWorkspace }: SandboxSessions,
   command: string,
 ): Promise<SessionEnd> {
   const { exitCode, mounts } = await session(
-    shell,
-    `command -v byeol >/dev/null || { echo '{"mounts":[]}'; exit 0; }; exec byeol session ${command} --json --all ${shellQuote(root)}`,
+    shell(
+      `${holdsWorkspace ? "" : NOTHING_WITHOUT_BYEOL}exec byeol session ${command} --json --all ${shellQuote(root)}`,
+    ),
+    MOUNTS_MAX,
   );
 
   return { exitCode: exitCode, output: sessionText(mounts) };

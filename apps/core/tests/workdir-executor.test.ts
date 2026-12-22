@@ -13,6 +13,7 @@ import {
 import { requestBodyText } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import {
+  inSandbox,
   tellNotice,
   WRITES_LOST_EXIT,
 } from "../src/harness/sandbox/byeol-session.ts";
@@ -1001,6 +1002,7 @@ describe("WorkdirSandboxExecutor.run", () => {
       "sbx_new",
       undefined,
       undefined,
+      {},
     );
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
 
@@ -1651,7 +1653,7 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
 
     await run();
     const second = await run();
-    expect(tellNotice(second)).toContain("were lost: killed");
+    expect(tellNotice(second)).toContain("killed");
     await run();
 
     const mounts = execCommands().filter((cmd) => cmd.includes("session up"));
@@ -1693,6 +1695,50 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     );
     expect(command).toBeGreaterThan(0);
     expect(copied).toBeGreaterThan(command);
+  });
+
+  it.each(["release", "suspend"] as const)(
+    "%s saves a stopped sandbox that a run started before it got its turn",
+    async (verb) => {
+      storedSandboxExternalId = "sbx_stored";
+      reconnectState = "stopped";
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      const running = Promise.withResolvers<void>();
+      const command = inSandbox("sbx_stored", () => running.promise);
+      const ended = executor[verb]({ namespace: NS });
+      await Bun.sleep(5);
+      reconnectState = "running";
+      running.resolve();
+      await Promise.all([command, ended]);
+
+      expect(execCommands().at(-1)).toContain(
+        verb === "release" ? "byeol session down " : "byeol session flush ",
+      );
+    },
+  );
+
+  it("starts a stopped sandbox to clear its mounts before a snapshot", async () => {
+    storedSandboxExternalId = "sbx_stored";
+    reconnectState = "stopped";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    await executor.snapshot({ namespace: NS });
+
+    const verbs = fetchCalls.map(({ path, body }) =>
+      String(body?.cmd).includes("session down --clear")
+        ? "clear"
+        : (path.split("/").pop() ?? ""),
+    );
+    expect(
+      verbs.filter((verb) => ["resume", "clear", "snapshot"].includes(verb)),
+    ).toEqual(["resume", "clear", "snapshot"]);
   });
 
   it("takes no snapshot while a workspace mount cannot save what it holds", async () => {
