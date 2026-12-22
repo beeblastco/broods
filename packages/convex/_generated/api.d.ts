@@ -2678,8 +2678,9 @@ export declare const api: {
         },
         {
           changes: Array<{
-            change: "added" | "changed" | "removed";
-            kind: "file" | "dir" | "symlink";
+            change: "added" | "changed" | "removed" | "renamed";
+            from?: string;
+            kind: "file" | "dir" | "symlink" | "fifo" | "socket" | "whiteout";
             path: string;
           }>;
           truncated: boolean;
@@ -2726,9 +2727,14 @@ export declare const api: {
       list: FunctionReference<
         "action",
         "public",
-        { projectId: Id<"projects">; workspaceId: string },
+        {
+          isolated: Array<string>;
+          projectId: Id<"projects">;
+          workspaceId: string;
+        },
         Array<{
           isFolder: boolean;
+          isolated?: true;
           name: string;
           path: string;
           sizeBytes?: number;
@@ -2782,6 +2788,7 @@ export declare const api: {
         },
         {
           isFolder: boolean;
+          isolated?: true;
           name: string;
           path: string;
           sizeBytes?: number;
@@ -5808,7 +5815,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           snapshotAt: number;
           workspaces: Array<{
-            diskIds: Array<string>;
+            bytes: number;
             projectId?: Id<"projects">;
             workspaceId: Id<"workspaceConfigs">;
           }>;
@@ -5922,6 +5929,7 @@ export declare const internal: {
         },
         Array<{
           isFolder: boolean;
+          isolated?: true;
           name: string;
           path: string;
           sizeBytes?: number;
@@ -6211,6 +6219,7 @@ export declare const internal: {
         },
         {
           isFolder: boolean;
+          isolated?: true;
           name: string;
           path: string;
           sizeBytes?: number;
@@ -10076,6 +10085,7 @@ export declare const internal: {
         r2AccessKeyEnv?: string;
         r2SecretAccessKeyEnv?: string;
         stageId?: Id<"stages">;
+        trashedDisks?: number;
         updatedAt: number;
       } | null
     >;
@@ -10756,6 +10766,8 @@ export declare const internal: {
           config: any;
           description?: string;
           name: string;
+          projectId?: Id<"projects">;
+          stageId?: Id<"stages">;
         },
         Id<"workspaceConfigs">
       >;
@@ -10783,6 +10795,7 @@ export declare const internal: {
           r2AccessKeyEnv?: string;
           r2SecretAccessKeyEnv?: string;
           stageId?: Id<"stages">;
+          trashedDisks?: number;
           updatedAt: number;
         } | null
       >;
@@ -10804,6 +10817,7 @@ export declare const internal: {
           r2AccessKeyEnv?: string;
           r2SecretAccessKeyEnv?: string;
           stageId?: Id<"stages">;
+          trashedDisks?: number;
           updatedAt: number;
         }>
       >;
@@ -10862,6 +10876,7 @@ export declare const internal: {
             r2AccessKeyEnv?: string;
             r2SecretAccessKeyEnv?: string;
             stageId?: Id<"stages">;
+            trashedDisks?: number;
             updatedAt: number;
           }>;
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
@@ -10902,7 +10917,11 @@ export declare const internal: {
       trash: FunctionReference<
         "mutation",
         "internal",
-        { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
+        {
+          accountId: Id<"accounts">;
+          disks: number;
+          workspaceId: Id<"workspaceConfigs">;
+        },
         null
       >;
       untrash: FunctionReference<
@@ -11000,7 +11019,12 @@ export declare const internal: {
         { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
         Array<{ deleted: number; disk: string }>
       >;
-      refreshKeys: FunctionReference<"action", "internal", {}, number>;
+      refreshKeys: FunctionReference<
+        "action",
+        "internal",
+        {},
+        { done: number; failed: Array<{ name: string; reason: string }> }
+      >;
       start: FunctionReference<
         "action",
         "internal",
@@ -11009,7 +11033,7 @@ export declare const internal: {
           cursor?: string;
           workspaceId?: Id<"workspaceConfigs">;
         },
-        number
+        { done: number; failed: Array<{ name: string; reason: string }> }
       >;
       status: FunctionReference<
         "action",

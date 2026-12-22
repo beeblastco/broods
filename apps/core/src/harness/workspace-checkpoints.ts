@@ -1,9 +1,10 @@
-// Checkpoints a run takes of its workspaces' shared files, the same Byeol snapshots the API lists.
+// Checkpoints a run takes of the files it writes, the same Byeol snapshots the API lists: an
+// isolated run's own folder has a disk, and so checkpoints, of its own.
 
 import { workspaceCheckpointsEachTurn } from "../shared/domain/workspace-config.ts";
 import { logWarn } from "../shared/log.ts";
 import type { ResolvedWorkspace } from "../shared/workspaces.ts";
-import type { ByeolDisk } from "@broods/convex/model/byeol";
+import { isolatedFolder, type ByeolDisk } from "@broods/convex/model/byeol";
 import { workspaceDisk } from "./sandbox/byeol-mount.ts";
 
 // Byeol's snapshot names; the API refuses any other.
@@ -13,6 +14,8 @@ const SUFFIX_LENGTH = 6;
 export interface TakenCheckpoint {
   workspace: string;
   name: string;
+  /** The isolated folder it holds, which a restore must name; unset for the shared files. */
+  folder?: string;
 }
 
 /** `<prefix>-20261212-143005-<random>`, in UTC, so two in one second stay apart. */
@@ -23,7 +26,7 @@ export function checkpointNameAt(prefix: string, now: number): string {
 }
 
 /**
- * Checkpoints one workspace's shared disk. An own-bucket workspace has plain objects, no
+ * Checkpoints the disk a run writes in one workspace. An own-bucket workspace has plain objects, no
  * snapshots, so it answers with why instead.
  */
 export async function checkpointWorkspace(
@@ -38,9 +41,14 @@ export async function checkpointWorkspace(
     throw new Error(
       "checkpoint names are 1 to 64 of A-Z, a-z, 0-9, ., _ and -, do not start with a dot, and are not head",
     );
-  await (await sharedDisk(workspace)).createCheckpoint(name);
+  await (await runDisk(workspace)).createCheckpoint(name);
+  const folder = isolatedFolder(workspace.namespace)?.replace(/\/$/, "");
 
-  return { workspace: workspace.name, name: name };
+  return {
+    workspace: workspace.name,
+    name: name,
+    ...(folder ? { folder: folder } : {}),
+  };
 }
 
 // Before a turn's first pass, for each workspace that opts in, keeping the newest turn ones only.
@@ -56,7 +64,7 @@ export async function takeTurnCheckpoints(
       taken.push(
         await checkpointWorkspace(workspace, checkpointNameAt("turn", now)),
       );
-      await (await sharedDisk(workspace)).pruneAutomaticCheckpoints();
+      await (await runDisk(workspace)).pruneAutomaticCheckpoints();
     } catch (error) {
       logWarn("Turn checkpoint failed", {
         workspace: workspace.workspaceId,
@@ -68,9 +76,6 @@ export async function takeTurnCheckpoints(
   return taken;
 }
 
-function sharedDisk(workspace: ResolvedWorkspace): Promise<ByeolDisk> {
-  return workspaceDisk(
-    undefined,
-    workspace.namespace.split("/")[0] ?? workspace.namespace,
-  );
+function runDisk(workspace: ResolvedWorkspace): Promise<ByeolDisk> {
+  return workspaceDisk(workspace.config.storage, workspace.namespace);
 }

@@ -24,7 +24,7 @@ export default function workspaceCheckpointToolSet(
   return {
     workspace_checkpoint: tool({
       description:
-        "Checkpoints the workspace's shared files as they are now, e.g. before a risky change. Restoring one happens outside the run.",
+        "Checkpoints your files in the workspace as they are now, e.g. before a risky change. Restoring one happens outside the run.",
       inputSchema: jsonSchema<WorkspaceCheckpointInput>(inputSchema(offered)),
       execute: async function ({ name, workspace }): Promise<string> {
         const ws = resolveWorkspace(offered, workspace);
@@ -34,7 +34,7 @@ export default function workspaceCheckpointToolSet(
           name?.trim() || checkpointNameAt("agent", Date.now()),
         );
 
-        return `Checkpointed workspace ${taken.workspace} as ${taken.name}.`;
+        return `Checkpointed workspace ${taken.workspace}${taken.folder ? ` (folder ${taken.folder})` : ""} as ${taken.name}.`;
       },
     }),
   };

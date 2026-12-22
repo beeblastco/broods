@@ -74,6 +74,7 @@ const fileEntry = v.object({
   path: v.string(),
   name: v.string(),
   isFolder: v.boolean(),
+  isolated: v.optional(v.literal(true)),
   sizeBytes: v.optional(v.number()),
   updatedAt: v.optional(v.string()),
 });

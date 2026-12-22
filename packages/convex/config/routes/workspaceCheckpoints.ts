@@ -11,6 +11,7 @@ import {
   listCheckpoints,
   restoreCheckpoint,
 } from "../../model/workspaceCheckpoints";
+import { diskLimits } from "../../model/diskLimits";
 import { normalizeWorkspaceConfig } from "../../model/workspaceRules";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
 import {
@@ -28,7 +29,7 @@ export interface CheckpointRoute {
 }
 
 // `/v1/workspaces/{id}/checkpoints[/{name}[/changes|/fork|/restore]]`, with the files routes'
-// auth.
+// auth. `?folder=` names an isolated agent's or user's folder instead of the shared files.
 export async function handleWorkspaceCheckpointsRoute(
   ctx: ActionCtx,
   req: Request,
@@ -41,10 +42,15 @@ export async function handleWorkspaceCheckpointsRoute(
     workspaceId: route.workspaceId,
   });
   if (!workspace) return jsonError(404, "Workspace not found");
+  const folder = new URL(req.url).searchParams.get("folder");
+  if (folder !== null && route.leaf === "fork")
+    return jsonError(400, "Only the shared files fork; leave folder out");
   const ref = {
     accountId: accountId,
     workspaceId: workspace._id,
     storage: normalizeWorkspaceConfig(workspace.config).storage,
+    limits: diskLimits(ctx, accountId),
+    ...(folder === null ? {} : { folder: folder.replace(/\/$/, "") }),
   };
   const audit = async (
     action: string,
@@ -62,6 +68,7 @@ export async function handleWorkspaceCheckpointsRoute(
       detailsJson: auditDetailsJson({
         workspaceId: workspace._id,
         checkpoint: name,
+        ...(ref.folder === undefined ? {} : { folder: ref.folder }),
       }),
     });
   const name = route.name;

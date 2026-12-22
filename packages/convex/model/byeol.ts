@@ -13,6 +13,8 @@ const SUFFIX_HEX_LENGTH = 20;
 // After a revoke Byeol keeps a connection its 5 s token grace, then the writer's lease 5 s more.
 const WRITER_GRACE_MS = 15_000;
 const DESTROY_RETRY_MS = 500;
+// The most entries one page of a recursive listing takes.
+const LIST_PAGE = 10_000;
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const VERSION_HEADER = "x-byeol-version";
 const WORKSPACE_DISK_ID = /^(fs-[0-9a-f]{40})(?:-[0-9a-f]{20})?$/;
@@ -50,11 +52,12 @@ export interface ByeolCheckpoint {
 }
 
 export interface ByeolChanges {
-  /** `path` starts at the disk root with a slash. */
+  /** `path` starts at the disk root with a slash, and so does `from`, a rename's old path. */
   changes: {
     path: string;
-    change: "added" | "changed" | "removed";
-    kind: "file" | "dir" | "symlink";
+    change: "added" | "changed" | "removed" | "renamed";
+    from?: string;
+    kind: "file" | "dir" | "symlink" | "fifo" | "socket" | "whiteout";
   }[];
   truncated: boolean;
 }
@@ -125,6 +128,8 @@ export interface ByeolDiskListing {
   labels: Record<string, string>;
   /** Disks in the trash, which `disks` leaves out, with when each was deleted (Unix seconds). */
   trash: Record<string, { deleted_at: number }>;
+  /** Disk id to the bytes it holds, trash included, when asked for; one never measured is not in. */
+  usage: Record<string, { bytes: number }>;
 }
 
 export interface ByeolServer {
@@ -231,17 +236,26 @@ interface ByeolPlainKeys {
 }
 
 interface ByeolListing {
-  files: {
-    name: string;
-    kind: "file" | "dir" | "symlink";
-    mode: number;
-    size: number;
-    mtime_ns: number;
-  }[];
+  files: ByeolListed[];
+  /** A recursive listing only; null on its last page. */
+  next_cursor?: string | null;
+}
+
+interface ByeolListed {
+  name: string;
+  kind: "file" | "dir" | "symlink";
+  mode: number;
+  size: number;
+  mtime_ns: number;
+  /** From the disk's root, with a slash; a recursive listing only. */
+  path?: string;
 }
 
 /** Platform keys that read and delete one prefix of the platform bucket, for Byeol alone. */
 export type LegacyKeys = (prefix: string) => Promise<ByeolPlainCredentials>;
+
+/** What a disk made now may hold; asked only when one is made. */
+export type ByeolLimits = () => Promise<ByeolDiskLimits | undefined>;
 
 /** One disk, reached over the admin API. Paths are relative to its root, no leading slash. */
 export class ByeolDisk {
@@ -249,21 +263,25 @@ export class ByeolDisk {
   readonly #server: ByeolServer;
   readonly #reattach: ((disk: ByeolDisk) => Promise<void>) | undefined;
   readonly #namespace: string | undefined;
+  readonly #limits: ByeolLimits | undefined;
 
   /**
    * `reattach` hands a plain disk its keys again: Byeol holds them in memory only. A managed
-   * disk with its `namespace` imports that namespace's pre-Byeol files when first made.
+   * disk is made with the folder of its `namespace` as label, that namespace's pre-Byeol files
+   * and what `limits` answers.
    */
   constructor(
     server: ByeolServer,
     id: string,
     reattach?: (disk: ByeolDisk) => Promise<void>,
     namespace?: string,
+    limits?: ByeolLimits,
   ) {
     this.id = id;
     this.#server = server;
     this.#reattach = reattach;
     this.#namespace = namespace;
+    this.#limits = limits;
   }
 
   /** Adds bytes at the file's end under Byeol's commit lock; `create` makes a missing file. */
@@ -293,14 +311,17 @@ export class ByeolDisk {
 
   // Its tokens go first, so a live mount stops writing; Byeol 409s until the mount's lease ends.
   // A failed revoke costs only that wait: the delete below still says if a mount holds the disk.
-  /** Moves the disk to Byeol's trash, undoable for 7 days; `purge` deletes it now. */
+  /**
+   * Moves the disk to Byeol's trash, undoable for 7 days; `purge` deletes it now. Only a purge
+   * gives an isolated own-bucket folder back to its base disk: it ends after the bucket has every
+   * change, while a disk in the trash may come back or still have deletes under way.
+   */
   async destroy(options: { purge?: boolean } = {}): Promise<void> {
     await this.revoke(Math.floor(Date.now() / 1000) + 1).catch((): void => {});
     const base = workspaceDiskBase(this.id);
-    // An isolated plain disk's folder goes back to its base disk once the disk is gone; without
-    // its status the base keeps hiding a folder nothing writes any more.
+    // Without its status the base keeps hiding a folder nothing writes any more.
     const status =
-      base && base !== this.id
+      options.purge && base && base !== this.id
         ? await this.#status().catch((): null => null)
         : null;
     const deadline = Date.now() + WRITER_GRACE_MS;
@@ -334,22 +355,31 @@ export class ByeolDisk {
     await settled(response, "list");
     const listing = (await response.json()) as ByeolListing;
 
-    return listing.files.map((entry): ByeolFile => ({
-      path: path ? `${path}/${entry.name}` : entry.name,
-      isFolder: entry.kind === "dir",
-      executable: (entry.mode & 0o111) !== 0,
-      size: entry.size,
-      updatedAt: new Date(entry.mtime_ns / 1e6).toISOString(),
-    }));
+    return listing.files.map((entry): ByeolFile =>
+      listedFile(entry, path ? `${path}/${entry.name}` : entry.name),
+    );
   }
 
   /** Every file and folder under `path`, parents before children. A missing path is empty. */
   async list(path = ""): Promise<ByeolFile[]> {
     const found: ByeolFile[] = [];
-    for (const entry of await this.entries(path)) {
-      found.push(entry);
-      if (entry.isFolder) found.push(...(await this.list(entry.path)));
-    }
+    let cursor: string | null | undefined;
+    do {
+      const response = await this.#call(
+        "GET",
+        `/files?path=${encode(path)}&recursive=1&limit=${LIST_PAGE}${cursor ? `&cursor=${encode(cursor)}` : ""}`,
+      );
+      if (response.status === 404 || response.status === 400) {
+        await response.body?.cancel();
+
+        return found;
+      }
+      await settled(response, "list");
+      const page = (await response.json()) as ByeolListing;
+      for (const entry of page.files)
+        found.push(listedFile(entry, (entry.path ?? "").replace(/^\//, "")));
+      cursor = page.next_cursor;
+    } while (cursor);
 
     return found;
   }
@@ -398,14 +428,19 @@ export class ByeolDisk {
 
   /** Deletes a file, or a folder with all it holds. Answers how many files went, 0 if none. */
   async remove(path: string): Promise<number> {
-    const inside = (await this.list(path)).reverse();
-    let files = 0;
-    // An entry another writer removed first is gone all the same.
-    for (const entry of inside)
-      if ((await this.unlink(entry.path)) && !entry.isFolder) files++;
-    const root = await this.unlink(path);
+    const inside = await this.list(path);
+    const response = await this.#call(
+      "DELETE",
+      `/file?path=${encode(path)}&recursive=1`,
+    );
+    if (response.status === 404) {
+      await response.body?.cancel();
 
-    return root || inside.length > 0 ? Math.max(files, 1) : 0;
+      return 0;
+    }
+    await settled(response, "delete");
+
+    return inside.filter((entry): boolean => !entry.isFolder).length || 1;
   }
 
   /** Deletes a file or an empty folder in one call; false when there is none. */
@@ -478,10 +513,12 @@ export class ByeolDisk {
   }
 
   /**
-   * Makes the disk, or answers the one there is; `label` names an isolated disk's folder and
-   * `limits` caps what it holds. Sent again, both replace what the disk had.
+   * Makes the disk, or answers the one there is, with its folder as label and its limits. Sent
+   * again, both replace what the disk had.
    */
-  async create(label?: string, limits?: ByeolDiskLimits): Promise<void> {
+  async create(): Promise<void> {
+    const label = this.#namespace && isolatedFolder(this.#namespace);
+    const limits = await this.#limits?.();
     const legacy = await this.#legacyImport();
     const body = {
       ...(label ? { label: label } : {}),
@@ -582,13 +619,13 @@ export class ByeolDisk {
     label?: string,
   ): Promise<boolean> {
     const base = workspaceDiskBase(this.id);
+    const hideFromBase = async (): Promise<void> => {
+      if (base && base !== this.id && label)
+        await new ByeolDisk(this.#server, base).#hide([label]);
+    };
     // Before the folder's own disk is made, and on every attach, so a failure in between never
     // leaves the base disk showing it.
-    if (base && base !== this.id && label) {
-      const baseDisk = new ByeolDisk(this.#server, base);
-      const hidden = (await baseDisk.#status())?.plain?.exclude ?? [];
-      if (!hidden.includes(label)) await baseDisk.exclude({ add: [label] });
-    }
+    await hideFromBase();
     const location = plainLocation(store);
     const credentials = store.credentials;
     // A public bucket has no keys to refresh; a PUT on the disk there would reset its exclude.
@@ -628,6 +665,10 @@ export class ByeolDisk {
       }),
       "create plain disk",
     );
+    // The two may be made at once, each before it saw the other: the one that ends last does.
+    if (base === this.id)
+      await this.#hide(await isolatedFolders(this.#server, base));
+    else await hideFromBase();
 
     return true;
   }
@@ -842,6 +883,17 @@ export class ByeolDisk {
     return await this.#send(method, route, init);
   }
 
+  /** Excludes the folders this plain disk still shows; a missing or managed one shows none. */
+  async #hide(folders: string[]): Promise<void> {
+    if (folders.length === 0) return;
+    const plain = (await this.#status())?.plain;
+    if (!plain) return;
+    const add = folders.filter(
+      (folder): boolean => !plain.exclude?.includes(folder),
+    );
+    if (add.length > 0) await this.exclude({ add: add });
+  }
+
   #send(
     method: string,
     route: string,
@@ -889,12 +941,14 @@ export class ByeolFileTooLargeError extends Error {
 export async function byeolDisk(
   namespace: string,
   reattach?: (disk: ByeolDisk) => Promise<void>,
+  limits?: ByeolLimits,
 ): Promise<ByeolDisk> {
   return new ByeolDisk(
     byeolServer(),
     await byeolDiskId(namespace),
     reattach,
     reattach ? undefined : namespace,
+    limits,
   );
 }
 
@@ -958,7 +1012,7 @@ export async function destroyByeolWorkspace(
   options: { purge?: boolean } = {},
 ): Promise<number> {
   const server = byeolServer();
-  const { disks, trash } = await listByeolDisks(server);
+  const { disks, trash } = await listByeolDisks(server, baseNamespace);
   const owned = workspaceDiskIds(
     baseNamespace,
     options.purge ? [...disks, ...Object.keys(trash)] : disks,
@@ -968,15 +1022,16 @@ export async function destroyByeolWorkspace(
   return owned.length;
 }
 
-/** Takes a workspace's disks out of Byeol's trash; tokens issued before the delete stay dead. */
+/**
+ * Takes a workspace's disks out of Byeol's trash; tokens issued before the delete stay dead.
+ * Answers how many disks it has now, those an earlier try brought back included.
+ */
 export async function undeleteByeolWorkspace(
   baseNamespace: string,
 ): Promise<number> {
   const server = byeolServer();
-  const owned = workspaceDiskIds(
-    baseNamespace,
-    Object.keys((await listByeolDisks(server)).trash),
-  );
+  const { disks, trash } = await listByeolDisks(server, baseNamespace);
+  const owned = workspaceDiskIds(baseNamespace, Object.keys(trash));
   for (const id of owned)
     await settled(
       await fetch(`${server.url}/v1/disks/${id}/undelete`, {
@@ -986,7 +1041,7 @@ export async function undeleteByeolWorkspace(
       "undelete disk",
     );
 
-  return owned.length;
+  return owned.length + workspaceDiskIds(baseNamespace, disks).length;
 }
 
 /** Ends every token issued before `before` (Unix seconds) on these workspaces' disks. */
@@ -995,21 +1050,34 @@ export async function revokeByeolWorkspaces(
   before: number,
 ): Promise<number> {
   const server = byeolServer();
-  const { disks } = await listByeolDisks(server);
-  const owned = baseNamespaces.flatMap((namespace) =>
-    workspaceDiskIds(namespace, disks),
-  );
-  for (const id of owned) await new ByeolDisk(server, id).revoke(before);
+  let revoked = 0;
+  for (const namespace of baseNamespaces) {
+    const { disks } = await listByeolDisks(server, namespace);
+    for (const id of workspaceDiskIds(namespace, disks)) {
+      await new ByeolDisk(server, id).revoke(before);
+      revoked++;
+    }
+  }
 
-  return owned.length;
+  return revoked;
 }
 
+/** The disks whose id starts with `prefix`, or all; `usage` also asks for the bytes they hold. */
 export async function listByeolDisks(
   server: ByeolServer,
+  prefix = "",
+  usage = false,
 ): Promise<ByeolDiskListing> {
-  const response = await fetch(`${server.url}/v1/disks`, {
-    headers: { Authorization: `Bearer ${server.bearer}` },
-  });
+  const query = [
+    ...(prefix ? [`prefix=${encode(prefix)}`] : []),
+    ...(usage ? ["usage=1"] : []),
+  ].join("&");
+  const response = await fetch(
+    `${server.url}/v1/disks${query ? `?${query}` : ""}`,
+    {
+      headers: { Authorization: `Bearer ${server.bearer}` },
+    },
+  );
   await settled(response, "list disks");
   const listing = (await response.json()) as Partial<ByeolDiskListing>;
 
@@ -1017,6 +1085,7 @@ export async function listByeolDisks(
     disks: listing.disks ?? [],
     labels: listing.labels ?? {},
     trash: listing.trash ?? {},
+    usage: listing.usage ?? {},
   };
 }
 
@@ -1049,7 +1118,7 @@ export async function isolatedFolders(
   server: ByeolServer,
   baseNamespace: string,
 ): Promise<string[]> {
-  const { disks, labels } = await listByeolDisks(server);
+  const { disks, labels } = await listByeolDisks(server, baseNamespace);
 
   return workspaceDiskIds(baseNamespace, disks)
     .filter((id): boolean => id !== baseNamespace && Boolean(labels[id]))
@@ -1121,6 +1190,16 @@ function diskSummary(status: ByeolDiskStatus): ByeolDiskSummary {
           },
         }
       : {}),
+  };
+}
+
+function listedFile(entry: ByeolListed, path: string): ByeolFile {
+  return {
+    path: path,
+    isFolder: entry.kind === "dir",
+    executable: (entry.mode & 0o111) !== 0,
+    size: entry.size,
+    updatedAt: new Date(entry.mtime_ns / 1e6).toISOString(),
   };
 }
 

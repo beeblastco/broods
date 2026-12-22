@@ -190,7 +190,10 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
   ).rejects.toThrow(NOT_ACTIVE);
   // Listing is a read, so it stays open.
   expect(
-    await caller.action(api.workspace.filesPublic.list, workspace),
+    await caller.action(api.workspace.filesPublic.list, {
+      ...workspace,
+      isolated: [],
+    }),
   ).toMatchObject([{ path: "notes.md", isFolder: false }]);
 
   const node = { projectId: projectId, stageId: stageId, nodeId: "mcp-node" };

@@ -1,71 +1,25 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  fakeByeolServer,
+  type FakeByeolServer,
+} from "../../../apps/core/tests/helpers/fake-byeol";
 import { ByeolDisk, orphanWorkspaceDisks } from "../model/byeol";
 
 const SERVER = { url: "http://byeol.test", bearer: "admin-secret" };
 
-// One disk's tree, path to bytes; a folder is a path ending in "/".
-let tree: Map<string, Uint8Array>;
-let requests: string[];
-// Called on each DELETE of a file; lets a test remove a sibling "concurrently".
-let onDelete: (path: string) => void;
+let byeol: FakeByeolServer;
 let diskConflicts: number;
 
 beforeEach(() => {
-  tree = new Map();
-  requests = [];
-  onDelete = (): void => {};
+  byeol = fakeByeolServer();
+  byeol.disks.set("fs-a", new Map());
   diskConflicts = 0;
-  vi.stubGlobal(
-    "fetch",
-    async (url: string, init?: RequestInit): Promise<Response> => {
-      const { pathname, searchParams } = new URL(url);
-      const method = init?.method ?? "GET";
-      const path = searchParams.get("path") ?? "";
-      requests.push(`${method} ${pathname.split("/").at(-1)} ${path}`);
-      if (pathname.endsWith("/fs-a") && method === "DELETE") {
-        if (diskConflicts-- > 0)
-          return Response.json(
-            { error: "a writer is connected" },
-            { status: 409 },
-          );
-
-        return Response.json({});
-      }
-      if (pathname.endsWith("/files")) {
-        const prefix = path ? `${path}/` : "";
-        if (path && !tree.has(`${path}/`))
-          return Response.json({ error: "missing" }, { status: 404 });
-        const names = [...tree.keys()].filter(
-          (key) =>
-            key.startsWith(prefix) &&
-            key !== prefix &&
-            !key.slice(prefix.length).replace(/\/$/, "").includes("/"),
-        );
-
-        return Response.json({
-          files: names.map((key) => ({
-            name: key.slice(prefix.length).replace(/\/$/, ""),
-            kind: key.endsWith("/") ? "dir" : "file",
-            mode: 0o666,
-            size: tree.get(key)!.byteLength,
-            mtime_ns: 0,
-          })),
-        });
-      }
-      if (method === "DELETE") {
-        onDelete(path);
-        const key = tree.has(path) ? path : `${path}/`;
-        if (!tree.delete(key))
-          return Response.json({ error: "missing" }, { status: 404 });
-
-        return Response.json({});
-      }
-      const bytes = tree.get(path);
-      if (!bytes) return Response.json({ error: "missing" }, { status: 404 });
-
-      // No content-length: a body that outgrows the header check must still be caught.
-      return new Response(bytes.slice());
-    },
+  byeol.before = (method, path): Response | undefined =>
+    path === "/v1/disks/fs-a" && method === "DELETE" && diskConflicts-- > 0
+      ? Response.json({ error: "a writer is connected" }, { status: 409 })
+      : undefined;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    byeol.handle(new Request(url, init)),
   );
 });
 
@@ -74,32 +28,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-test("a folder delete carries on past a child another writer removed first", async () => {
-  for (const key of [
-    "dir/",
-    "dir/a.txt",
-    "dir/b.txt",
-    "dir/sub/",
-    "dir/sub/c.txt",
-  ])
-    tree.set(key, new Uint8Array(1));
-  onDelete = (path): void => {
-    if (path === "dir/sub/c.txt") tree.delete("dir/b.txt");
-  };
-
-  expect(await disk().remove("dir")).toBe(2);
-  expect([...tree.keys()]).toEqual([]);
-});
-
 test("a delete answers 0 only when the path was not there", async () => {
-  tree.set("one.txt", new Uint8Array(1));
+  byeol.disks.get("fs-a")!.set("one.txt", new Uint8Array(1));
 
   expect(await disk().remove("one.txt")).toBe(1);
   expect(await disk().remove("one.txt")).toBe(0);
 });
 
 test("a read past the limit throws even when the server sends no length", async () => {
-  tree.set("grew.log", new Uint8Array(11));
+  const grown = (): Response =>
+    new Response(new Blob([new Uint8Array(11)]).stream());
+  byeol.before = grown;
 
   await expect(disk().read("grew.log", 10)).rejects.toThrow(
     "grew.log is 11 bytes, over the 10 byte limit",
@@ -114,7 +53,9 @@ test("a disk delete waits out a writer lease that is still draining", async () =
   await vi.advanceTimersByTimeAsync(2_000);
   await destroyed;
 
-  expect(requests.filter((call) => call === "DELETE fs-a ")).toHaveLength(3);
+  expect(
+    byeol.requests.filter((call) => call === "DELETE /v1/disks/fs-a"),
+  ).toHaveLength(3);
 });
 
 test("a disk delete gives up once the grace period is over", async () => {
@@ -139,66 +80,64 @@ test("a disk delete revokes the disk's tokens first, this second's included", as
 
   await disk().destroy();
 
-  expect(requests.slice(0, 2)).toEqual(["POST revoke ", "DELETE fs-a "]);
+  expect(byeol.requests.slice(0, 2)).toEqual([
+    "POST /v1/disks/fs-a/revoke",
+    "DELETE /v1/disks/fs-a",
+  ]);
   expect(JSON.parse(bodies[0]!).before).toBeGreaterThan(now);
 });
 
-test("an isolated own-bucket disk is made with its folder as label and leaves that folder of its base disk, and gives it back when destroyed", async () => {
-  const base = `fs-${"a".repeat(40)}`;
-  const isolated = `${base}-${"b".repeat(20)}`;
-  const folder = `threads/fs-${"c".repeat(40)}/`;
-  const sent: string[] = [];
-  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-    const path = new URL(url).pathname;
-    const body = typeof init?.body === "string" ? init.body : "";
-    sent.push(`${init?.method ?? "GET"} ${path} ${body}`);
-    if (path === "/v1/disks")
-      return Response.json({
-        disks: [base, isolated],
-        labels: { [isolated]: folder },
-      });
-    if (path.endsWith("/credentials"))
-      return Response.json({ error: "no such disk" }, { status: 404 });
-    if (path === `/v1/disks/${isolated}` && init?.method === "GET")
-      return Response.json({ bytes: 0, writers: 0, label: folder, plain: {} });
+const BASE = `fs-${"a".repeat(40)}`;
+const ISOLATED = `${BASE}-${"b".repeat(20)}`;
+const FOLDER = `threads/fs-${"c".repeat(40)}/`;
+const STORE = {
+  bucket: "acme",
+  prefix: "agents/",
+  credentials: { accessKeyId: "id", secretAccessKey: "secret" },
+};
+const attachIsolated = (): Promise<boolean> =>
+  new ByeolDisk(SERVER, ISOLATED).attachPlain(STORE, true, FOLDER);
+const hidden = (): string[] | undefined => byeol.settings.get(BASE)?.exclude;
 
-    return Response.json({ exclude: [folder] });
+test("an isolated own-bucket folder leaves its base disk, and only a purge of its disk gives it back", async () => {
+  await new ByeolDisk(SERVER, BASE).attachPlain(STORE);
+  await attachIsolated();
+  expect(byeol.settings.get(ISOLATED)?.label).toBe(FOLDER);
+  expect(hidden()).toEqual([FOLDER]);
+
+  // In the trash it may come back, and its last deletes may not be in the bucket yet.
+  await new ByeolDisk(SERVER, ISOLATED).destroy();
+  expect(hidden()).toEqual([FOLDER]);
+
+  await new ByeolDisk(SERVER, ISOLATED).destroy({ purge: true });
+  await attachIsolated();
+  await new ByeolDisk(SERVER, ISOLATED).destroy({ purge: true });
+  expect(byeol.trash.size).toBe(0);
+  expect(hidden()).toEqual([]);
+});
+
+test("a base and an isolated own-bucket disk first made at once still leave the folder to one", async () => {
+  // Each looks for the other before either is made: every create waits until both have looked.
+  let release = (): void => {};
+  const bothLooked = new Promise<void>((resolve) => {
+    release = resolve;
   });
-  const store = {
-    bucket: "acme",
-    prefix: "agents/",
-    credentials: { accessKeyId: "id", secretAccessKey: "secret" },
+  let creates = 0;
+  byeol.before = async (method): Promise<undefined> => {
+    if (method !== "PUT") return undefined;
+    creates++;
+    if (creates === 4) release();
+    if (creates > 2) await bothLooked;
+
+    return undefined;
   };
 
-  await new ByeolDisk(SERVER, isolated).attachPlain(store, true, folder);
-  const hiddenFirst = sent.findIndex((line) =>
-    line.startsWith(`POST /v1/disks/${base}/exclude`),
-  );
-  const isolatedMade = sent.findIndex((line) =>
-    line.startsWith(`PUT /v1/disks/${isolated} `),
-  );
-  await new ByeolDisk(SERVER, base).attachPlain(store);
-  await new ByeolDisk(SERVER, isolated).destroy();
+  await Promise.all([
+    new ByeolDisk(SERVER, BASE).attachPlain(STORE),
+    attachIsolated(),
+  ]);
 
-  const made = (id: string): Record<string, unknown> =>
-    JSON.parse(
-      sent
-        .find((line) => line.startsWith(`PUT /v1/disks/${id} `))!
-        .split(" ")
-        .slice(2)
-        .join(" "),
-    ) as Record<string, unknown>;
-  expect(made(isolated)).toMatchObject({ label: folder });
-  // The folder leaves the base disk before its own disk exists.
-  expect(hiddenFirst).toBeGreaterThanOrEqual(0);
-  expect(hiddenFirst).toBeLessThan(isolatedMade);
-  expect((made(base).plain as { exclude: string[] }).exclude).toEqual([folder]);
-  expect(sent).toContain(
-    `POST /v1/disks/${base}/exclude ${JSON.stringify({ add: [folder] })}`,
-  );
-  expect(sent.at(-1)).toBe(
-    `POST /v1/disks/${base}/exclude ${JSON.stringify({ remove: [folder] })}`,
-  );
+  expect(hidden()).toEqual([FOLDER]);
 });
 
 function disk(): ByeolDisk {
@@ -227,34 +166,15 @@ test("the sweep picks workspace disks no live namespace owns, and nothing else",
 });
 
 test("attaching an existing isolated own-bucket disk hides its folder on a base disk that still shows it, and only then", async () => {
-  const base = `fs-${"a".repeat(40)}`;
-  const isolated = `${base}-${"b".repeat(20)}`;
-  const folder = `threads/fs-${"c".repeat(40)}/`;
-  let hidden: string[] = [];
-  const excludes: string[] = [];
-  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-    const path = new URL(url).pathname;
-    if (path === `/v1/disks/${base}` && (init?.method ?? "GET") === "GET")
-      return Response.json({
-        bytes: 0,
-        writers: 0,
-        plain: { exclude: hidden },
-      });
-    if (path === `/v1/disks/${base}/exclude`) {
-      excludes.push(typeof init?.body === "string" ? init.body : "");
-      hidden = [folder];
-    }
+  await attachIsolated();
+  await new ByeolDisk(SERVER, BASE).attachPlain(STORE);
+  byeol.settings.get(BASE)!.exclude = [];
 
-    return Response.json({ exclude: hidden });
-  });
-  const store = {
-    bucket: "acme",
-    prefix: "agents/",
-    credentials: { accessKeyId: "id", secretAccessKey: "secret" },
-  };
+  await attachIsolated();
+  await attachIsolated();
 
-  await new ByeolDisk(SERVER, isolated).attachPlain(store, true, folder);
-  await new ByeolDisk(SERVER, isolated).attachPlain(store, true, folder);
-
-  expect(excludes).toEqual([JSON.stringify({ add: [folder] })]);
+  expect(hidden()).toEqual([FOLDER]);
+  expect(
+    byeol.requests.filter((call) => call.endsWith(`${BASE}/exclude`)),
+  ).toHaveLength(1);
 });

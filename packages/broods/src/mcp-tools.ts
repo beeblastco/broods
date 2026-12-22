@@ -646,7 +646,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "workspace-checkpoint",
     {
       description:
-        "Checkpoints of one workspace's files. list (with how many mounts write now), create (name optional), changes (paths added, changed or removed since name, up to live or to), restore (checkpoints live first; mounted sandboxes reload to it), delete, fork (a new workspace with the same config whose files start as name holds them; forkName optional). A workspace in its own bucket has none (409).",
+        "Checkpoints of one workspace's files. list (with how many mounts write now), create (name optional), changes (paths added, changed, removed or renamed since name, up to live or to), restore (checkpoints live first; mounted sandboxes reload to it), delete, fork (a new workspace with the same config whose files start as name holds them; forkName optional). folder: an isolated agent's or user's folder (agent/fs-…) with checkpoints of its own, instead of the shared files; not with fork. A workspace in its own bucket has none (409).",
       inputSchema: {
         action: z.enum([
           "list",
@@ -659,31 +659,41 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
         workspaceId: z.string().min(1),
         name: z.string().min(1).optional(),
         to: z.string().min(1).optional(),
+        folder: z.string().min(1).optional(),
         forkName: z.string().min(1).optional(),
       },
     },
     async ({
       action,
+      folder,
       forkName,
       name,
       to,
       workspaceId,
     }): Promise<CallToolResult> =>
       await attempt(async (): Promise<unknown> => {
+        const scope = folder === undefined ? {} : { folder: folder };
         if (action === "list")
-          return await client.listWorkspaceCheckpoints(workspaceId);
+          return await client.listWorkspaceCheckpoints(workspaceId, scope);
         if (action === "create")
-          return await client.createWorkspaceCheckpoint(workspaceId, name);
+          return await client.createWorkspaceCheckpoint(
+            workspaceId,
+            name,
+            scope,
+          );
         if (!name) throw new Error(`${action} needs the checkpoint name`);
         switch (action) {
           case "changes":
-            return await client.listWorkspaceChanges(
+            return await client.listWorkspaceChanges(workspaceId, name, {
+              ...scope,
+              ...(to === undefined ? {} : { to: to }),
+            });
+          case "restore":
+            return await client.restoreWorkspaceCheckpoint(
               workspaceId,
               name,
-              to === undefined ? {} : { to: to },
+              scope,
             );
-          case "restore":
-            return await client.restoreWorkspaceCheckpoint(workspaceId, name);
           case "fork":
             return await client.forkWorkspaceCheckpoint(
               workspaceId,
@@ -695,6 +705,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
               deleted: await client.deleteWorkspaceCheckpoint(
                 workspaceId,
                 name,
+                scope,
               ),
             };
         }

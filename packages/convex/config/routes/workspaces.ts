@@ -3,7 +3,8 @@ import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { RolePrincipal } from "../../model/apiAuthorization";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
-import { byeolDisk } from "../../model/byeol";
+import { byeolDisk, type ByeolDiskSummary } from "../../model/byeol";
+import { ClientError } from "../../model/clientError";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
 import {
   normalizeCreateWorkspaceConfigInput,
@@ -20,6 +21,9 @@ import {
   terminateReservedInstances,
   writeAudit,
 } from "./shared";
+
+// Long enough for a busy Byeol, short enough that a dead one does not hold up the record.
+const DISK_STATUS_MS = 5_000;
 
 /** `POST /v1/workspaces/{id}/<action>`. */
 export type WorkspaceAction = "undelete" | "relist";
@@ -108,13 +112,10 @@ export async function handleWorkspaceConfigRoute(
     );
 
     if (!record) return jsonError(404, "Workspace not found");
-    const disk = await byeolDisk(
-      await workspaceNamespace(accountId, record._id),
-    );
 
     return json({
       ...toPublicWorkspaceConfigResponse(record),
-      status: await disk.summary(),
+      ...(await diskStatus(accountId, record._id)),
     });
   }
   if (req.method === "PATCH") {
@@ -207,17 +208,17 @@ async function deleteWorkspace(
         instance.reservationKey.startsWith(`${namespace}/`),
     ).catch(() => undefined);
   }
-  await ctx.runAction(internal.aws.workspaceFiles.purge, {
-    accountId: accountId,
-    workspaceId: existing._id,
+  const ref = { accountId: accountId, workspaceId: existing._id };
+  const disks = await ctx.runAction(internal.aws.workspaceFiles.purge, {
+    ...ref,
     purge: purge,
   });
-  await ctx.runMutation(
-    purge
-      ? internal.workspace.configs.remove
-      : internal.workspace.configs.trash,
-    { accountId: accountId, workspaceId: existing._id },
-  );
+  if (purge) await ctx.runMutation(internal.workspace.configs.remove, ref);
+  else
+    await ctx.runMutation(internal.workspace.configs.trash, {
+      ...ref,
+      disks: disks,
+    });
   await writeAudit(ctx, {
     accountId: accountId,
     projectId: existing.projectId,
@@ -235,7 +236,43 @@ async function deleteWorkspace(
     }),
   });
 
-  return json({ deleted: true });
+  // A purge deletes Byeol's copy only: an operator deletes the bucket files lived in before it.
+  const oldFilesKept =
+    purge && !!process.env.LEGACY_WORKSPACE_BUCKET && isManaged(existing);
+
+  return json({
+    deleted: true,
+    ...(oldFilesKept ? { oldFilesKept: true } : {}),
+  });
+}
+
+function isManaged(workspace: Doc<"workspaceConfigs">): boolean {
+  return !workspace.config?.storage?.bucket;
+}
+
+// Without `status` when Byeol does not answer: the record itself is still worth reading.
+async function diskStatus(
+  accountId: Id<"accounts">,
+  workspaceId: Id<"workspaceConfigs">,
+): Promise<{ status?: ByeolDiskSummary | null }> {
+  const disk = await byeolDisk(
+    await workspaceNamespace(accountId, workspaceId),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      disk.summary().then((status) => ({ status: status })),
+      new Promise<Record<string, never>>((resolve): void => {
+        timer = setTimeout((): void => resolve({}), DISK_STATUS_MS);
+      }),
+    ]);
+  } catch (error) {
+    console.warn(`workspace ${workspaceId} has no disk status`, error);
+
+    return {};
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // The record first, which refuses a name taken meanwhile; then the disks, putting the record
@@ -253,10 +290,22 @@ async function undeleteWorkspace(
   if (!trashed) return jsonError(404, "Workspace is not in the trash");
   const ref = { accountId: accountId, workspaceId: trashed._id };
   await ctx.runMutation(internal.workspace.configs.untrash, ref);
+  const trashedDisks = trashed.trashedDisks ?? 0;
   try {
-    await ctx.runAction(internal.aws.workspaceFiles.undelete, ref);
+    const disks = await ctx.runAction(
+      internal.aws.workspaceFiles.undelete,
+      ref,
+    );
+    if (disks === 0 && trashedDisks > 0 && isManaged(trashed))
+      throw new ClientError(
+        "The workspace's files are gone from the trash, so it cannot be restored: create a new workspace",
+        "conflict",
+      );
   } catch (error) {
-    await ctx.runMutation(internal.workspace.configs.trash, ref);
+    await ctx.runMutation(internal.workspace.configs.trash, {
+      ...ref,
+      disks: trashedDisks,
+    });
     throw error;
   }
   const restored: Doc<"workspaceConfigs"> | null = await ctx.runQuery(

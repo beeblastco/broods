@@ -15,7 +15,6 @@ import {
 import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { normalizeFilePath } from "@broods/convex/model/workspaceRules";
 import { BYEOL_BODY_LIMIT_BYTES, byteCap } from "./byeol-files.ts";
-import { workspaceDiskLimits } from "./harness/plan-limits.ts";
 import { workspaceDisk } from "./harness/sandbox/byeol-mount.ts";
 import { type AuthContext, resolveBearerAuth } from "./shared/auth.ts";
 import { resolveCliLoginAuth } from "./shared/cli-login.ts";
@@ -259,10 +258,7 @@ async function fileTarget(
   }
   const disk = await workspaceDisk(storage, namespace);
   if (write && !storage?.bucket && (await disk.bytes()) === null)
-    await disk.create(
-      undefined,
-      await workspaceDiskLimits(workspace.accountId),
-    );
+    await disk.create();
 
   return { disk: disk, path: path };
 }

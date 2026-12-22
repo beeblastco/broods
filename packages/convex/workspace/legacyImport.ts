@@ -2,10 +2,11 @@
 // Operator-only: managed workspaces' files from before Byeol, imported into their disks.
 // Runbook: apps/docs/docs/internals/storage.md, Cutover import. On no account route.
 
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internalAction, type ActionCtx } from "../_generated/server";
+import { diskLimits } from "../model/diskLimits";
 import { platformBucketKeys } from "../model/aws";
 import {
   ByeolDisk,
@@ -29,7 +30,14 @@ const workspaceArgs = {
   accountId: v.id("accounts"),
   workspaceId: v.id("workspaceConfigs"),
 };
+/** `failed` names the workspaces (`start`) or disks (`refreshKeys`) to look at and run again. */
+const importRun = v.object({
+  done: v.number(),
+  failed: v.array(v.object({ name: v.string(), reason: v.string() })),
+});
 const skipped = v.object({ key: v.string(), reason: v.string() });
+type ImportRun = Infer<typeof importRun>;
+
 const reportValidator = v.object({
   disk: v.string(),
   verified: v.boolean(),
@@ -47,22 +55,29 @@ export const start = internalAction({
     workspaceId: v.optional(v.id("workspaceConfigs")),
     cursor: v.optional(v.string()),
   },
-  returns: v.number(),
-  handler: async (ctx, args): Promise<number> => {
+  returns: importRun,
+  handler: async (ctx, args): Promise<ImportRun> => {
     if (!process.env.LEGACY_WORKSPACE_BUCKET)
       throw new ClientError(
         "Set LEGACY_WORKSPACE_BUCKET on Convex and core first",
         "conflict",
       );
+    const create = async (
+      accountId: Id<"accounts">,
+      workspaceId: Id<"workspaceConfigs">,
+    ): Promise<void> => {
+      const disk = await byeolDisk(
+        await workspaceNamespace(accountId, workspaceId),
+        undefined,
+        diskLimits(ctx, accountId),
+      );
+      await disk.create();
+    };
     if (args.accountId && args.workspaceId) {
       await managedWorkspace(ctx, args.accountId, args.workspaceId);
-      await (
-        await byeolDisk(
-          await workspaceNamespace(args.accountId, args.workspaceId),
-        )
-      ).create();
+      await create(args.accountId, args.workspaceId);
 
-      return 1;
+      return { done: 1, failed: [] };
     }
     const result = await ctx.runQuery(internal.workspace.configs.listIdsPage, {
       paginationOpts: {
@@ -70,20 +85,24 @@ export const start = internalAction({
         cursor: args.cursor ?? null,
       },
     });
-    let started = 0;
-    for (const { accountId, workspaceId, managed } of result.page) {
-      if (!managed) continue;
-      await (
-        await byeolDisk(await workspaceNamespace(accountId, workspaceId))
-      ).create();
-      started++;
-    }
+    const run = await eachDisk(
+      result.page
+        .filter(({ managed }): boolean => managed)
+        .map(({ accountId, workspaceId }) => ({
+          name: workspaceId,
+          run: async (): Promise<boolean> => {
+            await create(accountId, workspaceId);
+
+            return true;
+          },
+        })),
+    );
     if (!result.isDone)
       await ctx.scheduler.runAfter(0, internal.workspace.legacyImport.start, {
         cursor: result.continueCursor,
       });
 
-    return started;
+    return run;
   },
 });
 
@@ -182,18 +201,40 @@ export const deleteSource = internalAction({
 // Byeol keeps import keys in memory and STS keys last an hour: every unfinished copy gets new ones.
 export const refreshKeys = internalAction({
   args: {},
-  returns: v.number(),
-  handler: async (): Promise<number> => {
-    if (!process.env.LEGACY_WORKSPACE_BUCKET) return 0;
+  returns: importRun,
+  handler: async (): Promise<ImportRun> => {
+    if (!process.env.LEGACY_WORKSPACE_BUCKET) return { done: 0, failed: [] };
     const server = byeolServer();
     const { disks } = await listByeolDisks(server);
-    let refreshed = 0;
-    for (const id of disks.filter((disk) => workspaceDiskBase(disk) !== null))
-      if (await new ByeolDisk(server, id).refreshImport()) refreshed++;
 
-    return refreshed;
+    return await eachDisk(
+      disks
+        .filter((disk) => workspaceDiskBase(disk) !== null)
+        .map((id) => ({
+          name: id,
+          run: () => new ByeolDisk(server, id).refreshImport(),
+        })),
+    );
   },
 });
+
+// One disk that fails, say with an unreadable old object, must not keep the others from importing.
+async function eachDisk(
+  disks: { name: string; run: () => Promise<boolean> }[],
+): Promise<ImportRun> {
+  const result: ImportRun = { done: 0, failed: [] };
+  for (const { name, run } of disks) {
+    try {
+      if (await run()) result.done++;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.warn(`legacy import of ${name} failed: ${reason}`);
+      result.failed.push({ name: name, reason: reason });
+    }
+  }
+
+  return result;
+}
 
 async function managedWorkspace(
   ctx: ActionCtx,
@@ -235,10 +276,10 @@ async function workspaceDisks(
 ): Promise<ByeolDisk[]> {
   await managedWorkspace(ctx, accountId, workspaceId);
   const server = byeolServer();
-  const { disks } = await listByeolDisks(server);
+  const namespace = await workspaceNamespace(accountId, workspaceId);
+  const { disks } = await listByeolDisks(server, namespace);
 
-  return workspaceDiskIds(
-    await workspaceNamespace(accountId, workspaceId),
-    disks,
-  ).map((id) => new ByeolDisk(server, id));
+  return workspaceDiskIds(namespace, disks).map(
+    (id) => new ByeolDisk(server, id),
+  );
 }

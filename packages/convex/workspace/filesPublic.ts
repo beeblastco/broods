@@ -18,6 +18,7 @@ import {
   type WorkspaceCheckpoints,
   type WorkspaceRestore,
 } from "../model/workspaceCheckpoints";
+import { diskLimits } from "../model/diskLimits";
 import {
   deleteWorkspacePath,
   listWorkspaceFiles,
@@ -36,6 +37,7 @@ const fileEntry = v.object({
   path: v.string(),
   name: v.string(),
   isFolder: v.boolean(),
+  isolated: v.optional(v.literal(true)),
   sizeBytes: v.optional(v.number()),
   updatedAt: v.optional(v.string()),
 });
@@ -65,11 +67,16 @@ export const checkpointChanges = action({
           v.literal("added"),
           v.literal("changed"),
           v.literal("removed"),
+          v.literal("renamed"),
         ),
+        from: v.optional(v.string()),
         kind: v.union(
           v.literal("file"),
           v.literal("dir"),
           v.literal("symlink"),
+          v.literal("fifo"),
+          v.literal("socket"),
+          v.literal("whiteout"),
         ),
       }),
     ),
@@ -154,13 +161,18 @@ export const shareLink = action({
   },
 });
 
+/** The shared files, with the files of the `isolated` folders named; the others are only named. */
 export const list = action({
-  args: { projectId: v.id("projects"), workspaceId: v.string() },
+  args: {
+    projectId: v.id("projects"),
+    workspaceId: v.string(),
+    isolated: v.array(v.string()),
+  },
   returns: v.array(fileEntry),
   handler: async (ctx, args): Promise<WorkspaceFileEntry[]> => {
     const workspace = await resolveWorkspace(ctx, args);
 
-    return await listWorkspaceFiles(workspace);
+    return await listWorkspaceFiles(workspace, { isolated: args.isolated });
   },
 });
 
@@ -276,7 +288,7 @@ async function findWorkspace(
     );
   }
 
-  return workspace;
+  return { ...workspace, limits: diskLimits(ctx, workspace.accountId) };
 }
 
 async function requireActionUser(ctx: ActionCtx): Promise<AuthUser> {

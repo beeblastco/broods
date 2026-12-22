@@ -746,6 +746,8 @@ export const workspaceConfigsFields = {
   managedBy: managedByValidator,
   // Set while the workspace is in the trash: its disks are in Byeol's and it reads as gone.
   deletedAt: v.optional(v.number()),
+  // How many disks went to Byeol's trash with it, so a restore knows when none came back.
+  trashedDisks: v.optional(v.number()),
   createdAt: v.number(),
   updatedAt: v.number(),
 };

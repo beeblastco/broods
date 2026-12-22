@@ -520,17 +520,14 @@ function workspaceConfigFromConvex(
     workspaceId: doc._id,
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
-    // An own bucket's keys are minted or read per workspace, so its storage names the owner.
-    config:
-      config.storage?.bucket && config.storage.auth
-        ? {
-            ...config,
-            storage: {
-              ...config.storage,
-              owner: { accountId: doc.accountId, workspaceId: doc._id },
-            },
-          }
-        : config,
+    // An own bucket's keys are minted per workspace, and a managed disk's limits are its account's.
+    config: {
+      ...config,
+      storage: {
+        ...config.storage,
+        owner: { accountId: doc.accountId, workspaceId: doc._id },
+      },
+    },
     createdAt: new Date(doc.createdAt).toISOString(),
     updatedAt: new Date(doc.updatedAt).toISOString(),
   };

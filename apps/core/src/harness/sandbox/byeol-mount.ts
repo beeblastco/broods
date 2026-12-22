@@ -125,11 +125,7 @@ export async function byeolDiskToken(
     );
   const disk = await workspaceDisk(storage, namespace, attribution);
   // Idempotent, and never cached: the disk may have been destroyed since the last command.
-  if (!storage?.bucket)
-    await disk.create(
-      isolatedFolder(namespace),
-      await workspaceDiskLimits(attribution?.accountId),
-    );
+  if (!storage?.bucket) await disk.create();
   const now = Math.floor(Date.now() / 1000);
 
   return {
@@ -422,7 +418,10 @@ export async function workspaceDisk(
   namespace: string,
   attribution?: S3MountAttribution,
 ): Promise<ByeolDisk> {
-  if (!storage?.bucket) return await byeolDisk(namespace);
+  if (!storage?.bucket)
+    return await byeolDisk(namespace, undefined, () =>
+      workspaceDiskLimits(attribution?.accountId ?? storage?.owner?.accountId),
+    );
   const disk = await byeolDisk(namespace, async (self): Promise<void> => {
     const entry = plainDisks.get(plainDiskKey(self.id, storage));
     await renewKeys(entry, self, storage, namespace, attribution, true);

@@ -5,6 +5,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { randomToken, sha256Hex } from "./accountSecrets";
+import { diskLimits } from "./diskLimits";
 import { assumeScopedS3Credentials, platformBucketKeys } from "./aws";
 import {
   ByeolFileTooLargeError,
@@ -16,6 +17,7 @@ import {
   isolatedFolders,
   undeleteByeolWorkspace,
   type ByeolDisk,
+  type ByeolLimits,
   type ByeolFile,
   type ByeolPlainStore,
 } from "./byeol";
@@ -41,6 +43,8 @@ export interface WorkspaceFileEntry {
   path: string;
   name: string;
   isFolder: boolean;
+  /** An isolated agent's or user's folder: a disk of its own. */
+  isolated?: true;
   sizeBytes?: number;
   updatedAt?: string;
 }
@@ -51,6 +55,16 @@ export interface WorkspaceFsRef {
   storage?: WorkspaceStorageConfig;
   /** Set by withStorageAccess on an own-bucket workspace. */
   plain?: ByeolPlainStore;
+  /** What a managed disk made for it may hold (`diskLimits`). */
+  limits?: ByeolLimits;
+}
+
+export interface ListOptions {
+  /**
+   * Isolated agents' and users' folders to list the files of. Unset lists every one's; a folder
+   * left out is only named, so nothing is asked of its disk.
+   */
+  isolated?: readonly string[];
 }
 
 export async function deleteWorkspacePath(
@@ -77,26 +91,47 @@ export function filesystemBucketName(): string {
 // had before every isolated namespace became its own disk.
 export async function listWorkspaceFiles(
   ref: WorkspaceFsRef,
+  options: ListOptions = {},
 ): Promise<WorkspaceFileEntry[]> {
-  const entries = (await (await workspaceDisk(ref)).list()).map(fileEntry);
-  const seen = new Set(entries.map((entry): string => entry.path));
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
-  for (const label of await isolatedFolders(byeolServer(), namespace)) {
-    const folder = label.replace(/\/$/, "");
-    const disk = await isolatedDisk(ref, namespace, folder);
-    if (!disk) continue;
+  const disk = await workspaceDisk(ref);
+  const [shared, labels] = await Promise.all([
+    disk.list(),
+    isolatedFolders(byeolServer(), namespace),
+  ]);
+  const folders = labels.map((label): string => label.replace(/\/$/, ""));
+  const listed = await Promise.all(
+    folders
+      .filter((folder) => options.isolated?.includes(folder) ?? true)
+      .map(async (folder): Promise<WorkspaceFileEntry[]> =>
+        (
+          (await (await isolatedDisk(ref, namespace, folder))?.list()) ?? []
+        ).map((file) => fileEntry({ ...file, path: `${folder}/${file.path}` })),
+      ),
+  );
+  // A path in an isolated folder is read from that folder's disk, so only that one lists it.
+  const entries = new Map(
+    shared
+      .filter((file) => !folders.some((it) => file.path.startsWith(`${it}/`)))
+      .map((file) => [file.path, fileEntry(file)]),
+  );
+  for (const folder of folders) {
     const parts = folder.split("/");
     for (let depth = 1; depth <= parts.length; depth++) {
       const path = parts.slice(0, depth).join("/");
-      if (seen.has(path)) continue;
-      seen.add(path);
-      entries.push({ path: path, name: parts[depth - 1]!, isFolder: true });
+      entries.set(path, {
+        ...(entries.get(path) ?? {
+          path: path,
+          name: parts[depth - 1]!,
+          isFolder: true,
+        }),
+        ...(path === folder ? { isolated: true } : {}),
+      });
     }
-    for (const file of await disk.list())
-      entries.push(fileEntry({ ...file, path: `${folder}/${file.path}` }));
   }
+  for (const entry of listed.flat()) entries.set(entry.path, entry);
 
-  return entries;
+  return [...entries.values()];
 }
 
 // Byeol keeps the disks in its trash for 7 days unless `purge`; a plain disk's files stay in the
@@ -191,7 +226,8 @@ export async function withStorageAccess<Ref extends WorkspaceFsRef>(
   ref: Ref,
 ): Promise<Ref> {
   const storage = ref.storage;
-  if (!storage?.bucket) return ref;
+  if (!storage?.bucket)
+    return { ...ref, limits: diskLimits(ctx, ref.accountId) };
   const auth = workspaceStorageOwnAuth(storage);
   if (!auth) throw new Error("Workspace storage has no credentials of its own");
   const prefix = normalizeWorkspacePrefix(storage.prefix);
@@ -234,6 +270,7 @@ export async function workspaceDisk(ref: WorkspaceFsRef): Promise<ByeolDisk> {
           await self.attachPlain(plain);
         }
       : undefined,
+    ref.limits,
   );
   if (plain) await disk.attachPlain(plain);
 
@@ -326,6 +363,7 @@ async function isolatedDisk(
           await self.attachPlain(plain, false);
         }
       : undefined,
+    ref.limits,
   );
   if (plain) return (await disk.attachPlain(plain, false)) ? disk : null;
 

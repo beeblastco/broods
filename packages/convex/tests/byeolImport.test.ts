@@ -51,8 +51,14 @@ afterEach(() => {
 });
 
 test("a managed disk's first create imports its namespace's old prefix with platform keys", async () => {
-  const disk = new ByeolDisk(SERVER, "fs-new", undefined, "fs-new");
-  await disk.create(undefined, { bytes: 10 });
+  const disk = new ByeolDisk(
+    SERVER,
+    "fs-new",
+    undefined,
+    "fs-new",
+    async () => ({ bytes: 10 }),
+  );
+  await disk.create();
 
   expect(calls.map((call) => `${call.method} ${call.route}`)).toEqual([
     "GET ",

@@ -3,7 +3,11 @@
 import { v, type Infer } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
 import { internal } from "../_generated/api";
-import { internalMutation, internalQuery } from "../_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  type QueryCtx,
+} from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { loadValuesForAccount } from "../account/envVars";
 import { ACCOUNT_ENV_REF_PATTERN } from "../model/envRefs";
@@ -194,12 +198,16 @@ export const listStorageRuleViolations = internalQuery({
   },
 });
 
+// In a project's stage the row is marked `api`: a canvas save deletes a stage's workspaces that
+// no node shows and nothing else manages.
 export const create = internalMutation({
   args: {
     accountId: v.id("accounts"),
     name: v.string(),
     description: v.optional(v.string()),
     config: v.any(),
+    projectId: v.optional(v.id("projects")),
+    stageId: v.optional(v.id("stages")),
   },
   returns: v.id("workspaceConfigs"),
   handler: async (ctx, args): Promise<Id<"workspaceConfigs">> => {
@@ -207,11 +215,23 @@ export const create = internalMutation({
     if (!account) {
       throw new Error(`Account not found: ${args.accountId}`);
     }
+    if (args.stageId && (await liveInStage(ctx, args.stageId, args.name)))
+      throw new ClientError(
+        `A workspace named ${args.name} exists in this stage; pick another name`,
+        "conflict",
+      );
 
     const now = Date.now();
 
     return await ctx.db.insert("workspaceConfigs", {
       accountId: args.accountId,
+      ...(args.projectId && args.stageId
+        ? {
+            projectId: args.projectId,
+            stageId: args.stageId,
+            managedBy: "api" as const,
+          }
+        : {}),
       name: args.name,
       description: args.description,
       config: args.config,
@@ -290,14 +310,22 @@ export const remove = internalMutation({
 
 // Into the trash for as long as Byeol keeps its disks; the row goes for good after that.
 export const trash = internalMutation({
-  args: { accountId: v.id("accounts"), workspaceId: v.id("workspaceConfigs") },
+  args: {
+    accountId: v.id("accounts"),
+    workspaceId: v.id("workspaceConfigs"),
+    disks: v.number(),
+  },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const doc = await ctx.db.get(args.workspaceId);
     if (!doc || doc.accountId !== args.accountId || doc.deletedAt !== undefined)
       throw new ClientError("Workspace not found", "not_found");
     const now = Date.now();
-    await ctx.db.patch(args.workspaceId, { deletedAt: now, updatedAt: now });
+    await ctx.db.patch(args.workspaceId, {
+      deletedAt: now,
+      trashedDisks: args.disks,
+      updatedAt: now,
+    });
     await ctx.scheduler.runAfter(
       WORKSPACE_TRASH_MS,
       internal.workspace.configs.expireTrashed,
@@ -316,13 +344,7 @@ export const untrash = internalMutation({
     const doc = await ctx.db.get(args.workspaceId);
     if (!doc || doc.accountId !== args.accountId || doc.deletedAt === undefined)
       throw new ClientError("Workspace is not in the trash", "not_found");
-    const taken = await ctx.db
-      .query("workspaceConfigs")
-      .withIndex("by_stageId_and_name", (q) =>
-        q.eq("stageId", doc.stageId).eq("name", doc.name),
-      )
-      .filter((q) => q.eq(q.field("deletedAt"), undefined))
-      .first();
+    const taken = await liveInStage(ctx, doc.stageId, doc.name);
     if (taken && taken.accountId === doc.accountId)
       throw new ClientError(
         `A workspace named ${doc.name} exists: rename it, then restore this one`,
@@ -330,6 +352,7 @@ export const untrash = internalMutation({
       );
     await ctx.db.patch(args.workspaceId, {
       deletedAt: undefined,
+      trashedDisks: undefined,
       updatedAt: Date.now(),
     });
 
@@ -440,6 +463,20 @@ export const bucketCredentials = internalMutation({
     }
   },
 });
+
+async function liveInStage(
+  ctx: Pick<QueryCtx, "db">,
+  stageId: Id<"stages"> | undefined,
+  name: string,
+): Promise<Doc<"workspaceConfigs"> | null> {
+  return await ctx.db
+    .query("workspaceConfigs")
+    .withIndex("by_stageId_and_name", (q) =>
+      q.eq("stageId", stageId).eq("name", name),
+    )
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
+    .first();
+}
 
 // A row that breaks the storage rule reads as not managed, so nothing makes it a managed disk.
 function managedStorage(config: unknown): boolean {

@@ -1,4 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const CLI = new URL("../src/cli/index.ts", import.meta.url).pathname;
 
@@ -324,6 +333,52 @@ test("--verbose traces requests without the download token, --quiet drops notice
   expect(verbose.stderr).not.toContain("x.txt");
   expect(quiet.stdout).toContain("Left it alone");
   expect(quiet.stderr).toBe("");
+});
+
+test("Ctrl-C on workspace mount waits for byeol to stop, then drops the token file and revokes the token", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+  const scratch = mkdtempSync(join(tmpdir(), "cli-mount-"));
+  const byeol = join(scratch, "byeol");
+  writeFileSync(
+    byeol,
+    `#!/bin/sh\necho "$@" > ${scratch}/args\ntrap 'sleep 0.3; echo shipped > ${scratch}/shipped; exit 0' TERM INT\nwhile :; do sleep 0.05; done\n`,
+    { mode: 0o755 },
+  );
+  const dir = join(scratch, "docs");
+  try {
+    const proc = Bun.spawn({
+      cmd: [
+        process.execPath,
+        CLI,
+        "workspace",
+        "mount",
+        "docs",
+        dir,
+        "--byeol",
+        byeol,
+      ],
+      stdout: "ignore",
+      stderr: "ignore",
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: process.env.HOME ?? "",
+        BROODS_TOKEN: "tok",
+        BROODS_BASE_URL: baseUrl,
+      },
+    });
+    while (!existsSync(join(scratch, "args"))) await Bun.sleep(20);
+    expect(readFileSync(join(scratch, "args"), "utf8")).toContain(
+      "--no-writeback-cache",
+    );
+    proc.kill("SIGINT");
+
+    expect(await proc.exited).toBe(0);
+    expect(existsSync(join(scratch, "shipped"))).toBe(true);
+    expect(existsSync(`${dir}.token`)).toBe(false);
+    expect(JSON.stringify(calls)).toContain("mount-tokens/mt_1");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 test("bash completion offers commands, then the command's verbs", async (): Promise<void> => {

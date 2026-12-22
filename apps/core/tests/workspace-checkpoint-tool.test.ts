@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
 import workspaceCheckpointToolSet from "../src/harness/tools/workspace-checkpoint.tool.ts";
-import { AUTOMATIC_CHECKPOINTS_KEPT } from "@broods/convex/model/byeol";
+import {
+  AUTOMATIC_CHECKPOINTS_KEPT,
+  byeolDiskId,
+} from "@broods/convex/model/byeol";
 import { takeTurnCheckpoints } from "../src/harness/workspace-checkpoints.ts";
 
 const seen: string[] = [];
@@ -60,11 +63,13 @@ function workspace(
   };
 }
 
-it("the tool checkpoints the shared disk of an isolated namespace, and refuses a bad name", async () => {
+it("the tool checkpoints the disk an isolated run writes and names its folder, and refuses a bad name", async () => {
   seen.length = 0;
+  const isolated = `fs-a/agent/fs-${"b".repeat(40)}`;
   const tools = workspaceCheckpointToolSet([
-    workspace("notes", "fs-a/agent/fs-b", { tool: true }),
+    workspace("notes", isolated, { tool: true }),
   ]);
+  const disk = await byeolDiskId(isolated);
   const run = (input: { name?: string }): Promise<string> =>
     (
       tools.workspace_checkpoint as unknown as {
@@ -73,11 +78,11 @@ it("the tool checkpoints the shared disk of an isolated namespace, and refuses a
     ).execute(input);
 
   expect(await run({ name: "before-merge" })).toBe(
-    "Checkpointed workspace notes as before-merge.",
+    `Checkpointed workspace notes (folder agent/fs-${"b".repeat(40)}) as before-merge.`,
   );
   expect(await run({})).toMatch(/as agent-\d{8}-\d{6}-[0-9a-f]{6}\.$/);
   await expect(run({ name: "head" })).rejects.toThrow("are not head");
-  expect(seen[0]).toBe("/v1/disks/fs-a/snapshots before-merge");
+  expect(seen[0]).toBe(`/v1/disks/${disk}/snapshots before-merge`);
   expect(seen).toHaveLength(2);
 });
 

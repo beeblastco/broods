@@ -27,10 +27,10 @@ const ATTACHMENT_STORE_ROOT = "attachments/";
 const workspaceDisks = v.object({
   workspaceId: v.id("workspaceConfigs"),
   projectId: v.optional(v.id("projects")),
-  diskIds: v.array(v.string()),
+  bytes: v.number(),
 });
 
-// Byeol lists its disks once for the run; each account gets only the disks of its workspaces.
+// Byeol answers what every disk holds once for the run; each account gets its workspaces' bytes.
 export const snapshotAll = internalAction({
   args: {},
   returns: v.null(),
@@ -38,7 +38,7 @@ export const snapshotAll = internalAction({
     // One timestamp for all: an action that runs after midnight bills the snapshot's month.
     const snapshotAt = Date.now();
     // Only once a workspace needs it: a deployment with none may have no Byeol server.
-    let disks: Map<string, string[]> | undefined;
+    let held: Map<string, number> | undefined;
     let cursor: string | null = null;
     let isDone = false;
     while (!isDone) {
@@ -52,15 +52,13 @@ export const snapshotAll = internalAction({
       for (const accountId of result.page) {
         const workspaces: Infer<typeof workspaceDisks>[] = [];
         for (const workspace of await billedWorkspaces(ctx, accountId)) {
-          disks ??= disksByNamespace(
-            (await listByeolDisks(byeolServer())).disks,
-          );
+          held ??= await bytesByNamespace();
           workspaces.push({
             ...workspace,
-            diskIds:
-              disks.get(
+            bytes:
+              held.get(
                 await workspaceNamespace(accountId, workspace.workspaceId),
-              ) ?? [],
+              ) ?? 0,
           });
         }
         await ctx.scheduler.runAfter(
@@ -112,10 +110,7 @@ export const snapshotAccount = internalAction({
       workspaceId: Id<"workspaceConfigs">;
       storageGbMonths: number;
     }[] = [];
-    for (const { projectId, workspaceId, diskIds } of args.workspaces) {
-      let held = 0;
-      for (const id of diskIds)
-        held += (await new ByeolDisk(byeolServer(), id).bytes()) ?? 0;
+    for (const { projectId, workspaceId, bytes: held } of args.workspaces) {
       bytes += held;
       if (projectId) {
         projectBytes.set(projectId, (projectBytes.get(projectId) ?? 0) + held);
@@ -170,14 +165,20 @@ async function billedWorkspaces(
   return workspaces;
 }
 
-function disksByNamespace(diskIds: readonly string[]): Map<string, string[]> {
-  const grouped = new Map<string, string[]>();
-  for (const id of diskIds) {
+// One listing for all; only a disk Byeol never measured is asked on its own.
+async function bytesByNamespace(): Promise<Map<string, number>> {
+  const server = byeolServer();
+  const { disks, usage } = await listByeolDisks(server, "", true);
+  const held = new Map<string, number>();
+  for (const id of disks) {
     const base = workspaceDiskBase(id);
-    if (base) grouped.set(base, [...(grouped.get(base) ?? []), id]);
+    if (!base) continue;
+    const bytes =
+      usage[id]?.bytes ?? (await new ByeolDisk(server, id).bytes()) ?? 0;
+    held.set(base, (held.get(base) ?? 0) + bytes);
   }
 
-  return grouped;
+  return held;
 }
 
 async function prefixBytes(bucket: string, prefix: string): Promise<number> {

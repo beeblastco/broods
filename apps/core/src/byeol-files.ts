@@ -84,8 +84,12 @@ export async function handleByeolFilesRequest(
   if (path !== null) query.set("path", path);
   if (mode !== null && FILE_MODES.has(mode)) query.set("mode", mode);
   if (ifVersion !== null) query.set("if_version", ifVersion);
-  for (const flag of ["append", "create"])
+  for (const flag of ["append", "create", "recursive"])
     if (url.searchParams.get(flag) === "1") query.set(flag, "1");
+  for (const name of ["limit", "cursor"]) {
+    const value = url.searchParams.get(name);
+    if (value !== null) query.set(name, value);
+  }
   const server = byeolServer();
   const range = request.headers.get("range");
   const contentType = request.headers.get("content-type");

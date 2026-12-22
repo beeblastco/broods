@@ -54,6 +54,12 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
             { path: "src", change: "changed", kind: "dir" },
             { path: "src/rank.ts", change: "added", kind: "file" },
             { path: "notes/old.md", change: "removed", kind: "file" },
+            {
+              path: "docs",
+              change: "renamed",
+              from: "manual",
+              kind: "dir",
+            },
           ],
           truncated: false,
         });
@@ -136,15 +142,18 @@ test("changes prints A, M and D per file and passes --to", async (): Promise<voi
     "before-merge",
     "--to",
     "v2",
+    "--folder",
+    "agent/fs-1",
   ]);
 
   expect(result.exitCode).toBe(0);
   expect(result.stdout.trim().split("\n")).toEqual([
     "A src/rank.ts",
     "D notes/old.md",
+    "R manual -> docs",
   ]);
   expect(calls).toContain(
-    "GET /v1/workspaces/ws_docs/checkpoints/before-merge/changes?to=v2",
+    "GET /v1/workspaces/ws_docs/checkpoints/before-merge/changes?to=v2&folder=agent%2Ffs-1",
   );
 });
 

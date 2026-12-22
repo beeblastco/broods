@@ -5,7 +5,6 @@ import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { nonEmptyString, parseInput } from "@broods/convex/model/inputSchema";
 import { byeolDisk } from "@broods/convex/model/byeol";
 import { z } from "zod/mini";
-import { workspaceDiskLimits } from "./harness/plan-limits.ts";
 import {
   mintByeolToken,
   workspaceDisk,
@@ -111,8 +110,7 @@ async function mint(
     workspaceNamespace(keys.accountId, keys.workspaceId),
     { accountId: keys.accountId },
   );
-  if (!storage?.bucket)
-    await disk.create(undefined, await workspaceDiskLimits(keys.accountId));
+  if (!storage?.bucket) await disk.create();
   const sub = `mt-${crypto.randomUUID()}`;
   const issuedAt = Math.floor(keys.now / 1000);
   const readOnly = input.readOnly === true;

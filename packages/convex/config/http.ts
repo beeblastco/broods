@@ -240,12 +240,19 @@ async function routeAccess(
     return { denial: null, readsPolicyReferences: true };
   }
   const resource = apiResourceForRoute(route);
+  // A fork writes its source's id but also makes a workspace beside it, which has no id yet.
+  const creates: ApiResource | null =
+    route.kind === "workspaceCheckpoints" && route.leaf === "fork"
+      ? { type: "workspaces" }
+      : null;
   if (auth.kind === "member") {
     const { policies } = auth;
     const scope = await resourceStageScope(ctx, accountId, resource);
 
     return {
-      denial: memberDenial(policies, method, resource, scope),
+      denial:
+        memberDenial(policies, method, resource, scope) ??
+        (creates && memberDenial(policies, method, creates, scope)),
       role: memberRolePrincipal(
         accountId,
         auth.cliLogin.authId,
@@ -265,11 +272,9 @@ async function routeAccess(
     : null;
 
   return {
-    denial: roleDenial(
-      principal,
-      method,
-      scope ? { ...resource, ...scope } : resource,
-    ),
+    denial:
+      roleDenial(principal, method, { ...resource, ...scope }) ??
+      (creates && roleDenial(principal, method, { ...creates, ...scope })),
     role: auth.role,
     readsPolicyReferences:
       roleDenial(principal, "GET", { type: "agents" }) === null &&

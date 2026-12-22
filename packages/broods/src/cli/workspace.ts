@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, resolve } from "node:path";
@@ -18,6 +18,7 @@ import {
 } from "./utils.ts";
 
 const LINK_SECONDS = 86_400;
+const MOUNT_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 export const WORKSPACE_VERBS = [
   "list",
@@ -76,7 +77,7 @@ Mount from anywhere (when the deployment lets mounts in from outside):
 Checkpoints:
   checkpoint list <workspace>            Checkpoints, newest first, and how many mounts write now
   checkpoint create <workspace> [name]   Checkpoint the files now (default name checkpoint-<UTC time>)
-  checkpoint changes <workspace> <name>  Paths added (A), changed (M) or deleted (D) since <name>
+  checkpoint changes <workspace> <name>  Paths added (A), changed (M), deleted (D) or renamed (R) since <name>
   checkpoint restore <workspace> <name>  Checkpoint the files now, then put them back as <name> holds them
   checkpoint delete <workspace> <name>   Delete a checkpoint
   fork <workspace> <checkpoint> [name]   A new workspace with the same config, its files as <checkpoint> holds them
@@ -92,6 +93,8 @@ Options:
                         with token create and mount, up to 24h (the default)
   --inline              With link: the browser shows the file instead of saving it
   --to <name>           With checkpoint changes: up to this checkpoint instead of now
+  --folder <path>       With checkpoint: an isolated agent's or user's folder (agent/fs-…), which has
+                        checkpoints of its own, instead of the shared files
   --purge               With delete: delete the files now instead of the 7-day trash
   --read-only           With token create and mount: the mount refuses writes (EROFS)
   --name <name>         With token create: what the token is listed as
@@ -218,12 +221,14 @@ async function checkpointCommand(args: string[]): Promise<void> {
   if (!needle) throw new Error(`Missing workspace.\n\n${WORKSPACE_HELP}`);
   const client = await accountClient(args);
   const workspaceId = await findWorkspaceId(client, needle);
+  const folder = optionValue(args, "--folder");
+  const scope = folder ? { folder: folder } : {};
   const json = hasFlag(args, "--json");
   const print = (value: unknown, line: string): void =>
     console.log(json ? JSON.stringify(value, null, 2) : line);
 
   if (subcommand === "list" || subcommand === "ls") {
-    const listed = await client.listWorkspaceCheckpoints(workspaceId);
+    const listed = await client.listWorkspaceCheckpoints(workspaceId, scope);
     const lines = listed.checkpoints.map(
       (checkpoint): string => `${checkpoint.createdAt}  ${checkpoint.name}`,
     );
@@ -241,6 +246,7 @@ async function checkpointCommand(args: string[]): Promise<void> {
     const checkpoint = await client.createWorkspaceCheckpoint(
       workspaceId,
       name,
+      scope,
     );
     print(checkpoint, `Created checkpoint ${checkpoint.name}`);
 
@@ -249,15 +255,25 @@ async function checkpointCommand(args: string[]): Promise<void> {
   if (!name) throw new Error(`Missing checkpoint name.\n\n${WORKSPACE_HELP}`);
   if (subcommand === "changes") {
     const to = optionValue(args, "--to");
-    const diff = await client.listWorkspaceChanges(
-      workspaceId,
-      name,
-      to ? { to: to } : {},
-    );
-    const letter = { added: "A", changed: "M", removed: "D" } as const;
+    const diff = await client.listWorkspaceChanges(workspaceId, name, {
+      ...scope,
+      ...(to ? { to: to } : {}),
+    });
+    const letter = {
+      added: "A",
+      changed: "M",
+      removed: "D",
+      renamed: "R",
+    } as const;
+    // A renamed folder is one entry for everything in it, so unlike a changed one it is news.
     const lines = diff.changes
-      .filter((entry): boolean => entry.kind !== "dir")
-      .map((entry): string => `${letter[entry.change]} ${entry.path}`);
+      .filter(
+        (entry): boolean => entry.kind !== "dir" || entry.change === "renamed",
+      )
+      .map(
+        (entry): string =>
+          `${letter[entry.change]} ${entry.from === undefined ? "" : `${entry.from} -> `}${entry.path}`,
+      );
     print(
       diff,
       [
@@ -278,7 +294,11 @@ async function checkpointCommand(args: string[]): Promise<void> {
       : `Delete checkpoint ${name}?`;
   if (!(await confirmed(args, question))) return;
   if (subcommand === "restore") {
-    const restored = await client.restoreWorkspaceCheckpoint(workspaceId, name);
+    const restored = await client.restoreWorkspaceCheckpoint(
+      workspaceId,
+      name,
+      scope,
+    );
     print(
       restored,
       `Restored ${restored.restored}. The files before it are checkpoint ${restored.savedAs}.`,
@@ -286,7 +306,11 @@ async function checkpointCommand(args: string[]): Promise<void> {
 
     return;
   }
-  const deleted = await client.deleteWorkspaceCheckpoint(workspaceId, name);
+  const deleted = await client.deleteWorkspaceCheckpoint(
+    workspaceId,
+    name,
+    scope,
+  );
   if (!deleted) throw new Error(`No checkpoint named ${name}.`);
   print({ deleted: deleted }, `Deleted checkpoint ${name}`);
 }
@@ -386,7 +410,9 @@ function printWorkspace(args: string[], workspace: AccountWorkspace): void {
       `created ${workspace.createdAt}, updated ${workspace.updatedAt}`,
       status
         ? `${status.bytes} bytes in ${status.inodes} entries, ${status.writers} writing now${status.pendingUploads ? `, ${status.pendingUploads} changes not in the bucket yet` : ""}`
-        : "nothing written yet",
+        : status === null
+          ? "nothing written yet"
+          : "no status: the deployment's file server does not answer",
       ...(status?.notMirroredCount
         ? [
             `${status.notMirroredCount} names stay on the disk, not in the bucket:`,
@@ -487,7 +513,8 @@ async function listWorkspaces(args: string[]): Promise<void> {
   );
 }
 
-// Runs `byeol mount` in the foreground with a fresh token, revoked again once the mount stops.
+// Runs `byeol mount` in the foreground with a fresh token, revoked again once the mount stops. A
+// Ctrl-C stops byeol, not this process, which cleans up once byeol shipped what it held.
 async function mountWorkspace(
   args: string[],
   client: BroodsAccountClient,
@@ -506,9 +533,14 @@ async function mountWorkspace(
   console.error(
     `Mounting at ${mountPath} until ${new Date(created.expiresAt).toISOString()}; stop with Ctrl-C or fusermount3 -u ${mountPath}`,
   );
+  let mount: ChildProcess | undefined;
+  const stop = (): void => {
+    mount?.kill("SIGTERM");
+  };
+  for (const signal of MOUNT_SIGNALS) process.on(signal, stop);
   try {
     process.exitCode = await new Promise<number>((done, fail): void => {
-      spawn(
+      mount = spawn(
         optionValue(args, "--byeol") ?? "byeol",
         [
           "mount",
@@ -534,6 +566,7 @@ async function mountWorkspace(
         .on("exit", (code): void => done(code ?? 1));
     });
   } finally {
+    for (const signal of MOUNT_SIGNALS) process.off(signal, stop);
     await rm(tokenFile, { force: true });
     await client
       .revokeWorkspaceMountToken(workspaceId, created.tokenId)

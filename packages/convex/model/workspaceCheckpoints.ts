@@ -4,7 +4,7 @@
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
-import { byeolDisk, type ByeolDisk } from "./byeol";
+import { byeolDisk, isolatedFolderCandidates, type ByeolDisk } from "./byeol";
 import { ClientError } from "./clientError";
 import type { WorkspaceFsRef } from "./workspaceFs";
 import { workspaceNamespace } from "./workspaceRules";
@@ -29,8 +29,10 @@ export interface WorkspaceCheckpoints {
 
 export interface WorkspaceChange {
   path: string;
-  change: "added" | "changed" | "removed";
-  kind: "file" | "dir" | "symlink";
+  change: "added" | "changed" | "removed" | "renamed";
+  /** Where a renamed path was before. */
+  from?: string;
+  kind: "file" | "dir" | "symlink" | "fifo" | "socket" | "whiteout";
 }
 
 export interface WorkspaceChanges {
@@ -46,8 +48,11 @@ export interface WorkspaceRestore {
 
 type CheckpointRef = Pick<
   WorkspaceFsRef,
-  "accountId" | "workspaceId" | "storage"
->;
+  "accountId" | "workspaceId" | "storage" | "limits"
+> & {
+  /** An isolated agent's or user's folder, whose disk has checkpoints of its own. */
+  folder?: string;
+};
 
 /** Paths changed since checkpoint `from`, up to checkpoint `to` or live. */
 export async function checkpointChanges(
@@ -65,6 +70,9 @@ export async function checkpointChanges(
     changes: diff.changes.map((entry): WorkspaceChange => ({
       path: entry.path.replace(/^\/+/, ""),
       change: entry.change,
+      ...(entry.from === undefined
+        ? {}
+        : { from: entry.from.replace(/^\/+/, "") }),
       kind: entry.kind,
     })),
     truncated: diff.truncated,
@@ -96,8 +104,9 @@ export function defaultCheckpointName(prefix: string, now: number): string {
 }
 
 /**
- * Forks a workspace from one of its checkpoints into a new workspace, with the same config,
- * whose disk is a Byeol branch at that checkpoint. A failed branch takes the new row back.
+ * Forks a workspace from one of its checkpoints into a new workspace in the same project and
+ * stage, with the same config, whose disk is a Byeol branch at that checkpoint. A failed branch
+ * takes the new row back. The caller must be allowed to create a workspace there.
  */
 export async function forkWorkspace(
   ctx: ActionCtx,
@@ -119,10 +128,16 @@ export async function forkWorkspace(
       name: forkName?.trim() || `${source.name}-${name}`,
       ...(source.description ? { description: source.description } : {}),
       config: source.config,
+      ...(source.projectId && source.stageId
+        ? { projectId: source.projectId, stageId: source.stageId }
+        : {}),
     },
   );
   try {
-    await disk.branch(name, await workspaceNamespace(ref.accountId, forkId));
+    const branch = await workspaceNamespace(ref.accountId, forkId);
+    await disk.branch(name, branch);
+    // A branch starts with no limits.
+    await (await byeolDisk(branch, undefined, ref.limits)).create();
   } catch (error) {
     await ctx.runMutation(internal.workspace.configs.remove, {
       accountId: ref.accountId,
@@ -198,8 +213,19 @@ async function checkpointDisk(ref: CheckpointRef): Promise<ByeolDisk> {
   if (ref.storage?.bucket)
     throw new ClientError(CHECKPOINTS_UNAVAILABLE, "conflict");
 
+  const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
+  if (
+    ref.folder !== undefined &&
+    isolatedFolderCandidates(`${ref.folder}/-`)[0] !== ref.folder
+  )
+    throw new ClientError(
+      "folder must be an isolated agent's or user's folder, as the files list names it",
+    );
+
   return await byeolDisk(
-    await workspaceNamespace(ref.accountId, ref.workspaceId),
+    ref.folder === undefined ? namespace : `${namespace}/${ref.folder}`,
+    undefined,
+    ref.limits,
   );
 }
 

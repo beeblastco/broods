@@ -117,11 +117,20 @@ export function fakeByeol(disk: string, bearer: string): FakeByeol {
           { status: node ? 400 : 404 },
         );
 
+      const recursive = url.searchParams.get("recursive") === "1";
+      const listed = recursive
+        ? [...nodes.keys()]
+            .filter((key) => key.startsWith(path ? `${path}/` : ""))
+            .sort()
+        : children(path);
+
       return Response.json({
-        files: children(path).map((key) => {
+        ...(recursive ? { next_cursor: null } : {}),
+        files: listed.map((key) => {
           const child = nodes.get(key)!;
 
           return {
+            ...(recursive ? { path: `/${key}` } : {}),
             name: key.slice(key.lastIndexOf("/") + 1),
             kind: child.kind,
             mode: child.mode,
@@ -182,9 +191,12 @@ export function fakeByeol(disk: string, bearer: string): FakeByeol {
     }
     if (!node) return Response.json({ error: "missing" }, { status: 404 });
     if (request.method === "DELETE") {
-      if (node.kind === "dir" && children(path).length > 0)
+      const below = [...nodes.keys()].filter((key) =>
+        key.startsWith(`${path}/`),
+      );
+      if (below.length > 0 && url.searchParams.get("recursive") !== "1")
         return Response.json({ error: "directory not empty" }, { status: 409 });
-      nodes.delete(path);
+      for (const key of [path, ...below]) nodes.delete(key);
 
       return Response.json({ seq: 1 });
     }

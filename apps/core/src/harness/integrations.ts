@@ -1808,11 +1808,12 @@ async function cleanupChannelPartitions(options: {
       options.accountId,
       [namespace],
     );
-    // A plain disk's files are objects in the customer's bucket: delete them, then the disk.
+    // A plain disk's files are objects in the customer's bucket: delete them, then the disk. A
+    // purge, as a conversation that opens again gets an empty disk and not one in the trash.
     const disk = await workspaceDisk(record.config.storage, namespace);
-    for (const file of await disk.list())
-      if (!file.path.includes("/")) deleted += await disk.remove(file.path);
-    await disk.destroy();
+    for (const entry of await disk.entries())
+      deleted += await disk.remove(entry.path);
+    await disk.destroy({ purge: true });
   }
 
   logInfo("Channel workspace scoped cleanup completed", {

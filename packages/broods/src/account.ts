@@ -120,7 +120,10 @@ export interface AccountWorkspace {
   updatedAt: string;
   /** Set on a workspace in the trash. */
   deletedAt?: string;
-  /** On `getWorkspace` only: the disk now, or null before anything wrote it. */
+  /**
+   * On `getWorkspace` only: the disk now, null before anything wrote it, and unset while the
+   * deployment's file server does not answer.
+   */
   status?: WorkspaceStatus | null;
 }
 
@@ -130,6 +133,8 @@ export interface WorkspaceFileEntry {
   path: string;
   name: string;
   isFolder: boolean;
+  /** An isolated agent's or user's folder, with checkpoints of its own. */
+  isolated?: true;
   sizeBytes?: number;
   updatedAt?: string;
 }
@@ -189,8 +194,16 @@ export interface WorkspaceCheckpoints {
 
 export interface WorkspaceChange {
   path: string;
-  change: "added" | "changed" | "removed";
-  kind: "file" | "dir" | "symlink";
+  change: "added" | "changed" | "removed" | "renamed";
+  /** Where a renamed path was before. */
+  from?: string;
+  kind: "file" | "dir" | "symlink" | "fifo" | "socket" | "whiteout";
+}
+
+/** Whose checkpoints: an isolated folder has its own, apart from the shared files. */
+export interface WorkspaceCheckpointScope {
+  /** The folder as the files list names it, `agent/fs-…`; unset for the shared files. */
+  folder?: string;
 }
 
 export interface WorkspaceChanges {
@@ -1615,8 +1628,9 @@ export class BroodsAccountClient {
 
   async listWorkspaceCheckpoints(
     workspaceId: string,
+    options: WorkspaceCheckpointScope = {},
   ): Promise<WorkspaceCheckpoints> {
-    const path = checkpointsPath(workspaceId);
+    const path = `${checkpointsPath(workspaceId)}${checkpointQuery(options)}`;
     const result = await this.request<WorkspaceCheckpoints>("GET", path);
     if (!result)
       throw new BroodsAccountApiError("GET", path, 404, "Workspace not found");
@@ -1628,8 +1642,9 @@ export class BroodsAccountClient {
   async createWorkspaceCheckpoint(
     workspaceId: string,
     name?: string,
+    options: WorkspaceCheckpointScope = {},
   ): Promise<WorkspaceCheckpoint> {
-    const path = checkpointsPath(workspaceId);
+    const path = `${checkpointsPath(workspaceId)}${checkpointQuery(options)}`;
     const result = await this.request<{ checkpoint: WorkspaceCheckpoint }>(
       "POST",
       path,
@@ -1644,18 +1659,20 @@ export class BroodsAccountClient {
   async deleteWorkspaceCheckpoint(
     workspaceId: string,
     name: string,
+    options: WorkspaceCheckpointScope = {},
   ): Promise<boolean> {
     const result = await this.request<{ deleted: boolean }>(
       "DELETE",
-      checkpointsPath(workspaceId, name),
+      `${checkpointsPath(workspaceId, name)}${checkpointQuery(options)}`,
     );
 
     return result?.deleted ?? false;
   }
 
   /**
-   * Forks a workspace from one of its checkpoints into a new workspace with the same config,
-   * whose files start as the checkpoint holds them and then change on their own.
+   * Forks a workspace from one of its checkpoints into a new workspace in the same project and
+   * stage with the same config, whose files start as the checkpoint holds them and then change on
+   * their own. Needs the right to create a workspace there.
    */
   async forkWorkspaceCheckpoint(
     workspaceId: string,
@@ -1683,8 +1700,9 @@ export class BroodsAccountClient {
   async restoreWorkspaceCheckpoint(
     workspaceId: string,
     name: string,
+    options: WorkspaceCheckpointScope = {},
   ): Promise<WorkspaceRestore> {
-    const path = checkpointsPath(workspaceId, name, "restore");
+    const path = `${checkpointsPath(workspaceId, name, "restore")}${checkpointQuery(options)}`;
     const result = await this.request<WorkspaceRestore>("POST", path);
     if (!result)
       throw new BroodsAccountApiError(
@@ -1701,11 +1719,9 @@ export class BroodsAccountClient {
   async listWorkspaceChanges(
     workspaceId: string,
     name: string,
-    options: { to?: string } = {},
+    options: WorkspaceCheckpointScope & { to?: string } = {},
   ): Promise<WorkspaceChanges> {
-    const query =
-      options.to === undefined ? "" : `?to=${encodeURIComponent(options.to)}`;
-    const path = `${checkpointsPath(workspaceId, name, "changes")}${query}`;
+    const path = `${checkpointsPath(workspaceId, name, "changes")}${checkpointQuery(options)}`;
     const result = await this.request<WorkspaceChanges>("GET", path);
     if (!result)
       throw new BroodsAccountApiError("GET", path, 404, "Checkpoint not found");
@@ -2318,6 +2334,14 @@ async function observabilityClient(): Promise<
   typeof import("./observability-client.ts")
 > {
   return await import("./observability-client.ts");
+}
+
+function checkpointQuery(options: { folder?: string; to?: string }): string {
+  const query = new URLSearchParams();
+  if (options.to !== undefined) query.set("to", options.to);
+  if (options.folder !== undefined) query.set("folder", options.folder);
+
+  return query.size > 0 ? `?${query.toString()}` : "";
 }
 
 function checkpointsPath(
