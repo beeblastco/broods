@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Page, WebSocketRoute } from "@playwright/test";
 import type {
   ObservabilityLogEntry,
   ObservabilityClientMessage,
@@ -24,10 +24,12 @@ export async function answerObservabilitySocket(
     /** The first lookup by id gets no answer. */
     stallLookup?: boolean;
   },
-): Promise<void> {
+): Promise<(span: ObservabilitySpanRow) => void> {
+  const sockets: WebSocketRoute[] = [];
   let stalled = streams.stallLookup ?? false;
   await page.clock.setFixedTime(NOW_MS);
   await page.routeWebSocket(/\/observability\/ws$/, (socket) => {
+    sockets.push(socket);
     socket.onMessage((raw) => {
       const message = JSON.parse(String(raw)) as ObservabilityClientMessage;
       if (message.type === "fetchTrace") {
@@ -84,4 +86,11 @@ export async function answerObservabilitySocket(
       );
     });
   });
+
+  // Sends one live span to every open socket.
+  return (span): void => {
+    for (const socket of sockets) {
+      socket.send(JSON.stringify({ type: "span", entry: span }));
+    }
+  };
 }

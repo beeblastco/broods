@@ -64,6 +64,8 @@ export function ObservabilityPageStandIn({
                   projectSlug="gallery"
                   stageSlug="dev"
                   apiKey="gallery-viewing-key"
+                  revealKey="gallery-viewing-key"
+                  canReveal
                   agentNames={AGENT_NAMES}
                   agents={GALLERY_AGENTS}
                 />
