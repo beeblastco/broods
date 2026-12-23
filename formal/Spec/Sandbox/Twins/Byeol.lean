@@ -180,8 +180,8 @@ def reach (call : Json) : Prog Json := do
   | .threw error _ => Prog.fail error
   | .pending => Prog.unsupported "an answer that never came"
 
-/-- `settled`: a 2xx passes; a conflict with a message, a busy disk and a file over the API's cap
-are client errors; anything else names the action and status. -/
+/-- `settled`: a 2xx passes; a conflict or a bad request with a message, a busy disk, a bucket out of
+reach and a file over the API's cap are client errors; anything else names the action and status. -/
 def settled (call : Json) : Prog Json := do
   let response := Twin.callArg call 0
   let action := str (Twin.callArg call 1)
@@ -207,6 +207,10 @@ def settled (call : Json) : Prog Json := do
     return ← Prog.fail (← Prog.effect "new ClientError" [.str text, .str "forbidden"])
   if code == 409 && truthy message then
     return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "conflict"])
+  if code == 400 && truthy message then
+    return ← Prog.fail (← Prog.effect "new ClientError" [message])
+  if (code == 408 || code == 502) && truthy message then
+    return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "service_unavailable"])
   if code == 503 then
     return ← Prog.fail (← Prog.effect "new ClientError"
       [.str "The workspace is busy: a sandbox mount is still sharing its writes, or its bucket cannot be reached. Retry in a few seconds",

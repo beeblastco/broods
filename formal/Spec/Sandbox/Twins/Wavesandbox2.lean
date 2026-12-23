@@ -298,7 +298,8 @@ private def isFatalSandboxSetupError (call : Json) : Json :=
 private def toolError (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
   let fatal ← Prog.effect "isFatalSandboxSetupError" [value]
-  Prog.throwError "Error" (if truthy fatal then "Sandbox setup failed: " ++ str value else str value)
+  if truthy fatal then return ← Prog.throwError "Error" ("Sandbox setup failed: " ++ str value)
+  Prog.throwError "Error" (str (← Prog.effect "withFullNote" [value]))
 
 private def sandboxForNamespace (call : Json) : Json :=
   let found := (items (field (Twin.callArg call 0) "workspaces")).find? fun entry =>
