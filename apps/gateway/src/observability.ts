@@ -1012,9 +1012,13 @@ function fetchTempoTrace(
     const oldest = tempoTraces.keys().next().value;
     if (oldest !== undefined) tempoTraces.delete(oldest);
   }
-  rows.catch((): void => {
+  const forget = (): void => {
     if (tempoTraces.get(traceId)?.rows === rows) tempoTraces.delete(traceId);
-  });
+  };
+  // A run still going has no trace yet: caching its absence would hide it once it ends.
+  rows.then((found): void => {
+    if (found.length === 0) forget();
+  }, forget);
 
   return rows;
 }

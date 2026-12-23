@@ -681,6 +681,7 @@ export function TracingPanel({
     error,
     refresh,
     fetchTrace,
+    lookup,
     hasOlder,
     loadOlder,
     newCount,
@@ -854,7 +855,10 @@ export function TracingPanel({
   // A ?trace= focuses once (focusedRef), so a later filter edit is not re-fought.
   const focusedRef = useRef<string | null>(null);
   const fetchedRef = useRef<string | null>(null);
-  const [missingTrace, setMissingTrace] = useState<string | null>(null);
+  const [missingTrace, setMissingTrace] = useState<{
+    traceId: string;
+    error: string | null;
+  } | null>(null);
   const [prevFocusTraceId, setPrevFocusTraceId] = useState(focusTraceId);
   if (focusTraceId !== prevFocusTraceId) {
     setPrevFocusTraceId(focusTraceId);
@@ -886,14 +890,20 @@ export function TracingPanel({
       }
       // Only once the backfill settled, so the two answers cannot race; marked as asked only
       // if the socket sent it.
-      if (history === "loading" || history === "none") return;
+      if (history === "loading" || history === "none" || lookup.loading) return;
+      // A run still going is only in the live rows held back from the list.
+      if (pending.some((span) => span.traceId === focusTraceId)) {
+        showNew();
+
+        return;
+      }
       if (fetchedRef.current !== focusKey) {
         if (fetchTrace(focusTraceId)) fetchedRef.current = focusKey;
 
         return;
       }
       focusedRef.current = focusKey;
-      setMissingTrace(focusTraceId);
+      setMissingTrace({ traceId: focusTraceId, error: lookup.error });
       void setFocusTraceId(null);
 
       return;
@@ -922,6 +932,9 @@ export function TracingPanel({
     visibleCount,
     history,
     fetchTrace,
+    lookup,
+    pending,
+    showNew,
     now,
     setFilter,
     setRange,
@@ -1111,7 +1124,7 @@ export function TracingPanel({
           Show {newCount} new runs
         </Button>
       )}
-      {error && !missingTrace && history === "failed" && entries.length > 0 && (
+      {error && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
@@ -1121,8 +1134,10 @@ export function TracingPanel({
         {missingTrace && (
           <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-destructive">
             <span className="min-w-0 flex-1 font-mono wrap-anywhere">
-              Trace {missingTrace} is not available
-              {error ? `: ${error}` : " in this stage's history."}
+              Trace {missingTrace.traceId} is not available
+              {missingTrace.error
+                ? `: ${missingTrace.error}`
+                : " in this stage's history."}
             </span>
             <button
               type="button"
@@ -1158,7 +1173,7 @@ export function TracingPanel({
           onSelect={pickTask}
           onToggleStack={toggleStack}
           emptyMessage={
-            taskWaiting
+            taskWaiting || lookup.loading
               ? "Looking for this run…"
               : entries.length === 0 || end.shownHistory === "loading"
                 ? emptyStreamMessage(end.shownHistory, error, "traces")
@@ -1208,6 +1223,7 @@ export function TracingPanel({
             />
           )}
           {!selectedGroup &&
+            !lookup.loading &&
             entries.length === 0 &&
             end.shownHistory === "loaded" &&
             (timeWindow && timeWindow.to < now ? (

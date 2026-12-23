@@ -13,6 +13,7 @@ import {
 const TASKS = 60;
 const TARGET_TASK = 50;
 const OLD_TASK = 200;
+const LIVE_TASK = 300;
 
 test.beforeEach(async ({ page }) => {
   await answerObservabilitySocket(page, {
@@ -78,14 +79,39 @@ test("a link to a run older than the default hour opens that run", async ({
   await expect(page.getByText("is not available")).toHaveCount(0);
 });
 
-test("a link to a trace the stage does not have says so once", async ({
+test("a link to a run still going opens it from the live rows", async ({
   page,
 }) => {
-  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(999)}`);
+  await answerObservabilitySocket(page, {
+    traces: spanRows(),
+    live: [{ ...spanRow(LIVE_TASK, NOW_MS - 5_000), status: "running" }],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(LIVE_TASK)}`);
 
-  await expect(page.getByText("is not available")).toBeVisible();
-  await expect(page.getByText(TRACE_NOT_FOUND)).toHaveCount(1);
+  await expect(page.locator(`#task-${traceId(LIVE_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.getByText("is not available")).toHaveCount(0);
 });
+
+for (const [listed, traces] of [
+  ["a full", spanRows()],
+  ["an empty", []],
+] as const) {
+  test(`a link to a trace the stage does not have says so once over ${listed} list`, async ({
+    page,
+  }) => {
+    await answerObservabilitySocket(page, { traces: [...traces] });
+    await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(999)}`);
+
+    await expect(page.getByText("is not available")).toBeVisible();
+    await expect(page.getByText(TRACE_NOT_FOUND)).toHaveCount(1);
+
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.getByText(TRACE_NOT_FOUND)).toHaveCount(0);
+  });
+}
 
 test("a log line the search hides drops its strip marker and panel", async ({
   page,

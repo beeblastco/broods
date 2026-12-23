@@ -15,6 +15,8 @@ export async function answerObservabilitySocket(
     traces?: ObservabilitySpanRow[];
     /** Outside the listed history: only a fetch by trace id answers with them. */
     byId?: ObservabilitySpanRow[];
+    /** Runs still going: only the live relay carries them. */
+    live?: ObservabilitySpanRow[];
   },
 ): Promise<void> {
   await page.clock.setFixedTime(NOW_MS);
@@ -36,6 +38,11 @@ export async function answerObservabilitySocket(
       }
       if (message.type !== "subscribe") return;
       socket.send(JSON.stringify({ type: "ready" }));
+      if (message.stream === "traces") {
+        for (const entry of streams.live ?? []) {
+          socket.send(JSON.stringify({ type: "span", entry: entry }));
+        }
+      }
       socket.send(
         JSON.stringify({
           type: "backfill",

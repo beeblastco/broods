@@ -2137,6 +2137,49 @@ test("a fetched trace only leaves the gateway when it belongs to the socket's st
   }
 });
 
+test("a trace that was not stored yet is found once its run ends", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const { socket, sent } = observabilitySocket();
+  const traceId = "6bf92f3577b34da6a3ce929d0e0e4736";
+  let stored = false;
+  globalThis.fetch = (async (): Promise<Response> =>
+    stored
+      ? json({
+          batches: [
+            tempoBatch({
+              traceId: traceId,
+              spanId: "root-1",
+              accountId: "acct-1",
+            }),
+          ],
+        })
+      : new Response("", { status: 404 })) as unknown as typeof fetch;
+  const lookup = async (): Promise<unknown> => {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "fetchTrace", traceId: traceId }),
+      async (): Promise<never> => {
+        throw new Error("fetchTrace never touches NATS");
+      },
+    );
+
+    return sent.at(-1);
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    expect(await lookup()).toMatchObject({ entries: [] });
+    stored = true;
+    expect(await lookup()).toMatchObject({ entries: [{ traceId: traceId }] });
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("fetchTempoBackfill shares trace lookups across backfills", async () => {
   const originalFetch = globalThis.fetch;
   // Two tabs open Tracing at once, then one reconnects: each trace still reaches Tempo once.

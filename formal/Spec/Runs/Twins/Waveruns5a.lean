@@ -300,6 +300,8 @@ private def startChannelWorker (event scope session turnEvents generation : Json
         return Twin.undefinedJson
       | some (label, _) => Prog.unsupported s!"callback {label}"
   | .threw error _ =>
+    let failedAt ← Prog.effect "Date.now"
+    let _ ← Prog.effect "recordFailedTurn" [session, failedAt, error]
     let message := errorMessageOr error "Failed to start channel turn"
     let _ ← Prog.effect "settleFailedIngressAndDrain" [session, .str message, anon]
     Prog.fail error
@@ -360,6 +362,8 @@ def admitChannelMessage (call : Json) : Prog Json := do
           ("channelName", channelName),
           ("conversationKey", conversationKey),
           ("eventId", eventId)]]
+  let intake := if truthy (field event "endpointId")
+    then field (Twin.observabilityContext call) "traceId" else Twin.undefinedJson
   let runId ← Prog.effect "createRunId"
   let principalChain ← Prog.effect "channelPrincipalChain" [identity, channelName]
   let accepted ← Prog.attempt "acceptIngress"
@@ -378,7 +382,8 @@ def admitChannelMessage (call : Json) : Prog Json := do
           ("channelTarget", channelTarget),
           ("principalChain", principalChain)]]
   let startsRun := match accepted with
-    | .ok admission => field admission "outcome" == .str "owner"
+    | .ok admission =>
+      field admission "outcome" == .str "owner" && !truthy command && !undef intake
     | _ => false
   let _ ← Prog.effect "recordInboundBytes" [field ingested "inbound", .bool startsRun]
   let admission ← match accepted with
@@ -410,7 +415,7 @@ def admitChannelMessage (call : Json) : Prog Json := do
   let generation := field admission "ownerGeneration"
   if undef generation then
     return ← Prog.throwError "Error" "Channel admission did not return an owner generation"
-  let context := Twin.observabilityContext call
+  let traceId ← if nullish intake then Prog.effect "mintTraceId" else pure intake
   let chain ← Prog.effect "channelPrincipalChain" [identity, channelName]
   let principal ← Prog.effect "runPrincipal" [event, chain]
   let session ← Prog.effect "new Session"
@@ -426,7 +431,7 @@ def admitChannelMessage (call : Json) : Prog Json := do
           ("stageSlug", field event "stageSlug"),
           ("ownerGeneration", generation),
           ("channelActions", field event "channel"),
-          ("intakeTraceId", field context "traceId"),
+          ("intakeTraceId", traceId),
           ("principal", principal)]]
   startChannelWorker event scope session (field ingested "turnEvents") generation
 
