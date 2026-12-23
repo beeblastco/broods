@@ -19,7 +19,7 @@ const bash: HarnessShellExecutor = {
     const run = Bun.spawnSync(["bash", "-c", command]);
 
     return {
-      exitCode: run.exitCode,
+      exitCode: run.exitCode ?? 1,
       stdout: run.stdout.toString(),
       stderr: run.stderr.toString(),
     };

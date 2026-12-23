@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { stripTrailingSlashes } from "../../apps/core/src/shared/paths.ts";
 import { METHODS, ROUTERS, resolveRouter } from "../../apps/edge/src/routes.ts";
 import { oracleRuns, oracleSeed } from "./oracle-options.ts";
@@ -69,13 +69,13 @@ const requestArb = fc
     path: `${innerEmpty === null ? path : doubleSlash(path, innerEmpty)}${"/".repeat(trailing)}`,
   }));
 
-test("resolveRouter agrees with the Lean model's route on generated requests", () => {
+test("resolveRouter agrees with the Lean model's route on generated requests", async (): Promise<void> => {
   if (!existsSync(ORACLE)) {
     throw new Error(
       `missing ${ORACLE}: run \`lake build gateway-oracle\` in verification/`,
     );
   }
-  const requests = fc.sample(requestArb, {
+  const requests = await fc.sample(requestArb, {
     seed: oracleSeed(),
     numRuns: oracleRuns(),
   });

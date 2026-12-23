@@ -33,12 +33,12 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@ai-sdk/harness": "1.0.210",
+    "@ai-sdk/harness": "1.0.211",
     "@ai-sdk/provider-utils": "5.0.93"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
-    "typescript": "^7.0.2"
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=22"
