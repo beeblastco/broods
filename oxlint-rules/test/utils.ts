@@ -5,7 +5,7 @@ import { dirname, join, posix } from "node:path";
 
 const repoRoot = join(import.meta.dir, "..", "..");
 const oxlintBin = join(repoRoot, "node_modules", ".bin", "oxlint");
-const pluginPath = join(repoRoot, "oxlint-plugin-broods", "index.ts");
+const pluginPath = join(repoRoot, "oxlint-rules", "index.ts");
 
 interface OxlintReport {
   readonly diagnostics: ReadonlyArray<{
