@@ -7,13 +7,6 @@ import {
   type GuardedFetchOptions,
 } from "../harness/isolate/runner/pinned-fetch.mjs";
 
-declare global {
-  // Bun 1.4 reads it (`false` = no 300s idle timer); @types/bun 1.3.14 does not declare it.
-  interface BunFetchRequestInit {
-    timeout?: number | boolean;
-  }
-}
-
 const PUBLIC_HOST_TTL_MS = 30_000;
 const PUBLIC_HOSTS_MAX = 1_024;
 

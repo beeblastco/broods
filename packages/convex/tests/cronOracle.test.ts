@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import cronsComponent from "@convex-dev/crons/test";
 import { convexTest } from "convex-test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { expect, test } from "vitest";
 import {
   oracleRuns,
@@ -46,12 +46,11 @@ test("the cron mutations agree with the Lean model's run on generated write orde
     );
   }
   // Each case runs real mutations, so it takes a tenth of the pure oracles' runs.
-  const cases = fc
-    .sample(fc.array(opArb, { maxLength: 8 }), {
-      seed: oracleSeed(),
-      numRuns: Math.ceil(oracleRuns() / 10),
-    })
-    .map(modelSteps);
+  const samples = await fc.sample(fc.array(opArb, { maxLength: 8 }), {
+    seed: oracleSeed(),
+    numRuns: Math.ceil(oracleRuns() / 10),
+  });
+  const cases = samples.map(modelSteps);
   const oracle = spawnSync(ORACLE, {
     input: cases.map((steps) => `${steps.join(" ")}\n`).join(""),
     encoding: "utf8",
