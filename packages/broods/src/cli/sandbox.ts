@@ -7,8 +7,10 @@ import {
   confirmed,
   printResult,
   positionalArgs,
+  wantsJson,
 } from "./utils.ts";
 
+// `add` is here for completion; index.ts routes it to its own command.
 export const SANDBOX_VERBS = [
   "add",
   "list",
@@ -40,7 +42,7 @@ Persistent reservations (--key is the reservation key, like an agent's conversat
   terminate <sandbox> --key <key>        Drop it and its state
   snapshot <sandbox> <name> --key <key>  Save it as an image this provider's sandboxes can pin
 
-These verbs print JSON when stdout is not a terminal.
+Every verb but add prints JSON when stdout is not a terminal.
 
 Options:
   --agent <name>        With add: the dashboard-built agent to connect it to
@@ -52,6 +54,8 @@ Options:
 ${GLOBAL_OPTIONS}`;
 
 export async function sandboxCommand(args: string[]): Promise<void> {
+  // Throws on a bad --output before any verb changes something.
+  wantsJson(args);
   const [verb, needle, name] = positionalArgs(args);
   if (verb === undefined) {
     console.log(SANDBOX_HELP);

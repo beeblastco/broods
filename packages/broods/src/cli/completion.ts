@@ -41,19 +41,23 @@ export function completionScript(
 
 function bashScript(commands: string, withVerbs: [string, string][]): string {
   return `_broods() {
-  local cur="\${COMP_WORDS[COMP_CWORD]}" verbs=""
+  local cur="\${COMP_WORDS[COMP_CWORD]}" verbs="" word
+  local -a before=()
   if [[ "$cur" == -* ]]; then
     COMPREPLY=($(compgen -W "${FLAGS.join(" ")}" -- "$cur"))
     return
   fi
-  if [[ $COMP_CWORD -eq 1 ]]; then
+  for word in "\${COMP_WORDS[@]:1:COMP_CWORD-1}"; do
+    [[ "$word" == --quiet || "$word" == --verbose ]] || before+=("$word")
+  done
+  if [[ \${#before[@]} -eq 0 ]]; then
     COMPREPLY=($(compgen -W "${commands}" -- "$cur"))
     return
   fi
-  case "\${COMP_WORDS[1]}" in
+  case "\${before[0]}" in
 ${withVerbs.map(([command, list]): string => `    ${command}) verbs="${list}" ;;`).join("\n")}
   esac
-  if [[ $COMP_CWORD -eq 2 && -n "$verbs" ]]; then
+  if [[ \${#before[@]} -eq 1 && -n "$verbs" ]]; then
     COMPREPLY=($(compgen -W "$verbs" -- "$cur"))
   fi
 }
@@ -63,11 +67,10 @@ complete -o default -F _broods broods
 
 function fishScript(commands: string, withVerbs: [string, string][]): string {
   return [
-    "complete -c broods -f",
-    `complete -c broods -n __fish_use_subcommand -a "${commands}"`,
+    `complete -c broods -n __fish_use_subcommand -f -a "${commands}"`,
     ...withVerbs.map(
       ([command, list]): string =>
-        `complete -c broods -n "__fish_seen_subcommand_from ${command}" -a "${list}"`,
+        `complete -c broods -n "__fish_seen_subcommand_from ${command}; and not __fish_seen_subcommand_from ${list}" -f -a "${list}"`,
     ),
     ...FLAGS.map(
       (flag): string => `complete -c broods -l ${flag.replace(/^--/, "")}`,
@@ -83,19 +86,20 @@ function isShell(shell: string | undefined): shell is CompletionShell {
 function zshScript(commands: string, withVerbs: [string, string][]): string {
   return `#compdef broods
 _broods() {
-  local -a verbs
+  local -a verbs before
   if [[ $PREFIX == -* ]]; then
     compadd -- ${FLAGS.join(" ")}
     return
   fi
-  if (( CURRENT == 2 )); then
+  before=(\${words[2,CURRENT-1]:#--(quiet|verbose)})
+  if (( $#before == 0 )); then
     compadd -- ${commands}
     return
   fi
-  case $words[2] in
+  case $before[1] in
 ${withVerbs.map(([command, list]): string => `    ${command}) verbs=(${list}) ;;`).join("\n")}
   esac
-  if (( CURRENT == 3 && $#verbs > 0 )); then
+  if (( $#before == 1 && $#verbs > 0 )); then
     compadd -a verbs
   else
     _files

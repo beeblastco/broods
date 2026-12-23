@@ -48,7 +48,7 @@ Options take their value as the next argument or inline, so `--stage staging` an
 
 Every command marks its output the same way. `✔` marks a completed change, `!` a warning and `✖` an error. Errors go to stderr and exit with code 1.
 
-The `workspace` and `sandbox` verbs print JSON when stdout is not a terminal, so `broods workspace list | jq` works without a flag. `--output text` or `--output json` forces one or the other. Every other command prints text unless you pass `--json`, so scripts that read its text keep working.
+The `workspace` and `sandbox` verbs print JSON when stdout is not a terminal, so `broods workspace list | jq` works without a flag. `--output text` or `--output json` forces one or the other. `workspace cat` always writes the file's own bytes, and `sandbox add` prints text. Every other command prints text unless you pass `--json`, so scripts that read its text keep working.
 
 ## Where a command acts
 
@@ -455,7 +455,7 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now       |
 | `relist`      | Lists a workspace's own bucket now instead of at its next 5-minute listing, and prints its status with the names that stay on one side                                       |
-| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the file's own name                                                 |
+| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the local file's name; stdin needs a full path                      |
 | `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                  |
 | `cat`         | Writes the file's bytes to stdout                                                                                                                                            |
 | `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file |

@@ -308,6 +308,31 @@ test("workspace trash lists deleted ones and undelete restores by id", async ():
   expect(calls).toContain("GET /v1/workspaces?deleted=1");
 });
 
+test("a bad --output is refused before anything changes", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const created = await runCli(baseUrl, [
+    "workspace",
+    "create",
+    "notes",
+    "--output",
+    "yaml",
+  ]);
+  const suspended = await runCli(baseUrl, [
+    "sandbox",
+    "suspend",
+    "box",
+    "--key",
+    "conv-1",
+    "--output",
+    "yaml",
+  ]);
+
+  expect(created.stderr).toContain("--output takes json or text");
+  expect(suspended.stderr).toContain("--output takes json or text");
+  expect(calls).toEqual([]);
+});
+
 test("--verbose traces requests without the download token, --quiet drops notices", async (): Promise<void> => {
   const { baseUrl } = serveBackend();
   await runCli(baseUrl, ["workspace", "put", "docs", "x.txt"], "secret");

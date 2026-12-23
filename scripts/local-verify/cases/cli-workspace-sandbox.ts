@@ -28,13 +28,18 @@ export async function cliWorkspaceSandbox(
   const name = `cli-${context.runId}`;
 
   const created = broods(["workspace", "create", name]);
+  assertStep(
+    "workspace create exits cleanly",
+    created.status === 0,
+    created.stderr,
+  );
   const { workspaceId } = JSON.parse(created.stdout) as {
     workspaceId: string;
   };
   assertStep(
     "workspace create prints the new workspace as JSON when piped",
-    created.status === 0 && workspaceId.length > 0,
-    created.stderr,
+    workspaceId.length > 0,
+    created.stdout,
   );
 
   const put = broods(["workspace", "put", name, "cli/hello.txt"], TEXT);
@@ -57,12 +62,17 @@ export async function cliWorkspaceSandbox(
   const listed = broods(["workspace", "ls", name, "--output", "text"]);
   const sandboxes = broods(["sandbox", "list"]);
   assertStep(
+    "ls and sandbox list exit cleanly",
+    listed.status === 0 && sandboxes.status === 0,
+    `${listed.stderr} ${sandboxes.stderr}`,
+  );
+  assertStep(
     "ls lists the file and sandbox list answers JSON",
     listed.stdout.includes("cli/hello.txt") &&
       Array.isArray(
         (JSON.parse(sandboxes.stdout) as { sandboxes: unknown }).sandboxes,
       ),
-    `${listed.stderr} ${sandboxes.stderr}`,
+    `${listed.stdout} ${sandboxes.stdout}`,
   );
 
   const deleted = broods(["workspace", "delete", name, "--yes", "--purge"]);

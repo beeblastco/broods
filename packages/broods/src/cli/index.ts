@@ -1862,7 +1862,7 @@ async function streamDevLogs(
     }
   } catch (error) {
     if (!signal.aborted) {
-      console.error(
+      printError(
         `live logs: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
@@ -2378,7 +2378,13 @@ function runSyncChild(args: string[], env: NodeJS.ProcessEnv): Promise<void> {
     const entryPoint = process.argv[1] ?? "";
     const child = spawn(
       process.execPath,
-      [entryPoint, "dev", "--once", ...args],
+      [
+        entryPoint,
+        "dev",
+        "--once",
+        ...process.argv.filter((arg): boolean => GLOBAL_FLAGS.has(arg)),
+        ...args,
+      ],
       {
         stdio: "inherit",
         env: env,
@@ -2770,7 +2776,7 @@ async function envCommand(args: string[]): Promise<void> {
   if (isGet) {
     const value = await client.getEnv(manifest.project, manifest.stage, name!);
     if (value === null) {
-      console.error(`${name} is not set for ${target}`);
+      printError(`${name} is not set for ${target}`);
       process.exitCode = 1;
 
       return;
@@ -2950,7 +2956,7 @@ async function streamLogs(args: string[]): Promise<void> {
     }
   } catch (error) {
     if (!controller.signal.aborted) {
-      console.error(error instanceof Error ? error.message : String(error));
+      printError(error instanceof Error ? error.message : String(error));
       process.exitCode = 1;
     }
   } finally {
@@ -3028,7 +3034,7 @@ async function machine(args: string[]): Promise<void> {
       signal: controller.signal,
     });
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    printError(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   } finally {
     process.off("SIGINT", onStop);
@@ -3053,7 +3059,7 @@ async function reportLocalService(
     baseUrl,
   );
   if (!notice) return false;
-  console.error(notice);
+  printError(notice);
   process.exitCode = 1;
 
   return true;
@@ -3168,7 +3174,7 @@ async function machineDoctor(request: boolean): Promise<void> {
       process.exitCode = 1;
     }
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    printError(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
 }
@@ -3226,7 +3232,7 @@ async function logs(args: string[]): Promise<void> {
     }
   } catch (error) {
     if (!controller.signal.aborted) {
-      console.error(error instanceof Error ? error.message : String(error));
+      printError(error instanceof Error ? error.message : String(error));
       process.exitCode = 1;
     }
   } finally {

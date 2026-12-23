@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, openSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { USER_CONFIG_PATH } from "../config.ts";
 import packageJson from "../../package.json" with { type: "json" };
@@ -13,6 +13,7 @@ const CACHE_PATH = join(dirname(USER_CONFIG_PATH), "update-check.json");
 const SETTINGS_PATH = join(dirname(USER_CONFIG_PATH), "update.json");
 const AUTO_LOG_PATH = join(dirname(USER_CONFIG_PATH), "update.log");
 const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const BUN_GLOBAL_SEGMENT = `${sep}.bun${sep}install${sep}global${sep}`;
 const REGISTRY_URL = "https://registry.npmjs.org/broods/latest";
 const NODE_MODULES_SEGMENT = `${sep}node_modules${sep}`;
 // A version check never stalls a sync: past this the notice is just skipped.
@@ -54,12 +55,12 @@ export interface UpdateTarget {
 interface CachedCheck {
   checkedAt: number;
   latest: string;
+  /** Auto-update started this version, so a failing install is retried daily, not per command. */
+  attempted?: boolean;
 }
 
 interface UpdateSettings {
   automatic: boolean;
-  /** The last patch auto-update started, so a failing install is retried daily, not per command. */
-  attempted?: { version: string; at: number };
 }
 
 // A stable release beats its own prerelease: `broods@latest` takes you off an rc, never onto one.
@@ -100,6 +101,18 @@ export function isInstalledPackage(
   return self.includes(NODE_MODULES_SEGMENT);
 }
 
+// Only bun's and npm's own global folders, whatever the cwd: a project copy, npx's cache and
+// another manager's global store must never trigger an unattended `-g` install.
+export function isGlobalInstall(
+  self = fileURLToPath(import.meta.url),
+): boolean {
+  if (self.includes(BUN_GLOBAL_SEGMENT)) return true;
+  const root = self.slice(0, self.indexOf(NODE_MODULES_SEGMENT));
+  if (process.platform === "win32") return existsSync(join(root, "broods.cmd"));
+
+  return basename(root) === "lib" && !existsSync(join(root, "package.json"));
+}
+
 // The first `node_modules` in this module's path is the project root, even in pnpm's and bun's
 // isolated stores. From inside that root, update upgrades the dependency instead of putting a
 // second copy on the PATH. It stays on the running major: a new one can break the project.
@@ -115,7 +128,7 @@ export function updateTarget(
     projectRoot === null
       ? self.startsWith(`${cwd}${sep}`)
       : cwd === projectRoot || cwd.startsWith(`${projectRoot}${sep}`);
-  const bunGlobal = self.includes(`${sep}.bun${sep}install${sep}global${sep}`);
+  const bunGlobal = self.includes(BUN_GLOBAL_SEGMENT);
   const root = projectRoot ?? cwd;
   const manager: PackageManager = local
     ? lockfileManager(root)
@@ -147,23 +160,25 @@ export function updateTarget(
 // With auto-update on, a newer patch of the running minor installs once this command exits.
 export async function scheduleAutoUpdate(): Promise<void> {
   if (!isInstalledPackage()) return;
-  const settings = await readSettings();
-  if (!settings.automatic) return;
+  if (!(await readSettings()).automatic) return;
   const latest = await latestPublishedVersion();
   if (latest === null || !(await autoInstallable(latest))) return;
-  const { attempted } = settings;
-  if (
-    attempted?.version === latest &&
-    Date.now() - attempted.at < CACHE_MAX_AGE_MS
-  )
+  const check = await readCachedCheck();
+  if (check === null || check.attempted) return;
+  let log: number;
+  try {
+    await writeFile(
+      CACHE_PATH,
+      `${JSON.stringify({ ...check, attempted: true })}\n`,
+      "utf8",
+    );
+    log = openSync(AUTO_LOG_PATH, "a");
+  } catch {
+    // An unrecorded attempt would install again on every command.
     return;
-  await writeSettings({
-    ...settings,
-    attempted: { version: latest, at: Date.now() },
-  });
+  }
   const target = updateTarget(undefined, undefined, VERSION, "minor");
   process.once("exit", (): void => {
-    const log = openSync(AUTO_LOG_PATH, "a");
     spawn(target.command, target.args, {
       cwd: target.cwd,
       detached: true,
@@ -245,6 +260,7 @@ async function autoInstallable(latest: string): Promise<boolean> {
 
   return (
     (await readSettings()).automatic &&
+    isGlobalInstall() &&
     updateTarget().global &&
     !isPrerelease(latest) &&
     major === runningMajor &&
@@ -256,10 +272,8 @@ async function autoInstallable(latest: string): Promise<boolean> {
 async function autoSetting(value: string | undefined): Promise<void> {
   if (value !== undefined && value !== "on" && value !== "off")
     throw new Error(`broods update auto takes on or off, not ${value}`);
-  const settings = await readSettings();
-  if (value !== undefined)
-    await writeSettings({ ...settings, automatic: value === "on" });
-  const automatic = value === undefined ? settings.automatic : value === "on";
+  if (value !== undefined) await writeSettings({ automatic: value === "on" });
+  const { automatic } = await readSettings();
   console.log(
     automatic
       ? "Auto-update is on: new patches of a global install install themselves."
@@ -294,7 +308,11 @@ async function readCachedCheck(): Promise<CachedCheck | null> {
     if (typeof cached.latest !== "string") return null;
     if (typeof cached.checkedAt !== "number") return null;
 
-    return { checkedAt: cached.checkedAt, latest: cached.latest };
+    return {
+      checkedAt: cached.checkedAt,
+      latest: cached.latest,
+      attempted: cached.attempted === true,
+    };
   } catch {
     return null;
   }

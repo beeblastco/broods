@@ -36,7 +36,7 @@
   },
   "DevWatch": {
     "packages/broods/src/cli/dev-watch.ts": {
-      "watchSource": "5f2fbe6d48ce4f1e",
+      "watchSource": "27d6fd31e00b068c",
       "sourceSignature": "d6909e6f68af57f6",
       "collectSourceFiles": "64606eb34f438dfe"
     }
