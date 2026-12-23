@@ -1,5 +1,4 @@
 import Spec.Agent.Twins.Loop.Provider
-import Spec.Agent.Twins.Session.Prompts
 
 /-!
 Twins of how `session.ts`, `pruning.ts` and `compaction.ts` store, project and prune conversation
