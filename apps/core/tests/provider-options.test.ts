@@ -1,7 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { generateText } from "ai";
 import {
   cacheBreakpointFromProviderOptions,
+  modelSettingsFromModelConfig,
   providerOptionsFromModelConfig,
+  resolveConfiguredModel,
 } from "../src/harness/provider.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
 import {
@@ -27,6 +30,57 @@ async function requestBody(modelId: string): Promise<ChatRequest | undefined> {
 
   return bodies[0];
 }
+
+async function claudeRequestBody(
+  provider: "anthropic" | "bedrock",
+  modelId: string,
+): Promise<unknown> {
+  const config: AgentConfig = {
+    provider: { [provider]: { apiKey: "key", region: "us-east-1" } },
+    model: { provider: provider, modelId: modelId, reasoning: "none" },
+  };
+  const refused = Object.assign(
+    async (): Promise<Response> => Response.json({}, { status: 400 }),
+    { preconnect: fetch.preconnect },
+  );
+  const sent = spyOn(globalThis, "fetch").mockImplementation(refused);
+  try {
+    await generateText({
+      model: resolveConfiguredModel(config).model,
+      ...modelSettingsFromModelConfig(config),
+      prompt: "hi",
+    }).catch((): void => {});
+
+    const body = sent.mock.calls[0]?.[1]?.body;
+
+    return typeof body === "string" ? JSON.parse(body) : undefined;
+  } finally {
+    sent.mockRestore();
+  }
+}
+
+// Both refuse thinking off, and thinking replayed after core refreshes the system prompt.
+describe("Claude 5.6 requests", () => {
+  const thinking = {
+    thinking: {
+      type: "adaptive",
+      block_binding: { prefix_mismatch_behavior: "drop_block" },
+    },
+    output_config: { effort: "low" },
+  };
+
+  test.each(["claude-opus-5-6", "claude-sonnet-5-6"])(
+    "%s runs reasoning none at low effort and drops stale thinking",
+    async (modelId) => {
+      expect(await claudeRequestBody("anthropic", modelId)).toMatchObject(
+        thinking,
+      );
+      expect(
+        await claudeRequestBody("bedrock", `global.anthropic.${modelId}`),
+      ).toMatchObject({ additionalModelRequestFields: thinking });
+    },
+  );
+});
 
 describe("providerOptionsFromModelConfig", () => {
   test("defaults anthropic cacheControl to ephemeral", () => {
