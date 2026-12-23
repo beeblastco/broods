@@ -105,6 +105,7 @@ test("a step core did not answer for is asked again when reopened", async ({
   await expect(
     page.getByRole("button", { name: "Reveal error (logged)" }),
   ).toBeVisible();
+  await expect(page.getByText(OUTPUT)).toHaveCount(0);
 
   reply.status = 200;
   const row = page.getByRole("cell", { name: "2.0s" }).nth(1);
@@ -226,17 +227,6 @@ test("closing a tool row does not ask core again", async ({ page }) => {
   expect(asked).toHaveLength(2);
   await tool.click();
   await expect.poll(() => asked.length).toBe(3);
-});
-
-test("a refused step keeps its text hidden behind a click", async ({
-  page,
-}) => {
-  await openSensitiveStep(page, { status: 503 });
-
-  await expect(
-    page.getByRole("button", { name: "Reveal error (logged)" }),
-  ).toBeVisible();
-  await expect(page.getByText(OUTPUT)).toHaveCount(0);
 });
 
 test("streamer mode asks for a field only once it is clicked", async ({

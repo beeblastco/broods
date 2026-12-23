@@ -775,19 +775,12 @@ export function TracingPanel({
     },
     [streaming, canReveal, revealKey],
   );
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for what a live span adds
-  useEffect(() => {
-    if (viewedRef.current.size === 0) return;
-    for (const span of listed) {
-      if (viewedRef.current.has(spanKey(span))) reveal(span, false);
-    }
-  }, [listed, reveal]);
   const allGroups = useMemo(() => groupSpans(listed), [listed]);
   const groupByTrace = useMemo(() => {
     const byTrace = new Map<string, SpanGroup>();
     for (const group of allGroups) {
       for (const run of [group, ...group.subagents]) {
-        for (const traceId of runTraceIds(run)) byTrace.set(traceId, run);
+        for (const { traceId } of taskRuns(run)) byTrace.set(traceId, run);
       }
     }
 
@@ -883,19 +876,17 @@ export function TracingPanel({
 
     return visibleGroups[0] ?? null;
   }, [visibleGroups, anyStatusGroups, selectedTaskKey]);
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for the opened request
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for what a live span adds
   useEffect(() => {
-    if (!selectedGroup || spanKey(selectedGroup.root) !== selectedTaskKey) {
-      return;
-    }
     // A request that was resumed holds several runs, each sealed on its own.
-    for (const span of selectedGroup.spans) {
-      const isRun = isRootSpanKind(span.kind) && span.kind !== "subtask";
-      if (isRun || span === selectedGroup.root) {
-        reveal(span, false);
-      }
+    if (selectedGroup && spanKey(selectedGroup.root) === selectedTaskKey) {
+      for (const run of taskRuns(selectedGroup)) reveal(run, false);
     }
-  }, [selectedGroup, selectedTaskKey, reveal]);
+    if (viewedRef.current.size === 0) return;
+    for (const span of listed) {
+      if (viewedRef.current.has(spanKey(span))) reveal(span, false);
+    }
+  }, [listed, selectedGroup, selectedTaskKey, reveal]);
   const listRows = useMemo<ListRow[]>(
     () =>
       visibleGroups.flatMap((group): ListRow[] => [
@@ -1343,7 +1334,7 @@ export function groupSpans(spans: ObservabilitySpanRow[]): SpanGroup[] {
 
   const taskByTrace = new Map(
     tasks.flatMap((task) =>
-      runTraceIds(task).map((traceId): [string, SpanGroup] => [traceId, task]),
+      taskRuns(task).map(({ traceId }): [string, SpanGroup] => [traceId, task]),
     ),
   );
   const subagentByTrace = new Map(
@@ -1967,16 +1958,6 @@ function spanTokens(span: ObservabilitySpanRow): number | undefined {
   );
 }
 
-function runTraceIds(group: SpanGroup): string[] {
-  return group.spans
-    .filter(
-      (span) =>
-        span === group.root ||
-        (isRootSpanKind(span.kind) && span.kind !== "subtask"),
-    )
-    .map((span) => span.traceId);
-}
-
 // Null with no `status:` token (the All tab); undefined when tokens disagree or name an
 // unknown status.
 function statusOf(filter: string): SpanStatus | null | undefined {
@@ -2083,6 +2064,14 @@ function taskError(group: SpanGroup): string | null {
   return (
     (failed.findLast((span) => isRootSpanKind(span.kind)) ?? failed[0])
       ?.error ?? null
+  );
+}
+
+function taskRuns(group: SpanGroup): ObservabilitySpanRow[] {
+  return group.spans.filter(
+    (span) =>
+      span === group.root ||
+      (isRootSpanKind(span.kind) && span.kind !== "subtask"),
   );
 }
 
