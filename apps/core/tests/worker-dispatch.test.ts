@@ -1610,6 +1610,47 @@ describe("streamed runs", (): void => {
         ]);
       });
 
+      it("links a photo captioned with a command, since the photo makes it a run", async (): Promise<void> => {
+        const caption: ConversationIngressEvent[] = [
+          { role: "user", content: "/compact" },
+        ];
+        spyOn(sessions, "ingestChannelAttachments").mockResolvedValue({
+          inbound: { accountId: "acct_1", agentId: "agent_1", bytes: 1e9 },
+          events: caption,
+          turnEvents: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "/compact" },
+                { type: "image", image: "aGk=", mediaType: "image/png" },
+              ],
+            },
+          ],
+        });
+        const run = spyOn(
+          continuation,
+          "runAgentLoopUntilSubagentsIdle",
+        ).mockResolvedValue({
+          didFail: false,
+          failureText: null,
+          questions: [],
+        });
+
+        await receive({
+          ...channelMessage(1),
+          endpointId: intake.endpointId,
+          content: "/compact",
+          events: caption,
+        });
+        await drainWorkerQueue();
+        await flushUsage();
+
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(record.mock.calls[0]?.[2]).toMatchObject({
+          contributions: [{ traces: [{ traceId: intake.traceId }] }],
+        });
+      });
+
       it("counts an upload no run of its own will show, without a link", async (): Promise<void> => {
         const accept = spyOn(ingress, "acceptIngress");
         accept.mockResolvedValue({ outcome: "queued" });
