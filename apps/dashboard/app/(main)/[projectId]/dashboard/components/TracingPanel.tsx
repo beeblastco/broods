@@ -148,6 +148,8 @@ const PAGE_SIZE = 50;
 const WIDE_PANE_PX = 768;
 // Core answers a continue with a 202 at once; past this the request is treated as lost.
 const CONTINUE_TIMEOUT_MS = 30_000;
+// A reveal left unanswered this long counts as failed, so opening the step again retries it.
+const REVEAL_TIMEOUT_MS = 30_000;
 // Core exports spans in 5 s batches, so Tempo may not hold a run that just ended.
 const TASK_RETRY_MS = 10_000;
 
@@ -2630,6 +2632,7 @@ async function revealTexts(
     `${endpoint.httpBaseUrl}/v1/traces/${span.traceId}/reveal`,
     {
       method: "POST",
+      signal: AbortSignal.timeout(REVEAL_TIMEOUT_MS),
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",

@@ -23,6 +23,8 @@ interface RevealReply {
 interface OpenedTrace {
   // The fields each reveal call asked for, filled in as the page makes them.
   asked: string[][];
+  // The status of each reply the page got, so a test can wait for a failed one.
+  answered: number[];
   send: (span: ObservabilitySpanRow) => void;
 }
 
@@ -137,12 +139,13 @@ test("a step core did not answer for is asked again when reopened", async ({
   page,
 }) => {
   const reply = { status: 503 };
-  await openSensitiveStep(page, reply);
+  const { answered } = await openSensitiveStep(page, reply);
   await expect(
     page.getByRole("button", { name: "Reveal error (logged)" }),
   ).toBeVisible();
   await expect(page.getByText(OUTPUT)).toHaveCount(0);
 
+  await expect.poll(() => answered).toEqual([503, 503]);
   reply.status = 200;
   const row = page.getByRole("cell", { name: "2.0s" }).nth(1);
   await row.click();
@@ -170,7 +173,7 @@ test("a resumed request opens every run, and all of them again after a failed ca
     },
   };
   const reply = { status: 503 };
-  const { asked } = await openTrace(
+  const { asked, answered } = await openTrace(
     page,
     reply,
     [
@@ -187,6 +190,7 @@ test("a resumed request opens every run, and all of them again after a failed ca
   await expect
     .poll(() => asked.flat().toSorted())
     .toEqual(["task.input", "task.questions"]);
+  await expect.poll(() => answered).toEqual([503, 503]);
   reply.status = 200;
   await page.locator(`#task-${TRACE_ID}`).click();
   await expect(page.getByText(REQUEST).first()).toBeVisible();
@@ -294,14 +298,14 @@ test("a value core cannot open says so when asked", async ({ page }) => {
 });
 
 test("closing a tool row does not ask core again", async ({ page }) => {
-  const { asked } = await openTrace(page, { status: 503 });
+  const { asked, answered } = await openTrace(page, { status: 503 });
   const tool = page.getByRole("button", {
     name: "bank__get_balance",
     exact: true,
   });
 
   await tool.click();
-  await expect.poll(() => asked.length).toBe(2);
+  await expect.poll(() => answered.length).toBe(2);
   await tool.click();
   await expect(tool).toHaveAttribute("aria-expanded", "false");
   expect(asked).toHaveLength(2);
@@ -345,6 +349,7 @@ async function openTrace(
   traceId: string | null = TRACE_ID,
 ): Promise<OpenedTrace> {
   const asked: string[][] = [];
+  const answered: number[] = [];
   const send = await answerObservabilitySocket(page, { traces: traces });
   await page.route("**/v1/traces/*/reveal", async (route) => {
     const { spanId, sealed } = route.request().postDataJSON() as {
@@ -364,12 +369,13 @@ async function openTrace(
         ),
       },
     });
+    answered.push(reply.status);
   });
   await page.goto(
     `/ui-gallery?tab=tracing${traceId ? `&trace=${traceId}` : ""}`,
   );
 
-  return { asked: asked, send: send };
+  return { asked: asked, answered: answered, send: send };
 }
 
 function spanRows(): ObservabilitySpanRow[] {
