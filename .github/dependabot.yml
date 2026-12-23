@@ -123,6 +123,8 @@ updates:
         versions: [">=1.0.198"]
       - dependency-name: "@ai-sdk/policy-opa"
         versions: [">=2.0.7"]
+      - dependency-name: "@ai-sdk/provider-utils"
+        versions: [">5.0.93"]
       - dependency-name: "@ai-sdk/tui"
         versions: [">=1.0.198"]
       - dependency-name: "@ai-sdk/harness"
@@ -137,10 +139,10 @@ updates:
         versions: [">=1.0.214"]
       - dependency-name: "@ai-sdk/harness-pi"
         versions: [">=1.0.214"]
-      # From 2.18 create() can throw after the sandbox exists, which leaks it. Lift once
-      # daytona-executor.ts deletes that sandbox.
+      # From 2.15 create() can throw after the sandbox exists, which leaks it. Moves from 2.13.0 to
+      # latest in one step, once daytona-executor.ts deletes that sandbox.
       - dependency-name: "@daytona/sdk"
-        versions: [">=2.18.0"]
+        versions: [">2.13.0"]
       # rollup-plugin-dts takes rollup up to 4. Lift once its peer range accepts 5.
       - dependency-name: rollup
         update-types: ["version-update:semver-major"]
