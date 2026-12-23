@@ -88,6 +88,51 @@ test("a running step shows its output while it is open, and asks for nothing onc
   expect(asked).toHaveLength(3);
 });
 
+test("a tool row hidden by its collapsed step asks for nothing until it shows again", async ({
+  page,
+}) => {
+  const [root, tool] = spanRows();
+  const step: ObservabilitySpanRow = {
+    ...root,
+    spanId: "d".repeat(16),
+    parentSpanId: root.spanId,
+    name: "model.step",
+    kind: "model.step",
+    attributes: { "model.id": "gallery-model" },
+  };
+  const running: ObservabilitySpanRow = {
+    ...tool,
+    parentSpanId: step.spanId,
+    status: "running",
+    error: undefined,
+    attributes: { "tool.name": "bank__get_balance" },
+  };
+  const { asked, send } = await openTrace(page, { status: 200 }, [
+    { ...root, status: "running" },
+    step,
+    running,
+  ]);
+  const toolRow = page.getByRole("button", {
+    name: "bank__get_balance",
+    exact: true,
+  });
+  const stepToggle = page
+    .locator(`[data-span-key$="${step.spanId}"]`)
+    .getByRole("button")
+    .first();
+  await expect.poll(() => asked.length).toBe(1);
+  await toolRow.click();
+  await stepToggle.click();
+  await expect(toolRow).toHaveCount(0);
+
+  send({ ...tool, parentSpanId: step.spanId });
+  await expect(page.getByText("1 failed")).toBeVisible();
+  expect(asked).toHaveLength(1);
+
+  await stepToggle.click();
+  await expect(page.getByText(OUTPUT)).toBeVisible();
+});
+
 test("a step core did not answer for is asked again when reopened", async ({
   page,
 }) => {

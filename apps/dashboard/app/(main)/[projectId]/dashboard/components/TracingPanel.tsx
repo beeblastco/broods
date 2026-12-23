@@ -889,8 +889,8 @@ export function TracingPanel({
       seenOpeningRef.current = openings;
       for (const run of taskRuns(selectedGroup)) reveal(run, retry);
     }
-    for (const span of selectedGroup.spans) {
-      if (isTextOpen(span, selectedKey, toggled)) reveal(span, false);
+    for (const span of openSpans(selectedGroup, selectedKey, toggled)) {
+      reveal(span, false);
     }
   }, [selectedGroup, selectedTaskKey, openings, selectedKey, toggled, reveal]);
   const listRows = useMemo<ListRow[]>(
@@ -1752,20 +1752,31 @@ function hasTrace(group: SpanGroup, traceId: string): boolean {
   );
 }
 
-// Whether the detail pane or an expanded row shows the span's text.
-function isTextOpen(
-  span: ObservabilitySpanRow,
+// The spans whose text is on screen: the detail pane's, and every row drawn expanded.
+function openSpans(
+  group: SpanGroup,
   selectedKey: string | null,
   toggled: Set<string>,
-): boolean {
-  const key = spanKey(span);
+): ObservabilitySpanRow[] {
+  const expanded = (span: ObservabilitySpanRow): ObservabilitySpanRow[] => {
+    const isTaskRow = span === group.root;
+    if (!isTaskRow && !isRowOpen(span, toggled)) return [];
+    const key = spanKey(span);
+    const showsText =
+      showsPayload(span) ||
+      toggled.has(`reasoning:${key}`) ||
+      toggled.has(`response:${key}`);
 
-  return (
-    key === selectedKey ||
-    (showsPayload(span) && toggled.has(key)) ||
-    toggled.has(`reasoning:${key}`) ||
-    toggled.has(`response:${key}`)
-  );
+    return [
+      ...(showsText ? [span] : []),
+      ...rowChildren(span, isTaskRow, group).flatMap(expanded),
+    ];
+  };
+
+  return [
+    ...group.spans.filter((span) => spanKey(span) === selectedKey),
+    ...expanded(group.root),
+  ];
 }
 
 // A row whose expanded part is its own payload, not only its children.
