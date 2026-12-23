@@ -81,13 +81,13 @@ export const MODEL_PROVIDERS: Record<
   alibaba: { label: "Alibaba Qwen", modelPlaceholder: "qwen3-max" },
   anthropic: {
     label: "Anthropic",
-    modelPlaceholder: "claude-sonnet-4-5-20250929",
+    modelPlaceholder: "claude-sonnet-5-6",
   },
   azure: { label: "Azure OpenAI", modelPlaceholder: "gpt-4.1-mini" },
   baseten: { label: "Baseten", modelPlaceholder: "deepseek-ai/DeepSeek-V3" },
   bedrock: {
     label: "Amazon Bedrock",
-    modelPlaceholder: "anthropic.claude-sonnet-4-5-20250929-v1:0",
+    modelPlaceholder: "global.anthropic.claude-sonnet-5-6",
   },
   cerebras: { label: "Cerebras", modelPlaceholder: "llama3.1-8b" },
   chatgpt: { label: "ChatGPT plan", modelPlaceholder: "gpt-5.5" },
@@ -123,7 +123,7 @@ export const MODEL_PROVIDERS: Record<
   openai: { label: "OpenAI", modelPlaceholder: "gpt-4.1-mini" },
   openrouter: {
     label: "OpenRouter",
-    modelPlaceholder: "anthropic/claude-sonnet-4.5",
+    modelPlaceholder: "anthropic/claude-sonnet-5",
   },
   perplexity: { label: "Perplexity", modelPlaceholder: "low" },
   togetherai: {
