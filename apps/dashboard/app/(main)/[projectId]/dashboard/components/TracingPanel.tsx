@@ -324,6 +324,11 @@ const SHOWN_KEYS: ReadonlySet<string> = new Set([
   "wait.open",
 ]);
 
+// The opened copy of a span, kept so an unchanged span stays the same object.
+const OPENED_SPAN = new WeakMap<
+  ObservabilitySpanRow,
+  { opened: ReadonlyMap<string, string>; shown: ObservabilitySpanRow }
+>();
 const SEALED_SPAN = new WeakMap<ObservabilitySpanRow, ObservabilitySpanRow>();
 const SPAN_SEARCH_TEXT = new WeakMap<ObservabilitySpanRow, string>();
 
@@ -585,6 +590,13 @@ interface TaskListPaneProps {
   onLoadMore: () => void;
 }
 
+interface SealedField {
+  // Names the content by its hash: core seals the same text to a new value each time.
+  id: string;
+  key: string;
+  sealed: string;
+}
+
 export interface TaskCost {
   usd: number;
   partial: boolean;
@@ -713,10 +725,8 @@ export function TracingPanel({
   // A task: link names one run, often one that ended after the list loaded.
   const taskSearch = query.fields.some(({ field }) => field === "task");
   const [streaming] = useStreamerMode();
-  // Text by the sealed value core opened it from, so a live span's newer value stays sealed.
-  const [opened, setOpened] = useState<ReadonlyMap<string, string | null>>(
-    new Map(),
-  );
+  // Text by SealedField id.
+  const [opened, setOpened] = useState<ReadonlyMap<string, string>>(new Map());
   const listed = useMemo(() => {
     const spans = taskSearch ? mergeBackfill(entries, pending) : entries;
 
@@ -725,37 +735,40 @@ export function TracingPanel({
       : spans.map((span) => withOpenedText(span, opened));
   }, [taskSearch, entries, pending, streaming, canReveal, opened]);
   const viewedRef = useRef(new Set<string>());
-  const askedRef = useRef(new Set<string>());
-  // Each call is one audit row, so only what the viewer opens is asked for, once. In streamer
-  // mode, or when core does not answer, each field keeps its own Click to reveal.
+  const askedRef = useRef(new Map<string, "asked" | "failed">());
+  // Each call is one audit row, so only what the viewer opens is asked for, once. A failed call
+  // is asked again only when the viewer opens the span again (`retry`), never by a live update.
   const reveal = useCallback(
-    (span: ObservabilitySpanRow): void => {
+    (span: ObservabilitySpanRow, retry = true): void => {
       viewedRef.current.add(spanKey(span));
       if (streaming || !canReveal || !revealKey) return;
-      const sealed = Object.fromEntries(
-        Object.entries(sealedFields(span)).filter(
-          ([, value]) => !askedRef.current.has(value),
-        ),
+      const asked = askedRef.current;
+      const fields = sealedFields(span).filter(({ id }) =>
+        retry ? asked.get(id) !== "asked" : !asked.has(id),
       );
-      const values = Object.values(sealed);
-      if (values.length === 0) return;
-      for (const value of values) askedRef.current.add(value);
-      void revealTexts(span, sealed, revealKey)
+      if (fields.length === 0) return;
+      for (const { id } of fields) asked.set(id, "asked");
+      void revealTexts(
+        span,
+        Object.fromEntries(fields.map(({ key, sealed }) => [key, sealed])),
+        revealKey,
+      )
         .catch(() => null)
         .then((texts) => {
-          if (!texts) return;
-          setOpened(
-            (current) =>
-              new Map([
-                ...current,
-                ...Object.entries(sealed).map(
-                  ([key, value]): [string, string | null] => [
-                    value,
-                    texts[key] ?? null,
-                  ],
-                ),
-              ]),
-          );
+          if (!texts) {
+            for (const { id } of fields) asked.set(id, "failed");
+
+            return;
+          }
+          setOpened((current) => {
+            const next = new Map(current);
+            for (const { id, key } of fields) {
+              const text = texts[key];
+              if (typeof text === "string") next.set(id, text);
+            }
+
+            return next;
+          });
         });
     },
     [streaming, canReveal, revealKey],
@@ -764,7 +777,7 @@ export function TracingPanel({
   useEffect(() => {
     if (viewedRef.current.size === 0) return;
     for (const span of entries) {
-      if (viewedRef.current.has(spanKey(span))) reveal(span);
+      if (viewedRef.current.has(spanKey(span))) reveal(span, false);
     }
   }, [entries, reveal]);
   const allGroups = useMemo(() => groupSpans(listed), [listed]);
@@ -868,6 +881,19 @@ export function TracingPanel({
 
     return visibleGroups[0] ?? null;
   }, [visibleGroups, anyStatusGroups, selectedTaskKey]);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for the opened request
+  useEffect(() => {
+    if (!selectedGroup || spanKey(selectedGroup.root) !== selectedTaskKey) {
+      return;
+    }
+    // A request that was resumed holds several runs, each sealed on its own.
+    for (const span of selectedGroup.spans) {
+      const isRun = isRootSpanKind(span.kind) && span.kind !== "subtask";
+      if (isRun || span === selectedGroup.root) {
+        reveal(SEALED_SPAN.get(span) ?? span, false);
+      }
+    }
+  }, [selectedGroup, selectedTaskKey, reveal]);
   const listRows = useMemo<ListRow[]>(
     () =>
       visibleGroups.flatMap((group): ListRow[] => [
@@ -955,7 +981,6 @@ export function TracingPanel({
     const target = groupByTrace.get(focusTraceId) ?? groups[index];
     // oxlint-disable-next-line react/set-state-in-effect -- selection follows router ?trace=
     setSelectedTaskKey(spanKey(target.root));
-    reveal(target.root);
     if (target !== groups[index]) openStack(groups[index]);
     if (index >= visibleCount) {
       setVisibleCount(index + 1);
@@ -978,7 +1003,6 @@ export function TracingPanel({
     history,
     fetchTrace,
     now,
-    reveal,
     setFilter,
     setRange,
     setTimeWindow,
@@ -2558,39 +2582,45 @@ async function revealTexts(
   return body.revealed;
 }
 
-function sealedFields(span: ObservabilitySpanRow): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(span.attributes ?? {}).flatMap(
-      ([key, value]): [string, string][] =>
-        key.endsWith(SEALED_SUFFIX) && typeof value === "string"
-          ? [[key.slice(0, -SEALED_SUFFIX.length), value]]
-          : [],
-    ),
+function sealedFields(span: ObservabilitySpanRow): SealedField[] {
+  return Object.entries(span.attributes ?? {}).flatMap(
+    ([name, value]): SealedField[] => {
+      if (!name.endsWith(SEALED_SUFFIX) || typeof value !== "string") return [];
+      const key = name.slice(0, -SEALED_SUFFIX.length);
+      const hash = key === SEALED_ERROR ? span.error : span.attributes?.[key];
+
+      return [
+        {
+          id: JSON.stringify([spanKey(span), key, hash]),
+          key: key,
+          sealed: value,
+        },
+      ];
+    },
   );
 }
 
-// The span as an ordinary run records it. A value that did not open keeps only its hash.
+// The span as an ordinary run records it. A value that did not open stays sealed.
 function withOpenedText(
   span: ObservabilitySpanRow,
-  opened: ReadonlyMap<string, string | null>,
+  opened: ReadonlyMap<string, string>,
 ): ObservabilitySpanRow {
-  const answered = Object.entries(sealedFields(span)).filter(([, value]) =>
-    opened.has(value),
-  );
-  if (answered.length === 0) return span;
+  const cached = OPENED_SPAN.get(span);
+  if (cached?.opened === opened) return cached.shown;
   const attributes = { ...span.attributes };
   let error = span.error;
-  for (const [key, value] of answered) {
+  let shown = span;
+  for (const { id, key } of sealedFields(span)) {
+    const text = opened.get(id);
+    if (text === undefined) continue;
     delete attributes[`${key}${SEALED_SUFFIX}`];
-    const text = opened.get(value) ?? null;
-    if (text === null) continue;
     if (key === SEALED_ERROR) error = text;
     else attributes[key] = text;
+    shown = { ...span, error: error, attributes: attributes };
   }
-
-  const shown = { ...span, error: error, attributes: attributes };
+  OPENED_SPAN.set(span, { opened: opened, shown: shown });
   // The prompt a viewer copies out for an agent quotes the span as it was recorded.
-  SEALED_SPAN.set(shown, span);
+  if (shown !== span) SEALED_SPAN.set(shown, span);
 
   return shown;
 }
@@ -3298,7 +3328,9 @@ function TaskWaterfall({
     view.reveal(span);
     if (key !== view.selectedKey) view.onSelect(key);
     for (const row of path) {
-      if (!isRowOpen(row, view.toggled)) view.toggle(spanKey(row));
+      if (isRowOpen(row, view.toggled)) continue;
+      if (row.kind === "tool.call") view.reveal(row);
+      view.toggle(spanKey(row));
     }
     requestAnimationFrame(() =>
       document
@@ -3744,7 +3776,7 @@ function renderSpanRows(
       isOpen={isOpen}
       hasChildren={!isTaskRow && (children.length > 0 || hasNotes)}
       onToggle={() => {
-        if (span.kind === "tool.call") view.reveal(span);
+        if (span.kind === "tool.call" && !isOpen) view.reveal(span);
         view.toggle(key);
       }}
       isSelected={isSelected}
@@ -3843,7 +3875,7 @@ function noteRows(
       isSelected={row.isSelected}
       onClick={row.onClick}
       onToggle={() => {
-        row.view.reveal(row.span);
+        if (!isOpen) row.view.reveal(row.span);
         row.view.toggle(key);
       }}
       title={kind}
