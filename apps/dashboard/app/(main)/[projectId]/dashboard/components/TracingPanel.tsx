@@ -681,6 +681,7 @@ export function TracingPanel({
     error,
     refresh,
     fetchTrace,
+    lookup,
     hasOlder,
     loadOlder,
     newCount,
@@ -797,7 +798,8 @@ export function TracingPanel({
   }, [remaining, loadOlder]);
   const end = historyEnd({
     status: status,
-    history: history,
+    // The socket answers one history question at a time, so older pages wait for a lookup.
+    history: lookup?.loading ? "loading" : history,
     hasOlder: hasOlder,
     remaining: remaining,
   });
@@ -854,7 +856,10 @@ export function TracingPanel({
   // A ?trace= focuses once (focusedRef), so a later filter edit is not re-fought.
   const focusedRef = useRef<string | null>(null);
   const fetchedRef = useRef<string | null>(null);
-  const [missingTrace, setMissingTrace] = useState<string | null>(null);
+  const [missingTrace, setMissingTrace] = useState<{
+    traceId: string;
+    error: string | null;
+  } | null>(null);
   const [prevFocusTraceId, setPrevFocusTraceId] = useState(focusTraceId);
   if (focusTraceId !== prevFocusTraceId) {
     setPrevFocusTraceId(focusTraceId);
@@ -886,14 +891,29 @@ export function TracingPanel({
       }
       // Only once the backfill settled, so the two answers cannot race; marked as asked only
       // if the socket sent it.
-      if (history === "loading" || history === "none") return;
-      if (fetchedRef.current !== focusKey) {
+      if (history === "loading" || history === "none" || lookup?.loading) {
+        return;
+      }
+      // A run still going is only in the live rows held back from the list.
+      if (pending.some((span) => span.traceId === focusTraceId)) {
+        showNew();
+
+        return;
+      }
+      if (fetchedRef.current !== focusKey || !lookup) {
         if (fetchTrace(focusTraceId)) fetchedRef.current = focusKey;
 
         return;
       }
       focusedRef.current = focusKey;
-      setMissingTrace(focusTraceId);
+      // Its steps are stored as they end, its root only when the run does.
+      const unfinished = entries.some((span) => span.traceId === focusTraceId);
+      setMissingTrace({
+        traceId: focusTraceId,
+        error: unfinished
+          ? "Its run has not finished. The link works once it does."
+          : lookup.error,
+      });
       void setFocusTraceId(null);
 
       return;
@@ -921,7 +941,12 @@ export function TracingPanel({
     listRows,
     visibleCount,
     history,
+    status,
+    entries,
     fetchTrace,
+    lookup,
+    pending,
+    showNew,
     now,
     setFilter,
     setRange,
@@ -1121,8 +1146,10 @@ export function TracingPanel({
         {missingTrace && (
           <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-destructive">
             <span className="min-w-0 flex-1 font-mono wrap-anywhere">
-              Trace {missingTrace} is not available
-              {error ? `: ${error}` : " in this stage's history."}
+              Trace {missingTrace.traceId} is not available
+              {missingTrace.error
+                ? `: ${missingTrace.error}`
+                : " in this stage's history."}
             </span>
             <button
               type="button"

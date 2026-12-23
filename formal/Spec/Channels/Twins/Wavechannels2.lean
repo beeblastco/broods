@@ -1384,13 +1384,14 @@ private def ingest (c : Json) : Prog Json := do
     ("storeAttachment", [att, toJson index, context]))
   let read ← outcomes.mapM outcomeValue
   let received := read.foldl (fun sum item => sum + nat (get item "receivedBytes")) 0
-  if live (get context "accountId") && received > 0 then
-    let _ ← Prog.effect "recordUsage" [get context "accountId",
-      Json.mkObj [("ingressGb", ingressGb received)],
-      if get context "agentId" == Twin.undefinedJson then Twin.undefinedJson
-      else Json.mkObj ([("agentId", get context "agentId")] ++
-        (if live (get context "workspace")
-          then [("workspaceId", get (get context "workspace") "workspaceId")] else []))]
+  let inbound : List (String × Json) :=
+    if live (get context "accountId") && received > 0 then
+      [("inbound", obj [("accountId", get context "accountId"),
+        ("agentId", get context "agentId"),
+        ("workspaceId", if live (get context "workspace")
+          then get (get context "workspace") "workspaceId" else Twin.undefinedJson),
+        ("bytes", toJson received)])]
+    else []
   let provider := get (get (get context "agentConfig") "model") "provider"
   let mut ingested : List (Json × Json) := []
   for item in read do
@@ -1412,7 +1413,18 @@ private def ingest (c : Json) : Prog Json := do
     let added := Json.mkObj [("type", .str "text"), ("text", note)]
     stored := stored ++ [added]
     turn := turn ++ [added]
-  return Json.mkObj [("stored", jarr stored), ("turn", jarr turn)]
+  return Json.mkObj (inbound ++ [("stored", jarr stored), ("turn", jarr turn)])
+
+/-- `recordInboundBytes`: only a message that starts a run links its bytes to the trace in scope. -/
+private def recordInbound (c : Json) : Prog Json := do
+  let inbound := a c 0
+  if !live inbound then return Twin.undefinedJson
+  let source := if get inbound "agentId" == Twin.undefinedJson then Twin.undefinedJson
+    else obj [("agentId", get inbound "agentId"), ("workspaceId", get inbound "workspaceId")]
+  let _ ← Prog.effect "recordUsage" ([get inbound "accountId",
+    Json.mkObj [("ingressGb", ingressGb (nat (get inbound "bytes")))], source,
+    if a c 1 == .bool true then Twin.undefinedJson else jarr []])
+  return Twin.undefinedJson
 
 private def maxImageBytes : Nat := 6 * 1024 * 1024
 
@@ -1723,6 +1735,7 @@ private def fifthTwins : List Twin := [
   Twin.traced (media "readAttachmentBytes") attachmentBytes,
   Twin.traced (core "discord-channel" "discordUploads") discordUploadsValue,
   Twin.traced (media "ingestInboundAttachments") ingest,
+  Twin.traced (media "recordInboundBytes") recordInbound,
   Twin.traced (media "readSealedMedia") readSealed,
   Twin.traced (media "chargeReplay") chargeReplay,
   Twin.traced (media "resolveMediaReference") resolveReference,
