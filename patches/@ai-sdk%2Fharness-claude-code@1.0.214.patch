@@ -1,5 +1,5 @@
 diff --git a/dist/index.js b/dist/index.js
-index ecc441c786cf30fbf4b4f4ea68e4bc1e53d5052e..62d89e7ff49abaabd54dc4861e2aeb92c57882d4 100644
+index ed587ae9bf027df846cb6b57c2e5bcb0f1df3c04..c05ff37887a553d56bfd814357124a94bcdb1681 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -1,3 +1,7 @@

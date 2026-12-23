@@ -114,30 +114,33 @@ updates:
       # @microsoft/teams.* root overrides with it or the family splits.
       - dependency-name: "@microsoft/teams.apps"
         versions: [">2.2.2"]
-      # 2.0 moves these adapters to HarnessV2, which changes the stored resume state and how a
-      # session detaches, stops and steers. 1.0.211 is the last v1 harness and pins ai 7.1.7, so
-      # ai, otel, policy-opa and tui wait on it too. Lift all of these with that migration PR.
+      # Every adapter version restarts the open chats of that harness. 1.0.211 changes only version
+      # numbers and 2.0 changes the stored state, so the set moves once, with the 2.0 migration PR.
+      # They pin each other and ai exactly.
       - dependency-name: ai
-        versions: [">=7.1.8"]
+        versions: [">=7.1.7"]
       - dependency-name: "@ai-sdk/otel"
-        versions: [">=1.0.199"]
+        versions: [">=1.0.198"]
       - dependency-name: "@ai-sdk/policy-opa"
-        versions: [">=2.0.8"]
+        versions: [">=2.0.7"]
       - dependency-name: "@ai-sdk/tui"
-        versions: [">=1.0.199"]
+        versions: [">=1.0.198"]
       - dependency-name: "@ai-sdk/harness"
-        versions: [">=2.0.0"]
+        versions: [">=1.0.211"]
       - dependency-name: "@ai-sdk/harness-claude-code"
-        versions: [">=2.0.0"]
+        versions: [">=1.0.215"]
       - dependency-name: "@ai-sdk/harness-codex"
-        versions: [">=2.0.0"]
-      - dependency-name: "@ai-sdk/harness-opencode"
-        versions: [">=2.0.0"]
-      - dependency-name: "@ai-sdk/harness-pi"
-        versions: [">=2.0.0"]
-      # Still a v1 adapter, but from 1.0.212 it depends on harness 2.
+        versions: [">=1.0.213"]
       - dependency-name: "@ai-sdk/harness-deepagents"
-        versions: [">=1.0.212"]
+        versions: [">=1.0.211"]
+      - dependency-name: "@ai-sdk/harness-opencode"
+        versions: [">=1.0.214"]
+      - dependency-name: "@ai-sdk/harness-pi"
+        versions: [">=1.0.214"]
+      # From 2.18 create() can throw after the sandbox exists, which leaks it. Lift once
+      # daytona-executor.ts deletes that sandbox.
+      - dependency-name: "@daytona/sdk"
+        versions: [">=2.18.0"]
       # rollup-plugin-dts takes rollup up to 4. Lift once its peer range accepts 5.
       - dependency-name: rollup
         update-types: ["version-update:semver-major"]
