@@ -11,7 +11,7 @@ export const assistant = defineAgent({
   provider: { anthropic: { apiKey: env("ANTHROPIC_API_KEY") } },
   model: {
     provider: "anthropic",
-    modelId: "claude-sonnet-5",
+    modelId: "claude-sonnet-5-6",
     reasoning: "medium",
   },
   agent: { system: "You are a concise assistant.", maxTurn: 20 },
