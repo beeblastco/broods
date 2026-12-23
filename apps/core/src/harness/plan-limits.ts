@@ -118,16 +118,14 @@ export async function assertSandboxBudget(accountId: string): Promise<void> {
   }
 }
 
-// 402, not 429 or 403, for a budget: waiting a minute will not help and the key is fine.
 /** `workspaceDiskCaps` for the account's plan as it is now. */
 export async function workspaceDiskLimits(
   accountId: string | undefined,
 ): Promise<ByeolDiskLimits | undefined> {
-  const status = accountId ? await budgetFor(accountId) : null;
-
-  return workspaceDiskCaps(status?.plan);
+  return workspaceDiskCaps(accountId ? await budgetFor(accountId) : null);
 }
 
+// 402, not 429 or 403, for a budget: waiting a minute will not help and the key is fine.
 export function planRefusalResponse(refusal: PlanRefusal): Response {
   if (refusal.kind === "budget") {
     return errorResponse(402, refusal.message, { code: BUDGET_EXHAUSTED });

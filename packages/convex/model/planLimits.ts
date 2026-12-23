@@ -75,15 +75,15 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
 };
 
 /**
- * What one managed workspace disk may hold: the plan's storage cap, else the operator's
- * `WORKSPACE_MAX_BYTES`, and `WORKSPACE_MAX_INODES`. Undefined when nothing caps it. Core and
- * Convex both make disks, so an operator sets the two variables on both.
+ * What one managed workspace disk may hold: the plan's storage cap where plans count, else the
+ * operator's `WORKSPACE_MAX_BYTES`, and `WORKSPACE_MAX_INODES`. Undefined when nothing caps it.
+ * Core and Convex both make disks, so an operator sets the two variables on both.
  */
 export function workspaceDiskCaps(
-  plan: Plan | undefined,
+  status: { enforced: boolean; plan: Plan } | null | undefined,
 ): ByeolDiskLimits | undefined {
-  const bytes = plan
-    ? PLAN_LIMITS[plan].caps.storageGb * 1_000_000_000
+  const bytes = status?.enforced
+    ? PLAN_LIMITS[status.plan].caps.storageGb * 1_000_000_000
     : positiveInteger(process.env.WORKSPACE_MAX_BYTES);
   const inodes = positiveInteger(process.env.WORKSPACE_MAX_INODES);
   if (!bytes && !inodes) return undefined;

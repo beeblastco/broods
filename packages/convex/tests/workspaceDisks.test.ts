@@ -48,6 +48,7 @@ afterEach(() => {
 });
 
 test("a fork stays in its source's project and stage, holds the checkpoint's files and the plan's limits", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
   const t = convexTest(schema, modules);
   const seeded = await seed(t);
   const { status, body } = await call(t, "POST", fork(seeded), {
@@ -73,6 +74,18 @@ test("a fork stays in its source's project and stage, holds the checkpoint's fil
   // The CLI finds a stage's workspace by its name.
   const taken = await call(t, "POST", fork(seeded), { name: "docs-try" });
   expect(taken.status).toBe(409);
+});
+
+test("self-hosted, the operator's setting caps a disk and no plan does", async () => {
+  vi.stubEnv("WORKSPACE_MAX_BYTES", "50000000000");
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const { body } = await call(t, "POST", fork(seeded), { name: "docs-own" });
+  const forkId = (body as { workspace: { workspaceId: string } }).workspace
+    .workspaceId;
+  const disk = await workspaceNamespace(seeded.accountId, forkId);
+
+  expect(byeol.settings.get(disk)?.limits).toEqual({ bytes: 50_000_000_000 });
 });
 
 test("forking needs the right to create a workspace in the source's stage", async () => {

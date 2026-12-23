@@ -10,10 +10,8 @@ export function diskLimits(
 ): ByeolLimits {
   return async () =>
     workspaceDiskCaps(
-      (
-        await ctx.runQuery(internal.account.budget.get, {
-          accountId: accountId,
-        })
-      )?.plan,
+      await ctx.runQuery(internal.account.budget.get, {
+        accountId: accountId,
+      }),
     );
 }
