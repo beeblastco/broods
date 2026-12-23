@@ -26,6 +26,8 @@ import {
 } from "../harness.ts";
 
 const SECRET_TEXT = "balance 4242.17";
+// What Tempo keeps of one attribute by default.
+const TEMPO_ATTRIBUTE_BYTES = 2048;
 const REFUSAL = `Ask an owner or admin for "See sensitive trace content".`;
 
 // No NATS or Tempo here, so the step is one core sealed the way a run does; the run's own
@@ -133,6 +135,12 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
           "tool.output",
           SECRET_TEXT,
         ),
+        "model.response": "hmac-sha256:02",
+        "model.response.sealed": sealTraceContent(
+          scope,
+          "model.response",
+          `${SECRET_TEXT} `.repeat(1_000),
+        ).slice(0, TEMPO_ATTRIBUTE_BYTES),
         "tool.input": "hmac-sha256:01",
         // Sealed for another step: it must not open here.
         "tool.input.sealed": sealTraceContent(
@@ -171,6 +179,12 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
         opened["tool.input"] === "hmac-sha256:01" &&
         !Object.keys(opened).some((key) => key.endsWith(".sealed")),
       owner,
+    );
+    const cut = String(opened["model.response"]);
+    assertStep(
+      "a value trace storage cut short opens up to the cut",
+      cut.startsWith(SECRET_TEXT) && cut.endsWith("...[truncated]"),
+      cut.slice(0, 80),
     );
     const member = await reveal(
       await ticket({ kind: "dashboardUser", authId: memberAuthId }),
@@ -216,7 +230,7 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
           .every(
             (row) =>
               JSON.parse(row.detailsJson ?? "{}").opened?.join() ===
-              "tool.output",
+              "tool.output,model.response",
           ),
       JSON.stringify(asked),
     );

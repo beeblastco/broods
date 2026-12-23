@@ -111,6 +111,7 @@ import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { useRemembered } from "@/app/hooks/useRemembered";
+import { useStreamerMode } from "@/app/hooks/useStreamerMode";
 import { toErrorMessage } from "@/app/lib/errors";
 import { observeResize } from "@/app/lib/observeResize";
 import { fadeBelow } from "@/app/lib/fadeBelow";
@@ -323,6 +324,7 @@ const SHOWN_KEYS: ReadonlySet<string> = new Set([
   "wait.open",
 ]);
 
+const SEALED_SPAN = new WeakMap<ObservabilitySpanRow, ObservabilitySpanRow>();
 const SPAN_SEARCH_TEXT = new WeakMap<ObservabilitySpanRow, string>();
 
 // Hues checked for protan/deutan separation on both themes, error red included;
@@ -552,6 +554,7 @@ interface WaterfallView {
   live: boolean;
   onFocusTrace: (traceId: string) => void;
   onSelect: (key: string) => void;
+  reveal: (span: ObservabilitySpanRow) => void;
   selectedKey: string | null;
   toggle: (key: string) => void;
   toggled: Set<string>;
@@ -709,10 +712,61 @@ export function TracingPanel({
   );
   // A task: link names one run, often one that ended after the list loaded.
   const taskSearch = query.fields.some(({ field }) => field === "task");
-  const listed = useMemo(
-    () => (taskSearch ? mergeBackfill(entries, pending) : entries),
-    [taskSearch, entries, pending],
+  const [streaming] = useStreamerMode();
+  // Text by the sealed value core opened it from, so a live span's newer value stays sealed.
+  const [opened, setOpened] = useState<ReadonlyMap<string, string | null>>(
+    new Map(),
   );
+  const listed = useMemo(() => {
+    const spans = taskSearch ? mergeBackfill(entries, pending) : entries;
+
+    return streaming || !canReveal || opened.size === 0
+      ? spans
+      : spans.map((span) => withOpenedText(span, opened));
+  }, [taskSearch, entries, pending, streaming, canReveal, opened]);
+  const viewedRef = useRef(new Set<string>());
+  const askedRef = useRef(new Set<string>());
+  // Each call is one audit row, so only what the viewer opens is asked for, once. In streamer
+  // mode, or when core does not answer, each field keeps its own Click to reveal.
+  const reveal = useCallback(
+    (span: ObservabilitySpanRow): void => {
+      viewedRef.current.add(spanKey(span));
+      if (streaming || !canReveal || !revealKey) return;
+      const sealed = Object.fromEntries(
+        Object.entries(sealedFields(span)).filter(
+          ([, value]) => !askedRef.current.has(value),
+        ),
+      );
+      const values = Object.values(sealed);
+      if (values.length === 0) return;
+      for (const value of values) askedRef.current.add(value);
+      void revealTexts(span, sealed, revealKey)
+        .catch(() => null)
+        .then((texts) => {
+          if (!texts) return;
+          setOpened(
+            (current) =>
+              new Map([
+                ...current,
+                ...Object.entries(sealed).map(
+                  ([key, value]): [string, string | null] => [
+                    value,
+                    texts[key] ?? null,
+                  ],
+                ),
+              ]),
+          );
+        });
+    },
+    [streaming, canReveal, revealKey],
+  );
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for what a live span adds
+  useEffect(() => {
+    if (viewedRef.current.size === 0) return;
+    for (const span of entries) {
+      if (viewedRef.current.has(spanKey(span))) reveal(span);
+    }
+  }, [entries, reveal]);
   const allGroups = useMemo(() => groupSpans(listed), [listed]);
   const groupByTrace = useMemo(() => {
     const byTrace = new Map<string, SpanGroup>();
@@ -901,6 +955,7 @@ export function TracingPanel({
     const target = groupByTrace.get(focusTraceId) ?? groups[index];
     // oxlint-disable-next-line react/set-state-in-effect -- selection follows router ?trace=
     setSelectedTaskKey(spanKey(target.root));
+    reveal(target.root);
     if (target !== groups[index]) openStack(groups[index]);
     if (index >= visibleCount) {
       setVisibleCount(index + 1);
@@ -923,6 +978,7 @@ export function TracingPanel({
     history,
     fetchTrace,
     now,
+    reveal,
     setFilter,
     setRange,
     setTimeWindow,
@@ -942,6 +998,7 @@ export function TracingPanel({
 
   const pickTask = useCallback(
     (root: ObservabilitySpanRow): void => {
+      reveal(root);
       setSelectedTaskKey(spanKey(root));
       setSelectedKey(null);
       setPickedTraceId(root.traceId);
@@ -950,7 +1007,7 @@ export function TracingPanel({
         limitUrlUpdates: debounce(200),
       });
     },
-    [refocusNonce, setFocusTraceId],
+    [refocusNonce, reveal, setFocusTraceId],
   );
   // The breadcrumb selects like a list click and flashes like a link.
   const pickAncestor = (root: ObservabilitySpanRow): void => {
@@ -1201,6 +1258,7 @@ export function TracingPanel({
                 onFocusTrace: focusTrace,
                 onSelect: (key) =>
                   setSelectedKey((current) => (current === key ? null : key)),
+                reveal: reveal,
                 selectedKey: selectedKey,
                 toggle: toggle,
                 toggled: toggled,
@@ -2467,30 +2525,74 @@ function TraceValue({
       label={label}
       audited
       multiline
-      load={async (): Promise<string | null> => {
-        const endpoint = resolveCoreEndpoint();
-        if (!endpoint.ok || !access.apiKey) return null;
-        const response = await fetch(
-          `${endpoint.httpBaseUrl}/v1/traces/${span.traceId}/reveal`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${access.apiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              spanId: span.spanId,
-              sealed: { [field]: sealed },
-            }),
-          },
-        );
-        if (!response.ok) return null;
-        const body: TraceRevealResponse = await response.json();
-
-        return body.revealed[field] ?? null;
-      }}
+      load={async (): Promise<string | null> =>
+        (await revealTexts(span, { [field]: sealed }, access.apiKey))?.[
+          field
+        ] ?? null
+      }
     />
   );
+}
+
+async function revealTexts(
+  span: ObservabilitySpanRow,
+  sealed: Record<string, string>,
+  apiKey: string | undefined,
+): Promise<TraceRevealResponse["revealed"] | null> {
+  const endpoint = resolveCoreEndpoint();
+  if (!endpoint.ok || !apiKey) return null;
+  const response = await fetch(
+    `${endpoint.httpBaseUrl}/v1/traces/${span.traceId}/reveal`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ spanId: span.spanId, sealed: sealed }),
+    },
+  );
+  if (!response.ok) return null;
+  const body: TraceRevealResponse = await response.json();
+
+  return body.revealed;
+}
+
+function sealedFields(span: ObservabilitySpanRow): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(span.attributes ?? {}).flatMap(
+      ([key, value]): [string, string][] =>
+        key.endsWith(SEALED_SUFFIX) && typeof value === "string"
+          ? [[key.slice(0, -SEALED_SUFFIX.length), value]]
+          : [],
+    ),
+  );
+}
+
+// The span as an ordinary run records it. A value that did not open keeps only its hash.
+function withOpenedText(
+  span: ObservabilitySpanRow,
+  opened: ReadonlyMap<string, string | null>,
+): ObservabilitySpanRow {
+  const answered = Object.entries(sealedFields(span)).filter(([, value]) =>
+    opened.has(value),
+  );
+  if (answered.length === 0) return span;
+  const attributes = { ...span.attributes };
+  let error = span.error;
+  for (const [key, value] of answered) {
+    delete attributes[`${key}${SEALED_SUFFIX}`];
+    const text = opened.get(value) ?? null;
+    if (text === null) continue;
+    if (key === SEALED_ERROR) error = text;
+    else attributes[key] = text;
+  }
+
+  const shown = { ...span, error: error, attributes: attributes };
+  // The prompt a viewer copies out for an agent quotes the span as it was recorded.
+  SEALED_SPAN.set(shown, span);
+
+  return shown;
 }
 
 function PhaseLine({
@@ -3193,6 +3295,7 @@ function TaskWaterfall({
   const retries = issues.all.filter(({ issue }) => issue.level === "warn");
   const showSpan = ({ path, span }: RunIssue): void => {
     const key = spanKey(span);
+    view.reveal(span);
     if (key !== view.selectedKey) view.onSelect(key);
     for (const row of path) {
       if (!isRowOpen(row, view.toggled)) view.toggle(spanKey(row));
@@ -3214,7 +3317,7 @@ function TaskWaterfall({
           dashboardUrl: window.location.origin,
           projectSlug: projectSlug,
           stageSlug: stageSlug,
-          run: run,
+          run: SEALED_SPAN.get(run) ?? run,
           status: view.group.status,
           otherTraceIds: [
             ...new Set(
@@ -3620,7 +3723,10 @@ function renderSpanRows(
   const isSelected =
     key === view.selectedKey ||
     (parentStepSelected && span.kind === "tool.call");
-  const select = (): void => view.onSelect(key);
+  const select = (): void => {
+    view.reveal(span);
+    view.onSelect(key);
+  };
   const children = rowChildren(span, isTaskRow, view.group);
   const { reasoning, response } = stepNotes(span);
   const hasNotes = reasoning !== undefined || response !== undefined;
@@ -3637,7 +3743,10 @@ function renderSpanRows(
       depth={depth}
       isOpen={isOpen}
       hasChildren={!isTaskRow && (children.length > 0 || hasNotes)}
-      onToggle={() => view.toggle(key)}
+      onToggle={() => {
+        if (span.kind === "tool.call") view.reveal(span);
+        view.toggle(key);
+      }}
       isSelected={isSelected}
       onClick={select}
       group={view.group}
@@ -3675,6 +3784,7 @@ function renderSpanRows(
         depth: depth + 1,
         isSelected: isSelected,
         onClick: select,
+        span: span,
         view: view,
       }),
     );
@@ -3701,6 +3811,7 @@ function renderSpanRows(
           depth: depth + 1,
           isSelected: isSelected,
           onClick: select,
+          span: span,
           view: view,
         },
       ),
@@ -3718,6 +3829,7 @@ function noteRows(
     depth: number;
     isSelected: boolean;
     onClick: () => void;
+    span: ObservabilitySpanRow;
     view: WaterfallView;
   },
 ): ReactNode[] {
@@ -3730,7 +3842,10 @@ function noteRows(
       isOpen={isOpen}
       isSelected={row.isSelected}
       onClick={row.onClick}
-      onToggle={() => row.view.toggle(key)}
+      onToggle={() => {
+        row.view.reveal(row.span);
+        row.view.toggle(key);
+      }}
       title={kind}
     />,
   ];
