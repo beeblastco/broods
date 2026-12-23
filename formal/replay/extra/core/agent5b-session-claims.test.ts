@@ -65,9 +65,9 @@ describe("Session claims", (): void => {
   test("claims need an account", async (): Promise<void> => {
     const refused = "Account ID is required for runtime claims";
 
-    expect(anonymous.claimMessageTurn(40)).rejects.toThrow(refused);
-    expect(anonymous.releaseMessageTurn()).rejects.toThrow(refused);
-    expect(anonymous.release()).rejects.toThrow(refused);
+    await expect(anonymous.claimMessageTurn(40)).rejects.toThrow(refused);
+    await expect(anonymous.releaseMessageTurn()).rejects.toThrow(refused);
+    await expect(anonymous.release()).rejects.toThrow(refused);
   });
 
   test("appendIngressEvents stores what is not ephemeral", async (): Promise<void> => {
