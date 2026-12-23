@@ -82,6 +82,10 @@ Every mount of a workspace, the dashboard and the files API read and write the s
 
 By default every run mounts the same folder. Partitioning gives each conversation, ticket or team its own folder under one workspace, so a GitHub issue cannot read another issue's files. It separates files, `memory/` and `TASKS.md`. The agent's prompt, tools, credentials and skills stay shared.
 
+:::warning
+No partitioning, per conversation, user or agent, separates files on a [`machine` sandbox](sandboxes/machine.md#limits). Every run there is the same user of that computer, so `bash` can read each folder that is mounted on it. Use another provider when they must not read each other's files.
+:::
+
 Turn it on with `partitioned: "conversation"` on the workspace and a `partition` on every connection the agent uses:
 
 ```ts
@@ -124,7 +128,7 @@ A new child folder starts empty. Files at the root are not copied in. A [channel
 
 ### Per agent
 
-`partitioned: "agent"` splits the workspace by agent instead of by conversation. Every agent that attaches it gets its own folder under `agent/`, with its own sandbox and mount, so two agents on one workspace cannot read each other's files. It needs no `partition` on the connections, and every conversation of one agent shares that agent's folder.
+`partitioned: "agent"` splits the workspace by agent instead of by conversation. Every agent that attaches it gets its own folder under `agent/`, with its own sandbox and mount, so two agents on one workspace cannot read each other's files, except on a `machine` sandbox. It needs no `partition` on the connections, and every conversation of one agent shares that agent's folder.
 
 ```ts
 export const scratch = defineWorkspace({

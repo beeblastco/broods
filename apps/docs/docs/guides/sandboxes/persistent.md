@@ -144,7 +144,7 @@ The dashboard gives you a live terminal on `sandbox` and `lambda` instances, und
 - A CLI sync (`broods deploy --prune`, or a resource removed under `broods dev`) tries to terminate the reserved machines first. A sandbox config is kept while a reservation is still live: the prune lists it in a warning, and a single delete answers `409`. Terminate the reservation from the dashboard and run it again. A workspace is deleted after the terminate attempt. The CLI path does not remove workspace files.
 - A reservation that has not been used for 7 days expires, and the machine is deleted at its provider.
 - A sandbox whose workspace writes cannot be saved is not deleted: terminating it, or deleting its config or workspace, answers `409` `workspace_unsaved`. Try again. After an hour it is deleted without those writes, and the audit log says so. Writes that are already lost, because the mount was cut off or killed, do not hold it: it is deleted and the audit log says so.
-- When a workspace was cut off from the file server while it held unsent writes, or its mount was killed, the next command mounts it again and starts its output with `The workspace was mounted again before this command`. Check what the command before it wrote.
+- When a workspace was cut off from the file server while it held unsent writes, or its mount was killed, the next command mounts it again and starts its output with `About this workspace, from before this command:` and what may be lost. Check what the command before it wrote.
 - On `sandbox`, suspending saves every workspace first and fails when it cannot.
 - Terminate a reservation from the dashboard to free it immediately.
 
