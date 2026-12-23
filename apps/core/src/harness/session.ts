@@ -2126,7 +2126,7 @@ function formatWorkspaceHarnessSystemPrompt(
         ]
       : []),
     ...(hasWritable && !memoryToolEnabled
-      ? ["You cannot save memories: do not create memory files unless asked."]
+      ? ["Do not create memory files unless asked."]
       : []),
     "</workspace>",
   ].join("\n");

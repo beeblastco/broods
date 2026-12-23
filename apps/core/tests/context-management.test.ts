@@ -252,6 +252,21 @@ describe("session system context", () => {
     expect(subagentPrompt).not.toContain("omit agentId");
   });
 
+  it("tells an agent with no predefined subagents to omit agentId", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const session = await newSession({ subagent: { enabled: true } });
+
+    const turnContext = await session.createEphemeralTurnContext([
+      { role: "user", content: "research" },
+    ]);
+
+    expect(
+      turnContext.system.some((message) =>
+        message.content.includes("- none, so omit agentId"),
+      ),
+    ).toBe(true);
+  });
+
   it("keeps the clock out of the system prompt and in the environment block", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
     const session = await newSession({
@@ -548,7 +563,7 @@ describe("session system context", () => {
     const optedOutWorkspacePrompt = optedOutContext.system.find((message) =>
       message.content.includes("<workspace>"),
     )?.content;
-    expect(optedOutWorkspacePrompt).toContain("You cannot save memories");
+    expect(optedOutWorkspacePrompt).toContain("Do not create memory files");
     expect(optedOutWorkspacePrompt).not.toContain("memory_save");
   });
 

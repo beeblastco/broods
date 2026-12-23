@@ -1168,7 +1168,7 @@ private def formatWorkspaceHarnessSystemPrompt (args : Json) : Json :=
      String.intercalate "\n" (workspaces.zipIdx.map fun (w, i) => line i w)] ++
     (if hasWritable then ["For long work, keep the plan and progress in a task file such as TASKS.md. Other runs may share this folder: read a task file before you change it, and use a separate file for separate work."] else []) ++
     (if hasWritable && !memoryTool then
-      ["You cannot save memories: do not create memory files unless asked."]
+      ["Do not create memory files unless asked."]
     else []) ++
     ["</workspace>"]))
 
