@@ -150,12 +150,18 @@ private def refundRun (call : Json) : Prog Json := do
         fun entry => if Twin.arg entry 0 == accountId then arr [accountId, refunded] else entry))])
     return undef
 
-/-- `resetPlanLimitsForTests`: both tables are emptied. -/
+/-- `resetPlanLimitsForTests`: every table is emptied and a scheduled flush is called off. -/
 private def resetPlanLimitsForTests (call : Json) : Prog Json := do
   let empty := Json.mkObj [("$map", arr [])]
-  for name in ["windows", "budgets"] do
+  for name in ["windows", "budgets", "pendingUsage", "pendingTraceCounts", "accountWrites"] do
     if !isEmptyMap (Twin.moduleValue call name) then
       Prog.setState s!"module.{name}" empty
+  let scheduled := Twin.moduleValue call "scheduledFlush"
+  if scheduled != .null && !isUndef scheduled then
+    let _ ← Prog.effect "clearTimeout" [field scheduled "timer"]
+    let _ ← Prog.effect "scheduledFlush.settle"
+      [Json.mkObj [("$opaque", toJson "Promise"), ("$fields", Json.mkObj [])]]
+    Prog.setState "module.scheduledFlush" .null
   return undef
 
 private def noteDelivered : List String := ["owner", "queued", "duplicate", "conflict"]
