@@ -154,7 +154,7 @@ describe("HarnessShellProcess", (): void => {
     "a failed launch reports %p",
     async (result: ShellResult, message: string): Promise<void> => {
       const executor = { exec: async (): Promise<ShellResult> => result };
-      expect(
+      await expect(
         HarnessShellProcess.start({
           executor: executor,
           command: "x",
@@ -233,7 +233,7 @@ describe("readFileChunk", (): void => {
     "failure %p throws",
     async (result: ShellResult, message: string): Promise<void> => {
       const executor = { exec: async (): Promise<ShellResult> => result };
-      expect(readFileChunk(executor, "/x", 0)).rejects.toThrow(message);
+      await expect(readFileChunk(executor, "/x", 0)).rejects.toThrow(message);
     },
   );
 
@@ -289,7 +289,7 @@ describe("readHarnessStream", (): void => {
         controller.error(new Error("stream broke"));
       },
     });
-    expect(readHarnessStream(stream)).rejects.toThrow("stream broke");
+    await expect(readHarnessStream(stream)).rejects.toThrow("stream broke");
     await waitTurns();
     expect(stream.locked).toBe(false);
   });
@@ -327,9 +327,9 @@ describe("runSandboxBackground", (): void => {
     permissionMode: "ask" as const,
   };
 
-  test("refuses a provider with no background jobs", (): void => {
+  test("refuses a provider with no background jobs", async (): Promise<void> => {
     createExecutor.mockReturnValueOnce({});
-    expect(
+    await expect(
       runSandboxBackground(config, "ns", "sleep 1", { jobId: "job_1" }),
     ).rejects.toThrow("does not support background jobs");
   });

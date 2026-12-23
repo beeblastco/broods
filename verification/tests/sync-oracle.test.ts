@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { CliManifestResource } from "../../packages/convex/cli/types.ts";
 import { diffManifests } from "../../packages/broods/src/sync.ts";
 import { oracleRuns, oracleSeed } from "./oracle-options.ts";
@@ -42,13 +42,13 @@ const manifestArb = fc.uniqueArray(resourceArb, {
   selector: (resource) => `${resource.kind}:${resource.name}`,
 });
 
-test("diffManifests agrees with the Lean model's diff on generated manifests", () => {
+test("diffManifests agrees with the Lean model's diff on generated manifests", async (): Promise<void> => {
   if (!existsSync(ORACLE)) {
     throw new Error(
       `missing ${ORACLE}: run \`lake build sync-oracle\` in verification/`,
     );
   }
-  const cases = fc.sample(fc.tuple(manifestArb, manifestArb), {
+  const cases = await fc.sample(fc.tuple(manifestArb, manifestArb), {
     seed: oracleSeed(),
     numRuns: oracleRuns(),
   });
