@@ -8,6 +8,8 @@ import type {
 export const TRACE_NOT_FOUND = "Trace not found in this stage.";
 export const NOW_MS = Date.parse("2026-09-15T10:00:00Z");
 
+const LOOKUP_MS = 300;
+
 export async function answerObservabilitySocket(
   page: Page,
   streams: {
@@ -17,26 +19,51 @@ export async function answerObservabilitySocket(
     byId?: ObservabilitySpanRow[];
     /** Runs still going: only the live relay carries them. */
     live?: ObservabilitySpanRow[];
+    /** The page after the listed history. */
+    older?: ObservabilitySpanRow[];
+    /** The first lookup by id gets no answer. */
+    stallLookup?: boolean;
   },
 ): Promise<void> {
+  let stalled = streams.stallLookup ?? false;
   await page.clock.setFixedTime(NOW_MS);
   await page.routeWebSocket(/\/observability\/ws$/, (socket) => {
     socket.onMessage((raw) => {
       const message = JSON.parse(String(raw)) as ObservabilityClientMessage;
       if (message.type === "fetchTrace") {
+        if (stalled) {
+          stalled = false;
+
+          return;
+        }
         const spans = streams.byId?.filter(
           (span) => span.traceId === message.traceId,
         );
+        // As slow as Tempo: the panel renders while it waits.
+        setTimeout((): void => {
+          socket.send(
+            JSON.stringify({
+              type: "backfill",
+              stream: "traces",
+              entries: spans ?? [],
+              ...(spans?.length ? {} : { error: TRACE_NOT_FOUND }),
+            }),
+          );
+        }, LOOKUP_MS);
+      }
+      if (message.type !== "subscribe") return;
+      if (message.historyOnly) {
         socket.send(
           JSON.stringify({
             type: "backfill",
-            stream: "traces",
-            entries: spans ?? [],
-            ...(spans?.length ? {} : { error: TRACE_NOT_FOUND }),
+            stream: message.stream,
+            range: message.range,
+            entries: streams.older ?? [],
           }),
         );
+
+        return;
       }
-      if (message.type !== "subscribe") return;
       socket.send(JSON.stringify({ type: "ready" }));
       if (message.stream === "traces") {
         for (const entry of streams.live ?? []) {
@@ -48,6 +75,9 @@ export async function answerObservabilitySocket(
           type: "backfill",
           stream: message.stream,
           range: message.range,
+          ...(streams.older && message.range
+            ? { nextTo: message.range.to - 1 }
+            : {}),
           entries:
             (message.stream === "logs" ? streams.logs : streams.traces) ?? [],
         }),

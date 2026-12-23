@@ -798,7 +798,8 @@ export function TracingPanel({
   }, [remaining, loadOlder]);
   const end = historyEnd({
     status: status,
-    history: history,
+    // The socket answers one history question at a time, so older pages wait for a lookup.
+    history: lookup?.loading ? "loading" : history,
     hasOlder: hasOlder,
     remaining: remaining,
   });
@@ -890,20 +891,29 @@ export function TracingPanel({
       }
       // Only once the backfill settled, so the two answers cannot race; marked as asked only
       // if the socket sent it.
-      if (history === "loading" || history === "none" || lookup.loading) return;
+      if (history === "loading" || history === "none" || lookup?.loading) {
+        return;
+      }
       // A run still going is only in the live rows held back from the list.
       if (pending.some((span) => span.traceId === focusTraceId)) {
         showNew();
 
         return;
       }
-      if (fetchedRef.current !== focusKey) {
+      if (fetchedRef.current !== focusKey || !lookup) {
         if (fetchTrace(focusTraceId)) fetchedRef.current = focusKey;
 
         return;
       }
       focusedRef.current = focusKey;
-      setMissingTrace({ traceId: focusTraceId, error: lookup.error });
+      // Its steps are stored as they end, its root only when the run does.
+      const unfinished = entries.some((span) => span.traceId === focusTraceId);
+      setMissingTrace({
+        traceId: focusTraceId,
+        error: unfinished
+          ? "Its run has not finished. The link works once it does."
+          : lookup.error,
+      });
       void setFocusTraceId(null);
 
       return;
@@ -931,6 +941,8 @@ export function TracingPanel({
     listRows,
     visibleCount,
     history,
+    status,
+    entries,
     fetchTrace,
     lookup,
     pending,
@@ -1173,7 +1185,7 @@ export function TracingPanel({
           onSelect={pickTask}
           onToggleStack={toggleStack}
           emptyMessage={
-            taskWaiting || lookup.loading
+            taskWaiting
               ? "Looking for this run…"
               : entries.length === 0 || end.shownHistory === "loading"
                 ? emptyStreamMessage(end.shownHistory, error, "traces")
@@ -1223,7 +1235,6 @@ export function TracingPanel({
             />
           )}
           {!selectedGroup &&
-            !lookup.loading &&
             entries.length === 0 &&
             end.shownHistory === "loaded" &&
             (timeWindow && timeWindow.to < now ? (

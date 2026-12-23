@@ -2,6 +2,7 @@ import {
   MAX_OBSERVABILITY_BACKFILL,
   isLogLevel,
   isObservabilityClientMessage,
+  isRootSpanKind,
   type LogLevel,
   type ObservabilityHistoryRange,
   type ObservabilityClientMessage,
@@ -1015,9 +1016,9 @@ function fetchTempoTrace(
   const forget = (): void => {
     if (tempoTraces.get(traceId)?.rows === rows) tempoTraces.delete(traceId);
   };
-  // A run still going has no trace yet: caching its absence would hide it once it ends.
+  // The root is stored last: a trace without one is still being written.
   rows.then((found): void => {
-    if (found.length === 0) forget();
+    if (!found.some((row): boolean => isRootSpanKind(row.kind))) forget();
   }, forget);
 
   return rows;

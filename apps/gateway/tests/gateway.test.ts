@@ -2137,42 +2137,42 @@ test("a fetched trace only leaves the gateway when it belongs to the socket's st
   }
 });
 
-test("a trace that was not stored yet is found once its run ends", async () => {
+test("a trace read while its run is still going is read again once it ends", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
   const { socket, sent } = observabilitySocket();
   const traceId = "6bf92f3577b34da6a3ce929d0e0e4736";
-  let stored = false;
+  const step = tempoBatch({
+    traceId: traceId,
+    spanId: "step-1",
+    name: "model.step",
+  });
+  const root = tempoBatch({ traceId: traceId, spanId: "root-1" });
+  let stored: unknown[] = [];
   globalThis.fetch = (async (): Promise<Response> =>
-    stored
-      ? json({
-          batches: [
-            tempoBatch({
-              traceId: traceId,
-              spanId: "root-1",
-              accountId: "acct-1",
-            }),
-          ],
-        })
+    stored.length > 0
+      ? json({ batches: stored })
       : new Response("", { status: 404 })) as unknown as typeof fetch;
-  const lookup = async (): Promise<unknown> => {
+  const lookup = async (): Promise<string[]> => {
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "fetchTrace", traceId: traceId }),
-      async (): Promise<never> => {
-        throw new Error("fetchTrace never touches NATS");
-      },
+      idleNats,
     );
 
-    return sent.at(-1);
+    return (sent.at(-1) as { entries: { spanId: string }[] }).entries.map(
+      (row): string => row.spanId,
+    );
   };
 
   openObservabilitySocket(socket);
   try {
-    expect(await lookup()).toMatchObject({ entries: [] });
-    stored = true;
-    expect(await lookup()).toMatchObject({ entries: [{ traceId: traceId }] });
+    expect(await lookup()).toEqual([]);
+    stored = [step];
+    expect(await lookup()).toEqual(["step-1"]);
+    stored = [step, root];
+    expect(await lookup()).toEqual(["step-1", "root-1"]);
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;
@@ -3810,11 +3810,13 @@ function tempoBatch({
   spanId,
   accountId = TEST_SCOPE.accountId,
   stage = TEST_SCOPE.stageSlug,
+  name = "agent.task",
 }: {
   traceId: string;
   spanId: string;
   accountId?: string;
   stage?: string;
+  name?: string;
 }): unknown {
   return {
     resource: {
@@ -3830,7 +3832,7 @@ function tempoBatch({
           {
             traceId: traceId,
             spanId: spanId,
-            name: "agent.task",
+            name: name,
             startTimeUnixNano: "1000000000",
             endTimeUnixNano: "2000000000",
             status: { code: 1 },

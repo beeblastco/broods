@@ -95,6 +95,53 @@ test("a link to a run still going opens it from the live rows", async ({
   await expect(page.getByText("is not available")).toHaveCount(0);
 });
 
+test("a link to a run whose root is not stored yet says it has not finished", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: spanRows(),
+    byId: [
+      { ...spanRow(LIVE_TASK, NOW_MS), name: "model.step", kind: "model.step" },
+    ],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(LIVE_TASK)}`);
+
+  await expect(page.getByText("Its run has not finished")).toBeVisible();
+});
+
+test("a linked trace leaves the list loading its older runs", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: [spanRow(1, NOW_MS - 60_000)],
+    byId: [spanRow(2, NOW_MS - 120_000)],
+    older: [spanRow(3, NOW_MS - 180_000)],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(2)}`);
+
+  await expect(page.locator(`#task-${traceId(2)}`)).toBeVisible();
+  await expect(page.locator(`#task-${traceId(3)}`)).toBeVisible();
+});
+
+test("refreshing during a lookup by id asks for the trace again", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    byId: [spanRow(OLD_TASK, NOW_MS - 3 * 86_400_000)],
+    stallLookup: true,
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(OLD_TASK)}`);
+  // The list itself is loaded, so this wait is the lookup's.
+  await expect(page.locator('[data-history-state="loaded"]')).toBeVisible();
+  await expect(page.getByText("Loading traces")).toBeVisible();
+  await page.getByTitle("Refresh traces").click();
+
+  await expect(page.locator(`#task-${traceId(OLD_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
+
 for (const [listed, traces] of [
   ["a full", spanRows()],
   ["an empty", []],

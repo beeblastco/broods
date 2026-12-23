@@ -72,8 +72,8 @@ interface UseObservabilityStreamResult<T> {
   showNew: () => void;
   /** False when the socket is not live, so the caller records no request that never went out. */
   fetchTrace: (traceId: string) => boolean;
-  /** The last `fetchTrace`, apart from `history` and `error`: it says nothing about the list. */
-  lookup: TraceLookup;
+  /** This connection's last `fetchTrace`: `history` and `error` only speak for the list. */
+  lookup: TraceLookup | null;
 }
 
 export interface TraceLookup {
@@ -103,7 +103,6 @@ const STREAM_CACHE = new Map<
   (ObservabilityLogEntry | ObservabilitySpanRow)[]
 >();
 const STREAM_CACHE_MAX_KEYS = 8;
-const NO_LOOKUP: TraceLookup = { loading: false, error: null };
 
 /** How a history list ends: loaded rows show without the socket, an older page needs it live. */
 export function historyEnd({
@@ -169,7 +168,7 @@ export function useObservabilityStream(
   const [status, setStatus] = useState<ObservabilityStreamStatus>("idle");
   const [history, setHistory] = useState<ObservabilityHistoryStatus>("none");
   const [error, setError] = useState<string | null>(null);
-  const [lookup, setLookup] = useState<TraceLookup>(NO_LOOKUP);
+  const [lookup, setLookup] = useState<TraceLookup | null>(null);
   const [nextTo, setNextTo] = useState<number | undefined>();
   const [pending, setPending] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
@@ -319,7 +318,7 @@ export function useObservabilityStream(
     );
     if (resumeSeq === undefined) setHistory(backfill > 0 ? "loading" : "none");
     setError(null);
-    setLookup(NO_LOOKUP);
+    setLookup(null);
     historyBusyRef.current = resumeSeq === undefined && backfill > 0;
     const to = Number.isFinite(timeWindow?.to) ? timeWindow!.to : Date.now();
     if (resumeSeq === undefined)
@@ -720,8 +719,11 @@ function cacheEntries(
   }
 }
 
-function failedLookup(lookup: TraceLookup, error: string): TraceLookup {
-  return lookup.loading ? { loading: false, error: error } : lookup;
+function failedLookup(
+  lookup: TraceLookup | null,
+  error: string,
+): TraceLookup | null {
+  return lookup?.loading ? { loading: false, error: error } : lookup;
 }
 
 function entryTime(
