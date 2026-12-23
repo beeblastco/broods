@@ -8,19 +8,29 @@ import {
   mock,
   spyOn,
 } from "bun:test";
+import { context as otelContextApi } from "@opentelemetry/api";
 import * as asyncToolResult from "../src/harness/async-tool-result.ts";
 import type { AsyncToolResultRecord } from "../src/harness/async-tool-result.ts";
 import * as continuation from "../src/harness/continuation.ts";
 import * as harness from "../src/harness/harness.ts";
 import * as ingress from "../src/harness/ingress.ts";
+import type { ConversationIngressEvent } from "../src/harness/session.ts";
 import type { ChannelInboundEvent } from "../src/harness/integrations.ts";
-import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
+import {
+  flushUsage,
+  resetPlanLimitsForTests,
+} from "../src/harness/plan-limits.ts";
 import * as questions from "../src/harness/questions.ts";
 import type { PendingQuestionInput } from "../src/harness/questions.ts";
+import * as sessions from "../src/harness/session.ts";
 import { Session } from "../src/harness/session.ts";
 import { createTools } from "../src/harness/tools/index.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import type { PrincipalLink } from "../src/shared/domain/principal.ts";
+import {
+  runWithObservabilityScope,
+  type ObservabilityContext,
+} from "../src/shared/otel.ts";
 import { getStorage, resetStorageForTests } from "../src/shared/storage.ts";
 import { coreRequest } from "./helpers/http.ts";
 
@@ -1510,6 +1520,73 @@ describe("streamed runs", (): void => {
       expect(sent).not.toContainEqual(
         expect.stringContaining("Rate limit reached"),
       );
+    });
+
+    it("links an upload's bytes to the run its message starts, and a queued message's to none", async (): Promise<void> => {
+      const intake: ObservabilityContext = {
+        accountId: "acct_1",
+        project: "support",
+        stage: "development",
+        endpointId: "ep_1",
+        agentId: "agent_1",
+        conversationKey: "acct:acct_1:agent:agent_1:tg:1",
+        traceId: "6bd69e2b2e13d333ac4ce563174ee7be",
+        otelContext: otelContextApi.active(),
+        secretValues: [],
+      };
+      const events: ConversationIngressEvent[] = [
+        { role: "user", content: "hi" },
+      ];
+      spyOn(sessions, "ingestChannelAttachments").mockResolvedValue({
+        inbound: { accountId: "acct_1", agentId: "agent_1", bytes: 1e9 },
+        events: events,
+        turnEvents: events,
+      });
+      spyOn(Session.prototype, "takeNextIngress").mockResolvedValue(null);
+      const runTraceIds: (string | undefined)[] = [];
+      spyOn(continuation, "runAgentLoopUntilSubagentsIdle").mockImplementation(
+        async (session) => {
+          runTraceIds.push(session.intakeTraceId);
+
+          return { didFail: false, failureText: null, questions: [] };
+        },
+      );
+      const record = spyOn(getStorage().budgets, "record").mockResolvedValue(
+        undefined,
+      );
+
+      await runWithObservabilityScope(
+        (): Promise<void> => handleChannelRequest(channelMessage(1)),
+        intake,
+      );
+      await drainWorkerQueue();
+      await flushUsage();
+      spyOn(ingress, "acceptIngress").mockResolvedValue({ outcome: "queued" });
+      await runWithObservabilityScope(
+        (): Promise<void> => handleChannelRequest(channelMessage(1)),
+        intake,
+      );
+      await flushUsage();
+
+      expect(runTraceIds).toEqual([intake.traceId]);
+      const usage = { ingressGb: 1 };
+      expect(record.mock.calls).toEqual([
+        [
+          "acct_1",
+          usage,
+          {
+            agentId: "agent_1",
+            contributions: [
+              {
+                traces: [{ traceId: intake.traceId, endpointId: "ep_1" }],
+                usage: usage,
+              },
+            ],
+          },
+          [],
+        ],
+        ["acct_1", usage, { agentId: "agent_1" }, []],
+      ]);
     });
 
     it("stops a model that keeps choosing approval-gated tools after two re-runs", async (): Promise<void> => {

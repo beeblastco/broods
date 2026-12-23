@@ -100,6 +100,7 @@ import {
   type AsyncToolResultRecord,
 } from "./async-tool-result.ts";
 import { completionToParentMessage } from "./async-tools.ts";
+import { recordInboundBytes } from "./channel-media.ts";
 import {
   readAgentFullStream,
   recordFailedTurn,
@@ -1792,27 +1793,33 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       eventId: event.eventId,
     },
   );
-  const admission = await acceptIngress({
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: createRunId(),
-    conversationKey: event.conversationKey,
-    events: ingested.events,
-    requestedMode: requestedMode,
-    idempotencyKey: event.eventId,
-    delivery: {
-      kind: "channel",
-      channel: event.channelName,
-      ...(event.identity ? { identity: event.identity } : {}),
-      source: event.source,
-    },
-    configRef: {
-      channel: { channelName: event.channelName, ...event.channelTarget },
-    },
-    channelTarget: event.channelTarget,
-    principalChain: channelPrincipalChain(event.identity, event.channelName),
-  });
+  let admission: IngressAdmission | undefined;
+  try {
+    admission = await acceptIngress({
+      accountId: event.accountId,
+      agentId: event.agentId,
+      eventId: event.eventId,
+      runId: createRunId(),
+      conversationKey: event.conversationKey,
+      events: ingested.events,
+      requestedMode: requestedMode,
+      idempotencyKey: event.eventId,
+      delivery: {
+        kind: "channel",
+        channel: event.channelName,
+        ...(event.identity ? { identity: event.identity } : {}),
+        source: event.source,
+      },
+      configRef: {
+        channel: { channelName: event.channelName, ...event.channelTarget },
+      },
+      channelTarget: event.channelTarget,
+      principalChain: channelPrincipalChain(event.identity, event.channelName),
+    });
+  } finally {
+    // Only an owner's run takes this trace id; a queued or steered message must link to none.
+    recordInboundBytes(ingested.inbound, admission?.outcome === "owner");
+  }
   const scope: IngressDispatchScope = {
     accountId: event.accountId,
     agentId: event.agentId,
@@ -1888,6 +1895,7 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       ? { hasHistory: admission.hasHistory }
       : {}),
     channelActions: event.channel,
+    intakeTraceId: getObservabilityContext()?.traceId,
     principal: runPrincipal(
       event,
       channelPrincipalChain(event.identity, event.channelName),
@@ -2245,18 +2253,20 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
 
   cancelIdleCompaction(event.conversationKey);
   // Context is stored, never run, so only the durable `events` matter.
-  await session.appendChannelContext(
-    (
-      await ingestChannelAttachments(event.events, event.attachments, {
-        accountId: event.accountId,
-        agentId: event.agentId,
-        agentConfig: event.agentConfig ?? {},
-        channelName: event.channelName,
-        conversationKey: event.conversationKey,
-        eventId: event.eventId,
-      })
-    ).events,
+  const ingested = await ingestChannelAttachments(
+    event.events,
+    event.attachments,
+    {
+      accountId: event.accountId,
+      agentId: event.agentId,
+      agentConfig: event.agentConfig ?? {},
+      channelName: event.channelName,
+      conversationKey: event.conversationKey,
+      eventId: event.eventId,
+    },
   );
+  recordInboundBytes(ingested.inbound, false);
+  await session.appendChannelContext(ingested.events);
   logDebug("Channel context persisted", {
     channel: event.channelName,
     accountId: event.accountId,

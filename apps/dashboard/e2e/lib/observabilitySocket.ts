@@ -5,16 +5,35 @@ import type {
   ObservabilitySpanRow,
 } from "../../../../packages/broods/src/observability-contracts";
 
+export const TRACE_NOT_FOUND = "Trace not found in this stage.";
 export const NOW_MS = Date.parse("2026-09-15T10:00:00Z");
 
 export async function answerObservabilitySocket(
   page: Page,
-  streams: { logs?: ObservabilityLogEntry[]; traces?: ObservabilitySpanRow[] },
+  streams: {
+    logs?: ObservabilityLogEntry[];
+    traces?: ObservabilitySpanRow[];
+    /** Outside the listed history: only a fetch by trace id answers with them. */
+    byId?: ObservabilitySpanRow[];
+  },
 ): Promise<void> {
   await page.clock.setFixedTime(NOW_MS);
   await page.routeWebSocket(/\/observability\/ws$/, (socket) => {
     socket.onMessage((raw) => {
       const message = JSON.parse(String(raw)) as ObservabilityClientMessage;
+      if (message.type === "fetchTrace") {
+        const spans = streams.byId?.filter(
+          (span) => span.traceId === message.traceId,
+        );
+        socket.send(
+          JSON.stringify({
+            type: "backfill",
+            stream: "traces",
+            entries: spans ?? [],
+            ...(spans?.length ? {} : { error: TRACE_NOT_FOUND }),
+          }),
+        );
+      }
       if (message.type !== "subscribe") return;
       socket.send(JSON.stringify({ type: "ready" }));
       socket.send(

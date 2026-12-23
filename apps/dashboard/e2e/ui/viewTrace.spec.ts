@@ -3,16 +3,22 @@ import type {
   ObservabilityLogEntry,
   ObservabilitySpanRow,
 } from "../../../../packages/broods/src/observability-contracts";
-import { answerObservabilitySocket, NOW_MS } from "../lib/observabilitySocket";
+import {
+  answerObservabilitySocket,
+  NOW_MS,
+  TRACE_NOT_FOUND,
+} from "../lib/observabilitySocket";
 
 // Tracing's first page holds 50: the target is its last row.
 const TASKS = 60;
 const TARGET_TASK = 50;
+const OLD_TASK = 200;
 
 test.beforeEach(async ({ page }) => {
   await answerObservabilitySocket(page, {
     logs: logEntries(),
     traces: spanRows(),
+    byId: [spanRow(OLD_TASK, NOW_MS - 3 * 86_400_000)],
   });
 });
 
@@ -58,6 +64,27 @@ test("a Tracing link opens its search, range and task, and ignores a bad param",
 
   await page.locator(`#task-${traceId(7)}`).click();
   await expect(page).toHaveURL(new RegExp(`trace=${traceId(7)}`));
+});
+
+test("a link to a run older than the default hour opens that run", async ({
+  page,
+}) => {
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(OLD_TASK)}`);
+
+  await expect(page.locator(`#task-${traceId(OLD_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.getByText("is not available")).toHaveCount(0);
+});
+
+test("a link to a trace the stage does not have says so once", async ({
+  page,
+}) => {
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(999)}`);
+
+  await expect(page.getByText("is not available")).toBeVisible();
+  await expect(page.getByText(TRACE_NOT_FOUND)).toHaveCount(1);
 });
 
 test("a log line the search hides drops its strip marker and panel", async ({
@@ -108,23 +135,24 @@ async function shiftedOutsidePanels(page: Page): Promise<string[]> {
   );
 }
 
-function spanRows(): ObservabilitySpanRow[] {
-  return Array.from({ length: TASKS }, (_, index) => {
-    const task = index + 1;
-    const start = NOW_MS - task * 60_000;
+function spanRow(task: number, start: number): ObservabilitySpanRow {
+  return {
+    traceId: traceId(task),
+    spanId: task.toString(16).padStart(16, "0"),
+    name: "agent.task",
+    kind: "task",
+    startTimeMs: start,
+    endTimeMs: start + 2_000,
+    durationMs: 2_000,
+    status: "ok",
+    attributes: { "task.input": `task ${task}` },
+  };
+}
 
-    return {
-      traceId: traceId(task),
-      spanId: task.toString(16).padStart(16, "0"),
-      name: "agent.task",
-      kind: "task",
-      startTimeMs: start,
-      endTimeMs: start + 2_000,
-      durationMs: 2_000,
-      status: "ok",
-      attributes: { "task.input": `task ${task}` },
-    };
-  });
+function spanRows(): ObservabilitySpanRow[] {
+  return Array.from({ length: TASKS }, (_, index) =>
+    spanRow(index + 1, NOW_MS - (index + 1) * 60_000),
+  );
 }
 
 function traceId(task: number): string {

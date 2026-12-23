@@ -1111,7 +1111,7 @@ export function TracingPanel({
           Show {newCount} new runs
         </Button>
       )}
-      {error && history === "failed" && entries.length > 0 && (
+      {error && !missingTrace && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
