@@ -14,11 +14,11 @@ import {
   byeolDisk,
   byeolServer,
   isolatedFolderCandidates,
+  settled,
 } from "@broods/convex/model/byeol";
 import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { normalizeFilePath } from "@broods/convex/model/workspaceRules";
 import {
-  BODY_TOO_LARGE,
   BYEOL_BODY_LIMIT_BYTES,
   BodyTooLargeError,
   byteCap,
@@ -187,7 +187,7 @@ async function linkRequest(
 
     return response.ok
       ? new Response(null, { status: 204, headers: LINK_HEADERS })
-      : errorResponse(response.status === 413 ? 413 : 404, "Not found");
+      : errorResponse(404, "Not found");
   }
   const filename = encodeURIComponent(resolved.filename);
   const headers = new Headers(response.headers);
@@ -221,7 +221,7 @@ async function byeolFile(
   query: URLSearchParams,
 ): Promise<Response> {
   if (Number(request.headers.get("content-length")) > BYEOL_BODY_LIMIT_BYTES)
-    return errorResponse(413, BODY_TOO_LARGE);
+    throw new BodyTooLargeError();
   // Byeol makes a new file its API's own; the sandbox user is another uid and must edit it.
   if (
     (request.method === "PUT" || request.method === "POST") &&
@@ -252,11 +252,13 @@ async function byeolFile(
   }
   const version = upstream.headers.get("x-byeol-version");
   if (version) headers.set("ETag", `"${version}"`);
-  if (!upstream.ok && upstream.status !== 416) {
-    const message = (await upstream.text()).slice(0, 300);
+  if (upstream.status === 404) {
+    await upstream.body?.cancel();
 
-    return errorResponse(upstream.status, message || "File call failed");
+    return errorResponse(404, "Workspace file not found");
   }
+  if (upstream.status === 413) throw new BodyTooLargeError();
+  if (upstream.status !== 416) await settled(upstream, "file call");
 
   return new Response(upstream.body, {
     status: upstream.status,

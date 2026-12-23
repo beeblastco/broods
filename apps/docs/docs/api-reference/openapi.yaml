@@ -3613,6 +3613,10 @@ paths:
           {
             description: "Workspace not found, or `path` is in an isolated agent's or user's folder that does not exist yet",
           }
+        "409":
+          {
+            description: "`The workspace is full`: past its storage limit, until files are deleted",
+          }
     patch:
       tags: [Workspaces]
       summary: Rename a workspace file or folder
@@ -3817,8 +3821,15 @@ paths:
       responses:
         "200": { description: The bytes }
         "206": { description: The requested range }
+        "400": { description: "Invalid path, or one that names a folder" }
+        "403": { description: "The caller may not read the workspace" }
         "404": { description: Workspace or file not found }
         "416": { description: The range lies past the end of the file }
+        "502": { description: The file server failed or could not be reached }
+        "503":
+          {
+            description: "The workspace is busy, or its bucket cannot be read. Retry in a few seconds",
+          }
     head:
       tags: [Workspaces]
       summary: Read a workspace file's size and version
@@ -3826,7 +3837,14 @@ paths:
       security: [{ BearerAuth: [] }]
       responses:
         "200": { description: The file exists }
+        "400": { description: "Invalid path, or one that names a folder" }
+        "403": { description: "The caller may not read the workspace" }
         "404": { description: Workspace or file not found }
+        "502": { description: The file server failed or could not be reached }
+        "503":
+          {
+            description: "The workspace is busy, or its bucket cannot be read. Retry in a few seconds",
+          }
     put:
       tags: [Workspaces]
       summary: Write a workspace file
@@ -3844,12 +3862,25 @@ paths:
             schema: { type: string, format: binary }
       responses:
         "200": { description: "Written; `HEAD` reads the new `ETag`" }
+        "400": { description: "Invalid path, or one that names a folder" }
+        "403":
+          {
+            description: "The caller may not write the workspace, or its bucket or path takes no writes",
+          }
         "404":
           {
             description: "Workspace not found, or `path` is in an isolated agent's or user's folder that does not exist yet",
           }
-        "409": { description: "`If-Match` no longer names the file's version" }
+        "409":
+          {
+            description: "`If-Match` no longer names the file's version, or `The workspace is full`: past its storage limit, until files are deleted",
+          }
         "413": { description: The body is over 64 MiB }
+        "502": { description: The file server failed or could not be reached }
+        "503":
+          {
+            description: "The workspace is busy, its bucket cannot be read, or the body arrived too slowly. Retry in a few seconds",
+          }
     post:
       tags: [Workspaces]
       summary: Append to a workspace file
@@ -3862,7 +3893,25 @@ paths:
             schema: { type: string, format: binary }
       responses:
         "200": { description: Appended }
+        "400": { description: "Invalid path, or one that names a folder" }
+        "403":
+          {
+            description: "The caller may not write the workspace, or its bucket or path takes no writes",
+          }
+        "404":
+          {
+            description: "Workspace not found, or `path` is in an isolated agent's or user's folder that does not exist yet",
+          }
+        "409":
+          {
+            description: "`The workspace is full`: past its storage limit, until files are deleted",
+          }
         "413": { description: The body is over 64 MiB }
+        "502": { description: The file server failed or could not be reached }
+        "503":
+          {
+            description: "The workspace is busy, its bucket cannot be read, or the body arrived too slowly. Retry in a few seconds",
+          }
 
   /v1/workspaces/{workspaceId}/checkpoints:
     get:
@@ -4245,6 +4294,11 @@ paths:
         "200": { description: "The file, as an attachment or inline" }
         "206": { description: The requested range }
         "404": { description: "Unknown, expired or revoked token" }
+        "502": { description: The file server failed or could not be reached }
+        "503":
+          {
+            description: "The workspace is busy, or its bucket cannot be read. Retry in a few seconds",
+          }
 
   /v1/uploads/{token}:
     put:
@@ -4264,8 +4318,19 @@ paths:
             schema: { type: string, format: binary }
       responses:
         "204": { description: Written }
+        "403":
+          { description: The workspace's bucket or that path takes no writes }
         "404": { description: "Unknown or expired token" }
+        "409":
+          {
+            description: "`The workspace is full`: past its storage limit, until files are deleted",
+          }
         "413": { description: The body is over 64 MiB }
+        "502": { description: The file server failed or could not be reached }
+        "503":
+          {
+            description: "The workspace is busy, its bucket cannot be read, or the body arrived too slowly. Retry in a few seconds",
+          }
 
   /v1/mcp:
     post:

@@ -58,6 +58,23 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
     String(await text("log.txt")),
   );
 
+  const old = await account.statWorkspaceFile(workspaceId, "log.txt");
+  await account.appendWorkspaceFile(workspaceId, "log.txt", "third\n");
+  const stale = await account
+    .writeWorkspaceFile(workspaceId, "log.txt", "stale", {
+      ifMatch: old?.etag ?? "",
+    })
+    .then(
+      () => "written",
+      (error: unknown) => String(error),
+    );
+  assertStep(
+    "a write naming an old version answers 409 and changes nothing",
+    stale.includes("failed with 409") &&
+      (await text("log.txt")) === "first\nsecond\nthird\n",
+    stale,
+  );
+
   for (const name of ["a", "b", "c", "d", "e"])
     await account.writeWorkspaceFile(workspaceId, `page/${name}.txt`, name);
   await account.writeWorkspaceFile(workspaceId, "page/deep/f.txt", "f");
@@ -126,7 +143,7 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
     linkRange.status === 206 &&
       linkBytes.length === 4 &&
       shown.ok &&
-      (await shown.text()) === "first\nsecond\n" &&
+      (await shown.text()) === "first\nsecond\nthird\n" &&
       shown.headers.get("content-type") === "text/plain; charset=utf-8" &&
       shown.headers.get("content-disposition")?.startsWith("inline") === true &&
       shown.headers.get("content-security-policy")?.includes("sandbox") ===

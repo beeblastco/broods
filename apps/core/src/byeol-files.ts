@@ -38,7 +38,7 @@ const revocations = new Map<
   string,
   { revoked: Promise<ByeolRevocation | null>; at: number }
 >();
-export const BODY_TOO_LARGE = "A file write takes up to 64 MiB per call";
+const BODY_TOO_LARGE = "A file write takes up to 64 MiB per call";
 const PASSED_HEADERS = [
   "accept-ranges",
   "content-length",

@@ -357,6 +357,8 @@ It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to th
 
 A file `PUT`, `POST` or an upload link makes is writable by every sandbox user (mode 0666) unless you send a `mode`, and a file that exists keeps its mode. A write into an isolated agent's or user's folder (`agent/fs-…`) that does not exist yet answers 404: its first run makes it.
 
+A write that names an old version in `If-Match` answers 409, and so does one past the workspace's storage limit, with "The workspace is full": what was there stays, and deleting files makes room.
+
 `GET /v1/workspaces/{id}/files` takes `prefix`, `delimiter=/` for one level, `limit` and `cursor` to page through a large workspace, and `DELETE` with `paths` deletes up to 2,000 in one call, one result per path.
 
 | Interface | Files                                                                                                                                                                                               |

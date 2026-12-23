@@ -1347,7 +1347,11 @@ async function reach(
   }
 }
 
-async function settled(response: Response, action: string): Promise<void> {
+/** Throws a refused call: as a `ClientError` its caller may read, or a plain one for our fault. */
+export async function settled(
+  response: Response,
+  action: string,
+): Promise<void> {
   if (response.ok) return;
   // An empty body reads as null in some runtimes.
   const body = (await response.json().catch(() => null)) as {
@@ -1371,6 +1375,10 @@ async function settled(response: Response, action: string): Promise<void> {
     );
   if (response.status === 409 && message)
     throw new ClientError(message, "conflict");
+  if (response.status === 400 && message) throw new ClientError(message);
+  // A body that arrived too slowly, or a bucket that refuses the disk's keys.
+  if ((response.status === 408 || response.status === 502) && message)
+    throw new ClientError(message, "service_unavailable");
   // A mount that did not share the disk within 45 s, or a bucket a plain disk cannot reach yet.
   if (response.status === 503)
     throw new ClientError(
