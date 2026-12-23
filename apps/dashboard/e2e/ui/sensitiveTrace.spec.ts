@@ -181,6 +181,27 @@ test("text sealed again without changing stays open and is not asked for twice",
   ]);
 });
 
+test("an opened failure stays counted once and in its error filter", async ({
+  page,
+}) => {
+  const [root, step] = spanRows();
+  const failed: ObservabilitySpanRow = {
+    ...root,
+    status: "error",
+    error: step.error,
+    attributes: { ...root.attributes, "error.sealed": "aes-256-gcm:root" },
+  };
+  await openTrace(page, { status: 200 }, [failed, step]);
+
+  await expect(page.getByText(FAILURE).first()).toBeVisible();
+  await expect(page.getByText("1 failed")).toBeVisible();
+  await page.getByRole("cell", { name: "2.0s" }).nth(1).click();
+  await expect(page.getByText(OUTPUT)).toBeVisible();
+  await page.getByPlaceholder(/^Search tasks/).fill("error:resource_missing ");
+  await expect(page).toHaveURL(/resource_missing/);
+  await expect(page.locator(`#task-${TRACE_ID}`)).toBeVisible();
+});
+
 test("a value core cannot open says so when asked", async ({ page }) => {
   await openSensitiveStep(page, {
     status: 200,

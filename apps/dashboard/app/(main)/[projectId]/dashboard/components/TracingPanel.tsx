@@ -457,13 +457,15 @@ const QUERY_MATCHERS: Record<
         (span.conversationKey ?? "").toLowerCase().includes(value),
     ),
   error: (group, value) =>
-    allSpans(group).some(
-      (span) =>
-        span.error !== undefined &&
-        (RATE_LIMIT.test(value)
-          ? RATE_LIMIT.test(span.error)
-          : span.error.toLowerCase().includes(value)),
-    ),
+    allSpans(group)
+      .flatMap((span) => [span.error, recordedSpan(span).error])
+      .some(
+        (error) =>
+          error !== undefined &&
+          (RATE_LIMIT.test(value)
+            ? RATE_LIMIT.test(error)
+            : error.toLowerCase().includes(value)),
+      ),
   // A run that lost its end span is drawn as ended, so it is under no status.
   status: (group, value, now) =>
     STATUS_ALIASES[value] === group.status && groupTone(group, now) !== "ended",
@@ -776,10 +778,10 @@ export function TracingPanel({
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for what a live span adds
   useEffect(() => {
     if (viewedRef.current.size === 0) return;
-    for (const span of entries) {
+    for (const span of listed) {
       if (viewedRef.current.has(spanKey(span))) reveal(span, false);
     }
-  }, [entries, reveal]);
+  }, [listed, reveal]);
   const allGroups = useMemo(() => groupSpans(listed), [listed]);
   const groupByTrace = useMemo(() => {
     const byTrace = new Map<string, SpanGroup>();
@@ -890,7 +892,7 @@ export function TracingPanel({
     for (const span of selectedGroup.spans) {
       const isRun = isRootSpanKind(span.kind) && span.kind !== "subtask";
       if (isRun || span === selectedGroup.root) {
-        reveal(SEALED_SPAN.get(span) ?? span, false);
+        reveal(span, false);
       }
     }
   }, [selectedGroup, selectedTaskKey, reveal]);
@@ -1510,7 +1512,9 @@ export function runIssues(group: SpanGroup): RunIssues {
     const passedUp =
       found?.level === "error" &&
       under.some(
-        ({ issue }) => issue.level === "error" && issue.text === found.text,
+        (inner) =>
+          inner.issue.level === "error" &&
+          recordedSpan(inner.span).error === recordedSpan(span).error,
       );
     const issue =
       passedUp || (isTaskRow && group.status !== "error") ? null : found;
@@ -2582,6 +2586,11 @@ async function revealTexts(
   return body.revealed;
 }
 
+// The span as core recorded it, before the viewer opened any of its text.
+function recordedSpan(span: ObservabilitySpanRow): ObservabilitySpanRow {
+  return SEALED_SPAN.get(span) ?? span;
+}
+
 function sealedFields(span: ObservabilitySpanRow): SealedField[] {
   return Object.entries(span.attributes ?? {}).flatMap(
     ([name, value]): SealedField[] => {
@@ -3349,7 +3358,7 @@ function TaskWaterfall({
           dashboardUrl: window.location.origin,
           projectSlug: projectSlug,
           stageSlug: stageSlug,
-          run: SEALED_SPAN.get(run) ?? run,
+          run: recordedSpan(run),
           status: view.group.status,
           otherTraceIds: [
             ...new Set(
@@ -3756,7 +3765,7 @@ function renderSpanRows(
     key === view.selectedKey ||
     (parentStepSelected && span.kind === "tool.call");
   const select = (): void => {
-    view.reveal(span);
+    if (key !== view.selectedKey) view.reveal(span);
     view.onSelect(key);
   };
   const children = rowChildren(span, isTaskRow, view.group);
