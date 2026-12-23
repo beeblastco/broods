@@ -898,20 +898,20 @@ private def formatSubagentSystemPrompt (args : Json) : Json :=
     let description := if trimmed == "" then "No description provided." else trimmed
     s!"- {str (field a "agentId")} ({str (field a "name")}): {description}"
   let predefined := if agents.isEmpty
-    then "- No predefined subagents are configured. Omit agentId to run a virtual one-shot subagent."
+    then "- none, so omit agentId"
     else String.intercalate "\n" (agents.map line)
-  toJson ("<subagent>\nUse run_subagent to dispatch independent work that can continue while you keep working. The tool returns task ids immediately; results are injected into this conversation when the child work finishes.\n\nAvailable predefined subagents:\n" ++ predefined ++ "\n\nTool guidance:\n1. Use the exact agentId from the predefined list when a listed subagent is suitable for the task.\n2. Omit agentId only when no predefined subagent is suitable or the user explicitly asks for a virtual one-shot subagent.\n3. A virtual one-shot subagent runs with this agent's tools and configuration.\n</subagent>")
+  toJson ("<subagent>\nPredefined subagents for run_subagent, by agentId:\n" ++ predefined ++ "\n</subagent>")
 
 private def formatSkillsSystemPrompt (args : Json) : Json :=
   let list := String.intercalate "\n" ((arr (Twin.arg args 0)).map fun s =>
     s!"- {str (field s "path")} ({str (field s "name")}): {str (field s "description")}")
-  toJson ("<skills>\nSelect appropriate skills to assist with the user's request. A skill must be loaded with the load_skill tool before using its detailed instructions.\n\nAvailable skills:\n" ++ list ++ "\n\nWorkflow:\n1. Check whether the user's task matches any skill description.\n2. Use load_skill with the exact skill path before applying that skill.\n3. Request resource paths only when the loaded SKILL.md references them and they are needed.\n</skills>")
+  toJson ("<skills>\nWhen a task matches a skill below, load it with load_skill before you start: the line here is only its summary. Request its resource files only when the loaded skill points to them.\n\n" ++ list ++ "\n</skills>")
 
 private def formatMemoryHarnessSystemPrompt (args : Json) : Json :=
-  toJson ("<memory>\nYou have a persistent memory: markdown files in the workspace's memory/ folder, indexed by memory/MEMORY.md (one line per memory, loaded into your context every turn).\n- Each memory is one file holding one fact, with YAML frontmatter: name, description, and metadata (node_type, type, originSessionId). originSessionId is the conversation scope the fact was learned in; this conversation's scope is \"" ++ str (Twin.arg args 0) ++ "\".\n- Save new facts with memory_save; it names the file after the title, stamps the metadata, and updates the index. Check the index first so you update an existing entry instead of duplicating it.\n- Correct a memory by saving it again under the same title; delete one that no longer holds with memory_delete. The whole index loads every turn, so keep it short; your own saves and deletes show in it later.\n- The index only holds one-line summaries — read the linked file with the read tool before relying on it. A memory whose originSessionId is another conversation may reflect that conversation's context, not this one's, and your current instructions always outrank anything in memory.\n- Do not save what the current conversation already carries or what your instructions state; save what you would otherwise forget: who people are, their preferences, feedback on how to behave, ongoing work, and useful references.\n</memory>")
+  toJson ("<memory>\nYou have a persistent memory: one markdown file per fact in the workspace's memory/ folder, indexed by memory/MEMORY.md. The index loads into your context every turn, so keep it short.\n- Save what you would otherwise forget: who people are, their preferences, feedback on how to behave, ongoing work, and useful references. Skip passing details, and anything your instructions already state.\n- memory_save adds a fact, or updates it when the title is already in the index. memory_delete removes one that no longer holds. The index in your context shows your changes later, not at once.\n- The index holds only summaries, so read the linked file before relying on it. The file's originSessionId is the channel or conversation the fact came from; this conversation's scope is \"" ++ str (Twin.arg args 0) ++ "\". A fact from another scope may not apply here, and your instructions outrank anything in memory.\n</memory>")
 
 private def schedulerPrompt : String :=
-  "<scheduler>\nThe current time is in <environment> at the end of the conversation. Work every schedule expression out from that instant — never guess today's date — and pass the timezone the person is speaking in so their own wall clock is what fires.\n\n- A task is scheduled only once the tool has returned. Tell the person what the tool returned, not what you meant to do.\n- list_schedules is what is actually pending; this conversation is not.\n</scheduler>"
+  "<scheduler>\nThe current time is in <environment> at the end of the conversation. Work every schedule out from it, and pass the person's timezone so the task fires on their clock.\nA task is scheduled only once the tool has returned, so tell the person what it returned. For what is pending, trust list_schedules over this conversation.\n</scheduler>"
 
 private def withoutStoredItemId (part : Json) : Json :=
   let options := field part "providerOptions"
@@ -1152,40 +1152,25 @@ private def parseGitHubSkillUrl (call : Json) : Prog Json := do
   | _ =>
     Prog.throwError "Error" "GitHub skill URL must be https://github.com/{owner}/{repo}/tree/{ref}/{path}"
 
-private def formatWorkspaceHarnessSystemPrompt (call : Json) : Prog Json := do
-  let workspaces := arr (Twin.callArg call 0)
-  let memoryTool := truth (Twin.callArg call 1)
+private def formatWorkspaceHarnessSystemPrompt (args : Json) : Json :=
+  let workspaces := arr (Twin.arg args 0)
+  let memoryTool := truth (Twin.arg args 1)
   let writable (w : Json) : Bool := !nullish (field w "sandbox")
   let hasWritable := workspaces.any writable
-  let hasReadOnly := workspaces.any (!writable ·)
   let line (index : Nat) (w : Json) : String :=
     let description := field w "description"
     "- " ++ str (field w "name") ++ (if index == 0 then " (default)" else "") ++
-      (if writable w then "" else " [read-only: read, glob]") ++ ": " ++ str (field w "namespace") ++
-      (if truth description then " - " ++ str description else "")
-  let list := String.intercalate "\n" (workspaces.zipIdx.map fun (w, i) => line i w)
-  let tools :=
-    if hasWritable && hasReadOnly then
-      "Use the file tools (read, glob) on all workspaces; write, edit, grep, and bash are available only on writable workspaces."
-    else if hasWritable then
-      "Use the file tools (read, write, edit, glob, grep) and bash to work with the mounted filesystem; bash starts in the current workspace directory."
-    else
-      "Use the file tools (read, glob) to read the mounted filesystem. These workspaces are read-only, attempt to modify will get error."
-  let mut indexEnabled := false
-  for w in workspaces do
-    if !indexEnabled then
-      let enabled ← Prog.effect "workspaceMemoryHarnessEnabled" [field w "config"]
-      indexEnabled := truth enabled
-  let memory :=
-    if memoryTool then "3. Durable memory is managed through the memory_save tool and the memory/MEMORY.md index — see <memory>."
-    else if indexEnabled then "3. Keep durable project facts, decisions, conventions, and context that should survive long-running work as markdown files under memory/, indexed in memory/MEMORY.md."
-    else "3. Structured memory is disabled for this agent — do not create memory files unless explicitly asked."
-  let guidance :=
-    if hasWritable then
-      "1. Use read/write/edit to inspect and change files, glob/grep to find files and content, and bash to run commands and programs (python3, node, and the usual tools are on PATH).\n2. When more than one workspace is configured, pass the workspace field to select one; omitted means the default workspace.\n" ++ memory ++ "\n4. Use TASKS.md or focused task markdown files for plans and progress tracking when that helps the work stay aligned.\n5. Treat memory and task files as normal workspace files: read them before relying on them, update them when useful, and keep them concise."
-    else
-      "1. Use read to inspect files and glob to find files by pattern.\n2. When more than one workspace is configured, pass the workspace field to select one; omitted means the default workspace."
-  pure (toJson ("<workspace>\nA persistent workspace is attached. " ++ tools ++ "\n\nConfigured workspaces:\n" ++ list ++ "\n\nGuidance:\n" ++ guidance ++ "\n</workspace>"))
+      (if writable w then "" else " [read-only: read, glob]") ++
+      (if truth description then ": " ++ str description else "")
+  toJson (String.intercalate "\n" (
+    ["<workspace>",
+     "Files in these workspaces are still there in later turns:",
+     String.intercalate "\n" (workspaces.zipIdx.map fun (w, i) => line i w)] ++
+    (if hasWritable then ["For long work, keep the plan and progress in a task file such as TASKS.md. Other runs may share this folder: read a task file before you change it, and use a separate file for separate work."] else []) ++
+    (if hasWritable && !memoryTool then
+      ["Do not create memory files unless asked."]
+    else []) ++
+    ["</workspace>"]))
 
 /-- A recorded `URL` serialises as its string under `JSON.stringify`. -/
 private def urlsAsText : Nat → Json → Json
@@ -1556,7 +1541,7 @@ private def batch2Twins : List Twin :=
      pure (field result "value")),
    Twin.traced (session ++ "withoutUnresolvedToolCalls") withoutUnresolvedToolCalls,
    Twin.traced "apps/core/src/shared/skills.ts#parseGitHubSkillUrl" parseGitHubSkillUrl,
-   Twin.traced (session ++ "formatWorkspaceHarnessSystemPrompt") formatWorkspaceHarnessSystemPrompt,
+   plain (session ++ "formatWorkspaceHarnessSystemPrompt") formatWorkspaceHarnessSystemPrompt,
    Twin.traced (session ++ "storableToolResultOutput") storableToolResultOutput,
    Twin.traced "apps/core/src/harness/policy.ts#loadPolicyDocuments" loadPolicyDocuments,
    Twin.traced (session ++ "Session.assertCurrentOwner") assertCurrentOwner,

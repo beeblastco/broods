@@ -2011,12 +2011,10 @@ function findLatestCompactionSummaryIndex(
 
 function formatMemoryHarnessSystemPrompt(originSessionId: string): string {
   return `<memory>
-You have a persistent memory: markdown files in the workspace's memory/ folder, indexed by ${MEMORY_INDEX_PATH} (one line per memory, loaded into your context every turn).
-- Each memory is one file holding one fact, with YAML frontmatter: name, description, and metadata (node_type, type, originSessionId). originSessionId is the conversation scope the fact was learned in; this conversation's scope is "${originSessionId}".
-- Save new facts with memory_save; it names the file after the title, stamps the metadata, and updates the index. Check the index first so you update an existing entry instead of duplicating it.
-- Correct a memory by saving it again under the same title; delete one that no longer holds with memory_delete. The whole index loads every turn, so keep it short; your own saves and deletes show in it later.
-- The index only holds one-line summaries — read the linked file with the read tool before relying on it. A memory whose originSessionId is another conversation may reflect that conversation's context, not this one's, and your current instructions always outrank anything in memory.
-- Do not save what the current conversation already carries or what your instructions state; save what you would otherwise forget: who people are, their preferences, feedback on how to behave, ongoing work, and useful references.
+You have a persistent memory: one markdown file per fact in the workspace's memory/ folder, indexed by ${MEMORY_INDEX_PATH}. The index loads into your context every turn, so keep it short.
+- Save what you would otherwise forget: who people are, their preferences, feedback on how to behave, ongoing work, and useful references. Skip passing details, and anything your instructions already state.
+- memory_save adds a fact, or updates it when the title is already in the index. memory_delete removes one that no longer holds. The index in your context shows your changes later, not at once.
+- The index holds only summaries, so read the linked file before relying on it. The file's originSessionId is the channel or conversation the fact came from; this conversation's scope is "${originSessionId}". A fact from another scope may not apply here, and your instructions outrank anything in memory.
 </memory>`;
 }
 
@@ -2071,10 +2069,8 @@ function formatMemorySystemPrompt(memoryFiles: MemoryFile[]): string {
 
 function formatSchedulerSystemPrompt(): string {
   return `<scheduler>
-The current time is in <environment> at the end of the conversation. Work every schedule expression out from that instant — never guess today's date — and pass the timezone the person is speaking in so their own wall clock is what fires.
-
-- A task is scheduled only once the tool has returned. Tell the person what the tool returned, not what you meant to do.
-- list_schedules is what is actually pending; this conversation is not.
+The current time is in <environment> at the end of the conversation. Work every schedule out from it, and pass the person's timezone so the task fires on their clock.
+A task is scheduled only once the tool has returned, so tell the person what it returned. For what is pending, trust list_schedules over this conversation.
 </scheduler>`;
 }
 
@@ -2084,41 +2080,25 @@ function formatSkillsSystemPrompt(skills: SkillMetadata[]): string {
     .join("\n");
 
   return `<skills>
-Select appropriate skills to assist with the user's request. A skill must be loaded with the load_skill tool before using its detailed instructions.
+When a task matches a skill below, load it with load_skill before you start: the line here is only its summary. Request its resource files only when the loaded skill points to them.
 
-Available skills:
 ${skillList}
-
-Workflow:
-1. Check whether the user's task matches any skill description.
-2. Use load_skill with the exact skill path before applying that skill.
-3. Request resource paths only when the loaded SKILL.md references them and they are needed.
 </skills>`;
 }
 
 function formatSubagentSystemPrompt(subagents: SubagentMetadata[]): string {
-  const hasPredefinedSubagents = subagents.length > 0;
-  const predefined = hasPredefinedSubagents
-    ? subagents
-        .map((agent) => {
-          const description =
-            agent.description?.trim() || "No description provided.";
+  const predefined = subagents
+    .map((agent) => {
+      const description =
+        agent.description?.trim() || "No description provided.";
 
-          return `- ${agent.agentId} (${agent.name}): ${description}`;
-        })
-        .join("\n")
-    : "- No predefined subagents are configured. Omit agentId to run a virtual one-shot subagent.";
+      return `- ${agent.agentId} (${agent.name}): ${description}`;
+    })
+    .join("\n");
 
   return `<subagent>
-Use run_subagent to dispatch independent work that can continue while you keep working. The tool returns task ids immediately; results are injected into this conversation when the child work finishes.
-
-Available predefined subagents:
-${predefined}
-
-Tool guidance:
-1. Use the exact agentId from the predefined list when a listed subagent is suitable for the task.
-2. Omit agentId only when no predefined subagent is suitable or the user explicitly asks for a virtual one-shot subagent.
-3. A virtual one-shot subagent runs with this agent's tools and configuration.
+Predefined subagents for run_subagent, by agentId:
+${predefined || "- none, so omit agentId"}
 </subagent>`;
 }
 
@@ -2127,50 +2107,29 @@ function formatWorkspaceHarnessSystemPrompt(
   memoryToolEnabled = false,
 ): string {
   const hasWritable = workspaces.some((ws) => ws.sandbox != null);
-  const hasReadOnly = workspaces.some((ws) => ws.sandbox == null);
-
   const workspaceList = workspaces
     .map((workspace, index) => {
       const readOnlyTag =
         workspace.sandbox == null ? " [read-only: read, glob]" : "";
 
-      return `- ${workspace.name}${index === 0 ? " (default)" : ""}${readOnlyTag}: ${workspace.namespace}${workspace.description ? ` - ${workspace.description}` : ""}`;
+      return `- ${workspace.name}${index === 0 ? " (default)" : ""}${readOnlyTag}${workspace.description ? `: ${workspace.description}` : ""}`;
     })
     .join("\n");
 
-  const toolsLine =
-    hasWritable && hasReadOnly
-      ? "Use the file tools (read, glob) on all workspaces; write, edit, grep, and bash are available only on writable workspaces."
-      : hasWritable
-        ? "Use the file tools (read, write, edit, glob, grep) and bash to work with the mounted filesystem; bash starts in the current workspace directory."
-        : "Use the file tools (read, glob) to read the mounted filesystem. These workspaces are read-only, attempt to modify will get error.";
-
-  const memoryIndexEnabled = workspaces.some((workspace) =>
-    workspaceMemoryHarnessEnabled(workspace.config),
-  );
-  const memoryGuidance = memoryToolEnabled
-    ? `3. Durable memory is managed through the memory_save tool and the ${MEMORY_INDEX_PATH} index — see <memory>.`
-    : memoryIndexEnabled
-      ? `3. Keep durable project facts, decisions, conventions, and context that should survive long-running work as markdown files under memory/, indexed in ${MEMORY_INDEX_PATH}.`
-      : "3. Structured memory is disabled for this agent — do not create memory files unless explicitly asked.";
-  const guidance = hasWritable
-    ? `1. Use read/write/edit to inspect and change files, glob/grep to find files and content, and bash to run commands and programs (python3, node, and the usual tools are on PATH).
-2. When more than one workspace is configured, pass the workspace field to select one; omitted means the default workspace.
-${memoryGuidance}
-4. Use TASKS.md or focused task markdown files for plans and progress tracking when that helps the work stay aligned.
-5. Treat memory and task files as normal workspace files: read them before relying on them, update them when useful, and keep them concise.`
-    : `1. Use read to inspect files and glob to find files by pattern.
-2. When more than one workspace is configured, pass the workspace field to select one; omitted means the default workspace.`;
-
-  return `<workspace>
-A persistent workspace is attached. ${toolsLine}
-
-Configured workspaces:
-${workspaceList}
-
-Guidance:
-${guidance}
-</workspace>`;
+  return [
+    "<workspace>",
+    "Files in these workspaces are still there in later turns:",
+    workspaceList,
+    ...(hasWritable
+      ? [
+          "For long work, keep the plan and progress in a task file such as TASKS.md. Other runs may share this folder: read a task file before you change it, and use a separate file for separate work.",
+        ]
+      : []),
+    ...(hasWritable && !memoryToolEnabled
+      ? ["Do not create memory files unless asked."]
+      : []),
+    "</workspace>",
+  ].join("\n");
 }
 
 // Reasoning stays: OpenAI Responses rejects an item id whose reasoning item is missing.
