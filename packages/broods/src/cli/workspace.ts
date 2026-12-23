@@ -12,6 +12,7 @@ import {
   confirmed,
   printResult,
   positionalArgs,
+  wantsJson,
 } from "./utils.ts";
 
 const CAT_LINK_SECONDS = 60;
@@ -48,7 +49,8 @@ Files:
   mv <workspace> <path> <new-path>       Rename a file or folder
   rm <workspace> <path>                  Delete a file or folder
 
-The workspace and file verbs print JSON when stdout is not a terminal.
+Every verb but cat prints JSON when stdout is not a terminal; cat prints the
+file's own bytes.
 
 Options:
   --output <json|text>  Force JSON or text output
@@ -59,6 +61,8 @@ Options:
 ${GLOBAL_OPTIONS}`;
 
 export async function workspaceCommand(args: string[]): Promise<void> {
+  // Throws on a bad --output before any verb changes something.
+  wantsJson(args);
   const [verb, needle, ...rest] = positionalArgs(args);
   switch (verb) {
     case "list":
@@ -262,12 +266,12 @@ async function putFile(
   path: string,
   source: string | undefined,
 ): Promise<void> {
-  const content =
-    source === undefined || source === "-"
-      ? await buffer(process.stdin)
-      : await readFile(source);
+  const stdin = source === undefined || source === "-";
+  if (stdin && path.endsWith("/"))
+    throw new Error(`Stdin has no file name. Add one after ${path}`);
+  const content = stdin ? await buffer(process.stdin) : await readFile(source);
   const target =
-    path.endsWith("/") && source ? `${path}${basename(source)}` : path;
+    !stdin && path.endsWith("/") ? `${path}${basename(source)}` : path;
   const file = await client.uploadWorkspaceFile(workspaceId, {
     path: target,
     contentBase64: content.toString("base64"),

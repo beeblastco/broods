@@ -25,24 +25,34 @@ export async function cliWorkspaceSandbox(
   const name = `cli-${context.runId}`;
 
   const created = broods(["workspace", "create", name]);
+  assertStep(
+    "workspace create exits cleanly",
+    created.status === 0,
+    created.stderr,
+  );
   const { workspaceId } = JSON.parse(created.stdout) as {
     workspaceId: string;
   };
   assertStep(
     "workspace create prints the new workspace as JSON when piped",
-    created.status === 0 && workspaceId.length > 0,
-    created.stderr,
+    workspaceId.length > 0,
+    created.stdout,
   );
 
   const listed = broods(["workspace", "list"]);
   const sandboxes = broods(["sandbox", "list"]);
+  assertStep(
+    "workspace list and sandbox list exit cleanly",
+    listed.status === 0 && sandboxes.status === 0,
+    `${listed.stderr} ${sandboxes.stderr}`,
+  );
   assertStep(
     "workspace list names the workspace and sandbox list answers JSON",
     listed.stdout.includes(workspaceId) &&
       Array.isArray(
         (JSON.parse(sandboxes.stdout) as { sandboxes: unknown }).sandboxes,
       ),
-    `${listed.stderr} ${sandboxes.stderr}`,
+    `${listed.stdout} ${sandboxes.stdout}`,
   );
 
   const read = broods(["workspace", "get", name]);

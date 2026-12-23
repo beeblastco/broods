@@ -125,6 +125,7 @@ export function positionalArgs(args: string[]): string[] {
 
 export async function loginWithBrowser(
   dashboardUrl: string,
+  print: (line: string) => void = console.log,
 ): Promise<StoredAuthConfig> {
   const dashboard = stripTrailingSlash(dashboardUrl);
   // PKCE: only this process, holding the verifier, can collect the approved login.
@@ -140,10 +141,10 @@ export async function loginWithBrowser(
       code: code,
       device: hostname().slice(0, 64),
     });
-  console.log(`Open this link on any device to sign in:\n  ${startUrl}`);
-  console.log(`Your code is ${code}`);
+  print(`Open this link on any device to sign in:\n  ${startUrl}`);
+  print(`Your code is ${code}`);
   openBrowser(startUrl);
-  const payload = await pollLogin(baseUrl, codeVerifier);
+  const payload = await pollLogin(baseUrl, codeVerifier, print);
   const auth = {
     baseUrl: baseUrl,
     dashboardUrl: dashboard,
@@ -185,9 +186,13 @@ export async function requireAuthOrLogin(
     return await requireAuth(baseUrl);
   } catch (error) {
     if (!process.stdin.isTTY) throw error;
-    console.log("Not signed in yet. Opening your browser to sign in.");
+    // Not stdout, which may be piped JSON, nor console.error, which --quiet drops.
+    const print = (line: string): void => {
+      process.stderr.write(`${line}\n`);
+    };
+    print("Not signed in yet. Opening your browser to sign in.");
 
-    return await loginWithBrowser(dashboardUrl);
+    return await loginWithBrowser(dashboardUrl, print);
   }
 }
 
@@ -547,9 +552,10 @@ async function openReadline(options: ReadLineOptions): Promise<Interface> {
 async function pollLogin(
   baseUrl: string,
   codeVerifier: string,
+  print: (line: string) => void,
 ): Promise<LoginExchange> {
   const deadline = Date.now() + LOGIN_APPROVAL_TIMEOUT_MS;
-  console.log("Waiting for approval in the browser (Ctrl-C to stop)...");
+  print("Waiting for approval in the browser (Ctrl-C to stop)...");
   while (Date.now() < deadline) {
     // A dropped connection, a deploy's 5xx or a rate limit must not lose the approval.
     const response = await cliFetch(`${baseUrl}/v1/account/auth/exchange`, {

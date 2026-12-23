@@ -48,7 +48,7 @@ Options take their value as the next argument or inline, so `--stage staging` an
 
 Every command marks its output the same way. `✔` marks a completed change, `!` a warning and `✖` an error. Errors go to stderr and exit with code 1.
 
-The `workspace` and `sandbox` verbs print JSON when stdout is not a terminal, so `broods workspace list | jq` works without a flag. `--output text` or `--output json` forces one or the other. Every other command prints text unless you pass `--json`, so scripts that read its text keep working.
+The `workspace` and `sandbox` verbs print JSON when stdout is not a terminal, so `broods workspace list | jq` works without a flag. `--output text` or `--output json` forces one or the other. `workspace cat` always writes the file's own bytes, and `sandbox add` prints text. Every other command prints text unless you pass `--json`, so scripts that read its text keep working.
 
 ## Where a command acts
 
@@ -436,16 +436,16 @@ broods workspace cat notes docs/hello.txt
 curl "$(broods workspace link notes docs/hello.txt --output text)"
 ```
 
-| Verb     | What it does                                                                                                                       |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `delete` | Deletes the workspace and its files                                                                                                |
-| `put`    | Uploads a local file, or stdin when the file is `-` or left out. A path ending in `/` keeps the file's own name                    |
-| `cat`    | Writes the file's bytes to stdout                                                                                                  |
-| `link`   | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days |
-| `ls`     | Lists files and folders with their size, optionally only those under `prefix`                                                      |
+| Verb     | What it does                                                                                                                               |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `delete` | Deletes the workspace and its files                                                                                                        |
+| `put`    | Uploads a local file, or stdin when the file is `-` or left out. A path ending in `/` keeps the local file's name; stdin needs a full path |
+| `cat`    | Writes the file's bytes to stdout                                                                                                          |
+| `link`   | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days         |
+| `ls`     | Lists files and folders with their size, optionally only those under `prefix`                                                              |
 
 - `delete` asks first; without a terminal it needs `--yes`.
-- `put`, `cat` and `link` handle files up to 20 MiB.
+- `put` uploads files up to 512 KiB. `cat` and `link` have no size limit of their own.
 
 ## sandbox
 
