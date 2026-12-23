@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import {
   context as otelContextApi,
   SpanStatusCode,
@@ -9,7 +9,7 @@ import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
-import { recordFailedTurn } from "../src/harness/harness.ts";
+import { recordFailedTurn, runCompactCommand } from "../src/harness/harness.ts";
 import { Session } from "../src/harness/session.ts";
 import {
   runWithObservabilityScope,
@@ -40,6 +40,7 @@ it("records a failed task on the trace id the turn's logs carry", async () => {
     endpointId: "ep_1",
     projectSlug: "support",
     stageSlug: "development",
+    intakeTraceId: TRACE_ID,
   });
   const startedAt = Date.now() - 250;
 
@@ -104,4 +105,29 @@ it("names a failed scheduled run by its schedule, minus the agent's secrets", as
     "cron.schedule": "cron(0 9 * * ? *)",
     "cron.timezone": "Europe/Amsterdam",
   });
+});
+
+it("gives a message's own trace id to its first run only", async () => {
+  const session = new Session({
+    eventId: "event-3",
+    conversationKey: "acct:acct_1:agent:agent_1:telegram:chat",
+    accountId: "acct_1",
+    agentId: "agent_1",
+    intakeTraceId: TRACE_ID,
+  });
+  const compact = spyOn(session, "compactConversation").mockRejectedValue(
+    new Error("no model key"),
+  );
+
+  await runCompactCommand(session, "/compact", "").catch((): void => {});
+  await runCompactCommand(session, "/compact", "").catch((): void => {});
+
+  expect(compact).toHaveBeenCalledTimes(2);
+  const traceIds = exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "agent.task")
+    .map((span) => span.spanContext().traceId);
+  expect(traceIds).toHaveLength(2);
+  expect(traceIds[0]).toBe(TRACE_ID);
+  expect(traceIds[1]).not.toBe(TRACE_ID);
 });
