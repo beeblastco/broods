@@ -621,7 +621,7 @@ export function formatRunText(
       ? "command failed"
       : `exit code ${result.exitCode}`;
   // EDQUOT: Byeol refused a write past the disk's limit.
-  const full = /disk quota exceeded/i.test(output)
+  const full = /disk quota exceeded/i.test(result.stdout + result.stderr)
     ? `; ${WORKSPACE_FULL.toLowerCase()}, delete files to write more`
     : "";
 

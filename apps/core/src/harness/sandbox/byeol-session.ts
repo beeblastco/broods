@@ -1,6 +1,7 @@
 // A workspace's mount in a sandbox, from first command to delete: every executor builds its
 // `byeol session` commands, reads their answers and keeps commands and captures apart here.
 
+import { WORKSPACE_FULL } from "@broods/convex/model/byeol";
 import { ClientError } from "@broods/convex/model/clientError";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { byeolMountTarget } from "./byeol-mount.ts";
@@ -241,7 +242,15 @@ export function tellNotice({ notice }: { notice?: WorkspaceNotice }): string {
   if (notice.mount) told.set(notice.mount, notice.id);
   if (told.size > TOLD_MAX) told.delete(told.keys().next().value ?? "");
 
-  return `About this workspace, from before this command: ${notice.text}\n`;
+  return `About this workspace, from before this command: ${withFullNote(notice.text)}\n`;
+}
+
+/** `text` with what to do about it when it tells of a write past the disk's limit (EDQUOT). */
+export function withFullNote(text: string): string {
+  return /disk quota exceeded|the disk is over its limit/i.test(text) &&
+    !text.includes(WORKSPACE_FULL)
+    ? `${text}\n${WORKSPACE_FULL}: delete files to write more`
+    : text;
 }
 
 /** `result` with what `workspace` is still owed from a sandbox that was deleted. */

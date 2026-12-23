@@ -1395,6 +1395,31 @@ fs.openSync = (path, ...rest) => {
     }
   });
 
+  it("a write into a full workspace says so and leaves the old file as it was", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "write-full-"));
+    const bin = mkdtempSync(join(tmpdir(), "write-full-bin-"));
+    writeFileSync(join(workspace, "notes.txt"), "kept\n");
+    writeFileSync(
+      join(bin, "sync"),
+      `#!/bin/sh\necho "sync: error syncing '$1': Disk quota exceeded" >&2; exit 1\n`,
+      { mode: 0o755 },
+    );
+    runToolsIn(workspace, { PATH: `${bin}:${process.env.PATH}` });
+    const write = await tool("write", workspaceCtx());
+
+    try {
+      await expect(
+        write.execute({ file_path: "notes.txt", content: "more" }),
+      ).rejects.toThrow("The workspace is full: delete files to write more");
+      expect(readFileSync(join(workspace, "notes.txt"), "utf8")).toBe("kept\n");
+      expect(readdirSync(workspace)).toEqual(["notes.txt"]);
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
   it("edit writes $ patterns in new_string literally", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "edit-dollar-"));
     writeFileSync(join(workspace, "a.sh"), "echo X\ntail\n");

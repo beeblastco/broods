@@ -23,6 +23,7 @@ import {
   type AsyncAgentResultRecord,
 } from "../async-agent-result.ts";
 import { getIngressStatusByEventId } from "../ingress.ts";
+import { withFullNote } from "../sandbox/byeol-session.ts";
 import type { IngressUserMessage } from "../session.ts";
 
 export const SUBAGENT_TOOL_PROPERTIES: Record<string, JSONSchema7> = {
@@ -265,7 +266,9 @@ export function toolContentItems(message: ToolModelMessage): ToolContentPart[] {
 
 export const toolError = (value: string): never => {
   throw new Error(
-    isFatalSandboxSetupError(value) ? `Sandbox setup failed: ${value}` : value,
+    isFatalSandboxSetupError(value)
+      ? `Sandbox setup failed: ${value}`
+      : withFullNote(value),
   );
 };
 
