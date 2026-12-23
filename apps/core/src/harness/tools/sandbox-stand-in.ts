@@ -3,8 +3,8 @@
 
 import type { AnthropicProvider } from "@ai-sdk/anthropic";
 import type { OpenAIProvider } from "@ai-sdk/openai";
-import type { ToolResultOutput } from "@ai-sdk/provider-utils";
-import type { InferToolInput, ToolSet } from "ai";
+import type { InferToolInput, ToolResultOutput } from "@ai-sdk/provider-utils";
+import type { ToolSet } from "ai";
 import { toErrorMessage } from "../../shared/errors.ts";
 import type { ComputerStepInput } from "../../shared/machine-socket.ts";
 import { tellNotice } from "../sandbox/byeol-session.ts";
