@@ -1211,7 +1211,7 @@ describe("sandbox tool set", () => {
         }),
       ).toBe("src/a.ts:2:has TODO here");
       expect(await search({ pattern: "absent" })).toBe("No matches found");
-      expect(
+      await expect(
         grep.execute({ pattern: "(", output_mode: "count" }),
       ).rejects.toThrow();
     } finally {

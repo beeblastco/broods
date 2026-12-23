@@ -8,19 +8,30 @@ import {
   mock,
   spyOn,
 } from "bun:test";
+import { context as otelContextApi } from "@opentelemetry/api";
 import * as asyncToolResult from "../src/harness/async-tool-result.ts";
 import type { AsyncToolResultRecord } from "../src/harness/async-tool-result.ts";
 import * as continuation from "../src/harness/continuation.ts";
 import * as harness from "../src/harness/harness.ts";
 import * as ingress from "../src/harness/ingress.ts";
+import type { ConversationIngressEvent } from "../src/harness/session.ts";
 import type { ChannelInboundEvent } from "../src/harness/integrations.ts";
-import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
+import {
+  flushUsage,
+  resetPlanLimitsForTests,
+} from "../src/harness/plan-limits.ts";
 import * as questions from "../src/harness/questions.ts";
 import type { PendingQuestionInput } from "../src/harness/questions.ts";
+import * as sessions from "../src/harness/session.ts";
 import { Session } from "../src/harness/session.ts";
 import { createTools } from "../src/harness/tools/index.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import type { PrincipalLink } from "../src/shared/domain/principal.ts";
+import {
+  getObservabilityContext,
+  runWithObservabilityScope,
+  type ObservabilityContext,
+} from "../src/shared/otel.ts";
 import { getStorage, resetStorageForTests } from "../src/shared/storage.ts";
 import { coreRequest } from "./helpers/http.ts";
 
@@ -1510,6 +1521,167 @@ describe("streamed runs", (): void => {
       expect(sent).not.toContainEqual(
         expect.stringContaining("Rate limit reached"),
       );
+    });
+
+    describe("trace ids", (): void => {
+      const intake: ObservabilityContext = {
+        accountId: "acct_1",
+        project: "support",
+        stage: "development",
+        endpointId: "ep_1",
+        agentId: "agent_1",
+        conversationKey: "acct:acct_1:agent:agent_1:tg:1",
+        traceId: "6bd69e2b2e13d333ac4ce563174ee7be",
+        otelContext: otelContextApi.active(),
+        secretValues: [],
+      };
+      const usage = { ingressGb: 1 };
+      let failed: { log?: string; error: string; run?: string }[];
+      let record: ReturnType<typeof spyOn>;
+
+      beforeEach((): void => {
+        const events: ConversationIngressEvent[] = [
+          { role: "user", content: "hi" },
+        ];
+        spyOn(sessions, "ingestChannelAttachments").mockResolvedValue({
+          inbound: { accountId: "acct_1", agentId: "agent_1", bytes: 1e9 },
+          events: events,
+          turnEvents: events,
+        });
+        spyOn(Session.prototype, "takeNextIngress").mockResolvedValue(null);
+        record = spyOn(getStorage().budgets, "record").mockResolvedValue(
+          undefined,
+        );
+        failed = [];
+        spyOn(harness, "recordFailedTurn").mockImplementation(
+          (session, _startedAt, error): void => {
+            failed.push({
+              log: getObservabilityContext()?.traceId,
+              error: error instanceof Error ? error.message : String(error),
+              run: session.intakeTraceId,
+            });
+          },
+        );
+      });
+
+      async function receive(
+        message: ChannelInboundEvent = {
+          ...channelMessage(1),
+          endpointId: intake.endpointId,
+        },
+      ): Promise<void> {
+        await runWithObservabilityScope(
+          (): Promise<void> => handleChannelRequest(message),
+          intake,
+        );
+      }
+
+      it("links an upload's bytes to the run its message starts", async (): Promise<void> => {
+        const runTraceIds: (string | undefined)[] = [];
+        spyOn(
+          continuation,
+          "runAgentLoopUntilSubagentsIdle",
+        ).mockImplementation(async (session) => {
+          runTraceIds.push(session.intakeTraceId);
+
+          return { didFail: false, failureText: null, questions: [] };
+        });
+
+        await receive();
+        await drainWorkerQueue();
+        await flushUsage();
+
+        expect(runTraceIds).toEqual([intake.traceId]);
+        expect(record.mock.calls).toEqual([
+          [
+            "acct_1",
+            usage,
+            {
+              agentId: "agent_1",
+              contributions: [
+                {
+                  traces: [{ traceId: intake.traceId, endpointId: "ep_1" }],
+                  usage: usage,
+                },
+              ],
+            },
+            [],
+          ],
+        ]);
+      });
+
+      it("counts an upload no run of its own will show, without a link", async (): Promise<void> => {
+        const accept = spyOn(ingress, "acceptIngress");
+        accept.mockResolvedValue({ outcome: "queued" });
+        await receive();
+        await flushUsage();
+        accept.mockRejectedValue(new Error("database down"));
+        await receive().catch((): void => {});
+        await flushUsage();
+        // No deployment: the trace id in scope is the receiving agent's, not this message's.
+        accept.mockResolvedValue({ outcome: "owner", ownerGeneration: 1 });
+        await receive(channelMessage(1));
+        await flushUsage();
+
+        expect(record.mock.calls).toEqual(
+          Array.from({ length: 3 }, () => [
+            "acct_1",
+            usage,
+            { agentId: "agent_1" },
+            [],
+          ]),
+        );
+      });
+
+      it("records a failed run for a turn that fails before its run opens", async (): Promise<void> => {
+        spyOn(continuation, "runAgentLoopUntilSubagentsIdle").mockRejectedValue(
+          new Error("no provider key"),
+        );
+
+        await receive();
+        await drainWorkerQueue();
+
+        expect(failed).toEqual([
+          {
+            log: intake.traceId,
+            error: "no provider key",
+            run: intake.traceId,
+          },
+        ]);
+      });
+
+      it("gives a queued turn a trace id of its own, shared by its logs and its run", async (): Promise<void> => {
+        spyOn(ingress, "loadAppliedIngressConfig").mockResolvedValue({});
+        spyOn(Session.prototype, "takeNextIngress")
+          .mockResolvedValueOnce({
+            eventId: "channel-event-2",
+            ownerGeneration: 2,
+            events: [{ role: "user", content: "again" }],
+            delivery: { kind: "channel", channel: "telegram", source: {} },
+            requestedMode: "followup",
+            appliedMode: "followup",
+            appliedToEventId: "channel-event-2",
+            contributingEventIds: ["channel-event-2"],
+          })
+          .mockResolvedValue(null);
+        spyOn(
+          continuation,
+          "runAgentLoopUntilSubagentsIdle",
+        ).mockImplementation(async (session) => {
+          if (session.eventId === "channel-event-2") throw new Error("second");
+
+          return { didFail: false, failureText: null, questions: [] };
+        });
+
+        await receive();
+        await drainWorkerQueue();
+
+        expect(failed).toHaveLength(1);
+        const { log, run } = failed[0]!;
+        expect(run).toMatch(/^[0-9a-f]{32}$/);
+        expect(run).not.toBe(intake.traceId);
+        expect(log).toBe(run);
+      });
     });
 
     it("stops a model that keeps choosing approval-gated tools after two re-runs", async (): Promise<void> => {

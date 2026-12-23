@@ -12,16 +12,16 @@
     "deploy": "bun run build && (wrangler r2 bucket create broods-worker-state 2>/dev/null || wrangler r2 bucket info broods-worker-state >/dev/null) && wrangler deploy --name \"$WORKER_NAME\""
   },
   "dependencies": {
-    "just-bash": "^3.6.4",
+    "just-bash": "^3.6.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261214.1",
-    "@types/bun": "^1.4.5",
-    "miniflare": "5.20261210.0",
-    "wrangler": "^4.173.1"
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@types/bun": "^1.5.0",
+    "miniflare": "5.20261217.1",
+    "wrangler": "^4.177.0"
   },
   "peerDependencies": {
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   }
 }

@@ -72,6 +72,13 @@ interface UseObservabilityStreamResult<T> {
   showNew: () => void;
   /** False when the socket is not live, so the caller records no request that never went out. */
   fetchTrace: (traceId: string) => boolean;
+  /** This connection's last `fetchTrace`: `history` and `error` only speak for the list. */
+  lookup: TraceLookup | null;
+}
+
+export interface TraceLookup {
+  loading: boolean;
+  error: string | null;
 }
 
 // Tempo's `tempo.retention` in the infra repo's tempo chart; older traces cannot be fetched.
@@ -161,6 +168,7 @@ export function useObservabilityStream(
   const [status, setStatus] = useState<ObservabilityStreamStatus>("idle");
   const [history, setHistory] = useState<ObservabilityHistoryStatus>("none");
   const [error, setError] = useState<string | null>(null);
+  const [lookup, setLookup] = useState<TraceLookup | null>(null);
   const [nextTo, setNextTo] = useState<number | undefined>();
   const [pending, setPending] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
@@ -310,6 +318,7 @@ export function useObservabilityStream(
     );
     if (resumeSeq === undefined) setHistory(backfill > 0 ? "loading" : "none");
     setError(null);
+    setLookup(null);
     historyBusyRef.current = resumeSeq === undefined && backfill > 0;
     const to = Number.isFinite(timeWindow?.to) ? timeWindow!.to : Date.now();
     if (resumeSeq === undefined)
@@ -415,15 +424,19 @@ export function useObservabilityStream(
             return;
           }
         }
-        if (!msg.more) {
-          setHistory(msg.error ? "failed" : "loaded");
+        if (traceFetchRef.current) {
+          traceFetchRef.current = false;
           historyBusyRef.current = false;
-          if (!traceFetchRef.current && !msg.error) setNextTo(msg.nextTo);
-          if (traceFetchRef.current) traceFetchRef.current = false;
-          else if (cursorRef.current)
-            cursorRef.current.historyLoaded = !msg.error;
+          setLookup({ loading: false, error: msg.error ?? null });
+        } else {
+          if (!msg.more) {
+            setHistory(msg.error ? "failed" : "loaded");
+            historyBusyRef.current = false;
+            if (!msg.error) setNextTo(msg.nextTo);
+            if (cursorRef.current) cursorRef.current.historyLoaded = !msg.error;
+          }
+          if (msg.error) setError(msg.error);
         }
-        if (msg.error) setError(msg.error);
         flushLive();
         const loaded = new Set(
           msg.entries.map((entry) =>
@@ -464,6 +477,7 @@ export function useObservabilityStream(
         setStatus("error");
         setError(msg.error);
         setHistory((current) => (current === "loading" ? "failed" : current));
+        setLookup((current) => failedLookup(current, msg.error));
       }
     };
 
@@ -490,6 +504,7 @@ export function useObservabilityStream(
           (current ?? event.reason) || `WebSocket closed (${event.code}).`,
       );
       setHistory((current) => (current === "loading" ? "failed" : current));
+      setLookup((current) => failedLookup(current, "The connection dropped."));
       const delay = reconnectDelay(event.code, attemptRef.current);
       if (delay === null) return;
       attemptRef.current += 1;
@@ -549,9 +564,8 @@ export function useObservabilityStream(
       type: "fetchTrace",
       traceId: traceId,
     };
-    setHistory("loading");
+    setLookup({ loading: true, error: null });
     traceFetchRef.current = true;
-    setError(null);
     socket.send(JSON.stringify(message));
 
     return true;
@@ -608,6 +622,7 @@ export function useObservabilityStream(
     hasOlder: nextTo !== undefined,
     loadOlder: loadOlder,
     fetchTrace: fetchTrace,
+    lookup: lookup,
   };
 }
 
@@ -702,6 +717,13 @@ function cacheEntries(
     if (oldest === undefined) break;
     STREAM_CACHE.delete(oldest);
   }
+}
+
+function failedLookup(
+  lookup: TraceLookup | null,
+  error: string,
+): TraceLookup | null {
+  return lookup?.loading ? { loading: false, error: error } : lookup;
 }
 
 function entryTime(

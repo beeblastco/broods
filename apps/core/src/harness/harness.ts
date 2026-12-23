@@ -1906,7 +1906,7 @@ export function recordFailedTurn(
   error: unknown,
 ): void {
   const context = getObservabilityContext();
-  const traceId = context?.traceId ?? mintTraceId();
+  const traceId = takeIntakeTraceId(session) ?? mintTraceId();
   const scope = sessionObservabilityScope(session);
   const kind: ObservabilitySpanRow["kind"] = session.trigger ?? "task";
   const name = `agent.${kind}`;
@@ -1929,11 +1929,7 @@ export function recordFailedTurn(
         "task.state": "failed",
       },
     },
-    otelTraceApi.setSpanContext(otelContextApi.active(), {
-      traceId: traceId,
-      spanId: mintSpanId(),
-      traceFlags: TraceFlags.SAMPLED,
-    }),
+    contextOnTrace(otelContextApi.active(), traceId),
   );
   otelSpan.setStatus({ code: SpanStatusCode.ERROR, message: message });
   otelSpan.end(endTimeMs);
@@ -2910,10 +2906,11 @@ function startRunRoot(
 ): RunRoot {
   const tracer = getTracer();
   const scope = sessionObservabilityScope(session);
+  const intakeTraceId = takeIntakeTraceId(session);
   const span = tracer.startSpan(
     name,
     { startTime: startedAt, attributes: observabilityAttributes(scope) },
-    parent,
+    intakeTraceId ? contextOnTrace(parent, intakeTraceId) : parent,
   );
   const ids = span.spanContext();
   const traceId = /[^0]/.test(ids.traceId) ? ids.traceId : mintTraceId();
@@ -2942,6 +2939,15 @@ function startRunRoot(
   };
 }
 
+// A span started in this context joins `traceId`; its parent id names no recorded span.
+function contextOnTrace(context: OtelContext, traceId: string): OtelContext {
+  return otelTraceApi.setSpanContext(context, {
+    traceId: traceId,
+    spanId: mintSpanId(),
+    traceFlags: TraceFlags.SAMPLED,
+  });
+}
+
 function scheduleAttributes(session: Session): Record<string, string> {
   const schedule = session.schedule;
   if (!schedule) return {};
@@ -2964,4 +2970,11 @@ function sessionObservabilityScope(
     agentId: session.agentId ?? "",
     conversationKey: session.conversationKey,
   };
+}
+
+function takeIntakeTraceId(session: Session): string | undefined {
+  const traceId = session.intakeTraceId;
+  if (traceId) session.intakeTraceId = undefined;
+
+  return traceId;
 }
