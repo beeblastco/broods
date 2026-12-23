@@ -42,7 +42,7 @@ export const notes = defineWorkspace({
   harness: { memory: { enabled: false } },
 });
 
-// Keep memory, drop the <workspace> prompt that explains the file tools and TASKS.md.
+// Keep memory, drop the <workspace> prompt that lists the workspaces and suggests TASKS.md.
 export const bare = defineWorkspace({
   name: "bare",
   harness: { workspace: { enabled: false } },
