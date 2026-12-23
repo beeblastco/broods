@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
+import packageJson from "../package.json" with { type: "json" };
 import {
+  isGlobalInstall,
   isInstalledPackage,
   isNewerVersion,
   updateTarget,
@@ -127,6 +129,63 @@ test("auto-update installs only patches of the running minor", (): void => {
   );
 
   expect(target.args).toEqual(["install", "-g", "broods@~0.26"]);
+});
+
+test("a project copy is not a global install, wherever it is run from", async (): Promise<void> => {
+  const root = await mkdtemp(join(tmpdir(), "broods-update-"));
+  tempDirs.push(root);
+  const app = join(root, "lib");
+  await mkdir(app);
+  await writeFile(join(app, "package.json"), "{}", "utf8");
+  const cli = join("node_modules", "broods", "dist", "cli", "index.js");
+
+  expect(isGlobalInstall(join(app, cli))).toBe(false);
+  expect(isGlobalInstall(join(root, "store", "links", cli))).toBe(false);
+  expect(isGlobalInstall(join(sep, "usr", "local", "lib", cli))).toBe(true);
+  expect(
+    isGlobalInstall(join(homedir(), ".bun", "install", "global", cli)),
+  ).toBe(true);
+});
+
+test("an auto-update starts once and never writes the on/off setting", async (): Promise<void> => {
+  const root = await mkdtemp(join(tmpdir(), "broods-update-"));
+  tempDirs.push(root);
+  const settings = join(root, ".broods", "update.json");
+  const cli = join(root, "lib", "node_modules", "broods", "dist", "cli");
+  await mkdir(join(root, ".broods"));
+  await mkdir(join(root, "bin"));
+  await writeFile(join(root, "bin", "npm"), "#!/bin/sh\n", { mode: 0o755 });
+  await writeFile(settings, '{ "automatic": true }', { mode: 0o444 });
+  await Bun.build({
+    entrypoints: [join(import.meta.dir, "..", "src", "cli", "update.ts")],
+    outdir: cli,
+    target: "node",
+  });
+  const patch = packageJson.version.replace(/\d+$/, (part): string =>
+    String(Number(part) + 1),
+  );
+  const script = `
+    globalThis.fetch = async () => Response.json({ version: "${patch}" });
+    const { scheduleAutoUpdate } = await import(${JSON.stringify(join(cli, "update.js"))});
+    await scheduleAutoUpdate();`;
+  const run = async (): Promise<{ exitCode: number; stderr: string }> => {
+    const proc = Bun.spawn({
+      cmd: [process.execPath, "-e", script],
+      env: { HOME: root, PATH: join(root, "bin") },
+      stderr: "pipe",
+    });
+    const stderr = await new Response(proc.stderr).text();
+
+    return { exitCode: await proc.exited, stderr: stderr };
+  };
+
+  const first = await run();
+  const second = await run();
+
+  expect(first.exitCode).toBe(0);
+  expect(first.stderr).toContain(`broods ${patch} installs in the background`);
+  expect(second).toEqual({ exitCode: 0, stderr: "" });
+  expect(await readFile(settings, "utf8")).toBe('{ "automatic": true }');
 });
 
 test.each([
