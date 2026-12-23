@@ -175,7 +175,7 @@ it("keeps only the hash once a run calls a hash-only tool", async () => {
   ).toEqual([]);
 });
 
-it("opens sealed content only in its own account, stage, span and attribute, and never cut short", () => {
+it("opens sealed content only in its own account, stage, span and attribute", () => {
   process.env.STAGE_TICKET_SECRET = "stage-secret";
   const scope = {
     accountId: "acct",
@@ -218,6 +218,33 @@ it("opens sealed content only in its own account, stage, span and attribute, and
   ).toBeNull();
   process.env.STAGE_TICKET_SECRET = "rotated-secret";
   expect(openTraceContent(scope, "tool.output", sealed)).toBeNull();
+});
+
+it("opens the start of a value trace storage cut at 2048 bytes, and all of an uncut one", () => {
+  process.env.STAGE_TICKET_SECRET = "stage-secret";
+  const scope = {
+    accountId: "acct",
+    endpointId: "stage-0000abcd",
+    traceId: "a".repeat(32),
+    spanId: "b".repeat(16),
+  };
+  const text = `${BALANCE} ${"é€😀 mail ".repeat(3_000)}`;
+  const sealed = sealTraceContent(scope, "tool.output", text);
+  const open = (value: string): string | null =>
+    openTraceContent(scope, "tool.output", value);
+
+  expect(open(sealed)).toBe(text);
+  const cut = open(sealed.slice(0, 2048)) ?? "";
+  const kept = cut.replace(/\.\.\.\[truncated\]$/, "");
+  expect(cut).not.toBe(kept);
+  expect(text.startsWith(kept)).toBe(true);
+  expect(Buffer.byteLength(kept)).toBeGreaterThan(1_470);
+  // Chunks open only in their own place.
+  const [first, second, ...rest] = sealed
+    .slice("aes-256-gcm:".length)
+    .split(",");
+  expect(open(`aes-256-gcm:${[second, first, ...rest].join(",")}`)).toBeNull();
+  expect(open(sealTraceContent(scope, "tool.output", ""))).toBe("");
 });
 
 it("leaves a run that calls no sensitive tool unchanged", async () => {
