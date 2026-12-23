@@ -4278,7 +4278,8 @@ paths:
         operator admin key belongs to no account, so it is refused with no
         audit row. A value trace storage cut short opens up to the cut and ends
         in `...[truncated]`. One that does not open (from another span or stage,
-        or sealed under a rotated key) comes back `null`.
+        sealed under a rotated key, or cut short before Broods sealed text in
+        chunks) comes back `null`.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: traceId

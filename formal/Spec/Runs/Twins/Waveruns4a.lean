@@ -561,6 +561,8 @@ private structure ChannelTurn where
   hooks : Option Json := none
   /-- `approvalRetries`: re-runs after an approval denial, reset when the next turn is taken. -/
   retries : Nat := 0
+  /-- `session.intakeTraceId` is set and no run took it. Recordings stub the loop that would. -/
+  unclaimed : Bool := true
 
 /-- What the reply callbacks of one turn leave behind: `terminal`, `finalResult`, `approvalRequired`. -/
 private structure TurnReply where
@@ -613,7 +615,7 @@ private def channelApprovalLimitError : String :=
 
 /-- `turnHooks ??= createAgentHookDispatcher(...)`: a load that fails fails the turn, and
 tells its sender while this worker still owns the conversation. -/
-private def loadTurnHooks (event startedAt : Json) (turn : ChannelTurn) : Prog Json := do
+private def loadTurnHooks (event : Json) (turn : ChannelTurn) : Prog Json := do
   if let some hooks := turn.hooks then
     return hooks
   match ← Prog.attempt "createAgentHookDispatcher"
@@ -621,7 +623,6 @@ private def loadTurnHooks (event startedAt : Json) (turn : ChannelTurn) : Prog J
   | .ok hooks => return hooks
   | .pending => Prog.unsupported "hook load never finished"
   | .threw thrown _ =>
-    let _ ← Prog.effect "recordFailedTurn" [turn.session, startedAt, thrown]
     if let .ok _ ← Prog.attempt "session .assertCurrentOwner" then
       let message ← Prog.effect "toErrorMessage" [thrown]
       let shown ← Prog.effect "formatChannelErrorText" [message, field event "channelName"]
@@ -633,25 +634,21 @@ private def loadTurnHooks (event startedAt : Json) (turn : ChannelTurn) : Prog J
 /-- The `try` around one turn: gives the settlement (`undefined` when there is none) and, when pending
 approvals cut the turn short, the hooks it restarts with and no new input. -/
 private def channelSettlement (event context dependencies : Json) (turn : ChannelTurn) :
-    Prog (Json × Option Json) :=
+    Prog (Json × Option Json) := do
+  let startedAt ← Prog.effect "Date.now"
   Prog.catchFail
     (do
       let command ← Prog.effect "queuedCommand" [turn.incoming, field event "channelName"]
       if truthy command then
         let outcome ← Prog.effect "commandOutcome" [turn.session, command]
         return (← Prog.effect "outcomeSettlement" [outcome], none)
-      let startedAt ← Prog.effect "Date.now"
-      let turnContext ←
-        match ← Prog.attempt "session .createTurnContext" [turn.ephemeral, turn.incoming] with
-        | .ok value => pure value
-        | .threw error _ =>
-          let _ ← Prog.effect "recordFailedTurn" [turn.session, startedAt, error]
-          throw error
-        | .pending => Prog.unsupported "turn context never finished"
-      let hooks ← loadTurnHooks event startedAt turn
+      let turnContext ← Prog.effect "session.createTurnContext" [turn.ephemeral, turn.incoming]
+      let hooks ← loadTurnHooks event turn
       let runnable ← Prog.effect "isRunnableModelInput" [lastOf (field turnContext "messages")]
       if !truthy runnable then
-        return (failed "Request did not produce pending model input", none)
+        let error := "Request did not produce pending model input"
+        let _ ← Prog.effect "recordFailedTurn" [turn.session, startedAt, .str error]
+        return (failed error, none)
       let streaming :=
         if undef (field (field event "channel") "stream") then []
         else [("streamMessage", named "streamMessage")]
@@ -685,9 +682,11 @@ private def channelSettlement (event context dependencies : Json) (turn : Channe
           return (obj ([("status", .str "completed")] ++
             (if undef state.finalResult then [] else [("result", state.finalResult)])), none)
         else return (Twin.undefinedJson, none))
-    (fun error =>
+    (fun error => do
       if (error.getObjVal? "$unsupported").isOk then throw error
-      else return (failed (errorMessageOr error "Channel turn failed"), none))
+      if turn.unclaimed then
+        let _ ← Prog.effect "recordFailedTurn" [turn.session, startedAt, error]
+      return (failed (errorMessageOr error "Channel turn failed"), none))
 
 /-- The `while (next)` loop: a queued turn whose config will not load is failed and skipped. -/
 private def nextLoadable (event scope : Json) : Nat → Json → Prog (Json × Json)
@@ -752,6 +751,7 @@ private def channelTurns (event scope context dependencies : Json) :
     let step : Prog (Option ChannelTurn) := do
       let (settlement, again) ← channelSettlement event context dependencies turn
       if again.isSome then
+        let _ ← Prog.effect "openTurnTrace" [turn.session]
         return some
           { turn with
             incoming := .arr #[], ephemeral := .arr #[], hooks := again, retries := turn.retries + 1 }
@@ -761,6 +761,7 @@ private def channelTurns (event scope context dependencies : Json) :
         let _ ← Prog.effect "session.releaseConversationLease"
         return none
       let session ← queuedSession event next config
+      let _ ← Prog.effect "openTurnTrace" [session]
       let ephemeral := field next "ephemeralSystem"
       return some
         { session := session
@@ -788,7 +789,17 @@ def runChannelTurns (call : Json) : Prog Json := do
     { session := owned
       incoming := Twin.callArg call 3
       ephemeral := .arr #[]
-      config := config }
+      config := config
+      unclaimed := truthy (Twin.field owned "intakeTraceId") }
+
+/-- `openTurnTrace`: a later turn's own trace id, on its session and in the scope its logs read. -/
+def openTurnTrace (call : Json) : Prog Json := do
+  let traceId ← Prog.effect "mintTraceId"
+  Prog.setState "args.0.intakeTraceId" traceId
+  let context := Twin.observabilityContext call
+  if truthy context then
+    let _ ← Prog.effect "setObservabilityContext" [spread context [("traceId", traceId)]]
+  return Twin.undefinedJson
 
 /-- `ownerCheckForStream` only builds its closure; the closure body is not compared. -/
 def ownerCheckForStream (_call : Json) : Prog Json := pure anon
@@ -830,6 +841,7 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/handler.ts#handleAsyncWorkerRequest" handleAsyncWorkerRequest,
    Twin.traced "apps/core/src/harness/handler.ts#streamDirectContinuation" streamDirectContinuation,
    Twin.traced "apps/core/src/harness/handler.ts#runChannelTurns" runChannelTurns,
+   Twin.traced "apps/core/src/harness/handler.ts#openTurnTrace" openTurnTrace,
    Twin.traced "apps/core/src/harness/handler.ts#ownerCheckForStream" ownerCheckForStream,
    Twin.traced "apps/core/src/harness/connections.ts#connectionFetch" connectionFetch,
    Twin.traced "apps/core/src/harness/connections.ts#tokenFetch" tokenFetch,

@@ -61,6 +61,7 @@ import {
 import { rootEventId, type AsyncToolDelivery } from "./async-tool-result.ts";
 import {
   ingestInboundAttachments,
+  type InboundBytes,
   MEDIA_REFERENCE_SCHEME,
   rehydrateStoredMedia,
   sealConversationMedia,
@@ -325,9 +326,13 @@ export interface SessionOptions {
   /** From the live request's user token only; never stored, so a rebuilt run has none. */
   userCredential?: string | undefined;
   holdsSensitiveContent?: SensitiveContent | false;
+  /** The trace id this turn's message was logged and metered under before its run started. */
+  intakeTraceId?: string | undefined;
 }
 
 export interface IngestedChannelEvents {
+  /** Not metered yet: hand it to `recordInboundBytes`. */
+  inbound?: InboundBytes;
   events: ConversationIngressEvent[];
   // Adds this turn's byte-backed media for an agent with no workspace: never store it.
   turnEvents: ConversationIngressEvent[];
@@ -346,6 +351,8 @@ export class Session {
   readonly ownerGeneration: number | undefined;
   readonly channelActions: ChannelActions | undefined;
   historyFrom: string | undefined;
+  // One run per trace id: the first run clears it, so a later pass mints its own.
+  intakeTraceId: string | undefined;
   readonly trigger: RunTrigger | undefined;
   readonly schedule: RunSchedule | undefined;
   readonly principal: Principal | undefined;
@@ -398,6 +405,7 @@ export class Session {
     this.ownerGeneration = options.ownerGeneration;
     this.knownEmptyHistory = options.hasHistory === false;
     this.historyFrom = options.historyFrom;
+    this.intakeTraceId = options.intakeTraceId;
     this.channelActions = options.channelActions;
     this.trigger = options.trigger;
     this.schedule = options.schedule;
@@ -1888,6 +1896,7 @@ export async function ingestChannelAttachments(
   });
 
   return {
+    ...(parts.inbound ? { inbound: parts.inbound } : {}),
     events:
       parts.stored.length > 0
         ? appendToLatestUserEvent(events, parts.stored)

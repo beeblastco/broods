@@ -83,9 +83,12 @@ export function openTraceContent(
   if (opened.length === 0) return null;
   const isCut = opened.length < chunks.length;
   // `stream` drops a character the cut split in two.
-  const text = new TextDecoder().decode(Buffer.concat(opened), {
-    stream: isCut,
-  });
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    Buffer.concat(opened),
+    {
+      stream: isCut,
+    },
+  );
 
   return isCut ? `${text}...[truncated]` : text;
 }

@@ -115,8 +115,17 @@ interface IngestedAttachment {
   part: UserContentPart | null;
 }
 
+/** What one message's downloads cost, for `recordInboundBytes`. */
+export interface InboundBytes {
+  accountId: string;
+  agentId?: string;
+  workspaceId?: string;
+  bytes: number;
+}
+
 /** Bytes never go in `stored`: a 6 MB picture would become an 8 MB JSON row. */
 export interface IngestedMediaParts {
+  inbound?: InboundBytes;
   stored: UserContentPart[];
   turn: UserContentPart[];
 }
@@ -184,20 +193,19 @@ export async function ingestInboundAttachments(
     ),
   );
   const receivedBytes = read.reduce((sum, item) => sum + item.receivedBytes, 0);
-  if (context.accountId && receivedBytes > 0) {
-    recordUsage(
-      context.accountId,
-      { ingressGb: receivedBytes / 1e9 },
-      context.agentId === undefined
-        ? undefined
-        : {
-            agentId: context.agentId,
-            ...(context.workspace
-              ? { workspaceId: context.workspace.workspaceId }
-              : {}),
-          },
-    );
-  }
+  const inbound: InboundBytes | undefined =
+    context.accountId && receivedBytes > 0
+      ? {
+          accountId: context.accountId,
+          ...(context.agentId === undefined
+            ? {}
+            : { agentId: context.agentId }),
+          ...(context.workspace
+            ? { workspaceId: context.workspace.workspaceId }
+            : {}),
+          bytes: receivedBytes,
+        }
+      : undefined;
 
   const provider = context.agentConfig?.model?.provider;
   const ingested = read.map((item): IngestedAttachment => ({
@@ -224,7 +232,32 @@ export async function ingestInboundAttachments(
     turn.push(text);
   }
 
-  return { stored: stored, turn: turn };
+  return {
+    ...(inbound ? { inbound: inbound } : {}),
+    stored: stored,
+    turn: turn,
+  };
+}
+
+/** Call once per ingested message. `startsRun`: a run will take the trace id now in scope. */
+export function recordInboundBytes(
+  inbound: InboundBytes | undefined,
+  startsRun: boolean,
+): void {
+  if (!inbound) return;
+  recordUsage(
+    inbound.accountId,
+    { ingressGb: inbound.bytes / 1e9 },
+    inbound.agentId === undefined
+      ? undefined
+      : {
+          agentId: inbound.agentId,
+          ...(inbound.workspaceId === undefined
+            ? {}
+            : { workspaceId: inbound.workspaceId }),
+        },
+    startsRun ? undefined : [],
+  );
 }
 
 export async function readAttachmentBytes(

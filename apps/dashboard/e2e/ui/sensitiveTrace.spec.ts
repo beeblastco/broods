@@ -29,15 +29,6 @@ interface OpenedTrace {
 test("a linked run and an opened step show their text, one logged call each", async ({
   page,
 }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, "clipboard", {
-      value: {
-        writeText: async (value: string): Promise<void> => {
-          document.documentElement.dataset.clipboardValue = value;
-        },
-      },
-    });
-  });
   const { asked } = await openSensitiveStep(page, { status: 200 });
 
   // In the step's detail pane, and in its row of the waterfall.
@@ -51,19 +42,9 @@ test("a linked run and an opened step show their text, one logged call each", as
   await expect(page.getByText("hmac-sha256")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /^Reveal / })).toHaveCount(0);
   expect(asked).toEqual([["task.input"], ["error", "tool.output"]]);
-
-  await page.getByRole("button", { name: "Copy prompt for agent" }).click();
-  await expect(page.locator("html")).toHaveAttribute(
-    "data-clipboard-value",
-    /broods trace/,
-  );
-  await expect(page.locator("html")).not.toHaveAttribute(
-    "data-clipboard-value",
-    /jane@example\.com/,
-  );
 });
 
-test("a step opened while it runs shows its output once it ends", async ({
+test("a running step shows its output while it is open, and asks for nothing once left", async ({
   page,
 }) => {
   const [root, step] = spanRows();
@@ -85,7 +66,6 @@ test("a step opened while it runs shows its output once it ends", async ({
 
   send({
     ...running,
-    status: "ok",
     attributes: {
       ...running.attributes,
       "tool.output": "hmac-sha256:01",
@@ -95,6 +75,17 @@ test("a step opened while it runs shows its output once it ends", async ({
 
   await expect(page.getByText(OUTPUT).first()).toBeVisible();
   expect(asked).toEqual([["task.input"], ["tool.input"], ["tool.output"]]);
+
+  await page.getByRole("cell", { name: "2.0s" }).nth(1).click();
+  send({
+    ...running,
+    status: "error",
+    durationMs: 9_000,
+    error: "resource_missing: hmac-sha256:00",
+    attributes: { ...running.attributes, "error.sealed": "aes-256-gcm:error" },
+  });
+  await expect(page.getByRole("cell", { name: "9.0s" })).toBeVisible();
+  expect(asked).toHaveLength(3);
 });
 
 test("a step core did not answer for is asked again when reopened", async ({
@@ -115,7 +106,7 @@ test("a step core did not answer for is asked again when reopened", async ({
   await expect(page.getByText(OUTPUT)).toBeVisible();
 });
 
-test("a link to a resumed run opens that run and the question it waits on", async ({
+test("a resumed request opens every run, and all of them again after a failed call", async ({
   page,
 }) => {
   const [root] = spanRows();
@@ -133,9 +124,10 @@ test("a link to a resumed run opens that run and the question it waits on", asyn
       "task.questions.sealed": "aes-256-gcm:questions",
     },
   };
+  const reply = { status: 503 };
   const { asked } = await openTrace(
     page,
-    { status: 200 },
+    reply,
     [
       {
         ...root,
@@ -150,10 +142,39 @@ test("a link to a resumed run opens that run and the question it waits on", asyn
   await expect
     .poll(() => asked.flat().toSorted())
     .toEqual(["task.input", "task.questions"]);
+  reply.status = 200;
+  await page.locator(`#task-${TRACE_ID}`).click();
+  await expect(page.getByText(REQUEST).first()).toBeVisible();
   await page.locator(`[data-span-key$="${resumed.spanId}:wait"]`).click();
   await page.getByText("Questions", { exact: true }).click();
   await expect(page.getByText(QUESTION).first()).toBeVisible();
   await expect(page.getByText("Only a hash is available")).toHaveCount(0);
+});
+
+test("the waiting row of a run nobody picked shows its question", async ({
+  page,
+}) => {
+  const [root] = spanRows();
+  await openTrace(
+    page,
+    { status: 200 },
+    [
+      {
+        ...root,
+        status: "waiting",
+        attributes: {
+          "task.waiting_on": "answer",
+          "task.questions": "hmac-sha256:04",
+          "task.questions.sealed": "aes-256-gcm:questions",
+        },
+      },
+    ],
+    null,
+  );
+
+  await page.locator(`[data-span-key$="${root.spanId}:wait"]`).click();
+  await page.getByText("Questions", { exact: true }).click();
+  await expect(page.getByText(QUESTION).first()).toBeVisible();
 });
 
 test("text sealed again without changing stays open and is not asked for twice", async ({
@@ -182,7 +203,7 @@ test("text sealed again without changing stays open and is not asked for twice",
   ]);
 });
 
-test("an opened failure stays counted once and in its error filter", async ({
+test("an opened failure is counted once, stays in its error filter and out of the prompt", async ({
   page,
 }) => {
   const [root, step] = spanRows();
@@ -192,10 +213,24 @@ test("an opened failure stays counted once and in its error filter", async ({
     error: step.error,
     attributes: { ...root.attributes, "error.sealed": "aes-256-gcm:root" },
   };
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (value: string): Promise<void> => {
+          document.documentElement.dataset.clipboardValue = value;
+        },
+      },
+    });
+  });
   await openTrace(page, { status: 200 }, [failed, step]);
 
   await expect(page.getByText(FAILURE).first()).toBeVisible();
   await expect(page.getByText("1 failed")).toBeVisible();
+  await page.getByRole("button", { name: "Copy prompt for agent" }).click();
+  await expect(page.locator("html")).toHaveAttribute(
+    "data-clipboard-value",
+    /^(?![\s\S]*jane@example)[\s\S]*resource_missing: hmac-sha256:00/,
+  );
   await page.getByRole("cell", { name: "2.0s" }).nth(1).click();
   await expect(page.getByText(OUTPUT)).toBeVisible();
   await page.getByPlaceholder(/^Search tasks/).fill("error:resource_missing ");
@@ -262,7 +297,7 @@ async function openTrace(
   page: Page,
   reply: RevealReply,
   traces = spanRows(),
-  traceId = TRACE_ID,
+  traceId: string | null = TRACE_ID,
 ): Promise<OpenedTrace> {
   const asked: string[][] = [];
   const send = await answerObservabilitySocket(page, { traces: traces });
@@ -285,7 +320,9 @@ async function openTrace(
       },
     });
   });
-  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId}`);
+  await page.goto(
+    `/ui-gallery?tab=tracing${traceId ? `&trace=${traceId}` : ""}`,
+  );
 
   return { asked: asked, send: send };
 }

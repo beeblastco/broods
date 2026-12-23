@@ -184,6 +184,7 @@ const STATUS_TONE: Record<SpanStatus, StatusTone> = {
 
 // Not a core span: the dashboard adds it for the gap between a paused run and the next one.
 const WAIT_SPAN_NAME = "task.wait";
+const WAIT_SPAN_SUFFIX = ":wait";
 
 const WAITING_ON_LABEL: Record<TaskWaitingOn, string> = {
   question: "needs input · question",
@@ -698,6 +699,7 @@ export function TracingPanel({
     error,
     refresh,
     fetchTrace,
+    lookup,
     hasOlder,
     loadOlder,
     newCount,
@@ -736,13 +738,11 @@ export function TracingPanel({
       ? spans
       : spans.map((span) => withOpenedText(span, opened));
   }, [taskSearch, entries, pending, streaming, canReveal, opened]);
-  const viewedRef = useRef(new Set<string>());
   const askedRef = useRef(new Map<string, "asked" | "failed">());
   // Each call is one audit row, so only what the viewer opens is asked for, once. A failed call
   // is asked again only when the viewer opens the span again (`retry`), never by a live update.
   const reveal = useCallback(
     (span: ObservabilitySpanRow, retry = true): void => {
-      viewedRef.current.add(spanKey(span));
       if (streaming || !canReveal || !revealKey) return;
       const asked = askedRef.current;
       const fields = sealedFields(span).filter(({ id }) =>
@@ -859,7 +859,8 @@ export function TracingPanel({
   }, [remaining, loadOlder]);
   const end = historyEnd({
     status: status,
-    history: history,
+    // The socket answers one history question at a time, so older pages wait for a lookup.
+    history: lookup?.loading ? "loading" : history,
     hasOlder: hasOlder,
     remaining: remaining,
   });
@@ -876,17 +877,22 @@ export function TracingPanel({
 
     return visibleGroups[0] ?? null;
   }, [visibleGroups, anyStatusGroups, selectedTaskKey]);
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for what a live span adds
+  // Counts each time the viewer opens a run, so opening one again retries its failed calls.
+  const [openings, setOpenings] = useState(0);
+  const seenOpeningRef = useRef(openings);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for what is open
   useEffect(() => {
+    if (!selectedGroup) return;
     // A request that was resumed holds several runs, each sealed on its own.
-    if (selectedGroup && spanKey(selectedGroup.root) === selectedTaskKey) {
-      for (const run of taskRuns(selectedGroup)) reveal(run, false);
+    if (spanKey(selectedGroup.root) === selectedTaskKey) {
+      const retry = seenOpeningRef.current !== openings;
+      seenOpeningRef.current = openings;
+      for (const run of taskRuns(selectedGroup)) reveal(run, retry);
     }
-    if (viewedRef.current.size === 0) return;
-    for (const span of listed) {
-      if (viewedRef.current.has(spanKey(span))) reveal(span, false);
+    for (const span of selectedGroup.spans) {
+      if (isTextOpen(span, selectedKey, toggled)) reveal(span, false);
     }
-  }, [listed, selectedGroup, selectedTaskKey, reveal]);
+  }, [selectedGroup, selectedTaskKey, openings, selectedKey, toggled, reveal]);
   const listRows = useMemo<ListRow[]>(
     () =>
       visibleGroups.flatMap((group): ListRow[] => [
@@ -927,7 +933,10 @@ export function TracingPanel({
   // A ?trace= focuses once (focusedRef), so a later filter edit is not re-fought.
   const focusedRef = useRef<string | null>(null);
   const fetchedRef = useRef<string | null>(null);
-  const [missingTrace, setMissingTrace] = useState<string | null>(null);
+  const [missingTrace, setMissingTrace] = useState<{
+    traceId: string;
+    error: string | null;
+  } | null>(null);
   const [prevFocusTraceId, setPrevFocusTraceId] = useState(focusTraceId);
   if (focusTraceId !== prevFocusTraceId) {
     setPrevFocusTraceId(focusTraceId);
@@ -959,14 +968,29 @@ export function TracingPanel({
       }
       // Only once the backfill settled, so the two answers cannot race; marked as asked only
       // if the socket sent it.
-      if (history === "loading" || history === "none") return;
-      if (fetchedRef.current !== focusKey) {
+      if (history === "loading" || history === "none" || lookup?.loading) {
+        return;
+      }
+      // A run still going is only in the live rows held back from the list.
+      if (pending.some((span) => span.traceId === focusTraceId)) {
+        showNew();
+
+        return;
+      }
+      if (fetchedRef.current !== focusKey || !lookup) {
         if (fetchTrace(focusTraceId)) fetchedRef.current = focusKey;
 
         return;
       }
       focusedRef.current = focusKey;
-      setMissingTrace(focusTraceId);
+      // Its steps are stored as they end, its root only when the run does.
+      const unfinished = entries.some((span) => span.traceId === focusTraceId);
+      setMissingTrace({
+        traceId: focusTraceId,
+        error: unfinished
+          ? "Its run has not finished. The link works once it does."
+          : lookup.error,
+      });
       void setFocusTraceId(null);
 
       return;
@@ -984,6 +1008,7 @@ export function TracingPanel({
     const element = document.getElementById(`task-${target.root.traceId}`);
     if (!element) return;
     focusedRef.current = focusKey;
+    setOpenings((count) => count + 1);
     element.scrollIntoView(SCROLL_NEAREST);
   }, [
     focusTraceId,
@@ -994,7 +1019,12 @@ export function TracingPanel({
     listRows,
     visibleCount,
     history,
+    status,
+    entries,
     fetchTrace,
+    lookup,
+    pending,
+    showNew,
     now,
     setFilter,
     setRange,
@@ -1015,7 +1045,7 @@ export function TracingPanel({
 
   const pickTask = useCallback(
     (root: ObservabilitySpanRow): void => {
-      reveal(root);
+      setOpenings((count) => count + 1);
       setSelectedTaskKey(spanKey(root));
       setSelectedKey(null);
       setPickedTraceId(root.traceId);
@@ -1024,7 +1054,7 @@ export function TracingPanel({
         limitUrlUpdates: debounce(200),
       });
     },
-    [refocusNonce, reveal, setFocusTraceId],
+    [refocusNonce, setFocusTraceId],
   );
   // The breadcrumb selects like a list click and flashes like a link.
   const pickAncestor = (root: ObservabilitySpanRow): void => {
@@ -1195,8 +1225,10 @@ export function TracingPanel({
         {missingTrace && (
           <p className="flex items-start gap-2 border-b border-border px-3 py-2 text-sm text-destructive">
             <span className="min-w-0 flex-1 font-mono wrap-anywhere">
-              Trace {missingTrace} is not available
-              {error ? `: ${error}` : " in this stage's history."}
+              Trace {missingTrace.traceId} is not available
+              {missingTrace.error
+                ? `: ${missingTrace.error}`
+                : " in this stage's history."}
             </span>
             <button
               type="button"
@@ -1720,6 +1752,27 @@ function hasTrace(group: SpanGroup, traceId: string): boolean {
   );
 }
 
+// Whether the detail pane or an expanded row shows the span's text.
+function isTextOpen(
+  span: ObservabilitySpanRow,
+  selectedKey: string | null,
+  toggled: Set<string>,
+): boolean {
+  const key = spanKey(span);
+
+  return (
+    key === selectedKey ||
+    (showsPayload(span) && toggled.has(key)) ||
+    toggled.has(`reasoning:${key}`) ||
+    toggled.has(`response:${key}`)
+  );
+}
+
+// A row whose expanded part is its own payload, not only its children.
+function showsPayload(span: ObservabilitySpanRow): boolean {
+  return span.kind === "tool.call" || span.name === WAIT_SPAN_NAME;
+}
+
 function isRowOpen(span: ObservabilitySpanRow, toggled: Set<string>): boolean {
   return (span.kind === "model.step") !== toggled.has(spanKey(span));
 }
@@ -2130,11 +2183,12 @@ function waitSpan(
 ): ObservabilitySpanRow {
   const waitingOn = run.attributes?.["task.waiting_on"];
   const questions = run.attributes?.["task.questions"];
+  const sealedQuestions = run.attributes?.[`task.questions${SEALED_SUFFIX}`];
   const endTimeMs = next ? next.startTimeMs : Date.now();
 
   return {
     traceId: run.traceId,
-    spanId: `${run.spanId}:wait`,
+    spanId: `${run.spanId}${WAIT_SPAN_SUFFIX}`,
     parentSpanId: parentSpanId,
     name: WAIT_SPAN_NAME,
     kind: "phase",
@@ -2154,6 +2208,9 @@ function waitSpan(
         ? { "task.waiting_on": waitingOn }
         : {}),
       ...(typeof questions === "string" ? { "task.questions": questions } : {}),
+      ...(typeof sealedQuestions === "string"
+        ? { [`task.questions${SEALED_SUFFIX}`]: sealedQuestions }
+        : {}),
       ...(next ? {} : { "wait.open": true }),
     },
   };
@@ -2566,7 +2623,7 @@ async function revealTexts(
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ spanId: span.spanId, sealed: sealed }),
+      body: JSON.stringify({ spanId: sealedSpanId(span), sealed: sealed }),
     },
   );
   if (!response.ok) return null;
@@ -2589,13 +2646,20 @@ function sealedFields(span: ObservabilitySpanRow): SealedField[] {
 
       return [
         {
-          id: JSON.stringify([spanKey(span), key, hash]),
+          id: JSON.stringify([span.traceId, sealedSpanId(span), key, hash]),
           key: key,
           sealed: value,
         },
       ];
     },
   );
+}
+
+// A wait row is drawn from its run, which sealed the questions it shows.
+function sealedSpanId(span: ObservabilitySpanRow): string {
+  return span.name === WAIT_SPAN_NAME
+    ? span.spanId.slice(0, -WAIT_SPAN_SUFFIX.length)
+    : span.spanId;
 }
 
 // The span as an ordinary run records it. A value that did not open stays sealed.
@@ -3327,7 +3391,7 @@ function TaskWaterfall({
     if (key !== view.selectedKey) view.onSelect(key);
     for (const row of path) {
       if (isRowOpen(row, view.toggled)) continue;
-      if (row.kind === "tool.call") view.reveal(row);
+      if (showsPayload(row)) view.reveal(row);
       view.toggle(spanKey(row));
     }
     requestAnimationFrame(() =>
@@ -3774,7 +3838,7 @@ function renderSpanRows(
       isOpen={isOpen}
       hasChildren={!isTaskRow && (children.length > 0 || hasNotes)}
       onToggle={() => {
-        if (span.kind === "tool.call" && !isOpen) view.reveal(span);
+        if (showsPayload(span) && !isOpen) view.reveal(span);
         view.toggle(key);
       }}
       isSelected={isSelected}
