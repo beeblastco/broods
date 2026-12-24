@@ -2,7 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { OauthException } from "@workos-inc/node";
 
 // It throws outside a server build, so it is stubbed before the route loads.
-mock.module("server-only", () => ({}));
+await mock.module("server-only", () => ({}));
 const authkit = await import("@workos-inc/authkit-nextjs");
 const { GET } = await import("@/app/auth/session/route");
 
