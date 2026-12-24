@@ -1,3 +1,4 @@
+import { refreshSession } from "@workos-inc/authkit-nextjs";
 import { NextRequest, NextResponse } from "next/server";
 import { parseReturnTo } from "@/app/lib/authConfig";
 import {
@@ -11,12 +12,15 @@ import {
   signSessionToken,
 } from "@/app/lib/selfHostSession";
 
-// The client's Convex token refresh; `null` once signed out.
+// The client's Convex token refresh; `null` once signed out. Always a new WorkOS token: Convex
+// times the next refresh as if it was issued now. A failed renewal throws, and the client retries.
 export async function GET(): Promise<NextResponse<{ token: string | null }>> {
-  const session = selfHosted ? await currentSession() : null;
+  const token = selfHosted
+    ? (await currentSession())?.token
+    : (await refreshSession()).accessToken;
 
   return NextResponse.json(
-    { token: session?.token ?? null },
+    { token: token ?? null },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

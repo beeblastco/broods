@@ -12,7 +12,7 @@ import {
 const convex = new ConvexReactClient(
   process.env.NEXT_PUBLIC_CONVEX_URL as string,
   {
-    // Off, the client fetches a fresh token at once (a server action on every cold load)
+    // Off, the client renews its token at once (a WorkOS round trip on every cold load)
     // and re-authenticates, which re-runs every subscribed query.
     initialAuthTokenReuse: true,
   },
