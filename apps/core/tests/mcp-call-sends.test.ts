@@ -226,6 +226,25 @@ it("does not bring back a listing that a header mismatch dropped mid-refresh", a
   expect(toolLists).toBe(3);
 });
 
+it("keeps a newer listing when an older refresh finishes after it", async () => {
+  await listForRun();
+  expireListing(10);
+  const gate = Promise.withResolvers<void>();
+  listGate = gate.promise;
+  await listForRun();
+  answer = "mismatch";
+  await expect(callWrite()).rejects.toThrow("header mismatch");
+  listGate = undefined;
+  listed = REGION;
+  expect(await listForRun()).toEqual([REGION]);
+  listed = WRITE;
+  gate.resolve();
+  await Bun.sleep(20);
+
+  expect(await listForRun()).toEqual([REGION]);
+  expect(toolLists).toBe(3);
+});
+
 function expireListing(minutes: number): void {
   setSystemTime(Date.now() + minutes * 60_000);
 }

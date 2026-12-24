@@ -658,7 +658,10 @@ async function refreshListing(
     entry.tools = Promise.resolve(result.tools);
     Object.assign(entry, listingAge(result));
     // Moved to the back, so a full cache evicts idle servers before this one.
-    if (toolListCache.delete(key)) toolListCache.set(key, entry);
+    if (toolListCache.get(key) === entry) {
+      toolListCache.delete(key);
+      toolListCache.set(key, entry);
+    }
   } catch (err) {
     if (toolListCache.get(key) === entry) toolListCache.delete(key);
     logInfo("MCP tool list refresh failed, the next run lists again", {
