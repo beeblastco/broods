@@ -141,6 +141,12 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
           "model.response",
           `${SECRET_TEXT} `.repeat(1_000),
         ).slice(0, TEMPO_ATTRIBUTE_BYTES),
+        "model.reasoning": "hmac-sha256:03",
+        "model.reasoning.sealed": sealTraceContent(
+          scope,
+          "model.reasoning",
+          "",
+        ),
         "tool.input": "hmac-sha256:01",
         // Sealed for another step: it must not open here.
         "tool.input.sealed": sealTraceContent(
@@ -178,6 +184,11 @@ export async function traceReveal(context: VerifyContext): Promise<void> {
       opened["tool.output"] === SECRET_TEXT &&
         opened["tool.input"] === "hmac-sha256:01" &&
         !Object.keys(opened).some((key) => key.endsWith(".sealed")),
+      owner,
+    );
+    assertStep(
+      "an empty text shows as empty",
+      opened["model.reasoning"] === "",
       owner,
     );
     const cut = String(opened["model.response"]);
