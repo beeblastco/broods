@@ -118,6 +118,7 @@ import { fadeBelow } from "@/app/lib/fadeBelow";
 import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
 import { RevealValue } from "@/app/components/RevealValue";
 import {
+  SEALED_EMPTY_CHARS,
   SEALED_ERROR,
   SEALED_SUFFIX,
   type TraceRevealResponse,
@@ -332,6 +333,7 @@ const OPENED_SPAN = new WeakMap<
   ObservabilitySpanRow,
   { opened: ReadonlyMap<string, string>; shown: ObservabilitySpanRow }
 >();
+const NOTHING_OPENED: ReadonlyMap<string, string> = new Map();
 const SEALED_SPAN = new WeakMap<ObservabilitySpanRow, ObservabilitySpanRow>();
 const SPAN_SEARCH_TEXT = new WeakMap<ObservabilitySpanRow, string>();
 
@@ -732,13 +734,13 @@ export function TracingPanel({
   const taskSearch = query.fields.some(({ field }) => field === "task");
   const [streaming] = useStreamerMode();
   // Text by SealedField id.
-  const [opened, setOpened] = useState<ReadonlyMap<string, string>>(new Map());
+  const [opened, setOpened] = useState(NOTHING_OPENED);
   const listed = useMemo(() => {
     const spans = taskSearch ? mergeBackfill(entries, pending) : entries;
 
-    return streaming || !canReveal || opened.size === 0
-      ? spans
-      : spans.map((span) => withOpenedText(span, opened));
+    const texts = streaming || !canReveal ? NOTHING_OPENED : opened;
+
+    return spans.map((span) => withOpenedText(span, texts));
   }, [taskSearch, entries, pending, streaming, canReveal, opened]);
   const askedRef = useRef(new Map<string, "asked" | "failed">());
   // Each call is one audit row, so only what the viewer opens is asked for, once. A failed call
@@ -2676,7 +2678,8 @@ function sealedSpanId(span: ObservabilitySpanRow): string {
     : span.spanId;
 }
 
-// The span as an ordinary run records it. A value that did not open stays sealed.
+// The span as an ordinary run records it. A value that did not open stays sealed, but an empty
+// one needs no opening: left sealed, a step with no answer looks like it has one.
 function withOpenedText(
   span: ObservabilitySpanRow,
   opened: ReadonlyMap<string, string>,
@@ -2686,11 +2689,11 @@ function withOpenedText(
   const attributes = { ...span.attributes };
   let error = span.error;
   let shown = span;
-  for (const { id, key } of sealedFields(span)) {
-    const text = opened.get(id);
+  for (const { id, key, sealed } of sealedFields(span)) {
+    const text = sealed.length === SEALED_EMPTY_CHARS ? "" : opened.get(id);
     if (text === undefined) continue;
     delete attributes[`${key}${SEALED_SUFFIX}`];
-    if (key === SEALED_ERROR) error = text;
+    if (key === SEALED_ERROR) error = text || error;
     else attributes[key] = text;
     shown = { ...span, error: error, attributes: attributes };
   }
