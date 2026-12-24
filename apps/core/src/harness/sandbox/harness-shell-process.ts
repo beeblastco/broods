@@ -6,6 +6,17 @@ import { shellQuote } from "./utils.ts";
 // Base64 grows a chunk to 240 KB, under the 256 KB of stdout one MicroVM exec returns.
 const FILE_CHUNK_BYTES = 180 * 1024;
 const PROCESS_POLL_INTERVAL_MS = 25;
+// Under the 64 KB a FIFO holds, so a write never waits on more than the reader's last chunk.
+const STDIN_CHUNK_BYTES = 48 * 1024;
+const PROCESS_FILES = [
+  "pid",
+  "stdin",
+  "stdout",
+  "stderr",
+  "exit",
+  "running",
+  "holder",
+];
 // Core buffers a whole file per harness read, and its pod has 1 GiB for every run.
 export const HARNESS_FILE_MAX_BYTES = 25 * 1024 * 1024;
 // Caps one stream of one harness command in core; nothing bounds parallel commands together.
@@ -53,6 +64,7 @@ interface HarnessShellProcessOptions {
   workingDirectory: string;
   env?: Record<string, string>;
   abortSignal?: AbortSignal;
+  stdin?: boolean;
 }
 
 export class HarnessShellProcess {
@@ -77,15 +89,17 @@ export class HarnessShellProcess {
 
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
+  readonly stdin?: WritableStream<Uint8Array>;
 
   private constructor(
     executor: HarnessShellExecutor,
     root: string,
-    abortSignal: AbortSignal | undefined,
+    options: HarnessShellProcessOptions,
   ) {
     this.#executor = executor;
     this.#root = root;
-    this.#abortSignal = abortSignal;
+    this.#abortSignal = options.abortSignal;
+    if (options.stdin) this.stdin = processInputStream(executor, root);
     const stdout = processFileStream(
       executor,
       `${root}.stdout`,
@@ -110,12 +124,25 @@ export class HarnessShellProcess {
     options.abortSignal?.throwIfAborted();
     const root = `/tmp/broods-harness-process-${randomUUID()}`;
     const q = shellQuote;
-    const command = Buffer.from(options.command, "utf8").toString("base64");
+    const command = `printf %s ${q(
+      Buffer.from(options.command, "utf8").toString("base64"),
+    )} | base64 -d`;
     const wrapper = [
+      ...(options.stdin
+        ? [
+            // The holder keeps the FIFO open between writes; killing it is the command's EOF.
+            `mkfifo -m 600 ${q(`${root}.stdin`)}`,
+            `exec 3<> ${q(`${root}.stdin`)}`,
+            "tail -f /dev/null >&3 3>&- &",
+            `echo $! > ${q(`${root}.holder`)}`,
+            `trap 'kill $! 2>/dev/null' EXIT`,
+            `exec 4< ${q(`${root}.stdin`)} 3>&-`,
+          ]
+        : []),
       `echo $$ > ${q(`${root}.pid`)}`,
       `exec > ${q(`${root}.stdout`)} 2> ${q(`${root}.stderr`)}`,
       `if ! cd ${q(options.workingDirectory)}; then echo 127 > ${q(`${root}.exit`)}; rm -f ${q(`${root}.running`)}; exit 127; fi`,
-      `printf %s ${q(command)} | base64 -d | bash`,
+      options.stdin ? `bash -c "$(${command})" <&4 4<&-` : `${command} | bash`,
       "__rc=$?",
       `echo "$__rc" > ${q(`${root}.exit`)}`,
       `rm -f ${q(`${root}.running`)}`,
@@ -140,11 +167,7 @@ export class HarnessShellProcess {
       throw shellProcessError("spawn command", result);
     }
 
-    const process = new HarnessShellProcess(
-      options.executor,
-      root,
-      options.abortSignal,
-    );
+    const process = new HarnessShellProcess(options.executor, root, options);
     if (options.abortSignal) void process.wait().catch(() => {});
 
     return process;
@@ -201,9 +224,9 @@ export class HarnessShellProcess {
         await Promise.all([this.#stdoutDone, this.#stderrDone]);
         await this.#executor
           .exec(
-            `rm -f ${["pid", "stdout", "stderr", "exit", "running"]
-              .map((extension) => shellQuote(`${this.#root}.${extension}`))
-              .join(" ")}`,
+            `rm -f ${PROCESS_FILES.map((extension) =>
+              shellQuote(`${this.#root}.${extension}`),
+            ).join(" ")}`,
           )
           .catch(() => {});
 
@@ -376,6 +399,36 @@ function processFileStream(
   });
 
   return { stream: stream, done: completed.promise };
+}
+
+function processInputStream(
+  executor: HarnessShellExecutor,
+  root: string,
+): WritableStream<Uint8Array> {
+  const stdin = shellQuote(`${root}.stdin`);
+  const close = async (): Promise<void> => {
+    await executor.exec(
+      `kill "$(cat ${shellQuote(`${root}.holder`)})" 2>/dev/null || true`,
+    );
+  };
+
+  return new WritableStream<Uint8Array>({
+    write: async (chunk): Promise<void> => {
+      for (let at = 0; at < chunk.byteLength; at += STDIN_CHUNK_BYTES) {
+        const encoded = Buffer.from(
+          chunk.subarray(at, at + STDIN_CHUNK_BYTES),
+        ).toString("base64");
+        // Opened read-write first, so a reader that is gone fails the write instead of blocking it.
+        const result = await executor.exec(
+          `[ -p ${stdin} ] && exec 5<> ${stdin} 6> ${stdin} 5>&- && printf %s ${shellQuote(encoded)} | base64 -d >&6`,
+        );
+        if (result.exitCode !== 0)
+          throw shellProcessError("write stdin", result);
+      }
+    },
+    close: close,
+    abort: close,
+  });
 }
 
 function raceWithAbort<T>(

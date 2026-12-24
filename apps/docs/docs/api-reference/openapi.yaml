@@ -7231,6 +7231,7 @@ components:
           type: integer
           minimum: 1
           maximum: 600000
+          description: How long to wait for the harness to start. Used by deepagents and opencode only.
         webSearch:
           type: boolean
           description: Enables Codex web search. Not supported by Claude Code.

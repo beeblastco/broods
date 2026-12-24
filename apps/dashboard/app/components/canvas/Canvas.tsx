@@ -257,7 +257,6 @@ type StageData = {
     | FunctionReturnType<typeof api.agent.config.canvasBadges>
     | undefined;
   agentRuns: FunctionReturnType<typeof api.logs.fetchAgentRuns> | undefined;
-  runsSince: number;
   canvasLayout: FunctionReturnType<typeof api.canvas.getByProject> | undefined;
   mcpServers: FunctionReturnType<typeof api.mcp.listByStage> | undefined;
   machineConnections:
@@ -293,12 +292,21 @@ export function Canvas({
         projectId={projectId}
         agentBadges={stageId ? agentBadges : undefined}
         agentRuns={stageId ? agentRuns : undefined}
-        runsSince={runsSince}
         canvasLayout={stageId ? canvasLayout : undefined}
         mcpServers={stageId ? mcpServers : undefined}
         machineConnections={stageId ? machineConnections : undefined}
       />
     </ReactFlowProvider>
+  );
+}
+
+/** Whether the document was opened on the canvas, or on `/`, which forwards to it. */
+function isLandingPage(): boolean {
+  const landing = performance.getEntriesByType("navigation")[0]?.name;
+
+  return (
+    landing !== undefined &&
+    ["/", window.location.pathname].includes(new URL(landing).pathname)
   );
 }
 
@@ -523,7 +531,6 @@ function CanvasInner({
   projectId,
   agentBadges,
   agentRuns,
-  runsSince,
   canvasLayout,
   mcpServers,
   machineConnections,
@@ -531,13 +538,8 @@ function CanvasInner({
   projectId: Id<"projects">;
 } & StageData): React.JSX.Element {
   const runsContext = useMemo(
-    () => ({
-      byAgent: new Map(
-        (agentRuns ?? []).map((runs) => [runs.agentConfigId, runs]),
-      ),
-      since: runsSince,
-    }),
-    [agentRuns, runsSince],
+    () => new Map((agentRuns ?? []).map((runs) => [runs.agentConfigId, runs])),
+    [agentRuns],
   );
   const { stageId } = useStage();
   const mcpServersByNode = useMemo(
@@ -890,14 +892,14 @@ function CanvasInner({
             console.error("Failed to fit the canvas view", error);
           });
         }
-        if (!firstCanvasReported) {
-          firstCanvasReported = true;
+        if (!firstCanvasReported && isLandingPage()) {
           requestAnimationFrame(() =>
             reportPerf("first-load.canvas", performance.now(), {
               attributes: { nodes: canvasLayout.nodes.length },
             }),
           );
         }
+        firstCanvasReported = true;
       }
     } else {
       setNodes([]);

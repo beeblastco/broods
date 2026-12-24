@@ -26,6 +26,7 @@ import {
   type TextPart,
   type TextStreamPart,
   type ToolApprovalRequestOutput,
+  type ToolApprovalResponse,
   type ToolCallPart,
   type ToolSet,
   type TypedToolCall,
@@ -86,6 +87,7 @@ import {
   harnessSteersMidTurn,
   openAiSdkHarnessSession,
   parkAiSdkHarnessSession,
+  streamHarnessTurn,
 } from "./ai-sdk-harness/index.ts";
 // Not via the entrypoint: tests mock it whole, and this plumbing must stay real.
 import { harnessTextBeforeImages } from "./ai-sdk-harness/adapters/index.ts";
@@ -94,6 +96,7 @@ import {
   prepareHarnessTurn,
   steerHarnessTurn,
   type HarnessTurn,
+  type HarnessTurnStream,
 } from "./ai-sdk-harness/session.ts";
 import {
   agentSandboxStatus,
@@ -307,6 +310,7 @@ export async function* readAgentFullStream(
 ): AsyncIterable<TextStreamPart<ToolSet>> {
   const reader = stream.stream.getReader();
   let drained = false;
+  let finished = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -315,6 +319,7 @@ export async function* readAgentFullStream(
         break;
       }
       if (value.type === "raw") continue;
+      finished ||= value.type === "finish";
       // The SDK's error carries the request body (messages, tools) and response headers.
       yield value.type === "error" || value.type === "tool-error"
         ? { ...value, error: errorMessage(value.error) }
@@ -322,6 +327,13 @@ export async function* readAgentFullStream(
     }
   } finally {
     if (drained || abortOnEarlyExit) {
+      // Past `finish` only onEnd is left to run, so a reader leaving now ends a completed run.
+      while (finished && !drained) {
+        drained = await reader.read().then(
+          ({ done }): boolean => done,
+          (): boolean => true,
+        );
+      }
       await reader.cancel().catch((): void => {});
       await stream.ensureFinalized(drained);
     } else {
@@ -985,6 +997,49 @@ export async function runAgentLoop(
       ? { environment: process.env.DEPLOYMENT_ENVIRONMENT }
       : {},
   };
+  const onToolExecutionStart = async ({
+    toolCall,
+  }: {
+    toolCall: TypedToolCall<ToolSet>;
+  }): Promise<void> => {
+    // Before any await: the SDK gets here in the model's call order. Harness-v2 gets here after
+    // the call, or for one that never runs, so nothing would end its turn.
+    if (!activeHarnessSession || !("runId" in activeHarnessSession)) {
+      reserveComputerTurn(toolCall);
+    }
+    // A harness-v2 call is reported twice: by `reportToolStarts`, then by the SDK.
+    if (toolCallSummaries.has(toolCall.toolCallId)) return;
+    holdSensitiveContent([toolCall.toolName]);
+    const stepNumber = stepTiming.activeStep();
+    const now = Date.now();
+    if (
+      stepNumber !== undefined &&
+      stepTiming.stepStartMs(stepNumber) === undefined
+    ) {
+      stepTiming.startStep(stepNumber, now);
+    }
+    if (tracingActive) {
+      const parent =
+        stepNumber !== undefined ? spans.get(stepNumber) : undefined;
+      spans.open("tool.call", toolCall.toolCallId, now, parent, {
+        "tool.name": toolCall.toolName,
+        "tool.call_id": toolCall.toolCallId,
+        "tool.state": "running",
+        "tool.input": contentAttribute(toolCall.input),
+        ...(stepNumber !== undefined
+          ? { "agent.step_number": stepNumber }
+          : {}),
+      });
+    }
+    toolStepNumbers.set(toolCall.toolCallId, stepNumber);
+    recordToolCallSummary(toolCallSummaries, toolCall, {
+      stepNumber: stepNumber,
+    });
+    await lifecycle.emit("tool.call.started", {
+      stepNumber: stepNumber,
+      toolCall: toLifecycleValue(toolCall),
+    });
+  };
   const streamOptions: Parameters<typeof streamText>[0] = {
     maxOutputTokens: 16000,
     ...modelSettings,
@@ -1133,40 +1188,7 @@ export async function runAgentLoop(
         });
       }
     },
-    onToolExecutionStart: async ({ toolCall }) => {
-      // Before any await: the SDK gets here in the model's call order.
-      reserveComputerTurn(toolCall);
-      holdSensitiveContent([toolCall.toolName]);
-      const stepNumber = stepTiming.activeStep();
-      const now = Date.now();
-      if (
-        stepNumber !== undefined &&
-        stepTiming.stepStartMs(stepNumber) === undefined
-      ) {
-        stepTiming.startStep(stepNumber, now);
-      }
-      if (tracingActive) {
-        const parent =
-          stepNumber !== undefined ? spans.get(stepNumber) : undefined;
-        spans.open("tool.call", toolCall.toolCallId, now, parent, {
-          "tool.name": toolCall.toolName,
-          "tool.call_id": toolCall.toolCallId,
-          "tool.state": "running",
-          "tool.input": contentAttribute(toolCall.input),
-          ...(stepNumber !== undefined
-            ? { "agent.step_number": stepNumber }
-            : {}),
-        });
-      }
-      toolStepNumbers.set(toolCall.toolCallId, stepNumber);
-      recordToolCallSummary(toolCallSummaries, toolCall, {
-        stepNumber: stepNumber,
-      });
-      await lifecycle.emit("tool.call.started", {
-        stepNumber: stepNumber,
-        toolCall: toLifecycleValue(toolCall),
-      });
-    },
+    onToolExecutionStart: onToolExecutionStart,
     onToolExecutionEnd: async ({ toolCall, toolExecutionMs, toolOutput }) => {
       const stepNumber = toolStepNumbers.get(toolCall.toolCallId);
       toolStepNumbers.delete(toolCall.toolCallId);
@@ -1686,6 +1708,7 @@ export async function runAgentLoop(
     },
   };
   let harnessTurn: HarnessTurn | undefined;
+  let harnessStream: HarnessTurnStream | undefined;
   let stream: ReturnType<typeof streamText>;
   try {
     if (usesAiSdkHarness) {
@@ -1705,6 +1728,27 @@ export async function runAgentLoop(
             agentConfig,
             hooks,
           ),
+        // No onEnd: finalizeHarnessStream calls it once the native session is parked.
+        callbacks: {
+          onStepStart:
+            harnessSteersMidTurn(agentConfig.harness!.type) &&
+            !MID_TURN_STEERING_UNSUPPORTED.has(agentConfig.harness!.type)
+              ? async (event): Promise<void> => {
+                  await streamOptions.onStepStart?.(event);
+                  // A claimed steer not saved or handed over must settle failed, not seen.
+                  await steerHarnessTurn(
+                    session,
+                    harnessTurn!.runtime.agent,
+                    harnessTurn!.nativeSession,
+                    agentConfig.harness!.type,
+                    hooks,
+                  ).catch((error: unknown): void => runAbort.abort(error));
+                }
+              : streamOptions.onStepStart,
+          onStepEnd: streamOptions.onStepEnd,
+          onToolExecutionStart: streamOptions.onToolExecutionStart,
+          onToolExecutionEnd: streamOptions.onToolExecutionEnd,
+        },
         configuredApprovals: configuredApprovals,
         createAgent: createConfiguredHarnessAgent,
         isolated: options.isolatedSandbox === true,
@@ -1726,35 +1770,21 @@ export async function runAgentLoop(
       };
       otelRootSpan.setAttributes(rootRunningAttributes);
     }
-    stream = harnessTurn
-      ? await harnessTurn.runtime.agent.stream({
-          messages: harnessPromptMessages(
-            stripEnvelopeFieldsFromMessages(turnContext.messages),
-            harnessTurn.environment,
-            harnessTextBeforeImages(agentConfig.harness!.type),
-          ),
-          session: harnessTurn.nativeSession,
-          abortSignal: runAbort.signal,
-          // No onEnd: finalizeHarnessStream calls it once the native session is parked.
-          onStepStart:
-            harnessSteersMidTurn(agentConfig.harness!.type) &&
-            !MID_TURN_STEERING_UNSUPPORTED.has(agentConfig.harness!.type)
-              ? async (event): Promise<void> => {
-                  await streamOptions.onStepStart?.(event);
-                  // A claimed steer not saved or handed over must settle failed, not seen.
-                  await steerHarnessTurn(
-                    session,
-                    activeHarnessSession!,
-                    agentConfig.harness!.type,
-                    hooks,
-                  ).catch((error: unknown): void => runAbort.abort(error));
-                }
-              : streamOptions.onStepStart,
-          onStepEnd: streamOptions.onStepEnd,
-          onToolExecutionStart: streamOptions.onToolExecutionStart,
-          onToolExecutionEnd: streamOptions.onToolExecutionEnd,
-        })
-      : streamText(streamOptions);
+    if (harnessTurn) {
+      harnessStream = await streamHarnessTurn({
+        abortSignal: runAbort.signal,
+        agent: harnessTurn.runtime.agent,
+        approvalAnswers: approvalAnswers(turnContext.messages),
+        messages: harnessPromptMessages(
+          stripEnvelopeFieldsFromMessages(turnContext.messages),
+          harnessTurn.environment,
+          harnessTextBeforeImages(agentConfig.harness!.type),
+        ),
+        nativeSession: harnessTurn.nativeSession,
+        openApprovals: harnessTurn.openApprovals,
+      });
+    }
+    stream = harnessStream?.stream ?? streamText(streamOptions);
   } catch (error) {
     await harnessTurn?.dispose();
     didFail = true;
@@ -1772,7 +1802,15 @@ export async function runAgentLoop(
     throw terminalError;
   }
   if (usesAiSdkHarness) {
-    void watchModelStream(stream.fullStream, true, (error): void => {
+    const parts =
+      activeHarnessSession && "runId" in activeHarnessSession
+        ? reportToolStarts(
+            stream.fullStream,
+            configuredApprovals,
+            onToolExecutionStart,
+          )
+        : stream.fullStream;
+    void watchModelStream(parts, true, (error): void => {
       if (runAbort.signal.aborted) return;
       terminalError ??= error;
       runAbort.abort(error);
@@ -1794,11 +1832,15 @@ export async function runAgentLoop(
       : undefined;
     let finalizationError = streamError ?? abortError;
     try {
+      const settled = (await harnessStream?.settled()) ?? true;
       await parkAiSdkHarnessSession({
+        agent: harnessTurn.runtime.agent,
         broodsSession: session,
         nativeSession: activeHarnessSession,
         sandboxSession: harnessTurn.sandboxSession,
         reservationKey: harnessTurn.reservationKey,
+        openApprovals: harnessStream?.openApprovals() ?? [],
+        settled: settled,
         successful: finalizationError === undefined,
         type: agentConfig.harness!.type,
       });
@@ -2205,6 +2247,22 @@ function withEnvironment(
   ];
 }
 
+function approvalAnswers(messages: ModelMessage[]): ToolApprovalResponse[] {
+  const lastAssistantIndex = messages.findLastIndex(
+    (message) => message.role === "assistant",
+  );
+
+  return messages
+    .slice(lastAssistantIndex + 1)
+    .flatMap((message) =>
+      message.role === "tool"
+        ? message.content.filter(
+            (part) => part.type === "tool-approval-response",
+          )
+        : [],
+    );
+}
+
 function harnessPromptMessages(
   messages: ModelMessage[],
   environment: string,
@@ -2375,6 +2433,24 @@ function createStreamWatchdog(fail: (error: Error) => void): StreamWatchdog {
     },
     stop: stop,
   };
+}
+
+// Harness-v2 calls onToolExecutionStart once the step is over, so its stream says when a call
+// starts. A host tool that asks for approval may never run: that one waits for the SDK's call.
+async function* reportToolStarts(
+  parts: AsyncIterable<TextStreamPart<ToolSet>>,
+  approvals: ReadonlyMap<string, true>,
+  report: (event: { toolCall: TypedToolCall<ToolSet> }) => Promise<void>,
+): AsyncIterable<TextStreamPart<ToolSet>> {
+  for await (const part of parts) {
+    if (
+      part.type === "tool-call" &&
+      (part.providerExecuted === true || !approvals.has(part.toolName))
+    ) {
+      await report({ toolCall: part }).catch((): void => {});
+    }
+    yield part;
+  }
 }
 
 // Not the SDK's `timeout`: its firstChunkMs starts only once a response arrives, and

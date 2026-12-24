@@ -435,7 +435,11 @@ interface DirectLookupStore {
   accountAndAgent(
     secretHash: string,
     agentId: string,
-  ): Promise<{ account: AccountRecord; agent: AgentRecord | null } | null>;
+  ): Promise<{
+    account: AccountRecord;
+    agent: AgentRecord | null;
+    agentDeployment: AgentStageScope | null;
+  } | null>;
   deploymentAndAgent(
     apiKeyHash: string,
     agentId: string,

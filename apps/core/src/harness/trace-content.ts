@@ -44,6 +44,20 @@ export interface TraceSealScope {
   spanId: string;
 }
 
+// A different HKDF info per purpose, so the hash key never opens a sealed value.
+export function accountKey(accountId: string, info: string): Buffer {
+  const secret = requireEnv("STAGE_TICKET_SECRET");
+  const cacheKey = `${info}:${accountId}`;
+  const cached = keys.get(cacheKey);
+  if (cached?.secret === secret) return cached.key;
+  const key = Buffer.from(
+    hkdfSync("sha256", secret, accountId, info, KEY_BYTES),
+  );
+  keys.set(cacheKey, { secret: secret, key: key });
+
+  return key;
+}
+
 // Keyed per account, so a short value such as a balance cannot be guessed from its hash.
 export function hashTraceContent(
   accountId: string | undefined,
@@ -144,20 +158,6 @@ export function strictestSensitive(
   next: SensitiveContent | false | undefined,
 ): SensitiveContent | false {
   return held === "hash-only" || !next ? held : next;
-}
-
-// A different HKDF info per purpose, so the hash key never opens a sealed value.
-function accountKey(accountId: string, info: string): Buffer {
-  const secret = requireEnv("STAGE_TICKET_SECRET");
-  const cacheKey = `${info}:${accountId}`;
-  const cached = keys.get(cacheKey);
-  if (cached?.secret === secret) return cached.key;
-  const key = Buffer.from(
-    hkdfSync("sha256", secret, accountId, info, KEY_BYTES),
-  );
-  keys.set(cacheKey, { secret: secret, key: key });
-
-  return key;
 }
 
 function canonicalJson(value: unknown): string {

@@ -12,8 +12,8 @@ import {
   asyncAgentResultRow,
   asyncToolResultRow,
   conversationEventsValidator,
+  deleteHarnessSession,
   deleteHarnessSessionEntries,
-  harnessSessionEntryValidator,
   insertConversationEvents,
   markResultStored,
   writeAsyncAgentResult,
@@ -34,13 +34,6 @@ import {
   requireActiveAccount,
   requireActiveKeyAccount,
 } from "./model/activeAccount";
-import {
-  findHarnessEntry,
-  HARNESS_ENTRY_BATCH_BYTES,
-  HARNESS_ENTRY_BATCH_ROWS,
-  harnessEntryBytes,
-  MAX_HARNESS_SESSION_ENTRY_BYTES,
-} from "./model/harnessSessionEntries";
 import { principalLinkValidator, type PrincipalLink } from "./model/principal";
 import {
   asyncToolResultDedupeKey,
@@ -154,11 +147,6 @@ const stepBoundaryResultValidator = v.object({
 });
 
 type PublicDeploymentIngress = Infer<typeof publicDeploymentIngressValidator>;
-
-interface EntryPosition {
-  contextStart: number;
-  sequence: number;
-}
 
 /** Rejected busy candidates create neither an envelope nor an identity tombstone. */
 export const accept = internalMutation({
@@ -528,7 +516,7 @@ export const clearConversation = internalMutation({
         q.eq("conversationKey", args.conversationKey),
       )
       .unique();
-    if (harnessSession) await ctx.db.delete(harnessSession._id);
+    if (harnessSession) await deleteHarnessSession(ctx, harnessSession);
     const entriesLeft = await deleteHarnessSessionEntries(
       ctx,
       args.conversationKey,
@@ -541,35 +529,6 @@ export const clearConversation = internalMutation({
   },
 });
 
-// Stages one batch of a turn's entries before its checkpoint; returns the last sequence.
-export const appendHarnessSessionEntries = internalMutation({
-  args: {
-    conversationKey: v.string(),
-    ownerEventId: v.string(),
-    ownerGeneration: v.number(),
-    sessionId: v.string(),
-    afterSequence: v.optional(v.number()),
-    entries: v.array(harnessSessionEntryValidator),
-  },
-  returns: v.number(),
-  handler: async (ctx, args): Promise<number> => {
-    const coordinator = await requireOwner(ctx, args);
-    await requireActiveAccount(ctx, coordinator.accountId);
-    const existing = await harnessSessionRow(ctx, args.conversationKey);
-    const lastSequence = await appendHarnessEntries(ctx, {
-      accountId: coordinator.accountId,
-      existing: existing,
-      ...args,
-    });
-    // The counter moves now, so a later save never reuses a staged sequence.
-    if (existing?.sessionId === args.sessionId) {
-      await ctx.db.patch(existing._id, { lastSequence: lastSequence });
-    }
-
-    return lastSequence;
-  },
-});
-
 export const saveHarnessSession = internalMutation({
   args: {
     conversationKey: v.string(),
@@ -577,17 +536,20 @@ export const saveHarnessSession = internalMutation({
     ownerGeneration: v.number(),
     harnessType: runtimeHarnessSessionsFields.harnessType,
     sessionId: v.string(),
-    resumeState: v.any(),
+    resumeState: v.optional(v.any()),
+    checkpointId: v.optional(v.id("_storage")),
     reservationKey: v.optional(v.string()),
-    // Pi's entries for this checkpoint, after any staged with `appendHarnessSessionEntries`.
+    // Ignored. The core before harness-v2 still sends both while a deploy rolls out.
+    entries: v.optional(v.any()),
     afterSequence: v.optional(v.number()),
-    entries: v.optional(v.array(harnessSessionEntryValidator)),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const coordinator = await requireOwner(ctx, args);
     await requireActiveAccount(ctx, coordinator.accountId);
-    const serializedResumeState = JSON.stringify(args.resumeState);
+    const serializedResumeState = JSON.stringify(
+      args.checkpointId ?? args.resumeState,
+    );
     if (serializedResumeState === undefined) {
       throw new Error("Harness resume state must be JSON serializable");
     }
@@ -606,18 +568,14 @@ export const saveHarnessSession = internalMutation({
       harnessType: args.harnessType,
       sessionId: args.sessionId,
       resumeState: args.resumeState,
+      checkpointId: args.checkpointId,
       reservationKey: args.reservationKey,
-      lastSequence: await appendHarnessEntries(ctx, {
-        accountId: coordinator.accountId,
-        existing: existing,
-        conversationKey: args.conversationKey,
-        sessionId: args.sessionId,
-        afterSequence: args.afterSequence,
-        entries: args.entries ?? [],
-      }),
       updatedAt: Date.now(),
     };
     if (existing) {
+      if (existing.checkpointId) {
+        await ctx.storage.delete(existing.checkpointId);
+      }
       await ctx.db.replace(existing._id, value);
     } else {
       await ctx.db.insert("runtimeHarnessSessions", value);
@@ -1313,92 +1271,6 @@ function pausedPromptIds(result: unknown): string[] | undefined {
   }
 
   return undefined;
-}
-
-// A retried entry id is skipped, as Pi's session storage contract allows.
-async function appendHarnessEntries(
-  ctx: MutationCtx,
-  options: {
-    accountId: Id<"accounts">;
-    existing: Doc<"runtimeHarnessSessions"> | null;
-    conversationKey: string;
-    sessionId: string;
-    afterSequence?: number;
-    entries: Infer<typeof harnessSessionEntryValidator>[];
-  },
-): Promise<number> {
-  // Rows staged before a first checkpoint, or by a retried batch, are counted only here.
-  const last = await ctx.db
-    .query("runtimeHarnessSessionEntries")
-    .withIndex("by_conversationKey_and_sessionId_and_sequence", (q) =>
-      q
-        .eq("conversationKey", options.conversationKey)
-        .eq("sessionId", options.sessionId),
-    )
-    .order("desc")
-    .first();
-  let sequence = Math.max(
-    options.afterSequence ?? 0,
-    options.existing?.sessionId === options.sessionId
-      ? (options.existing.lastSequence ?? 0)
-      : 0,
-    last?.sequence ?? 0,
-  );
-  const bytes = options.entries.map((entry): number =>
-    harnessEntryBytes(entry.entry),
-  );
-  if (
-    options.entries.length > HARNESS_ENTRY_BATCH_ROWS ||
-    bytes.reduce((total, size): number => total + size, 0) >
-      HARNESS_ENTRY_BATCH_BYTES
-  ) {
-    throw new Error(
-      `A harness entry batch holds at most ${HARNESS_ENTRY_BATCH_ROWS} entries and ${HARNESS_ENTRY_BATCH_BYTES} bytes`,
-    );
-  }
-  const positions = new Map<string, EntryPosition | null>();
-  const positionOf = async (
-    entryId: string | undefined,
-  ): Promise<EntryPosition | null> => {
-    if (entryId === undefined) return null;
-    if (!positions.has(entryId)) {
-      const row = await findHarnessEntry(ctx.db, options, entryId);
-      positions.set(
-        entryId,
-        row && { sequence: row.sequence, contextStart: row.contextStart ?? 0 },
-      );
-    }
-
-    return positions.get(entryId)!;
-  };
-  for (const [index, entry] of options.entries.entries()) {
-    if (bytes[index]! > MAX_HARNESS_SESSION_ENTRY_BYTES) {
-      throw new Error(
-        `Harness session entry ${entry.entryId} is ${bytes[index]} bytes; the maximum is ${MAX_HARNESS_SESSION_ENTRY_BYTES}`,
-      );
-    }
-    if (await positionOf(entry.entryId)) continue;
-    sequence += 1;
-    // A compaction starts a new window; any other entry stays in its parent's.
-    const contextStart =
-      (await positionOf(entry.firstKeptEntryId))?.sequence ??
-      (await positionOf(entry.parentEntryId))?.contextStart ??
-      0;
-    await ctx.db.insert("runtimeHarnessSessionEntries", {
-      accountId: options.accountId,
-      conversationKey: options.conversationKey,
-      sessionId: options.sessionId,
-      sequence: sequence,
-      contextStart: contextStart,
-      ...entry,
-    });
-    positions.set(entry.entryId, {
-      sequence: sequence,
-      contextStart: contextStart,
-    });
-  }
-
-  return sequence;
 }
 
 function assertConversationScope(

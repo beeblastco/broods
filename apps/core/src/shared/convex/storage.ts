@@ -340,7 +340,11 @@ const directLookups: NonNullable<Storage["directLookups"]> = {
     if (!account) return null;
     const agent = await agentFromConvex(result.agent);
 
-    return { account: account, agent: agent };
+    return {
+      account: account,
+      agent: agent,
+      agentDeployment: result.agentDeployment,
+    };
   },
   deploymentAndAgent: async function (apiKeyHash, agentId) {
     const result = await adminQuery(

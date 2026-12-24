@@ -1313,9 +1313,13 @@ function validateHarnessConfig(agentName: string, harness: unknown): void {
       `Agent "${agentName}" config.harness.webSearch is only supported by codex`,
     );
   }
-  if (config.type === "pi" && config.startupTimeoutMs !== undefined) {
+  if (
+    config.type !== "deepagents" &&
+    config.type !== "opencode" &&
+    config.startupTimeoutMs !== undefined
+  ) {
     throw new Error(
-      `Agent "${agentName}" config.harness.startupTimeoutMs is not supported by pi`,
+      `Agent "${agentName}" config.harness.startupTimeoutMs is only supported by deepagents and opencode`,
     );
   }
   validateHarnessStringArray(agentName, config.activeTools, "activeTools");

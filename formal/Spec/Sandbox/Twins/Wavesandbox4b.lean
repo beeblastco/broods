@@ -199,6 +199,7 @@ private def sessionSpawn (call : Json) : Prog Json := do
     [("executor", sessionField call "shell"), ("command", field options "command"),
      ("workingDirectory", if nullish dir then sessionField call "defaultWorkingDirectory" else dir),
      ("env", spread (sessionField call "env") (field options "env")),
+     ("stdin", field options "stdin"),
      ("abortSignal", if truthy (field options "abortSignal") then field options "abortSignal" else nothing)]]
 
 private def driverOptions (call : Json) : Json := Twin.field (Twin.self call) "#options"

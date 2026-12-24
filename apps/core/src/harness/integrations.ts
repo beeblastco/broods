@@ -172,7 +172,6 @@ import { RUN_TOOLS } from "@broods/convex/model/cronRules";
 import {
   channelPolicyIdentity,
   evaluateChannelInvoke,
-  isPolicyEnabled,
   refusesInvocation,
 } from "./policy.ts";
 import type { ConversationIngressEvent, RunSchedule } from "./session.ts";
@@ -254,7 +253,7 @@ export interface DirectInboundEvent {
   endpointId?: string;
   projectSlug?: string;
   stageSlug?: string;
-  // Proof of a public deployment route; channel and cron work set endpointId too.
+  // Proof of a public deployment route; endpointId alone is not, other runs set it too.
   publicDeploymentIngress?: PublicDeploymentIngress;
   eventId: string;
   asyncResultEventId?: string;
@@ -928,9 +927,6 @@ async function handleHttpRequest(
         : {}),
       ...(deployment
         ? {
-            endpointId: deployment.endpointId,
-            projectSlug: deployment.projectSlug,
-            stageSlug: deployment.stageSlug,
             publicDeploymentIngress: publicDeploymentIngress(deployment),
           }
         : {}),
@@ -2338,11 +2334,9 @@ async function parseDirectPayload(
     preloaded?.preloadedAgent !== undefined
       ? Promise.resolve(preloaded.preloadedAgent)
       : context.agentLoader(account.accountId, agentId),
-    deploymentAuth
-      ? preloaded?.preloadedDeployment !== undefined
-        ? Promise.resolve(preloaded.preloadedDeployment)
-        : context.deploymentLoader(account.accountId, agentId)
-      : Promise.resolve(null),
+    preloaded?.preloadedDeployment !== undefined
+      ? Promise.resolve(preloaded.preloadedDeployment)
+      : context.deploymentLoader(account.accountId, agentId),
     role ? roleMayRun(role, agentId, ["runs:write"]) : Promise.resolve(true),
   ]);
   if (!agent || !roleRuns) {
@@ -2394,17 +2388,12 @@ async function parseDirectPayload(
     agent.config,
     conversation.publicConversationKey,
   );
-  const scope =
-    deployment ??
-    (isPolicyEnabled(runtimeConfig)
-      ? await context.deploymentLoader(account.accountId, agent.agentId)
-      : null);
   const decision = await evaluateChannelInvoke(runtimeConfig, {
     accountId: account.accountId,
     agentId: agent.agentId,
-    project: scope?.projectSlug,
-    stage: scope?.stageSlug,
-    endpointId: scope?.endpointId,
+    project: deployment?.projectSlug,
+    stage: deployment?.stageSlug,
+    endpointId: deployment?.endpointId,
     trigger: "direct",
     delivery: "direct",
     conversationKey: conversation.conversationKey,
@@ -2461,6 +2450,13 @@ async function parseDirectPayload(
     agentId: agent.agentId,
     agentConfig: applyRunOverrides(runtimeConfig, overrides),
     configRef: { model: overrides?.model, tools: overrides?.tools },
+    ...(deployment
+      ? {
+          endpointId: deployment.endpointId,
+          projectSlug: deployment.projectSlug,
+          stageSlug: deployment.stageSlug,
+        }
+      : {}),
     eventId: scopedDirectEventId(account.accountId, agent.agentId, rawEventId),
     publicEventId: rawEventId,
     runId: createRunId(),

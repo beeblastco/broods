@@ -638,18 +638,20 @@ async function registerMcpTools(
         // Unreachable degrades to zero tools for this run; the config errors above still throw.
         let listing: RemoteMcpTool[];
         try {
-          listing = await listMcpTools(
-            connection,
-            context.onSandboxCpu
-              ? (cpuUsec: number): void =>
-                  context.onSandboxCpu!({
-                    type: "mcp-sandbox",
-                    role: "tool",
-                    toolName: record.name,
-                    cpuUsec: cpuUsec,
-                  })
-              : undefined,
-          );
+          listing = await listMcpTools(connection, {
+            staleWhileRefreshing: true,
+            ...(context.onSandboxCpu
+              ? {
+                  onCpuUsec: (cpuUsec: number): void =>
+                    context.onSandboxCpu!({
+                      type: "mcp-sandbox",
+                      role: "tool",
+                      toolName: record.name,
+                      cpuUsec: cpuUsec,
+                    }),
+                }
+              : {}),
+          });
         } catch (error) {
           const message =
             error instanceof Error ? error.message : String(error);

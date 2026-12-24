@@ -75,7 +75,7 @@ describe.skipIf(!ENABLED)(
       expect(reservations.has(reservationKey)).toBe(false);
     }, 180_000);
 
-    it.each(["claude-code", "codex"] as const)(
+    it.each(["deepagents", "opencode"] as const)(
       "bootstraps and connects the real %s bridge through the secure proxy",
       async (type) => {
         const compute = liveCompute();
@@ -101,7 +101,7 @@ describe.skipIf(!ENABLED)(
           expect(session.sessionId).toStartWith(`live-${type}-`);
         } finally {
           try {
-            await session?.destroy();
+            if (session && !("runId" in session)) await session.destroy();
           } finally {
             if (sandboxSession) await sandboxSession.destroy();
             else {

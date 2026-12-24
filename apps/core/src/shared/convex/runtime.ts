@@ -1,5 +1,10 @@
 import type { FunctionReturnType } from "convex/server";
-import { adminMutation, adminQuery, internal } from "./client.ts";
+import { adminAction, adminMutation, adminQuery, internal } from "./client.ts";
+
+export const runtimeActions = {
+  loadHarnessCheckpoint: internal.harnessCheckpoints.load,
+  saveHarnessCheckpoint: internal.harnessCheckpoints.save,
+} as const;
 
 export const runtimeQueries = {
   getAsyncAgentResult: internal.runtime.getAsyncAgentResult,
@@ -19,7 +24,6 @@ export const runtimeQueries = {
   listFolderReservationKeys: internal.runtime.listFolderReservationKeys,
   listOrphanedSandboxInstances: internal.runtime.listOrphanedSandboxInstances,
   listPendingAsyncToolResults: internal.runtime.listPendingAsyncToolResults,
-  readHarnessSessionEntries: internal.runtime.readHarnessSessionEntries,
   listOwedAsyncAgentResults: internal.runtime.listOwedAsyncAgentResults,
   listOwedAsyncToolResults: internal.runtime.listOwedAsyncToolResults,
   getIngressStatus: internal.runtimeIngress.getStatus,
@@ -50,8 +54,6 @@ export const runtimeMutations = {
   appendFencedConversationEvent:
     internal.runtimeIngress.appendConversationEvent,
   appendIdleCompactionEvent: internal.runtimeIngress.appendIdleCompactionEvent,
-  appendHarnessSessionEntries:
-    internal.runtimeIngress.appendHarnessSessionEntries,
   applyIngressSteering: internal.runtimeIngress.applySteering,
   clearFencedConversation: internal.runtimeIngress.clearConversation,
   recoverQueuedIngress: internal.runtimeIngress.recoverQueued,
@@ -64,15 +66,18 @@ export const runtimeMutations = {
   takeNextIngress: internal.runtimeIngress.takeNext,
 } as const;
 
+type RuntimeActions = typeof runtimeActions;
 type RuntimeQueries = typeof runtimeQueries;
 type RuntimeMutations = typeof runtimeMutations;
 
-export type HarnessSessionEntry = FunctionReturnType<
-  RuntimeQueries["readHarnessSessionEntries"]
->["entries"][number];
-
 // Mutations skip the client's FIFO so runs never wait on each other; await to keep an order.
 export const runtime = {
+  action: function <Name extends keyof RuntimeActions>(
+    name: Name,
+    args: Parameters<typeof adminAction<RuntimeActions[Name]>>[1],
+  ): Promise<FunctionReturnType<RuntimeActions[Name]>> {
+    return adminAction(runtimeActions[name], args);
+  },
   query: function <Name extends keyof RuntimeQueries>(
     name: Name,
     args: Parameters<typeof adminQuery<RuntimeQueries[Name]>>[1],

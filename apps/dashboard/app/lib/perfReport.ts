@@ -22,7 +22,6 @@ export const PERF_BUDGETS: Record<string, number> = {
   "first-load.canvas": PAGE_RENDER_BUDGET_MS,
   "long-task": 200,
   "optimistic-save": 1000,
-  "route.transition": FIELD_RENDER_BUDGET_MS,
   "side-panel.open": 300,
   "web-vital.CLS": 0.1,
   "web-vital.FCP": FIELD_RENDER_BUDGET_MS,

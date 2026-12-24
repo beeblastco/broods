@@ -72,8 +72,4 @@ structure PolicyDocument where
   enforce : Option Bool
   rules : List PolicyRule
 
-/-- Indexed Convex queries rely on A2/A3, not on a model of the database engine. -/
-structure EntryStore where
-  find : String → String → String → Option String
-
 end Spec.Agent

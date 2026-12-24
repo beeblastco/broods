@@ -177,6 +177,24 @@ export const coding = defineAgent({
   );
 });
 
+test("compileProject rejects startupTimeoutMs on a harness that never waits for a bridge", async (): Promise<void> => {
+  const cwd = await fixtureProject(
+    "",
+    `
+import { defineAgent, defineHarness } from "${RESOURCES_MODULE}";
+
+export const coding = defineAgent({
+  name: "coding",
+  harness: defineHarness({ type: "codex", startupTimeoutMs: 180000 }),
+});
+`,
+  );
+
+  await expect(compileProject({ cwd: cwd, command: "dev" })).rejects.toThrow(
+    'Agent "coding" config.harness.startupTimeoutMs is only supported by deepagents and opencode',
+  );
+});
+
 test("compileProject rejects a sandbox on defineHarness", async (): Promise<void> => {
   const cwd = await fixtureProject(
     "",

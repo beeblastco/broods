@@ -7475,6 +7475,28 @@ export declare const internal: {
       null
     >;
   };
+  harnessCheckpoints: {
+    load: FunctionReference<
+      "action",
+      "internal",
+      { checkpointId: Id<"_storage"> },
+      ArrayBuffer | null
+    >;
+    save: FunctionReference<
+      "action",
+      "internal",
+      {
+        conversationKey: string;
+        harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
+        ownerEventId: string;
+        ownerGeneration: number;
+        reservationKey?: string;
+        sealed: ArrayBuffer;
+        sessionId: string;
+      },
+      null
+    >;
+  };
   logs: {
     usageForAccountStage: FunctionReference<
       "query",
@@ -8072,9 +8094,10 @@ export declare const internal: {
       "internal",
       { conversationKey: string },
       {
+        checkpointId?: Id<"_storage">;
         harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
         reservationKey?: string;
-        resumeState: any;
+        resumeState?: any;
         sessionId: string;
       } | null
     >;
@@ -8540,26 +8563,6 @@ export declare const internal: {
       { conversationKey: string },
       null
     >;
-    readHarnessSessionEntries: FunctionReference<
-      "query",
-      "internal",
-      {
-        afterSequence?: number;
-        conversationKey: string;
-        leafEntryId?: string;
-        sessionId: string;
-      },
-      {
-        entries: Array<{
-          entry: string;
-          entryId: string;
-          firstKeptEntryId?: string;
-          parentEntryId?: string;
-          version: number;
-        }>;
-        nextSequence: number | null;
-      }
-    >;
     releaseClaim: FunctionReference<
       "mutation",
       "internal",
@@ -8942,25 +8945,6 @@ export declare const internal: {
         ownerGeneration: number;
       },
       null
-    >;
-    appendHarnessSessionEntries: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        afterSequence?: number;
-        conversationKey: string;
-        entries: Array<{
-          entry: string;
-          entryId: string;
-          firstKeptEntryId?: string;
-          parentEntryId?: string;
-          version: number;
-        }>;
-        ownerEventId: string;
-        ownerGeneration: number;
-        sessionId: string;
-      },
-      number
     >;
     appendIdleCompactionEvent: FunctionReference<
       "mutation",
@@ -9359,19 +9343,14 @@ export declare const internal: {
       "internal",
       {
         afterSequence?: number;
+        checkpointId?: Id<"_storage">;
         conversationKey: string;
-        entries?: Array<{
-          entry: string;
-          entryId: string;
-          firstKeptEntryId?: string;
-          parentEntryId?: string;
-          version: number;
-        }>;
+        entries?: any;
         harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
         ownerEventId: string;
         ownerGeneration: number;
         reservationKey?: string;
-        resumeState: any;
+        resumeState?: any;
         sessionId: string;
       },
       null
@@ -9876,6 +9855,14 @@ export declare const internal: {
           sourceEncryptionIv?: string;
           sourceEncryptionTag?: string;
           updatedAt: number;
+        } | null;
+        agentDeployment: {
+          accountId: Id<"accounts">;
+          endpointId: string;
+          projectId: Id<"projects">;
+          projectSlug: string;
+          stageId: Id<"stages">;
+          stageSlug: string;
         } | null;
       } | null
     >;

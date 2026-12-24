@@ -10,7 +10,6 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { sha256Hex } from "./model/accountSecrets";
 import {
   asyncToolDeliveryValidator,
-  harnessSessionEntryFields,
   reservedSandboxValidator,
   runtimeAsyncAgentResultsFields,
   runtimeAsyncToolResultsFields,
@@ -26,10 +25,7 @@ import {
   requireActiveAccount,
   requireActiveKeyAccount,
 } from "./model/activeAccount";
-import {
-  findHarnessEntry,
-  takeHarnessEntryBatch,
-} from "./model/harnessSessionEntries";
+import { takeHarnessEntryBatch } from "./model/harnessSessionEntries";
 import {
   handbackMoveValidator,
   parseHandbackDedupeKey,
@@ -48,8 +44,6 @@ const REPLACED_SANDBOX_ERROR =
   "Background job ran on a sandbox that has since been replaced";
 
 const RUNTIME_DELETE_BATCH_SIZE = 100;
-
-export const harnessSessionEntryValidator = v.object(harnessSessionEntryFields);
 
 // Only core's sandbox sweeper may expire a reservation: the row is the sole copy of
 // `externalId`, so deleting it before the sandbox strands the machine.
@@ -407,7 +401,8 @@ export const getHarnessSession = internalQuery({
         v.literal("pi"),
       ),
       sessionId: v.string(),
-      resumeState: v.any(),
+      resumeState: v.optional(v.any()),
+      checkpointId: v.optional(v.id("_storage")),
       reservationKey: v.optional(v.string()),
     }),
     v.null(),
@@ -432,67 +427,8 @@ export const getHarnessSession = internalQuery({
       harnessType: row.harnessType,
       sessionId: row.sessionId,
       resumeState: row.resumeState,
+      checkpointId: row.checkpointId,
       reservationKey: row.reservationKey,
-    };
-  },
-});
-
-// Pages through a session in append order, from where the leaf's model context starts to the leaf.
-export const readHarnessSessionEntries = internalQuery({
-  args: {
-    conversationKey: v.string(),
-    sessionId: v.string(),
-    leafEntryId: v.optional(v.string()),
-    afterSequence: v.optional(v.number()),
-  },
-  returns: v.object({
-    entries: v.array(harnessSessionEntryValidator),
-    nextSequence: v.union(v.number(), v.null()),
-  }),
-  handler: async (ctx, args) => {
-    const leaf =
-      args.leafEntryId === undefined
-        ? null
-        : await findHarnessEntry(ctx.db, args, args.leafEntryId);
-    const { batch, full } = await takeHarnessEntryBatch(
-      ctx.db
-        .query("runtimeHarnessSessionEntries")
-        .withIndex("by_conversationKey_and_sessionId_and_sequence", (q) => {
-          const session = q
-            .eq("conversationKey", args.conversationKey)
-            .eq("sessionId", args.sessionId);
-
-          const from =
-            args.afterSequence === undefined
-              ? session.gte("sequence", leaf?.contextStart ?? 0)
-              : session.gt("sequence", args.afterSequence);
-
-          return leaf ? from.lte("sequence", leaf.sequence) : from;
-        }),
-      {
-        bytes: CONVERSATION_EVENT_PAGE_BYTES,
-        rows: CONVERSATION_EVENT_PAGE_SIZE,
-      },
-    );
-    if (
-      batch.some(
-        (row): boolean =>
-          row.accountId !== accountIdFromKey(args.conversationKey),
-      )
-    ) {
-      throw new Error(
-        "Harness session entry does not belong to conversation account",
-      );
-    }
-
-    return {
-      entries: batch.map((row): Infer<typeof harnessSessionEntryValidator> => ({
-        entryId: row.entryId,
-        parentEntryId: row.parentEntryId,
-        version: row.version,
-        entry: row.entry,
-      })),
-      nextSequence: full ? batch.at(-1)!.sequence : null,
     };
   },
 });
@@ -565,7 +501,7 @@ export const clearConversation = internalMutation({
         q.eq("conversationKey", args.conversationKey),
       )
       .unique();
-    if (harnessSession) await ctx.db.delete(harnessSession._id);
+    if (harnessSession) await deleteHarnessSession(ctx, harnessSession);
     const entriesLeft = await deleteHarnessSessionEntries(
       ctx,
       args.conversationKey,
@@ -1580,12 +1516,12 @@ export const deleteAgentRuntimeData = internalMutation({
       ...coordinatorRows,
       ...ingressRows,
       ...applicationRows,
-      ...harnessSessionRows,
       ...harnessEntryRows,
       ...asyncAgentRows,
       ...asyncToolRows,
     ])
       await ctx.db.delete(row._id);
+    for (const row of harnessSessionRows) await deleteHarnessSession(ctx, row);
     if (
       [
         conversationRows,
@@ -1689,13 +1625,13 @@ export const deleteAccountRuntimeData = internalMutation({
       ...coordinatorRows,
       ...ingressRows,
       ...applicationRows,
-      ...harnessSessionRows,
       ...harnessEntryRows,
       ...agentRows,
       ...toolRows,
       ...reservationRows,
     ])
       await ctx.db.delete(row._id);
+    for (const row of harnessSessionRows) await deleteHarnessSession(ctx, row);
 
     return {
       conversationsDeleted: conversationRows.length,
@@ -1753,6 +1689,14 @@ export const pruneExpired = internalMutation({
     return rows.length;
   },
 });
+
+export async function deleteHarnessSession(
+  ctx: MutationCtx,
+  row: Doc<"runtimeHarnessSessions">,
+): Promise<void> {
+  if (row.checkpointId) await ctx.storage.delete(row.checkpointId);
+  await ctx.db.delete(row._id);
+}
 
 // Deletes one batch of a conversation's harness entries; true when more may remain.
 export async function deleteHarnessSessionEntries(

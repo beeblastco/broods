@@ -9,8 +9,8 @@
     "deploy": "broods deploy"
   },
   "dependencies": {
-    "@ai-sdk/google": "^4.0.140",
-    "ai": "^7.1.6",
+    "@ai-sdk/google": "^4.0.149",
+    "ai": "^7.1.20",
     "broods": "file:../../broods"
   },
   "devDependencies": {

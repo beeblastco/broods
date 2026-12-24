@@ -97,8 +97,9 @@ private def arr (values : List Json) : Json :=
 private def fnRef (name : String) : Json :=
   Json.mkObj [("$fn", str name)]
 
-/-- Own enumerable keys, without the recorder's bookkeeping. -/
+/-- Own enumerable keys, without the recorder's bookkeeping; `undefined` spreads as none. -/
 private def keysOf (value : Json) : List String :=
+  if isUndefined value then [] else
   match value with
   | .obj entries => entries.toList.map (·.1) |>.filter fun key => key != "$keys" && key != "$fields"
   | _ => []
@@ -148,6 +149,31 @@ private def withoutHarnessQuestionPrompt (call : Json) : Prog Json := do
   return Json.mkObj
     [("inactiveTools", arr (dedupe (items inactive ++ [str harnessQuestionTool])))]
 
+private def speaksHarnessV2 (options : Json) : Bool :=
+  field (field options "adapter") "specificationVersion" == str "harness-v2"
+
+/-- Reads inside the work directory run unasked; everything else waits for the user. -/
+private def builtinToolApprovalPolicy (call : Json) : Prog Json := do
+  let mode := Twin.callArg call 0
+  let rule (path status : String) := Json.mkObj [("path", str path), ("status", str status)]
+  let asks (rules : List Json) :=
+    Json.mkObj [("status", str "user-approval"), ("rules", arr rules)]
+  let workdir := rule "$WORKDIR/**" "approved"
+  let reads := ("fileReads", asks [workdir])
+  let policy (overrides : List (String × Json)) :=
+    Json.mkObj [("status", str "user-approval"), ("overrides", Json.mkObj overrides)]
+  if isUndefined mode || mode == str "allow-all" then
+    return Json.mkObj [("status", str "approved")]
+  if mode == str "allow-reads" then return policy [reads]
+  return policy [reads, ("fileEdits", asks [workdir, rule "/**/AGENTS.md" "user-approval",
+    rule "/**/.agents/**" "user-approval"])]
+
+private def harnessV2Settings (call : Json) : Prog Json := do
+  let options := Twin.callArg call 0
+  let policy ← Prog.effect "builtinToolApprovalPolicy" [field options "permissionMode"]
+  return withKeys (field options "agentSettings")
+    [("builtinToolApprovalPolicy", policy), ("getSandboxSession", fnRef "getSandboxSession")]
+
 private def createHarnessAgent (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let type := field options "type"
@@ -158,9 +184,17 @@ private def createHarnessAgent (call : Json) : Prog Json := do
   let tools ← Prog.effect "withoutHarnessBuiltinTools"
     [orElse (field options "tools") (Json.mkObj []), adapter]
   let filtering ← Prog.effect "withoutHarnessQuestionPrompt" [options]
-  let copied := ["debug", "id", "instructions", "model", "permissionMode", "skills", "toolApproval"]
+  let isV2 := speaksHarnessV2 options
+  let v2Settings ← if isV2 then Prog.effect "harnessV2Settings" [options] else pure Json.null
+  let callbacks := field options "callbacks"
+  let quiet := isV2 && isUndefined (field options "debug")
+  let copied := ["debug", "id", "instructions", "model", "skills", "toolApproval"]
   Prog.effect "new HarnessAgent"
-    [literal ([("harness", adapter), ("onLog", fnRef "logHarnessDiagnostic"),
+    [literal ((keysOf callbacks).map (fun key => (key, field callbacks key)) ++
+      (keysOf v2Settings).map (fun key => (key, field v2Settings key)) ++
+      [("permissionMode", if isV2 then Twin.undefinedJson else mode),
+      ("harness", adapter),
+      ("onLog", if quiet then Twin.undefinedJson else fnRef "logHarnessDiagnostic"),
       ("telemetry", Json.mkObj
         [("functionId", str s!"harness.{text type}"), ("recordInputs", toJson false),
          ("recordOutputs", toJson false)]),
@@ -174,8 +208,9 @@ private def createHarnessAgent (call : Json) : Prog Json := do
 private def createHarnessRuntime (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let provisioned ← Prog.effect "createAiSdkHarnessSandbox"
-    [literal (["bridgePort", "compute", "metadata", "onUsage", "reservationKey", "shared", "type"].map
-      fun key => (key, field options key))]
+    [literal (("harnessV2", toJson (speaksHarnessV2 options)) ::
+      ["bridgePort", "compute", "metadata", "onUsage", "reservationKey", "shared", "type"].map
+        fun key => (key, field options key))]
   let agent ← Prog.effect "createHarnessAgent" [options]
   return Json.mkObj
     [("agent", agent), ("bridgePort", field provisioned "bridgePort"),
@@ -190,13 +225,15 @@ private def createConfiguredHarnessAgent (call : Json) : Prog Json := do
     Prog.throwError "Error" "config.harness is required"
   let compute ← Prog.effect "requireAiSdkHarnessCompute" [field options "compute"]
   let model ← Prog.effect "requireHarnessModelId" [config]
+  let configured ← Prog.effect "createConfiguredAiSdkHarness" [config]
   let filtering ← Prog.effect "resolveHarnessToolFiltering" [config]
-  let adapter ← Prog.effect "createConfiguredAiSdkHarnessAdapter" [config, field options "session"]
-  let copied := ["id", "instructions", "metadata", "onUsage", "reservationKey", "shared", "skills",
+  let copied := ["callbacks", "id", "instructions", "metadata", "onUsage", "reservationKey", "shared", "skills",
     "toolApproval", "tools"]
   Prog.effect "createHarnessRuntime"
     [literal ((keysOf filtering).map (fun key => (key, field filtering key)) ++
-      [("adapter", adapter), ("debug", field harness "debug"), ("model", model),
+      [("adapter", field configured "adapter"),
+       ("agentSettings", field configured "agentSettings"),
+       ("debug", field harness "debug"), ("model", model),
        ("permissionMode", field harness "permissionMode"), ("type", field harness "type"),
        ("compute", compute)] ++
       copied.map fun key => (key, field options key))]
@@ -224,6 +261,12 @@ private def versionScopedReservationKey (call : Json) : Prog Json := do
 private def ensurePnpmCommand : String :=
   "command -v pnpm >/dev/null 2>&1 || npm install --global pnpm@10.34.5 --no-audit --no-fund"
 
+private def harnessV2Session (call : Json) : Prog Json := do
+  let options := Twin.callArg call 0
+  if field options "harnessV2" != toJson true then return Json.mkObj []
+  return Json.mkObj
+    [("harnessV2", Json.mkObj [("sandboxId", field options "reservationKey")])]
+
 /-- The two sandbox builders: only the first commands, the driver and the provider id differ. -/
 private def createHarnessSandbox (driverLabel providerPrefix : String) (setup : List String)
     (call : Json) : Prog Json := do
@@ -240,26 +283,36 @@ private def createHarnessSandbox (driverLabel providerPrefix : String) (setup : 
       ("config", withKeys compute [("onCreate", arr onCreate)]),
       ("metadata", field options "metadata"), ("onUsage", field options "onUsage"),
       ("ports", arr [bridgePort]), ("shared", field options "shared")]]
+  let v2 ← Prog.effect "harnessV2Session" [options]
   let sandbox ← Prog.effect "createBroodsSandbox"
-    [Json.mkObj [("driver", driver), ("providerId", str s!"{providerPrefix}{text type}")]]
+    [withKeys v2 [("driver", driver), ("providerId", str s!"{providerPrefix}{text type}")]]
   return Json.mkObj
     [("bridgePort", bridgePort), ("reservationKey", reservationKey), ("sandbox", sandbox)]
 
-private def createConfiguredClaudeCodeAdapter (call : Json) : Prog Json := do
+private def createConfiguredClaudeCode (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
-  let harness := field config "harness"
   let providerName ← Prog.effect "requireHarnessProviderName" [config]
   if providerName != str "anthropic" && providerName != str "vercel" then
     Prog.throwError "Error"
       "config.harness.type claude-code requires the anthropic or vercel model provider"
   let provider ← Prog.effect "requireHarnessProviderSettings" [config, providerName]
+  let maxTurn ← Prog.effect "configuredMaxTurn" [config]
+  let adapter ← Prog.effect "createClaudeCode"
+  let env ← Prog.effect "resolveAnthropicOrVercelAuthEnv" [providerName, provider]
+  let auth ← Prog.effect "harnessAuth" [providerName, env]
   let reasoning ← Prog.effect "anthropicHarnessReasoning" [config]
-  let auth ← Prog.effect "resolveAnthropicOrVercelAuthEnv" [providerName, provider]
-  let maxTurns ← Prog.effect "configuredMaxTurn" [config]
-  Prog.effect "createClaudeCode"
-    [withKeys reasoning
-      [("auth", auth), ("maxTurns", maxTurns),
-       ("startupTimeoutMs", field harness "startupTimeoutMs")]]
+  let stopWhen ←
+    if isUndefined maxTurn then pure maxTurn else Prog.effect "isStepCount" [maxTurn]
+  return literal
+    [("adapter", adapter),
+     ("agentSettings", literal
+       [("auth", auth), ("reasoning", field reasoning "effort"), ("stopWhen", stopWhen)])]
+
+private def harnessAuth (call : Json) : Prog Json := do
+  let provider := Twin.callArg call 0
+  let env := ("env", Twin.callArg call 1)
+  return if provider == str "vercel" then Json.mkObj [("mode", str "ai-gateway"), env]
+    else Json.mkObj [("mode", str "direct"), ("provider", provider), env]
 
 private def skillFile : String := "SKILL.md"
 private def maxSkillFileBytes : Nat := 5242880
@@ -367,6 +420,8 @@ def twins : List Spec.Twin :=
    Twin.traced (runtime ++ "resolveHarnessToolFiltering") resolveHarnessToolFiltering,
    Twin.traced (runtime ++ "withoutHarnessBuiltinTools") withoutHarnessBuiltinTools,
    Twin.traced (runtime ++ "withoutHarnessQuestionPrompt") withoutHarnessQuestionPrompt,
+   Twin.traced (runtime ++ "builtinToolApprovalPolicy") builtinToolApprovalPolicy,
+   Twin.traced (runtime ++ "harnessV2Settings") harnessV2Settings,
    Twin.traced (runtime ++ "createHarnessAgent") createHarnessAgent,
    Twin.traced (runtime ++ "createHarnessRuntime") createHarnessRuntime,
    Twin.traced (runtime ++ "createConfiguredHarnessAgent") createConfiguredHarnessAgent,
@@ -374,13 +429,15 @@ def twins : List Spec.Twin :=
    Twin.traced (runtime ++ "createWorkdirHarnessAgent") createAdapterRuntime,
    Twin.traced (sandbox ++ "createAiSdkHarnessSandbox") createAiSdkHarnessSandbox,
    Twin.traced (sandbox ++ "versionScopedReservationKey") versionScopedReservationKey,
+   Twin.traced (sandbox ++ "harnessV2Session") harnessV2Session,
+   Twin.traced "apps/core/src/harness/ai-sdk-harness/provider.ts#harnessAuth" harnessAuth,
    Twin.traced (sandbox ++ "createWorkdirHarnessSandbox")
      (createHarnessSandbox "createWorkdirHarnessDriver" "broods-workdir-" [ensurePnpmCommand]),
    Twin.traced (sandbox ++ "createMicrovmHarnessSandbox")
      (createHarnessSandbox "createMicrovmHarnessDriver" "broods-microvm-"
        ["mkdir -p /workspace", ensurePnpmCommand]),
-   Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/claude-code.ts#createConfiguredClaudeCodeAdapter"
-     createConfiguredClaudeCodeAdapter,
+   Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/claude-code.ts#createConfiguredClaudeCode"
+     createConfiguredClaudeCode,
    Twin.traced "apps/core/src/harness/skills.ts#loadConfiguredHarnessSkills"
      loadConfiguredHarnessSkills]
 

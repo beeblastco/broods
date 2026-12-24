@@ -524,7 +524,7 @@ async function mapToolItems(
   return { ...message, content: content };
 }
 
-function mediaBytes(
+export function mediaBytes(
   value: ImagePart["image"] | FilePart["data"],
 ): Buffer | null {
   if (value instanceof Uint8Array) {

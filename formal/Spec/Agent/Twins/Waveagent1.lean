@@ -118,17 +118,6 @@ private def loadConversationEntries (call : Json) : Prog Json := do
   loadPages key opts backward 256
     (if backward then field opts "beforeCreatedAt" else after) []
 
-private def readHarnessPages (call : Json) : Nat → Json → List Json → Prog Json
-  | 0, _, _ => Prog.unsupported "pagination exceeds 256 pages"
-  | fuel + 1, after, entries => do
-    let page ← Prog.effect "runtime.query" [toJson "readHarnessSessionEntries",
-      obj [("conversationKey", Twin.field (Twin.self call) "conversationKey"),
-        ("sessionId", Twin.callArg call 0), ("leafEntryId", Twin.callArg call 1),
-        ("afterSequence", after)]]
-    let entries := entries ++ arr (field page "entries")
-    if field page "nextSequence" == Json.null then return toJson entries
-    readHarnessPages call fuel (field page "nextSequence") entries
-
 private def storedEventBatches (args : Json) : Json := Id.run do
   let escapedOutsideModel (row : Json) : Bool :=
     let message := field (field row "event") "message"
@@ -375,7 +364,11 @@ private def startHarnessSession (call : Json) : Prog Json := do
   let outcome ← Prog.attempt "options.agent.createSession"
     [merge start (obj [("sandboxSession", sandbox), ("abortSignal", field options "abortSignal")])]
   match outcome with
-  | .ok native => pure (obj [("nativeSession", native), ("sandboxSession", sandbox)])
+  | .ok native =>
+    let waiting := field (field (field options "stored") "checkpoint") "openApprovals"
+    let waiting := if !truth (field start "resumeFrom") || undef waiting || waiting == Json.null
+      then toJson ([] : List Json) else waiting
+    pure (obj [("nativeSession", native), ("openApprovals", waiting), ("sandboxSession", sandbox)])
   | .threw err _ =>
     let _ ← Prog.attempt "sandboxSession.stop"
     .fail err
@@ -467,8 +460,9 @@ private def assertSafeGitHubSegment (call : Json) : Prog Json := do
     return ← Prog.throwError "Error" s!"GitHub {str (Twin.callArg call 1)} contains unsupported characters"
   pure Twin.undefinedJson
 
-private def destroyHarnessSession (_ : Json) : Prog Json := do
-  let _ ← Prog.attempt "session.nativeSession.destroy"
+private def destroyHarnessSession (call : Json) : Prog Json := do
+  if undef (field (field (Twin.callArg call 0) "nativeSession") "runId") then
+    let _ ← Prog.attempt "session.nativeSession.destroy"
   let _ ← Prog.attempt "session.sandboxSession.destroy"
   pure Twin.undefinedJson
 
@@ -582,7 +576,6 @@ private def extraTwins : List Twin :=
    plain "apps/core/src/shared/domain/workspace-config.ts#workspaceMemoryHarnessEnabled" (fun args =>
      toJson (field (field (Twin.arg args 0) "storage") "provider" != toJson "disk" &&
        field (field (field (Twin.arg args 0) "harness") "memory") "enabled" != toJson false)),
-   Twin.traced "packages/convex/model/harnessSessionEntries.ts#harnessEntryBytes" (fun c => Prog.effect "getConvexSize" [Twin.callArg c 0]),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runBefore" (hook "before"),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runAfter" runAfter,
    Twin.traced "apps/core/src/shared/skills.ts#contentTypeForSkillPath" (fun c => do
@@ -733,21 +726,6 @@ private def harnessReservationKey (call : Json) : Prog Json := do
   if !truth shared then return key
   pure (fallback (field opts "agentReservationKey"))
 
-private def harnessEntryBatches (call : Json) : Prog Json := do
-  let mut batches : List Json := []
-  let mut batch : List Json := []
-  let mut bytes := 0
-  for entry in arr (Twin.callArg call 0) do
-    let size ← Prog.effect "harnessEntryBytes" [field entry "entry"]
-    let size := size.getNat?.toOption.getD 0
-    if batch.length >= 100 || (bytes > 0 && bytes + size > 4 * 1024 * 1024) then
-      batches := batches ++ [toJson batch]
-      batch := []
-      bytes := 0
-    batch := batch ++ [entry]
-    bytes := bytes + size
-  pure (toJson (batches ++ [toJson batch]))
-
 private def openCodeVariants (call : Json) : Prog Json := do
   let provider := str (Twin.callArg call 0)
   let id := (str (Twin.callArg call 1)).toLower
@@ -800,7 +778,11 @@ private def steerHarnessTurn (call : Json) : Prog Json := do
   let _ ← Prog.effect "session.appendIngressEvents" [events]
   let text := String.intercalate "\n\n" texts
   if text != "" then
-    let _ ← Prog.effect "harnessSession .experimental_steerTurn" [toJson text]
+    let native := Twin.callArg call 2
+    let _ ←
+      if undef (field native "runId") then
+        Prog.effect "harnessSession.experimental_steerTurn" [toJson text]
+      else Prog.effect "agent.steer" [obj [("session", native), ("prompt", toJson text)]]
   pure Twin.undefinedJson
 
 private def transcribeWithModel (call : Json) : Prog Json := do
@@ -825,7 +807,6 @@ private def callerTwins : List Twin :=
    Twin.traced "apps/core/src/harness/session.ts#sanitizeAssistantMessage" sanitizeAssistantMessage,
    Twin.traced "apps/core/src/harness/session.ts#sanitizeUserMessage" sanitizeUserMessage,
    Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#harnessReservationKey" harnessReservationKey,
-   Twin.traced "packages/convex/model/harnessSessionEntries.ts#harnessEntryBatches" harnessEntryBatches,
    Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#openCodeVariants" openCodeVariants,
    Twin.traced "apps/core/src/harness/session.ts#findLatestCompactionSummaryIndex" (fun c => findCompaction (arr (Twin.callArg c 0))),
    Twin.traced "apps/core/src/shared/domain/agent-config.ts#toRuntimeAgentConfig" toRuntimeAgentConfig,
@@ -1374,6 +1355,17 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
   let opts := Twin.callArg call 0
   let native := field opts "nativeSession"
   let kind := field opts "type"
+  let bound := [("harnessType", kind), ("sessionId", field native "sessionId"),
+    ("reservationKey", field opts "reservationKey")]
+  if !undef (field native "runId") then
+    let _ ← Prog.attempt "sandboxSession.stop"
+    if !truth (field opts "settled") then
+      return ← Prog.throwError "Error" "The stopped harness turn did not end in time"
+    let state ← Prog.effect "options.agent.exportCheckpoint" [obj [("session", native)]]
+    let _ ← Prog.effect "options.broodsSession.saveHarnessSession"
+      [obj (bound ++ [("checkpoint",
+        obj [("openApprovals", field opts "openApprovals"), ("state", state)])])]
+    return Twin.undefinedJson
   let detach ←
     if truth (field opts "successful") then
       pure ((← Prog.effect "harnessSessionParking" [kind]) == toJson "detach")
@@ -1396,8 +1388,7 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
       | .threw error _ => (.fail error : Prog Json)
       | .pending => Prog.unsupported "stop never settled"
   let _ ← Prog.effect "options.broodsSession.saveHarnessSession"
-    [obj [("harnessType", kind), ("sessionId", field native "sessionId"),
-      ("resumeState", resumeState), ("reservationKey", field opts "reservationKey")]]
+    [obj (bound ++ [("resumeState", resumeState)])]
   pure Twin.undefinedJson
 
 private def withToolImagesMoved (call : Json) : Prog Json := do
@@ -1433,27 +1424,6 @@ private def withoutUserMedia (call : Json) : Prog Json := do
           content := content ++ [part]
       prompt := prompt ++ [merge message (Json.mkObj [("content", .arr content.toArray)])]
   pure (merge params (Json.mkObj [("prompt", .arr prompt.toArray)]))
-
-/-- `.replace(/[^A-Za-z0-9]+/g, "_")`. -/
-private def underscoreRuns (text : String) : String :=
-  let keep (c : Char) : Bool := c.isAlphanum && c.toNat < 128
-  let step (acc : List Char) (c : Char) : List Char :=
-    if keep c then c :: acc
-    else match acc with
-      | '_' :: _ => acc
-      | _ => '_' :: acc
-  String.ofList (text.toList.foldl step []).reverse
-
-private def resolvePrefixedAuthEnv (call : Json) : Prog Json := do
-  let name := str (Twin.callArg call 0)
-  let provider := Twin.callArg call 1
-  let base ← Prog.effect "resolveHarnessProviderBaseUrl" [provider]
-  let label := field provider "name"
-  let prefix_ := if name == "custom"
-    then (underscoreRuns (if nullish label then "custom" else str label)).toUpper
-    else name.toUpper
-  pure (obj ([(prefix_ ++ "_API_KEY", field provider "apiKey")] ++
-    (if truth base then [(prefix_ ++ "_BASE_URL", base)] else [])))
 
 private def isMemoryToolEnabled (_call : Json) : Prog Json := do
   let workspaces ← Prog.effect "this.resolvedWorkspaces"
@@ -1513,22 +1483,11 @@ private def serializeToolCalls (call : Json) : Prog Json := do
 private def batch2Twins : List Twin :=
   let session := "apps/core/src/harness/session.ts#"
   let provider := "apps/core/src/harness/provider.ts#"
-  let pi := "apps/core/src/harness/ai-sdk-harness/adapters/pi.ts#"
   let tool := "apps/core/src/harness/tool-execute.ts#"
   [pureTraced "apps/core/src/harness/policy.ts#withEvaluationDeadline" (fun _ => closures ["evaluate"]),
    pureTraced (provider ++ "attemptRecordingMiddleware") (fun _ => closures ["wrapStream"]),
    pureTraced (provider ++ "retryingMiddleware") (fun _ => closures ["wrapGenerate", "wrapStream"]),
-   pureTraced (pi ++ "createPiSessionStorage") (fun _ => closures ["append", "appendMany", "read"]),
    pureTraced "apps/core/src/harness/chatgpt.ts#chatgptFetch" (fun _ => fn "request"),
-   Twin.traced (pi ++ "trimMediaPart") (fun c => do
-     let part := Twin.callArg c 0
-     if field part "type" == toJson "image" then
-       return obj [("type", toJson "text"), ("text", toJson "[attachment not retained]")]
-     let text ← Prog.effect "trim" [field part "text"]
-     pure (merge part (Json.mkObj [("text", text)]))),
-   Twin.traced (pi ++ "trim") (fun c => do
-     let result ← Prog.effect "truncateText" [Twin.callArg c 0, toJson (32768 : Nat)]
-     pure (field result "value")),
    Twin.traced (session ++ "withoutUnresolvedToolCalls") withoutUnresolvedToolCalls,
    Twin.traced "apps/core/src/shared/skills.ts#parseGitHubSkillUrl" parseGitHubSkillUrl,
    plain (session ++ "formatWorkspaceHarnessSystemPrompt") formatWorkspaceHarnessSystemPrompt,
@@ -1541,7 +1500,6 @@ private def batch2Twins : List Twin :=
    Twin.traced (provider ++ "withToolImagesMoved") withToolImagesMoved,
    Twin.traced "apps/core/src/shared/env.ts#requireSecretsEnv" requireSecretsEnv,
    Twin.traced (provider ++ "withoutUserMedia") withoutUserMedia,
-   Twin.traced (pi ++ "resolvePrefixedAuthEnv") resolvePrefixedAuthEnv,
    Twin.traced (session ++ "Session.isMemoryToolEnabled") isMemoryToolEnabled,
    Twin.traced "apps/core/src/harness/policy.ts#policyClient" policyClient,
    Twin.traced (provider ++ "moveRefusedToolImagesMiddleware") moveRefusedToolImagesMiddleware,
@@ -1581,15 +1539,17 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
     Prog.throwError "Error" s!"Conversation is already bound to the {str (field stored "harnessType")} harness; clear it before switching to {str kind}"
   let sandbox := field opts "sandbox"
   let create := field sandbox "createSession"
-  let fresh : Prog Json := do
-    let id ← Prog.effect "crypto.randomUUID"
-    Prog.effect "startHarnessSession" [opts, create, obj [("sessionId", id)]]
-  if !hasStored then
+  let id ← Prog.effect "crypto.randomUUID"
+  let fresh := Prog.effect "startHarnessSession" [opts, create, obj [("sessionId", id)]]
+  let parking ← Prog.effect "harnessSessionParking" [kind]
+  let resumeFrom := if parking == toJson "checkpoint"
+    then field (field stored "checkpoint") "state" else field stored "resumeState"
+  if !hasStored || !truth resumeFrom then
     return ← fresh
   let resume := field sandbox "resumeSession"
   if !truth resume then
     return ← Prog.unsupported "HarnessCapabilityUnsupportedError has no recording"
-  let resumed := obj [("sessionId", field stored "sessionId"), ("resumeFrom", field stored "resumeState")]
+  let resumed := obj [("sessionId", field stored "sessionId"), ("resumeFrom", resumeFrom)]
   match ← Prog.attempt "startHarnessSession" [opts, resume, resumed] with
   | .ok value => pure value
   | .pending => Prog.unsupported "resume never settled"
@@ -1894,24 +1854,35 @@ private def parseOwnedSkillPath (call : Json) : Prog Json := do
     return ← (.fail error : Prog Json)
   pure parsed
 
-private def createConfiguredPiAdapter (call : Json) : Prog Json := do
+/-- The providers Pi's adapter signs in to itself, by the env prefix it reads. -/
+private def piProviderPrefix (name : String) : Option String :=
+  [("anthropic", "ANTHROPIC"), ("google", "GEMINI"), ("groq", "GROQ"), ("mistral", "MISTRAL"),
+   ("openai", "OPENAI"), ("openrouter", "OPENROUTER"), ("xai", "XAI")].lookup name
+
+private def piCatalogProviders : List String :=
+  ["baseten", "cerebras", "deepseek", "fireworks", "huggingface", "minimax", "moonshotai", "zai"]
+
+private def createConfiguredPi (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
-  let session := Twin.callArg call 1
   let name ← Prog.effect "requireHarnessProviderName" [config]
   let provider ← Prog.effect "requireHarnessProviderSettings" [config, name]
-  let reasoning := str (field (field config "model") "reasoning")
-  let level :=
-    if reasoning == "none" then "off"
-    else if ["minimal", "low", "medium", "high", "xhigh"].contains reasoning then reasoning
-    else "medium"
-  let auth ←
-    if name == toJson "vercel" then Prog.effect "resolveGatewayAuthEnv" [provider]
-    else Prog.effect "resolvePrefixedAuthEnv" [name, provider]
-  let storage ←
-    if truth session then
-      pure [("sessionStorage", ← Prog.effect "createPiSessionStorage" [session])]
-    else pure []
-  Prog.effect "createPi" [obj ([("auth", auth), ("thinkingLevel", toJson level)] ++ storage)]
+  let base ← Prog.effect "resolveHarnessProviderBaseUrl" [provider]
+  let reasoning := field (field config "model") "reasoning"
+  let configured (env : Prog Json) : Prog Json := do
+    let adapter ← Prog.effect "createPi"
+    let auth ← Prog.effect "harnessAuth" [name, ← env]
+    pure (obj [("adapter", adapter),
+      ("agentSettings", obj [("auth", auth), ("reasoning", reasoning),
+        ("sandboxConfig", obj [("trustPolicy", obj
+          [("workDirAgentInstructions", toJson true), ("workDirAgentSkills", toJson true)])])])])
+  if name == toJson "vercel" then
+    return ← configured (Prog.effect "resolveGatewayAuthEnv" [provider])
+  if let some env := piProviderPrefix (str name) then
+    return ← configured (pure (obj ([(env ++ "_API_KEY", field provider "apiKey")] ++
+      (if truth base then [(env ++ "_BASE_URL", base)] else []))))
+  if piCatalogProviders.contains (str name) then
+    return ← Prog.unsupported "a catalog provider's model list comes from the vendor package"
+  Prog.throwError "Error" s!"config.harness.type pi does not support the {str name} model provider"
 
 private def batch4Twins : List Twin :=
   let session := "apps/core/src/harness/session.ts#"
@@ -1919,7 +1890,7 @@ private def batch4Twins : List Twin :=
    Twin.traced (session ++ "projectEntriesToMessages") projectEntriesToMessages,
    Twin.traced (session ++ "sanitizeToolMessage") sanitizeToolMessage,
    Twin.traced "apps/core/src/shared/skills.ts#parseOwnedSkillPath" parseOwnedSkillPath,
-   Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/pi.ts#createConfiguredPiAdapter" createConfiguredPiAdapter]
+   Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/pi.ts#createConfiguredPi" createConfiguredPi]
 
 def twins : List Twin :=
   batch4Twins ++ batch3Twins ++ batch2Twins ++ batch1Twins ++ extraTwins ++ leafTwins ++ callerTwins ++ [Twin.traced "apps/core/src/harness/policy.ts#compatibilityApprovalStatus" compatibilityApprovalStatus,
@@ -1944,7 +1915,6 @@ def twins : List Twin :=
    Twin.traced "apps/core/src/harness/session.ts#splitIngressEvents" splitIngressEvents,
    Twin.traced "apps/core/src/harness/session.ts#withUnwrittenRows"
      (fun call => pure (withUnwrittenRows (call.getObjValD "args"))),
-   Twin.traced "apps/core/src/harness/session.ts#Session.readHarnessSessionEntries" (fun c => readHarnessPages c 256 Twin.undefinedJson []),
    Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#startHarnessLeaseMonitor" startHarnessLeaseMonitor,
    plain "apps/core/src/harness/skills.ts#formatLoadedSkillPrompt" formatLoadedSkillPrompt,
    { source := "apps/core/src/shared/skills.ts#normalizeBundlePath", run := normalizeBundlePath },

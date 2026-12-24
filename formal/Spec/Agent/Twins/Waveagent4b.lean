@@ -44,8 +44,9 @@ private def truthy (value : Json) : Bool :=
 private def truncated (value : Json) : Bool :=
   (value.compress.splitOn "too-deep").length > 1
 
-/-- `{...base, ...over}`. -/
+/-- `{...base, ...over}`: spreading `undefined` adds nothing. -/
 private def spread (base over : Json) : Json :=
+  if isUndef over then base else
   match over with
   | .obj kvs => kvs.foldl (fun acc key value => acc.setObjVal! key value) base
   | _ => base
@@ -61,6 +62,10 @@ private def jsonVisible : Nat → Json → Json
       kvs.foldl (fun acc key item =>
         if isUndef item then acc else acc.setObjVal! key (jsonVisible fuel item)) (Json.mkObj [])
     | other => other
+
+/-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
+private def objDefined (entries : List (String × Json)) : Json :=
+  Json.mkObj (entries.filter fun entry => !isUndef entry.2)
 
 private def stored (name : String) : String :=
   s!"apps/core/src/harness/session.ts#{name}"
@@ -206,30 +211,37 @@ def loadMemoryFiles (call : Json) : Prog Json := do
     | .pending => return ← Prog.unsupported "a read never finished"
   return arr files
 
-/-- `Session.saveHarnessSession` -/
+/-- `Session.saveHarnessSession`: a checkpoint too big to keep seals to null and clears the state. -/
 def saveHarnessSession (call : Json) : Prog Json := do
   let state := Twin.callArg call 0
-  let batches ← Prog.effect "harnessEntryBatches" [thisField call "pendingHarnessEntries"]
   if !truthy (thisField call "persist") then return undef
   let generation := thisField call "ownerGeneration"
   if isUndef generation then
     return ← Prog.throwError "Error" "Harness checkpoint needs a conversation owner"
-  if isUndef (field state "resumeState") then
+  let checkpoint := field state "checkpoint"
+  let resumeState := field state "resumeState"
+  if !truthy checkpoint && isUndef resumeState then
     return ← Prog.throwError "Error" "Harness resume state must be JSON serializable"
-  let owner := Json.mkObj
-    [("conversationKey", thisField call "conversationKey"),
-     ("ownerEventId", thisField call "eventId"),
-     ("ownerGeneration", generation)]
+  let save := [("harnessType", field state "harnessType"), ("sessionId", field state "sessionId"),
+    ("reservationKey", field state "reservationKey"),
+    ("conversationKey", thisField call "conversationKey"),
+    ("ownerEventId", thisField call "eventId"), ("ownerGeneration", generation)]
+  let sealed ←
+    if truthy checkpoint then do
+      let scope ← Prog.effect "this.checkpointScope"
+      let packed ← Prog.effect "sealHarnessCheckpoint" [scope, checkpoint]
+      pure (field packed "sealed")
+    else pure Json.null
+  if !isNullish sealed && isUndef (field sealed "$bytes") then
+    return ← Prog.unsupported "a sealed checkpoint the recording does not carry"
   let startedAt ← Prog.effect "performance.now"
-  let all := items batches
-  let mut afterSequence := undef
-  for entries in all.dropLast do
-    let body := (owner.setObjVal! "sessionId" (field state "sessionId")).setObjVal! "entries" entries
-    let body := if isUndef afterSequence then body else body.setObjVal! "afterSequence" afterSequence
-    afterSequence ← Prog.effect "runtime.mutate" [toJson "appendHarnessSessionEntries", body]
-  let body := (spread owner state).setObjVal! "entries" (all.getLast?.getD undef)
-  let body := if isUndef afterSequence then body else body.setObjVal! "afterSequence" afterSequence
-  let _ ← Prog.effect "runtime.mutate" [toJson "saveHarnessSession", body]
+  let _ ←
+    if !isNullish sealed then
+      Prog.effect "runtime.action"
+        [toJson "saveHarnessCheckpoint", objDefined (save ++ [("sealed", sealed)])]
+    else
+      Prog.effect "runtime.mutate" [toJson "saveHarnessSession",
+        objDefined (save ++ [("resumeState", if isUndef resumeState then Json.null else resumeState)])]
   let _ ← Prog.effect "this.confirmOwner" [startedAt]
   return undef
 
@@ -331,10 +343,6 @@ def storedEvents (call : Json) : Prog Json := do
     holds := next
     index := index + 1
   return arr rows
-
-/-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
-private def objDefined (entries : List (String × Json)) : Json :=
-  Json.mkObj (entries.filter fun entry => !isUndef entry.2)
 
 private def systemMessage (content : Json) : Json :=
   Json.mkObj [("role", toJson "system"), ("content", content)]
@@ -523,8 +531,8 @@ def ingestChannelAttachments (call : Json) : Prog Json := do
   return objDefined
     [("inbound", field parts "inbound"), ("events", storedEvents), ("turnEvents", turnEvents)]
 
-/-- `createConfiguredCodexAdapter` -/
-def createConfiguredCodexAdapter (call : Json) : Prog Json := do
+/-- `createConfiguredCodex` -/
+def createConfiguredCodex (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let providerName ← Prog.effect "requireHarnessProviderName" [config]
   let name := text providerName
@@ -532,16 +540,25 @@ def createConfiguredCodexAdapter (call : Json) : Prog Json := do
     return ← Prog.throwError "Error"
       "config.harness.type codex requires the custom, openai, or vercel model provider"
   let provider ← Prog.effect "requireHarnessProviderSettings" [config, providerName]
-  let auth ← Prog.effect
-    (if name == "vercel" then "resolveGatewayAuthEnv" else "resolveOpenAiAuthEnv") [provider]
+  for key in ["organization", "project"] do
+    if truthy (field provider key) then
+      return ← Prog.throwError "Error"
+        (s!"config.provider.{name}.organization and project are not supported by the codex " ++
+          "harness; use a key that belongs to the project")
   let effort ← Prog.effect "harnessEffort" [field (field config "model") "reasoning"]
   let _ ← Prog.effect "warnReasoningChanged" [config, effort]
-  let harness := field config "harness"
-  Prog.effect "createCodex"
-    [objDefined
-      [("auth", auth), ("reasoningEffort", effort),
-       ("startupTimeoutMs", field harness "startupTimeoutMs"),
-       ("webSearch", field harness "webSearch")]]
+  let adapter ← Prog.effect "createCodex"
+    [objDefined [("webSearch", field (field config "harness") "webSearch")]]
+  let env ← Prog.effect
+    (if name == "vercel" then "resolveGatewayAuthEnv" else "resolveOpenAiAuthEnv") [provider]
+  let auth ← Prog.effect "harnessAuth" [toJson (if name == "vercel" then "vercel" else "openai"), env]
+  return objDefined
+    [("adapter", adapter),
+     ("agentSettings", objDefined
+       [("auth", auth), ("reasoning", effort),
+        ("sandboxConfig", Json.mkObj [("trustPolicy",
+          Json.mkObj [("workDirAgentInstructions", toJson true),
+            ("workDirAgentSkills", toJson true)])])])]
 
 /-- `/[^0]/.test(id)`. -/
 private def hasNonZero (value : Json) : Bool :=
@@ -798,11 +815,12 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let skills ← Prog.effect "session.loadHarnessSkills"
   let runtime ← Prog.effect "options.createAgent"
     [objDefined
-      [("agentConfig", config), ("compute", turnCompute compute shared),
+      [("agentConfig", config), ("callbacks", field options "callbacks"),
+       ("compute", turnCompute compute shared),
        ("id", prop session "agentId"),
        ("instructions", toJson (instructionsOf (field (field options "turnContext") "system"))),
        ("metadata", field options "metadata"), ("onUsage", Json.mkObj [("$fn", toJson "onUsage")]),
-       ("reservationKey", reservationKey), ("session", session), ("shared", toJson shared),
+       ("reservationKey", reservationKey), ("shared", toJson shared),
        ("skills", skills), ("toolApproval", toolApproval (field options "configuredApprovals")),
        ("tools", field options "tools")]]
   let runtimeKey := field runtime "reservationKey"
@@ -858,8 +876,8 @@ def twins : List Spec.Twin :=
   , Twin.traced (stored "Session.compactConversation") compactConversation
   , Twin.traced (stored "Session.stepBoundary") stepBoundary
   , Twin.traced (stored "ingestChannelAttachments") ingestChannelAttachments
-  , Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/codex.ts#createConfiguredCodexAdapter"
-      createConfiguredCodexAdapter
+  , Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/codex.ts#createConfiguredCodex"
+      createConfiguredCodex
   , Twin.traced "apps/core/src/harness/harness.ts#takeIntakeTraceId" takeIntakeTraceId
   , Twin.traced "apps/core/src/harness/harness.ts#contextOnTrace" contextOnTrace
   , Twin.traced "apps/core/src/harness/harness.ts#startRunRoot" startRunRoot

@@ -3013,6 +3013,37 @@ describe("run token (auth kind agent)", () => {
     ]);
   });
 
+  it("puts an account key's and an MCP sign-in's run on the agent's stage, never as a public one", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const callers: AuthContext[] = [
+      { kind: "account", account: TEST_ACCOUNT },
+      { kind: "account", account: TEST_ACCOUNT, signedInUserId: "user_01" },
+    ];
+    for (const caller of callers) {
+      await routeIncomingEvent(
+        createEvent(USER_TURN, { authorization: "Bearer token" }),
+        createHandlers({
+          handleDirectRequest: async (event) => {
+            handled.push(event);
+
+            return { statusCode: 200, body: "ok" };
+          },
+        }),
+        { authResolver: async (): Promise<AuthContext> => caller },
+      );
+    }
+
+    expect(handled).toHaveLength(callers.length);
+    for (const event of handled) {
+      expect(event).toMatchObject({
+        endpointId: "env-endpoint",
+        projectSlug: "demo",
+        stageSlug: "development",
+      });
+      expect(event.publicDeploymentIngress).toBeUndefined();
+    }
+  });
+
   it("names the agent's channels to an account key only in a scheduled job's conversation", async () => {
     const channelsIn = async (conversationKey: string): Promise<unknown> => {
       const handled: DirectInboundEvent[] = [];
@@ -3476,6 +3507,8 @@ describe("scoped key (auth kind role)", () => {
     expect(handled[0]?.principalChain).toEqual([
       { kind: "api", keyKind: "role" },
     ]);
+    expect(handled[0]?.stageSlug).toBe("development");
+    expect(handled[0]?.publicDeploymentIngress).toBeUndefined();
     expect((await turn(TEST_AGENT.agentId)).statusCode).toBe(404);
   });
 
