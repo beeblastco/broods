@@ -6,7 +6,7 @@ import { handleWorkspaceFilesRequest } from "../src/workspace-files.ts";
 const CREATED = "2026-01-01T00:00:00.000Z";
 const LINK = "/v1/uploads/link-token-0123456789";
 const savedEnv = { ...process.env };
-let refusal: { status: number; error: string };
+let refusal: { status: number; error?: string };
 
 beforeEach((): void => {
   process.env.CONVEX_URL = "https://convex.example.com";
@@ -69,6 +69,14 @@ it.each([
   },
 );
 
+it("a HEAD of a folder, whose refusal has no body, answers 400 as its GET does", async (): Promise<void> => {
+  refusal = { status: 400 };
+
+  const response = await call("HEAD", "/v1/workspaces/ws_1/file?path=docs");
+
+  expect(response.status).toBe(400);
+});
+
 it("an upload link into a full workspace says so, and into a missing folder is a flat 404", async (): Promise<void> => {
   refusal = { status: 507, error: "the disk is over its limit" };
   const full = await put(LINK);
@@ -82,11 +90,19 @@ it("an upload link into a full workspace says so, and into a missing folder is a
 });
 
 async function put(path: string): Promise<Response> {
+  return await call("PUT", path, "bytes");
+}
+
+async function call(
+  method: string,
+  path: string,
+  body?: string,
+): Promise<Response> {
   return await handleWorkspaceFilesRequest(
     new Request(`https://core.example.com${path}`, {
-      method: "PUT",
+      method: method,
       headers: { authorization: "Bearer bcli_login" },
-      body: "bytes",
+      body: body,
     }),
   );
 }
@@ -105,8 +121,9 @@ async function answer(
         { status: refusal.status },
       );
 
+    // A HEAD has no body: only a refusal that names no error is one of it.
     return url.pathname.endsWith("/file")
-      ? new Response(null, { status: 404 })
+      ? new Response(null, { status: refusal.error ? 404 : refusal.status })
       : Response.json({ bytes: 1 });
   }
   const { path } = (await request.json()) as { path: string };

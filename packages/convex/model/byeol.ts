@@ -1375,7 +1375,9 @@ export async function settled(
     );
   if (response.status === 409 && message)
     throw new ClientError(message, "conflict");
-  if (response.status === 400 && message) throw new ClientError(message);
+  // A HEAD's refusal has no body.
+  if (response.status === 400)
+    throw new ClientError(message ?? "The path is not a file");
   // A body that arrived too slowly, or a bucket that refuses the disk's keys.
   if ((response.status === 408 || response.status === 502) && message)
     throw new ClientError(message, "service_unavailable");
