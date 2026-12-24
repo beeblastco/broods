@@ -77,6 +77,7 @@ async function route(
       account: ACCOUNT,
     }),
     agentLoader: async (): Promise<typeof AGENT> => AGENT,
+    deploymentLoader: async (): Promise<null> => null,
     ...options,
   });
   const response = await router(
