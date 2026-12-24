@@ -15,6 +15,8 @@ import { requestNamespace, shellQuote } from "./utils.ts";
 
 /** Exit code of a `byeol session` whose writes are gone: trying again saves nothing. */
 export const WRITES_LOST_EXIT = 3;
+/** A text that already says what to do about a full workspace. */
+export const SAYS_FULL = /the workspace is full[:,] delete files/i;
 const NEEDS_ROOT_EXIT = 6;
 const BAD_CALL_EXIT = 7;
 // How long a snapshot, a pause or a release waits for the commands that already run.
@@ -248,7 +250,7 @@ export function tellNotice({ notice }: { notice?: WorkspaceNotice }): string {
 /** `text` with what to do about it when it tells of a write past the disk's limit (EDQUOT). */
 export function withFullNote(text: string): string {
   return /disk quota exceeded|the disk is over its limit/i.test(text) &&
-    !text.includes(WORKSPACE_FULL)
+    !SAYS_FULL.test(text)
     ? `${text}\n${WORKSPACE_FULL}: delete files to write more`
     : text;
 }

@@ -26,7 +26,7 @@ import type {
   ResolvedWorkspace,
 } from "../../shared/workspaces.ts";
 import type { AsyncToolDelivery } from "../async-tool-result.ts";
-import { tellNotice, withOwed } from "../sandbox/byeol-session.ts";
+import { SAYS_FULL, tellNotice, withOwed } from "../sandbox/byeol-session.ts";
 import { createSandboxExecutor } from "../sandbox/index.ts";
 import { isMachineConnected } from "../sandbox/machine-executor.ts";
 import { configString, SandboxCapacityError } from "../sandbox/utils.ts";
@@ -621,9 +621,11 @@ export function formatRunText(
       ? "command failed"
       : `exit code ${result.exitCode}`;
   // EDQUOT: Byeol refused a write past the disk's limit.
-  const full = /disk quota exceeded/i.test(result.stdout + result.stderr)
-    ? `; ${WORKSPACE_FULL.toLowerCase()}, delete files to write more`
-    : "";
+  const full =
+    /disk quota exceeded/i.test(result.stdout + result.stderr) &&
+    !SAYS_FULL.test(output)
+      ? `; ${WORKSPACE_FULL.toLowerCase()}, delete files to write more`
+      : "";
 
   return `${output}${separator}[${status}${full}]`;
 }

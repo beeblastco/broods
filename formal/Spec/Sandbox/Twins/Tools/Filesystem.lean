@@ -336,11 +336,16 @@ def isFatalSandboxSetupError (value : String) : Bool :=
   ["allocated memory limit", "resource limit", "invalid namespace: must match"].any (contains lower)
     || quotaNotDisk lower
 
+/-- `SAYS_FULL`, byeol-session.ts: a text that already says what to do about a full workspace. -/
+def saysFull (value : String) : Bool :=
+  let lower := String.ofList (value.toList.map asciiLower)
+  ["the workspace is full: delete files", "the workspace is full, delete files"].any (contains lower)
+
 /-- `withFullNote`, byeol-session.ts: a write past the disk's limit is told what to do about it. -/
 def withFullNote (value : String) : String :=
   let lower := String.ofList (value.toList.map asciiLower)
   if ["disk quota exceeded", "the disk is over its limit"].any (contains lower)
-      && !contains value "The workspace is full"
+      && !saysFull value
     then value ++ "\nThe workspace is full: delete files to write more" else value
 
 def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
@@ -363,6 +368,7 @@ def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
     if isFatalSandboxSetupError error then jsThrow (told ++ error)
   let status := if exitCode == Json.null then "command failed" else s!"exit code {text exitCode}"
   let full := if contains (String.ofList ((stdout ++ stderr).toList.map asciiLower)) "disk quota exceeded"
+      && !saysFull output
     then "; the workspace is full, delete files to write more" else ""
   return s!"{output}{separator}[{status}{full}]"
 

@@ -12,6 +12,7 @@ import {
   type SandboxShell,
   type ShellResult,
   tellNotice,
+  withFullNote,
   workspacePoint,
 } from "../src/harness/sandbox/byeol-session.ts";
 import {
@@ -257,4 +258,8 @@ test("a notice of files a full disk refused says the workspace is full, once", (
       `About this workspace, from before this command: not saved: big.bin (${reason})\nThe workspace is full: delete files to write more\n`,
     );
   expect(told("the mount was killed")).not.toContain("full");
+  // Said by the command's own status already, in its case.
+  const status =
+    "Disk quota exceeded\n[exit code 1; the workspace is full, delete files to write more]";
+  expect(withFullNote(status)).toBe(status);
 });

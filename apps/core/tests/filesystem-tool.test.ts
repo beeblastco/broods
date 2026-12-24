@@ -2036,9 +2036,10 @@ function runToolsIn(workspace: string, env?: Record<string, string>): void {
 
 describe("formatRunText", () => {
   it("says the workspace is full when a write failed past its limit", () => {
-    const run = (stderr: string, ok = true): string =>
+    const run = (stderr: string, ok = true, notice?: string): string =>
       formatRunText(
         {
+          ...(notice ? { notice: { mount: "", id: 1, text: notice } } : {}),
           ok: ok,
           runtime: "bash",
           exitCode: 1,
@@ -2057,5 +2058,13 @@ describe("formatRunText", () => {
       "the workspace is full",
     );
     expect(run("no such file\n")).toBe("no such file\n[exit code 1]");
+    // Told once, also when an earlier command's notice says it before.
+    expect(
+      run(
+        "Disk quota exceeded\n",
+        true,
+        "not saved: a (the disk is over its limit)",
+      ).match(/the workspace is full/gi),
+    ).toHaveLength(1);
   });
 });
