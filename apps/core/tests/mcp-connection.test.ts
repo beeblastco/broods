@@ -86,6 +86,8 @@ await mock.module("../src/shared/http.ts", () => ({
 
 const { handleMcpConnectionRequest, mcpConnectionFetch } =
   await import("../src/harness/mcp/connection.ts");
+const { cacheKeyFor, mcpConnection } =
+  await import("../src/harness/mcp/client.ts");
 
 beforeEach((): void => {
   process.env.MEDIA_TICKET_SECRET = "test-secret";
@@ -124,6 +126,11 @@ describe("MCP connections", () => {
     expect(link.searchParams.get("code_challenge_method")).toBe("S256");
     expect(link.searchParams.get("resource")).toBe(SERVER_URL);
 
+    const listingKey = (connected: boolean): string =>
+      cacheKeyFor(
+        mcpConnection({ ...record(), connected: connected }, undefined),
+      );
+    const earlierAccount = listingKey(true);
     const callback = `code=code_1&state=${link.searchParams.get("state")}`;
     const check = await handleMcpConnectionRequest(
       request("GET", "/v1/mcp-connections/callback", callback, ""),
@@ -165,6 +172,10 @@ describe("MCP connections", () => {
       accessToken: "access_new",
       refreshToken: "refresh_new",
     });
+    // A saved tool list never answers for another sign-in, or once signed out.
+    expect(
+      new Set([earlierAccount, listingKey(true), listingKey(false)]).size,
+    ).toBe(3);
   });
 
   it("hands the account's own agent a link for the user, with no key or curl", async () => {

@@ -43,9 +43,6 @@ const STACK_GAP = 48;
 
 export const SERVICE_TOP = NODE_HEIGHT + STACK_GAP;
 
-// Status row with its globe badge, measured from `BaseNode.tsx` at scale 1.
-export const CARD_STATUS_ROW = 38;
-
 // Cell space x is `column * COLUMN_UNIT` (plus a chip's inset) until columns get real widths.
 const COLUMN_UNIT = 1000;
 

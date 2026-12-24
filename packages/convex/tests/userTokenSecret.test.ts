@@ -235,6 +235,53 @@ async function setup(): Promise<{
   };
 }
 
+test("an account key's combined lookup names the agent's own stage", async (): Promise<void> => {
+  const { t, caller, accountId, projectId, stageId } = await setup();
+  const deployment = await caller.mutation(
+    api.agent.deployments.ensureForStage,
+    { projectId: projectId, stageId: stageId },
+  );
+  const [deployed, unstaged] = await t.run(async (ctx) => {
+    const now = Date.now();
+    const agent = (name: string): Promise<Id<"agents">> =>
+      ctx.db.insert("agents", {
+        accountId: accountId,
+        name: name,
+        createdAt: now,
+        updatedAt: now,
+      });
+    const ids = [await agent("deployed"), await agent("unstaged")] as const;
+    await ctx.db.insert("agentConfigs", {
+      authId: AUTH_ID,
+      name: "deployed",
+      agentId: ids[0],
+      projectId: projectId,
+      stageId: stageId,
+      updatedAt: now,
+    });
+
+    return ids;
+  });
+  const lookup = async (agentId: string) =>
+    await t.query(internal.runtimeLookups.directAccountAndAgent, {
+      secretHash: await sha256Hex(ACCOUNT_KEY),
+      agentId: agentId,
+    });
+
+  expect(await lookup(deployed)).toMatchObject({
+    agent: { name: "deployed" },
+    agentDeployment: {
+      endpointId: deployment.endpointId,
+      projectSlug: deployment.projectSlug,
+      stageSlug: deployment.stageSlug,
+    },
+  });
+  expect(await lookup(unstaged)).toMatchObject({
+    agent: { name: "unstaged" },
+    agentDeployment: null,
+  });
+});
+
 async function seedAuthUser(t: T): Promise<void> {
   const now = new Date().toISOString();
   await t.mutation(components.workOSAuthKit.lib.onWebhookEvent, {

@@ -279,7 +279,8 @@ private def defined (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !missing entry.2)
 
 /-- The final object once every check has passed. -/
-private def directResult (account agent conversation events answers overrides config : Json)
+private def directResult
+    (account agent deployment conversation events answers overrides config : Json)
     (eventId rawEventId runId background continuation mode idempotency connection : Json) : Json :=
   let model := get overrides "model"
   let system := get overrides "system"
@@ -287,8 +288,12 @@ private def directResult (account agent conversation events answers overrides co
     (Json.mkObj
       ([("accountId", get account "accountId"), ("agentId", get agent "agentId"),
         ("agentConfig", config),
-        ("configRef", defined [("model", model), ("tools", get overrides "tools")]),
-        ("eventId", eventId), ("publicEventId", rawEventId), ("runId", runId)]))
+        ("configRef", defined [("model", model), ("tools", get overrides "tools")])] ++
+       (if jsTruthy deployment then
+          [("endpointId", get deployment "endpointId"),
+           ("projectSlug", get deployment "projectSlug"), ("stageSlug", get deployment "stageSlug")]
+        else []) ++
+       [("eventId", eventId), ("publicEventId", rawEventId), ("runId", runId)]))
     (spread conversation (Json.mkObj
       ([("events", events), ("background", background), ("continuation", continuation),
         ("requestedMode", mode), ("idempotencyKey", idempotency)] ++
@@ -296,12 +301,12 @@ private def directResult (account agent conversation events answers overrides co
        (if jsTruthy system then [("ephemeralSystem", system)] else []) ++
        (if (items answers).isEmpty then [] else [("answers", answers)]))))
 
-/-- The agent, its deployment (stage credentials only) and whether a role may run it. -/
-private def loadAgent (context accountId agentId deploymentAuth role : Json) :
+/-- The agent, its deployment and whether a role may run it. -/
+private def loadAgent (context accountId agentId role : Json) :
     Prog (Json × Json × Json) := do
   let loaders : List (String × List Json) :=
-    [("context.agentLoader", [accountId, agentId])] ++
-    (if jsTruthy deploymentAuth then [("context.deploymentLoader", [accountId, agentId])] else []) ++
+    [("context.agentLoader", [accountId, agentId]),
+     ("context.deploymentLoader", [accountId, agentId])] ++
     (if jsTruthy role then [("roleMayRun", [role, agentId, Json.arr #[.str "runs:write"]])] else [])
   let outcomes ← Prog.all loaders
   let unwrap := fun (outcome : Outcome) =>
@@ -310,30 +315,22 @@ private def loadAgent (context accountId agentId deploymentAuth role : Json) :
     | .threw error _ => Prog.fail error
     | .pending => Prog.unsupported "an unfinished loader"
   match ← outcomes.mapM unwrap with
-  | agent :: rest =>
-    let (deployment, rest) :=
-      if jsTruthy deploymentAuth then (rest.headD .null, rest.drop 1) else (Json.null, rest)
+  | agent :: deployment :: rest =>
     return (agent, deployment, if jsTruthy role then rest.headD (.bool false) else .bool true)
-  | [] => Prog.unsupported "unexpected loader outcomes"
+  | _ => Prog.unsupported "unexpected loader outcomes"
 
 /-- The invocation policy check: a refused run throws `invocation_denied`. -/
 private def checkInvocation (account agent deployment conversation events overrides runtime : Json) :
     Prog Unit := do
   let accountId := get account "accountId"
   let agentId := get agent "agentId"
-  let scope ←
-    if !nullish deployment then pure deployment
-    else do
-      if jsTruthy (← Prog.effect "isPolicyEnabled" [runtime]) then
-        Prog.effect "context.deploymentLoader" [accountId, agentId]
-      else pure .null
   let model := get overrides "model"
   let tools := get overrides "tools"
   let systemEvent := (items events).any fun event => get event "role" == .str "system"
   let decision ← Prog.effect "evaluateChannelInvoke"
     [runtime, defined
-      [("accountId", accountId), ("agentId", agentId), ("project", get scope "projectSlug"),
-       ("stage", get scope "stageSlug"), ("endpointId", get scope "endpointId"),
+      [("accountId", accountId), ("agentId", agentId), ("project", get deployment "projectSlug"),
+       ("stage", get deployment "stageSlug"), ("endpointId", get deployment "endpointId"),
        ("trigger", .str "direct"), ("delivery", .str "direct"),
        ("conversationKey", get conversation "conversationKey"),
        ("override", defined
@@ -377,8 +374,8 @@ private def finishDirect (record headers account agent deployment : Json)
   let eventId ← Prog.effect "scopedDirectEventId"
     [get account "accountId", get agent "agentId", rawEventId]
   let runId ← Prog.effect "createRunId"
-  return directResult account agent conversation events answers overrides config eventId rawEventId
-    runId background continuation mode idempotency trimmedConnection
+  return directResult account agent deployment conversation events answers overrides config eventId
+    rawEventId runId background continuation mode idempotency trimmedConnection
 
 private def parseDirectPayload (call : Json) : Prog Json := do
   let headers := Twin.callArg call 1
@@ -400,7 +397,7 @@ private def parseDirectPayload (call : Json) : Prog Json := do
       return ← Prog.throwError "Error" "Request body must include agentId"
     let agentId ← Prog.effect "normalizeDirectIdentifier" [.str "agentId", get record "agentId"]
     let (agent, deployment, roleRuns) ←
-      loadAgent context (get account "accountId") agentId deploymentAuth role
+      loadAgent context (get account "accountId") agentId role
     if !jsTruthy agent || !jsTruthy roleRuns then
       let error ← Prog.effect "new DirectNotFoundError" [.str "Agent not found"]
       return ← Prog.fail error
