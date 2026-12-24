@@ -321,6 +321,7 @@ describe("streamed runs", (): void => {
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     });
+    spyOn(storage.agentDeployments, "getByAgentId").mockResolvedValue(null);
     spyOn(storage.agents, "getById").mockResolvedValue({
       accountId: "acct_1",
       agentId: "agent_1",
