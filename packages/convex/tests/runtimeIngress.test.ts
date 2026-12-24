@@ -3343,6 +3343,7 @@ describe("harness checkpoints", () => {
         harnessType: "codex",
         sessionId: `codex-${threadId}`,
         resumeState: resumeState(threadId),
+        machine: `sandbox:${threadId}`,
       });
       expect(
         await t.query(internal.runtime.getHarnessSession, {
@@ -3352,6 +3353,7 @@ describe("harness checkpoints", () => {
         harnessType: "codex",
         sessionId: `codex-${threadId}`,
         resumeState: resumeState(threadId),
+        machine: `sandbox:${threadId}`,
       });
     }
 

@@ -68,6 +68,8 @@ export interface HarnessReservationOptions {
 export interface OpenAiSdkHarnessSessionOptions {
   abortSignal: AbortSignal;
   agent: HarnessAgent;
+  /** The machine of this turn, as `HarnessTurn.machine` names it. */
+  machine: string;
   sandbox: AiSdkHarnessRuntime["sandbox"];
   stored: StoredHarnessSession | null;
   type: AiSdkHarnessType;
@@ -100,6 +102,8 @@ export interface HarnessTurnStream {
 export interface HarnessTurn extends OpenedHarnessSession {
   dispose: () => Promise<void>;
   environment: string;
+  /** Provider and reservation: another adapter version, sandbox config or provider is another. */
+  machine: string;
   reservationKey: string;
   runtime: AiSdkHarnessRuntime;
   stopLeaseMonitor: () => void;
@@ -128,6 +132,7 @@ export interface PrepareHarnessTurnOptions {
 export interface ParkAiSdkHarnessSessionOptions extends OpenedHarnessSession {
   agent: HarnessAgent;
   broodsSession: Session;
+  machine: string;
   reservationKey: string;
   settled: boolean;
   successful: boolean;
@@ -177,25 +182,33 @@ export async function openAiSdkHarnessSession(
     sessionId: stored.sessionId,
     resumeFrom: resumeFrom,
   };
-  try {
-    return await startHarnessSession(options, resumeSession, resumed);
-  } catch (error) {
-    if (!isSandboxGoneError(error)) throw error;
-    // Pi's history is in its checkpoint, so only its machine is new; the others keep it there.
-    const keepsHistory = options.type === "pi";
-    logWarn(
-      keepsHistory
-        ? "Harness machine was released; resuming the session on a fresh machine"
-        : "Harness machine was released; starting a fresh session",
-      { sessionId: stored.sessionId, reservationKey: stored.reservationKey },
-    );
-
-    return startHarnessSession(
-      options,
-      createSession,
-      keepsHistory ? resumed : fresh,
-    );
+  // The agent's sandbox changed since. This machine may be there from before, without the session.
+  const moved =
+    stored.machine !== undefined && stored.machine !== options.machine;
+  if (!moved) {
+    try {
+      return await startHarnessSession(options, resumeSession, resumed);
+    } catch (error) {
+      if (!isSandboxGoneError(error)) throw error;
+    }
   }
+  // Pi's history is in its checkpoint, so only its machine is new; the others keep it there.
+  const keepsHistory = options.type === "pi";
+  const why = moved
+    ? "Harness session ran on another machine"
+    : "Harness machine was released";
+  logWarn(
+    keepsHistory
+      ? `${why}; resuming the session on this turn's machine`
+      : `${why}; starting a fresh session`,
+    { sessionId: stored.sessionId, reservationKey: stored.reservationKey },
+  );
+
+  return startHarnessSession(
+    options,
+    createSession,
+    keepsHistory ? resumed : fresh,
+  );
 }
 
 export async function parkAiSdkHarnessSession(
@@ -206,6 +219,7 @@ export async function parkAiSdkHarnessSession(
     harnessType: options.type,
     sessionId: nativeSession.sessionId,
     reservationKey: options.reservationKey,
+    machine: options.machine,
   };
   if ("runId" in nativeSession) {
     await Promise.resolve(sandboxSession.stop()).catch(() => {});
@@ -303,6 +317,7 @@ export async function prepareHarnessTurn(
         : undefined,
     tools: options.tools,
   });
+  const machine = `${compute.provider}:${runtime.reservationKey}`;
   options.onOccupied(
     occupySandbox(runtime.reservationKey, session.eventId, {
       agentId: session.agentId,
@@ -329,6 +344,7 @@ export async function prepareHarnessTurn(
     .openSession({
       abortSignal: options.abortController.signal,
       agent: runtime.agent,
+      machine: machine,
       sandbox: runtime.sandbox,
       stored: stored,
       type: harnessType,
@@ -367,6 +383,7 @@ export async function prepareHarnessTurn(
     ...harnessSession,
     dispose: dispose,
     environment: environment,
+    machine: machine,
     reservationKey: reservationKey,
     runtime: runtime,
     stopLeaseMonitor: stopLeaseMonitor,

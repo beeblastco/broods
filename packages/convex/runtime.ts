@@ -404,6 +404,7 @@ export const getHarnessSession = internalQuery({
       resumeState: v.optional(v.any()),
       checkpointId: v.optional(v.id("_storage")),
       reservationKey: v.optional(v.string()),
+      machine: v.optional(v.string()),
     }),
     v.null(),
   ),
@@ -429,6 +430,7 @@ export const getHarnessSession = internalQuery({
       resumeState: row.resumeState,
       checkpointId: row.checkpointId,
       reservationKey: row.reservationKey,
+      machine: row.machine,
     };
   },
 });

@@ -223,7 +223,7 @@ def saveHarnessSession (call : Json) : Prog Json := do
   if !truthy checkpoint && isUndef resumeState then
     return ← Prog.throwError "Error" "Harness resume state must be JSON serializable"
   let save := [("harnessType", field state "harnessType"), ("sessionId", field state "sessionId"),
-    ("reservationKey", field state "reservationKey"),
+    ("reservationKey", field state "reservationKey"), ("machine", field state "machine"),
     ("conversationKey", thisField call "conversationKey"),
     ("ownerEventId", thisField call "eventId"), ("ownerGeneration", generation)]
   let sealed ←
@@ -824,6 +824,8 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
        ("skills", skills), ("toolApproval", toolApproval (field options "configuredApprovals")),
        ("tools", field options "tools")]]
   let runtimeKey := field runtime "reservationKey"
+  let machineKey := if isUndef runtimeKey then "undefined" else text runtimeKey
+  let machine := toJson s!"{text (field compute "provider")}:{machineKey}"
   let occupied ← Prog.effect "occupySandbox"
     [runtimeKey, prop session "eventId",
      objDefined [("agentId", prop session "agentId"), ("conversationKey", conversationKey)]]
@@ -835,7 +837,7 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
     Prog (Option Json))
   let opened ← Prog.attempt "options .openSession"
     [objDefined
-      [("abortSignal", signal), ("agent", field runtime "agent"),
+      [("abortSignal", signal), ("agent", field runtime "agent"), ("machine", machine),
        ("sandbox", field runtime "sandbox"), ("stored", storedSession), ("type", type)]]
   let harnessSession ← match opened with
     | .ok value => pure value
@@ -852,7 +854,8 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
       throw error)
   let extras := [
     ("dispose", Json.mkObj [("$fn", toJson "dispose")]), ("environment", environment),
-    ("reservationKey", reservationKey), ("runtime", runtime), ("stopLeaseMonitor", stop)]
+    ("machine", machine), ("reservationKey", reservationKey), ("runtime", runtime),
+    ("stopLeaseMonitor", stop)]
   return extras.foldl (fun (acc : Json) entry => acc.setObjVal! entry.1 entry.2) harnessSession
 
 /-- This author's twins. -/
