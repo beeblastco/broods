@@ -1019,6 +1019,36 @@ describe("runtime persistence", () => {
     });
   });
 
+  test("lists the reservation keys of one workspace folder, under every sandbox config", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const folder = "fs-1/team@a/fs-2";
+    for (const [index, key] of [
+      folder,
+      `${folder}@sbx_1`,
+      `${folder}@sbx_2`,
+      `${folder}2@sbx_1`,
+      `${folder}/agent/fs-3@sbx_1`,
+      "fs-1@sbx_1",
+    ].entries())
+      await t.mutation(internal.runtime.claimSandboxReservation, {
+        provider: index % 2 ? "lambda" : "sandbox",
+        reservationKey: key,
+        externalId: `machine-${index}`,
+        accountId: accountId,
+      });
+
+    const keys = await t.query(internal.runtime.listFolderReservationKeys, {
+      accountId: accountId,
+      namespace: folder,
+    });
+    expect(keys.sort((a, b) => a.localeCompare(b))).toEqual([
+      folder,
+      `${folder}@sbx_1`,
+      `${folder}@sbx_2`,
+    ]);
+  });
+
   test("claims sandbox reservations and honors expected-id deletes", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);

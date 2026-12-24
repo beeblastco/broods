@@ -58,6 +58,11 @@ export async function accountReservationKeys(
   accountId: string,
   namespace?: string,
 ): Promise<string[]> {
+  if (namespace)
+    return await runtime.query("listFolderReservationKeys", {
+      accountId: accountId,
+      namespace: namespace,
+    });
   const keys = new Set<string>();
   let cursor: string | null = null;
   do {
@@ -65,9 +70,7 @@ export async function accountReservationKeys(
       "listAccountSandboxReservations",
       { accountId: accountId, cursor: cursor },
     );
-    for (const { reservationKey } of page.page)
-      if (!namespace || keyNamespace(reservationKey) === namespace)
-        keys.add(reservationKey);
+    for (const { reservationKey } of page.page) keys.add(reservationKey);
     cursor = page.isDone ? null : page.cursor;
   } while (cursor !== null);
 

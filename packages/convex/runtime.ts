@@ -20,6 +20,7 @@ import {
   subagentTaskValidator,
 } from "./schema";
 import { principalLinkValidator } from "./model/principal";
+import { SANDBOX_PROVIDERS } from "./model/sandboxProviders";
 import {
   accountIdFromKey,
   requireActiveAccount,
@@ -1232,6 +1233,40 @@ export const listAccountSandboxReservations = internalQuery({
       cursor: result.continueCursor,
       isDone: result.isDone,
     };
+  },
+});
+
+// The keys of one workspace folder: its own, from before a key named the sandbox config, and
+// `<namespace>@<sandboxConfigId>`. Read by range, as a closed conversation asks on every close.
+export const listFolderReservationKeys = internalQuery({
+  args: { accountId: v.id("accounts"), namespace: v.string() },
+  returns: v.array(v.string()),
+  handler: async (ctx, args): Promise<string[]> => {
+    const keys = new Set<string>();
+    for (const provider of SANDBOX_PROVIDERS) {
+      const rows = [
+        ...(await ctx.db
+          .query("sandboxReservations")
+          .withIndex("by_provider_and_reservationKey", (q) =>
+            q.eq("provider", provider).eq("reservationKey", args.namespace),
+          )
+          .collect()),
+        ...(await ctx.db
+          .query("sandboxReservations")
+          .withIndex("by_provider_and_reservationKey", (q) =>
+            q
+              .eq("provider", provider)
+              .gte("reservationKey", `${args.namespace}@`)
+              // "A" is the character after "@".
+              .lt("reservationKey", `${args.namespace}A`),
+          )
+          .collect()),
+      ];
+      for (const row of rows)
+        if (row.accountId === args.accountId) keys.add(row.reservationKey);
+    }
+
+    return [...keys];
   },
 });
 

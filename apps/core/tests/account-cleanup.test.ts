@@ -198,22 +198,22 @@ it("releases a live reservation without the expiry condition before the cascade"
   expect(takes.some((args): boolean => args.onlyExpired === true)).toBe(false);
 });
 
-it("finds a closed folder's machine under every sandbox config, and no other folder's", async () => {
-  const folder = "fs-0123456789abcdef0123456789abcdef01234567/team@a/fs-1";
-  const pages = [
-    [folder, `${folder}@sbx_1`, `${folder}2@sbx_1`],
-    [`${folder}@sbx_2`, folder.split("/")[0]!, "acct:agent:mail:me@sbx_1"],
-  ];
-  runtime.query = (async (_name: string, args: { cursor: string | null }) => ({
-    page: pages[Number(args.cursor)]!.map((key) => ({ reservationKey: key })),
-    cursor: "1",
-    isDone: args.cursor === "1",
-  })) as never;
+it("asks for a closed folder's machines alone, never for all of the account's", async () => {
+  const asked: unknown[] = [];
+  runtime.query = (async (name: string, args: unknown) => {
+    asked.push([name, args]);
 
-  expect(await accountReservationKeys("acct_test", folder)).toEqual([
-    folder,
-    `${folder}@sbx_1`,
-    `${folder}@sbx_2`,
+    return ["fs-1/team/fs-2@sbx_1"];
+  }) as never;
+
+  expect(await accountReservationKeys("acct_test", "fs-1/team/fs-2")).toEqual([
+    "fs-1/team/fs-2@sbx_1",
+  ]);
+  expect(asked).toEqual([
+    [
+      "listFolderReservationKeys",
+      { accountId: "acct_test", namespace: "fs-1/team/fs-2" },
+    ],
   ]);
 });
 

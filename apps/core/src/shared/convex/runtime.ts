@@ -16,6 +16,7 @@ export const runtimeQueries = {
   listConversationEvents: internal.runtime.listConversationEvents,
   listExpiredSandboxReservations:
     internal.runtime.listExpiredSandboxReservations,
+  listFolderReservationKeys: internal.runtime.listFolderReservationKeys,
   listOrphanedSandboxInstances: internal.runtime.listOrphanedSandboxInstances,
   listPendingAsyncToolResults: internal.runtime.listPendingAsyncToolResults,
   readHarnessSessionEntries: internal.runtime.readHarnessSessionEntries,

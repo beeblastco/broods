@@ -8239,6 +8239,12 @@ export declare const internal: {
         unsavedSince?: number;
       }>
     >;
+    listFolderReservationKeys: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; namespace: string },
+      Array<string>
+    >;
     listOrphanedSandboxInstances: FunctionReference<
       "query",
       "internal",
