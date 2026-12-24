@@ -889,14 +889,11 @@ def runAgentLoop (call : Json) : Prog Json := do
     | .threw error _ => return ← failStart run false error false
     | .pending => return ← Prog.unsupported "streamText never returned"
     | .ok value => pure value
-  let isClass := !isUndefined (get stream "$opaque")
   let _ ← Prog.effect "streamWatchdog?.start"
   Prog.spawn "stream.consumeStream.bind" [stream]
   let resumed ← resumes.foldlM (fun st resume => resume st) entered
   let _ ← enterAll run maxCallbacks resumed []
-  if isClass then
-    return stream
-  pure (Json.mkObj (entries stream ++
+  pure (Json.mkObj ([("stream", Json.mkObj [("$opaque", toJson "accessor:stream")])] ++
     ["ensureFinalized", "didFail", "yielded", "failureText",
      "questionSummaries", "parentQuestion", "hasStructuredOutput", "finalResponse",
      "traceId"].map (fun name => (name, fn name)) ++

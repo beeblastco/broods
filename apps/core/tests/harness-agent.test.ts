@@ -1,11 +1,29 @@
-import { beforeEach, expect, it, mock, spyOn } from "bun:test";
+import { HarnessAgent, type HarnessAgentAdapter } from "@ai-sdk/harness/agent";
+import {
+  createBroodsSandbox,
+  type BroodsSandboxDriverCreateResult,
+  type BroodsSandboxDriverSession,
+} from "@broods/ai-sdk-sandbox";
 import type { ModelMessage } from "ai";
+import { beforeEach, expect, it, mock, spyOn } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  fakeModel,
+  type MessagesRequest,
+} from "../../../scripts/local-verify/fake-model.ts";
 import {
   harnessSteersMidTurn,
   type AiSdkHarnessType,
 } from "../src/harness/ai-sdk-harness/adapters/index.ts";
+import { createConfiguredPi } from "../src/harness/ai-sdk-harness/adapters/pi.ts";
 import type { HarnessStepCallbacks } from "../src/harness/ai-sdk-harness/runtime.ts";
-import { streamHarnessTurn } from "../src/harness/ai-sdk-harness/session.ts";
+import {
+  openAiSdkHarnessSession,
+  streamHarnessTurn,
+} from "../src/harness/ai-sdk-harness/session.ts";
+import type { AgentLoopStream } from "../src/harness/harness.ts";
 import type { AgentLifecycleEvent } from "../src/harness/lifecycle.ts";
 import * as toolExecute from "../src/harness/tool-execute.ts";
 import * as webhook from "../src/shared/webhook.ts";
@@ -31,6 +49,7 @@ let openApprovals: string[] = [];
 const steeredTexts: string[] = [];
 let steerFailure: Error | null = null;
 let streamResult: unknown;
+let streamTurn: (() => Promise<unknown>) | undefined;
 
 await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
   createConfiguredHarnessAgent: (options: {
@@ -45,6 +64,7 @@ await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
           recordSteer(steer.prompt),
         stream: async (options: HarnessStreamCall): Promise<never> => {
           streamCalls.push(options);
+          if (streamTurn) return (await streamTurn()) as never;
           if (streamResult) return streamResult as never;
           throw new Error("stop after the stream call");
         },
@@ -72,6 +92,7 @@ beforeEach((): void => {
   openApprovals = [];
   steerFailure = null;
   streamResult = undefined;
+  streamTurn = undefined;
 });
 
 it.each(["claude-code", "codex", "opencode"] as const)(
@@ -361,6 +382,70 @@ async function startStep(): Promise<void> {
   await callbacks?.onStepStart?.({ stepNumber: 1, messages: [] } as never);
 }
 
+// A fake stream has none of the SDK's own fields, so only its real result shows core breaking one.
+it("passes a real harness-v2 answer through to its reader", async () => {
+  const model = Bun.serve({
+    port: 0,
+    fetch: async (request: Request): Promise<Response> =>
+      fakeModel((await request.json()) as MessagesRequest),
+  });
+  const directory = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  try {
+    const { adapter, agentSettings } = createConfiguredPi({
+      harness: { type: "pi" },
+      model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+      provider: {
+        anthropic: {
+          apiKey: "sk-ant-test",
+          base_url: `http://127.0.0.1:${model.port}`,
+        },
+      },
+    });
+    const agent = new HarnessAgent<HarnessAgentAdapter>({
+      ...agentSettings,
+      harness: adapter,
+      model: "claude-haiku-5-5",
+      getSandboxSession: async (): Promise<never> => {
+        throw new Error("the test opens its own sandbox");
+      },
+      tools: {},
+    });
+    const sandbox = createBroodsSandbox({
+      driver: {
+        createSession: async (): Promise<BroodsSandboxDriverCreateResult> => ({
+          session: idleSandbox(directory),
+          isFirstCreate: true,
+        }),
+      },
+    });
+    const { nativeSession } = await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      agent: agent,
+      sandbox: sandbox,
+      stored: null,
+      type: "pi",
+    });
+    streamTurn = async (): Promise<unknown> =>
+      agent.stream({ session: nativeSession as never, prompt: "hello" });
+
+    const stream = (await startHarnessTurn(
+      "pi",
+      async () => null,
+    )) as AgentLoopStream;
+    const { readAgentFullStream } = await import("../src/harness/harness.ts");
+    let text = "";
+    for await (const part of readAgentFullStream(stream)) {
+      if (part.type === "text-delta") text += part.text;
+    }
+
+    expect(text).toBe("OK");
+    expect(stream.failureText()).toBeNull();
+  } finally {
+    await model.stop(true);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 async function runHarnessTurn(
   type: AiSdkHarnessType,
   applySteeringIngress: () => Promise<unknown>,
@@ -444,4 +529,25 @@ async function startHarnessTurn(
       },
     },
   );
+}
+
+// A machine that runs nothing: a plain answer needs no command.
+function idleSandbox(directory: string): BroodsSandboxDriverSession {
+  return {
+    id: "idle",
+    description: "Idle test sandbox",
+    defaultWorkingDirectory: directory,
+    ports: [],
+    runCommand: async (): Promise<{
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+    }> => ({ exitCode: 0, stdout: "", stderr: "" }),
+    spawnCommand: async (): Promise<never> => {
+      throw new Error("the test runs no process");
+    },
+    readFile: async (): Promise<Uint8Array> => new Uint8Array(),
+    writeFile: async (): Promise<void> => {},
+    stop: async (): Promise<void> => {},
+  };
 }
