@@ -70,6 +70,8 @@ const INPUT_REQUIRED_MAX_ROUNDS = 10;
 const HEADER_MISMATCH_CODE = -32020;
 const LINKED_IMAGE_TIMEOUT_MS = 30_000;
 const MAX_CACHE_ENTRIES = 256;
+// Past this age an expired listing is refetched before use, however long the server was quiet.
+const MAX_STALE_MS = 24 * 60 * 60_000;
 const MAX_TTL_MS = 60 * 60_000;
 
 // A step's parallel calls trip a per-minute cap together and a model retry would trip it again,
@@ -102,6 +104,12 @@ export interface McpCallOptions {
   toolDefinition?: Tool;
 }
 
+export interface McpListOptions {
+  onCpuUsec?: (cpuUsec: number) => void;
+  /** Answer from an expired listing up to `MAX_STALE_MS` old and refresh it in the background. */
+  staleWhileRefreshing?: boolean;
+}
+
 interface CachedDiscover {
   prior: PriorDiscovery;
   expiresAt: number;
@@ -110,6 +118,9 @@ interface CachedDiscover {
 interface CachedListing {
   tools: Promise<Tool[]>;
   expiresAt: number;
+  // 0 until a listing succeeds, so nobody waits on a hung first fetch past its expiry.
+  staleUntil: number;
+  refreshing?: boolean;
 }
 
 type McpTestOverrides = {
@@ -232,7 +243,7 @@ export async function callMcpToolResult(
 
 export async function listMcpTools(
   connection: McpConnection,
-  onCpuUsec?: (cpuUsec: number) => void,
+  options: McpListOptions = {},
 ): Promise<Tool[]> {
   if (testOverrides?.listTools) {
     return await testOverrides.listTools(connection);
@@ -256,7 +267,7 @@ export async function listMcpTools(
       return await withClient(
         connection,
         (client) => client.listTools(),
-        onCpuUsec,
+        options.onCpuUsec,
       );
     }
     const listing = await sandboxMcpRequest(
@@ -278,14 +289,21 @@ export async function listMcpTools(
   const key = cacheKeyFor(connection);
   const cached = toolListCache.get(key);
   if (cached) {
-    if (cached.expiresAt > Date.now()) return await cached.tools;
+    const now = Date.now();
+    if (cached.expiresAt > now) return await cached.tools;
+    if (options.staleWhileRefreshing && cached.staleUntil > now) {
+      const { tools } = cached;
+      if (!cached.refreshing) {
+        void refreshListing(connection, key, cached, fetchListing());
+      }
+
+      return await tools;
+    }
     toolListCache.delete(key);
   }
   const pending = fetchListing().then((result) => {
     const entry = toolListCache.get(key);
-    if (entry) {
-      entry.expiresAt = Date.now() + clampTtlMs(result.ttlMs);
-    }
+    if (entry) Object.assign(entry, listingAge(result));
 
     return result.tools;
   });
@@ -294,6 +312,7 @@ export async function listMcpTools(
   toolListCache.set(key, {
     tools: pending,
     expiresAt: Date.now() + DEFAULT_TTL_MS,
+    staleUntil: 0,
   });
 
   return await pending;
@@ -377,7 +396,7 @@ export function setMcpForTests(overrides: McpTestOverrides | null): void {
   clearMcpOauthTokens();
 }
 
-// Digested: a key lives up to an hour and must not hold secrets in clear. A hosted row adds the
+// Digested: a key lives up to a day and must not hold secrets in clear. A hosted row adds the
 // agent, since its answers come from that agent's own child. Principal headers stay out.
 export function cacheKeyFor(connection: McpConnection): string {
   const headers = Object.entries(connection.headers).sort(([a], [b]) =>
@@ -590,6 +609,17 @@ function principalHeaders(principal: Principal): Record<string, string> {
   };
 }
 
+function listingAge(
+  result: ListToolsResult,
+): Pick<CachedListing, "expiresAt" | "staleUntil"> {
+  const now = Date.now();
+
+  return {
+    expiresAt: now + clampTtlMs(result.ttlMs),
+    staleUntil: now + MAX_STALE_MS,
+  };
+}
+
 function pruneCache(cache: Map<string, unknown>): void {
   while (cache.size >= MAX_CACHE_ENTRIES) {
     const oldest = cache.keys().next().value;
@@ -607,6 +637,29 @@ function rateLimitWaitMs(message: string, attempt: number): number | null {
       : RATE_LIMIT_BACKOFF_MS * 2 ** (attempt - 1);
 
   return Math.min(Math.ceil(askedMs), MAX_RATE_LIMIT_WAIT_MS);
+}
+
+// Never throws. A failure drops the listing, so the next run waits for the server and sees why.
+async function refreshListing(
+  connection: McpConnection,
+  key: string,
+  entry: CachedListing,
+  pending: Promise<ListToolsResult>,
+): Promise<void> {
+  entry.refreshing = true;
+  try {
+    const result = await pending;
+    entry.tools = Promise.resolve(result.tools);
+    Object.assign(entry, listingAge(result));
+  } catch (err) {
+    if (toolListCache.get(key) === entry) toolListCache.delete(key);
+    logInfo("MCP tool list refresh failed, the next run lists again", {
+      server: connection.record.name,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  } finally {
+    entry.refreshing = false;
+  }
 }
 
 function renderContent(content: CallToolResult["content"]): string {

@@ -112,10 +112,19 @@ private def everyTool (name : String) : List Json → Prog Unit
     else
       Prog.throwError "Error" s!"MCP server {name} listed a tool this SDK does not accept"
 
-/-- `listMcpTools`. The result of a live cached listing is a promise the recording cannot read. -/
+/-- `listingAge`: fresh for the clamped ttl, usable while refreshing for a day. -/
+private def listingAge (call : Json) : Prog Json := do
+  let now ← Prog.effect "Date.now"
+  let ttl ← Prog.effect "clampTtlMs" [field (Twin.callArg call 0) "ttlMs"]
+  return obj [("expiresAt", addNumbers now ttl),
+    ("staleUntil", addNumbers now (toJson (86400000 : Nat)))]
+
+/-- `listMcpTools`. The result of a live or stale cached listing is a promise the recording cannot
+read. -/
 private def listMcpTools (call : Json) : Prog Json := do
   let connection := Twin.callArg call 0
-  let onCpuUsec := Twin.callArg call 1
+  let options := Twin.callArg call 1
+  let onCpuUsec := field options "onCpuUsec"
   let overrides := Twin.moduleValue call "testOverrides"
   if truthy (field overrides "listTools") then
     return ← Prog.effect "testOverrides.listTools" [connection]
@@ -140,6 +149,8 @@ private def listMcpTools (call : Json) : Prog Json := do
       let now ← Prog.effect "Date.now"
       if numGt (field entry "expiresAt") now then
         Prog.unsupported "a live cached listing is a promise the recording cannot read"
+      else if truthy (field options "staleWhileRefreshing") && numGt (field entry "staleUntil") now then
+        Prog.unsupported "a stale cached listing is a promise the recording cannot read"
       else
         pure (mapDelete cache key)
   if !truthy (field connection "sandbox") then listToolsCallback
@@ -149,10 +160,9 @@ private def listMcpTools (call : Json) : Prog Json := do
   if let .threw _ _ := outcome then
     if current.isSome then Prog.setState "module.toolListCache" cache
   let listing ← finishListing connection outcome
-  let now ← Prog.effect "Date.now"
-  let ttl ← Prog.effect "clampTtlMs" [field listing "ttlMs"]
+  let age ← Prog.effect "listingAge" [listing]
   let entry := obj [("tools", obj [("$opaque", toJson "Promise"), ("$fields", obj [])]),
-    ("expiresAt", addNumbers now ttl)]
+    ("expiresAt", field age "expiresAt"), ("staleUntil", field age "staleUntil")]
   Prog.setState "module.toolListCache" (mapSet cache key entry)
   return field listing "tools"
 
@@ -510,6 +520,7 @@ private def harness : String := "apps/core/src/harness/"
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced (harness ++ "mcp/client.ts#listMcpTools") listMcpTools,
+   Twin.traced (harness ++ "mcp/client.ts#listingAge") listingAge,
    Twin.traced (harness ++ "mcp/client.ts#connectClient") connectClient,
    Twin.traced (harness ++ "mcp/client.ts#withClient") withClient,
    Twin.traced "packages/convex/model/clientError.ts#clientErrorData" clientErrorData,
