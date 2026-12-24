@@ -73,7 +73,8 @@ rewritten source; explicit sendChannelReply trusts its caller's persisted source
 
 commands.ts: parse trims, lowercases first token, matches /new,/clear,/compact,/steer,/stop,
 /cancel,/queue,/help. compact is queued followup even bare; steer/queue rewrite only with text,
-otherwise usage reply. queuedCommand requires one non-system user event and text-only parts.
+otherwise usage reply. queuedCommand requires one non-system user event and text-only parts, on a
+channel just one, since a file the model cannot read arrives as a second text.
 Inline commands are enabled only for the explicit chat-channel set. Discord metadata maps names
 onto first alias. Clear acquires a fenced lease (15 minutes), up to 100 batches, finally releases;
 stop uses account+agent+conversation scope; compact runs under the drain lease. Storage failures
