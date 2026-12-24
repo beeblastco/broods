@@ -2,12 +2,15 @@
 
 import { useNow } from "@/app/hooks/useNow";
 import type { StageDeploy } from "@/app/lib/deploys";
-import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  useCanvasFrames,
+  type AgentRuns,
+} from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
 import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
-import { RunCount, RunStrip, type RunHour } from "@/app/components/RunStrip";
+import { runTotals } from "@/app/components/RunStrip";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { formatAge, formatDateTime } from "@/app/lib/formatTime";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
@@ -75,12 +78,8 @@ export function BaseNode({
   liveStatus?: StatusLabel;
   subtitle?: React.ReactNode;
   featureRows?: { key: string; icon?: React.ReactNode; label: string }[];
-  /** An agent's finished runs of the last 24 hours, drawn beside its status. */
-  runs?: {
-    hours: readonly RunHour[];
-    since: number;
-    lastFinishedAt: number | null;
-  };
+  /** An agent's finished runs of the last 24 hours; the card speaks up only when one failed. */
+  runs?: AgentRuns;
   showSideHandles?: boolean;
 }): React.JSX.Element {
   const {
@@ -258,34 +257,14 @@ export function BaseNode({
         )}
       </div>
 
-      {runs && (
-        <div
-          data-slot="card-runs"
-          className={cn(
-            "mt-1 flex shrink-0 items-center gap-2 px-3 text-2xs leading-4 text-muted-foreground tabular-nums",
-            runs.lastFinishedAt !== null && "cursor-help",
-          )}
-          title={
-            runs.lastFinishedAt === null
-              ? undefined
-              : `Last run ${formatDateTime(runs.lastFinishedAt)}`
-          }
-        >
-          <RunStrip
-            hours={runs.hours}
-            since={runs.since}
-            className="min-w-0 flex-1"
-          />
-          <RunCount hours={runs.hours} />
-        </div>
-      )}
+      <div className="mt-auto">{runs && <FailedRuns runs={runs} />}</div>
 
       <div
         data-slot="card-status"
-        className="mt-auto flex shrink-0 items-center gap-1.5 px-3 pb-2"
+        className="flex shrink-0 items-center gap-1.5 px-3 pb-2"
       >
-        {/* One line tall: an age with no room beside the status wraps out of sight, whole. */}
-        <div className="flex h-4 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 overflow-clip">
+        {/* One line tall: an age with no room wraps out of sight, whole, until a key focuses it. */}
+        <div className="relative flex h-4 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 overflow-clip">
           {status && <NodeStatusLabel status={status} />}
           {lastDeploy && (
             <LastDeploy
@@ -381,6 +360,30 @@ function stateLine(state: WorkspaceSandboxState | undefined): string | null {
   );
 }
 
+function FailedRuns({ runs }: { runs: AgentRuns }): React.JSX.Element | null {
+  const { runs: total, failed } = runTotals(runs.hours);
+  if (failed === 0) return null;
+
+  return (
+    <div
+      data-slot="card-failed-runs"
+      title={
+        runs.lastFinishedAt === null
+          ? "Last 24 hours"
+          : `Last 24 hours, last run ${formatDateTime(runs.lastFinishedAt)}`
+      }
+      className="flex cursor-help px-3 tabular-nums"
+    >
+      <NodeStatusLabel
+        status={{
+          color: "bg-destructive",
+          label: `${failed} of ${total} runs failed`,
+        }}
+      />
+    </div>
+  );
+}
+
 // Its own component, so the clock tick redraws this line and not every card.
 function LastDeploy({
   deploy,
@@ -393,7 +396,7 @@ function LastDeploy({
     <button
       type="button"
       title={`Deployed ${formatDateTime(deploy.createdAt)} by ${deploy.by}`}
-      className="nodrag ml-auto flex cursor-pointer items-center gap-1 text-2xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground"
+      className="nodrag ml-auto flex cursor-pointer items-center gap-1 bg-card text-2xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:absolute focus-visible:top-0 focus-visible:right-0"
       onClick={(event) => {
         event.stopPropagation();
         onOpen();

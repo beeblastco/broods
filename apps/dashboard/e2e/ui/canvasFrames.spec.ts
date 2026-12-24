@@ -82,19 +82,25 @@ test("groups of one are cards, chips sit inside frames, a collapsed frame is one
   }
 });
 
-test("agent activity and network badge fit when zoomed out", async ({
+test("a card names failed runs above its status, and says nothing when every run worked", async ({
   page,
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
   const card = fixture.locator('[data-id="support"] [data-slot="card"]');
-  await expect(card).toContainText("0 runs");
+  await expect(card).toContainText("3 of 41 runs failed");
+  await expect(fixture.locator('[data-id="reviewer"]')).toContainText(
+    "Healthy",
+  );
+  await expect(
+    fixture.locator('[data-id="reviewer"] [data-slot="card-failed-runs"]'),
+  ).toHaveCount(0);
   await card.scrollIntoViewIfNeeded();
   await expect.poll(() => flowScale(fixture)).toBeLessThan(0.7);
   const [frame, header, runs, status, badge] = await Promise.all([
     boxOf(card),
     boxOf(card.locator('[data-slot="card-header"]')),
-    boxOf(card.locator('[data-slot="card-runs"]')),
+    boxOf(card.locator('[data-slot="card-failed-runs"]')),
     boxOf(card.locator('[data-slot="card-status"]')),
     boxOf(card.locator('[title^="Public access"]')),
   ]);
@@ -144,6 +150,10 @@ test("the deploy age shows whole beside a short status and gives way to a long o
     "Config missing",
   );
   expect(await shown("coder")).toBe(false);
+
+  await page.keyboard.press("Tab");
+  await fixture.locator('[data-id="coder"] [title^="Deployed "]').focus();
+  expect(await shown("coder")).toBe(true);
 });
 
 test("every card is one size, every group row another, whatever the card says", async ({

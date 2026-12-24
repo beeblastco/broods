@@ -257,7 +257,6 @@ type StageData = {
     | FunctionReturnType<typeof api.agent.config.canvasBadges>
     | undefined;
   agentRuns: FunctionReturnType<typeof api.logs.fetchAgentRuns> | undefined;
-  runsSince: number;
   canvasLayout: FunctionReturnType<typeof api.canvas.getByProject> | undefined;
   mcpServers: FunctionReturnType<typeof api.mcp.listByStage> | undefined;
   machineConnections:
@@ -293,7 +292,6 @@ export function Canvas({
         projectId={projectId}
         agentBadges={stageId ? agentBadges : undefined}
         agentRuns={stageId ? agentRuns : undefined}
-        runsSince={runsSince}
         canvasLayout={stageId ? canvasLayout : undefined}
         mcpServers={stageId ? mcpServers : undefined}
         machineConnections={stageId ? machineConnections : undefined}
@@ -533,7 +531,6 @@ function CanvasInner({
   projectId,
   agentBadges,
   agentRuns,
-  runsSince,
   canvasLayout,
   mcpServers,
   machineConnections,
@@ -541,13 +538,8 @@ function CanvasInner({
   projectId: Id<"projects">;
 } & StageData): React.JSX.Element {
   const runsContext = useMemo(
-    () => ({
-      byAgent: new Map(
-        (agentRuns ?? []).map((runs) => [runs.agentConfigId, runs]),
-      ),
-      since: runsSince,
-    }),
-    [agentRuns, runsSince],
+    () => new Map((agentRuns ?? []).map((runs) => [runs.agentConfigId, runs])),
+    [agentRuns],
   );
   const { stageId } = useStage();
   const mcpServersByNode = useMemo(

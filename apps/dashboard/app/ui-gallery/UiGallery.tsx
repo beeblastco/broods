@@ -18,6 +18,7 @@ import { CanvasDropPreview } from "@/app/components/canvas/CanvasDropPreview";
 import { CanvasNoticeStrip } from "@/app/components/canvas/CanvasNotice";
 import {
   CanvasFramesProvider,
+  type AgentRuns,
   type CanvasFramesValue,
 } from "@/app/components/canvas/CanvasFramesContext";
 import {
@@ -226,10 +227,22 @@ const FRAME_DEPLOY: StageDeploy = {
   status: "live",
 };
 
+// Runs that failed, and runs that all worked.
+const FRAME_RUNS: Record<string, AgentRuns> = {
+  reviewer: {
+    hours: [{ start: 0, completed: 5, failed: 0 }],
+    lastFinishedAt: FIXTURE_NOW,
+  },
+  support: {
+    hours: [{ start: 0, completed: 38, failed: 3 }],
+    lastFinishedAt: FIXTURE_NOW,
+  },
+};
+
 const FRAME_NODE_TYPES = {
   ...CANVAS_NODE_TYPES,
   agent: (props: NodeProps): React.JSX.Element =>
-    props.id === "support" ? (
+    props.id in FRAME_RUNS ? (
       <BaseNode
         id={props.id}
         nodeType="agent"
@@ -238,7 +251,7 @@ const FRAME_NODE_TYPES = {
         agentReadiness="ready"
         subtitle="claude-haiku-5-5"
         featureRows={[{ key: "voice", label: "OpenAI" }]}
-        runs={{ hours: [], since: 0, lastFinishedAt: null }}
+        runs={FRAME_RUNS[props.id]}
         showSideHandles
       />
     ) : (
