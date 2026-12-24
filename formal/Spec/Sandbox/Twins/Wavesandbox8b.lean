@@ -119,7 +119,7 @@ private def provider : Json := toJson "vercel"
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def vercelPersistent (config request : Json) : Prog Bool := do
   if field config "persistent" != toJson true then return false
-  return truthy (← Prog.effect "sandboxReservationKey" [request])
+  return truthy (← Prog.effect "sandboxReservationKey" [request, config])
 
 private def vercelWorkspaceRoot (config : Json) : Prog String := do
   let options := field config "options"
@@ -230,7 +230,7 @@ private def vercelAcquire (self config request : Json) : Prog (Json × Json) :=
         [field config "controlPlane", field config "snapshot"]
       let options ← Prog.effect "vercelCreateOptions" [config, request, toJson false]
       return (← Prog.effect "Sandbox.create" [options], configured)
-    let key ← Prog.effect "sandboxReservationKey" [request]
+    let key ← Prog.effect "sandboxReservationKey" [request, config]
     let reserved ← Prog.effect "getSandboxReservationRecord" [provider, key]
     let storedName := field reserved "externalId"
     if truthy reserved then
@@ -264,11 +264,11 @@ private def vercelRun (call : Json) : Prog Json := do
       [field config "controlPlane", provider, field sandbox "name", field request "metadata",
         Json.mkObj [("$fn", toJson "")]]
   let command : Prog Unit := do
-    let key ← if persistent then Prog.effect "sandboxReservationKey" [request]
+    let key ← if persistent then Prog.effect "sandboxReservationKey" [request, config]
       else pure Twin.undefinedJson
     let _ ← vercelMount config sandbox request sessions
     let dir := if persistent
-      then toJson (Wavesandbox4a.rootInCallback config ++ "/" ++ string key) else Twin.undefinedJson
+      then toJson (Wavesandbox4a.rootInCallback config ++ "/" ++ Wavesandbox4a.namespaceOfKey (string key)) else Twin.undefinedJson
     let point ← Prog.effect "workspacePoint" [mountRoot, request]
     if !isUndef mountRoot && !truthy (field request "namespace") && truthy (field config "onCreate") then
       -- The hook refuses where nothing is mounted, and L33 hides it.
@@ -305,7 +305,7 @@ private def maxConcurrentBackgroundJobs : Nat := 10
 
 /-- `#reserved`: finds the reservation's sandbox and keeps it alive for the call. -/
 private def vercelReserved (self config request : Json) : Prog (Json × String) := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then
     return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
   let row ← Prog.effect "getSandboxReservationRecord" [provider, key]
@@ -319,7 +319,7 @@ private def vercelReserved (self config request : Json) : Prog (Json × String) 
   vercelKeepAlive self sandbox 0
   let mountRoot := field row "mountRoot"
   let root ← if isUndef mountRoot then vercelWorkspaceRoot config else pure (string mountRoot)
-  return (sandbox, root ++ "/.fp-jobs/" ++ string key)
+  return (sandbox, root ++ "/.fp-jobs/" ++ string (← Prog.effect "keyNamespace" [key]))
 
 private def vercelJobStatus (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -362,7 +362,7 @@ private def vercelRunBackground (call : Json) : Prog Json := do
   let seconds := intOf (field request "timeoutSeconds")
   if !(← vercelPersistent config request) then
     return ← Prog.throwError "Error" "background jobs require a persistent vercel sandbox reservation key"
-  let ns := string (← Prog.effect "sandboxReservationKey" [request])
+  let ns := Wavesandbox4a.namespaceOfKey <| string (← Prog.effect "sandboxReservationKey" [request, config])
   if isUndef (Twin.field self "#sandboxClass") then
     Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
   let (sandbox, mountRoot) ← vercelAcquire self config request

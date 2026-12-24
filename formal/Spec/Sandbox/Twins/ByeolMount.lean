@@ -110,8 +110,7 @@ def workspacePoint (call : Json) : Prog Json := do
   let root := Twin.callArg call 0
   let request := Twin.callArg call 1
   if isUndef root then return undef
-  let ns := field request "namespace"
-  let key ← if isUndef ns || ns == .null then Prog.effect "sandboxReservationKey" [request] else pure ns
+  let key ← Prog.effect "requestNamespace" [request]
   Prog.effect "shellQuote" [.str s!"{str root}/{str key}"]
 
 /-- `withOwed`: a result with what its workspace is still owed from a deleted sandbox. -/
@@ -517,7 +516,8 @@ def drainBeforeDelete (call : Json) : Prog Json := do
   let since := field request "unsavedSince"
   -- Without a known mount the key says nothing about a disk.
   let knowsMount := !isUndef (field request "mountRoot")
-  let asked := (if knowsMount then [("mountCanShip", [orElse (field request "namespace") key,
+  let disk ← if knowsMount then pure (orElse (← Prog.effect "requestNamespace" [request]) key) else pure undef
+  let asked := (if knowsMount then [("mountCanShip", [disk,
       orElse (field request "mountSub") externalId])] else []) ++
     (if isUndef since then [("markSandboxUnsaved", [provider, key, externalId])] else [])
   let (canShip, since) ← match knowsMount, ← Prog.all asked with
@@ -548,7 +548,7 @@ def drainBeforeDelete (call : Json) : Prog Json := do
        ("action", .str "terminate"), ("result", .str "error"),
        ("actor", Json.mkObj [("source", .str "service")]), ("errorMessage", message)]]
   if within then Prog.fail kept
-  let _ ← Prog.effect "oweNotice" [orElse (field request "namespace") key,
+  let _ ← Prog.effect "oweNotice" [orElse (← Prog.effect "requestNamespace" [request]) key,
     .str s!"its sandbox was deleted before everything was saved, and files moved aside are deleted with it: {str reason}"]
   return undef
 

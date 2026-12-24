@@ -49,9 +49,11 @@ await mock.module(CLIENT_PATH, () => ({
   adminMutation: adminMutation,
 }));
 
-// No reservation row: the release lookup finds no machine, so only the mirror row is removed.
+// The account reserved no machine, so none is released.
 const query = mock(async (name: string): Promise<unknown> =>
-  name === "getSandboxReleaseTarget" ? {} : null,
+  name === "listAccountSandboxReservations"
+    ? { page: [], cursor: null, isDone: true }
+    : null,
 );
 const mutate = mock(async (): Promise<unknown> => false);
 const RUNTIME_PATH = import.meta
@@ -258,8 +260,11 @@ describe("channel partition cleanup", (): void => {
       // Purged, not in the trash: an issue that opens again gets an empty disk, not a 409.
       expect(byeol.disks.has(disk) || byeol.trash.has(disk)).toBe(false);
       expect(sent).toEqual([]);
-      expect(adminMutation).toHaveBeenCalledTimes(1);
-      expect(mutate).toHaveBeenCalled();
+      expect(query).toHaveBeenCalledWith("listAccountSandboxReservations", {
+        accountId: "acct_test",
+        cursor: null,
+      });
+      expect(mutate).not.toHaveBeenCalled();
     } finally {
       byeol.stop();
       for (const name of [

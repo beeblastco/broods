@@ -224,8 +224,9 @@ private def sandboxState (sandbox : Json) : Json :=
   field (Twin.field sandbox "data") "state"
 
 /-- `#reservedRecord`. -/
-private def reserved (request : Json) : Prog (Option Json) := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+private def reserved (call : Json) : Prog (Option Json) := do
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   if !truthy key then return none
   let row ← Prog.effect "getSandboxReservationRecord" [toJson "sandbox", key]
   return if truthy row then some row else none
@@ -233,7 +234,7 @@ private def reserved (request : Json) : Prog (Option Json) := do
 /-- `WorkdirSandboxExecutor.suspend`: a running sandbox's mounts ship what they hold first, and writes
 that could still be saved stop the pause. -/
 private def workdirSuspend (call : Json) : Prog Json := do
-  let some row ← reserved (Twin.callArg call 0) | return undef
+  let some row ← reserved call | return undef
   let mountRoot := field row "mountRoot"
   let root := Wavesandbox4a.rootInCallback (Twin.field (Twin.self call) "#config")
   let _ ← Wavesandbox4a.runsLast "closeSandbox" [field row "externalId"] do
@@ -249,14 +250,14 @@ private def workdirSuspend (call : Json) : Prog Json := do
 
 /-- `WorkdirSandboxExecutor.resume`. -/
 private def workdirResume (call : Json) : Prog Json := do
-  if let some row ← reserved (Twin.callArg call 0) then
+  if let some row ← reserved call then
     let sandbox ← Prog.effect "this.#client.sandboxes.get" [field row "externalId"]
     let _ ← Prog.effect "resumeWithClock" [sandbox]
   return undef
 
 /-- `WorkdirSandboxExecutor.snapshot`. -/
 private def workdirSnapshot (call : Json) : Prog Json := do
-  let some _ ← reserved (Twin.callArg call 0)
+  let some _ ← reserved call
     | Prog.fail (← Prog.effect "new ClientError"
         [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
   -- `#drain` decides inside it whether the capture runs, and the recording does not show that.
@@ -264,7 +265,7 @@ private def workdirSnapshot (call : Json) : Prog Json := do
 
 /-- `WorkdirSandboxExecutor.getInstanceInfo`. -/
 private def workdirInstanceInfo (call : Json) : Prog Json := do
-  let some row ← reserved (Twin.callArg call 0) | return Json.null
+  let some row ← reserved call | return Json.null
   let id := field row "externalId"
   Prog.catchFail
     (do

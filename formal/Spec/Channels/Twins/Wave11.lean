@@ -52,7 +52,8 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
       [base, toJson "conversation",
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
-    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, .arr #[isolated]]
+    let keys ← Prog.effect "accountReservationKeys" [accountId, isolated]
+    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, keys]
     let _ ← Prog.effect "workspaceDisk" [member config "storage", isolated]
     if (member (member config "storage") "bucket").getStr?.toOption.any (!·.isEmpty) then
       for entry in items (← Prog.effect "disk.entries" []) do

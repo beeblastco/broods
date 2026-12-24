@@ -328,7 +328,7 @@ private def commandInput (id : Json) : Json := Json.mkObj [("microvmIdentifier",
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def isPersistent (cfg request : Json) : M Bool := do
   if field cfg "persistent" != toJson true then return false
-  return truthy (← effect "sandboxReservationKey" [request])
+  return truthy (← effect "sandboxReservationKey" [request, cfg])
 
 /-- `#workspaceRoot`. -/
 private def workspaceRoot (cfg : Json) : M String := do
@@ -342,7 +342,7 @@ private def workDirOf (cfg request mountRoot : Json) : M String := do
   if truthy mountRoot then
     return s!"{str mountRoot}/{str (← effect "localNamespace" [request])}"
   let root ← workspaceRoot cfg
-  return s!"{root}/{str (← effect "sandboxReservationKey" [request])}"
+  return s!"{root}/{str (← effect "requestNamespace" [request])}"
 
 /-- `#mountRoot`: a row from before it kept the folder still names a session. -/
 private def mountRootOf (cfg row : Json) : M Json := do
@@ -774,7 +774,7 @@ private def acquire (call cfg request : Json) : M Acquired := do
     let (id, endpoint, stream, root, sub) ← runMicrovm call cfg request
     queueUpsert cfg id id (field request "metadata") [("ephemeral", toJson true), ("logStream", stream)]
     return { id := id, endpoint := endpoint, first := true, mountRoot := root, mountSub := sub }
-  let keyJson ← effect "sandboxReservationKey" [request]
+  let keyJson ← effect "sandboxReservationKey" [request, cfg]
   let key := str keyJson
   let reserved ← effect "getSandboxReservationRecord" [provider, keyJson]
   let reservedSub := field reserved "mountSub"
@@ -801,7 +801,9 @@ private def acquire (call cfg request : Json) : M Acquired := do
       if !truthy (← effect "isSandboxGoneError" [error]) then return ← raise error
       let _ ← outcomeOf "deleteSandboxInstance" [provider, keyJson, accountOf cfg, existing]
       if truthy reservedSub then
-        rawSpawn "revokeSandboxTokens" [orElse (field request "namespace") keyJson, reservedSub]
+        let ns := field request "namespace"
+        let ns ← if nullish ns then effect "keyNamespace" [keyJson] else pure ns
+        rawSpawn "revokeSandboxTokens" [ns, reservedSub]
         drain 4
         let _ ← effect "waitUntil" [promiseRef]
   let (id, endpoint, stream, root, sub) ← runMicrovm call cfg request
@@ -1058,7 +1060,7 @@ def snapshot (call : Json) : Prog Json :=
   execute call (do
     let cfg := cfgOf call
     let request := Twin.callArg call 0
-    let key := orElse (← effect "sandboxReservationKey" [request]) (toJson "")
+    let key := orElse (← effect "sandboxReservationKey" [request, cfg]) (toJson "")
     let row ← effect "getSandboxReservationRecord" [provider, key]
     if !truthy row then return ← clientFail "no reserved MicroVM to snapshot for this sandbox" [toJson "not_found"]
     let (id, endpoint, mountRoot) ← reconnect cfg row key
@@ -1136,13 +1138,13 @@ def snapshot (call : Json) : Prog Json :=
 
 /-- `#jobContext`: the VM, its endpoint and the jobs directory of a job request. -/
 private def jobContext (cfg request : Json) : M (Json × Json × String) := do
-  let key ← effect "sandboxReservationKey" [request]
+  let key ← effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return ← fail "job operations require a persistent sandbox reservation key"
   let row ← effect "getSandboxReservationRecord" [provider, key]
   if !truthy row then return ← fail "no reserved MicroVM for this workspace"
   let (id, endpoint, mountRoot) ← reconnect cfg row key
   let root ← if nullish mountRoot then workspaceRoot cfg else pure (str mountRoot)
-  return (id, endpoint, s!"{root}/.fp-jobs/{str key}")
+  return (id, endpoint, s!"{root}/.fp-jobs/{str (← effect "keyNamespace" [key])}")
 
 /-- A job script run on the VM, read as its stdout. -/
 private def jobShell (cfg id endpoint script : Json) : M Json := do
@@ -1155,7 +1157,7 @@ def release (call : Json) : Prog Json :=
   execute call (do
     let cfg := cfgOf call
     let request := Twin.callArg call 0
-    let key ← effect "sandboxReservationKey" [request]
+    let key ← effect "sandboxReservationKey" [request, cfg]
     if !truthy key then return undef
     let target ← effect "releaseTarget" [provider, key, request]
     cacheDelete .reserved (· != str key)
@@ -1166,12 +1168,15 @@ def release (call : Json) : Prog Json :=
     if !truthy target then return undef
     let id := field target "externalId"
     let mountSub := field target "mountSub"
-    let passed := (entriesOf request).filter fun entry => entry.1 != "mountRoot" && entry.1 != "mountSub"
-    let _ ← deleteSaved cfg (Json.mkObj (passed ++ mountsOf target)) id (runningSessions cfg id target) (do
+    let passed := (entriesOf request).filter fun entry =>
+      entry.1 != "mountRoot" && entry.1 != "mountSub" && entry.1 != "reservationKey"
+    let _ ← deleteSaved cfg (Json.mkObj (passed ++ mountsOf target ++ [("reservationKey", key)])) id (runningSessions cfg id target) (do
         if !(← terminate id) then
           fail s!"failed to terminate MicroVM {jsText id}")
     if truthy mountSub then
-      let _ ← effect "revokeSandboxTokens" [orElse (field request "namespace") key, mountSub]
+      let ns := field request "namespace"
+      let ns ← if nullish ns then effect "keyNamespace" [key] else pure ns
+      let _ ← effect "revokeSandboxTokens" [ns, mountSub]
     let _ ← outcomeOf "deleteSandboxInstance" [provider, key, accountOf cfg, id]
     return undef)
 

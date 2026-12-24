@@ -1569,7 +1569,7 @@ private def agentSandboxCandidate (call : Json) : Prog Json := do
   if field (field own "config") "isolation" == toJson "conversation" then return Twin.undefinedJson
   let target ← Prog.effect "sandboxMcpTarget" [record, runtime]
   if !truthy target then return Twin.undefinedJson
-  let key ← Prog.effect "sandboxReservationKey" [field target "reservation"]
+  let key ← Prog.effect "sandboxReservationKey" [field target "reservation", field target "config"]
   if !truthy key then return Twin.undefinedJson
   let reservation ← Prog.effect "getSandboxReservationRecord" [field (field target "config") "provider", key]
   if reservation == .null then return obj [("target", target)]

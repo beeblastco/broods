@@ -390,10 +390,25 @@ def deletesSaved (args : List Json) (seen : Json) (open_ : Prog Json) (remove : 
   let fn := Json.mkObj [("$fn", toJson "")]
   Prog.effect "deleteSaved" (args ++ [fn, fn])
 
-/-- `{ ...request, mountRoot: mountRoot }`. -/
-def withMountRoot (request mountRoot : Json) : Json :=
-  Json.mkObj ((spread request).filter (·.1 != "mountRoot") ++
-    (if isUndef mountRoot then [] else [("mountRoot", mountRoot)]))
+/-- `{ ...request, reservationKey: key, mountRoot: mountRoot }`. -/
+def withKeyAndRoot (request key mountRoot : Json) : Json :=
+  Json.mkObj ((spread request).filter (fun entry => entry.1 != "mountRoot" && entry.1 != "reservationKey") ++
+    [("reservationKey", key)] ++ (if isUndef mountRoot then [] else [("mountRoot", mountRoot)]))
+
+/-- `keyNamespace` (`utils.ts`): what a `fs-` key names before its last `@`, the sandbox config after it. -/
+def namespaceOfKey (key : String) : String :=
+  match (key.splitOn "@").reverse with
+  | config :: before@(_ :: _) =>
+    let name := "@".intercalate before.reverse
+    if key.startsWith "fs-" && name.length > 3 && !config.isEmpty && !config.contains '/'
+        && !name.contains '\n' && !config.contains '\n'
+      then name else key
+  | _ => key
+
+/-- `request.namespace ?? keyNamespace(key)`. -/
+def namespaceOr (request key : Json) : Prog Json := do
+  let ns := field request "namespace"
+  if isNullish ns then Prog.effect "keyNamespace" [key] else pure ns
 
 /-- An executor's `#workspaceRoot` as a callback reads it: no trace shows a private method there. -/
 def rootInCallback (config : Json) : String :=
@@ -410,7 +425,7 @@ def workspaceRoot (config : Json) : Prog Json := do
 def vercelRelease (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then return undef
   let target ← Prog.effect "releaseTarget" [toJson "vercel", key, request]
   if !truthy target then return undef
@@ -425,7 +440,7 @@ def vercelRelease (call : Json) : Prog Json := do
     let sandbox ← stored
     -- A running sandbox's mounts are saved first; what could still be saved stops the delete.
     let _ ← deletesSaved
-      [withMountRoot request mountRoot, toJson "vercel", name,
+      [withKeyAndRoot request key mountRoot, toJson "vercel", name,
         field (field config "controlPlane") "accountId"] sandbox
       (do
         let now ← stored
@@ -438,8 +453,7 @@ def vercelRelease (call : Json) : Prog Json := do
   let _ ← Prog.catchFail body (rethrowingUnsupported fun error => do
     let gone ← Prog.effect "isSandboxGoneError" [error]
     if truthy gone then return undef else Prog.fail error)
-  let ns := field request "namespace"
-  let _ ← Prog.effect "revokeSandboxTokens" [if isNullish ns then key else ns, name]
+  let _ ← Prog.effect "revokeSandboxTokens" [← namespaceOr request key, name]
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "vercel", key, field (field config "controlPlane") "accountId", name]
   return undef
@@ -449,7 +463,7 @@ def vercelSnapshot (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
   let body : Prog Json := do
-    let key ← Prog.effect "sandboxReservationKey" [request]
+    let key ← Prog.effect "sandboxReservationKey" [request, config]
     if !truthy key then
       return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
     let reserved ← Prog.effect "getSandboxReservationRecord" [toJson "vercel", key]
@@ -466,6 +480,7 @@ def vercelSnapshot (call : Json) : Prog Json := do
     let mountRoot := field reserved "mountRoot"
     if isUndef mountRoot then
       let _ ← workspaceRoot config
+    let _ ← Prog.effect "keyNamespace" [key]
     let snapshot ← runsLast "closeSandbox" [field sandbox "name"] do
       let sessions ← Prog.effect "vercelSessions" [sandbox, toJson (rootInCallback config), mountRoot]
       let _ ← Prog.effect "clearSessions" [sessions]
@@ -586,7 +601,8 @@ private def same_ (a b : Json) : Bool := a.compress == b.compress
 
 /-- `MicrovmSandboxExecutor.getInstanceInfo`. -/
 def microvmInstanceInfo (call : Json) : Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [Twin.callArg call 0]
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   let microvmId ←
     if truthy key then Prog.effect "getSandboxExternalId" [toJson "lambda", key]
     else pure Json.null
@@ -606,7 +622,8 @@ def microvmInstanceInfo (call : Json) : Prog Json := do
 
 /-- `CloudflareSandboxExecutor.getInstanceInfo`. -/
 def cloudflareInstanceInfo (call : Json) : Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [Twin.callArg call 0]
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   let id ←
     if truthy key then Prog.effect "getSandboxExternalId" [toJson "cloudflare", key]
     else pure Json.null
@@ -1214,7 +1231,7 @@ def keepForSweep (call : Json) : Prog Json := do
       [provider, toJson ("teardown:" ++ str externalId), externalId, Twin.callArg call 0,
        toJson teardownRetrySeconds, mounts]
     if truthy (field mounts "unsavedSince") then return Twin.undefinedJson
-    let _ ← Prog.effect "revokeSandboxTokens" [key, if isNullish mountSub then externalId else mountSub]
+    let _ ← Prog.effect "revokeSandboxTokens" [← Prog.effect "keyNamespace" [key], if isNullish mountSub then externalId else mountSub]
     return Twin.undefinedJson)
     (fun error => do
       let _ ← Prog.effect "toErrorMessage" [error]
@@ -1223,6 +1240,27 @@ def keepForSweep (call : Json) : Prog Json := do
 /-- `SANDBOX_PROVIDERS` without the stateless ones, in declared order. -/
 private def releasableProviders : List String :=
   ["sandbox", "lambda", "e2b", "daytona", "vercel", "cloudflare", "worker"]
+
+/-- The keys on the pages after `cursor` whose namespace is `ns`, or all without one, each once. -/
+private def reservationKeysFrom (account ns : Json) : Nat → Json → List Json → Prog (List Json)
+  | 0, _, _ => Prog.unsupported "more reservation pages than the model allows"
+  | fuel + 1, cursor, keys => do
+    let page ← Prog.effect "runtime.query"
+      [toJson "listAccountSandboxReservations",
+       Json.mkObj [("accountId", account), ("cursor", cursor)]]
+    let mut keys := keys
+    for row in items (field page "page") do
+      let key := field row "reservationKey"
+      let named ← if truthy ns then Prog.effect "keyNamespace" [key] else pure ns
+      if named == ns && !keys.contains key then keys := keys ++ [key]
+    let next := if truthy (field page "isDone") then Json.null else field page "cursor"
+    if next == Json.null then return keys
+    reservationKeysFrom account ns fuel next keys
+
+/-- `accountReservationKeys`. -/
+def accountReservationKeys (call : Json) : Prog Json := do
+  let keys ← reservationKeysFrom (Twin.callArg call 0) (Twin.callArg call 1) 256 Json.null []
+  return .arr keys.toArray
 
 /-- `releaseReservedSandboxes`. -/
 def releaseReservedSandboxes (call : Json) : Prog Json := do
@@ -1307,6 +1345,7 @@ def twins : List Spec.Twin :=
    Twin.traced (tools ++ "runSandbox") runSandbox,
    Twin.traced "apps/core/src/harness/tools/channel.tool.ts#resolveImages" resolveImages,
    Twin.traced (cleanup ++ "releaseExpiredSandboxes") releaseExpiredSandboxes,
+   Twin.traced (cleanup ++ "accountReservationKeys") accountReservationKeys,
    Twin.traced (cleanup ++ "releaseReservedSandboxes") releaseReservedSandboxes,
    Twin.traced (cleanup ++ "keepForSweep") keepForSweep]
 

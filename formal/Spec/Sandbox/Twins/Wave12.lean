@@ -19,8 +19,9 @@ private def truthy (value : Json) : Bool := value != Twin.undefinedJson && Tools
 private def microvm : String := "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor."
 
 /-- `#reservedId`: the stored VM id for the request's reservation key, or null without a key. -/
-private def reservedId (request : Json) : Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+private def reservedId (call : Json) : Prog Json := do
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   if !truthy key then return Json.null
   Prog.effect "getSandboxExternalId" [toJson "lambda", key]
 
@@ -30,13 +31,13 @@ private def send (command : String) (microvmId : Json) : Prog Unit := do
 
 /-- `suspend` sends its command once no other one runs in the VM. -/
 private def suspend (call : Json) : Prog Json := do
-  let microvmId ← reservedId (Twin.callArg call 0)
+  let microvmId ← reservedId call
   if truthy microvmId then
     let _ ← Wavesandbox4a.runsLast "closeSandbox" [microvmId] (send "new SuspendMicrovmCommand" microvmId)
   return Twin.undefinedJson
 
 private def resume (call : Json) : Prog Json := do
-  let microvmId ← reservedId (Twin.callArg call 0)
+  let microvmId ← reservedId call
   if truthy microvmId then send "new ResumeMicrovmCommand" microvmId
   return Twin.undefinedJson
 

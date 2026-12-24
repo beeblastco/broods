@@ -71,7 +71,7 @@ private def releaseTarget (provider : String) (request key : Json) : Prog Json :
 private def e2bRelease (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return nothing
   let externalId ← releaseTarget "e2b" request key
   if !truthy externalId then return nothing
@@ -85,7 +85,7 @@ private def e2bRelease (call : Json) : Prog Json := do
 private def e2bSnapshot (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   let externalId ← if truthy key then Prog.effect "getSandboxExternalId" [jsStr "e2b", key]
     else pure .null
   if !truthy externalId then
@@ -107,7 +107,7 @@ private def notPersistent : String :=
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def persistent (cfg request : Json) : Prog Bool := do
   if field cfg "persistent" != toJson true then return false
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   return truthy key
 
 private def workdirResume (call : Json) : Prog Json := do
@@ -137,7 +137,7 @@ a running one's mounts are saved before the delete. -/
 private def workdirRelease (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return nothing
   let target ← Prog.effect "releaseTarget" [jsStr "sandbox", key, request]
   if !truthy target then return nothing
@@ -145,7 +145,7 @@ private def workdirRelease (call : Json) : Prog Json := do
   goneOr do
     let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
     let _ ← Wavesandbox4a.deletesSaved
-      [Wavesandbox4a.withMountRoot request (field target "mountRoot"), jsStr "sandbox", externalId,
+      [Wavesandbox4a.withKeyAndRoot request key (field target "mountRoot"), jsStr "sandbox", externalId,
         accountOf cfg] sandbox
       (do
         let fresh ← Prog.effect "sandbox.refresh"
@@ -156,8 +156,7 @@ private def workdirRelease (call : Json) : Prog Json := do
       fun last => do
         if (← Prog.effect "mapWorkdirState" [workdirState last]) != jsStr "terminating" then
           let _ ← Prog.effect "sandbox.delete"
-  let ns := field request "namespace"
-  let _ ← Prog.effect "revokeSandboxTokens" [if nullish ns then key else ns, externalId]
+  let _ ← Prog.effect "revokeSandboxTokens" [← Wavesandbox4a.namespaceOr request key, externalId]
   ignoring "deleteSandboxInstance" [jsStr "sandbox", key, accountOf cfg, externalId]
   return nothing
 
@@ -275,7 +274,7 @@ private def driverResume (call : Json) : Prog Json := do
 
 private def workerInstanceInfo (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config call]
   let id ← if truthy key then Prog.effect "getSandboxExternalId" [jsStr "worker", key]
     else pure .null
   if !truthy id then return .null
@@ -295,15 +294,14 @@ private def workerDrop (request args : Json) : Prog Unit := do
   let _ ← Prog.effect "callPlatformWorker"
     [connection, jsStr "cloudflare v8 worker", jsStr ("/v1/sandboxes/" ++ str (Twin.arg args 0)),
      jsStr "DELETE"]
-  let ns := field request "namespace"
-  let key ← if nullish ns then Prog.effect "sandboxReservationKey" [request] else pure ns
-  let _ ← Prog.effect "revokeSandboxTokens" [key, Twin.arg args 0]
+  let ns ← Prog.effect "requestNamespace" [request]
+  let _ ← Prog.effect "revokeSandboxTokens" [ns, Twin.arg args 0]
 
 private def workerRelease (call : Json) : Prog Json := do
   let cfg := config call
   Prog.drain (fun _ args => workerDrop (Twin.callArg call 0) args) 8
   let _ ← Prog.effect "releasePlatformSandbox"
-    [jsStr "worker", accountOf cfg, Twin.callArg call 0, Json.mkObj [("$fn", jsStr "")]]
+    [jsStr "worker", cfg, Twin.callArg call 0, Json.mkObj [("$fn", jsStr "")]]
   return nothing
 
 private def fnRef : Json := Json.mkObj [("$fn", jsStr "")]
@@ -533,7 +531,7 @@ private def workerRun (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
   let startedAt ← Prog.effect "Date.now"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   let reserved ←
     if field cfg "persistent" == toJson true && !undef key then
       Prog.effect "reservePlatformSandbox" [jsStr "worker", accountOf cfg, key]
@@ -570,7 +568,7 @@ private def e2bAcquire (cfg request : Json) : Prog Json := do
     let _ ← Prog.effect "assertSnapshotBootable" [plane, snapshot]
     let options ← Prog.effect "e2bCreateOptions" [cfg, toJson false]
     return ← Prog.effect "Sandbox.create" [options]
-  let ns ← Prog.effect "sandboxReservationKey" [request]
+  let ns ← Prog.effect "sandboxReservationKey" [request, cfg]
   let externalId ← Prog.effect "getSandboxExternalId" [jsStr "e2b", ns]
   let connected ←
     if truthy externalId then

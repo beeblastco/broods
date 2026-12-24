@@ -1249,13 +1249,14 @@ private def reservePlatformSandbox (call : Json) : Prog Json := do
 private def releasePlatformSandbox (call : Json) : Prog Json := do
   let provider := Twin.callArg call 0
   let request := Twin.callArg call 2
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, Twin.callArg call 1]
   if !truthy key then return Twin.undefinedJson
   let expected := field request "expectedExternalId"
   let id ← if undef expected || expected == .null then Prog.effect "getSandboxExternalId" [provider, key] else pure expected
   if !truthy id then return Twin.undefinedJson
   let _ ← Prog.effect "drop" [id]
-  let _ ← Prog.effect "deleteSandboxInstance" [provider, key, Twin.callArg call 1, id]
+  let _ ← Prog.effect "deleteSandboxInstance"
+    [provider, key, field (field (Twin.callArg call 1) "controlPlane") "accountId", id]
   return Twin.undefinedJson
 
 private def resolveS3Mount (call : Json) : Prog Json := do
@@ -1319,7 +1320,7 @@ private def releaseOnProvider (call : Json) : Prog Json := do
         let value := field request name
         if undef value then none else some (name, value)
       let _ ← Prog.effect "executor.release" [obj (passed ++ [("accountId", Twin.callArg call 0),
-        ("namespace", namespace_), ("expectedExternalId", field target "externalId")] ++ mounts)]
+        ("reservationKey", namespace_), ("expectedExternalId", field target "externalId")] ++ mounts)]
       pure Json.null)
       (fun error => do
         -- Kept for unsaved writes: another credential would only drain the same mounts again.

@@ -74,7 +74,7 @@ private def errorMessage (error : Json) : String := str (field (errorInfo error)
 /-- `#persistent`: the key is only computed for a persistent config. -/
 def persistent (call request : Json) : Prog Bool := do
   if !isTrue (field (config call) "persistent") then return false
-  return truthy (← Prog.effect "sandboxReservationKey" [request])
+  return truthy (← Prog.effect "sandboxReservationKey" [request, config call])
 
 /-- `#workspaceRoot`. -/
 private def workspaceRoot (call : Json) : Prog Json := do
@@ -260,7 +260,7 @@ def acquireWithState (call request : Json) : Prog (Json × Bool × Json) := do
   if !(← persistent call request) then
     let opts ← createOptions call request false
     return (← create call opts, true, configured)
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config call]
   let reserved ← Prog.effect "getSandboxReservationRecord" [toJson "sandbox", key]
   let expired ← if same reserved Json.null then pure false else do
     let lifecycle ← Prog.effect "resolveSandboxLifecycle" [field (config call) "lifecycle"]
@@ -275,7 +275,8 @@ def acquireWithState (call request : Json) : Prog (Json × Bool × Json) := do
 
 /-- `#runLifecycle`. -/
 def runLifecycle (call key mountRoot : Json) : Prog Unit := do
-  let dir := s!"{← rootOf call mountRoot}/{str key}"
+  let root ← rootOf call mountRoot
+  let dir := s!"{root}/{str (← Prog.effect "keyNamespace" [key])}"
   let script ← Prog.effect "lifecycleScript"
     [toJson dir, field (config call) "onCreate", field (config call) "onResume"]
   if !truthy script then return ()
@@ -319,7 +320,7 @@ def workdirRun (call : Json) : Prog Json := do
     let _ ← mounted call sandbox request sessions
     let point ← Prog.effect "workspacePoint" [mountRoot, request]
     if isPersistent then
-      let _ ← Prog.effect "sandboxReservationKey" [request]
+      let _ ← Prog.effect "sandboxReservationKey" [request, config call]
     let _ ← Prog.effect "Date.now"
     let guarded ← Prog.effect "inWorkspace" [point, field request "code"]
     let quoted ← Prog.effect "shellQuote" [guarded]
@@ -351,7 +352,7 @@ def workdirRun (call : Json) : Prog Json := do
 private def requirePersistent (call request : Json) : Prog Json := do
   if !(← persistent call request) then
     Prog.throwError "Error" "background jobs require a persistent workdir sandbox reservation key"
-  Prog.effect "sandboxReservationKey" [request]
+  Prog.effect "sandboxReservationKey" [request, config call]
 
 /-- `WorkdirSandboxExecutor.runBackground`. -/
 def workdirRunBackground (call : Json) : Prog Json := do
@@ -363,9 +364,10 @@ def workdirRunBackground (call : Json) : Prog Json := do
     let root := if isUndef mountRoot then configured else str mountRoot
     let _ ← mounted call sandbox request
       (← Prog.effect "workdirSessions" [sandbox, toJson configured, mountRoot])
-    let dir := s!"{root}/{str key}"
+    let folder := Wavesandbox4a.namespaceOfKey (str key)
+    let dir := s!"{root}/{folder}"
     let point ← Prog.effect "workspacePoint" [mountRoot, request]
-    let jobsDir := s!"{root}/.fp-jobs/{str key}"
+    let jobsDir := s!"{root}/.fp-jobs/{folder}"
     let callback := field request "callback"
     let script ← Prog.effect "launchScript"
       [toJson jobsDir, field request "jobId", toJson dir, field request "code",
