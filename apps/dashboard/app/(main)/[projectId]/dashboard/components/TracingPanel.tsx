@@ -990,7 +990,7 @@ export function TracingPanel({
       setMissingTrace({
         traceId: focusTraceId,
         error: unfinished
-          ? "Its run has not finished. The link works once it does."
+          ? "Its run is still going, or it stopped before it could finish."
           : lookup.error,
       });
       void setFocusTraceId(null);

@@ -1826,7 +1826,9 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
     // Only an owner's turn takes this trace id; a queued or steered message must link to none.
     recordInboundBytes(
       ingested.inbound,
-      admission?.outcome === "owner" && !command && intakeTraceId !== undefined,
+      admission?.outcome === "owner" &&
+        intakeTraceId !== undefined &&
+        !queuedCommand(ingested.turnEvents, event.channelName),
     );
   }
   const scope: IngressDispatchScope = {

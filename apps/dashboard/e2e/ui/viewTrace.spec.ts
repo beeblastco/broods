@@ -95,7 +95,7 @@ test("a link to a run still going opens it from the live rows", async ({
   await expect(page.getByText("is not available")).toHaveCount(0);
 });
 
-test("a link to a run whose root is not stored yet says it has not finished", async ({
+test("a link to a run whose root is not stored yet says so", async ({
   page,
 }) => {
   await answerObservabilitySocket(page, {
@@ -106,7 +106,9 @@ test("a link to a run whose root is not stored yet says it has not finished", as
   });
   await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(LIVE_TASK)}`);
 
-  await expect(page.getByText("Its run has not finished")).toBeVisible();
+  await expect(
+    page.getByText("Its run is still going, or it stopped"),
+  ).toBeVisible();
 });
 
 test("a linked trace leaves the list loading its older runs", async ({

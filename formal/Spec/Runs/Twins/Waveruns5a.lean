@@ -381,10 +381,12 @@ def admitChannelMessage (call : Json) : Prog Json := do
             [("channel", spread channelTarget [("channelName", channelName)])]),
           ("channelTarget", channelTarget),
           ("principalChain", principalChain)]]
-  let startsRun := match accepted with
-    | .ok admission =>
-      field admission "outcome" == .str "owner" && !truthy command && !undef intake
+  let owned : Bool := match accepted with
+    | .ok admission => field admission "outcome" == .str "owner" && !undef intake
     | _ => false
+  let startsRun ← if owned then
+      pure (!truthy (← Prog.effect "queuedCommand" [field ingested "turnEvents", channelName]))
+    else pure false
   let _ ← Prog.effect "recordInboundBytes" [field ingested "inbound", .bool startsRun]
   let admission ← match accepted with
     | .ok value => pure value
