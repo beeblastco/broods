@@ -81,8 +81,13 @@ export async function isStorageOwned(
     .query("stageSources")
     .withIndex("by_storageId", (q) => q.eq("storageId", storageId))
     .first();
+  if (source) return true;
+  const session = await ctx.db
+    .query("runtimeHarnessSessions")
+    .withIndex("by_checkpointId", (q) => q.eq("checkpointId", storageId))
+    .first();
 
-  return source !== null;
+  return session !== null;
 }
 
 export function uploadQuotaMessage(retryAt: number): string {

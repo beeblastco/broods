@@ -35,7 +35,8 @@ external	^onSaved$	A caller-supplied progress callback; the saved count is check
 external	^isContextLengthError$	The shared classifier owns provider wording; the twin checks it gets the error message and negates the answer.
 external	^options\.broodsSession\.saveHarnessSession$	The injected session persists the checkpoint; the whole checkpoint is checked.
 external	^transcribe$	The AI SDK runs the transcription model; model, audio, retries and signal are checked.
-external	^harnessSession \.experimental_steerTurn$	The harness SDK delivers the steering text, which is checked.
+external	^(harnessSession\.experimental_steerTurn|agent\.steer)$	The harness SDK delivers the steering text, which is checked.
+external	^options\.agent\.exportCheckpoint$	The harness SDK writes the checkpoint; the twin checks the session it is asked for and passes the result on unread.
 external	^nativeSession \.(detach|stop)$	The harness SDK parks the session; the twin checks which is called and handles its failure.
 external	^createOpenAI$	The AI SDK builds the provider from the checked key and fetch.
 external	^provider$	The AI SDK provider returned by a checked factory builds the model for the checked id.

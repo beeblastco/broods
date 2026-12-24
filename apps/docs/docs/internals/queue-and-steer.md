@@ -149,7 +149,7 @@ stateDiagram-v2
 
 `stepBoundary` stores the finished step's messages (the first one stores the turn's own input too, so that input never costs an append of its own), checks for a stop, renews the lease once a tenth of the TTL has passed, and claims the steer prefix, all in one transaction. A turn that fails before its first boundary hands those input rows to `settle` or `takeNext` instead; one interrupted by a pod shutdown before then does not store them. A claimed steer costs one more call, the append. Subagent results queued during the pass join at the same boundary ([subagents](subagents.md)). A steer still queued when the run has no model call left is promoted by `takeNext`, merged with contiguous steers from the same sender, as one `followup` under the next generation.
 
-A `config.harness` run has no `prepareStep`. Its steers are applied before the turn starts, and on runtimes that take mid-turn input (Claude Code, Codex, OpenCode, Pi) `applySteering` with `textOnly` claims plain-text steers at each step start and hands them over with `experimental_steerTurn`. A steer with an image, file or system message waits for the next turn. DeepAgents, and any runtime that refuses mid-turn input, get steers at the next turn.
+A `config.harness` run has no `prepareStep`. Its steers are applied before the turn starts, and on runtimes that take mid-turn input (Claude Code, Codex, OpenCode, Pi) `applySteering` with `textOnly` claims plain-text steers at each step start and hands them over with `agent.steer` (`experimental_steerTurn` on OpenCode, the one still on a harness-v1 adapter). A steer with an image, file or system message waits for the next turn. DeepAgents, and any runtime that refuses mid-turn input, get steers at the next turn.
 
 ## HTTP
 

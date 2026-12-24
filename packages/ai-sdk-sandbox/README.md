@@ -1,7 +1,8 @@
 # `@broods/ai-sdk-sandbox`
 
 This package adapts an injected Broods sandbox driver to the experimental
-`HarnessV1NetworkSandboxSession` contract in `@ai-sdk/harness`. The bounded
+`HarnessV1NetworkSandboxSession` and `HarnessV2NetworkSandboxSession` contracts
+in `@ai-sdk/harness`. The bounded
 Workdir and Lambda MicroVM drivers in `apps/core/src/harness/sandbox/` import it,
 and `apps/core/src/harness/ai-sdk-harness/` constructs Claude Code, Codex, Deep
 Agents, OpenCode, and Pi `HarnessAgent` instances with those drivers. The Broods
@@ -54,6 +55,11 @@ alone.
   idempotent at the adapter boundary and invoke each driver operation at most once.
 - The caller owns that session: destroying the Harness agent session does not
   destroy it, so destroy it after the agent session.
+- `harnessV2: { sandboxId }` is for a harness-v2 adapter only. It gives the session
+  an id that outlives the machine, and puts the real credential in a spawned
+  process's env where the adapter put its placeholder.
+- `spawn({ stdin: true })` keeps a process's stdin open; the driver returns it as
+  a writable stream.
 - Driver `destroy`, when present, must work for either a running or an already
   stopped resource. Without it, the adapter falls back to `stop`.
 - Harness `onFirstCreate` receives a restricted view with command and file access,
@@ -80,7 +86,7 @@ owns a loopback-only WebSocket proxy:
 
 ```mermaid
 flowchart LR
-  Adapter["Claude Code / Codex adapter"] -->|"ws://127.0.0.1/bridge/&lt;opaque&gt;"| Proxy["Broods core proxy"]
+  Adapter["Deep Agents / OpenCode adapter"] -->|"ws://127.0.0.1/bridge/&lt;opaque&gt;"| Proxy["Broods core proxy"]
   Proxy -->|"wss + lambda-microvms<br/>authentication + port subprotocols"| AWS["AWS MicroVM ingress"]
   AWS --> Bridge["Harness bridge in guest"]
 ```

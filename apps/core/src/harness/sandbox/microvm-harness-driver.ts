@@ -8,6 +8,7 @@ import type {
   BroodsSandboxDriverResumeOptions,
   BroodsSandboxDriverSession,
   BroodsSandboxFileOptions,
+  BroodsSandboxSpawnOptions,
   BroodsSandboxWriteFileOptions,
 } from "@broods/ai-sdk-sandbox";
 import { createSandboxExecutor } from "./index.ts";
@@ -255,7 +256,7 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
   }
 
   async spawnCommand(
-    options: BroodsSandboxCommandOptions,
+    options: BroodsSandboxSpawnOptions,
   ): Promise<HarnessShellProcess> {
     return HarnessShellProcess.start({
       executor: this.#shell,
@@ -263,6 +264,7 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
       workingDirectory:
         options.workingDirectory ?? this.#defaultWorkingDirectory,
       env: { ...this.#env, ...options.env },
+      stdin: options.stdin,
       ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
     });
   }

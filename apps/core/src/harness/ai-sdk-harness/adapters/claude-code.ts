@@ -4,16 +4,19 @@ import {
   type ClaudeCodeHarnessSettings,
 } from "@ai-sdk/harness-claude-code";
 import type { HarnessAgentAdapter } from "@ai-sdk/harness/agent";
+import { isStepCount } from "ai";
 import {
   configuredMaxTurn,
   type AgentConfig,
 } from "../../../shared/domain/agent-config.ts";
 import {
   anthropicHarnessReasoning,
+  harnessAuth,
   requireHarnessProviderName,
   requireHarnessProviderSettings,
   resolveAnthropicOrVercelAuthEnv,
 } from "../provider.ts";
+import type { ConfiguredHarness } from "./index.ts";
 
 export const CLAUDE_CODE_HARNESS_VERSION = VERSION;
 
@@ -23,10 +26,9 @@ export function createClaudeCodeAdapter(
   return createClaudeCode(settings);
 }
 
-export function createConfiguredClaudeCodeAdapter(
+export function createConfiguredClaudeCode(
   agentConfig: AgentConfig,
-): HarnessAgentAdapter {
-  const harness = agentConfig.harness!;
+): ConfiguredHarness {
   const providerName = requireHarnessProviderName(agentConfig);
   if (providerName !== "anthropic" && providerName !== "vercel") {
     throw new Error(
@@ -34,11 +36,17 @@ export function createConfiguredClaudeCodeAdapter(
     );
   }
   const provider = requireHarnessProviderSettings(agentConfig, providerName);
+  const maxTurn = configuredMaxTurn(agentConfig);
 
-  return createClaudeCode({
-    ...anthropicHarnessReasoning(agentConfig),
-    auth: resolveAnthropicOrVercelAuthEnv(providerName, provider),
-    maxTurns: configuredMaxTurn(agentConfig),
-    startupTimeoutMs: harness.startupTimeoutMs,
-  });
+  return {
+    adapter: createClaudeCode(),
+    agentSettings: {
+      auth: harnessAuth(
+        providerName,
+        resolveAnthropicOrVercelAuthEnv(providerName, provider),
+      ),
+      reasoning: anthropicHarnessReasoning(agentConfig).effort,
+      ...(maxTurn === undefined ? {} : { stopWhen: isStepCount(maxTurn) }),
+    },
+  };
 }
