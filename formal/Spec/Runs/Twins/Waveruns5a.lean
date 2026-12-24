@@ -332,8 +332,7 @@ def admitChannelMessage (call : Json) : Prog Json := do
   let identity := field event "identity"
   let source := field event "source"
   let channelTarget := field event "channelTarget"
-  let command ← Prog.effect "queuedCommand" [field event "events", channelName]
-  if !truthy command then
+  if !truthy (← Prog.effect "queuedCommand" [field event "events", channelName]) then
     if truthy (← Prog.effect "settleChannelQuestion" [event, accountId]) then
       return Twin.undefinedJson
   let requestedMode := if rewrite then field outcome "requestedMode" else .str "steer"
@@ -362,6 +361,7 @@ def admitChannelMessage (call : Json) : Prog Json := do
           ("channelName", channelName),
           ("conversationKey", conversationKey),
           ("eventId", eventId)]]
+  let command ← Prog.effect "queuedCommand" [field ingested "turnEvents", channelName]
   let intake := if truthy (field event "endpointId")
     then field (Twin.observabilityContext call) "traceId" else Twin.undefinedJson
   let runId ← Prog.effect "createRunId"
@@ -384,10 +384,8 @@ def admitChannelMessage (call : Json) : Prog Json := do
   let owned : Bool := match accepted with
     | .ok admission => field admission "outcome" == .str "owner" && !undef intake
     | _ => false
-  let startsRun ← if owned then
-      pure (!truthy (← Prog.effect "queuedCommand" [field ingested "turnEvents", channelName]))
-    else pure false
-  let _ ← Prog.effect "recordInboundBytes" [field ingested "inbound", .bool startsRun]
+  let _ ← Prog.effect "recordInboundBytes"
+    [field ingested "inbound", .bool (owned && !truthy command)]
   let admission ← match accepted with
     | .ok value => pure value
     | .threw error _ => return ← Prog.fail error

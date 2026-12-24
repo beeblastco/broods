@@ -141,7 +141,8 @@ private def resolveChannelTwin : Spec.Twin where
                   ("requestedMode", toJson ((handler.bind (·.rewriteMode)).getD ""))]
     | _ => Spec.Twin.unsupported "command token is not a string"
 
-/-- `queuedCommand`: one non-system text-only user event whose first token is a queued command. -/
+/-- `queuedCommand`: one non-system text-only user event, on a channel one text, whose first token is
+a queued command. -/
 def queuedCommand (events : List Json) (channelName : Option String) : Option Json :=
   if channelName.isSome && !inlineCommandChannels.contains (channelName.getD "") then none
   else
@@ -152,7 +153,8 @@ def queuedCommand (events : List Json) (channelName : Option String) : Option Js
         let content := field event "content"
         let onlyText := match content with
           | .str _ => true
-          | .arr parts => parts.toList.all fun part => field part "type" == .str "text"
+          | .arr parts => (channelName.isNone || parts.size ≤ 1) &&
+              parts.toList.all fun part => field part "type" == .str "text"
           | _ => false
         if !onlyText then none
         else

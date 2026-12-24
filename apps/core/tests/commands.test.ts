@@ -334,6 +334,20 @@ describe("queuedCommand", () => {
       ]),
     ).toBeUndefined();
     expect(
+      queuedCommand(
+        [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: "/compact keep the deploy" },
+              { type: "text", text: "Attachments received on telegram:" },
+            ],
+          },
+        ],
+        "telegram",
+      ),
+    ).toBeUndefined();
+    expect(
       queuedCommand([{ role: "user", content: "/compact" }], "pancake"),
     ).toBeUndefined();
     expect(
