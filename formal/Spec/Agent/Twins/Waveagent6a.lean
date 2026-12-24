@@ -931,8 +931,8 @@ def recordFailedTurn (call : Json) : Prog Json := do
   let startedAt := Twin.callArg call 1
   let error := Twin.callArg call 2
   let context := Twin.observabilityContext call
-  let contextTrace := get context "traceId"
-  let traceId ← if nullish contextTrace then Prog.effect "mintTraceId" else pure contextTrace
+  let taken ← Prog.effect "takeIntakeTraceId" [session]
+  let traceId ← if nullish taken then Prog.effect "mintTraceId" else pure taken
   let scope ← Prog.effect "sessionObservabilityScope" [session]
   let trigger := sessionField session "trigger"
   let kind := if nullish trigger then toJson "task" else trigger
@@ -947,9 +947,7 @@ def recordFailedTurn (call : Json) : Prog Json := do
   let endTime ← Prog.effect "Date.now"
   let _ ← Prog.effect "getTracer"
   let active ← Prog.effect "otelContextApi.active"
-  let minted ← Prog.effect "mintSpanId"
-  let parent ← Prog.effect "otelTraceApi.setSpanContext"
-    [active, obj [("traceId", traceId), ("spanId", minted), ("traceFlags", toJson (1 : Nat))]]
+  let parent ← Prog.effect "contextOnTrace" [active, traceId]
   let _ ← Prog.effect "getTracer().startSpan"
     [name,
      obj [("startTime", startedAt),

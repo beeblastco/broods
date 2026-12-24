@@ -65,7 +65,9 @@ import {
 import type { NatsPublisher } from "../shared/nats.ts";
 import {
   getObservabilityContext,
+  mintTraceId,
   runWithObservabilityScope,
+  setObservabilityContext,
 } from "../shared/otel.ts";
 import {
   accountAgentScopedKey,
@@ -100,6 +102,7 @@ import {
   type AsyncToolResultRecord,
 } from "./async-tool-result.ts";
 import { completionToParentMessage } from "./async-tools.ts";
+import { recordInboundBytes } from "./channel-media.ts";
 import {
   readAgentFullStream,
   recordFailedTurn,
@@ -1740,8 +1743,10 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
   if (!event.accountId || !event.agentId) {
     throw new Error("Channel ingress requires account and agent scope");
   }
-  const command = queuedCommand(event.events, event.channelName);
-  if (!command && (await settleChannelQuestion(event, event.accountId))) {
+  if (
+    !queuedCommand(event.events, event.channelName) &&
+    (await settleChannelQuestion(event, event.accountId))
+  ) {
     return;
   }
   const requestedMode =
@@ -1792,27 +1797,42 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       eventId: event.eventId,
     },
   );
-  const admission = await acceptIngress({
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: createRunId(),
-    conversationKey: event.conversationKey,
-    events: ingested.events,
-    requestedMode: requestedMode,
-    idempotencyKey: event.eventId,
-    delivery: {
-      kind: "channel",
-      channel: event.channelName,
-      ...(event.identity ? { identity: event.identity } : {}),
-      source: event.source,
-    },
-    configRef: {
-      channel: { channelName: event.channelName, ...event.channelTarget },
-    },
-    channelTarget: event.channelTarget,
-    principalChain: channelPrincipalChain(event.identity, event.channelName),
-  });
+  // Read with its files: a photo captioned `/compact` runs as an ordinary message.
+  const command = queuedCommand(ingested.turnEvents, event.channelName);
+  // Without a deployment the scope is the webhook receiver's, shared by its whole batch.
+  const intakeTraceId = event.endpointId
+    ? getObservabilityContext()?.traceId
+    : undefined;
+  let admission: IngressAdmission | undefined;
+  try {
+    admission = await acceptIngress({
+      accountId: event.accountId,
+      agentId: event.agentId,
+      eventId: event.eventId,
+      runId: createRunId(),
+      conversationKey: event.conversationKey,
+      events: ingested.events,
+      requestedMode: requestedMode,
+      idempotencyKey: event.eventId,
+      delivery: {
+        kind: "channel",
+        channel: event.channelName,
+        ...(event.identity ? { identity: event.identity } : {}),
+        source: event.source,
+      },
+      configRef: {
+        channel: { channelName: event.channelName, ...event.channelTarget },
+      },
+      channelTarget: event.channelTarget,
+      principalChain: channelPrincipalChain(event.identity, event.channelName),
+    });
+  } finally {
+    // Only an owner's turn takes this trace id; a queued or steered message must link to none.
+    recordInboundBytes(
+      ingested.inbound,
+      admission?.outcome === "owner" && intakeTraceId !== undefined && !command,
+    );
+  }
   const scope: IngressDispatchScope = {
     accountId: event.accountId,
     agentId: event.agentId,
@@ -1888,6 +1908,7 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       ? { hasHistory: admission.hasHistory }
       : {}),
     channelActions: event.channel,
+    intakeTraceId: intakeTraceId ?? mintTraceId(),
     principal: runPrincipal(
       event,
       channelPrincipalChain(event.identity, event.channelName),
@@ -1926,6 +1947,7 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       },
     );
   } catch (err) {
+    recordFailedTurn(session, Date.now(), err);
     await settleFailedIngressAndDrain(
       session,
       err instanceof Error ? err.message : "Failed to start channel turn",
@@ -1954,6 +1976,7 @@ async function runChannelTurns(
   try {
     for (;;) {
       let settlement: IngressSettlement | undefined;
+      const turnStartedAt = Date.now();
       try {
         const command = queuedCommand(incoming, event.channelName);
         if (command) {
@@ -1961,19 +1984,15 @@ async function runChannelTurns(
             await commandOutcome(session, command),
           );
         } else {
-          const turnStartedAt = Date.now();
-          const turnContext = await session
-            .createTurnContext(incomingEphemeral, incoming)
-            .catch((err: unknown) => {
-              recordFailedTurn(session, turnStartedAt, err);
-              throw err;
-            });
+          const turnContext = await session.createTurnContext(
+            incomingEphemeral,
+            incoming,
+          );
           const hooks = (turnHooks ??= await createAgentHookDispatcher(
             event.accountId,
             activeConfig,
             session.startedBy,
           ).catch(async (err: unknown): Promise<never> => {
-            recordFailedTurn(session, turnStartedAt, err);
             await session
               .assertCurrentOwner()
               .then((): Promise<void> =>
@@ -1989,10 +2008,9 @@ async function runChannelTurns(
             throw err;
           }));
           if (!isRunnableModelInput(turnContext.messages.at(-1))) {
-            settlement = {
-              status: "failed",
-              error: "Request did not produce pending model input",
-            };
+            const error = "Request did not produce pending model input";
+            recordFailedTurn(session, turnStartedAt, error);
+            settlement = { status: "failed", error: error };
           } else {
             let terminal: "completed" | "failed" | null = null;
             let finalResult: JSONValue | undefined;
@@ -2081,6 +2099,7 @@ async function runChannelTurns(
               approvalRetries += 1;
               incoming = [];
               incomingEphemeral = [];
+              openTurnTrace(session);
               continue;
             }
             if (result.didFail) terminal = "failed";
@@ -2117,6 +2136,10 @@ async function runChannelTurns(
           conversationKey: session.conversationKey,
           error: err instanceof Error ? err.message : String(err),
         });
+        // Still unclaimed: no run opened, so this turn's trace id would name nothing.
+        if (session.intakeTraceId) {
+          recordFailedTurn(session, turnStartedAt, err);
+        }
         settlement = {
           status: "failed",
           error: err instanceof Error ? err.message : "Channel turn failed",
@@ -2192,6 +2215,7 @@ async function runChannelTurns(
           ? { startedByUnknown: true }
           : {}),
       });
+      openTurnTrace(session);
       turnHooks = undefined;
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
@@ -2201,6 +2225,14 @@ async function runChannelTurns(
       await session.releaseConversationLease().catch(() => {});
     }
   }
+}
+
+// A later turn in the same worker is its own run: its logs and spans need their own trace id.
+function openTurnTrace(session: Session): void {
+  const context = getObservabilityContext();
+  const traceId = mintTraceId();
+  session.intakeTraceId = traceId;
+  if (context) setObservabilityContext({ ...context, traceId: traceId });
 }
 
 function commandText(commandToken: string, content: string): string {
@@ -2245,18 +2277,20 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
 
   cancelIdleCompaction(event.conversationKey);
   // Context is stored, never run, so only the durable `events` matter.
-  await session.appendChannelContext(
-    (
-      await ingestChannelAttachments(event.events, event.attachments, {
-        accountId: event.accountId,
-        agentId: event.agentId,
-        agentConfig: event.agentConfig ?? {},
-        channelName: event.channelName,
-        conversationKey: event.conversationKey,
-        eventId: event.eventId,
-      })
-    ).events,
+  const ingested = await ingestChannelAttachments(
+    event.events,
+    event.attachments,
+    {
+      accountId: event.accountId,
+      agentId: event.agentId,
+      agentConfig: event.agentConfig ?? {},
+      channelName: event.channelName,
+      conversationKey: event.conversationKey,
+      eventId: event.eventId,
+    },
   );
+  recordInboundBytes(ingested.inbound, false);
+  await session.appendChannelContext(ingested.events);
   logDebug("Channel context persisted", {
     channel: event.channelName,
     accountId: event.accountId,

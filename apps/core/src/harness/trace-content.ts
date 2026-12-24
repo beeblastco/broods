@@ -21,6 +21,9 @@ const SEAL_INFO = "broods-trace-content-seal";
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 const KEY_BYTES = 32;
+// One sealed chunk fits the 2048 bytes Tempo keeps of an attribute by default.
+const SEALED_CHUNK_BYTES = 1480;
+const CHUNK_SEPARATOR = ",";
 
 const keys = new Map<string, { secret: string; key: Buffer }>();
 
@@ -62,32 +65,32 @@ export function hashedErrorText(
   return `${errorType(error)}: ${hashTraceContent(accountId, message)}`;
 }
 
-// Null when it cannot open: cut short by storage, another scope, or sealed under a rotated key.
+// Null when nothing opens: another scope, or sealed under a rotated key. Storage that cut the
+// value short leaves its first chunks, which still open and end in a truncation mark.
 export function openTraceContent(
   scope: TraceSealScope,
   attribute: string,
   sealed: string,
 ): string | null {
   if (!sealed.startsWith(SEALED_PREFIX)) return null;
-  const [iv, body, ...rest] = sealed.slice(SEALED_PREFIX.length).split(".");
-  if (!iv || !body || rest.length > 0) return null;
-  const ciphertext = Buffer.from(body, "base64url");
-  try {
-    const decipher = createDecipheriv(
-      "aes-256-gcm",
-      accountKey(scope.accountId, SEAL_INFO),
-      Buffer.from(iv, "base64url"),
-    );
-    decipher.setAAD(sealAad(scope, attribute));
-    decipher.setAuthTag(ciphertext.subarray(ciphertext.length - TAG_BYTES));
-
-    return Buffer.concat([
-      decipher.update(ciphertext.subarray(0, ciphertext.length - TAG_BYTES)),
-      decipher.final(),
-    ]).toString("utf8");
-  } catch {
-    return null;
+  const chunks = sealed.slice(SEALED_PREFIX.length).split(CHUNK_SEPARATOR);
+  const opened: Buffer[] = [];
+  for (const [index, chunk] of chunks.entries()) {
+    const bytes = openChunk(scope, attribute, index, chunk);
+    if (!bytes) break;
+    opened.push(bytes);
   }
+  if (opened.length === 0) return null;
+  const isCut = opened.length < chunks.length;
+  // `stream` drops a character the cut split in two.
+  const text = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+    Buffer.concat(opened),
+    {
+      stream: isCut,
+    },
+  );
+
+  return isCut ? `${text}...[truncated]` : text;
 }
 
 // Adds `<key>.sealed` beside each hash whose text the run kept, then forgets that text. A
@@ -120,25 +123,19 @@ export function sealHashedAttributes<T extends TraceAttributes>(
   return { ...attributes, ...sealed };
 }
 
+// Sealed in chunks that open on their own, so a value storage cuts short keeps its start.
 export function sealTraceContent(
   scope: TraceSealScope,
   attribute: string,
   plaintext: string,
 ): string {
-  const iv = randomBytes(IV_BYTES);
-  const cipher = createCipheriv(
-    "aes-256-gcm",
-    accountKey(scope.accountId, SEAL_INFO),
-    iv,
-  );
-  cipher.setAAD(sealAad(scope, attribute));
-  const sealed = Buffer.concat([
-    cipher.update(plaintext, "utf8"),
-    cipher.final(),
-    cipher.getAuthTag(),
-  ]);
+  const bytes = Buffer.from(plaintext, "utf8");
+  const chunks = [sealChunk(scope, attribute, 0, bytes)];
+  while (chunks.length * SEALED_CHUNK_BYTES < bytes.length) {
+    chunks.push(sealChunk(scope, attribute, chunks.length, bytes));
+  }
 
-  return `${SEALED_PREFIX}${iv.toString("base64url")}.${sealed.toString("base64url")}`;
+  return `${SEALED_PREFIX}${chunks.join(CHUNK_SEPARATOR)}`;
 }
 
 // Hash-only wins: once a run held such content, nothing it records is revealable again.
@@ -175,7 +172,40 @@ function canonicalJson(value: unknown): string {
   );
 }
 
-function sealAad(scope: TraceSealScope, attribute: string): Buffer {
+function openChunk(
+  scope: TraceSealScope,
+  attribute: string,
+  index: number,
+  chunk: string,
+): Buffer | null {
+  const [iv, body, ...rest] = chunk.split(".");
+  if (!iv || !body || rest.length > 0) return null;
+  const ciphertext = Buffer.from(body, "base64url");
+  try {
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      accountKey(scope.accountId, SEAL_INFO),
+      Buffer.from(iv, "base64url"),
+      { authTagLength: TAG_BYTES },
+    );
+    decipher.setAAD(sealAad(scope, attribute, index));
+    decipher.setAuthTag(ciphertext.subarray(-TAG_BYTES));
+
+    return Buffer.concat([
+      decipher.update(ciphertext.subarray(0, -TAG_BYTES)),
+      decipher.final(),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
+// The first chunk binds no index, so a value sealed before chunks opens as one chunk.
+function sealAad(
+  scope: TraceSealScope,
+  attribute: string,
+  index: number,
+): Buffer {
   return Buffer.from(
     JSON.stringify([
       scope.accountId,
@@ -183,9 +213,33 @@ function sealAad(scope: TraceSealScope, attribute: string): Buffer {
       scope.traceId,
       scope.spanId,
       attribute,
+      ...(index > 0 ? [index] : []),
     ]),
     "utf8",
   );
+}
+
+function sealChunk(
+  scope: TraceSealScope,
+  attribute: string,
+  index: number,
+  bytes: Buffer,
+): string {
+  const iv = randomBytes(IV_BYTES);
+  const cipher = createCipheriv(
+    "aes-256-gcm",
+    accountKey(scope.accountId, SEAL_INFO),
+    iv,
+  );
+  cipher.setAAD(sealAad(scope, attribute, index));
+  const start = index * SEALED_CHUNK_BYTES;
+  const sealed = Buffer.concat([
+    cipher.update(bytes.subarray(start, start + SEALED_CHUNK_BYTES)),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+
+  return `${iv.toString("base64url")}.${sealed.toString("base64url")}`;
 }
 
 // Read from the error's own fields, never from its message.

@@ -72,7 +72,7 @@ export function startScriptHost(): ScriptHost {
       });
 
       return {
-        exitCode: ran.exitCode,
+        exitCode: ran.exitCode ?? 1,
         stdout: ran.stdout.toString(),
         stderr: ran.stderr.toString(),
       };
@@ -90,7 +90,7 @@ export function runWithoutByeol(
   });
 
   return {
-    exitCode: ran.exitCode,
+    exitCode: ran.exitCode ?? 1,
     stdout: ran.stdout.toString(),
     stderr: ran.stderr.toString(),
   };

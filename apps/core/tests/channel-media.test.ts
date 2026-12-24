@@ -113,6 +113,7 @@ const {
   acceptsNativeMedia,
   ingestInboundAttachments,
   readAttachmentBytes,
+  recordInboundBytes,
   rehydrateStoredMedia,
   resolveMediaType,
   sealConversationMedia,
@@ -229,6 +230,7 @@ describe("ingestInboundAttachments", () => {
     expect(Buffer.from(workspaceBody ?? [])).toEqual(PNG_BYTES);
     expect(storeKey).toStartWith(`attachments/${ACCOUNT}/media/`);
     expect(storeKey).toEndWith("-photo.png");
+    recordInboundBytes(parts.inbound, true);
     await flushUsage();
     expect(meterWrites).toEqual([
       {
@@ -481,6 +483,7 @@ describe("ingestInboundAttachments", () => {
     );
 
     expect(writeS3ObjectMock).toHaveBeenCalledTimes(10);
+    recordInboundBytes(parts.inbound, true);
     await flushUsage();
     expect(meterWrites).toEqual([
       {

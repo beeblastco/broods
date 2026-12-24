@@ -236,7 +236,7 @@ describe("session system context", () => {
     ]);
   });
 
-  it("tells the model to use matching predefined subagent ids", async () => {
+  it("lists the predefined subagents by agentId", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
     const session = await newSession({
       subagent: {
@@ -255,12 +255,22 @@ describe("session system context", () => {
     expect(subagentPrompt).toContain(
       "- agent_research (Research assistant): Specialized research agent",
     );
-    expect(subagentPrompt).toContain(
-      "Use the exact agentId from the predefined list when a listed subagent is suitable",
-    );
-    expect(subagentPrompt).toContain(
-      "Omit agentId only when no predefined subagent is suitable",
-    );
+    expect(subagentPrompt).not.toContain("omit agentId");
+  });
+
+  it("tells an agent with no predefined subagents to omit agentId", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const session = await newSession({ subagent: { enabled: true } });
+
+    const turnContext = await session.createEphemeralTurnContext([
+      { role: "user", content: "research" },
+    ]);
+
+    expect(
+      turnContext.system.some((message) =>
+        message.content.includes("- none, so omit agentId"),
+      ),
+    ).toBe(true);
   });
 
   it("keeps the clock out of the system prompt and in the environment block", async () => {
@@ -509,7 +519,9 @@ describe("session system context", () => {
     const workspacePrompt = writableContext.system.find((message) =>
       message.content.includes("<workspace>"),
     )?.content;
-    expect(workspacePrompt).toContain("memory_save");
+    // <memory> alone says how to save, so the two blocks cannot disagree.
+    expect(workspacePrompt).toContain("TASKS.md");
+    expect(workspacePrompt).not.toContain("memory");
 
     // harness.memory opt-out drops the guidance and the index, even when the file exists.
     setStorageForTests(
@@ -542,7 +554,7 @@ describe("session system context", () => {
     const optedOutWorkspacePrompt = optedOutContext.system.find((message) =>
       message.content.includes("<workspace>"),
     )?.content;
-    expect(optedOutWorkspacePrompt).toContain("Structured memory is disabled");
+    expect(optedOutWorkspacePrompt).toContain("Do not create memory files");
     expect(optedOutWorkspacePrompt).not.toContain("memory_save");
   });
 

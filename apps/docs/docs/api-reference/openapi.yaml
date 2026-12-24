@@ -5179,9 +5179,10 @@ paths:
         for a signed-in person, by the dashboard or `broods login`, can be
         allowed; any other account credential is refused, and logged. The
         operator admin key belongs to no account, so it is refused with no
-        audit row. A value that no longer opens (cut short by trace storage,
-        from another span or stage, or sealed under a rotated key) comes back
-        `null`.
+        audit row. A value trace storage cut short opens up to the cut and ends
+        in `...[truncated]`. One that does not open (from another span or stage,
+        sealed under a rotated key, or cut short before Broods sealed text in
+        chunks) comes back `null`.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: traceId

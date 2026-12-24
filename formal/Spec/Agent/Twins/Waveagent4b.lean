@@ -520,7 +520,8 @@ def ingestChannelAttachments (call : Json) : Prog Json := do
     else Prog.effect "appendToLatestUserEvent" [events, field parts key]
   let storedEvents ← appendTo "stored"
   let turnEvents ← appendTo "turn"
-  return Json.mkObj [("events", storedEvents), ("turnEvents", turnEvents)]
+  return objDefined
+    [("inbound", field parts "inbound"), ("events", storedEvents), ("turnEvents", turnEvents)]
 
 /-- `createConfiguredCodexAdapter` -/
 def createConfiguredCodexAdapter (call : Json) : Prog Json := do
@@ -553,6 +554,23 @@ private def observabilityAttributes (scope : Json) : Json :=
      ("stage", field scope "stage"), ("endpoint_id", field scope "endpointId"),
      ("agent_id", field scope "agentId"), ("conversation_key", field scope "conversationKey")]
 
+/-- `contextOnTrace`: a parent on the given trace, under a span id nobody recorded. -/
+def contextOnTrace (call : Json) : Prog Json := do
+  let minted ← Prog.effect "mintSpanId"
+  Prog.effect "otelTraceApi.setSpanContext"
+    [Twin.callArg call 0,
+     Json.mkObj
+       [("traceId", Twin.callArg call 1), ("spanId", minted), ("traceFlags", toJson (1 : Nat))]]
+
+/-- `takeIntakeTraceId`: hands the id out once. -/
+def takeIntakeTraceId (call : Json) : Prog Json := do
+  let session := Twin.callArg call 0
+  let plain := field session "intakeTraceId"
+  let taken := if isUndef plain then Twin.field session "intakeTraceId" else plain
+  if !isUndef taken then
+    Prog.setState "args.0.intakeTraceId" undef
+  return taken
+
 /-- `startRunRoot`: the root span and its tracker, which seals through `seal` when one is passed. -/
 def startRunRoot (call : Json) : Prog Json := do
   let session := Twin.callArg call 0
@@ -560,11 +578,14 @@ def startRunRoot (call : Json) : Prog Json := do
   let sealer := Twin.callArg call 4
   let tracer ← Prog.effect "getTracer"
   let scope ← Prog.effect "sessionObservabilityScope" [session]
+  let intake ← Prog.effect "takeIntakeTraceId" [session]
+  let spanParent ←
+    if isUndef intake then pure parent else Prog.effect "contextOnTrace" [parent, intake]
   let span ← Prog.effect "tracer.startSpan"
     [Twin.callArg call 1,
      Json.mkObj
        [("startTime", Twin.callArg call 2), ("attributes", observabilityAttributes scope)],
-     parent]
+     spanParent]
   let ids ← Prog.effect "span.spanContext"
   let traceId ←
     if hasNonZero (field ids "traceId") then pure (field ids "traceId")
@@ -839,6 +860,8 @@ def twins : List Spec.Twin :=
   , Twin.traced (stored "ingestChannelAttachments") ingestChannelAttachments
   , Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/codex.ts#createConfiguredCodexAdapter"
       createConfiguredCodexAdapter
+  , Twin.traced "apps/core/src/harness/harness.ts#takeIntakeTraceId" takeIntakeTraceId
+  , Twin.traced "apps/core/src/harness/harness.ts#contextOnTrace" contextOnTrace
   , Twin.traced "apps/core/src/harness/harness.ts#startRunRoot" startRunRoot
   , Twin.traced "apps/core/src/shared/skills.ts#validateSkillBundle" validateSkillBundle
   , Twin.traced "apps/core/src/harness/harness.ts#runCompactCommand" runCompactCommand

@@ -468,7 +468,7 @@ function fakeWorkdir(
 
         return result(
           run.stdout.toString(),
-          run.exitCode,
+          run.exitCode ?? 1,
           run.stderr.toString(),
         );
       }
