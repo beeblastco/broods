@@ -372,14 +372,15 @@ function FailedRuns({ runs }: { runs: AgentRuns }): React.JSX.Element | null {
           ? "Last 24 hours"
           : `Last 24 hours, last run ${formatDateTime(runs.lastFinishedAt)}`
       }
-      className="flex cursor-help px-3 tabular-nums"
+      className="relative flex cursor-help px-3 tabular-nums"
     >
       <NodeStatusLabel
         status={{
           color: "bg-destructive",
-          label: `${failed} of ${total} runs failed`,
+          label: `${failed} of ${total} ${total === 1 ? "run" : "runs"} failed`,
         }}
       />
+      <span className="sr-only">in the last 24 hours</span>
     </div>
   );
 }
@@ -396,7 +397,7 @@ function LastDeploy({
     <button
       type="button"
       title={`Deployed ${formatDateTime(deploy.createdAt)} by ${deploy.by}`}
-      className="nodrag ml-auto flex cursor-pointer items-center gap-1 bg-card text-2xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:absolute focus-visible:top-0 focus-visible:right-0"
+      className="nodrag ml-auto flex cursor-pointer items-center gap-1 bg-card text-2xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:absolute focus-visible:top-0 focus-visible:right-0 focus-visible:-outline-offset-1"
       onClick={(event) => {
         event.stopPropagation();
         onOpen();
