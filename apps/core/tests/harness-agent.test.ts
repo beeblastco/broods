@@ -1,6 +1,7 @@
 import { HarnessAgent, type HarnessAgentAdapter } from "@ai-sdk/harness/agent";
 import {
   createBroodsSandbox,
+  type BroodsSandboxDriverCreateResult,
   type BroodsSandboxDriverSession,
 } from "@broods/ai-sdk-sandbox";
 import type { ModelMessage } from "ai";
@@ -411,7 +412,7 @@ it("passes a real harness-v2 answer through to its reader", async () => {
     });
     const sandbox = createBroodsSandbox({
       driver: {
-        createSession: async () => ({
+        createSession: async (): Promise<BroodsSandboxDriverCreateResult> => ({
           session: idleSandbox(directory),
           isFirstCreate: true,
         }),
@@ -437,7 +438,7 @@ it("passes a real harness-v2 answer through to its reader", async () => {
       if (part.type === "text-delta") text += part.text;
     }
 
-    expect(text).not.toBe("");
+    expect(text).toBe("OK");
     expect(stream.failureText()).toBeNull();
   } finally {
     await model.stop(true);
@@ -537,7 +538,11 @@ function idleSandbox(directory: string): BroodsSandboxDriverSession {
     description: "Idle test sandbox",
     defaultWorkingDirectory: directory,
     ports: [],
-    runCommand: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+    runCommand: async (): Promise<{
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+    }> => ({ exitCode: 0, stdout: "", stderr: "" }),
     spawnCommand: async (): Promise<never> => {
       throw new Error("the test runs no process");
     },
