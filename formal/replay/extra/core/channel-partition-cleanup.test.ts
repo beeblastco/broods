@@ -51,9 +51,7 @@ await mock.module(CLIENT_PATH, () => ({
 
 // The account reserved no machine, so none is released.
 const query = mock(async (name: string): Promise<unknown> =>
-  name === "listAccountSandboxReservations"
-    ? { page: [], cursor: null, isDone: true }
-    : null,
+  name === "listFolderReservationKeys" ? [] : null,
 );
 const mutate = mock(async (): Promise<unknown> => false);
 const RUNTIME_PATH = import.meta
@@ -260,9 +258,9 @@ describe("channel partition cleanup", (): void => {
       // Purged, not in the trash: an issue that opens again gets an empty disk, not a 409.
       expect(byeol.disks.has(disk) || byeol.trash.has(disk)).toBe(false);
       expect(sent).toEqual([]);
-      expect(query).toHaveBeenCalledWith("listAccountSandboxReservations", {
+      expect(query).toHaveBeenCalledWith("listFolderReservationKeys", {
         accountId: "acct_test",
-        cursor: null,
+        namespace: expect.stringContaining(`${base}/issue/fs-`),
       });
       expect(mutate).not.toHaveBeenCalled();
     } finally {

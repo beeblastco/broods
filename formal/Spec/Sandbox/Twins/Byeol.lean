@@ -207,8 +207,9 @@ def settled (call : Json) : Prog Json := do
     return ← Prog.fail (← Prog.effect "new ClientError" [.str text, .str "forbidden"])
   if code == 409 && truthy message then
     return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "conflict"])
-  if code == 400 && truthy message then
-    return ← Prog.fail (← Prog.effect "new ClientError" [message])
+  if code == 400 then
+    let text := if isUndef message || message == .null then .str "The path is not a file" else message
+    return ← Prog.fail (← Prog.effect "new ClientError" [text])
   if (code == 408 || code == 502) && truthy message then
     return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "service_unavailable"])
   if code == 503 then

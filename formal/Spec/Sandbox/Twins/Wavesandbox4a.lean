@@ -1241,8 +1241,8 @@ def keepForSweep (call : Json) : Prog Json := do
 private def releasableProviders : List String :=
   ["sandbox", "lambda", "e2b", "daytona", "vercel", "cloudflare", "worker"]
 
-/-- The keys on the pages after `cursor` whose namespace is `ns`, or all without one, each once. -/
-private def reservationKeysFrom (account ns : Json) : Nat → Json → List Json → Prog (List Json)
+/-- The keys on the pages after `cursor`, each once. -/
+private def reservationKeysFrom (account : Json) : Nat → Json → List Json → Prog (List Json)
   | 0, _, _ => Prog.unsupported "more reservation pages than the model allows"
   | fuel + 1, cursor, keys => do
     let page ← Prog.effect "runtime.query"
@@ -1251,15 +1251,18 @@ private def reservationKeysFrom (account ns : Json) : Nat → Json → List Json
     let mut keys := keys
     for row in items (field page "page") do
       let key := field row "reservationKey"
-      let named ← if truthy ns then Prog.effect "keyNamespace" [key] else pure ns
-      if named == ns && !keys.contains key then keys := keys ++ [key]
+      if !keys.contains key then keys := keys ++ [key]
     let next := if truthy (field page "isDone") then Json.null else field page "cursor"
     if next == Json.null then return keys
-    reservationKeysFrom account ns fuel next keys
+    reservationKeysFrom account fuel next keys
 
-/-- `accountReservationKeys`. -/
+/-- `accountReservationKeys`: all of the account's, or what Convex names for one workspace folder. -/
 def accountReservationKeys (call : Json) : Prog Json := do
-  let keys ← reservationKeysFrom (Twin.callArg call 0) (Twin.callArg call 1) 256 Json.null []
+  let ns := Twin.callArg call 1
+  if truthy ns then
+    return ← Prog.effect "runtime.query" [toJson "listFolderReservationKeys",
+      Json.mkObj [("accountId", Twin.callArg call 0), ("namespace", ns)]]
+  let keys ← reservationKeysFrom (Twin.callArg call 0) 256 Json.null []
   return .arr keys.toArray
 
 /-- `releaseReservedSandboxes`. -/
