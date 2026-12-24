@@ -1,4 +1,4 @@
-import { afterEach, expect, it, mock } from "bun:test";
+import { afterEach, expect, it, mock, setSystemTime } from "bun:test";
 import type { Tool as McpTool } from "@modelcontextprotocol/client";
 import type { Tool } from "ai";
 import {
@@ -44,6 +44,8 @@ const record: McpRecord = {
 
 let answer: Answer = "ok";
 let listed: McpTool = WRITE;
+let listGate: Promise<void> | undefined;
+let listStatus = 200;
 let toolCalls = 0;
 let toolLists = 0;
 
@@ -76,6 +78,10 @@ await mock.module("../src/shared/http.ts", () => ({
     }
     if (body.method === "tools/list") {
       toolLists += 1;
+      await listGate;
+      if (listStatus !== 200) {
+        return new Response("Unauthorized", { status: listStatus });
+      }
 
       return reply({ ttlMs: 0, cacheScope: "private", tools: [listed] });
     }
@@ -110,6 +116,9 @@ afterEach((): void => {
   setMcpForTests(null);
   answer = "ok";
   listed = WRITE;
+  listGate = undefined;
+  listStatus = 200;
+  setSystemTime();
   toolCalls = 0;
   toolLists = 0;
 });
@@ -155,6 +164,96 @@ it("lists again after a header mismatch and then sends the new headers", async (
   expect(toolLists).toBe(2);
   expect(await callWrite(fresh, { region: "eu" })).toBe("done");
 });
+
+it("answers a run from an expired listing while one refresh fetches the new one", async () => {
+  await listForRun();
+  expireListing(10);
+  listed = REGION;
+  const gate = Promise.withResolvers<void>();
+  listGate = gate.promise;
+
+  expect(await Promise.all([listForRun(), listForRun()])).toEqual([
+    [WRITE],
+    [WRITE],
+  ]);
+  gate.resolve();
+  await Bun.sleep(20);
+
+  expect(toolLists).toBe(2);
+  expect(await listForRun()).toEqual([REGION]);
+  expect(toolLists).toBe(2);
+});
+
+it("drops the listing when its refresh fails, so the next run sees the sign-in error", async () => {
+  await listForRun();
+  expireListing(10);
+  listStatus = 401;
+
+  expect(await listForRun()).toEqual([WRITE]);
+  await Bun.sleep(20);
+  await expect(listForRun()).rejects.toThrow(/401|unauthorized/i);
+
+  listStatus = 200;
+  expect(await listForRun()).toEqual([WRITE]);
+});
+
+it("waits for a fresh listing past the maximum age, and always outside a run", async () => {
+  const connection = mcpConnection(record, undefined);
+  await listForRun();
+  listed = REGION;
+
+  expireListing(10);
+  expect(await listMcpTools(connection)).toEqual([REGION]);
+
+  listed = WRITE;
+  expireListing(25 * 60);
+  expect(await listForRun()).toEqual([WRITE]);
+  expect(toolLists).toBe(3);
+});
+
+it("does not bring back a listing that a header mismatch dropped mid-refresh", async () => {
+  await listForRun();
+  expireListing(10);
+  const gate = Promise.withResolvers<void>();
+  listGate = gate.promise;
+  await listForRun();
+  answer = "mismatch";
+  await expect(callWrite()).rejects.toThrow("header mismatch");
+  gate.resolve();
+  await Bun.sleep(20);
+
+  await listForRun();
+  expect(toolLists).toBe(3);
+});
+
+it("keeps a newer listing when an older refresh finishes after it", async () => {
+  await listForRun();
+  expireListing(10);
+  const gate = Promise.withResolvers<void>();
+  listGate = gate.promise;
+  await listForRun();
+  answer = "mismatch";
+  await expect(callWrite()).rejects.toThrow("header mismatch");
+  listGate = undefined;
+  listed = REGION;
+  expect(await listForRun()).toEqual([REGION]);
+  listed = WRITE;
+  gate.resolve();
+  await Bun.sleep(20);
+
+  expect(await listForRun()).toEqual([REGION]);
+  expect(toolLists).toBe(3);
+});
+
+function expireListing(minutes: number): void {
+  setSystemTime(Date.now() + minutes * 60_000);
+}
+
+async function listForRun(): Promise<McpTool[]> {
+  return await listMcpTools(mcpConnection(record, undefined), {
+    staleWhileRefreshing: true,
+  });
+}
 
 async function callWrite(
   definition: McpTool = WRITE,
