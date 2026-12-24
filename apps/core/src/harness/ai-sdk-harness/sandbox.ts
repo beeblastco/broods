@@ -2,6 +2,7 @@ import { createBroodsSandbox } from "@broods/ai-sdk-sandbox";
 import type { SandboxUsage } from "../sandbox/live-status.ts";
 import { createMicrovmHarnessDriver } from "../sandbox/microvm-harness-driver.ts";
 import type { SandboxExecutorConfig } from "../sandbox/types.ts";
+import { configScopedKey } from "../sandbox/utils.ts";
 import { createWorkdirHarnessDriver } from "../sandbox/workdir-harness-driver.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
 import {
@@ -72,6 +73,7 @@ function createMicrovmHarnessSandbox(
   const reservationKey = versionScopedReservationKey(
     options.reservationKey,
     options.type,
+    options.compute.controlPlane?.sandboxConfigId,
   );
   const compute = {
     ...options.compute,
@@ -109,6 +111,7 @@ function createWorkdirHarnessSandbox(
   const reservationKey = versionScopedReservationKey(
     options.reservationKey,
     options.type,
+    options.compute.controlPlane?.sandboxConfigId,
   );
   const compute = {
     ...options.compute,
@@ -133,10 +136,14 @@ function createWorkdirHarnessSandbox(
   };
 }
 
-// An adapter version bump reserves a fresh machine.
+// An adapter version bump reserves a fresh machine, and so does another sandbox config.
 function versionScopedReservationKey(
   reservationKey: string,
   type: AiSdkHarnessType,
+  sandboxConfigId: string | undefined,
 ): string {
-  return `${reservationKey}:${type}:${harnessAdapterVersion(type)}`;
+  return configScopedKey(
+    `${reservationKey}:${type}:${harnessAdapterVersion(type)}`,
+    sandboxConfigId,
+  );
 }

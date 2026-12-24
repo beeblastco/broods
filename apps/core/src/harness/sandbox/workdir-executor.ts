@@ -79,6 +79,7 @@ import {
   meterEphemeralSandbox,
   SandboxCapacityError,
   SandboxGoneError,
+  keyNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -219,7 +220,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           if (persistent)
             await this.#runLifecycle(
               sandbox,
-              sandboxReservationKey(request)!,
+              sandboxReservationKey(request, this.#config)!,
               mountRoot,
             );
           // The workdir API has no exec timeout, so the command carries its own.
@@ -439,7 +440,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const target = await releaseTarget("sandbox", key, request);
     if (!target) return;
@@ -447,7 +448,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     try {
       const sandbox = await this.#client.sandboxes.get(externalId);
       await deleteSaved(
-        { ...request, mountRoot: mountRoot },
+        { ...request, reservationKey: key, mountRoot: mountRoot },
         "sandbox",
         externalId,
         this.#config.controlPlane?.accountId,
@@ -467,7 +468,10 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
-    await revokeSandboxTokens(request.namespace ?? key, externalId);
+    await revokeSandboxTokens(
+      request.namespace ?? keyNamespace(key),
+      externalId,
+    );
     await deleteSandboxInstance(
       "sandbox",
       key,
@@ -484,7 +488,10 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     namespace?: string;
     reservationKey?: string;
   }): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   #requirePersistent(request: {
@@ -497,7 +504,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return sandboxReservationKey(request)!;
+    return sandboxReservationKey(request, this.#config)!;
   }
 
   #workspaceRoot(): string {
@@ -508,11 +515,11 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 
   // `mountRoot` is where the reservation's workspace is: the config's own root may have changed.
   #workDir(key: string, mountRoot = this.#workspaceRoot()): string {
-    return `${mountRoot}/${key}`;
+    return `${mountRoot}/${keyNamespace(key)}`;
   }
 
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
-    return `${mountRoot}/.fp-jobs/${key}`;
+    return `${mountRoot}/.fp-jobs/${keyNamespace(key)}`;
   }
 
   #createOptions(
@@ -554,7 +561,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async #reservedRecord(
     request: SandboxReservationRef,
   ): Promise<SandboxReservationRecord | null> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
 
     return key ? await getSandboxReservationRecord("sandbox", key) : null;
   }
@@ -588,7 +595,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         mountRoot: mountRoot,
       };
     }
-    const ns = sandboxReservationKey(request)!;
+    const ns = sandboxReservationKey(request, this.#config)!;
     const reserved = await getSandboxReservationRecord("sandbox", ns);
     const expired =
       reserved !== null &&
@@ -737,7 +744,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async #jobContext(
     request: SandboxJobRequest,
   ): Promise<{ sandbox: Sandbox; jobsDir: string }> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new Error(
         "job operations require a persistent sandbox reservation key",

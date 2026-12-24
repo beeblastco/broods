@@ -196,15 +196,19 @@ describe("agentSandboxReservation", () => {
       options: { reservationKey: "team-shared" },
     };
     expect(agentSandboxReservation(pinned, "acct_1", "ag_1", "sb_1")).toBe(
-      pinnedSandboxReservationKey("acct_1", "team-shared"),
+      pinnedSandboxReservationKey("acct_1", "sb_1", "team-shared"),
+    );
+    // The same key on another sandbox config names another machine.
+    expect(agentSandboxReservation(pinned, "acct_1", "ag_1", "sb_2")).not.toBe(
+      pinnedSandboxReservationKey("acct_1", "sb_1", "team-shared"),
     );
     // Registry lookups are not account-checked: raw text could name another account's machine.
     expect(agentSandboxReservation(pinned, "acct_1", "ag_1", "sb_1")).not.toBe(
       "team-shared",
     );
-    expect(pinnedSandboxReservationKey("acct_1", "team-shared")).not.toBe(
-      pinnedSandboxReservationKey("acct_2", "team-shared"),
-    );
+    expect(
+      pinnedSandboxReservationKey("acct_1", "sb_1", "team-shared"),
+    ).not.toBe(pinnedSandboxReservationKey("acct_2", "sb_1", "team-shared"));
     expect(
       agentSandboxReservation(
         { ...persistent, options: { reservationKey: "ag_1:sb_1" } },
@@ -798,7 +802,9 @@ describe("resolveAgentRuntime", () => {
       agentSandboxReservationKey("acct_1", "ag_1", "sb_1"),
     );
     expect(keyOf(bob)).not.toBe(keyOf(alice));
-    expect(keyOf(pinned)).toBe(pinnedSandboxReservationKey("acct_1", "team"));
+    expect(keyOf(pinned)).toBe(
+      pinnedSandboxReservationKey("acct_1", "sb_pinned", "team"),
+    );
   });
 
   it("resolves sandboxes by record name and reserves each on its own key", async () => {
@@ -887,7 +893,7 @@ describe("resolveAgentRuntime", () => {
     );
     // A pinned key names the machine on purpose; the registry only sees it account-scoped.
     expect(pinned.sandboxes[0]?.sandbox.options?.reservationKey).toBe(
-      pinnedSandboxReservationKey("acct_1", "team-shared"),
+      pinnedSandboxReservationKey("acct_1", "sb_pinned", "team-shared"),
     );
 
     const ephemeral = await resolveAgentRuntime(

@@ -30,9 +30,11 @@ On `lambda`, a reserved MicroVM counts against your account's allocated memory q
 
 ## Which machine you get
 
-A persistent sandbox reserves one machine per workspace that mounts it. A persistent sandbox the agent uses without a workspace reserves one machine per agent and sandbox. Pointing the agent at a different sandbox record gives it that record's machine.
+A persistent sandbox reserves one machine per workspace that mounts it. That machine belongs to the one sandbox record: another persistent sandbox on the same workspace gets its own, with its own network, image and `onCreate`, and both see the same workspace files. A persistent sandbox the agent uses without a workspace reserves one machine per agent and sandbox. Pointing the agent at a different sandbox record gives it that record's machine.
 
-Set `options.reservationKey` to choose the reservation yourself. Two sandboxes with the same key share one machine, which is how several agents deliberately work on one box. Keys are scoped to your account, so the same string on another account names a different machine.
+Set `options.reservationKey` to put every agent that uses this sandbox without a workspace on one machine, which is how several agents deliberately work on one box. Agents that mount the same workspace through the same sandbox share its machine without a key. A key belongs to its sandbox record: the same string on another sandbox or another account names a different machine.
+
+A reserved machine keeps the network it was made with. After you tighten `network` on the record, terminate its instances so the next call makes new ones. `cloudflare` and `worker` apply the network on every call.
 
 Only the workspace mount outlives the reservation. When a reservation ends, local disk is gone.
 
@@ -45,8 +47,8 @@ flowchart LR
   N --> R1[run] --> X[destroy]
   N -.->|provider full| FB[fallbackProvider]
   P -->|yes| K{reservation}
-  K -->|a workspace mounts it| K1[one machine per workspace]
-  K -->|options.reservationKey| K3[one machine per key]
+  K -->|a workspace mounts it| K1[one machine per sandbox and workspace]
+  K -->|options.reservationKey| K3[one machine per sandbox and key]
   K -->|neither| K2[one machine per agent and sandbox]
   K1 --> RES[(reserved machine)]
   K3 --> RES

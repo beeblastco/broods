@@ -19,7 +19,7 @@ import type {
   SandboxReleaseRequest,
   SandboxReservationRecord,
 } from "./types.ts";
-import { sandboxReservationKey, WorkspaceUnsavedError } from "./utils.ts";
+import { requestNamespace, WorkspaceUnsavedError } from "./utils.ts";
 
 // Past it a sandbox that cannot save is deleted, so nobody pays for one that never goes.
 const UNSAVED_GIVE_UP_MS = 60 * 60 * 1000;
@@ -31,7 +31,7 @@ const UNSAVED_GIVE_UP_MS = 60 * 60 * 1000;
  * running command is not stopped, and one that goes on refuses the delete as a conflict.
  */
 export async function deleteSaved(
-  request: SandboxReleaseRequest,
+  request: SandboxReleaseRequest & { reservationKey: string },
   provider: SandboxProvider,
   externalId: string,
   ownerId: string | undefined,
@@ -39,8 +39,8 @@ export async function deleteSaved(
   remove: () => Promise<void>,
   waits = false,
 ): Promise<void> {
-  const key = sandboxReservationKey(request);
-  if (request.discard || !key) return await remove();
+  const key = request.reservationKey;
+  if (request.discard) return await remove();
   await closeSandbox(
     externalId,
     async (): Promise<void> => {
@@ -108,7 +108,7 @@ async function drain(
   const [canShip, since] = await Promise.all([
     request.mountRoot === undefined ||
       mountCanShip(
-        request.namespace ?? key,
+        requestNamespace(request) ?? key,
         request.mountSub ?? externalId,
       ).catch(() => true),
     request.unsavedSince ?? markSandboxUnsaved(provider, key, externalId),
@@ -133,7 +133,7 @@ async function drain(
     });
   if (kept) throw kept;
   oweNotice(
-    request.namespace ?? key,
+    requestNamespace(request) ?? key,
     `its sandbox was deleted before everything was saved, and files moved aside are deleted with it: ${reason}`,
   );
 }

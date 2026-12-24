@@ -4,6 +4,7 @@ import type { Doc, Id } from "../../_generated/dataModel";
 import type { RolePrincipal } from "../../model/apiAuthorization";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import { byeolDisk, type ByeolDiskSummary } from "../../model/byeol";
+import { reservedBy } from "../../model/cliSyncResources";
 import { ClientError } from "../../model/clientError";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
 import {
@@ -216,12 +217,8 @@ async function deleteWorkspace(
       // Sandboxes first: Byeol refuses to delete a disk a mount still writes. One kept for
       // unsaved writes stops a delete that can be undone; a purge deletes those writes too.
       const namespace = await workspaceNamespace(accountId, existing._id);
-      await terminateReservedInstances(
-        ctx,
-        accountId,
-        (instance) =>
-          instance.reservationKey === namespace ||
-          instance.reservationKey.startsWith(`${namespace}/`),
+      await terminateReservedInstances(ctx, accountId, (instance) =>
+        reservedBy(instance, { namespace: namespace }),
       ).catch((error: unknown): void => {
         if (!purge) throw error;
       });

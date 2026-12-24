@@ -35,6 +35,7 @@ import {
   mergeSandboxEnv,
   parseExecResponse,
   requiredWorkspacePath,
+  requestNamespace,
   sandboxReservationKey,
 } from "./utils.ts";
 
@@ -65,7 +66,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     const reserved =
       this.#config.persistent === true && key !== undefined
         ? await reservePlatformSandbox(
@@ -96,7 +97,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
   async getInstanceInfo(
     request: SandboxReservationRef,
   ): Promise<SandboxInstanceInfo | null> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     const id = key ? await getSandboxExternalId("worker", key) : null;
     if (!id) return null;
     const response = await callPlatformWorker(
@@ -113,7 +114,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
   async release(request: SandboxReleaseRequest): Promise<void> {
     await releasePlatformSandbox(
       "worker",
-      this.#config.controlPlane?.accountId,
+      this.#config,
       request,
       async (id): Promise<void> => {
         await callPlatformWorker(
@@ -122,10 +123,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
           `/v1/sandboxes/${id}`,
           "DELETE",
         );
-        await revokeSandboxTokens(
-          request.namespace ?? sandboxReservationKey(request),
-          id,
-        );
+        await revokeSandboxTokens(requestNamespace(request), id);
       },
     );
   }

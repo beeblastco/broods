@@ -14,7 +14,7 @@ import type {
   SandboxJobCallback,
 } from "../sandbox/types.ts";
 import { tellNotice } from "../sandbox/byeol-session.ts";
-import { shellQuote } from "../sandbox/utils.ts";
+import { sandboxReservationKey, shellQuote } from "../sandbox/utils.ts";
 import {
   bashSandboxTarget,
   disallowedRuntimeCommand,
@@ -264,7 +264,10 @@ async function dispatchBackground(
     // Only the launch knows the machine; a job that reports before this settles unfenced.
     void bindAsyncToolResultSandbox(resultId, {
       provider: ws.sandbox.provider,
-      reservationKey: ws.namespace,
+      reservationKey: sandboxReservationKey(
+        { namespace: ws.namespace },
+        ws.sandbox,
+      )!,
       externalId: handle.externalId,
     }).catch((error: unknown) => {
       logWarn("Background job left unfenced: sandbox binding failed", {

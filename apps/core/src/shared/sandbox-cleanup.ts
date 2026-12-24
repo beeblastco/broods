@@ -18,7 +18,11 @@ import type {
   SandboxReleaseRequest,
   SandboxReleaseTarget,
 } from "../harness/sandbox/types.ts";
-import { WorkspaceUnsavedError } from "../harness/sandbox/utils.ts";
+import {
+  keyNamespace,
+  WorkspaceUnsavedError,
+} from "../harness/sandbox/utils.ts";
+import { runtime } from "./convex/runtime.ts";
 import { toErrorMessage } from "./errors.ts";
 import type {
   SandboxConfig,
@@ -36,11 +40,38 @@ const RELEASABLE_PROVIDERS: readonly SandboxProvider[] =
 // Convex's floor, under the sweep interval: the next sweep retries a failed teardown.
 const TEARDOWN_RETRY_SECONDS = 60;
 
+interface ReservationPage {
+  page: ReservedSandbox[];
+  cursor: string | null;
+  isDone: boolean;
+}
+
 interface ReleaseOutcome {
   externalId: string;
   /** For the row that keeps a machine which was not released. */
   mounts: ReservedMounts;
   released: boolean;
+}
+
+/** The key of every machine reserved for the account, or for one workspace namespace of it. */
+export async function accountReservationKeys(
+  accountId: string,
+  namespace?: string,
+): Promise<string[]> {
+  const keys = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const page: ReservationPage = await runtime.query(
+      "listAccountSandboxReservations",
+      { accountId: accountId, cursor: cursor },
+    );
+    for (const { reservationKey } of page.page)
+      if (!namespace || keyNamespace(reservationKey) === namespace)
+        keys.add(reservationKey);
+    cursor = page.isDone ? null : page.cursor;
+  } while (cursor !== null);
+
+  return [...keys];
 }
 
 // Takes the row first, a CAS on the listed id and deadline: a run that reconnected since then
@@ -200,7 +231,10 @@ async function keepForSweep(
       mounts,
     );
     if (!mounts.unsavedSince)
-      await revokeSandboxTokens(key, mounts.mountSub ?? externalId);
+      await revokeSandboxTokens(
+        keyNamespace(key),
+        mounts.mountSub ?? externalId,
+      );
   } catch (error) {
     logWarn("Unreleased sandbox left without a reservation", {
       provider: provider,
@@ -285,7 +319,7 @@ async function releaseOnProvider(
         ...request,
         ...mounts,
         accountId: accountId,
-        namespace: namespace,
+        reservationKey: namespace,
         expectedExternalId: target.externalId,
       });
 

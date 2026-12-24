@@ -5210,7 +5210,7 @@ describe("a persistent sandbox's scripts", () => {
   let host: ScriptHost;
   const keys = {
     agent: agentSandboxReservationKey("acct_1", "ag_1", "sb_1"),
-    pinned: pinnedSandboxReservationKey("acct_1", "team"),
+    pinned: pinnedSandboxReservationKey("acct_1", "sb_1", "team"),
     apply: normalizeFilesystemNamespace("apply:acct_1:st_1:lock"),
   };
   const executor = (provider: string): SandboxExecutor => {

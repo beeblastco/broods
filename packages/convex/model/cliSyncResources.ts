@@ -251,7 +251,8 @@ export function reservedBy(
 
   return (
     instance.reservationKey === holder.namespace ||
-    instance.reservationKey.startsWith(`${holder.namespace}/`)
+    instance.reservationKey.startsWith(`${holder.namespace}/`) ||
+    instance.reservationKey.startsWith(`${holder.namespace}@`)
   );
 }
 

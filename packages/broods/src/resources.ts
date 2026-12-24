@@ -108,7 +108,7 @@ export type ResourceInput<Name extends string, Config> = {
 } & Config;
 
 export type SandboxDefinitionOptions = Record<string, unknown> & {
-  /** The machine a `persistent` sandbox reconnects to; one key on two sandboxes shares it. */
+  /** Agents using this `persistent` sandbox without a workspace share a machine by this key. */
   reservationKey?: string;
   /** `custom` sandbox: its https server, with a bearer `token` and `env()` credential headers. */
   endpoint?: string;

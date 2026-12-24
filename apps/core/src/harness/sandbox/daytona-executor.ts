@@ -70,6 +70,7 @@ import {
   meterEphemeralSandbox,
   SandboxCapacityError,
   SandboxGoneError,
+  keyNamespace,
   sandboxReservationKey,
   truncateText,
   workspacePath,
@@ -135,7 +136,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           if (persistent)
             await this.#runLifecycle(
               sandbox,
-              this.#workDir(sandboxReservationKey(request)!, mountRoot),
+              this.#workDir(
+                sandboxReservationKey(request, this.#config)!,
+                mountRoot,
+              ),
               point,
             );
           const response = await sandbox.process.run(
@@ -280,7 +284,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const target = await releaseTarget("daytona", key, request);
     if (!target) return;
@@ -302,7 +306,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         // Refused here on wrong creds, before a command of the sandbox is stopped for it.
         await client.get(externalId);
         await deleteSaved(
-          { ...request, mountRoot: mountRoot },
+          { ...request, reservationKey: key, mountRoot: mountRoot },
           "daytona",
           externalId,
           this.#config.controlPlane?.accountId,
@@ -322,7 +326,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         // Only a gone sandbox is forgotten; wrong creds throw so the caller tries its next config.
         if (!isSandboxGoneError(err) && !isV0Gone(err)) throw err;
       }
-      await revokeSandboxTokens(request.namespace ?? key, externalId);
+      await revokeSandboxTokens(
+        request.namespace ?? keyNamespace(key),
+        externalId,
+      );
     }
     await deleteSandboxInstance(
       "daytona",
@@ -373,7 +380,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     namespace?: string;
     reservationKey?: string;
   }): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   #requirePersistent(request: {
@@ -386,7 +396,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return sandboxReservationKey(request)!;
+    return sandboxReservationKey(request, this.#config)!;
   }
 
   #workspaceRoot(): string {
@@ -400,12 +410,12 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
   // `mountRoot` is where the reservation's workspace is: the config's own root may have changed.
   #workDir(key: string, mountRoot = this.#workspaceRoot()): string {
-    return `${mountRoot}/${key}`;
+    return `${mountRoot}/${keyNamespace(key)}`;
   }
 
   // Beside the workspace mount, not under it: the markers stay on the stop-persistent disk.
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
-    return `${mountRoot}/.fp-jobs/${key}`;
+    return `${mountRoot}/.fp-jobs/${keyNamespace(key)}`;
   }
 
   async #acquire(
@@ -421,7 +431,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
 
       return { sandbox: sandbox, mountRoot: configured };
     }
-    const ns = sandboxReservationKey(request)!;
+    const ns = sandboxReservationKey(request, this.#config)!;
     const reserved = await getSandboxReservationRecord("daytona", ns);
     if (reserved) {
       const { externalId } = reserved;
@@ -453,7 +463,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       } catch (error) {
         // Recreate only when really gone: a transient error would orphan the live sandbox.
         if (!isSandboxGoneError(error)) throw error;
-        await revokeSandboxTokens(request.namespace ?? ns, externalId);
+        await revokeSandboxTokens(
+          request.namespace ?? keyNamespace(ns),
+          externalId,
+        );
         await deleteSandboxInstance(
           "daytona",
           ns,
@@ -553,7 +566,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   async #reserved(
     request: SandboxReservationRef,
   ): Promise<{ sandbox: Sandbox; jobsDir: string; mountRoot?: string }> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new ClientError("a persistent sandbox reservation key is required");
     const reserved = await getSandboxReservationRecord("daytona", key);

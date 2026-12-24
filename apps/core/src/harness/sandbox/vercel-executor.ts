@@ -68,6 +68,7 @@ import {
   mergeSandboxEnv,
   meterEphemeralSandbox,
   sandboxNamePrefix,
+  keyNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -119,7 +120,9 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       return await inSandbox(
         sandbox.name,
         async () => {
-          const key = persistent ? sandboxReservationKey(request) : undefined;
+          const key = persistent
+            ? sandboxReservationKey(request, this.#config)
+            : undefined;
           if (key) await this.#keepAlive(sandbox, request.timeoutSeconds);
           const mount = await mountWorkspace(
             sessions,
@@ -258,7 +261,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const target = await releaseTarget("vercel", key, request);
     if (!target) return;
@@ -274,7 +277,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
         });
       const sandbox = await stored();
       await deleteSaved(
-        { ...request, mountRoot: mountRoot },
+        { ...request, reservationKey: key, mountRoot: mountRoot },
         "vercel",
         name,
         this.#config.controlPlane?.accountId,
@@ -292,7 +295,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
-    await revokeSandboxTokens(request.namespace ?? key, name);
+    await revokeSandboxTokens(request.namespace ?? keyNamespace(key), name);
     await deleteSandboxInstance(
       "vercel",
       key,
@@ -355,7 +358,10 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     namespace?: string;
     reservationKey?: string;
   }): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   #requirePersistent(request: {
@@ -368,7 +374,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return sandboxReservationKey(request)!;
+    return sandboxReservationKey(request, this.#config)!;
   }
 
   #workspaceRoot(): string {
@@ -382,12 +388,12 @@ export class VercelSandboxExecutor implements SandboxExecutor {
 
   // `mountRoot` is where the reservation's workspace is: the config's own root may have changed.
   #workDir(key: string, mountRoot = this.#workspaceRoot()): string {
-    return `${mountRoot}/${key}`;
+    return `${mountRoot}/${keyNamespace(key)}`;
   }
 
   // Off the workspace mount: a marker in it would skip a new sandbox's onCreate.
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
-    return `${mountRoot}/.fp-jobs/${key}`;
+    return `${mountRoot}/.fp-jobs/${keyNamespace(key)}`;
   }
 
   async #acquire(request: SandboxRunRequest): Promise<VercelReservation> {
@@ -417,7 +423,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       };
     }
 
-    const key = sandboxReservationKey(request)!;
+    const key = sandboxReservationKey(request, this.#config)!;
     const reserved = await getSandboxReservationRecord("vercel", key);
     if (reserved) {
       const storedName = reserved.externalId;
@@ -524,7 +530,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   async #reserved(
     request: SandboxReservationRef,
   ): Promise<VercelReservation & { jobsDir: string }> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new ClientError("a persistent sandbox reservation key is required");
     const reserved = await getSandboxReservationRecord("vercel", key);

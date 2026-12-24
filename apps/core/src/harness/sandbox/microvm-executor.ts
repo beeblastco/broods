@@ -111,6 +111,8 @@ import {
   parseExecResponse,
   SandboxCapacityError,
   SandboxGoneError,
+  keyNamespace,
+  requestNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -409,7 +411,9 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       );
     };
     const reach: SandboxRunRequest = {
-      ...this.#harnessRequest(sandboxReservationKey(request) ?? ""),
+      ...this.#harnessRequest(
+        sandboxReservationKey(request, this.#config) ?? "",
+      ),
       reservationKey: request.reservationKey,
       namespace: request.namespace,
       workspaceRoot: request.workspaceRoot,
@@ -425,7 +429,9 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         });
       } catch (error) {
         if (!(error instanceof MicrovmNotReadyError)) throw error;
-        reservedEndpoints.delete(sandboxReservationKey(request) ?? "");
+        reservedEndpoints.delete(
+          sandboxReservationKey(request, this.#config) ?? "",
+        );
       }
     }
     const acquired = await this.#acquire(reach);
@@ -624,7 +630,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   async snapshot(
     request: SandboxReservationRef,
   ): Promise<SandboxSnapshotResult> {
-    const key = sandboxReservationKey(request) ?? "";
+    const key = sandboxReservationKey(request, this.#config) ?? "";
     const reserved = await getSandboxReservationRecord(PROVIDER, key);
     if (!reserved) {
       throw new ClientError(
@@ -759,7 +765,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const target = await releaseTarget(PROVIDER, key, request);
     reservedEndpoints.delete(key);
@@ -768,7 +774,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     const { externalId: microvmId, ...mounts } = target;
     const { mountSub } = mounts;
     await deleteSaved(
-      { ...request, ...mounts },
+      { ...request, ...mounts, reservationKey: key },
       PROVIDER,
       microvmId,
       this.#config.controlPlane?.accountId,
@@ -779,7 +785,11 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       },
     );
     // Last: the image's /terminate hook may still ship for longer than Byeol then allows.
-    if (mountSub) await revokeSandboxTokens(request.namespace ?? key, mountSub);
+    if (mountSub)
+      await revokeSandboxTokens(
+        request.namespace ?? keyNamespace(key),
+        mountSub,
+      );
     await deleteSandboxInstance(
       PROVIDER,
       key,
@@ -833,17 +843,20 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   #persistent(request: SandboxReservationRef): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   async #reservedId(request: SandboxReservationRef): Promise<string | null> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
 
     return key ? getSandboxExternalId(PROVIDER, key) : null;
   }
 
   #requirePersistent(request: SandboxReservationRef): string {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (this.#config.persistent !== true || !key) {
       throw new Error(
         "background jobs require a persistent lambda (MicroVM) sandbox reservation key",
@@ -868,7 +881,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   ): string {
     return mountRoot
       ? `${mountRoot}/${localNamespace(request)}`
-      : `${this.#workspaceRoot()}/${sandboxReservationKey(request)}`;
+      : `${this.#workspaceRoot()}/${requestNamespace(request)}`;
   }
 
   #harnessRequest(
@@ -890,11 +903,11 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
-    return `${mountRoot}/.fp-jobs/${key}`;
+    return `${mountRoot}/.fp-jobs/${keyNamespace(key)}`;
   }
 
   #cachedTarget(request: SandboxReservationRef): MicrovmTarget | null {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     const cached = key ? reservedEndpoints.get(key) : undefined;
     if (!cached || cached.expiresAt <= Date.now()) return null;
     if (cached.image !== this.#imageName()) {
@@ -936,7 +949,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         mountSub: created.mountSub,
       };
     }
-    const key = sandboxReservationKey(request)!;
+    const key = sandboxReservationKey(request, this.#config)!;
     const reserved = await getSandboxReservationRecord(PROVIDER, key);
     // A VM takes a workspace only at its start.
     if (reserved && request.namespace && !reserved.mountSub) {
@@ -985,7 +998,10 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         ).catch(() => {});
         if (reserved.mountSub)
           waitUntil(
-            revokeSandboxTokens(request.namespace ?? key, reserved.mountSub),
+            revokeSandboxTokens(
+              request.namespace ?? keyNamespace(key),
+              reserved.mountSub,
+            ),
           );
       }
     }
@@ -1124,7 +1140,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     void queueMirrorUpsert({
       controlPlane: this.#config.controlPlane,
       provider: PROVIDER,
-      reservationKey: sandboxReservationKey(request) ?? target.microvmId,
+      reservationKey:
+        sandboxReservationKey(request, this.#config) ?? target.microvmId,
       externalId: target.microvmId,
       metadata: request.metadata,
       options: { specs: configuredSandboxSpecs(this.#config) },
@@ -1144,7 +1161,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       );
     } catch (error) {
       if (!(error instanceof MicrovmNotReadyError)) throw error;
-      const key = sandboxReservationKey(request);
+      const key = sandboxReservationKey(request, this.#config);
       if (key) reservedEndpoints.delete(key);
 
       return null;
@@ -1625,7 +1642,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   #markMountTokenFresh(request: SandboxRunRequest): void {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (key) markMountTokenFresh(key);
   }
 
@@ -1705,7 +1722,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     target: MicrovmTarget,
   ): Promise<void> {
     if (!request.namespace) return;
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const refreshed = mountTokenRefreshes.get(key);
     if (refreshed && refreshed.expiresAt > Date.now()) return;
@@ -1779,7 +1796,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   async #jobContext(
     request: SandboxJobRequest,
   ): Promise<{ microvmId: string; endpoint: string; jobsDir: string }> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new Error(
         "job operations require a persistent sandbox reservation key",
@@ -2081,10 +2098,9 @@ function s3Location(
   return bucket && key ? { bucket: bucket, key: key } : undefined;
 }
 
-// One folder deep for an isolated workspace too. A reservation for a workspace has its namespace
-// as its key.
+// One folder deep for an isolated workspace too.
 function localNamespace(request: SandboxReservationRef): string {
-  const namespace = request.namespace ?? sandboxReservationKey(request) ?? "";
+  const namespace = requestNamespace(request) ?? "";
 
   return namespace.split("/")[0] ?? namespace;
 }

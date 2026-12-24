@@ -123,12 +123,12 @@ sequenceDiagram
 
 ## Reservations
 
-A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine.
+A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine. Every key names its sandbox config: one machine never serves two configs, which may differ in network, image or credentials. A workspace's key is `<namespace>@<sandboxConfigId>` (`configScopedKey`), and `keyNamespace` reads the namespace back for the mount folder, the job markers and the Byeol disk, so paths do not depend on the config.
 
 ```mermaid
 flowchart TD
   CFG["agent sandbox, persistent: true"] --> AR["agentSandboxReservation()"]
-  AR -->|"options.reservationKey set"| PIN["pinnedSandboxReservationKey()<br/>accountId:pinned:key"]
+  AR -->|"options.reservationKey set"| PIN["pinnedSandboxReservationKey()<br/>accountId:sandboxId:pinned:key"]
   AR -->|"unset"| AGT["agentSandboxReservationKey()<br/>accountId:agentId:sandboxId"]
   PIN --> OPT["options.reservationKey"]
   AGT --> OPT
@@ -137,7 +137,7 @@ flowchart TD
   HAS -->|"no"| RK["request.reservationKey"]
   OPT --> RK
   MCPR["lambda MCP row"] -->|"same target as bash"| HAS
-  NSK --> KEY["sandboxReservationKey()<br/>reservationKey, else namespace"]
+  NSK --> KEY["sandboxReservationKey()<br/>reservationKey, else namespace@sandboxConfigId"]
   RK --> KEY
   KEY --> REG[("sandboxReservations<br/>provider and key")]
 ```
@@ -336,7 +336,7 @@ stateDiagram-v2
   failed --> stored: saved history holds it, or a run that saves none read it
 ```
 
-- `lambda`, workdir, Daytona and Vercel keep markers under `<workspace root>/.fp-jobs/<reservation key>`, at most 10 running (`MAX_CONCURRENT_BACKGROUND_JOBS`). E2B uses its native `background: true` command, so it has callback delivery but no logs or stop.
+- `lambda`, workdir, Daytona and Vercel keep markers under `<workspace root>/.fp-jobs/<namespace or key>`, at most 10 running (`MAX_CONCURRENT_BACKGROUND_JOBS`). E2B uses its native `background: true` command, so it has callback delivery but no logs or stop.
 - A MicroVM resume keeps the boot id, so a resumed job still reads as running. A recreate or scale-to-zero changes it, so the job reads as failed.
 - The callback runs the image's `python3` and needs egress to `PUBLIC_BASE_URL`. Without it the job still runs and polling still works. Idle scale-down never pauses a sandbox with a running job.
 
@@ -444,7 +444,7 @@ The capture script is `microvm-snapshot.ts`. It unmounts nothing: the VM and its
 
 ### Isolation levels
 
-A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNamespace` in `src/shared/workspaces.ts`). The full namespace is the reservation key and names the Byeol disk (`byeolDiskId`), so each level is its own VM, disk and token.
+A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNamespace` in `src/shared/workspaces.ts`). The full namespace names the Byeol disk (`byeolDiskId`) and, with the sandbox config, the reservation, so each level is its own VM, disk and token.
 
 | Level          | Namespace                             | Who shares it                                   |
 | -------------- | ------------------------------------- | ----------------------------------------------- |
@@ -664,7 +664,7 @@ flowchart TD
 ```
 
 - The key is stored on `runtimeHarnessSessions`, so a conversation resumes on the machine it started on. A session ending on a shared machine neither suspends nor deletes it.
-- Claude Code, Codex, Deep Agents and OpenCode keep the conversation on the machine (each CLI's own session store), and the checkpoint holds only its id. When the machine is released, or an adapter version bump moves the conversation to a new one, the next turn starts a fresh session.
+- Claude Code, Codex, Deep Agents and OpenCode keep the conversation on the machine (each CLI's own session store), and the checkpoint holds only its id. When the machine is released, or an adapter version bump or another sandbox config moves the conversation to a new one, the next turn starts a fresh session.
 - Pi keeps its conversation in Convex: Pi appends each session entry through `sessionStorage` (`adapters/pi.ts`), the Broods `Session` holds the entries until `saveHarnessSession`, and the checkpoint holds only the leaf entry id and the last entry sequence. A turn usually costs one save and one paged read whatever the history length; a turn over one transaction's budget (4 MiB or 100 entries) stages the rest in `appendHarnessSessionEntries` first. When Pi's machine is released, `openAiSdkHarnessSession` resumes the same session on a fresh machine and logs it; the other adapters start a fresh session. An entry over 512 KiB is stored with every image swapped for `[attachment not retained]` and every long string truncated, in one pass.
 - Neither provider streams processes, so `harness-shell-process.ts` runs the adapter detached and file-spooled; short shell calls poll its output in 180 KiB chunks every 25 ms.
 - Core holds a whole file in memory for each harness file read, so a read of a file over 25 MiB (a symlink counts as the file it points to) fails with `SandboxFileTooLargeError` before its bytes reach core; the harness reads a part of it with a shell command instead.

@@ -283,14 +283,14 @@ async function seedStage(tt: T): Promise<Seeded> {
       createdAt: now,
       lastUsedAt: now,
     });
-    // A workspace reservation is keyed by its namespace, not by its config.
+    // A workspace reservation is keyed by its namespace, or a folder of it, and its config.
     const namespace = await workspaceNamespace(account._id, workspaceId);
     await ctx.db.insert("sandboxInstances", {
       accountId: account._id,
       projectId: project._id,
       stageId: stage._id,
       provider: "sandbox",
-      reservationKey: `${namespace}/manual`,
+      reservationKey: `${namespace}@${manualId}`,
       sandboxConfigId: manualId,
       externalId: "sbx_ws",
       name: "ws",

@@ -124,7 +124,10 @@ import {
   scopedDirectEventId,
 } from "../shared/runtime-keys.ts";
 import { deleteLegacyFiles } from "../shared/legacy-import.ts";
-import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
+import {
+  accountReservationKeys,
+  releaseReservedSandboxes,
+} from "../shared/sandbox-cleanup.ts";
 import { createMessengerChannel } from "../shared/messenger-channel.ts";
 import { createSlackChannel } from "../shared/slack-channel.ts";
 import type { AgentDeploymentScope } from "../shared/storage.ts";
@@ -1807,7 +1810,7 @@ async function cleanupChannelPartitions(options: {
     );
     reservedSandboxesReleased += await releaseReservedSandboxes(
       options.accountId,
-      [namespace],
+      await accountReservationKeys(options.accountId, namespace),
     );
     // A plain disk's files are objects in the customer's bucket: delete them, then the disk. A
     // purge, as a conversation that opens again gets an empty disk and not one in the trash.

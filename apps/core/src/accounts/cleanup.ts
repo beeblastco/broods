@@ -3,7 +3,6 @@ import {
   revokeByeolWorkspaces,
 } from "@broods/convex/model/byeol";
 import { ClientError } from "@broods/convex/model/clientError";
-import type { ReservedSandbox } from "../harness/sandbox/types.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";
 import type { WorkspaceConfigRecord } from "../shared/domain/workspace-config.ts";
@@ -11,7 +10,10 @@ import { optionalEnv, requireEnv } from "../shared/env.ts";
 import { attachmentStorePrefix } from "../shared/media-ticket.ts";
 import { deleteLegacyFiles } from "../shared/legacy-import.ts";
 import { deleteS3Prefix } from "../shared/s3.ts";
-import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
+import {
+  accountReservationKeys,
+  releaseReservedSandboxes,
+} from "../shared/sandbox-cleanup.ts";
 import { skillsBucketName } from "../shared/skills.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logWarn } from "../shared/log.ts";
@@ -30,12 +32,6 @@ export interface AccountCleanupSummary {
   sandboxReservationDeleted: number;
   filesystemObjectsDeleted: number;
   reservedSandboxesReleased: number;
-}
-
-interface SandboxReservationPage {
-  page: ReservedSandbox[];
-  cursor: string | null;
-  isDone: boolean;
 }
 
 export async function deleteAccountAttachments(
@@ -65,19 +61,9 @@ export async function deleteAccountRuntimeData(
     account.accountId,
   );
   // Stored keys, read before the cascade: keys derived from configs miss isolated and harness ones.
-  const reservationKeys = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const page: SandboxReservationPage = await runtime.query(
-      "listAccountSandboxReservations",
-      { accountId: account.accountId, cursor: cursor },
-    );
-    for (const row of page.page) reservationKeys.add(row.reservationKey);
-    cursor = page.isDone ? null : page.cursor;
-  } while (cursor !== null);
   const reservedSandboxesReleased = await releaseReservedSandboxes(
     account.accountId,
-    [...reservationKeys],
+    await accountReservationKeys(account.accountId),
   );
   const [runtimeDeleted, filesystemObjectsDeleted] = await Promise.all([
     deleteConvexRuntimeRows(account.accountId),

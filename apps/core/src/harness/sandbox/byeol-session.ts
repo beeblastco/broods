@@ -11,7 +11,7 @@ import type {
   SandboxReservationRef,
   SandboxRunRequest,
 } from "./types.ts";
-import { sandboxReservationKey, shellQuote } from "./utils.ts";
+import { requestNamespace, shellQuote } from "./utils.ts";
 
 /** Exit code of a `byeol session` whose writes are gone: trying again saves nothing. */
 export const WRITES_LOST_EXIT = 3;
@@ -273,9 +273,7 @@ export function workspacePoint(
 ): string | undefined {
   return mountRoot === undefined
     ? undefined
-    : shellQuote(
-        `${mountRoot}/${request.namespace ?? sandboxReservationKey(request)}`,
-      );
+    : shellQuote(`${mountRoot}/${requestNamespace(request)}`);
 }
 
 /** The newest notice of `mount` a reader got. */

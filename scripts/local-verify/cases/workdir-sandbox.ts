@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { configScopedKey } from "../../../apps/core/src/harness/sandbox/utils.ts";
 import {
   agentSandboxReservationKey,
   isolatedWorkspaceNamespace,
@@ -98,13 +99,17 @@ async function withWorkspace(
     },
   });
   const { accountId } = await context.account.getAccount();
-  const key = isolatedWorkspaceNamespace(
+  const folder = isolatedWorkspaceNamespace(
     await workspaceNamespace(accountId, workspaceId),
     undefined,
   );
-  const act = action(context, sandbox.sandboxId, key);
+  const act = action(
+    context,
+    sandbox.sandboxId,
+    configScopedKey(folder, sandbox.sandboxId),
+  );
   const saved = (path: string): Promise<string | null> =>
-    adminClient(context.byeol).read(key, path);
+    adminClient(context.byeol).read(folder, path);
   await bash(context, agentId, { command: "echo from-the-agent > a.txt" });
   await bash(context, agentId, {
     command: "echo from-a-job > job.txt",
@@ -118,8 +123,42 @@ async function withWorkspace(
   assertStep(
     "with a workspace the agent, its job, its hook and exec all run in the workspace",
     job === "from-a-job\n" &&
-      listed.includes(`${root}/${key}\\nfrom-the-agent\\n${root}/${key}`),
+      listed.includes(`${root}/${folder}\\nfrom-the-agent\\n${root}/${folder}`),
     JSON.stringify({ job: job, listed: listed, ran: host.ran }),
+  );
+
+  const shut = await context.account.createSandbox({
+    name: `${name}-shut`,
+    config: {
+      ...sandboxConfig(join(host.root, "shut")),
+      network: { mode: "deny-all" },
+    },
+  });
+  const other = await context.account.createAgent({
+    name: `${name}-shut`,
+    config: {
+      ...context.fakeModel,
+      sandboxes: [shut.sandboxId],
+      workspaces: [{ name: "shared", workspaceId: workspaceId }],
+    },
+  });
+  const machines = states(host).length;
+  await bash(context, other.agentId, { command: "cat a.txt > b.txt" });
+  const actOnShut = action(
+    context,
+    shut.sandboxId,
+    configScopedKey(folder, shut.sandboxId),
+  );
+  const seen = await actOnShut("exec", { code: "cat b.txt" });
+  const crossed = await act("exec", { code: "cat b.txt" });
+  const shutEnded = await actOnShut("terminate");
+  assertStep(
+    "a second persistent sandbox on the workspace gets a machine of its own, with the same files",
+    states(host).length === machines + 1 &&
+      seen.includes("from-the-agent") &&
+      crossed.includes("from-the-agent") &&
+      shutEnded.startsWith("200"),
+    JSON.stringify({ seen: seen, crossed: crossed, states: states(host) }),
   );
 
   // The sandbox keeps the folder it was made with, wherever a changed config would look.
@@ -136,12 +175,12 @@ async function withWorkspace(
     "after its config's workspaceRoot changed, a snapshot and a release still save and take down the mount it has",
     captured.startsWith("200") &&
       unmounted.startsWith("500") &&
-      mount === `${root}/${key}` &&
+      mount === `${root}/${folder}` &&
       ended.startsWith("200") &&
       mountsUnder(host.root).length === 0 &&
       (await saved("late.txt")) === "late\n" &&
       (await saved("last.txt")) === "last\n" &&
-      states(host).join() === "deleted,deleted",
+      states(host).join() === "deleted,deleted,deleted",
     JSON.stringify({
       captured: captured,
       unmounted: unmounted,
@@ -174,9 +213,12 @@ async function withoutByeol(
   const act = action(
     context,
     sandbox.sandboxId,
-    isolatedWorkspaceNamespace(
-      await workspaceNamespace(accountId, workspaceId),
-      undefined,
+    configScopedKey(
+      isolatedWorkspaceNamespace(
+        await workspaceNamespace(accountId, workspaceId),
+        undefined,
+      ),
+      sandbox.sandboxId,
     ),
   );
   host.withoutByeol = true;
