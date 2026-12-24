@@ -91,7 +91,10 @@ test("self-hosted, the operator's setting caps a disk and no plan does", async (
 test("forking needs the right to create a workspace in the source's stage", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);
-  const write = { effect: "allow" as const, actions: ["workspaces:write"] };
+  const write = {
+    effect: "allow" as const,
+    actions: ["workspaces:read", "workspaces:write"],
+  };
   const forkAs = async (
     rules: Record<string, unknown>[],
     stageId?: Id<"stages">,
@@ -119,6 +122,46 @@ test("forking needs the right to create a workspace in the source's stage", asyn
       { ...write, resources: { resourceIds: [seeded.workspaceId] } },
     ]),
   ).toBe(403);
+  // The fork holds the source's files, so a source it may not read is not copied out.
+  expect(
+    await forkAs([
+      write,
+      {
+        effect: "deny",
+        actions: ["workspaces:read"],
+        resources: { resourceIds: [seeded.workspaceId] },
+      },
+    ]),
+  ).toBe(403);
+});
+
+test("a download link needs read and write, an upload link only write", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const linkAs = async (
+    link: string,
+    actions: PolicyDocument["rules"][number]["actions"],
+  ): Promise<number> => {
+    const bearer = await roleSession(
+      t,
+      seeded,
+      {
+        version: 1,
+        rules: [{ id: "r", effect: "allow", actions: actions }],
+      },
+      undefined,
+    );
+    const path = `/v1/workspaces/${seeded.workspaceId}/${link}`;
+
+    return (await call(t, "POST", path, { path: "kept.txt" }, bearer)).status;
+  };
+
+  expect(await linkAs("download-links", ["workspaces:write"])).toBe(403);
+  expect(await linkAs("download-links", ["workspaces:read"])).toBe(403);
+  expect(
+    await linkAs("download-links", ["workspaces:read", "workspaces:write"]),
+  ).toBe(200);
+  expect(await linkAs("upload-links", ["workspaces:write"])).toBe(200);
 });
 
 test("an isolated folder's checkpoints are listed, compared and restored with folder", async () => {

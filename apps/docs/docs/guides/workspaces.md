@@ -361,6 +361,8 @@ It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to th
 
 A file `PUT`, `POST` or an upload link makes is writable by every sandbox user (mode 0666) unless you send a `mode`, and a file that exists keeps its mode. A write into an isolated agent's or user's folder (`agent/fs-…`) that does not exist yet answers 404: its first run makes it.
 
+A role or scoped key with only `workspaces:write` puts files in and makes upload links, but gets nothing that reads: a download link, a fork and a mount token need `workspaces:read` as well. One that had only write and made those until now must be given read.
+
 A write that names an old version in `If-Match` answers 409, and so does one past the workspace's storage limit, with "The workspace is full": what was there stays, and deleting files makes room.
 
 `GET /v1/workspaces/{id}/files` takes `prefix`, `delimiter=/` for one level, `limit` and `cursor` to page through a large workspace, and `DELETE` with `paths` deletes up to 2,000 in one call, one result per path.
@@ -396,6 +398,7 @@ broods workspace token revoke notes <token-id>
 
 - A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
 - A token outlives the login or role that made it: removing that person, role or key does not end it. It works until it expires, you revoke it, or the workspace is deleted.
+- A role or scoped key needs `workspaces:read` to mint a read-only token, and `workspaces:write` too for one that writes. To revoke one it needs `workspaces:write`.
 - A read-only token mounts read-only: Byeol answers `EROFS` to a write.
 - Revoking ends its mounts within seconds and refuses it from then on; a token listed as revoked no longer works. A CLI login lent to an agent can list tokens but not make or revoke one. `broods workspace mount` revokes its own token when the mount stops.
 
@@ -410,7 +413,7 @@ broods workspace checkpoint restore docs before-refactor --yes
 broods workspace fork docs before-refactor docs-experiment
 ```
 
-`changes` prints each file added (A), changed (M), deleted (D) or renamed (R, old path first) since the checkpoint. `restore` checkpoints the files as they are now, as `before-restore-<UTC time>-<random>`, in the same step, so a restore can be undone too. If a restore fails without a clear answer, the error says it may have happened and names that checkpoint. `fork` makes a new workspace in the same project and stage with the same config, whose files start as the checkpoint holds them; the two then change apart. A role or scoped key needs the right to create workspaces there, not only to write this one. Without a name it is `<workspace>-<checkpoint>`.
+`changes` prints each file added (A), changed (M), deleted (D) or renamed (R, old path first) since the checkpoint. `restore` checkpoints the files as they are now, as `before-restore-<UTC time>-<random>`, in the same step, so a restore can be undone too. If a restore fails without a clear answer, the error says it may have happened and names that checkpoint. `fork` makes a new workspace in the same project and stage with the same config, whose files start as the checkpoint holds them; the two then change apart. A role or scoped key needs `workspaces:read` and `workspaces:write` on this workspace, and the right to create workspaces there. Without a name it is `<workspace>-<checkpoint>`.
 
 | Where     | How                                                                                                                                                                   |
 | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

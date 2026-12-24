@@ -68,6 +68,35 @@ it("a login lent to the agent still lists mount tokens", async (): Promise<void>
   expect((await send("GET", "")).status).toBe(200);
 });
 
+it.each([
+  [["workspaces:write"], undefined, 403],
+  [["workspaces:write"], true, 403],
+  [["workspaces:read"], undefined, 403],
+  [["workspaces:read"], true, 201],
+  [["workspaces:read", "workspaces:write"], undefined, 201],
+] as const)(
+  "a role with %p mints with readOnly %p: %i",
+  async (actions, readOnly, status): Promise<void> => {
+    process.env.BYEOL_PUBLIC_MOUNT_ADDRESS = "tls://mount.example.com:9000";
+    process.env.BYEOL_TOKEN_SECRET = "stage-secret";
+    spyOn(getStorage().roleSessions, "resolveByTokenHash").mockResolvedValue({
+      accountId: ACCOUNT.accountId,
+      roleId: "role_1",
+      policy: {
+        version: 1,
+        rules: [{ id: "r", effect: "allow", actions: [...actions] }],
+      },
+    });
+
+    const response = await send("POST", "", "bsts_session", {
+      readOnly: readOnly,
+    });
+
+    expect(response.status).toBe(status);
+    expect(calls.includes("workspace/mountTokens:create")).toBe(status === 201);
+  },
+);
+
 it("a mount token is marked revoked only after Byeol refused it", async (): Promise<void> => {
   expect((await send("DELETE", "/tok_1")).status).toBe(200);
   expect(calls).toEqual([
@@ -120,12 +149,17 @@ function convexValue(path: string): unknown {
   }
 }
 
-function send(method: string, path: string): Promise<Response> {
+function send(
+  method: string,
+  path: string,
+  bearer: string = "bcli_login",
+  input: Record<string, unknown> = {},
+): Promise<Response> {
   return handleMountTokensRequest(
     new Request(`https://core.test/v1/workspaces/ws_1/mount-tokens${path}`, {
       method: method,
-      headers: { Authorization: "Bearer bcli_login" },
+      headers: { Authorization: `Bearer ${bearer}` },
     }),
-    method === "POST" ? "{}" : "",
+    method === "POST" ? JSON.stringify(input) : "",
   );
 }

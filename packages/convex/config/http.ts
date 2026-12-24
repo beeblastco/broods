@@ -102,6 +102,11 @@ type ConfigRoute =
 
 type ResourceRoute = Exclude<ConfigRoute, { kind: "roles" | "machines" }>;
 
+interface NeededRight {
+  method: string;
+  resource: ApiResource;
+}
+
 export const handle = httpAction(async (ctx, req): Promise<Response> =>
   withRequestId(
     await handleConfigRequest(ctx, req),
@@ -240,19 +245,15 @@ async function routeAccess(
     return { denial: null, readsPolicyReferences: true };
   }
   const resource = apiResourceForRoute(route);
-  // A fork writes its source's id but also makes a workspace beside it, which has no id yet.
-  const creates: ApiResource | null =
-    route.kind === "workspaceCheckpoints" && route.leaf === "fork"
-      ? { type: "workspaces" }
-      : null;
+  const needs = neededRights(route, method, resource);
   if (auth.kind === "member") {
     const { policies } = auth;
     const scope = await resourceStageScope(ctx, accountId, resource);
 
     return {
-      denial:
-        memberDenial(policies, method, resource, scope) ??
-        (creates && memberDenial(policies, method, creates, scope)),
+      denial: firstDenial(needs, (need) =>
+        memberDenial(policies, need.method, need.resource, scope),
+      ),
       role: memberRolePrincipal(
         accountId,
         auth.cliLogin.authId,
@@ -272,14 +273,39 @@ async function routeAccess(
     : null;
 
   return {
-    denial:
-      roleDenial(principal, method, { ...resource, ...scope }) ??
-      (creates && roleDenial(principal, method, { ...creates, ...scope })),
+    denial: firstDenial(needs, (need) =>
+      roleDenial(principal, need.method, { ...need.resource, ...scope }),
+    ),
     role: auth.role,
     readsPolicyReferences:
       roleDenial(principal, "GET", { type: "agents" }) === null &&
       roleDenial(principal, "GET", { type: "channels" }) === null,
   };
+}
+
+// A fork also makes a workspace beside its source, which has no id yet. It and a download link
+// hand out what the source holds, so they need the read right as well.
+function neededRights(
+  route: ResourceRoute,
+  method: string,
+  resource: ApiResource,
+): NeededRight[] {
+  const own = { method: method, resource: resource };
+  const reads = { method: "GET", resource: resource };
+  if (route.kind === "workspaceCheckpoints" && route.leaf === "fork") {
+    return [own, reads, { method: method, resource: { type: "workspaces" } }];
+  }
+
+  return route.kind === "workspaceLinks" && route.link === "download"
+    ? [own, reads]
+    : [own];
+}
+
+function firstDenial(
+  needs: NeededRight[],
+  denial: (need: NeededRight) => string | null,
+): string | null {
+  return needs.map(denial).find((reason) => reason !== null) ?? null;
 }
 
 function apiResource(

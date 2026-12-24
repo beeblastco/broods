@@ -54,10 +54,10 @@ export async function handleMountTokensRequest(
     const auth = await callerAuth(request, request.method !== "GET");
     if (auth instanceof Response) return auth;
     const workspaceId = decodeURIComponent(rawWorkspaceId);
-    // Minting even a read-only token is a credential change: it needs write.
+    // Any token reads the files; `mint` asks for write once it knows the token writes.
     const denial = await roleRefusal(
       auth,
-      request.method === "GET" ? "GET" : "POST",
+      rawTokenId ? "DELETE" : "GET",
       workspaceId,
     );
     if (denial) return denial;
@@ -99,6 +99,11 @@ async function mint(
       "This deployment does not let workspaces mount from outside it: its operator sets BYEOL_PUBLIC_MOUNT_ADDRESS",
     );
   const input = parseInput(CREATE_INPUT, parseJsonBody({ body: body }), "");
+  const readOnly = input.readOnly === true;
+  const denial = readOnly
+    ? null
+    : await roleRefusal(auth, "POST", keys.workspaceId);
+  if (denial) return denial;
   const ttlSeconds = Math.min(
     Math.max(1, Math.floor(input.ttlSeconds ?? MAX_TTL_SECONDS)),
     MAX_TTL_SECONDS,
@@ -111,7 +116,6 @@ async function mint(
   if (!storage?.bucket) await disk.create();
   const sub = `mt-${crypto.randomUUID()}`;
   const issuedAt = Math.floor(keys.now / 1000);
-  const readOnly = input.readOnly === true;
   const token = mintByeolToken(secret, {
     aud: "mount",
     disk: disk.id,

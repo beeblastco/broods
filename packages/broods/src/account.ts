@@ -1483,7 +1483,7 @@ export class BroodsAccountClient {
   /**
    * A token that mounts the workspace from any machine with `byeol mount`, read-write or
    * read-only, for up to 24 hours (the default). Off unless the deployment opens its mount
-   * address to outside clients.
+   * address to outside clients. A role needs `workspaces:read`, and write too for read-write.
    */
   async createWorkspaceMountToken(
     workspaceId: string,
@@ -1526,7 +1526,7 @@ export class BroodsAccountClient {
   /**
    * A link to one file that anyone holding it can download, Range included, until it expires
    * (default a day, at most 30). `inline` shows it in the browser, sandboxed. Null when the
-   * workspace or file does not exist.
+   * workspace or file does not exist. A role needs `workspaces:read` and `workspaces:write`.
    */
   async createWorkspaceDownloadLink(
     workspaceId: string,
@@ -1674,7 +1674,7 @@ export class BroodsAccountClient {
   /**
    * Forks a workspace from one of its checkpoints into a new workspace in the same project and
    * stage with the same config, whose files start as the checkpoint holds them and then change on
-   * their own. Needs the right to create a workspace there.
+   * their own. Needs to read and write the source, and the right to create a workspace there.
    */
   async forkWorkspaceCheckpoint(
     workspaceId: string,

@@ -171,7 +171,7 @@ export const shareLink = action({
     ctx,
     args,
   ): Promise<{ downloadPath: string; expiresInSeconds: number }> => {
-    // Anyone can open the link, so it needs what the API's download-link route needs: write.
+    // Anyone can open the link, so it needs what the API's route needs: read and write.
     const workspace = await resolveWorkspace(ctx, args, "admin");
     const token = await workspaceFileLink(
       ctx,

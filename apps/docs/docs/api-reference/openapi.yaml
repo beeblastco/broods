@@ -3705,7 +3705,7 @@ paths:
       description: |
         Answers a Byeol mount token once, with the `server` and `tls` that `byeol mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` dials. Read-write unless `readOnly`, which Byeol enforces: a write answers `EROFS`. It lives `ttlSeconds`, at most and by default 24 hours. Broods keeps only its session id, never the token.
 
-        Off unless the operator sets `BYEOL_PUBLIC_MOUNT_ADDRESS` on core: the mount port is then reachable from outside the cluster, which is a deploy decision (see self-hosting). Without it the call answers 409. A scoped key or role session needs `workspaces:write`.
+        Off unless the operator sets `BYEOL_PUBLIC_MOUNT_ADDRESS` on core: the mount port is then reachable from outside the cluster, which is a deploy decision (see self-hosting). Without it the call answers 409. A scoped key or role session needs `workspaces:read`, and `workspaces:write` too unless `readOnly`: every token reads the files.
       security: [{ BearerAuth: [] }]
       requestBody:
         content:
@@ -4081,7 +4081,7 @@ paths:
     post:
       tags: [Workspaces]
       summary: Fork a workspace from a checkpoint
-      description: Makes a new workspace in the source's project and stage with its config, whose files start as `name` holds them; the two change apart from then on. A role needs `workspaces:write` both on the source and to create a workspace there, as for `POST /v1/workspaces`, so one limited to workspace ids or to another stage gets 403. Forks the shared files only; `folder` is refused. The fork shares the source's stored data, so the source's disk stays stored until its forks are deleted.
+      description: Makes a new workspace in the source's project and stage with its config, whose files start as `name` holds them; the two change apart from then on. A role needs `workspaces:read` and `workspaces:write` on the source, and `workspaces:write` to create a workspace there, as for `POST /v1/workspaces`, so one limited to workspace ids or to another stage gets 403. Forks the shared files only; `folder` is refused. The fork shares the source's stored data, so the source's disk stays stored until its forks are deleted.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -4189,6 +4189,9 @@ paths:
         It serves a file of any size and honours `Range`. With `inline: true` the
         browser shows the file instead of saving it, under a sandboxing
         `Content-Security-Policy`.
+
+        A scoped key or role session needs `workspaces:read` and `workspaces:write`. An
+        upload link needs only `workspaces:write`.
 
         Join `downloadPath` to the same base URL you called here. The service sits
         behind Traefik, which does not pass the client's Host, so it cannot know its public origin.
