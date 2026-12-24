@@ -9,6 +9,26 @@ import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 const ADAPTERS = ["@ai-sdk/harness-deepagents", "@ai-sdk/harness-opencode"];
+// Deep Agents stores messages as deltas on every checkpoint, and the bridge keeps only the last
+// one, so each turn forgot the chat. These keep all of them, in memory and in the saved file.
+const DEEPAGENTS_MEMORY_FIX: [string, string][] = [
+  [
+    "function pruneMemorySaver({ saver }) {\n",
+    "function pruneMemorySaver({ saver }) {\n\treturn;\n",
+  ],
+  [
+    "\t\t\t\tconst checkpointId = getLatestCheckpointId(checkpoints);\n\t\t\t\tif (checkpointId === void 0) continue;\n",
+    "\t\t\t\tfor (const checkpointId of Object.keys(checkpoints)) {\n",
+  ],
+  [
+    "const [checkpoint, metadata] = checkpoints[checkpointId];",
+    "const [checkpoint, metadata, parentId] = checkpoints[checkpointId];",
+  ],
+  [
+    '\t\t\t\t\tencodeBytes(metadata),\n\t\t\t\t\t""\n\t\t\t\t].join("\t"));\n',
+    '\t\t\t\t\tencodeBytes(metadata),\n\t\t\t\t\tparentId === void 0 ? "" : encodeString(parentId)\n\t\t\t\t].join("\t"));\n\t\t\t\t}\n',
+  ],
+];
 const BRIDGE_ASSET = /new URL\("\.\/bridge\/([^"]+)", import\.meta\.url\)/g;
 
 interface PackageJson {
@@ -58,6 +78,10 @@ async function adapterPatch(name: string, version: string): Promise<string> {
       .quiet();
     const index = join(pkg, "dist/index.js");
     await Bun.write(index, embedBridgeAssets(await Bun.file(index).text()));
+    if (name === "@ai-sdk/harness-deepagents") {
+      const bridge = join(pkg, "dist/bridge/index.mjs");
+      await Bun.write(bridge, keepAllMemory(await Bun.file(bridge).text()));
+    }
     const diff = await $`git add -A && git diff --cached --full-index`
       .cwd(pkg)
       .quiet();
@@ -81,4 +105,12 @@ function embedBridgeAssets(source: string): string {
   if (imports.length === 0) throw new Error("no bridge assets to embed");
 
   return `${imports.join("\n")}\n${rewritten}`;
+}
+
+function keepAllMemory(source: string): string {
+  return DEEPAGENTS_MEMORY_FIX.reduce((text, [from, to]): string => {
+    if (!text.includes(from)) throw new Error(`the bridge changed: ${from}`);
+
+    return text.replace(from, () => to);
+  }, source);
 }

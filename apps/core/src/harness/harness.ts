@@ -996,6 +996,46 @@ export async function runAgentLoop(
       ? { environment: process.env.DEPLOYMENT_ENVIRONMENT }
       : {},
   };
+  const onToolExecutionStart = async ({
+    toolCall,
+  }: {
+    toolCall: TypedToolCall<ToolSet>;
+  }): Promise<void> => {
+    // Before any await: the SDK gets here in the model's call order.
+    reserveComputerTurn(toolCall);
+    // A harness-v2 call is reported twice: by `reportToolStarts`, then by the SDK.
+    if (toolCallSummaries.has(toolCall.toolCallId)) return;
+    holdSensitiveContent([toolCall.toolName]);
+    const stepNumber = stepTiming.activeStep();
+    const now = Date.now();
+    if (
+      stepNumber !== undefined &&
+      stepTiming.stepStartMs(stepNumber) === undefined
+    ) {
+      stepTiming.startStep(stepNumber, now);
+    }
+    if (tracingActive) {
+      const parent =
+        stepNumber !== undefined ? spans.get(stepNumber) : undefined;
+      spans.open("tool.call", toolCall.toolCallId, now, parent, {
+        "tool.name": toolCall.toolName,
+        "tool.call_id": toolCall.toolCallId,
+        "tool.state": "running",
+        "tool.input": contentAttribute(toolCall.input),
+        ...(stepNumber !== undefined
+          ? { "agent.step_number": stepNumber }
+          : {}),
+      });
+    }
+    toolStepNumbers.set(toolCall.toolCallId, stepNumber);
+    recordToolCallSummary(toolCallSummaries, toolCall, {
+      stepNumber: stepNumber,
+    });
+    await lifecycle.emit("tool.call.started", {
+      stepNumber: stepNumber,
+      toolCall: toLifecycleValue(toolCall),
+    });
+  };
   const streamOptions: Parameters<typeof streamText>[0] = {
     maxOutputTokens: 16000,
     ...modelSettings,
@@ -1144,40 +1184,7 @@ export async function runAgentLoop(
         });
       }
     },
-    onToolExecutionStart: async ({ toolCall }) => {
-      // Before any await: the SDK gets here in the model's call order.
-      reserveComputerTurn(toolCall);
-      holdSensitiveContent([toolCall.toolName]);
-      const stepNumber = stepTiming.activeStep();
-      const now = Date.now();
-      if (
-        stepNumber !== undefined &&
-        stepTiming.stepStartMs(stepNumber) === undefined
-      ) {
-        stepTiming.startStep(stepNumber, now);
-      }
-      if (tracingActive) {
-        const parent =
-          stepNumber !== undefined ? spans.get(stepNumber) : undefined;
-        spans.open("tool.call", toolCall.toolCallId, now, parent, {
-          "tool.name": toolCall.toolName,
-          "tool.call_id": toolCall.toolCallId,
-          "tool.state": "running",
-          "tool.input": contentAttribute(toolCall.input),
-          ...(stepNumber !== undefined
-            ? { "agent.step_number": stepNumber }
-            : {}),
-        });
-      }
-      toolStepNumbers.set(toolCall.toolCallId, stepNumber);
-      recordToolCallSummary(toolCallSummaries, toolCall, {
-        stepNumber: stepNumber,
-      });
-      await lifecycle.emit("tool.call.started", {
-        stepNumber: stepNumber,
-        toolCall: toLifecycleValue(toolCall),
-      });
-    },
+    onToolExecutionStart: onToolExecutionStart,
     onToolExecutionEnd: async ({ toolCall, toolExecutionMs, toolOutput }) => {
       const stepNumber = toolStepNumbers.get(toolCall.toolCallId);
       toolStepNumbers.delete(toolCall.toolCallId);
@@ -1790,7 +1797,15 @@ export async function runAgentLoop(
     throw terminalError;
   }
   if (usesAiSdkHarness) {
-    void watchModelStream(stream.fullStream, true, (error): void => {
+    const parts =
+      activeHarnessSession && "runId" in activeHarnessSession
+        ? reportToolStarts(
+            stream.fullStream,
+            configuredApprovals,
+            onToolExecutionStart,
+          )
+        : stream.fullStream;
+    void watchModelStream(parts, true, (error): void => {
       if (runAbort.signal.aborted) return;
       terminalError ??= error;
       runAbort.abort(error);
@@ -2397,6 +2412,24 @@ function createStreamWatchdog(fail: (error: Error) => void): StreamWatchdog {
     },
     stop: stop,
   };
+}
+
+// Harness-v2 calls onToolExecutionStart once the step is over, so its stream says when a call
+// starts. A host tool that asks for approval may never run: that one waits for the SDK's call.
+async function* reportToolStarts(
+  parts: AsyncIterable<TextStreamPart<ToolSet>>,
+  approvals: ReadonlyMap<string, true>,
+  report: (event: { toolCall: TypedToolCall<ToolSet> }) => Promise<void>,
+): AsyncIterable<TextStreamPart<ToolSet>> {
+  for await (const part of parts) {
+    if (
+      part.type === "tool-call" &&
+      (part.providerExecuted === true || !approvals.has(part.toolName))
+    ) {
+      await report({ toolCall: part }).catch((): void => {});
+    }
+    yield part;
+  }
 }
 
 // Not the SDK's `timeout`: its firstChunkMs starts only once a response arrives, and

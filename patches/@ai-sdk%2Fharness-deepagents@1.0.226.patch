@@ -1,3 +1,43 @@
+diff --git a/dist/bridge/index.mjs b/dist/bridge/index.mjs
+index 2a705360a1254b115548d8ff8e6e3fb982c5da36..562fe0b401f04cf22605da477e75bb4005aa6b6a 100644
+--- a/dist/bridge/index.mjs
++++ b/dist/bridge/index.mjs
+@@ -1509,6 +1509,7 @@ function getCheckpointStorageKey({ threadId, namespace, checkpointId }) {
+ 	]);
+ }
+ function pruneMemorySaver({ saver }) {
++	return;
+ 	const retainedCheckpointKeys = /* @__PURE__ */ new Set();
+ 	for (const [threadId, namespaces] of Object.entries(saver.storage)) {
+ 		for (const [namespace, checkpoints] of Object.entries(namespaces)) {
+@@ -1589,14 +1590,13 @@ async function saveMemorySaver({ path, saver }) {
+ 			};
+ 			await writeLine(SNAPSHOT_HEADER);
+ 			for (const [threadId, namespaces] of Object.entries(saver.storage)) for (const [namespace, checkpoints] of Object.entries(namespaces)) {
+-				const checkpointId = getLatestCheckpointId(checkpoints);
+-				if (checkpointId === void 0) continue;
++				for (const checkpointId of Object.keys(checkpoints)) {
+ 				retainedCheckpointKeys.add(getCheckpointStorageKey({
+ 					threadId,
+ 					namespace,
+ 					checkpointId
+ 				}));
+-				const [checkpoint, metadata] = checkpoints[checkpointId];
++				const [checkpoint, metadata, parentId] = checkpoints[checkpointId];
+ 				await writeLine([
+ 					"S",
+ 					encodeString(threadId),
+@@ -1604,8 +1604,9 @@ async function saveMemorySaver({ path, saver }) {
+ 					encodeString(checkpointId),
+ 					encodeBytes(checkpoint),
+ 					encodeBytes(metadata),
+-					""
++					parentId === void 0 ? "" : encodeString(parentId)
+ 				].join("	"));
++				}
+ 			}
+ 			for (const [key, indexedWrites] of Object.entries(saver.writes)) {
+ 				if (!retainedCheckpointKeys.has(key)) continue;
 diff --git a/dist/index.js b/dist/index.js
 index a6be6f885e39b5acabf1949749e858e28a08f0c2..444d9a208d2b90cabf8c9cf4709dcf13f058cd53 100644
 --- a/dist/index.js

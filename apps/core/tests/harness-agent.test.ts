@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, mock } from "bun:test";
+import { beforeEach, expect, it, mock, spyOn } from "bun:test";
 import type { ModelMessage } from "ai";
 import {
   harnessSteersMidTurn,
@@ -6,6 +6,8 @@ import {
 } from "../src/harness/ai-sdk-harness/adapters/index.ts";
 import type { HarnessStepCallbacks } from "../src/harness/ai-sdk-harness/runtime.ts";
 import { streamHarnessTurn } from "../src/harness/ai-sdk-harness/session.ts";
+import type { AgentLifecycleEvent } from "../src/harness/lifecycle.ts";
+import * as webhook from "../src/shared/webhook.ts";
 
 interface HarnessStreamCall {
   abortSignal?: AbortSignal;
@@ -26,6 +28,7 @@ const streamCalls: HarnessStreamCall[] = [];
 let callbacks: HarnessStepCallbacks | undefined;
 const steeredTexts: string[] = [];
 let steerFailure: Error | null = null;
+let streamResult: unknown;
 
 await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
   createConfiguredHarnessAgent: (options: {
@@ -40,6 +43,7 @@ await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
           recordSteer(steer.prompt),
         stream: async (options: HarnessStreamCall): Promise<never> => {
           streamCalls.push(options);
+          if (streamResult) return streamResult as never;
           throw new Error("stop after the stream call");
         },
       },
@@ -64,6 +68,7 @@ beforeEach((): void => {
   streamCalls.length = 0;
   steeredTexts.length = 0;
   steerFailure = null;
+  streamResult = undefined;
 });
 
 it.each(["claude-code", "codex", "opencode"] as const)(
@@ -232,6 +237,51 @@ it.each([
   },
 );
 
+it("reports a harness-v2 tool call when it starts, not when its step ends", async () => {
+  const parts = Promise.withResolvers<void>();
+  const toolCall = {
+    type: "tool-call",
+    toolCallId: "call-1",
+    toolName: "bash",
+    input: { command: "ls" },
+    providerExecuted: true,
+  };
+  streamResult = {
+    consumeStream: async (): Promise<void> => {},
+    fullStream: (async function* (): AsyncGenerator<unknown> {
+      yield toolCall;
+      await parts.promise;
+    })(),
+    steps: new Promise<never>(() => {}),
+  };
+  const sent: string[] = [];
+  const fire = spyOn(webhook, "fireWebhook").mockImplementation(
+    async (_target, event): Promise<void> => {
+      const { type } = event as AgentLifecycleEvent;
+      if (type.startsWith("tool.")) sent.push(type);
+    },
+  );
+  try {
+    await startHarnessTurn("codex", async () => null);
+    await Bun.sleep(1);
+
+    expect(sent).toEqual(["tool.call.started"]);
+
+    // The SDK's own callbacks come together, after the step.
+    await callbacks?.onToolExecutionStart?.({ toolCall: toolCall } as never);
+    await callbacks?.onToolExecutionEnd?.({
+      toolCall: toolCall,
+      toolExecutionMs: 5,
+      toolOutput: { ...toolCall, type: "tool-result", output: "ok" },
+    } as never);
+
+    expect(sent).toEqual(["tool.call.started", "tool.call.finished"]);
+  } finally {
+    parts.resolve();
+    fire.mockRestore();
+  }
+});
+
 async function recordSteer(text: string): Promise<void> {
   if (steerFailure) throw steerFailure;
   steeredTexts.push(text);
@@ -246,6 +296,16 @@ async function runHarnessTurn(
   applySteeringIngress: () => Promise<unknown>,
   options: HarnessTurnOptions = {},
 ): Promise<void> {
+  await expect(
+    startHarnessTurn(type, applySteeringIngress, options),
+  ).rejects.toThrow("stop after the stream call");
+}
+
+async function startHarnessTurn(
+  type: AiSdkHarnessType,
+  applySteeringIngress: () => Promise<unknown>,
+  options: HarnessTurnOptions = {},
+): Promise<unknown> {
   const appended = options.appended ?? [];
   const appendIngressEvents =
     options.appendIngressEvents ??
@@ -258,57 +318,60 @@ async function runHarnessTurn(
   process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
   const { runAgentLoop } = await import("../src/harness/harness.ts");
 
-  await expect(
-    runAgentLoop(
-      {
-        accountId: "acct_test",
-        agentId: "agent_test",
-        conversationKey: "direct:conversation",
-        eventId: "direct-event",
-        filesystemNamespace: () => "fs-test",
-        policyContext: () => ({}),
-        resolvedWorkspaces: () => [],
-        sandboxes: () => [{ sandbox: { provider: "lambda" } }],
-        environmentText: () => "<environment>",
-        persistModelMessages: async () => {},
-        flushPendingStoredEvents: async () => {},
-        applySteeringIngress: applySteeringIngress,
-        // Echoes the sender back, so a test sees hooks get what the session decided.
-        steeredBy: (steer: { principalChain?: unknown }): unknown => {
-          options.steeredBy?.push(steer.principalChain);
+  return await runAgentLoop(
+    {
+      accountId: "acct_test",
+      agentId: "agent_test",
+      conversationKey: "direct:conversation",
+      eventId: "direct-event",
+      filesystemNamespace: () => "fs-test",
+      policyContext: () => ({}),
+      resolvedWorkspaces: () => [],
+      sandboxes: () => [{ sandbox: { provider: "lambda" } }],
+      environmentText: () => "<environment>",
+      persistModelMessages: async () => {},
+      flushPendingStoredEvents: async () => {},
+      applySteeringIngress: applySteeringIngress,
+      // Echoes the sender back, so a test sees hooks get what the session decided.
+      steeredBy: (steer: { principalChain?: unknown }): unknown => {
+        options.steeredBy?.push(steer.principalChain);
 
-          return steer.principalChain;
-        },
-        appendIngressEvents: appendIngressEvents,
-        loadHarnessSession: async () => null,
-        loadHarnessSkills: async () => [],
-        renewConversationLease: async () => ({ renewed: true }),
-        loadRefreshedSystemPromptParts: async () => ({
-          systemContextSnapshot: { cursor: null, messages: [] },
-          system: [],
-        }),
-      } as never,
-      {
-        messages: messages,
-        system: [],
-        ephemeralSystem: [],
+        return steer.principalChain;
+      },
+      appendIngressEvents: appendIngressEvents,
+      loadHarnessSession: async () => null,
+      loadHarnessSkills: async () => [],
+      renewConversationLease: async () => ({ renewed: true }),
+      loadRefreshedSystemPromptParts: async () => ({
         systemContextSnapshot: { cursor: null, messages: [] },
+        system: [],
+      }),
+    } as never,
+    {
+      messages: messages,
+      system: [],
+      ephemeralSystem: [],
+      systemContextSnapshot: { cursor: null, messages: [] },
+    },
+    {
+      provider: { openai: { apiKey: "openai-key" } },
+      model: { provider: "openai", modelId: "gpt-test" },
+      harness: { type: type },
+      hooks: {
+        webhooks: [
+          { enabled: true, url: "https://hooks.example.com", secret: "s" },
+        ],
       },
-      {
-        provider: { openai: { apiKey: "openai-key" } },
-        model: { provider: "openai", modelId: "gpt-test" },
-        harness: { type: type },
-      },
-      undefined,
-      {
-        hooks: {
-          hasHooksFor: (): boolean => false,
-          runMutation: async (): Promise<undefined> => undefined,
-          setStartedBy: (chain): void => {
-            options.startedBy?.push(chain);
-          },
+    },
+    undefined,
+    {
+      hooks: {
+        hasHooksFor: (): boolean => false,
+        runMutation: async (): Promise<undefined> => undefined,
+        setStartedBy: (chain): void => {
+          options.startedBy?.push(chain);
         },
       },
-    ),
-  ).rejects.toThrow("stop after the stream call");
+    },
+  );
 }
