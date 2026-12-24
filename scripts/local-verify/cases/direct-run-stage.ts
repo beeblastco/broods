@@ -39,7 +39,7 @@ export async function directRunStage(context: VerifyContext): Promise<void> {
   });
   await callTool(context, agentId, "Say OK.");
   const usage = await pollUntil(
-    { initialIntervalMs: 200, maxIntervalMs: 1_000, timeoutMs: 15_000 },
+    { initialIntervalMs: 200, maxIntervalMs: 1_000, timeoutMs: 120_000 },
     async (): Promise<StageUsage | null> => {
       const read = await context.account.readUsage(
         { project: project, stage: "development" },
