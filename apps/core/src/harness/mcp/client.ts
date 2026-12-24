@@ -34,6 +34,7 @@ import {
 import { mergeSandboxEnv } from "../sandbox/utils.ts";
 import { publicHostFetch } from "../../shared/http.ts";
 import { MCP_PROTOCOL_VERSION } from "../../shared/mcp-protocol.ts";
+import { waitUntil } from "../../shared/in-flight.ts";
 import { logInfo } from "../../shared/log.ts";
 import { MAX_IMAGE_BYTES } from "../../shared/media-types.ts";
 import { guardedFetch } from "../isolate/runner/pinned-fetch.mjs";
@@ -49,7 +50,7 @@ import {
   mcpAccessToken,
   type ResolvedMcpOauth,
 } from "./oauth.ts";
-import { mcpConnectionFetch } from "./connection.ts";
+import { mcpConnectionFetch, mcpSignInGeneration } from "./connection.ts";
 import { sandboxMcpRequest, type SandboxMcpTarget } from "./sandbox.ts";
 
 export const MCP_AGENT_ID_HEADER = "X-Broods-Agent-Id";
@@ -294,7 +295,7 @@ export async function listMcpTools(
     if (options.staleWhileRefreshing && cached.staleUntil > now) {
       const { tools } = cached;
       if (!cached.refreshing) {
-        void refreshListing(connection, key, cached, fetchListing());
+        waitUntil(refreshListing(connection, key, cached, fetchListing()));
       }
 
       return await tools;
@@ -413,7 +414,12 @@ export function cacheKeyFor(connection: McpConnection): string {
       ]
     : null;
   const identity = cacheDigest(
-    JSON.stringify([headers, connection.oauth ?? null, server]),
+    JSON.stringify([
+      headers,
+      connection.oauth ?? null,
+      server,
+      mcpSignInGeneration(connection.record),
+    ]),
   );
   const agent =
     connection.record.transport === "hosted" ? (connection.agentId ?? "") : "";
@@ -651,6 +657,8 @@ async function refreshListing(
     const result = await pending;
     entry.tools = Promise.resolve(result.tools);
     Object.assign(entry, listingAge(result));
+    // Moved to the back, so a full cache evicts idle servers before this one.
+    if (toolListCache.delete(key)) toolListCache.set(key, entry);
   } catch (err) {
     if (toolListCache.get(key) === entry) toolListCache.delete(key);
     logInfo("MCP tool list refresh failed, the next run lists again", {
