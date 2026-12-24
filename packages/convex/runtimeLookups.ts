@@ -65,6 +65,7 @@ const channelRecordDoc = v.object({
 const directAccountAndAgentResult = v.object({
   account: accountDoc,
   agent: v.union(agentDoc, v.null()),
+  agentDeployment: v.union(agentDeploymentScopeValidator, v.null()),
 });
 
 const directDeploymentAndAgentResult = v.object({
@@ -368,12 +369,19 @@ export const directAccountAndAgent = internalQuery({
       .withIndex("by_secretHash", (q) => q.eq("secretHash", args.secretHash))
       .unique();
     if (!account) return null;
-    const agent =
-      account.status === "active"
-        ? await loadOwnedAgent(ctx, account._id, args.agentId)
-        : null;
+    if (account.status !== "active") {
+      return { account: account, agent: null, agentDeployment: null };
+    }
+    const [agent, agentDeployment] = await Promise.all([
+      loadOwnedAgent(ctx, account._id, args.agentId),
+      loadAgentDeploymentScope(ctx, account._id, args.agentId),
+    ]);
 
-    return { account: account, agent: agent };
+    return {
+      account: account,
+      agent: agent,
+      agentDeployment: agent ? agentDeployment : null,
+    };
   },
 });
 

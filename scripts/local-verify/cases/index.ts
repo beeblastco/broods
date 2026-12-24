@@ -13,6 +13,7 @@ import { connections } from "./connections.ts";
 import { conversationFiles } from "./conversation-files.ts";
 import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
+import { directRunStage } from "./direct-run-stage.ts";
 import { edgeHeaders } from "./edge-headers.ts";
 import { githubRepo } from "./github-repo.ts";
 import { deployHistory } from "./deploy-history.ts";
@@ -75,6 +76,7 @@ export const verifyCases: readonly VerifyCase[] = [
   websocketAttachAbort,
   websocketRuntimeKey,
   traceFetch,
+  directRunStage,
   userToken,
   queuedFollowup,
   queuedCompact,

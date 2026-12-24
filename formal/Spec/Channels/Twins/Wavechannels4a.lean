@@ -331,9 +331,7 @@ private def directRoute (request handlers context auth preloaded : Json) : Prog 
       if isUndef deployment then pure []
       else do
         let ingress ← Prog.effect "publicDeploymentIngress" [deployment]
-        pure [("endpointId", get deployment "endpointId"),
-          ("projectSlug", get deployment "projectSlug"),
-          ("stageSlug", get deployment "stageSlug"), ("publicDeploymentIngress", ingress)]
+        pure [("publicDeploymentIngress", ingress)]
     let parsed := entries payload ++ [("principalChain", .arr chain.toArray)] ++
       (if isUndef credential then [] else [("userCredential", credential)]) ++ scope
     if !live (get payload "background") then
