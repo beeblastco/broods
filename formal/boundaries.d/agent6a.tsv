@@ -19,3 +19,4 @@ opaque	SpanImpl	OpenTelemetry span the twin only passes through.
 opaque	Tracer	OpenTelemetry tracer the twin only passes through.
 opaque	ParentBasedSampler	Held inside a recorded tracer; the twin does not read it.
 opaque	AlwaysOnSampler	Held inside a recorded tracer; the twin does not read it.
+opaque	accessor:stream	Core's stream getter; each read splits the SDK stream, so the recorder must not call it.

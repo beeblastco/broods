@@ -287,7 +287,7 @@ export interface AgentLoopOptions {
   webhookTransport?: PinnedFetchTransport;
 }
 
-export type AgentLoopStream = ReturnType<typeof streamText> & {
+export type AgentLoopStream = Pick<ReturnType<typeof streamText>, "stream"> & {
   consumeStream(): Promise<void>;
   // drained false = the caller stopped reading mid-run, so the run is aborted before it settles.
   ensureFinalized(drained: boolean): Promise<void>;
@@ -1927,7 +1927,11 @@ export async function runAgentLoop(
     }
   };
 
-  return Object.assign(stream, {
+  // Never add fields to the SDK's own result: harness 2.x keeps its state there (`yielded`).
+  return {
+    get stream(): AgentLoopStream["stream"] {
+      return stream.stream;
+    },
     consumeStream: wrappedConsumeStream,
     ensureFinalized: ensureFinalized,
     didFail: (): boolean => didFail,
@@ -1938,7 +1942,7 @@ export async function runAgentLoop(
     hasStructuredOutput: (): boolean => Boolean(modelOutput),
     finalResponse: (): JSONValue | undefined => finalResponse,
     traceId: (): string => traceId,
-  });
+  };
 }
 
 // A turn that failed before runAgentLoop opened its root span, on the trace id its logs carry.

@@ -51,7 +51,7 @@ export const coreAgentRunCases: readonly BenchCase[] = [
       scenario = "text";
       const stream = await runAgentLoop(session(), turnContext(), AGENT_CONFIG);
       let first: unknown = null;
-      for await (const part of stream.fullStream) {
+      for await (const part of stream.stream) {
         first = part;
         break;
       }
@@ -113,7 +113,7 @@ let scenario: Scenario = "text";
 
 async function drain(stream: AgentLoopStream): Promise<Drained> {
   const drained: Drained = { text: 0, toolResults: 0 };
-  for await (const part of stream.fullStream) {
+  for await (const part of stream.stream) {
     if (part.type === "text-delta") drained.text += part.text.length;
     if (part.type === "tool-result") drained.toolResults += 1;
   }
