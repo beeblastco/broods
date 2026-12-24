@@ -23,6 +23,7 @@ import {
   MICROVM_SHELL_AUTH_HEADER,
   microvmShellConnection,
 } from "../harness/sandbox/microvm-executor.ts";
+import { keyNamespace } from "../harness/sandbox/utils.ts";
 import { workdirTerminalTarget } from "../harness/sandbox/workdir-executor.ts";
 import {
   queueMirrorRemove,
@@ -466,7 +467,7 @@ async function execSandbox(
     runtime: result.runtime,
     exitCode: result.exitCode,
     stdout: result.stdout,
-    stderr: `${tellNotice(withOwed(context.reservationKey, result))}${result.stderr}`,
+    stderr: `${tellNotice(withOwed(keyNamespace(context.reservationKey), result))}${result.stderr}`,
     durationMs: result.durationMs,
     truncated: result.truncated === true,
     provider: result.provider,

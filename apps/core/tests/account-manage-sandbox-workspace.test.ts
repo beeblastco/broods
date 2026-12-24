@@ -542,7 +542,10 @@ describe("account-manage sandbox endpoints", () => {
               authorization: "Bearer service-secret",
               "x-account-id": ACCOUNT_ID,
             },
-            { reservationKey: reservationKey, code: "exit 7" },
+            {
+              reservationKey: `${reservationKey}@${created.sandboxId}`,
+              code: "exit 7",
+            },
           ),
         ),
       );
