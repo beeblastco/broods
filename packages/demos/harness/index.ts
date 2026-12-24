@@ -24,7 +24,7 @@ await turn(
 // Streams one turn. `correction` is sent as soon as the agent calls its first tool.
 async function turn(input: string, correction?: string): Promise<void> {
   console.log(`\n\n> ${input}\n`);
-  let steer: ReturnType<typeof client.runAsync> | undefined;
+  const steers: ReturnType<typeof client.runAsync>[] = [];
   for await (const part of client.stream(api.agents.codingAgent, {
     conversationKey: conversationKey,
     input: input,
@@ -33,16 +33,18 @@ async function turn(input: string, correction?: string): Promise<void> {
     if (part.type === "error") throw new Error(String(part.error));
     if (part.type !== "tool-call") continue;
     console.log(`\n[${part.toolName}]`);
-    if (correction && !steer) {
+    if (correction && steers.length === 0) {
       console.log(`\n> ${correction}\n`);
-      steer = client.runAsync(api.agents.codingAgent, {
-        conversationKey: conversationKey,
-        input: correction,
-      });
+      steers.push(
+        client.runAsync(api.agents.codingAgent, {
+          conversationKey: conversationKey,
+          input: correction,
+        }),
+      );
     }
   }
-  const steered = await (await steer)?.wait();
-  if (steered) {
+  for (const steer of steers) {
+    const steered = await (await steer).wait();
     console.log(`\n[correction ${steered.status} as ${steered.appliedMode}]`);
   }
 }
