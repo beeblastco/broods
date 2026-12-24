@@ -253,7 +253,7 @@ export interface DirectInboundEvent {
   endpointId?: string;
   projectSlug?: string;
   stageSlug?: string;
-  // Proof of a public deployment route; every other kind of run sets endpointId too.
+  // Proof of a public deployment route; endpointId alone is not, other runs set it too.
   publicDeploymentIngress?: PublicDeploymentIngress;
   eventId: string;
   asyncResultEventId?: string;
