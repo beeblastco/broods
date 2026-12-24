@@ -1,16 +1,19 @@
-import { afterEach, expect, jest, setSystemTime, test } from "bun:test";
+import { afterEach, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { BroodsAccountClient } from "../src/account.ts";
 import {
   fetchObservabilityLogs,
   fetchObservabilityLogPage,
   fetchObservabilitySpans,
   fetchObservabilityTrace,
+  revealObservabilityTrace,
   subscribeObservabilityLogs,
+  withoutSealedFields,
 } from "../src/observability-client.ts";
-import type {
-  ObservabilityLogEntry,
-  ObservabilityServerMessage,
-  ObservabilitySpanRow,
+import {
+  SEALED_EMPTY_CHARS,
+  type ObservabilityLogEntry,
+  type ObservabilityServerMessage,
+  type ObservabilitySpanRow,
 } from "../src/observability-contracts.ts";
 
 class FakeObservabilitySocket {
@@ -323,6 +326,61 @@ test("a backfill that fails partway keeps its rows and says why, with no live co
     rows: [span],
     error: "1 trace could not be loaded",
   });
+});
+
+test("an empty sealed text reads as empty, and a reveal never asks core for it", async (): Promise<void> => {
+  const empty = "e".repeat(SEALED_EMPTY_CHARS);
+  const step: ObservabilitySpanRow = {
+    traceId: "a".repeat(32),
+    spanId: "step",
+    name: "model.step",
+    kind: "model.step",
+    startTimeMs: 1,
+    endTimeMs: 2,
+    durationMs: 1,
+    status: "error",
+    error: "error: hmac-sha256:01",
+    attributes: {
+      "error.sealed": empty,
+      "model.reasoning": "hmac-sha256:02",
+      "model.reasoning.sealed": `${empty}text`,
+      "model.response": "hmac-sha256:01",
+      "model.response.sealed": empty,
+    },
+  };
+  const shown = withoutSealedFields(step);
+  expect(shown.error).toBe("error: hmac-sha256:01");
+  expect(shown.attributes).toEqual({
+    "model.reasoning": "hmac-sha256:02",
+    "model.response": "",
+  });
+
+  const core = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ revealed: { "model.reasoning": "why" } }),
+  );
+  try {
+    const opened = await revealObservabilityTrace(
+      {
+        baseUrl: "https://broods.test",
+        credential: async (): Promise<string> => "ticket",
+      },
+      step.traceId,
+      [step, { ...step, attributes: { "model.response.sealed": empty } }],
+    );
+    expect(opened.revealed).toBe(1);
+    expect(opened.spans[0]?.attributes).toEqual({
+      "model.reasoning": "why",
+      "model.response": "",
+    });
+    expect(core.mock.calls.map(([, init]): unknown => init?.body)).toEqual([
+      JSON.stringify({
+        spanId: step.spanId,
+        sealed: { "model.reasoning": `${empty}text` },
+      }),
+    ]);
+  } finally {
+    core.mockRestore();
+  }
 });
 
 test("rejects with the gateway's reason when the trace is not in the stage", async (): Promise<void> => {

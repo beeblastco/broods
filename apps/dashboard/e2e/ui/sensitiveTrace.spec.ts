@@ -384,6 +384,37 @@ test("streamer mode asks for a field only once it is clicked", async ({
   expect(asked).toEqual([["error"]]);
 });
 
+test("streamer mode shows no answer row for a silent step, and keeps an empty failure", async ({
+  page,
+}) => {
+  await page
+    .context()
+    .addCookies([
+      { name: "broods-streamer", value: "1", domain: "localhost", path: "/" },
+    ]);
+  const [root, tool] = spanRows();
+  const { asked } = await openTrace(page, { status: 200 }, [
+    root,
+    {
+      ...root,
+      spanId: "d".repeat(16),
+      parentSpanId: root.spanId,
+      name: "model.step",
+      kind: "model.step",
+      attributes: {
+        "model.id": "gallery-model",
+        "model.response": "hmac-sha256:05",
+        "model.response.sealed": SEALED_EMPTY,
+      },
+    },
+    { ...tool, attributes: { "error.sealed": SEALED_EMPTY } },
+  ]);
+
+  await expect(page.getByText(/^resource_missing/).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "answer" })).toHaveCount(0);
+  expect(asked).toEqual([]);
+});
+
 async function openSensitiveStep(
   page: Page,
   reply: RevealReply,

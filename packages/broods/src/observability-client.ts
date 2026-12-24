@@ -1,5 +1,6 @@
 import { toWebSocketBaseUrl, webSocketSubprotocols } from "./websocket.ts";
 import {
+  SEALED_EMPTY_CHARS,
   SEALED_ERROR,
   SEALED_SUFFIX,
   type LogLevel,
@@ -359,7 +360,7 @@ export async function revealObservabilityTrace(
   return { spans: opened, revealed: revealed, unreadable: unreadable };
 }
 
-/** The span without its `.sealed` fields, which only core can read. */
+/** The span without its `.sealed` fields, which only core can read. An empty one shows as empty. */
 export function withoutSealedFields(
   span: ObservabilitySpanRow,
 ): ObservabilitySpanRow {
@@ -368,9 +369,14 @@ export function withoutSealedFields(
   return {
     ...span,
     attributes: Object.fromEntries(
-      Object.entries(span.attributes).filter(
-        ([key]): boolean => !key.endsWith(SEALED_SUFFIX),
-      ),
+      Object.entries(span.attributes)
+        .filter(([key]): boolean => !key.endsWith(SEALED_SUFFIX))
+        .map(([key, value]): [string, unknown] => [
+          key,
+          isSealedEmpty(span.attributes?.[`${key}${SEALED_SUFFIX}`])
+            ? ""
+            : value,
+        ]),
     ),
   };
 }
@@ -585,11 +591,18 @@ function parseServerMessage(data: unknown): ObservabilityServerMessage | null {
   }
 }
 
+function isSealedEmpty(sealed: unknown): boolean {
+  return typeof sealed === "string" && sealed.length === SEALED_EMPTY_CHARS;
+}
+
+// The fields core has something to open for: a reveal of an empty one would only cost an audit row.
 function sealedFields(span: ObservabilitySpanRow): Record<string, string> {
   return Object.fromEntries(
     Object.entries(span.attributes ?? {}).flatMap(
       ([key, value]): [string, string][] =>
-        key.endsWith(SEALED_SUFFIX) && typeof value === "string"
+        key.endsWith(SEALED_SUFFIX) &&
+        typeof value === "string" &&
+        !isSealedEmpty(value)
           ? [[key.slice(0, -SEALED_SUFFIX.length), value]]
           : [],
     ),
