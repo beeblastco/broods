@@ -302,17 +302,17 @@ export function Canvas({
   );
 }
 
-// Ids read "<type>:{source}-{sourceHandle}-{target}-{targetHandle}"; CLI node ids hold hyphens.
-/** Whether the document was opened on this page, not reached later by a link inside the app. */
+/** Whether the document was opened on the canvas, or on `/`, which forwards to it. */
 function isLandingPage(): boolean {
   const landing = performance.getEntriesByType("navigation")[0]?.name;
 
   return (
     landing !== undefined &&
-    new URL(landing).pathname === window.location.pathname
+    ["/", window.location.pathname].includes(new URL(landing).pathname)
   );
 }
 
+// Ids read "<type>:{source}-{sourceHandle}-{target}-{targetHandle}"; CLI node ids hold hyphens.
 function hydrateEncodedHandleEdge(
   edge: Edge,
   prefix: "mount:" | "subagent:",

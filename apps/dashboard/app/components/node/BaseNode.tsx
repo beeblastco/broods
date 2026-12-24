@@ -2,7 +2,6 @@
 
 import { useNow } from "@/app/hooks/useNow";
 import type { StageDeploy } from "@/app/lib/deploys";
-import { relativeTime } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
 import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
@@ -10,7 +9,7 @@ import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
 import { RunCount, RunStrip, type RunHour } from "@/app/components/RunStrip";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
-import { formatDateTime } from "@/app/lib/formatTime";
+import { formatAge, formatDateTime } from "@/app/lib/formatTime";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
 import {
   nodeStatus,
@@ -285,13 +284,18 @@ export function BaseNode({
         data-slot="card-status"
         className="mt-auto flex shrink-0 items-center gap-1.5 px-3 pb-2"
       >
-        {status && <NodeStatusLabel status={status} />}
-        {lastDeploy && (
-          <LastDeploy
-            deploy={lastDeploy}
-            onOpen={() => onOpenDeploys?.({ kind: nodeType, name: data.label })}
-          />
-        )}
+        {/* One line tall: an age with no room beside the status wraps out of sight, whole. */}
+        <div className="flex h-4 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 overflow-clip">
+          {status && <NodeStatusLabel status={status} />}
+          {lastDeploy && (
+            <LastDeploy
+              deploy={lastDeploy}
+              onOpen={() =>
+                onOpenDeploys?.({ kind: nodeType, name: data.label })
+              }
+            />
+          )}
+        </div>
         {showNetwork && (
           <NetworkBadge nodeType={nodeType} on={isNetworkOn(nodeType, data)} />
         )}
@@ -345,7 +349,7 @@ export function NodeStatusLabel({
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <span className={cn("size-1.5 shrink-0 rounded-full", status.color)} />
-      <span className="truncate text-2xs text-muted-foreground">
+      <span className="truncate text-2xs leading-4 text-muted-foreground">
         {status.label}
       </span>
     </span>
@@ -378,7 +382,6 @@ function stateLine(state: WorkspaceSandboxState | undefined): string | null {
 }
 
 // Its own component, so the clock tick redraws this line and not every card.
-// Takes only the room the status leaves, so a long status is never cut for it.
 function LastDeploy({
   deploy,
   onOpen,
@@ -386,20 +389,18 @@ function LastDeploy({
   deploy: StageDeploy;
   onOpen: () => void;
 }): React.JSX.Element {
-  const age = relativeTime(deploy.createdAt, useNow());
-
   return (
     <button
       type="button"
-      title={`Deployed ${age} by ${deploy.by}`}
-      className="nodrag flex min-w-0 flex-1 cursor-pointer items-center justify-end gap-1 text-2xs text-muted-foreground hover:text-foreground"
+      title={`Deployed ${formatDateTime(deploy.createdAt)} by ${deploy.by}`}
+      className="nodrag ml-auto flex cursor-pointer items-center gap-1 text-2xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground"
       onClick={(event) => {
         event.stopPropagation();
         onOpen();
       }}
     >
-      <History aria-hidden className="size-3 shrink-0" />
-      <span className="truncate">{age}</span>
+      <History aria-hidden className="size-3" />
+      {formatAge(deploy.createdAt, useNow())}
     </button>
   );
 }
