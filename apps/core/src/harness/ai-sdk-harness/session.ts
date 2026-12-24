@@ -6,7 +6,13 @@ import {
   type HarnessAgentSession,
 } from "@ai-sdk/harness/agent";
 import type { HarnessV1NetworkSandboxSession } from "@ai-sdk/harness";
-import type { ModelMessage, StepResult, ToolModelMessage, ToolSet } from "ai";
+import type {
+  ModelMessage,
+  StepResult,
+  ToolApprovalResponse,
+  ToolModelMessage,
+  ToolSet,
+} from "ai";
 import {
   formatSandboxStatus,
   occupySandbox,
@@ -76,6 +82,8 @@ export interface OpenedHarnessSession {
 export interface StreamHarnessTurnOptions {
   abortSignal: AbortSignal;
   agent: HarnessAgent;
+  /** Approval answers this turn brings, also when a newer message follows them. */
+  approvalAnswers: ToolApprovalResponse[];
   messages: ModelMessage[];
   nativeSession: HarnessAgentSession;
   /** Approvals the resumed turn still waits for. */
@@ -427,7 +435,7 @@ export async function streamHarnessTurn(
     if (options.openApprovals.length > 0) {
       // Never cancel here: Claude Code then runs the waiting call again, without its approval.
       await agent.steer({ session: nativeSession, prompt: prompt });
-      input = [denyApprovals(options.openApprovals)];
+      input = [answerApprovals(options.openApprovals, options.approvalAnswers)];
     } else {
       // A turn a step limit left open would run on before the new message.
       await agent.cancel({ session: nativeSession }).catch(() => {});
@@ -488,15 +496,22 @@ export async function streamHarnessTurn(
   };
 }
 
-function denyApprovals(approvalIds: string[]): ToolModelMessage {
+// An approval nobody answered is refused.
+function answerApprovals(
+  approvalIds: string[],
+  answers: ToolApprovalResponse[],
+): ToolModelMessage {
   return {
     role: "tool",
-    content: approvalIds.map((approvalId) => ({
-      type: "tool-approval-response",
-      approvalId: approvalId,
-      approved: false,
-      reason: APPROVAL_SUPERSEDED_REASON,
-    })),
+    content: approvalIds.map(
+      (approvalId) =>
+        answers.find((answer) => answer.approvalId === approvalId) ?? {
+          type: "tool-approval-response",
+          approvalId: approvalId,
+          approved: false,
+          reason: APPROVAL_SUPERSEDED_REASON,
+        },
+    ),
   };
 }
 

@@ -677,6 +677,7 @@ describe("streamHarnessTurn on harness-v2", () => {
         steer: record("steer"),
         stream: record("stream", { steps: steps }),
       } as never,
+      approvalAnswers: [],
       messages: user,
       nativeSession: { runId: "run-1" } as never,
       openApprovals: openApprovals,

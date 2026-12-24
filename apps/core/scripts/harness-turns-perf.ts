@@ -159,6 +159,7 @@ async function runConversation(): Promise<TurnMetrics[]> {
     const { openApprovals, settled, stream } = await streamHarnessTurn({
       abortSignal: new AbortController().signal,
       agent: agent,
+      approvalAnswers: [],
       messages: [
         {
           role: "user",

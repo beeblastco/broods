@@ -26,6 +26,7 @@ import {
   type TextPart,
   type TextStreamPart,
   type ToolApprovalRequestOutput,
+  type ToolApprovalResponse,
   type ToolCallPart,
   type ToolSet,
   type TypedToolCall,
@@ -1001,8 +1002,11 @@ export async function runAgentLoop(
   }: {
     toolCall: TypedToolCall<ToolSet>;
   }): Promise<void> => {
-    // Before any await: the SDK gets here in the model's call order.
-    reserveComputerTurn(toolCall);
+    // Before any await: the SDK gets here in the model's call order. Harness-v2 gets here after
+    // the call, or for one that never runs, so nothing would end its turn.
+    if (!activeHarnessSession || !("runId" in activeHarnessSession)) {
+      reserveComputerTurn(toolCall);
+    }
     // A harness-v2 call is reported twice: by `reportToolStarts`, then by the SDK.
     if (toolCallSummaries.has(toolCall.toolCallId)) return;
     holdSensitiveContent([toolCall.toolName]);
@@ -1770,6 +1774,7 @@ export async function runAgentLoop(
       harnessStream = await streamHarnessTurn({
         abortSignal: runAbort.signal,
         agent: harnessTurn.runtime.agent,
+        approvalAnswers: approvalAnswers(turnContext.messages),
         messages: harnessPromptMessages(
           stripEnvelopeFieldsFromMessages(turnContext.messages),
           harnessTurn.environment,
@@ -2240,6 +2245,22 @@ function withEnvironment(
       ],
     },
   ];
+}
+
+function approvalAnswers(messages: ModelMessage[]): ToolApprovalResponse[] {
+  const lastAssistantIndex = messages.findLastIndex(
+    (message) => message.role === "assistant",
+  );
+
+  return messages
+    .slice(lastAssistantIndex + 1)
+    .flatMap((message) =>
+      message.role === "tool"
+        ? message.content.filter(
+            (part) => part.type === "tool-approval-response",
+          )
+        : [],
+    );
 }
 
 function harnessPromptMessages(

@@ -879,29 +879,6 @@ test("a stopped run drops queued computer actions without waiting for the runnin
   expect(ran).toEqual(["left_click"]);
 });
 
-test("a computer call reserved after it ran does not hold up the next one", async () => {
-  const ran: string[] = [];
-  const { tools, reserve } = serializeToolCalls(
-    recordingComputer(ran, Promise.resolve()),
-    "computer",
-  );
-  const options = (toolCallId: string): Parameters<ToolExecute>[1] => ({
-    toolCallId: toolCallId,
-    messages: [],
-    context: undefined,
-  });
-
-  // Harness-v2 reports a call's start once its step is over.
-  await tools.computer?.execute?.({ action: "left_click" }, options("click"));
-  reserve({ toolName: "computer", toolCallId: "click" });
-  const typed = Promise.resolve(
-    tools.computer?.execute?.({ action: "type" }, options("type")),
-  );
-  await Promise.race([typed, Bun.sleep(50)]);
-
-  expect(ran).toEqual(["left_click", "type"]);
-});
-
 test("a computer call the SDK never runs does not hold up the next one", async () => {
   const sent: string[] = [];
   const server = core();

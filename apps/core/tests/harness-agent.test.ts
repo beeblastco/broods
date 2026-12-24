@@ -7,6 +7,7 @@ import {
 import type { HarnessStepCallbacks } from "../src/harness/ai-sdk-harness/runtime.ts";
 import { streamHarnessTurn } from "../src/harness/ai-sdk-harness/session.ts";
 import type { AgentLifecycleEvent } from "../src/harness/lifecycle.ts";
+import * as toolExecute from "../src/harness/tool-execute.ts";
 import * as webhook from "../src/shared/webhook.ts";
 
 interface HarnessStreamCall {
@@ -26,6 +27,7 @@ const V1_TYPES = new Set<AiSdkHarnessType>(["deepagents", "opencode"]);
 
 const streamCalls: HarnessStreamCall[] = [];
 let callbacks: HarnessStepCallbacks | undefined;
+let openApprovals: string[] = [];
 const steeredTexts: string[] = [];
 let steerFailure: Error | null = null;
 let streamResult: unknown;
@@ -57,7 +59,7 @@ await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
           experimental_steerTurn: recordSteer,
         }
       : { runId: "run-1" },
-    openApprovals: [],
+    openApprovals: openApprovals,
     sandboxSession: { destroy: async (): Promise<void> => {} },
   }),
   parkAiSdkHarnessSession: async () => {},
@@ -67,6 +69,7 @@ await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
 beforeEach((): void => {
   streamCalls.length = 0;
   steeredTexts.length = 0;
+  openApprovals = [];
   steerFailure = null;
   streamResult = undefined;
 });
@@ -281,6 +284,73 @@ it("reports a harness-v2 tool call when it starts, not when its step ends", asyn
     fire.mockRestore();
   }
 });
+
+it("keeps the approval a user gave when a steer is queued behind it", async () => {
+  const answer = {
+    type: "tool-approval-response",
+    approvalId: "approval-1",
+    approved: true,
+  } as const;
+  let queued = true;
+  openApprovals = ["approval-1", "approval-2"];
+
+  await runHarnessTurn(
+    "claude-code",
+    async (): Promise<unknown> => {
+      if (!queued) return null;
+      queued = false;
+
+      return {
+        events: [{ role: "user", content: "and run the tests" }],
+        contributingEventIds: ["steer-1"],
+        appliedMode: "steer",
+      };
+    },
+    {
+      messages: [
+        { role: "user", content: "deploy" },
+        { role: "assistant", content: "May I?" },
+        { role: "tool", content: [answer] },
+      ],
+    },
+  );
+
+  expect(JSON.stringify(steeredTexts)).toContain("and run the tests");
+  expect(streamCalls[0]?.messages).toEqual([
+    {
+      role: "tool",
+      content: [
+        answer,
+        expect.objectContaining({ approvalId: "approval-2", approved: false }),
+      ],
+    },
+  ]);
+});
+
+it.each([
+  ["codex", 0],
+  ["opencode", 1],
+] as const)(
+  "reserves a computer turn before a call only where the harness reports it first: %s",
+  async (type, reserved) => {
+    const reserve = mock((): void => {});
+    const serialize = spyOn(
+      toolExecute,
+      "serializeToolCalls",
+    ).mockImplementation((tools) => ({ tools: tools, reserve: reserve }));
+    try {
+      await runHarnessTurn(type, async () => null);
+      await callbacks?.onToolExecutionStart?.({
+        toolCall: { toolCallId: "call-1", toolName: "computer", input: {} },
+      } as never);
+
+      // A harness-v2 call with bad input never runs, so nothing would end its turn.
+      expect(reserve).toHaveBeenCalledTimes(reserved);
+    } finally {
+      serialize.mockRestore();
+    }
+  },
+);
 
 async function recordSteer(text: string): Promise<void> {
   if (steerFailure) throw steerFailure;

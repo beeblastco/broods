@@ -37,8 +37,6 @@ export function serializeToolCalls(
       ? new Set<string>([target])
       : new Set<string>(target);
   const turns = new Map<string, ReturnType<typeof takeTurn>>();
-  // Harness-v2 reports a call's start after it ran: a turn reserved then would never end.
-  const ran = new Set<string>();
   let last: Promise<void> = Promise.resolve();
   let wrappedAny = false;
   const wrapped: ToolSet = { ...tools };
@@ -59,7 +57,6 @@ export function serializeToolCalls(
         const [, { toolCallId, abortSignal }] = args;
         const turn = turns.get(toolCallId) ?? takeTurn(toolCallId);
         turns.delete(toolCallId);
-        ran.add(toolCallId);
         const stopped = Promise.withResolvers<void>();
         const stop = (): void => stopped.resolve();
         abortSignal?.addEventListener("abort", stop, { once: true });
@@ -85,8 +82,8 @@ export function serializeToolCalls(
 
   return {
     tools: wrapped,
-    reserve: ({ toolCallId, toolName }): void => {
-      if (names.has(toolName) && !ran.has(toolCallId)) takeTurn(toolCallId);
+    reserve: (toolCall: { toolName: string; toolCallId: string }): void => {
+      if (names.has(toolCall.toolName)) takeTurn(toolCall.toolCallId);
     },
   };
 
