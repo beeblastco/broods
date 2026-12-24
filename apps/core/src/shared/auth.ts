@@ -201,6 +201,7 @@ export async function resolveDirectAuthAndAgent(
     return {
       auth: { kind: "account", account: result.account },
       preloadedAgent: result.agent,
+      preloadedDeployment: result.agentDeployment,
     };
   }
 

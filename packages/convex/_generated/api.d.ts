@@ -9487,6 +9487,14 @@ export declare const internal: {
           sourceEncryptionTag?: string;
           updatedAt: number;
         } | null;
+        agentDeployment: {
+          accountId: Id<"accounts">;
+          endpointId: string;
+          projectId: Id<"projects">;
+          projectSlug: string;
+          stageId: Id<"stages">;
+          stageSlug: string;
+        } | null;
       } | null
     >;
     directDeploymentAndAgent: FunctionReference<
