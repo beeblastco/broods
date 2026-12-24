@@ -44,8 +44,9 @@ private def truthy (value : Json) : Bool :=
 private def truncated (value : Json) : Bool :=
   (value.compress.splitOn "too-deep").length > 1
 
-/-- `{...base, ...over}`. -/
+/-- `{...base, ...over}`: spreading `undefined` adds nothing. -/
 private def spread (base over : Json) : Json :=
+  if isUndef over then base else
   match over with
   | .obj kvs => kvs.foldl (fun acc key value => acc.setObjVal! key value) base
   | _ => base
@@ -62,6 +63,7 @@ private def jsonVisible : Nat → Json → Json
         if isUndef item then acc else acc.setObjVal! key (jsonVisible fuel item)) (Json.mkObj [])
     | other => other
 
+/-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
 private def objDefined (entries : List (String × Json)) : Json :=
   Json.mkObj (entries.filter fun entry => !isUndef entry.2)
 
@@ -351,7 +353,6 @@ def storedEvents (call : Json) : Prog Json := do
     index := index + 1
   return arr rows
 
-/-- An object literal: an `undefined` value is left out, as the recorder writes it. -/
 private def systemMessage (content : Json) : Json :=
   Json.mkObj [("role", toJson "system"), ("content", content)]
 
