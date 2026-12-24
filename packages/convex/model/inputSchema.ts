@@ -29,10 +29,16 @@ export const skillFileDeclarations = z.array(
   }),
 );
 
+export const resourceName = nonEmptyString.check(
+  z.refine((value): boolean => !/\p{Cc}/u.test(value.trim()), {
+    error: "must not contain control characters",
+  }),
+);
+
 // The `{ name, description, config }` body every config resource is created with.
 export const resourceCreateInput = z.looseObject(
   {
-    name: nonEmptyString,
+    name: resourceName,
     description: z.optional(z.string()),
     config: z.optional(z.unknown()),
   },
@@ -42,7 +48,7 @@ export const resourceCreateInput = z.looseObject(
 // An update body: `config` is a patch, merged into the stored config before it is checked.
 export const resourceUpdateInput = z.looseObject(
   {
-    name: z.optional(nonEmptyString),
+    name: z.optional(resourceName),
     description: z.optional(z.nullable(z.string())),
     config: z.optional(z.unknown()),
   },

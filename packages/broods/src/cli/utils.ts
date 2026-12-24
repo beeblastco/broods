@@ -256,13 +256,21 @@ export function printResult(
   console.log(wantsJson(args) ? JSON.stringify(value, null, 2) : text);
 }
 
+/** Throws on an argument past the first `count`, which the verb would drop without a word. */
+export function refuseExtraArgs(args: string[], count: number): void {
+  const extra = positionalArgs(args)[count];
+  if (extra !== undefined) throw new Error(`Unexpected argument: ${extra}`);
+}
+
 // `--output json|text` wins; otherwise JSON with --json or when stdout is not a terminal.
 export function wantsJson(args: string[]): boolean {
   const output = optionValue(args, "--output");
   if (output === "json") return true;
   if (output === "text") return false;
-  if (output !== undefined)
-    throw new Error(`--output takes json or text, not ${output}`);
+  if (hasFlag(args, "--output"))
+    throw new Error(
+      `--output takes json or text${output ? `, not ${output}` : ""}`,
+    );
 
   return hasFlag(args, "--json") || !process.stdout.isTTY;
 }

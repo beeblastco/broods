@@ -326,6 +326,18 @@ describe("workspace config", () => {
     ).toThrow("config.storage.bucket must be a string");
   });
 
+  it("refuses a name with a line break or another control character", () => {
+    for (const name of ["two\nlines", "a\u0000b", "a\u001b[31mb"]) {
+      const input = { name: name, config: {} };
+      expect(() => normalizeCreateWorkspaceConfigInput(input)).toThrow(
+        "name must not contain control characters",
+      );
+      expect(() => normalizeUpdateWorkspaceConfigInput({}, input)).toThrow(
+        "name must not contain control characters",
+      );
+    }
+  });
+
   it("trims name/description through create input", () => {
     expect(
       normalizeCreateWorkspaceConfigInput({

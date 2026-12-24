@@ -15,6 +15,7 @@ import {
   confirmed,
   printResult,
   positionalArgs,
+  refuseExtraArgs,
   wantsJson,
 } from "./utils.ts";
 
@@ -104,10 +105,19 @@ Options:
 
 ${GLOBAL_OPTIONS}`;
 
+const ONE_NAME_VERBS = new Set<string | undefined>([
+  "create",
+  "delete",
+  "get",
+  "relist",
+  "undelete",
+]);
+
 export async function workspaceCommand(args: string[]): Promise<void> {
   // Throws on a bad --output before any verb changes something.
   wantsJson(args);
   const [verb, needle, ...rest] = positionalArgs(args);
+  if (ONE_NAME_VERBS.has(verb)) refuseExtraArgs(args, 2);
   switch (verb) {
     case "checkpoint":
       return await checkpointCommand(args);
@@ -216,6 +226,7 @@ async function catFile(
 
 async function checkpointCommand(args: string[]): Promise<void> {
   const [, subcommand, needle, name] = positionalArgs(args);
+  refuseExtraArgs(args, 4);
   if (!subcommand) {
     console.log(WORKSPACE_HELP);
 
@@ -376,6 +387,7 @@ async function findWorkspaceId(
 
 async function forkCommand(args: string[]): Promise<void> {
   const [, needle, checkpoint, name] = positionalArgs(args);
+  refuseExtraArgs(args, 4);
   if (!needle || !checkpoint)
     throw new Error(`Missing workspace or checkpoint.\n\n${WORKSPACE_HELP}`);
   const client = await accountClient(args);
@@ -616,6 +628,7 @@ async function putFile(
 
 async function tokenCommand(args: string[]): Promise<void> {
   const [, action, needle, tokenId] = positionalArgs(args);
+  refuseExtraArgs(args, 4);
   if (!needle) throw new Error(`Missing workspace.\n\n${WORKSPACE_HELP}`);
   const client = await accountClient(args);
   const workspaceId = await findWorkspaceId(client, needle);

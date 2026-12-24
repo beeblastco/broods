@@ -420,6 +420,7 @@ test("a fork is a new workspace with the source's config on a Byeol branch at th
   const named = await send("POST", `${base}/v1/fork`, { name: "docs-try" });
   const unnamed = await send("POST", `${base}/v1/fork`);
   const missing = await send("POST", `${base}/v9/fork`);
+  const broken = await send("POST", `${base}/v1/fork`, { name: "a\nb" });
   const fork = (await named.json()) as {
     workspace: { workspaceId: string; name: string };
     forkedFrom: { workspaceId: string; checkpoint: string };
@@ -430,6 +431,7 @@ test("a fork is a new workspace with the source's config on a Byeol branch at th
 
   expect(named.status).toBe(201);
   expect(fork.workspace.name).toBe("docs-try");
+  expect(broken.status).toBe(400);
   expect(fork.forkedFrom).toEqual({
     workspaceId: source.workspaceId,
     checkpoint: "v1",

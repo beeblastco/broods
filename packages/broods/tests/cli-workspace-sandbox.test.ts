@@ -333,6 +333,39 @@ test("a bad --output is refused before anything changes", async (): Promise<void
   expect(calls).toEqual([]);
 });
 
+test.each([
+  ["--output last", ["workspace", "create", "notes", "--output"]],
+  ["--output=", ["workspace", "create", "notes", "--output="]],
+])("%s without a value is refused", async (_name, args): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const created = await runCli(baseUrl, args);
+
+  expect(created.exitCode).toBe(1);
+  expect(created.stderr).toContain("--output takes json or text");
+  expect(calls).toEqual([]);
+});
+
+test.each([
+  ["workspace", "delete", "docs", "notes", "--yes"],
+  ["workspace", "create", "my", "notes"],
+  ["workspace", "checkpoint", "delete", "docs", "v1", "v2", "--yes"],
+  ["workspace", "token", "revoke", "docs", "tok_1", "tok_2"],
+  ["workspace", "fork", "docs", "v1", "my", "copy"],
+  ["sandbox", "delete", "box", "other", "--yes"],
+])(
+  "%s %s refuses an argument it would ignore",
+  async (...args): Promise<void> => {
+    const { baseUrl, calls } = serveBackend();
+
+    const refused = await runCli(baseUrl, args);
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain("Unexpected argument");
+    expect(calls).toEqual([]);
+  },
+);
+
 test("--verbose traces requests without the download token, --quiet drops notices", async (): Promise<void> => {
   const { baseUrl } = serveBackend();
   await runCli(baseUrl, ["workspace", "put", "docs", "x.txt"], "secret");

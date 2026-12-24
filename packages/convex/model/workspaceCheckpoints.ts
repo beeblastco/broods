@@ -13,6 +13,7 @@ import {
   type ByeolDisk,
 } from "./byeol";
 import { ClientError } from "./clientError";
+import { parseInput, resourceName } from "./inputSchema";
 import type { WorkspaceFsRef } from "./workspaceFs";
 import { workspaceNamespace } from "./workspaceRules";
 
@@ -134,7 +135,9 @@ export async function forkWorkspace(
     internal.workspace.configs.create,
     {
       accountId: ref.accountId,
-      name: forkName?.trim() || `${source.name}-${name}`,
+      name: forkName?.trim()
+        ? parseInput(resourceName, forkName, "name").trim()
+        : `${source.name}-${name}`,
       ...(source.description ? { description: source.description } : {}),
       config: source.config,
       forkedFrom: [source._id, ...(source.forkedFrom ?? [])],

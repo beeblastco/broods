@@ -7,6 +7,7 @@ import {
   confirmed,
   printResult,
   positionalArgs,
+  refuseExtraArgs,
   wantsJson,
 } from "./utils.ts";
 
@@ -57,6 +58,7 @@ export async function sandboxCommand(args: string[]): Promise<void> {
   // Throws on a bad --output before any verb changes something.
   wantsJson(args);
   const [verb, needle, name] = positionalArgs(args);
+  refuseExtraArgs(args, verb === "snapshot" ? 3 : 2);
   if (verb === undefined) {
     console.log(SANDBOX_HELP);
 
