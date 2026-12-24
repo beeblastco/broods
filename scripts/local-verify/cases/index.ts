@@ -17,6 +17,7 @@ import { edgeHeaders } from "./edge-headers.ts";
 import { githubRepo } from "./github-repo.ts";
 import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
+import { harnessCheckpoint } from "./harness-checkpoint.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
@@ -124,6 +125,7 @@ export const verifyCases: readonly VerifyCase[] = [
   modelPrices,
   modelTimeout,
   refusedKeys,
+  harnessCheckpoint,
   mcpHeaderEnv,
   sensitiveMcp,
   traceReveal,

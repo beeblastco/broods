@@ -86,6 +86,7 @@ import {
   harnessSteersMidTurn,
   openAiSdkHarnessSession,
   parkAiSdkHarnessSession,
+  streamHarnessTurn,
 } from "./ai-sdk-harness/index.ts";
 // Not via the entrypoint: tests mock it whole, and this plumbing must stay real.
 import { harnessTextBeforeImages } from "./ai-sdk-harness/adapters/index.ts";
@@ -94,6 +95,7 @@ import {
   prepareHarnessTurn,
   steerHarnessTurn,
   type HarnessTurn,
+  type HarnessTurnStream,
 } from "./ai-sdk-harness/session.ts";
 import {
   agentSandboxStatus,
@@ -307,6 +309,7 @@ export async function* readAgentFullStream(
 ): AsyncIterable<TextStreamPart<ToolSet>> {
   const reader = stream.stream.getReader();
   let drained = false;
+  let finished = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -315,6 +318,7 @@ export async function* readAgentFullStream(
         break;
       }
       if (value.type === "raw") continue;
+      finished ||= value.type === "finish";
       // The SDK's error carries the request body (messages, tools) and response headers.
       yield value.type === "error" || value.type === "tool-error"
         ? { ...value, error: errorMessage(value.error) }
@@ -322,6 +326,13 @@ export async function* readAgentFullStream(
     }
   } finally {
     if (drained || abortOnEarlyExit) {
+      // Past `finish` only onEnd is left to run, so a reader leaving now ends a completed run.
+      while (finished && !drained) {
+        drained = await reader.read().then(
+          ({ done }): boolean => done,
+          (): boolean => true,
+        );
+      }
       await reader.cancel().catch((): void => {});
       await stream.ensureFinalized(drained);
     } else {
@@ -1686,6 +1697,7 @@ export async function runAgentLoop(
     },
   };
   let harnessTurn: HarnessTurn | undefined;
+  let harnessStream: HarnessTurnStream | undefined;
   let stream: ReturnType<typeof streamText>;
   try {
     if (usesAiSdkHarness) {
@@ -1705,6 +1717,27 @@ export async function runAgentLoop(
             agentConfig,
             hooks,
           ),
+        // No onEnd: finalizeHarnessStream calls it once the native session is parked.
+        callbacks: {
+          onStepStart:
+            harnessSteersMidTurn(agentConfig.harness!.type) &&
+            !MID_TURN_STEERING_UNSUPPORTED.has(agentConfig.harness!.type)
+              ? async (event): Promise<void> => {
+                  await streamOptions.onStepStart?.(event);
+                  // A claimed steer not saved or handed over must settle failed, not seen.
+                  await steerHarnessTurn(
+                    session,
+                    harnessTurn!.runtime.agent,
+                    harnessTurn!.nativeSession,
+                    agentConfig.harness!.type,
+                    hooks,
+                  ).catch((error: unknown): void => runAbort.abort(error));
+                }
+              : streamOptions.onStepStart,
+          onStepEnd: streamOptions.onStepEnd,
+          onToolExecutionStart: streamOptions.onToolExecutionStart,
+          onToolExecutionEnd: streamOptions.onToolExecutionEnd,
+        },
         configuredApprovals: configuredApprovals,
         createAgent: createConfiguredHarnessAgent,
         isolated: options.isolatedSandbox === true,
@@ -1726,35 +1759,20 @@ export async function runAgentLoop(
       };
       otelRootSpan.setAttributes(rootRunningAttributes);
     }
-    stream = harnessTurn
-      ? await harnessTurn.runtime.agent.stream({
-          messages: harnessPromptMessages(
-            stripEnvelopeFieldsFromMessages(turnContext.messages),
-            harnessTurn.environment,
-            harnessTextBeforeImages(agentConfig.harness!.type),
-          ),
-          session: harnessTurn.nativeSession,
-          abortSignal: runAbort.signal,
-          // No onEnd: finalizeHarnessStream calls it once the native session is parked.
-          onStepStart:
-            harnessSteersMidTurn(agentConfig.harness!.type) &&
-            !MID_TURN_STEERING_UNSUPPORTED.has(agentConfig.harness!.type)
-              ? async (event): Promise<void> => {
-                  await streamOptions.onStepStart?.(event);
-                  // A claimed steer not saved or handed over must settle failed, not seen.
-                  await steerHarnessTurn(
-                    session,
-                    activeHarnessSession!,
-                    agentConfig.harness!.type,
-                    hooks,
-                  ).catch((error: unknown): void => runAbort.abort(error));
-                }
-              : streamOptions.onStepStart,
-          onStepEnd: streamOptions.onStepEnd,
-          onToolExecutionStart: streamOptions.onToolExecutionStart,
-          onToolExecutionEnd: streamOptions.onToolExecutionEnd,
-        })
-      : streamText(streamOptions);
+    if (harnessTurn) {
+      harnessStream = await streamHarnessTurn({
+        abortSignal: runAbort.signal,
+        agent: harnessTurn.runtime.agent,
+        messages: harnessPromptMessages(
+          stripEnvelopeFieldsFromMessages(turnContext.messages),
+          harnessTurn.environment,
+          harnessTextBeforeImages(agentConfig.harness!.type),
+        ),
+        nativeSession: harnessTurn.nativeSession,
+        openApprovals: harnessTurn.openApprovals,
+      });
+    }
+    stream = harnessStream?.stream ?? streamText(streamOptions);
   } catch (error) {
     await harnessTurn?.dispose();
     didFail = true;
@@ -1794,11 +1812,15 @@ export async function runAgentLoop(
       : undefined;
     let finalizationError = streamError ?? abortError;
     try {
+      const settled = (await harnessStream?.settled()) ?? true;
       await parkAiSdkHarnessSession({
+        agent: harnessTurn.runtime.agent,
         broodsSession: session,
         nativeSession: activeHarnessSession,
         sandboxSession: harnessTurn.sandboxSession,
         reservationKey: harnessTurn.reservationKey,
+        openApprovals: harnessStream?.openApprovals() ?? [],
+        settled: settled,
         successful: finalizationError === undefined,
         type: agentConfig.harness!.type,
       });

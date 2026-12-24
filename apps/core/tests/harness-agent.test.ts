@@ -4,16 +4,12 @@ import {
   harnessSteersMidTurn,
   type AiSdkHarnessType,
 } from "../src/harness/ai-sdk-harness/adapters/index.ts";
+import type { HarnessStepCallbacks } from "../src/harness/ai-sdk-harness/runtime.ts";
+import { streamHarnessTurn } from "../src/harness/ai-sdk-harness/session.ts";
 
 interface HarnessStreamCall {
   abortSignal?: AbortSignal;
   messages?: ModelMessage[];
-  onEnd?: unknown;
-  onStepStart?: (event: {
-    stepNumber: number;
-    messages: ModelMessage[];
-  }) => Promise<void>;
-  [hook: string]: unknown;
 }
 
 interface HarnessTurnOptions {
@@ -24,31 +20,44 @@ interface HarnessTurnOptions {
   messages?: ModelMessage[];
 }
 
+const V1_TYPES = new Set<AiSdkHarnessType>(["deepagents", "opencode"]);
+
 const streamCalls: HarnessStreamCall[] = [];
+let callbacks: HarnessStepCallbacks | undefined;
 const steeredTexts: string[] = [];
 let steerFailure: Error | null = null;
 
 await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
-  createConfiguredHarnessAgent: () => ({
-    agent: {
-      stream: async (options: HarnessStreamCall): Promise<never> => {
-        streamCalls.push(options);
-        throw new Error("stop after the stream call");
+  createConfiguredHarnessAgent: (options: {
+    callbacks: HarnessStepCallbacks;
+  }): unknown => {
+    callbacks = options.callbacks;
+
+    return {
+      agent: {
+        cancel: async (): Promise<void> => {},
+        steer: async (steer: { prompt: string }): Promise<void> =>
+          recordSteer(steer.prompt),
+        stream: async (options: HarnessStreamCall): Promise<never> => {
+          streamCalls.push(options);
+          throw new Error("stop after the stream call");
+        },
       },
-    },
-  }),
+    };
+  },
   harnessSteersMidTurn: harnessSteersMidTurn,
-  openAiSdkHarnessSession: async () => ({
-    nativeSession: {
-      destroy: async (): Promise<void> => {},
-      experimental_steerTurn: async (text: string): Promise<void> => {
-        if (steerFailure) throw steerFailure;
-        steeredTexts.push(text);
-      },
-    },
+  openAiSdkHarnessSession: async (options: { type: AiSdkHarnessType }) => ({
+    nativeSession: V1_TYPES.has(options.type)
+      ? {
+          destroy: async (): Promise<void> => {},
+          experimental_steerTurn: recordSteer,
+        }
+      : { runId: "run-1" },
+    openApprovals: [],
     sandboxSession: { destroy: async (): Promise<void> => {} },
   }),
   parkAiSdkHarnessSession: async () => {},
+  streamHarnessTurn: streamHarnessTurn,
 }));
 
 beforeEach((): void => {
@@ -57,7 +66,7 @@ beforeEach((): void => {
   steerFailure = null;
 });
 
-it.each(["claude-code", "codex"] as const)(
+it.each(["claude-code", "codex", "opencode"] as const)(
   "steers a running %s turn at its next step",
   async (type) => {
     let queued = false;
@@ -75,7 +84,7 @@ it.each(["claude-code", "codex"] as const)(
     await runHarnessTurn(type, applySteeringIngress, { appended: appended });
 
     queued = true;
-    await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+    await startStep();
 
     expect(applySteeringIngress).toHaveBeenLastCalledWith({ textOnly: true });
     expect(steeredTexts).toEqual(["focus on the tests"]);
@@ -109,7 +118,7 @@ it("asks the run who drives it after a steer, before or during a turn", async ()
   expect(startedBy).toStrictEqual([sender]);
 
   queued = true;
-  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+  await startStep();
 
   expect(steeredBy).toStrictEqual([sender, sender]);
   expect(startedBy).toStrictEqual([sender, sender]);
@@ -120,7 +129,7 @@ it("leaves steering queued for the next turn on an adapter that cannot take it",
   await runHarnessTurn("deepagents", applySteeringIngress);
   const callsBeforeTurn = applySteeringIngress.mock.calls.length;
 
-  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+  await startStep();
 
   expect(applySteeringIngress).toHaveBeenCalledTimes(callsBeforeTurn);
   expect(steeredTexts).toEqual([]);
@@ -129,7 +138,7 @@ it("leaves steering queued for the next turn on an adapter that cannot take it",
 it("fails the run when a claimed steer cannot be saved", async () => {
   let queued = false;
   await runHarnessTurn(
-    "claude-code",
+    "opencode",
     async () =>
       queued
         ? {
@@ -146,7 +155,7 @@ it("fails the run when a claimed steer cannot be saved", async () => {
   );
 
   queued = true;
-  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+  await startStep();
 
   expect(streamCalls[0]?.abortSignal?.aborted).toBe(true);
   expect(steeredTexts).toEqual([]);
@@ -156,7 +165,7 @@ it("fails the run but keeps a steer the turn did not take", async () => {
   let queued = false;
   const appended: unknown[] = [];
   await runHarnessTurn(
-    "claude-code",
+    "opencode",
     async () =>
       queued
         ? {
@@ -170,7 +179,7 @@ it("fails the run but keeps a steer the turn did not take", async () => {
 
   queued = true;
   steerFailure = new Error("no running turn to steer");
-  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+  await startStep();
 
   expect(streamCalls[0]?.abortSignal?.aborted).toBe(true);
   expect(appended).toEqual([[{ role: "user", content: "focus" }]]);
@@ -222,6 +231,15 @@ it.each([
     ]);
   },
 );
+
+async function recordSteer(text: string): Promise<void> {
+  if (steerFailure) throw steerFailure;
+  steeredTexts.push(text);
+}
+
+async function startStep(): Promise<void> {
+  await callbacks?.onStepStart?.({ stepNumber: 1, messages: [] } as never);
+}
 
 async function runHarnessTurn(
   type: AiSdkHarnessType,

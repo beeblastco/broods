@@ -8,12 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const ADAPTERS = [
-  "@ai-sdk/harness-claude-code",
-  "@ai-sdk/harness-codex",
-  "@ai-sdk/harness-deepagents",
-  "@ai-sdk/harness-opencode",
-];
+const ADAPTERS = ["@ai-sdk/harness-deepagents", "@ai-sdk/harness-opencode"];
 const BRIDGE_ASSET = /new URL\("\.\/bridge\/([^"]+)", import\.meta\.url\)/g;
 
 interface PackageJson {

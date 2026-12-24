@@ -1,11 +1,12 @@
 import {
   HarnessCapabilityUnsupportedError,
   type HarnessAgent,
+  type HarnessAgentNonDurableCheckpoint,
   type HarnessAgentResumeSessionState,
   type HarnessAgentSession,
 } from "@ai-sdk/harness/agent";
 import type { HarnessV1NetworkSandboxSession } from "@ai-sdk/harness";
-import type { ToolSet } from "ai";
+import type { ModelMessage, StepResult, ToolModelMessage, ToolSet } from "ai";
 import {
   formatSandboxStatus,
   occupySandbox,
@@ -33,11 +34,18 @@ import {
   harnessSharesSandbox,
   type AiSdkHarnessType,
 } from "./adapters/index.ts";
+import { shrinkPromptImages } from "./prompt-images.ts";
 import type {
   AiSdkHarnessRuntime,
   createConfiguredHarnessAgent,
+  HarnessStepCallbacks,
 } from "./runtime.ts";
 
+const APPROVAL_SUPERSEDED_REASON =
+  "The user did not approve this and sent a new message instead.";
+const HARNESS_CANCEL_RETRY_MS = 100;
+// A stopped turn gets this long to record its end; past it the run ends without a checkpoint.
+const HARNESS_CANCEL_TIMEOUT_MS = 10_000;
 const HARNESS_LEASE_RENEWAL_FAILURE_LIMIT = 3;
 // An unshared machine frees after a day idle, not the default week: abandoned tasks hold none.
 const ISOLATED_SANDBOX_RELEASE_SECONDS = 24 * 60 * 60;
@@ -61,7 +69,24 @@ export interface OpenAiSdkHarnessSessionOptions {
 
 export interface OpenedHarnessSession {
   nativeSession: HarnessAgentSession;
+  openApprovals: string[];
   sandboxSession: HarnessV1NetworkSandboxSession;
+}
+
+export interface StreamHarnessTurnOptions {
+  abortSignal: AbortSignal;
+  agent: HarnessAgent;
+  messages: ModelMessage[];
+  nativeSession: HarnessAgentSession;
+  /** Approvals the resumed turn still waits for. */
+  openApprovals: string[];
+}
+
+export interface HarnessTurnStream {
+  stream: Awaited<ReturnType<HarnessAgent["stream"]>>;
+  openApprovals: () => string[];
+  /** Waits for a stopped turn to end. False when it is left in a state that must not be saved. */
+  settled: () => Promise<boolean>;
 }
 
 export interface HarnessTurn extends OpenedHarnessSession {
@@ -77,6 +102,7 @@ export interface PrepareHarnessTurnOptions {
   agentConfig: AgentConfig;
   agentReservationKey: string | undefined;
   applySteering: () => Promise<void>;
+  callbacks: HarnessStepCallbacks;
   configuredApprovals: ReadonlyMap<string, true>;
   createAgent: typeof createConfiguredHarnessAgent;
   isolated: boolean;
@@ -92,8 +118,10 @@ export interface PrepareHarnessTurnOptions {
 }
 
 export interface ParkAiSdkHarnessSessionOptions extends OpenedHarnessSession {
+  agent: HarnessAgent;
   broodsSession: Session;
   reservationKey: string;
+  settled: boolean;
   successful: boolean;
   type: AiSdkHarnessType;
 }
@@ -122,10 +150,14 @@ export async function openAiSdkHarnessSession(
   }
 
   const { createSession, providerId, resumeSession } = options.sandbox;
-  if (!stored) {
-    return startHarnessSession(options, createSession, {
-      sessionId: crypto.randomUUID(),
-    });
+  const fresh = { sessionId: crypto.randomUUID() };
+  // A row an older adapter saved has only the state its harness-v1 session left.
+  const resumeFrom =
+    harnessSessionParking(options.type) === "checkpoint"
+      ? stored?.checkpoint?.state
+      : stored?.resumeState;
+  if (!stored || !resumeFrom) {
+    return startHarnessSession(options, createSession, fresh);
   }
   if (!resumeSession) {
     throw new HarnessCapabilityUnsupportedError({
@@ -135,13 +167,13 @@ export async function openAiSdkHarnessSession(
   }
   const resumed = {
     sessionId: stored.sessionId,
-    resumeFrom: stored.resumeState as HarnessAgentResumeSessionState,
+    resumeFrom: resumeFrom,
   };
   try {
     return await startHarnessSession(options, resumeSession, resumed);
   } catch (error) {
     if (!isSandboxGoneError(error)) throw error;
-    // Pi's history is in Convex, so only its machine is new; other harnesses kept it there.
+    // Pi's history is in its checkpoint, so only its machine is new; the others keep it there.
     const keepsHistory = options.type === "pi";
     logWarn(
       keepsHistory
@@ -153,7 +185,7 @@ export async function openAiSdkHarnessSession(
     return startHarnessSession(
       options,
       createSession,
-      keepsHistory ? resumed : { sessionId: crypto.randomUUID() },
+      keepsHistory ? resumed : fresh,
     );
   }
 }
@@ -162,6 +194,28 @@ export async function parkAiSdkHarnessSession(
   options: ParkAiSdkHarnessSessionOptions,
 ): Promise<void> {
   const { nativeSession, sandboxSession } = options;
+  const bound = {
+    harnessType: options.type,
+    sessionId: nativeSession.sessionId,
+    reservationKey: options.reservationKey,
+  };
+  if ("runId" in nativeSession) {
+    await Promise.resolve(sandboxSession.stop()).catch(() => {});
+    if (!options.settled) {
+      throw new Error("The stopped harness turn did not end in time");
+    }
+    await options.broodsSession.saveHarnessSession({
+      ...bound,
+      checkpoint: {
+        openApprovals: options.openApprovals,
+        state: await options.agent.exportCheckpoint({
+          session: nativeSession,
+        }),
+      },
+    });
+
+    return;
+  }
   // A detached or stopped session ignores destroy(), so only a failed detach tears down.
   const resumeState =
     options.successful && harnessSessionParking(options.type) === "detach"
@@ -178,10 +232,8 @@ export async function parkAiSdkHarnessSession(
           );
   // The save is owner-fenced: a stale run's write is refused there.
   await options.broodsSession.saveHarnessSession({
-    harnessType: options.type,
-    sessionId: nativeSession.sessionId,
+    ...bound,
     resumeState: resumeState,
-    reservationKey: options.reservationKey,
   });
 }
 
@@ -210,6 +262,7 @@ export async function prepareHarnessTurn(
   let usage: SandboxUsage | undefined;
   const runtime = options.createAgent({
     agentConfig: agentConfig,
+    callbacks: options.callbacks,
     compute:
       shared || !compute.controlPlane
         ? compute
@@ -229,7 +282,6 @@ export async function prepareHarnessTurn(
       usage = reported;
     },
     reservationKey: reservationKey,
-    session: session,
     shared: shared,
     skills: await session.loadHarnessSkills(),
     toolApproval:
@@ -315,6 +367,7 @@ export async function prepareHarnessTurn(
 
 export async function steerHarnessTurn(
   session: Session,
+  agent: HarnessAgent,
   harnessSession: HarnessAgentSession,
   type: AiSdkHarnessType,
   hooks: HookDispatcher,
@@ -335,20 +388,116 @@ export async function steerHarnessTurn(
   // Saved before the hand-over, so a retry of a run whose hand-over failed still reads it.
   await session.appendIngressEvents(events);
   if (text) {
-    await harnessSession
-      .experimental_steerTurn(text)
-      .catch((error: unknown): never => {
-        if (error instanceof HarnessCapabilityUnsupportedError) {
-          MID_TURN_STEERING_UNSUPPORTED.add(type);
-        }
-        throw error;
-      });
+    const steered: Promise<unknown> =
+      "runId" in harnessSession
+        ? agent.steer({ session: harnessSession, prompt: text })
+        : harnessSession.experimental_steerTurn(text);
+    await steered.catch((error: unknown): never => {
+      if (error instanceof HarnessCapabilityUnsupportedError) {
+        MID_TURN_STEERING_UNSUPPORTED.add(type);
+      }
+      throw error;
+    });
   }
   logInfo("Steering ingress applied during HarnessAgent turn", {
     eventId: session.eventId,
     conversationKey: session.conversationKey,
     steeringEventCount: steering.contributingEventIds.length,
   });
+}
+
+export async function streamHarnessTurn(
+  options: StreamHarnessTurnOptions,
+): Promise<HarnessTurnStream> {
+  const { abortSignal, agent, messages, nativeSession } = options;
+  if (!("runId" in nativeSession)) {
+    return {
+      stream: await agent.stream({
+        messages: messages,
+        session: nativeSession,
+        abortSignal: abortSignal,
+      }),
+      openApprovals: (): string[] => [],
+      settled: async (): Promise<boolean> => true,
+    };
+  }
+  const prompt = await shrinkPromptImages(messages);
+  let input = prompt;
+  if (messages.at(-1)?.role === "user") {
+    if (options.openApprovals.length > 0) {
+      // Never cancel here: Claude Code then runs the waiting call again, without its approval.
+      await agent.steer({ session: nativeSession, prompt: prompt });
+      input = [denyApprovals(options.openApprovals)];
+    } else {
+      // A turn a step limit left open would run on before the new message.
+      await agent.cancel({ session: nativeSession }).catch(() => {});
+    }
+  }
+  // A harness-v2 abort signal ends only the stream; the turn itself runs on until cancelled.
+  const abandon = new AbortController();
+  const stream = await agent.stream({
+    messages: input,
+    session: nativeSession,
+    abortSignal: abandon.signal,
+  });
+  let ended = false;
+  let openApprovals: string[] = [];
+  const end = Promise.resolve(stream.steps).then(
+    (steps): void => {
+      openApprovals = waitingApprovals(steps);
+      ended = true;
+    },
+    (): void => {
+      ended = true;
+    },
+  );
+  const cancel = async (): Promise<void> => {
+    const deadline = Date.now() + HARNESS_CANCEL_TIMEOUT_MS;
+    let cancelled = false;
+    while (!ended && Date.now() < deadline) {
+      // Refused until the turn has started.
+      cancelled ||= await agent.cancel({ session: nativeSession }).then(
+        (): boolean => true,
+        (): boolean => false,
+      );
+      await Bun.sleep(HARNESS_CANCEL_RETRY_MS);
+    }
+    if (!ended) abandon.abort(abortSignal.reason);
+  };
+  if (abortSignal.aborted) void cancel();
+  else {
+    abortSignal.addEventListener("abort", (): void => void cancel(), {
+      once: true,
+    });
+  }
+
+  return {
+    stream: stream,
+    openApprovals: (): string[] => openApprovals,
+    // A stopped turn that waits for approval cannot take the denial that would end its call.
+    settled: async (): Promise<boolean> => {
+      if (!ended)
+        await Promise.race([end, Bun.sleep(HARNESS_CANCEL_TIMEOUT_MS)]);
+
+      return (
+        ended &&
+        !abandon.signal.aborted &&
+        !(abortSignal.aborted && openApprovals.length > 0)
+      );
+    },
+  };
+}
+
+function denyApprovals(approvalIds: string[]): ToolModelMessage {
+  return {
+    role: "tool",
+    content: approvalIds.map((approvalId) => ({
+      type: "tool-approval-response",
+      approvalId: approvalId,
+      approved: false,
+      reason: APPROVAL_SUPERSEDED_REASON,
+    })),
+  };
 }
 
 // A sandbox session handed to createSession() stays ours to stop and destroy.
@@ -358,7 +507,12 @@ async function startHarnessSession(
     sessionId: string;
     abortSignal: AbortSignal;
   }) => Promise<HarnessV1NetworkSandboxSession>,
-  start: { sessionId: string; resumeFrom?: HarnessAgentResumeSessionState },
+  start: {
+    sessionId: string;
+    resumeFrom?:
+      | HarnessAgentNonDurableCheckpoint
+      | HarnessAgentResumeSessionState;
+  },
 ): Promise<OpenedHarnessSession> {
   const sandboxSession = await openSandbox({
     sessionId: start.sessionId,
@@ -371,6 +525,9 @@ async function startHarnessSession(
         sandboxSession: sandboxSession,
         abortSignal: options.abortSignal,
       }),
+      openApprovals: start.resumeFrom
+        ? (options.stored?.checkpoint?.openApprovals ?? [])
+        : [],
       sandboxSession: sandboxSession,
     };
   } catch (error) {
@@ -382,7 +539,9 @@ async function startHarnessSession(
 async function destroyHarnessSession(
   session: OpenedHarnessSession,
 ): Promise<void> {
-  await session.nativeSession.destroy().catch(() => {});
+  if (!("runId" in session.nativeSession)) {
+    await session.nativeSession.destroy().catch(() => {});
+  }
   await Promise.resolve(session.sandboxSession.destroy()).catch(() => {});
 }
 
@@ -443,4 +602,15 @@ function startHarnessLeaseMonitor(
   timer.unref();
 
   return stop;
+}
+
+// The requests the SDK did not answer itself.
+function waitingApprovals(steps: StepResult<ToolSet>[]): string[] {
+  return steps.flatMap((step) =>
+    step.content.flatMap((part): string[] =>
+      part.type === "tool-approval-request" && !part.isAutomatic
+        ? [part.approvalId]
+        : [],
+    ),
+  );
 }

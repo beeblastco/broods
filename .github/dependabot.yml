@@ -114,31 +114,10 @@ updates:
       # @microsoft/teams.* root overrides with it or the family splits.
       - dependency-name: "@microsoft/teams.apps"
         versions: [">2.2.2"]
-      # Every adapter version restarts the open chats of that harness. 1.0.211 changes only version
-      # numbers and 2.0 changes the stored state, so the set moves once, with the 2.0 migration PR.
-      # They pin each other and ai exactly.
-      - dependency-name: ai
-        versions: [">=7.1.7"]
-      - dependency-name: "@ai-sdk/otel"
-        versions: [">=1.0.198"]
-      - dependency-name: "@ai-sdk/policy-opa"
-        versions: [">=2.0.7"]
-      - dependency-name: "@ai-sdk/provider-utils"
-        versions: [">5.0.93"]
-      - dependency-name: "@ai-sdk/tui"
-        versions: [">=1.0.198"]
-      - dependency-name: "@ai-sdk/harness"
-        versions: [">=1.0.211"]
-      - dependency-name: "@ai-sdk/harness-claude-code"
-        versions: [">=1.0.215"]
-      - dependency-name: "@ai-sdk/harness-codex"
-        versions: [">=1.0.213"]
-      - dependency-name: "@ai-sdk/harness-deepagents"
-        versions: [">=1.0.211"]
+      # OpenCode 2.x runs its engine inside core instead of the sandbox: 0.5 to 1 GB of memory, and
+      # its ws dependency does not start in the compiled Bun binary. Lift once it runs in a sandbox.
       - dependency-name: "@ai-sdk/harness-opencode"
-        versions: [">=1.0.214"]
-      - dependency-name: "@ai-sdk/harness-pi"
-        versions: [">=1.0.214"]
+        update-types: ["version-update:semver-major"]
       # From 2.15 create() can throw after the sandbox exists, which leaks it. Moves from 2.13.0 to
       # latest in one step, once daytona-executor.ts deletes that sandbox.
       - dependency-name: "@daytona/sdk"

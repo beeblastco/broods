@@ -32,9 +32,14 @@ const realAdapters = (await import(
   ADAPTERS
 )) as typeof import("../../../../apps/core/src/harness/ai-sdk-harness/adapters/index.ts");
 
+const HARNESS_V1_TYPES = new Set(["deepagents", "opencode"]);
+
 // Real adapters carry zod schemas the recorder cannot read, voiding every call holding one.
 function plainAdapter(type: string): unknown {
   return {
+    specificationVersion: HARNESS_V1_TYPES.has(type)
+      ? "harness-v1"
+      : "harness-v2",
     harnessId: type,
     builtinTools: {
       read: { description: "Read" },
@@ -51,12 +56,12 @@ void mock.module(ADAPTERS, (): typeof realAdapters => ({
     plainAdapter(
       type,
     )) as unknown as typeof realAdapters.createAiSdkHarnessAdapter,
-  createConfiguredAiSdkHarnessAdapter: ((config: {
+  createConfiguredAiSdkHarness: ((config: {
     harness: { type: string };
-  }): unknown =>
-    plainAdapter(
-      config.harness.type,
-    )) as unknown as typeof realAdapters.createConfiguredAiSdkHarnessAdapter,
+  }): unknown => ({
+    adapter: plainAdapter(config.harness.type),
+    agentSettings: { reasoning: "high" },
+  })) as unknown as typeof realAdapters.createConfiguredAiSdkHarness,
 }));
 
 const runtime =
@@ -166,6 +171,20 @@ describe("configured harness agents", () => {
 
     expect(lastBuilt().activeTools).toBeUndefined();
     expect(lastBuilt().id).toBe("agent-1");
+  });
+
+  test.each([
+    [undefined, { status: "approved" }],
+    ["allow-all", { status: "approved" }],
+    ["allow-reads", { overrides: { fileReads: { status: "user-approval" } } }],
+    ["allow-edits", { overrides: { fileEdits: { status: "user-approval" } } }],
+  ])("turns permission mode %s into a builtin policy", (mode, policy): void => {
+    createConfiguredHarnessAgent(
+      configured({ type: "claude-code", permissionMode: mode }),
+    );
+
+    expect(lastBuilt().builtinToolApprovalPolicy).toMatchObject(policy);
+    expect(lastBuilt().permissionMode).toBeUndefined();
   });
 
   test("refuses Codex outside allow-all", (): void => {
@@ -282,7 +301,7 @@ describe("harness diagnostics", () => {
       createWorkdirHarnessAgent({
         compute: WORKDIR_COMPUTE,
         reservationKey: "workdir-key",
-        type: "claude-code",
+        type: "opencode",
       });
       const onLog = lastBuilt().onLog as (
         diagnostic: Record<string, unknown>,

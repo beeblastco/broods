@@ -5,7 +5,7 @@ import * as log from "../src/shared/log.ts";
 
 type Reasoning = NonNullable<AgentConfig["model"]>["reasoning"];
 
-// Each factory hands back its settings, so the adapter's return value is what the harness got.
+// Each factory hands back its settings, so `adapter` is what the harness got.
 const echo = (settings: unknown): unknown => settings;
 await mock.module("@ai-sdk/harness-pi", (): Record<string, unknown> => ({
   VERSION: "test",
@@ -34,15 +34,15 @@ await mock.module("@ai-sdk/harness-opencode", (): Record<string, unknown> => ({
   createOpenCode: echo,
 }));
 
-const { createConfiguredPiAdapter } =
+const { createConfiguredPi } =
   await import("../src/harness/ai-sdk-harness/adapters/pi.ts");
-const { createConfiguredCodexAdapter } =
+const { createConfiguredCodex } =
   await import("../src/harness/ai-sdk-harness/adapters/codex.ts");
-const { createConfiguredClaudeCodeAdapter } =
+const { createConfiguredClaudeCode } =
   await import("../src/harness/ai-sdk-harness/adapters/claude-code.ts");
-const { createConfiguredDeepAgentsAdapter } =
+const { createConfiguredDeepAgents } =
   await import("../src/harness/ai-sdk-harness/adapters/deepagents.ts");
-const { createConfiguredOpenCodeAdapter } =
+const { createConfiguredOpenCode } =
   await import("../src/harness/ai-sdk-harness/adapters/opencode.ts");
 
 describe("harness reasoning settings", (): void => {
@@ -50,27 +50,20 @@ describe("harness reasoning settings", (): void => {
     expect(openCodeBridge.dependencies["opencode-ai"]).toBe("1.19.6");
   });
 
-  it("gives Pi an explicit level, its default when none is configured", (): void => {
+  it("gives Pi the configured level", (): void => {
     const level = (reasoning: Reasoning): unknown =>
-      (
-        createConfiguredPiAdapter(agent("pi", "anthropic", reasoning)) as {
-          thinkingLevel?: string;
-        }
-      ).thinkingLevel;
+      createConfiguredPi(agent("pi", "anthropic", reasoning)).agentSettings
+        ?.reasoning;
 
     expect(level("xhigh")).toBe("xhigh");
-    expect(level("none")).toBe("off");
-    expect(level("provider-default")).toBe("medium");
-    expect(level(undefined)).toBe("medium");
+    expect(level("none")).toBe("none");
+    expect(level(undefined)).toBeUndefined();
   });
 
   it("passes Codex every effort it accepts", (): void => {
     const effort = (reasoning: Reasoning): unknown =>
-      (
-        createConfiguredCodexAdapter(agent("codex", "openai", reasoning)) as {
-          reasoningEffort?: string;
-        }
-      ).reasoningEffort;
+      createConfiguredCodex(agent("codex", "openai", reasoning)).agentSettings
+        ?.reasoning;
 
     expect(effort("xhigh")).toBe("xhigh");
     expect(effort("minimal")).toBe("low");
@@ -79,21 +72,20 @@ describe("harness reasoning settings", (): void => {
   });
 
   it("gives Claude Code and Deep Agents an effort every Claude model accepts", (): void => {
-    for (const create of [
+    for (const effort of [
+      claudeCodeEffort,
       (config: AgentConfig): unknown =>
-        createConfiguredClaudeCodeAdapter(config),
-      (config: AgentConfig): unknown =>
-        createConfiguredDeepAgentsAdapter(config),
+        (createConfiguredDeepAgents(config).adapter as { effort?: string })
+          .effort,
     ]) {
-      const settings = (reasoning: Reasoning): unknown =>
-        create(agent("claude-code", "anthropic", reasoning));
+      const sent = (reasoning: Reasoning): unknown =>
+        effort(agent("claude-code", "anthropic", reasoning));
 
-      expect(settings("high")).toMatchObject({ effort: "high" });
-      expect(settings("xhigh")).toMatchObject({ effort: "high" });
-      expect(settings("minimal")).toMatchObject({ effort: "low" });
-      expect(settings("none")).toMatchObject({ effort: "low" });
-      expect(settings("none")).not.toHaveProperty("thinking");
-      expect(settings("provider-default")).not.toHaveProperty("effort");
+      expect(sent("high")).toBe("high");
+      expect(sent("xhigh")).toBe("high");
+      expect(sent("minimal")).toBe("low");
+      expect(sent("none")).toBe("low");
+      expect(sent("provider-default")).toBeUndefined();
     }
   });
 
@@ -102,7 +94,7 @@ describe("harness reasoning settings", (): void => {
       const config = agent("claude-code", "anthropic", "high");
       config.model = { ...config.model, modelId: modelId };
 
-      return createConfiguredClaudeCodeAdapter(config);
+      return claudeCodeEffort(config);
     };
     for (const modelId of [
       "claude-sonnet-4-5",
@@ -111,10 +103,10 @@ describe("harness reasoning settings", (): void => {
       "claude-sonnet-4-20250514",
       "claude-3-7-sonnet-latest",
     ]) {
-      expect(effortFor(modelId)).not.toHaveProperty("effort");
+      expect(effortFor(modelId)).toBeUndefined();
     }
     for (const modelId of ["claude-opus-4-5", "claude-sonnet-4-6"]) {
-      expect(effortFor(modelId)).toMatchObject({ effort: "high" });
+      expect(effortFor(modelId)).toBe("high");
     }
   });
 
@@ -175,12 +167,12 @@ describe("harness reasoning settings", (): void => {
     const warn = spyOn(log, "logWarn").mockImplementation((): void => {});
     const config = agent("opencode", "anthropic", "xhigh");
     config.model = { ...config.model, modelId: "claude-sonnet-4-6" };
-    createConfiguredOpenCodeAdapter(config);
-    createConfiguredCodexAdapter(agent("codex", "openai", "high"));
-    createConfiguredOpenCodeAdapter(
+    createConfiguredOpenCode(config);
+    createConfiguredCodex(agent("codex", "openai", "high"));
+    createConfiguredOpenCode(
       agent("opencode", "anthropic", "provider-default"),
     );
-    createConfiguredOpenCodeAdapter(agent("opencode", "anthropic", undefined));
+    createConfiguredOpenCode(agent("opencode", "anthropic", undefined));
 
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[1]).toMatchObject({
@@ -194,9 +186,9 @@ describe("harness reasoning settings", (): void => {
         harness === "codex" ? "openai" : "anthropic",
         "minimal",
       );
-      if (harness === "claude-code") createConfiguredClaudeCodeAdapter(config);
-      if (harness === "deepagents") createConfiguredDeepAgentsAdapter(config);
-      if (harness === "codex") createConfiguredCodexAdapter(config);
+      if (harness === "claude-code") createConfiguredClaudeCode(config);
+      if (harness === "deepagents") createConfiguredDeepAgents(config);
+      if (harness === "codex") createConfiguredCodex(config);
     }
     expect(warn).toHaveBeenCalledTimes(4);
     for (const call of warn.mock.calls.slice(1)) {
@@ -211,8 +203,21 @@ describe("harness reasoning settings", (): void => {
 });
 
 describe("harness provider auth", (): void => {
+  it("lets Pi and Codex read the repo's instructions and skills", (): void => {
+    const trusted = {
+      trustPolicy: { workDirAgentInstructions: true, workDirAgentSkills: true },
+    };
+    for (const { agentSettings } of [
+      createConfiguredPi(agent("pi", "anthropic", "high")),
+      createConfiguredPi(agent("pi", "deepseek", "high")),
+      createConfiguredCodex(agent("codex", "openai", "high")),
+    ]) {
+      expect(agentSettings?.sandboxConfig).toEqual(trusted);
+    }
+  });
+
   it("hands Codex a custom endpoint as OpenAI's key and base URL", (): void => {
-    const settings = createConfiguredCodexAdapter({
+    const settings = createConfiguredCodex({
       harness: { type: "codex" },
       model: { provider: "custom", modelId: "Qwen3.6-27B" },
       provider: {
@@ -221,18 +226,22 @@ describe("harness provider auth", (): void => {
           base_url: "https://llm.example.test/v1/",
         },
       },
-    }) as { auth?: unknown };
+    });
 
-    expect(settings.auth).toEqual({
-      OPENAI_API_KEY: "test-key",
-      OPENAI_BASE_URL: "https://llm.example.test/v1/",
+    expect(settings.agentSettings?.auth).toEqual({
+      mode: "direct",
+      provider: "openai",
+      env: {
+        OPENAI_API_KEY: "test-key",
+        OPENAI_BASE_URL: "https://llm.example.test/v1/",
+      },
     });
   });
 });
 
 function agent(
   harness: NonNullable<AgentConfig["harness"]>["type"],
-  provider: "anthropic" | "openai" | "vercel",
+  provider: "anthropic" | "deepseek" | "openai" | "vercel",
   reasoning: Reasoning,
 ): AgentConfig {
   return {
@@ -246,8 +255,12 @@ function agent(
   };
 }
 
+function claudeCodeEffort(config: AgentConfig): unknown {
+  return createConfiguredClaudeCode(config).agentSettings?.reasoning;
+}
+
 function variant(
-  provider: "anthropic" | "openai" | "vercel",
+  provider: "anthropic" | "deepseek" | "openai" | "vercel",
   modelId: string,
   reasoning: Reasoning,
 ): unknown {
@@ -255,7 +268,7 @@ function variant(
   config.model = { ...config.model, modelId: modelId };
 
   return (
-    createConfiguredOpenCodeAdapter(config) as {
+    createConfiguredOpenCode(config).adapter as {
       reasoningVariant?: string;
     }
   ).reasoningVariant;

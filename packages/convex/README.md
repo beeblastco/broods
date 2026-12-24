@@ -23,17 +23,13 @@ Agent-platform domain (shared with core): `accounts`, `agents`,
 `runtimeClaims`, `runtimeAsyncAgentResults`, `runtimeAsyncToolResults`,
 `runtimeHarnessSessions`, `runtimeHarnessSessionEntries`, and
 `sandboxReservations`.
-`runtimeHarnessSessions` stores only the opaque adapter checkpoint for Claude
-Code, Codex, Deep Agents, OpenCode, or Pi, with a 64 KiB write limit. The
-checkpoint is made of identifiers, bridge coordinates, and unfinished-tool
-metadata; it does not store the native harness conversation as one JSON
-document or limit the model's context window. Pi's conversation lives in
-`runtimeHarnessSessionEntries` instead: one append-only row per Pi session
-entry (512 KiB each). `saveHarnessSession` writes the turn's entries with the
-checkpoint that names its leaf entry; a turn over one batch (4 MiB or 100
-entries) stages the rest in `appendHarnessSessionEntries` first. Every entry
-read and delete runs in batches of that size, and a save that switches session
-schedules a prune of every other session's entries.
+`runtimeHarnessSessions` holds where a harness conversation continues. For Claude
+Code, Codex and Pi it points at a file in Convex storage: the session's sealed
+checkpoint, which `harnessCheckpoints.save` replaces after each turn and core
+alone can open. For Deep Agents and OpenCode it holds a small resume state, with
+a 64 KiB write limit. `runtimeHarnessSessionEntries` is no longer written: it
+holds the entries of older Pi sessions, deleted in batches when their
+conversation is saved again or cleared.
 
 Sensitive config (agent configs, sandbox credentials) is stored as encrypted
 blobs. Core encrypts before writing; the dashboard never reads the plaintext.
