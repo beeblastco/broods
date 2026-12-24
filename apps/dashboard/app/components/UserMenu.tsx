@@ -87,7 +87,7 @@ const DOC_LINKS: ReadonlyArray<{
 
 export function UserMenu(): React.JSX.Element | null {
   const { isLoading, isAuthenticated } = useConvexAuth();
-  const { user, signOut } = useSession();
+  const { selfHosted, signOut, user } = useSession();
   const { theme, resolvedTheme, setTheme } = useTheme();
   const router = useRouter();
   const params = useParams<{ projectId?: string }>();
@@ -131,7 +131,7 @@ export function UserMenu(): React.JSX.Element | null {
   const plan = activeOrg?.plan ?? DEFAULT_PLAN;
   const ThemeIcon = resolvedTheme === "dark" ? Moon : Sun;
   const upgradeHref =
-    params.projectId && !isMaxPlan(plan)
+    params.projectId && !selfHosted && !isMaxPlan(plan)
       ? `/${params.projectId}/dashboard?tab=billing`
       : null;
 
@@ -149,10 +149,13 @@ export function UserMenu(): React.JSX.Element | null {
             </Avatar>
             <div className="grid flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium" data-private="">
-                {name}
+                {/* Holds the line's height until the name loads. */}
+                {name || "\u00a0"}
               </span>
               <span className="truncate text-sm text-muted-foreground">
-                {PLAN_CONFIGS[plan].label} plan
+                {selfHosted
+                  ? "Self-hosted"
+                  : `${PLAN_CONFIGS[plan].label} plan`}
               </span>
             </div>
             <ChevronsUpDown className="ml-auto size-4" />

@@ -82,19 +82,25 @@ test("groups of one are cards, chips sit inside frames, a collapsed frame is one
   }
 });
 
-test("agent activity and network badge fit when zoomed out", async ({
+test("a card names failed runs above its status, and says nothing when every run worked", async ({
   page,
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
   const card = fixture.locator('[data-id="support"] [data-slot="card"]');
-  await expect(card).toContainText("0 runs");
+  await expect(card).toContainText("3 of 41 runs failed");
+  await expect(fixture.locator('[data-id="reviewer"]')).toContainText(
+    "Healthy",
+  );
+  await expect(
+    fixture.locator('[data-id="reviewer"] [data-slot="card-failed-runs"]'),
+  ).toHaveCount(0);
   await card.scrollIntoViewIfNeeded();
   await expect.poll(() => flowScale(fixture)).toBeLessThan(0.7);
   const [frame, header, runs, status, badge] = await Promise.all([
     boxOf(card),
     boxOf(card.locator('[data-slot="card-header"]')),
-    boxOf(card.locator('[data-slot="card-runs"]')),
+    boxOf(card.locator('[data-slot="card-failed-runs"]')),
     boxOf(card.locator('[data-slot="card-status"]')),
     boxOf(card.locator('[title^="Public access"]')),
   ]);
@@ -102,6 +108,52 @@ test("agent activity and network badge fit when zoomed out", async ({
   expect(header.y + header.height).toBeLessThan(runs.y);
   expect(runs.y + runs.height).toBeLessThanOrEqual(status.y + 0.1);
   expect(badge.y + badge.height).toBeLessThan(frame.y + frame.height);
+});
+
+test("card text keeps one size however many rows the card has and however far it is zoomed", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  await expect(
+    fixture.locator('[data-id="support"] [title^="Deployed "]'),
+  ).toBeVisible();
+  const opened = await flowScale(fixture);
+  expect(await cardTitleSizes(fixture)).toEqual([12]);
+
+  await fixture.locator(".react-flow__pane").hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -400);
+  await page.keyboard.up("Control");
+  await expect.poll(() => flowScale(fixture)).toBeGreaterThan(opened * 1.2);
+  expect(await cardTitleSizes(fixture)).toEqual([12]);
+});
+
+test("the deploy age shows whole beside a short status and gives way to a long one", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  const shown = async (agent: string): Promise<boolean> => {
+    const card = fixture.locator(`[data-id="${agent}"]`);
+    const [age, status] = await Promise.all([
+      boxOf(card.locator('[title^="Deployed "]')),
+      boxOf(card.locator('[data-slot="card-status"]')),
+    ]);
+
+    return age.width > 0 && age.y + age.height <= status.y + status.height;
+  };
+
+  await expect(fixture.locator('[data-id="support"]')).toContainText("Healthy");
+  expect(await shown("support")).toBe(true);
+  await expect(fixture.locator('[data-id="coder"]')).toContainText(
+    "Config missing",
+  );
+  expect(await shown("coder")).toBe(false);
+
+  await page.keyboard.press("Tab");
+  await fixture.locator('[data-id="coder"] [title^="Deployed "]').focus();
+  expect(await shown("coder")).toBe(true);
 });
 
 test("every card is one size, every group row another, whatever the card says", async ({
@@ -456,7 +508,7 @@ test("every card draws within the height the tidy layout stacks it at", async ({
         const status = card.querySelector<HTMLElement>(
           '[data-slot="card-status"]',
         );
-        // offsetHeight ignores the zoom's counter-scale, so this is the height at scale 1.
+        // offsetHeight ignores the canvas zoom, so this is the height at scale 1.
         const drawn = (header?.offsetHeight ?? 0) + (status?.offsetHeight ?? 0);
         const estimate = Number(card.dataset.minHeight);
 
@@ -736,6 +788,27 @@ function dotColor(className: string | null): string {
   return (
     (className ?? "").split(" ").find((name) => name.startsWith("bg-")) ?? ""
   );
+}
+
+/** The distinct font sizes card titles draw at, with the canvas zoom taken out. */
+async function cardTitleSizes(fixture: Locator): Promise<number[]> {
+  const zoom = await flowScale(fixture);
+
+  return fixture
+    .locator('[data-slot="card"] [data-slot="card-header"] span[title]')
+    .evaluateAll((titles, scale): number[] => {
+      const sizes = titles.map((title): number => {
+        const drawn =
+          title.getBoundingClientRect().height /
+          (title instanceof HTMLElement ? title.offsetHeight : 0);
+
+        return Math.round(
+          (parseFloat(getComputedStyle(title).fontSize) * drawn) / scale,
+        );
+      });
+
+      return [...new Set(sizes)];
+    }, zoom);
 }
 
 async function flowScale(fixture: Locator): Promise<number> {

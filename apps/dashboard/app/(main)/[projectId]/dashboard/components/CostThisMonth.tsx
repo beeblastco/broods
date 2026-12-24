@@ -85,13 +85,13 @@ export function CostThisMonth({
       )}
     >
       <div className="flex items-center gap-2">
-        <h2 className="text-sm font-semibold text-foreground">
+        <h2 className="text-base font-semibold text-foreground">
           Cost this month
         </h2>
         <HelpMark text={HELP} />
       </div>
       {cost === undefined || chart === null ? (
-        <Skeleton className="h-56 rounded-lg" />
+        <Skeleton className="h-66 rounded-lg" />
       ) : (
         <div className="overflow-hidden rounded-lg border border-border bg-card">
           <div className="grid grid-cols-2 border-b border-border">
@@ -119,7 +119,7 @@ export function CostThisMonth({
             />
           </div>
           {unpriced && (
-            <p className="border-t border-border px-4 py-2 text-2xs text-muted-foreground">
+            <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
               Not counted, no public rate: {cost.unpricedModels.join(", ")}
             </p>
           )}
