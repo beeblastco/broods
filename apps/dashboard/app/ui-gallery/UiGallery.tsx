@@ -85,6 +85,7 @@ import {
   analyzeCanvasInfra,
   type CanvasInfraAnalysis,
 } from "@/app/lib/canvasRuntimeRefs";
+import type { StageDeploy } from "@/app/lib/deploys";
 import type { MachineConnection } from "@/app/lib/machineConnection";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import {
@@ -215,6 +216,16 @@ const FRAME_EDGES: Edge[] = [
   },
 ];
 
+const FRAME_DEPLOY: StageDeploy = {
+  id: "deploy" as Id<"stageDeploys">,
+  by: "GitHub Actions",
+  changes: [],
+  createdAt: FIXTURE_NOW,
+  number: 1,
+  origin: "github",
+  status: "live",
+};
+
 const FRAME_NODE_TYPES = {
   ...CANVAS_NODE_TYPES,
   agent: (props: NodeProps): React.JSX.Element =>
@@ -226,6 +237,7 @@ const FRAME_NODE_TYPES = {
         icon={null}
         agentReadiness="ready"
         subtitle="claude-haiku-5-5"
+        featureRows={[{ key: "voice", label: "OpenAI" }]}
         runs={{ hours: [], since: 0, lastFinishedAt: null }}
         showSideHandles
       />
@@ -1125,6 +1137,10 @@ function CanvasFramesFixture({
       agentBadges: {},
       canWrite: true,
       expandedMemberId: expandedMemberId,
+      lastDeployOf: (kind, name) =>
+        ["agent support", "mcp search"].includes(`${kind} ${name}`)
+          ? FRAME_DEPLOY
+          : undefined,
       machineConnections: [
         fixtureConnection("laptop-mac", Date.now(), undefined),
         fixtureConnection("office-mac", Date.now() - 3_600_000, Date.now()),

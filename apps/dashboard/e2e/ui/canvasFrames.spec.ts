@@ -104,6 +104,35 @@ test("agent activity and network badge fit when zoomed out", async ({
   expect(badge.y + badge.height).toBeLessThan(frame.y + frame.height);
 });
 
+test("card text keeps one size however many rows the card has and however far it is zoomed", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  await expect(
+    fixture.locator('[data-id="support"] [title^="Deployed "]'),
+  ).toBeVisible();
+  const zoom = await flowScale(fixture);
+  const sizes = await fixture
+    .locator('[data-slot="card"] [data-slot="card-header"] span[title]')
+    .evaluateAll(
+      (titles, scale): number[] =>
+        titles.map((title): number => {
+          const drawn =
+            title.getBoundingClientRect().height /
+            (title instanceof HTMLElement ? title.offsetHeight : 0);
+
+          return Math.round(
+            (parseFloat(getComputedStyle(title).fontSize) * drawn) / scale,
+          );
+        }),
+      zoom,
+    );
+
+  expect(sizes.length).toBeGreaterThan(4);
+  expect([...new Set(sizes)]).toEqual([12]);
+});
+
 test("every card is one size, every group row another, whatever the card says", async ({
   page,
 }) => {
@@ -456,7 +485,7 @@ test("every card draws within the height the tidy layout stacks it at", async ({
         const status = card.querySelector<HTMLElement>(
           '[data-slot="card-status"]',
         );
-        // offsetHeight ignores the zoom's counter-scale, so this is the height at scale 1.
+        // offsetHeight ignores the canvas zoom, so this is the height at scale 1.
         const drawn = (header?.offsetHeight ?? 0) + (status?.offsetHeight ?? 0);
         const estimate = Number(card.dataset.minHeight);
 

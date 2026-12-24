@@ -303,6 +303,16 @@ export function Canvas({
 }
 
 // Ids read "<type>:{source}-{sourceHandle}-{target}-{targetHandle}"; CLI node ids hold hyphens.
+/** Whether the document was opened on this page, not reached later by a link inside the app. */
+function isLandingPage(): boolean {
+  const landing = performance.getEntriesByType("navigation")[0]?.name;
+
+  return (
+    landing !== undefined &&
+    new URL(landing).pathname === window.location.pathname
+  );
+}
+
 function hydrateEncodedHandleEdge(
   edge: Edge,
   prefix: "mount:" | "subagent:",
@@ -890,14 +900,14 @@ function CanvasInner({
             console.error("Failed to fit the canvas view", error);
           });
         }
-        if (!firstCanvasReported) {
-          firstCanvasReported = true;
+        if (!firstCanvasReported && isLandingPage()) {
           requestAnimationFrame(() =>
             reportPerf("first-load.canvas", performance.now(), {
               attributes: { nodes: canvasLayout.nodes.length },
             }),
           );
         }
+        firstCanvasReported = true;
       }
     } else {
       setNodes([]);

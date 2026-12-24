@@ -29,6 +29,7 @@ void analytics.then((posthog): void => {
     api_host: posthogHost,
     before_send: anonymized,
     disable_session_recording: true,
+    disable_surveys: true,
     mask_all_element_attributes: true,
     mask_all_text: true,
     mask_personal_data_properties: true,

@@ -23,6 +23,8 @@ interface Session {
   }) => Promise<string | null>;
   isAuthenticated: boolean;
   isLoading: boolean;
+  /** Signed in with an install's admin key, so there is no plan to show or upgrade. */
+  selfHosted: boolean;
   signOut: () => void;
   user: SessionUser | null;
 }
@@ -89,6 +91,7 @@ function SelfHostSession({
       },
       isAuthenticated: session !== null,
       isLoading: false,
+      selfHosted: true,
       signOut: (): void => void signOutSelfHost(),
       user: session?.user ?? null,
     }),
@@ -137,6 +140,7 @@ function WorkOSSession({
       fetchAccessToken: fetchAccessToken,
       isAuthenticated: !!user,
       isLoading: loading ?? false,
+      selfHosted: false,
       signOut: (): void => void signOut(),
       user: user,
     }),
