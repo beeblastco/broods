@@ -7,8 +7,12 @@ const OUTPUT = "balance 4242.17";
 const FAILURE = "No such customer: jane@example.com";
 const QUESTION = "Which account?";
 const REQUEST = "what is my balance";
+const ANSWER = "Your balance is 4242.17";
+// What core seals an empty text to: an IV and a tag around nothing.
+const SEALED_EMPTY = `aes-256-gcm:${"i".repeat(16)}.${"t".repeat(22)}`;
 const TEXTS: Record<string, string> = {
   error: FAILURE,
+  "model.response": ANSWER,
   "task.input": REQUEST,
   "task.questions": QUESTION,
   "tool.input": "account 7",
@@ -226,6 +230,55 @@ test("the waiting row of a run nobody picked shows its question", async ({
   await expect(page.getByText(QUESTION).first()).toBeVisible();
 });
 
+test("only a step that answered shows an answer, before and after it is opened", async ({
+  page,
+}) => {
+  const [root, tool] = spanRows();
+  const step: ObservabilitySpanRow = {
+    ...root,
+    spanId: "d".repeat(16),
+    parentSpanId: root.spanId,
+    name: "model.step",
+    kind: "model.step",
+    attributes: {
+      "agent.step_number": 0,
+      "model.response": "hmac-sha256:05",
+      "model.response.sealed": SEALED_EMPTY,
+      "model.reasoning": "hmac-sha256:05",
+      "model.reasoning.sealed": SEALED_EMPTY,
+    },
+  };
+  const answered: ObservabilitySpanRow = {
+    ...step,
+    spanId: "e".repeat(16),
+    attributes: {
+      ...step.attributes,
+      "agent.step_number": 1,
+      "model.response": "hmac-sha256:06",
+      "model.response.sealed": "aes-256-gcm:response",
+    },
+  };
+  const { asked } = await openTrace(page, { status: 200 }, [
+    root,
+    step,
+    { ...tool, parentSpanId: step.spanId },
+    answered,
+  ]);
+  const notes = page.getByRole("button", { name: /^(answer|thought)$/ });
+  await expect.poll(() => asked).toEqual([["task.input"]]);
+  await expect(notes).toHaveText(["answer"]);
+
+  await page.locator(`[data-span-key$="${step.spanId}"]`).click();
+  await expect(
+    page.getByRole("button", { name: "Close details" }),
+  ).toBeVisible();
+  await expect(notes).toHaveText(["answer"]);
+  await page.locator(`[data-span-key$="${answered.spanId}"]`).click();
+  await expect(page.getByText(ANSWER)).toBeVisible();
+  await expect(notes).toHaveText(["answer"]);
+  expect(asked).toEqual([["task.input"], ["model.response"]]);
+});
+
 test("text sealed again without changing stays open and is not asked for twice", async ({
   page,
 }) => {
@@ -365,7 +418,12 @@ async function openTrace(
         traceId: route.request().url().split("/").at(-2),
         spanId: spanId,
         revealed: Object.fromEntries(
-          fields.map((key) => [key, (reply.texts ?? TEXTS)[key] ?? null]),
+          fields.map((key) => [
+            key,
+            sealed[key] === SEALED_EMPTY
+              ? ""
+              : ((reply.texts ?? TEXTS)[key] ?? null),
+          ]),
         ),
       },
     });
