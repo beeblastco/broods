@@ -110,6 +110,8 @@ Telegram, Slack, Discord, Zalo, WhatsApp, Teams, Google Chat, Twilio, Messenger 
 
 An ordinary message sent while the agent is busy steers the running turn. See [Conversations](../guides/conversations.md).
 
+`/compact` sent as the caption of a photo or file does not compact: the file and its caption go to the agent as a message.
+
 ## When the deployment is full
 
 When every worker slot is busy and the run queue behind them is full, a new message is turned away before it is counted against the plan or recorded. Where the provider sends a delivery again after a server error, Broods answers `503` with `Retry-After`, and the message is admitted on the first retry that finds room; a retry that arrives while the queue is still full gets another `503`. Everywhere else the chat is told the agent is busy, so the sender can try again.
