@@ -59,7 +59,7 @@ import { cn } from "@/app/lib/utils";
 import { CopyTextButton } from "@/app/components/CopyButton";
 import { agentDebugPrompt } from "@/app/lib/agentDebugPrompt";
 import {
-  ArrowUpRight,
+  ArrowRight,
   Brain,
   ChevronRight,
   ChevronsLeft,
@@ -340,12 +340,12 @@ const SPAN_SEARCH_TEXT = new WeakMap<ObservabilitySpanRow, string>();
 // Hues checked for protan/deutan separation on both themes, error red included;
 // the shades per theme live in the --span-* tokens in globals.css.
 const KIND_BAR: Record<ObservabilitySpanRow["kind"], string> = {
-  task: "bg-span-task/70",
-  cron: "bg-span-cron/70",
-  subtask: "bg-span-subtask/70",
-  "model.step": "bg-span-model/70",
-  "tool.call": "bg-span-tool/70",
-  phase: "bg-span-phase/70",
+  task: "bg-span-task/70 dark:bg-span-task",
+  cron: "bg-span-cron/70 dark:bg-span-cron",
+  subtask: "bg-span-subtask/70 dark:bg-span-subtask",
+  "model.step": "bg-span-model/70 dark:bg-span-model",
+  "tool.call": "bg-span-tool/70 dark:bg-span-tool",
+  phase: "bg-span-phase/70 dark:bg-span-phase",
 };
 
 const TOOL_ICONS: ReadonlyArray<{ icon: LucideIcon; test: RegExp }> = [
@@ -2870,7 +2870,7 @@ function SubagentLine({
         <TraceTitle>{name}</TraceTitle>
         <TraceDescription>{formatDuration(span.durationMs)}</TraceDescription>
         <TraceIcon>
-          <ArrowUpRight />
+          <ArrowRight />
         </TraceIcon>
       </TraceLine>
     </button>
@@ -3308,7 +3308,7 @@ const TaskListRow = memo(function TaskListRow({
           .filter(Boolean)
           .join("\n")}
         className={cn(
-          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left",
+          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left -outline-offset-2",
           isSubagent ? "pl-7" : "pl-3",
           subagents.length === 0 && (rail ? "pr-3" : "pr-6"),
         )}

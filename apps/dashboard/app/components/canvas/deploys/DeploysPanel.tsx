@@ -18,6 +18,7 @@ import {
   type StageDeploy,
 } from "@/app/lib/deploys";
 import { relativeTime } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useQuery } from "convex/react";
@@ -210,14 +211,14 @@ function DeployRow({
               </p>
             )}
             {deploy.commitSha && repoUrl && (
-              <a
-                href={`${repoUrl}/commit/${deploy.commitSha}`}
-                target="_blank"
-                rel="noreferrer"
-                className="block cursor-pointer text-muted-foreground underline hover:text-foreground"
-              >
-                Commit {deploy.commitSha.slice(0, 7)} on GitHub
-              </a>
+              <p className="text-muted-foreground">
+                <ExternalLink
+                  inline
+                  href={`${repoUrl}/commit/${deploy.commitSha}`}
+                >
+                  Commit {deploy.commitSha.slice(0, 7)} on GitHub
+                </ExternalLink>
+              </p>
             )}
             {deploy.dirty && (
               <p className="text-muted-foreground">

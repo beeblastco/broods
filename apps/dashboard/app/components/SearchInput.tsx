@@ -53,8 +53,8 @@ export function SearchInput({
     <label
       htmlFor={inputId}
       className={cn(
-        "flex h-8 min-w-50 flex-1 cursor-text items-center gap-1 overflow-x-auto rounded-md border border-input bg-transparent px-2 text-sm dark:bg-input/30",
-        "focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/50",
+        "flex h-8 min-w-50 flex-1 cursor-text items-center gap-1 overflow-x-auto rounded-md border border-input bg-transparent px-2 text-sm",
+        "focus-within:border-ring focus-within:ring-1 focus-within:ring-ring",
       )}
     >
       <Search className="size-3.5 shrink-0 text-muted-foreground" />
