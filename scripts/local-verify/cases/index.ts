@@ -69,6 +69,7 @@ import { websocketAttachAbort } from "./websocket-attach-abort.ts";
 import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
+import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
@@ -141,4 +142,5 @@ export const verifyCases: readonly VerifyCase[] = [
   orgSeatBilling,
   // Last: it blocks a source address on the config plane for 15 minutes.
   authFailures,
+  cliWorkspaceSandbox,
 ];
