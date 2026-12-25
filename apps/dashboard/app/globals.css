@@ -2,6 +2,8 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@xyflow/react/dist/style.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -9,7 +11,8 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-border: var(--border);
-  --font-sans: system-ui, -apple-system, sans-serif;
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -18,6 +21,9 @@
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
+  --color-chart-8: var(--chart-8);
+  --color-chart-7: var(--chart-7);
+  --color-chart-6: var(--chart-6);
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
@@ -53,85 +59,92 @@
   --color-span-model: var(--span-model);
   --color-span-tool: var(--span-tool);
   --color-span-phase: var(--span-phase);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --color-stage-development: var(--chart-3);
+  --color-stage-production: var(--chart-1);
+  --color-stage-custom: var(--chart-4);
+  --color-canvas-agent: var(--chart-1);
+  --color-canvas-subagent: var(--chart-1);
+  --color-canvas-mount: var(--chart-5);
+  --color-canvas-runs: var(--chart-6);
+  --color-usage-input: var(--chart-1);
+  --color-usage-output: var(--chart-3);
+  --color-usage-reasoning: var(--chart-2);
+  --color-usage-cache-read: var(--chart-4);
+  --color-usage-cache-write: var(--chart-6);
+  /* Colors the first agents and projects do not use, since both show on one page. */
+  --color-usage-agent-sandbox: var(--chart-7);
+  --color-usage-mcp-sandbox: var(--chart-5);
+  --color-usage-tasks: var(--chart-4);
+  --color-usage-model-calls: var(--chart-2);
+  --color-usage-storage: var(--chart-6);
+  --color-usage-egress: var(--chart-8);
+  --color-usage-ingress: var(--muted-foreground);
+  /* One per model in the usage filter, table and trace rail, in model order. */
+  --color-usage-model-1: var(--chart-1);
+  --color-usage-model-2: var(--chart-2);
+  --color-usage-model-3: var(--chart-3);
+  --color-usage-model-4: var(--chart-4);
+  --color-usage-model-5: var(--chart-5);
+  --color-usage-model-6: var(--chart-6);
+  /* The website's corners: 6px on controls, 10px on boxes. Parts inside a control take 4px. */
+  --radius-sm: calc(var(--radius) - 6px);
+  --radius-md: calc(var(--radius) - 4px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --radius-3xl: calc(var(--radius) + 12px);
-  --radius-4xl: calc(var(--radius) + 16px);
+  --radius-xl: var(--radius);
+  --radius-2xl: var(--radius);
 }
 
 /* Tokens that read the same in light and dark. */
 @theme {
   /* Mono reads a step larger than sans, so code and terminals sit one below text-sm. */
+  /* An icon as tall as the text around it. */
+  --spacing-em: 1em;
   --text-mono: 0.8125rem;
   --text-mono--line-height: 1.25rem;
   /* Canvas cards only: their box sizes are fixed by the saved layout, so their text cannot grow. */
   --text-2xs: 0.6875rem;
   --text-3xs: 0.625rem;
 
-  --color-stage-development: oklch(0.696 0.17 162.48);
-  --color-stage-production: oklch(0.606 0.25 292.717);
-  --color-stage-custom: oklch(0.715 0.143 215.221);
-
-  --color-canvas-agent: oklch(0.627 0.265 303.9);
-  --color-canvas-subagent: oklch(0.606 0.25 292.717);
-  --color-canvas-mount: oklch(0.704 0.14 182.503);
-  --color-canvas-runs: oklch(0.811 0.111 293.571);
-
-  --color-usage-input: #60a5fa;
-  --color-usage-output: #34d399;
-  --color-usage-reasoning: #a78bfa;
-  --color-usage-cache-read: #fbbf24;
-  --color-usage-cache-write: #fb7185;
-  --color-usage-agent-sandbox: #2dd4bf;
-  --color-usage-mcp-sandbox: #fb923c;
-  --color-usage-tasks: #22d3ee;
-  --color-usage-model-calls: #f472b6;
-  --color-usage-storage: #818cf8;
-  --color-usage-egress: #f472b6;
-  --color-usage-ingress: #60a5fa;
-  /* One per model in the usage filter, table and trace rail, in model order. */
-  --color-usage-model-1: #38bdf8;
-  --color-usage-model-2: #f472b6;
-  --color-usage-model-3: #a3e635;
-  --color-usage-model-4: #fb923c;
-  --color-usage-model-5: #c084fc;
-  --color-usage-model-6: #facc15;
+  /* The website's inks as they read on black. */
+  --color-ink-amber: #ffb347;
+  --color-ink-cream: #fff0e0;
+  --color-ink-mist: #b9c5ff;
+  --color-ink-rose: #ff7090;
+  --color-ink-sky: #8098ff;
+  --color-ink-teal: #4fd4dd;
 
   /* Syntax colors for code samples on --color-code-background. */
-  --color-code-background: #1e1e1e;
+  --color-code-background: #0a0a0a;
   --color-code-foreground: #d4d4d4;
-  --color-code-comment: #6a9955;
-  --color-code-string: #ce9178;
-  --color-code-keyword: #569cd6;
-  --color-code-function: #dcdcaa;
-  --color-code-number: #b5cea8;
-  --color-code-variable: #9cdcfe;
+  --color-code-comment: #8a8a8a;
+  --color-code-string: var(--color-ink-amber);
+  --color-code-keyword: var(--color-ink-sky);
+  --color-code-function: var(--color-ink-cream);
+  --color-code-number: var(--color-ink-teal);
+  --color-code-variable: var(--color-ink-mist);
 
   /* Command output, on the terminal background in both themes. */
   --color-terminal-background: #000;
   --color-terminal-foreground: oklch(0.967 0.001 286.375);
   --color-terminal-muted: oklch(0.705 0.015 286.067);
   --color-terminal-subtle: oklch(0.552 0.016 285.938);
-  --color-terminal-success: oklch(0.845 0.143 164.978);
-  --color-terminal-error: oklch(0.808 0.114 19.571);
-  --color-terminal-warning: oklch(0.924 0.12 95.746);
+  --color-terminal-success: var(--color-ink-teal);
+  --color-terminal-error: var(--color-ink-rose);
+  --color-terminal-warning: var(--color-ink-amber);
 
   --color-brand-gray: #aaaaaa;
   --color-brand-ink: #0a0903;
   --color-brand-paper: #f7f3f3;
 
   /* Chat avatars, picked by a hash of the name. */
-  --color-avatar-1: #14b8a6;
-  --color-avatar-2: #22c55e;
-  --color-avatar-3: #3b82f6;
-  --color-avatar-4: #06b6d4;
-  --color-avatar-5: #f59e0b;
-  --color-avatar-6: #ef4444;
-  --color-avatar-7: #8b5cf6;
-  --color-avatar-8: #f97316;
+  --color-avatar-1: #0b7285;
+  --color-avatar-2: #556cd6;
+  --color-avatar-3: #c42a58;
+  --color-avatar-4: #2f3fae;
+  --color-avatar-5: #835a20;
+  --color-avatar-6: #912442;
+  --color-avatar-7: #0a5966;
+  --color-avatar-8: #233088;
 }
 
 /* Motion: `duration-fast` (hover, tooltips), `duration-base` (menus, panels),
@@ -310,106 +323,112 @@ body {
   color-scheme: light;
   --header-height: 3rem;
   --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
+  --background: #fff;
+  --foreground: #0f0c1c;
+  --card: #fff;
+  --card-foreground: var(--foreground);
+  --popover: #fff;
+  --popover-foreground: var(--foreground);
+  --primary: #0f0c1c;
+  --primary-foreground: #fff;
+  --secondary: #f4f4f4;
+  --secondary-foreground: var(--foreground);
+  --muted: #f4f4f4;
+  --muted-foreground: #5c5c5c;
+  --accent: #f4f4f4;
+  --accent-foreground: var(--foreground);
+  --destructive: #cc1f45;
+  --border: rgb(15 12 28 / 14%);
   /* 3:1 on the white and muted surfaces a field sits on. */
   --input: oklch(0.64 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
+  --ring: #2f3fae;
+  --chart-1: #6078e8;
+  --chart-2: #e63e6d;
+  --chart-3: #1590a3;
+  --chart-4: #b86a00;
+  --chart-5: #0a5966;
+  --chart-6: #233088;
+  --chart-7: #a044a8;
+  --chart-8: #5b2a0c;
   --sidebar: var(--background);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: #f4f4f4;
+  --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: var(--border);
-  --sidebar-ring: oklch(0.708 0 0);
-  --success: oklch(0.596 0.145 163.225);
-  --warning: oklch(0.666 0.179 58.318);
+  --sidebar-ring: var(--ring);
+  --success: #0b7285;
+  --warning: #755400;
   --usage-other-orgs: oklch(0.784 0 0);
-  --needs-input: oklch(0.558 0.288 302.321);
-  --info: oklch(0.546 0.245 262.881);
-  --folder: oklch(0.554 0.135 66.442);
+  --needs-input: #b03fa8;
+  --info: #2f3fae;
+  --folder: var(--info);
   --canvas-edge: rgba(0, 0, 0, 0.35);
   --canvas-grid: rgba(0, 0, 0, 0.16);
   --canvas-bg: transparent;
-  --run-reasoning: oklch(0.558 0.288 302.321);
-  /* Trace bar hues, tuned for protan/deutan separation; see KIND_THEME in TracingPanel. */
-  --span-task: oklch(0.606 0.25 292.717);
-  --span-cron: oklch(0.769 0.188 70.08);
-  --span-subtask: oklch(0.715 0.143 215.221);
-  --span-model: oklch(0.488 0.243 264.376);
-  --span-tool: oklch(0.646 0.222 41.116);
-  --span-phase: oklch(0.511 0.096 186.391);
+  --run-reasoning: var(--needs-input);
+  /* Trace bars, drawn at 70%: 3:1 on the page. */
+  --span-task: #233088;
+  --span-cron: #4a2c10;
+  --span-subtask: #8038d1;
+  --span-model: #0a6474;
+  --span-tool: #8a5000;
+  --span-phase: #0f0c1c;
 }
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
+  --background: #000000;
+  --foreground: #fff;
+  --card: #0a0a0a;
+  --card-foreground: #fff;
+  --popover: #141414;
+  --popover-foreground: #fff;
+  --primary: #fff;
+  --primary-foreground: #0f0c1c;
+  --secondary: #1f1f1f;
+  --secondary-foreground: #fff;
+  --muted: #1f1f1f;
+  --muted-foreground: #a3a3a3;
+  --accent: #1f1f1f;
+  --accent-foreground: #fff;
+  --destructive: #ff6080;
+  --border: rgb(255 255 255 / 12%);
+  --input: rgb(255 255 255 / 27%);
+  --ring: #fff;
+  --chart-1: var(--color-ink-sky);
+  --chart-2: var(--color-ink-rose);
+  --chart-3: var(--color-ink-teal);
+  --chart-4: var(--color-ink-amber);
+  --chart-5: #9a7742;
+  --chart-6: #7a55f0;
+  --chart-7: #a8478f;
+  --chart-8: var(--color-ink-cream);
   --sidebar: var(--background);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-foreground: #fff;
+  --sidebar-primary: #fff;
+  --sidebar-primary-foreground: #0f0c1c;
+  --sidebar-accent: #1f1f1f;
+  --sidebar-accent-foreground: #fff;
   --sidebar-border: var(--border);
-  --sidebar-ring: oklch(0.556 0 0);
-  --success: oklch(0.765 0.177 163.223);
-  --warning: oklch(0.828 0.189 84.429);
+  --sidebar-ring: var(--ring);
+  --success: var(--color-ink-teal);
+  --warning: var(--color-ink-amber);
   --usage-other-orgs: oklch(0.467 0 0);
-  --needs-input: oklch(0.714 0.203 305.504);
-  --info: oklch(0.707 0.165 254.624);
-  --folder: oklch(0.852 0.199 91.936);
+  --needs-input: #c65fc0;
+  --info: var(--color-ink-sky);
+  --folder: var(--info);
   --canvas-edge: rgba(255, 255, 255, 0.4);
   --canvas-grid: rgba(255, 255, 255, 0.3);
   --canvas-bg: #000;
-  --run-reasoning: oklch(0.714 0.203 305.504);
-  --span-task: oklch(0.606 0.25 292.717);
-  --span-cron: oklch(0.879 0.169 91.605);
-  --span-subtask: oklch(0.865 0.127 207.078);
-  --span-model: oklch(0.707 0.165 254.624);
-  --span-tool: oklch(0.705 0.213 47.604);
-  --span-phase: oklch(0.704 0.14 182.503);
+  --run-reasoning: var(--needs-input);
+  --span-task: var(--color-ink-sky);
+  --span-cron: var(--color-ink-cream);
+  --span-subtask: #c8659b;
+  --span-model: var(--color-ink-teal);
+  --span-tool: var(--color-ink-amber);
+  --span-phase: #a9873e;
 }
 
 @media (prefers-contrast: more) {
@@ -456,6 +475,15 @@ body {
     @apply bg-background text-foreground;
   }
 
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-ink-sky) 30%, transparent);
+  }
+
   /* Code is one size everywhere; a size utility on the same element still wins. */
   .font-mono {
     font-size: var(--text-mono);
@@ -493,6 +521,18 @@ body {
   svg {
     -webkit-user-drag: none;
   }
+}
+
+/* Unlayered, because React Flow's own stylesheet turns the outline off. */
+.react-flow__node.selectable:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
+
+.react-flow__edge.selectable:focus-visible .react-flow__edge-path {
+  stroke: var(--ring);
+  stroke-width: 3;
 }
 
 /* A refused connection, matching the notice at the top of the canvas: the line

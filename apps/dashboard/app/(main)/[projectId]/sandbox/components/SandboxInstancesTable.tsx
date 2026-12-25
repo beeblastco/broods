@@ -665,7 +665,7 @@ function InstanceRow({
         <span className="inline-flex items-center gap-2">
           {relativeTime(instance.lastUsedAt, now)}
           {traceId && (
-            <span className="opacity-0 group-hover/row:opacity-100">
+            <span className="opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100">
               <TraceLink
                 href={dashboardHref(projectId, searchParams.get("stage"), {
                   tab: "tracing",

@@ -24,6 +24,10 @@ import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import {
   ChevronDown,
   ChevronRight,
+  FileArchive,
+  FileCode,
+  FileImage,
+  FileText,
   Folder,
   FolderOpen,
   FolderUp,
@@ -31,12 +35,19 @@ import {
   RefreshCw,
   Trash2,
   Upload,
+  type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDefaultLayout, type LayoutStorage } from "react-resizable-panels";
-import type { StyleProps } from "react-file-icon";
-import { FileIcon, defaultStyles } from "react-file-icon";
 import { toErrorMessage } from "@/app/lib/errors";
+
+const FILE_ICONS: ReadonlyArray<{ icon: LucideIcon; test: RegExp }> = [
+  { icon: FileArchive, test: /\.(7z|gz|jar|rar|tar|tgz|zip)$/i },
+  {
+    icon: FileCode,
+    test: /\.([cm]?[jt]sx?|css|go|html?|java|json|py|rb|rs|sh|sql|toml|ya?ml)$/i,
+  },
+];
 
 export type FileRecord = {
   _id?: Id<"workspaceFiles">;
@@ -1194,18 +1205,12 @@ async function readAllEntries(
   return all;
 }
 
-function ExtIcon({ name }: { name: string }): React.JSX.Element {
-  const ext = name.includes(".")
-    ? (name.split(".").pop()?.toLowerCase() ?? "")
-    : "";
-  const style: StyleProps =
-    (defaultStyles as Record<string, StyleProps>)[ext] ?? {};
+function FileTypeIcon({ name }: { name: string }): React.JSX.Element {
+  const Icon = isImageFile(name)
+    ? FileImage
+    : (FILE_ICONS.find(({ test }) => test.test(name))?.icon ?? FileText);
 
-  return (
-    <span className="mr-1.5 inline-flex size-3.5 shrink-0 items-center">
-      <FileIcon extension={ext} {...style} />
-    </span>
-  );
+  return <Icon className="mr-1.5 size-3.5 shrink-0 text-muted-foreground" />;
 }
 
 function TreeRow({
@@ -1284,7 +1289,7 @@ function TreeRow({
             <Folder className="mr-1.5 size-3.5 shrink-0 text-folder" />
           )
         ) : (
-          <ExtIcon name={node.name} />
+          <FileTypeIcon name={node.name} />
         )}
 
         {isRenaming ? (
