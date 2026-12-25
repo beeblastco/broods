@@ -1789,6 +1789,7 @@ function CanvasInner({
   // A focused card opens as a click opens it. Once open, Enter is left to rename.
   function onCardKeyDown(event: React.KeyboardEvent<HTMLElement>): void {
     if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (!(event.target instanceof HTMLElement)) return;
     if (!event.target.matches(".react-flow__node")) return;
     const id = event.target.dataset.id;
@@ -2021,6 +2022,7 @@ function CanvasInner({
             {(state) =>
               state && (
                 <DeploysPanel
+                  closing={!deploys.open}
                   projectId={projectId}
                   stageId={stageId}
                   state={state}

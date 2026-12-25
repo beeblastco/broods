@@ -89,7 +89,11 @@ export function AppSidebar(): React.JSX.Element {
                         <Link
                           href={itemHref(item)}
                           aria-current={
-                            isActive && (item.tabs.length > 0 ? "true" : "page")
+                            isActive
+                              ? item.tabs.length > 0
+                                ? "true"
+                                : "page"
+                              : undefined
                           }
                           prefetch={false}
                           {...handlers(itemHref(item), isActive)}
@@ -126,7 +130,9 @@ export function AppSidebar(): React.JSX.Element {
                                   <Link
                                     href={href}
                                     aria-current={
-                                      tab.id === activeTab.id && "page"
+                                      tab.id === activeTab.id
+                                        ? "page"
+                                        : undefined
                                     }
                                     prefetch={false}
                                     {...handlers(href, tab.id === activeTab.id)}

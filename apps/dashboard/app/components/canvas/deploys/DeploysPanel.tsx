@@ -34,10 +34,12 @@ const TONE: Record<StageDeploy["status"], StatusTone> = {
 
 /** The stage's deploys, newest first; a picked row shows what it changed or why it failed. */
 export function DeploysPanel({
+  closing,
   projectId,
   stageId,
   state,
 }: {
+  closing: boolean;
   projectId: Id<"projects">;
   stageId: Id<"stages">;
   state: DeploysState;
@@ -53,7 +55,7 @@ export function DeploysPanel({
     : null;
   const rows = deploysOf(state.deploys, state.filter);
 
-  useShortcut("panel.toggle", state.close);
+  useShortcut("panel.toggle", closing ? null : state.close);
 
   return (
     <div className="flex h-full w-full flex-col border-l border-border bg-card">
