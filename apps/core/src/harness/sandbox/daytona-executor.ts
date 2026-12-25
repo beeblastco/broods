@@ -489,10 +489,18 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     { snapshot, registryImage, options }: DaytonaCreate,
   ): Promise<Sandbox> {
     try {
-      const sandbox = await client.create(
-        registryImage ? await pulledImageName(client, registryImage) : snapshot,
-        options,
-      );
+      const image = registryImage
+        ? await pulledImageName(client, registryImage)
+        : snapshot;
+      const sandbox = await client
+        .create(image, options)
+        .catch(async (error: unknown): Promise<never> => {
+          // The sandbox exists, and only this error still holds its id.
+          if (error instanceof SandboxTerminalStateError) {
+            await client.delete(error.sandboxId).catch(() => {});
+          }
+          throw error;
+        });
       // create() hands back the sandbox even when its wait ends before it started.
       if (sandbox.state !== "started") {
         // No row names it yet, so a sandbox that never starts would outlive this call.
