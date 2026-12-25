@@ -32,11 +32,14 @@ export const GLOBAL_OPTIONS = `Global options:
   -h, --help            Show this help`;
 
 const VALUE_OPTIONS = new Set([
+  "--action",
   "--agent",
   "--agents",
+  "--allow-apps",
   "--base-url",
   "--cwd",
   "--dashboard-url",
+  "--deny-apps",
   "--description",
   "--development-branch",
   "--example",
@@ -57,6 +60,7 @@ const VALUE_OPTIONS = new Set([
   "--resource",
   "--sandbox",
   "--service",
+  "--status",
   "--to",
   "-n",
 ]);
@@ -108,14 +112,14 @@ export function optionValue(args: string[], name: string): string | undefined {
   return undefined;
 }
 
-/** The options given, without their values. What follows a bare `--` is not ours. */
+/** The options given, without their values. A flag that takes no value keeps its `=value`. */
 export function optionNames(args: string[]): string[] {
   const names: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
-    const name = /^(--?[a-z][\w-]*)(?:=|$)/i.exec(args[index] ?? "")?.[1];
-    if (args[index] === "--") break;
-    if (name) names.push(name);
-    if (VALUE_OPTIONS.has(args[index] ?? "")) index += 1;
+    const arg = args[index] ?? "";
+    const name = /^(--?[a-z][\w-]*)(?:=|$)/i.exec(arg)?.[1];
+    if (name) names.push(VALUE_OPTIONS.has(name) ? name : arg);
+    if (VALUE_OPTIONS.has(arg)) index += 1;
   }
 
   return names;

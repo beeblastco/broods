@@ -716,4 +716,4 @@ broods completion fish > ~/.config/fish/completions/broods.fish
 | `BROODS_CONTROL_URL`, `--control-url` | Removed. `BROODS_BASE_URL` serves both the CLI and the SDK |
 | `/api/cli/*` routes                   | `/v1/account/*`                                            |
 
-`status`, `--env` and `BROODS_ENVIRONMENT` fail with an error that names the replacement. `BROODS_CONTROL_URL`, `--control-url` and the `/api/cli/*` routes no longer exist, so they do nothing. Environment-based auth needs both `BROODS_TOKEN` and `BROODS_BASE_URL`. Logins from before the base URL change need `broods login` again.
+`status`, `--env` and `BROODS_ENVIRONMENT` fail with an error that names the replacement. `BROODS_CONTROL_URL` does nothing, `--control-url` is refused as an unknown option, and the `/api/cli/*` routes no longer exist. Environment-based auth needs both `BROODS_TOKEN` and `BROODS_BASE_URL`. Logins from before the base URL change need `broods login` again.

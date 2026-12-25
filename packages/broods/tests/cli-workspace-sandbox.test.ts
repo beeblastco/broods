@@ -256,6 +256,7 @@ test("an option the command does not have stops it, before anything is deleted",
     "workspace",
     "delete",
     "docs",
+    "--",
     "--yes",
     "--dry-run",
   ]);

@@ -449,6 +449,7 @@ Options:
   --deny-apps <ids>     Comma-separated bundle ids blocked from screen control
   --allow-apps <ids>    Bundle ids removed from the default sensitive-app blocklist (* clears all)
   --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
+  --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
   --force               Take the record over from another daemon, even one on this computer
   --doctor [--request]  Check the macOS permissions computer use needs; --request prompts for them
 
@@ -807,7 +808,7 @@ function assertKnownOptions(
   help: string,
   args: string[],
 ): void {
-  const known = new Set(`${help} --json`.match(/(?<![\w-])--?[a-z][\w-]*/gi));
+  const known = new Set(help.match(/(?<![\w-])--?[a-z][\w-]*/gi));
   const unknown = optionNames(args).find((name): boolean => !known.has(name));
   if (unknown)
     throw new Error(
@@ -3103,6 +3104,7 @@ async function machine(args: string[]): Promise<void> {
     await runMachineDaemon({
       allowApps: allowApps,
       baseUrl: baseUrl,
+      bash: !hasFlag(args, "--no-bash"),
       computer: computer,
       credential: credential,
       cwd: cwd,
