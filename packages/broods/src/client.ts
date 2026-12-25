@@ -2,6 +2,7 @@ import type { ModelMessage } from "ai";
 import { loadBroodsRuntimeConfig } from "./runtime-config.ts";
 import { BroodsApiError } from "./api-error.ts";
 import { stripTrailingSlash } from "./config.ts";
+import { headerCredential } from "./credential.ts";
 import {
   resolveRunEvents,
   type AgentRunEventInput,
@@ -160,7 +161,9 @@ export class BroodsClient {
         process.env.BROODS_HOST ||
         DEFAULT_CORE_BASE_URL,
     );
-    this.apiKey = options.apiKey || process.env.BROODS_API_KEY || undefined;
+    this.apiKey =
+      headerCredential(options.apiKey || process.env.BROODS_API_KEY) ||
+      undefined;
     this.userToken = options.userToken;
     this.fetchImpl = options.fetch ?? fetch;
   }

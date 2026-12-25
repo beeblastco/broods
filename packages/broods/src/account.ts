@@ -12,6 +12,7 @@ import type {
   UpdateCronInput,
   WorkspaceConfig,
 } from "./contracts.ts";
+import { headerCredential } from "./credential.ts";
 import type { ObservabilityClientOptions } from "./observability-client.ts";
 import {
   type LogLevel,
@@ -642,8 +643,9 @@ export class BroodsAccountClient {
   constructor(options: BroodsAccountClientOptions = {}) {
     const baseUrl =
       options.baseUrl ?? envVar("BROODS_BASE_URL") ?? DEFAULT_ACCOUNT_BASE_URL;
-    const bearerToken =
-      options.sessionToken ?? options.accountSecret ?? resolveEnvCredential();
+    const bearerToken = headerCredential(
+      options.sessionToken ?? options.accountSecret ?? resolveEnvCredential(),
+    );
     if (!bearerToken)
       throw new Error(
         "BroodsAccountClient requires an accountSecret or sessionToken (or BROODS_ACCOUNT_SECRET / BROODS_SESSION_TOKEN).",
