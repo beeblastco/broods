@@ -7,7 +7,7 @@ const client = new BroodsClient({
 });
 
 const run = await client.runAsync(api.agents.search, {
-  input: "Search the web for the latest weather in Hanoi.",
+  input: "Explain what a background job is in two sentences.",
 });
 
 console.log("Run id:", run.runId);
