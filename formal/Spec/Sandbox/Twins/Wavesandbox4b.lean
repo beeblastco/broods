@@ -1,5 +1,5 @@
 import Spec.Twin
-import Spec.Sandbox.Twins.Tools.Js
+import Spec.Sandbox.Twins.Tools.Filesystem
 import Spec.Sandbox.Twins.Wavesandbox4a
 import Spec.Sandbox.Twins.Wavesandbox8a
 
@@ -716,6 +716,8 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.snapshot") e2bSnapshot,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.resumeHarnessReservation") workdirResume,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.release") workdirRelease,
+   Twin.traced (sandboxSource "byeol-session" "withFullNote")
+     (fun call => pure (jsStr (Tools.withFullNote (str (Twin.callArg call 0))))),
    Twin.traced (sandboxSource "workdir-harness-driver" "workdirError") workdirError,
    Twin.traced (sandboxSource "workdir-harness-driver" "WorkdirHarnessSession.stop")
      (endSession "suspend" "Workdir Harness reservation cannot be suspended"),
