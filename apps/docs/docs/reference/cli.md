@@ -83,6 +83,8 @@ Every command except `mcp`, `update` and `completion` accepts these:
 | `--verbose`             | Also print each HTTP request's method, path, status and time on stderr          |
 | `-h`, `--help`          | Show the command's help                                                         |
 
+An option that the command's help does not list is refused before anything runs.
+
 `broods -v` prints the CLI version. `org`, `stage`, `env`, `agent`, `project` and `machine` print their help page when run without a subcommand.
 
 Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `delete`, and `remove` means `env rm`. In `workspace`, `ls`, `put`, `cat`, `mv` and `rm` act on the workspace's files instead.
@@ -714,4 +716,4 @@ broods completion fish > ~/.config/fish/completions/broods.fish
 | `BROODS_CONTROL_URL`, `--control-url` | Removed. `BROODS_BASE_URL` serves both the CLI and the SDK |
 | `/api/cli/*` routes                   | `/v1/account/*`                                            |
 
-`status`, `--env` and `BROODS_ENVIRONMENT` fail with an error that names the replacement. `BROODS_CONTROL_URL`, `--control-url` and the `/api/cli/*` routes no longer exist, so they do nothing. Environment-based auth needs both `BROODS_TOKEN` and `BROODS_BASE_URL`. Logins from before the base URL change need `broods login` again.
+`status`, `--env` and `BROODS_ENVIRONMENT` fail with an error that names the replacement. `BROODS_CONTROL_URL` does nothing, `--control-url` is refused as an unknown option, and the `/api/cli/*` routes no longer exist. Environment-based auth needs both `BROODS_TOKEN` and `BROODS_BASE_URL`. Logins from before the base URL change need `broods login` again.
