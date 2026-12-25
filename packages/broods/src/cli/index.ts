@@ -850,7 +850,7 @@ async function initExample(args: string[]): Promise<void> {
   // Lazy: every command loads this entry, and only this path reads GitHub.
   const { copyExample, exampleNames } = await import("./example.ts");
   const name = optionValue(args, "--example");
-  if (!name) {
+  if (!name || name.startsWith("-")) {
     console.log((await exampleNames()).join("\n"));
 
     return;
@@ -873,7 +873,8 @@ async function initExample(args: string[]): Promise<void> {
     if (["check", "deploy", "dev"].includes(script)) continue;
     console.log(`  bun run ${script}`);
   }
-  if (files.includes("README.md")) console.log(`\nMore in ${name}/README.md`);
+  console.log(`\nKeys and settings a demo can need: ${name}/.env.example`);
+  if (files.includes("README.md")) console.log(`More in ${name}/README.md`);
 }
 
 // Like login and dev: BROODS_DASHBOARD_URL / BROODS_BASE_URL pick the server.

@@ -74,6 +74,8 @@ export async function copyExample(options: {
     ]),
   ]);
   files.push([ENV_REFERENCE, settings]);
+  if (!paths.includes(".gitignore"))
+    files.push([".gitignore", "node_modules\n"]);
   for (const [path, content] of files) {
     await mkdir(dirname(join(target, path)), { recursive: true });
     await writeFile(join(target, path), content);

@@ -36,6 +36,9 @@ test("copies a demo that runs without the repo", async (): Promise<void> => {
   const copied = await readdir(join(cwd, "basic-stream"), { recursive: true });
   expect(copied).toContain("broods/agents.ts");
   expect(copied).toContain(".env.example");
+  expect((await read("basic-stream/.gitignore")).split("\n")).toEqual(
+    expect.arrayContaining(["node_modules", ".env*.local"]),
+  );
   expect(copied).not.toContain("bun.lock");
   const manifest = JSON.parse(await read("basic-stream/package.json"));
   expect(manifest.dependencies.broods).toBe(`^${packageJson.version}`);
@@ -67,9 +70,11 @@ test("points the copy at the server and region of the init flags", async (): Pro
 });
 
 test("lists the demos with no name and refuses an unknown one", async (): Promise<void> => {
-  const list = await initExample(["--example"]);
-  expect(list.exitCode).toBe(0);
-  expect(list.stdout.split("\n")).toContain("harness");
+  for (const args of [["--example"], ["--example", "--force"]]) {
+    const list = await initExample(args);
+    expect(list.exitCode).toBe(0);
+    expect(list.stdout.split("\n")).toContain("harness");
+  }
 
   for (const name of ["nope", "../harness"]) {
     const unknown = await initExample(["--example", name]);
