@@ -207,7 +207,15 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   env: ["set", "get", "list", "rm", "sync"],
   github: ["status", "repos", "link", "unlink", "connect"],
   keys: KEYS_VERBS,
-  machine: ["setup", "status", "start", "stop", "uninstall", "agents"],
+  machine: [
+    "setup",
+    "status",
+    "start",
+    "stop",
+    "no-sleep",
+    "uninstall",
+    "agents",
+  ],
   org: ["list", "use", "create"],
   project: ["list", "delete"],
   sandbox: SANDBOX_VERBS,
@@ -244,7 +252,7 @@ const COMMAND_HELP: Record<string, string> = {
   agent: `Usage: broods agent <list|get> [name]
 
 Subcommands:
-  list                 List the agents in the current project/stage scope
+  list                 List the agents your code declares and their deploy status
   get <name>           Show an agent's model, sandboxes, workspaces, tools and channels
 
 ${GLOBAL_OPTIONS}`,
@@ -374,6 +382,7 @@ ${GLOBAL_OPTIONS}`,
   machine: `Usage: broods machine <sandbox> [options]
        broods machine setup [name] [options]
        broods machine <status|start|stop|uninstall>
+       broods machine no-sleep <on|off>
        broods machine agents [list | add <agentId>... | remove <agentId>...]
 
 setup turns this computer into one agents reach without a terminal open. It
@@ -603,7 +612,7 @@ Auth comes from the environment, same as the SDK. Prefer a role session
 BROODS_ACCOUNT_SECRET (the account key) is the full-tenant fallback. Mint a
 session with the assume-role tool, or with the account key from another
 client. With only a stored \`broods login\`, the org, project and stage tools
-still register.
+and the run, log, trace, usage, bill and audit reads still register.
 
 rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
