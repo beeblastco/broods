@@ -1333,8 +1333,8 @@ function CanvasInner({
     setDeleteOpen(true);
   }, []);
 
-  const onNodeClick: NodeMouseHandler = useCallback(
-    (_event, node) => {
+  const pickNode = useCallback(
+    (node: Node): void => {
       clearRefusal();
       if (node.type === "frame") {
         setSelectedNode(null);
@@ -1345,6 +1345,10 @@ function CanvasInner({
       openNode(node.id);
     },
     [clearRefusal, openNode],
+  );
+  const onNodeClick: NodeMouseHandler = useCallback(
+    (_event, node) => pickNode(node),
+    [pickNode],
   );
 
   const onPaneClick = useCallback(() => {
@@ -1782,6 +1786,18 @@ function CanvasInner({
     });
   }, [framedGraph.edges, litIds]);
 
+  // A focused card opens as a click opens it. Once open, Enter is left to rename.
+  function onCardKeyDown(event: React.KeyboardEvent<HTMLElement>): void {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (!(event.target instanceof HTMLElement)) return;
+    if (!event.target.matches(".react-flow__node")) return;
+    const id = event.target.dataset.id;
+    const node = displayNodes.find((item) => item.id === id);
+    if (!node || node.id === selectedNode?.id) return;
+    event.preventDefault();
+    pickNode(node);
+  }
+
   const proposed = useProposedNodes();
   const drawn = useMemo(
     () =>
@@ -1805,6 +1821,7 @@ function CanvasInner({
       onNodesDelete={onNodesDelete}
       onEdgesDelete={onEdgesDeleteHandler}
       onNodeClick={onNodeClick}
+      onKeyDown={onCardKeyDown}
       onPaneClick={onPaneClick}
       onMoveStart={(event) => {
         if (event) window.clearTimeout(recenterTimer.current);

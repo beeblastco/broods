@@ -140,7 +140,11 @@ export function AllowanceView({
                 if (value) onMonthChange(value);
               }}
             >
-              <SelectTrigger size="sm" className="cursor-pointer">
+              <SelectTrigger
+                aria-label="Month"
+                size="sm"
+                className="cursor-pointer"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

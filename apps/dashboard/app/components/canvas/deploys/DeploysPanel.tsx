@@ -8,6 +8,7 @@ import {
   DataTableSub,
 } from "@/app/components/DataTable";
 import { IconTooltip } from "@/app/components/IconTooltip";
+import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusDot, type StatusTone } from "@/app/components/StatusDot";
 import { Button } from "@/app/components/ui/button";
 import { useNow } from "@/app/hooks/useNow";
@@ -51,6 +52,8 @@ export function DeploysPanel({
     ? `${git.webUrl ?? "https://github.com"}/${git.repo.fullName}`
     : null;
   const rows = deploysOf(state.deploys, state.filter);
+
+  useShortcut("panel.toggle", state.close);
 
   return (
     <div className="flex h-full w-full flex-col border-l border-border bg-card">
