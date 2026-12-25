@@ -1050,8 +1050,8 @@ function sendAgentTest(
   socket.send(JSON.stringify(payload), socket.data.compress);
 }
 
-// Until the socket is empty or has room for `bytes`. A reader that takes nothing for READER_STALL_MS is cut
-// off; one that is only slow stays, since nothing queues for it meanwhile.
+// Until the socket is empty or has room for `bytes`. A reader that takes nothing for
+// READER_STALL_MS is cut off; one that is only slow stays, since nothing queues for it meanwhile.
 async function waitForReader(
   socket: Bun.ServerWebSocket<AgentTestGatewayData>,
   signal: AbortSignal,

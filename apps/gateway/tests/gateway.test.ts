@@ -3750,8 +3750,8 @@ function gatewaySocket(
   >;
 }
 
-// Attaches to a finished run with 2 MB of frames retained, over a link of the given speed. As in
-// nats.js, every frame queues in an open reader; as in Bun, a send over the limit closes the socket.
+// Attaches to a finished run with 2 MB of frames retained, over a link of the given speed. Every
+// frame queues in an open reader (nats.js); a send over the limit closes the socket (Bun).
 async function followOver(link: {
   bytesPerSecond: number;
   backpressureBytes?: number;
