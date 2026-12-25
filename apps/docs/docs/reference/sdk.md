@@ -358,7 +358,7 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 
 Behavior shared by every method:
 
-- On a 404, `get*` and `update*` return `null` and `delete*` returns `false`, so upserts need no try/catch. `getAccount` and `getStorageTrust` throw instead, and `deleteWorkspaceFile` returns how many files it deleted.
+- On a 404, `get*` and `update*` return `null` and `delete*` returns `false`, so upserts need no try/catch. `getAccount` and `getStorageTrust` throw instead, `deleteAccount` returns `{ deleted: false }`, and `deleteWorkspaceFile` returns how many files it deleted.
 - Other failures throw `BroodsAccountApiError`, a `BroodsApiError` (see [Errors](#errors)).
 - Updates deep-merge `config` into the stored config. A `null` value deletes a key. A channel's `config`, a policy's `document` and a role's `policy` are replaced whole.
 - Secrets inside configs are encrypted at rest and come back as `********`. Sending `********` back keeps the stored value. `envPlaceholder("NAME")`, also exported from `broods/account`, returns the reference to an account env var.
