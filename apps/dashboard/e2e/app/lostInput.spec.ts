@@ -45,7 +45,7 @@ test.afterAll(() => {
   if (projectId) run(STACK_ADMIN, "project:remove", { projectId: projectId });
 });
 
-test("a refused Config save keeps the typed JSON and says why", async ({
+test("a refused Config save keeps the typed JSON and says why @rollout", async ({
   page,
 }) => {
   await page.goto(`/${projectId}`);
@@ -62,7 +62,9 @@ test("a refused Config save keeps the typed JSON and says why", async ({
   ).toBeVisible();
   await expect(editor).toHaveValue(refused);
 
-  await editor.fill(saved.replace("{", '{\n  "session": { "maxTurns": 7 },'));
+  await editor.fill(
+    JSON.stringify({ ...JSON.parse(saved), session: { maxTurns: 7 } }),
+  );
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
   await expect(
@@ -70,7 +72,7 @@ test("a refused Config save keeps the typed JSON and says why", async ({
   ).toBeDisabled();
 });
 
-test("Switch project lists the projects on a page outside any project", async ({
+test("Switch project lists the projects on a page outside any project @rollout", async ({
   page,
 }) => {
   await page.goto("/settings/account");
@@ -117,7 +119,7 @@ test.describe("a member", () => {
     if (owner) removeUser(owner);
   });
 
-  test("is told the canvas is read only, not that the change was applied", async ({
+  test("is told the canvas is read only, not that the change was applied @rollout", async ({
     page,
   }) => {
     await page.goto(`/${memberProjectId}`);
