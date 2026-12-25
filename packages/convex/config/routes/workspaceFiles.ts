@@ -4,6 +4,7 @@ import type { Id } from "../../_generated/dataModel";
 import { randomToken, sha256Hex } from "../../model/accountSecrets";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import {
+  NoIsolatedDiskError,
   byeolDisk,
   isolatedFolderCandidates,
   type ByeolDisk,
@@ -383,7 +384,7 @@ export function parseDownloadRoute(pathname: string): string | null {
   return match?.[1] ?? null;
 }
 
-// An own bucket's keys, and the old bucket's during the cutover, are minted in a Node action; the
+// An own bucket's keys are minted, and a managed disk is made or listed, in a Node action; the
 // bytes then stream from here. A path in an isolated folder is read from that folder's own disk.
 async function attachedDisk(
   ctx: ActionCtx,
@@ -400,16 +401,23 @@ async function attachedDisk(
       path: path,
     });
   };
-  if (ref.storage.bucket || process.env.LEGACY_WORKSPACE_BUCKET) await attach();
+  if (ref.storage.bucket) await attach();
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   const reattach = ref.storage.bucket ? attach : undefined;
   for (const folder of isolatedFolderCandidates(path)) {
     const disk = await byeolDisk(`${namespace}/${folder}`, reattach);
-    if ((await disk.bytes()) !== null)
-      return { disk: disk, path: path.slice(folder.length + 1) };
-  }
+    if ((await disk.bytes()) !== null) {
+      await disk.openImport(attach);
 
-  return { disk: await byeolDisk(namespace, reattach), path: path };
+      return { disk: disk, path: path.slice(folder.length + 1) };
+    }
+    if (process.env.LEGACY_WORKSPACE_BUCKET)
+      throw new NoIsolatedDiskError(folder);
+  }
+  const disk = await byeolDisk(namespace, reattach);
+  await disk.openImport(attach);
+
+  return { disk: disk, path: path };
 }
 
 function parseDownloadTtlSeconds(value: unknown): number | Response {

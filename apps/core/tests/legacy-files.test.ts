@@ -4,6 +4,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { byeolDisk } from "@broods/convex/model/byeol";
 import { deleteAccountRuntimeData } from "../src/accounts/cleanup.ts";
 import { byeolDiskToken } from "../src/harness/sandbox/byeol-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
@@ -155,7 +156,7 @@ test("a run opens its private folder's old files on its own disk, and the shared
   };
   for (const [path, text] of Object.entries(old))
     byeol.bucket.set(`${base}/${path}`, new TextEncoder().encode(text));
-  startLegacyImport();
+  await startLegacyImport();
   const conversation: WorkspaceIsolationScope = {
     channelName: "slack",
     conversationKey: "slack:T1:C1",
@@ -180,11 +181,44 @@ test("a run opens its private folder's old files on its own disk, and the shared
   expect(byeol.bucket.size).toBe(6);
 });
 
+test("a file read before the run's first mount finds the old file", async () => {
+  const namespace = `${workspaceNamespace("acct_1", "ws_memory")}/${agentNamespaceFolder("agent_1")}`;
+  byeol.bucket.set(
+    `${namespace}/memory/MEMORY.md`,
+    new TextEncoder().encode("remembered"),
+  );
+  await startLegacyImport();
+
+  const memory = await (
+    await byeolDisk(namespace)
+  ).read("memory/MEMORY.md", 1000);
+
+  expect(new TextDecoder().decode(memory!)).toBe("remembered");
+});
+
+test("core starts only once no old file is left unnamed, and asks again by itself", async () => {
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  delete process.env.LEGACY_WORKSPACE_BUCKET;
+  process.env.FILESYSTEM_BUCKET_NAME = "platform-files";
+  objects.add("attachments/file.txt");
+  objects.add(`${BASE}/file.txt`);
+  const waits = spyOn(Bun, "sleep").mockImplementation(async () => {
+    if (waits.mock.calls.length === 2) objects.delete(`${BASE}/file.txt`);
+    // A wait that takes no time would hang the run if core never stopped asking.
+    if (waits.mock.calls.length > 2) throw new Error("asked again");
+  });
+
+  await startLegacyImport();
+
+  expect(waits).toHaveBeenCalledTimes(2);
+  expect(String(log.mock.calls[0])).toContain("LEGACY_WORKSPACE_BUCKET");
+});
+
 test("a private folder opened again keeps what was written after the cutover", async () => {
   const base = workspaceNamespace("acct_1", "ws_again");
   const key = `${base}/${agentNamespaceFolder("agent_1")}/notes.md`;
   byeol.bucket.set(key, new TextEncoder().encode("old"));
-  startLegacyImport();
+  await startLegacyImport();
   byeol.unlistable = true;
   await expect(openedFiles("agent", {}, "ws_again")).rejects.toThrow(
     "old workspace files cannot be read",

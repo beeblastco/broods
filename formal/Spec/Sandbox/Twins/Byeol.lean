@@ -523,7 +523,8 @@ private def hidden (self made : Json) (asked : Option String) : Prog Json := do
 
 /-- `#legacyImport`: during the cutover, the old prefix a disk starts from, less the isolated
 folders inside it, left out by name. A disk that listed it is sent only keys Byeol lacks, and once
-settled nothing. A process without the old bucket's keys refuses to make a first disk. -/
+settled nothing. A process without the old bucket's keys refuses to make a first disk, and so does
+any while that bucket is not named and there may be old files. -/
 private def legacyImport (call : Json) : Prog Json := do
   let self := Twin.self call
   let ns := Twin.field self "#namespace"
@@ -531,7 +532,9 @@ private def legacyImport (call : Json) : Prog Json := do
   let id := Twin.field self "id"
   let keyed := truthy (Twin.moduleValue call "legacyKeys")
   if !truthy ns || settled.any (same · id) then return undef
-  if !keyed && !truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then return undef
+  if !truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then
+    let _ ← Prog.effect "assertNoOldFiles" [self]
+    return undef
   let status ← diskStatus self
   if !keyed then
     if !truthy status then
@@ -578,17 +581,44 @@ def create (call : Json) : Prog Json := do
     let _ ← Prog.effect "assertOpen" [field answer "import"]
   return undef
 
+/-- `assertNoOldFiles`: without the old bucket's setting, a first disk is refused while the platform
+bucket holds a folder of a managed workspace, or cannot be listed. None is remembered. -/
+def assertNoOldFiles (call : Json) : Prog Json := do
+  let bucket := Twin.env call "FILESYSTEM_BUCKET_NAME"
+  if truthy (Twin.moduleValue call "noOldFiles") || !truthy bucket ||
+      truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then return undef
+  if truthy (Twin.callArg call 0) then
+    if (← Prog.effect "disk.bytes") != .null then return undef
+  let refuse (cause : Json) : Prog Json := do Prog.fail (← Prog.effect "legacyBucketUnread" [cause])
+  if !truthy (Twin.moduleValue call "platformFolders") then
+    return ← refuse (.str "this process cannot list FILESYSTEM_BUCKET_NAME")
+  let folders ← match ← Prog.attempt "platformFolders" [bucket, .str "fs-"] with
+    | .ok folders => pure folders
+    | .threw error _ => return ← refuse error
+    | .pending => return ← Prog.unsupported "a listing that never answers"
+  let ours (folder : String) : Bool :=
+    folder.startsWith "fs-" && folder.endsWith "/" && folder.length == 44 &&
+      ((folder.toList.drop 3).take 40).all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
+  if (items folders).any (ours <| str ·) then
+    return ← refuse (.str "FILESYSTEM_BUCKET_NAME holds workspace files from before Byeol, and LEGACY_WORKSPACE_BUCKET is not set to it")
+  Prog.setState "module.noOldFiles" (.bool true)
+  return undef
+
 /-- `ByeolDisk.openImport`: before a managed disk's first use in a process, one that is missing during
-the cutover or never listed is made over its old files, and one not fit to open is refused. -/
+the cutover or never listed is made over its old files, by the caller's `make` when it has one, and
+one not fit to open is refused. -/
 def openImport (call : Json) : Prog Json := do
   let self := Twin.self call
   let id := Twin.field self "id"
   let opened := items (field (Twin.moduleValue call "openedDisks") "$set")
   if !truthy (Twin.field self "#namespace") || opened.any (same · id) then return undef
   let status ← diskStatus self
-  if !truthy status && !truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then return undef
   let source := field status "import"
   let unlisted := str (field source "state") == "listing"
+  if truthy (Twin.callArg call 0) && (!truthy status || unlisted) then
+    return ← Prog.effect "make"
+  if !truthy status && !truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then
+    return ← Prog.effect "assertNoOldFiles"
   if !truthy status || (unlisted && truthy (Twin.moduleValue call "legacyKeys")) then
     let _ ← Prog.effect "this.create"
   else if truthy source then
@@ -976,6 +1006,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "ByeolDisk.attachPlain") attachPlain,
    Twin.traced (model "ByeolDisk.revoke") revoke,
    Twin.traced (model "ByeolDisk.revokeSub") revokeSub,
+   Twin.traced (model "assertNoOldFiles") assertNoOldFiles,
    Twin.traced (model "ByeolDisk.openImport") openImport,
    Twin.traced (model "hidesPrivate") hidesPrivate,
    Twin.traced (model "isolatedFolder") isolatedFolder,

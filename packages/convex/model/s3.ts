@@ -114,8 +114,8 @@ export async function headS3Object(
 export async function listS3Folders(
   bucket: string,
   prefix: string,
-  access: S3Access,
-  signal: AbortSignal,
+  access?: S3Access,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const client = await s3Client(access);
   const folders: string[] = [];
@@ -130,7 +130,7 @@ export async function listS3Folders(
       }),
       {
         abortSignal: AbortSignal.any([
-          signal,
+          ...(signal ? [signal] : []),
           AbortSignal.timeout(FOLDERS_PAGE_MS),
         ]),
       },

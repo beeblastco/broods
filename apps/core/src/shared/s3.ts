@@ -236,6 +236,22 @@ export function isMissingS3Error(error: unknown): boolean {
   );
 }
 
+/** The folders right after `prefix`, of the first thousand, in a bucket core's own role reads. */
+export async function listS3Folders(
+  bucket: string,
+  prefix: string,
+): Promise<string[]> {
+  const page = await awsClient().send(
+    new ListObjectsV2Command({
+      Bucket: bucket,
+      Prefix: prefix,
+      Delimiter: "/",
+    }),
+  );
+
+  return (page.CommonPrefixes ?? []).map((folder) => folder.Prefix ?? "");
+}
+
 export async function listS3Prefix(
   bucket: string,
   prefix: string,

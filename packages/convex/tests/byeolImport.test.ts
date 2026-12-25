@@ -305,6 +305,70 @@ test("a process without the old bucket's keys never makes an old workspace's fir
   expect(calls.every((call) => call.method === "GET")).toBe(true);
 });
 
+test.each<[string, (() => Promise<string[]>) | undefined]>([
+  ["holds old files", async () => [`fs-${"a".repeat(40)}/`]],
+  [
+    "cannot be listed",
+    async (): Promise<never> => {
+      throw new Error("connect ECONNREFUSED 10.1.2.3:9000");
+    },
+  ],
+  ["cannot be listed by this process", undefined],
+])(
+  "with the old bucket's setting missing, no first disk is made while the platform bucket %s",
+  async (_why, folders) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
+    vi.stubEnv("FILESYSTEM_BUCKET_NAME", "platform-files");
+    importLegacyFilesWith(
+      async () => ({ accessKeyId: "key", secretAccessKey: "secret" }),
+      folders,
+    );
+    // One of its own per row, as a process looks at a disk once.
+    const id = `fs-${crypto.randomUUID()}`;
+    const disk = new ByeolDisk(SERVER, id, undefined, id);
+
+    for (const use of [
+      disk.create(),
+      disk.createCheckpoint("v1"),
+      disk.write("a.txt", "a"),
+      disk.size("a.txt"),
+      disk.list(),
+    ]) {
+      const refusal: unknown = await use.catch((error) => error);
+      expect(clientErrorData(refusal)).toEqual({
+        code: "service_unavailable",
+        message: expect.stringContaining("LEGACY_WORKSPACE_BUCKET"),
+      });
+      expect(String(refusal)).not.toContain("10.1.2.3");
+    }
+    expect(calls.every((call) => call.method === "GET")).toBe(true);
+    expect(log).toHaveBeenCalledTimes(5);
+
+    // One that exists is not asked about.
+    status = {};
+    await disk.write("a.txt", "a");
+  },
+);
+
+test("a new installation asks for old files once, and then makes its disks as ever", async () => {
+  vi.resetModules();
+  const fresh = await import("../model/byeol");
+  vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
+  vi.stubEnv("FILESYSTEM_BUCKET_NAME", "platform-files");
+  const folders = vi.fn(async () => ["fs-notes/", `fs-${"a".repeat(41)}/`]);
+  fresh.importLegacyFilesWith(async () => {
+    throw new Error("not asked");
+  }, folders);
+
+  for (const id of ["fs-one", "fs-two"])
+    await new fresh.ByeolDisk(SERVER, id, undefined, id).create();
+
+  expect(folders.mock.calls).toEqual([["platform-files", "fs-"]]);
+  expect(calls.map((call) => call.method)).toEqual(["GET", "PUT", "PUT"]);
+  expect(calls.at(-1)?.body).toBeUndefined();
+});
+
 test("the old bucket's refusal reads the same in a process without its keys", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");

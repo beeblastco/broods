@@ -306,11 +306,11 @@ if (import.meta.main) {
   if (process.env.NATS_URL?.trim()) natsNames();
 
   initOtel();
+  await startLegacyImport();
   void prewarmIsolatePool().catch(() => undefined);
   startSandboxSweeper();
   startSnapshotBuildWatcher();
   startIngressRecovery();
-  startLegacyImport();
 
   const route = createRoute(
     {

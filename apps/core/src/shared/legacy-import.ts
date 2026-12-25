@@ -1,4 +1,5 @@
 import {
+  assertNoOldFiles,
   importLegacyFilesWith,
   legacyStore,
   staticPlatformKeys,
@@ -6,11 +7,13 @@ import {
 } from "@broods/convex/model/byeol";
 import { assumeScopedMountCredentials } from "../harness/sandbox/s3-mount.ts";
 import { optionalEnv } from "./env.ts";
-import { deleteS3Prefix } from "./s3.ts";
+import { deleteS3Prefix, listS3Folders } from "./s3.ts";
 
 // A workspace's own namespace, or an isolated one's: no other prefix is ever deleted under.
 const LEGACY_NAMESPACE =
   /^fs-[0-9a-f]{40}(?:\/(?!\.{1,2}\/)[^/]+\/fs-[0-9a-f]{40}){0,2}$/;
+
+const ASK_AGAIN_MS = 10_000;
 
 /**
  * Deletes what a managed namespace, purged for good, kept in the platform bucket before Byeol, or
@@ -30,9 +33,20 @@ export async function deleteLegacyFiles(namespace: string): Promise<number> {
   });
 }
 
-/** Lets core make a managed workspace's disk over its pre-Byeol files (LEGACY_WORKSPACE_BUCKET). */
-export function startLegacyImport(): void {
-  importLegacyFilesWith(platformBucketKeys);
+/**
+ * Lets core make a managed workspace's disk over its pre-Byeol files (LEGACY_WORKSPACE_BUCKET).
+ * Core starts after it: it waits, asking again, while there may be such files and that is not set.
+ */
+export async function startLegacyImport(): Promise<void> {
+  importLegacyFilesWith(platformBucketKeys, listS3Folders);
+  for (;;) {
+    try {
+      return await assertNoOldFiles();
+    } catch {
+      // The refusal has logged its cause.
+      await Bun.sleep(ASK_AGAIN_MS);
+    }
+  }
 }
 
 // The mount role reached a managed workspace's prefix before Byeol, so it reaches its old files.

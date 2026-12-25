@@ -29,7 +29,6 @@ const AGENT_ID = "agent_budget";
 const SKILL_PATH = `${ACCOUNT_ID}/release-notes`;
 const CREATED_AT = "2026-01-01T00:00:00.000Z";
 
-process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
 process.env.SKILLS_BUCKET_NAME = "skills";
 // The environment block names the weekday, so a fixed clock keeps its length.
 setSystemTime(new Date("2026-01-07T12:00:00.000Z"));

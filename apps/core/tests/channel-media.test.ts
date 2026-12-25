@@ -86,6 +86,7 @@ await mock.module("../src/shared/s3.ts", () => ({
   s3ObjectExists: mock(async () => true),
   getS3ObjectUrl: mock(async () => ""),
   putS3ObjectUrl: mock(async () => ""),
+  listS3Folders: mock(async () => []),
   listS3Prefix: mock(async () => []),
   deleteS3Object: mock(async () => {}),
   deleteS3Prefix: mock(async () => 0),
@@ -118,6 +119,7 @@ const {
   resolveMediaType,
   sealConversationMedia,
 } = await import("../src/harness/channel-media.ts");
+const { startLegacyImport } = await import("../src/shared/legacy-import.ts");
 
 const ORIGINAL_ENV = { ...process.env };
 let byeol: FakeByeol;
@@ -128,10 +130,11 @@ const PNG_BYTES = Buffer.from(
   "base64",
 );
 
-beforeEach(() => {
+beforeEach(async () => {
   byeol = startFakeByeol();
   process.env.AWS_REGION = "us-east-1";
   process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
+  await startLegacyImport();
   process.env.MEDIA_TICKET_SECRET = "media-ticket-secret";
   delete process.env.MEDIA_TICKET_TTL_SECONDS;
   process.env.PUBLIC_BASE_URL = "https://core.example";

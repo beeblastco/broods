@@ -312,7 +312,7 @@ export const attach = internalAction({
         ? await workspaceDisk(access)
         : (await workspacePathDisk(access, path)).disk;
     // A managed disk has nothing to attach, only old files that may still have to be listed.
-    await disk.openImport();
+    await disk.openImport((): Promise<void> => disk.create());
 
     return null;
   },

@@ -45,7 +45,7 @@ const PARTITIONED_CHANNEL = z.looseObject({
   partition: z.looseObject({ alias: partitionAlias }),
 });
 
-importLegacyFilesWith(platformBucketKeys);
+importLegacyFilesWith(platformBucketKeys, listS3Folders);
 
 const workspaceArgs = {
   accountId: v.id("accounts"),

@@ -11,8 +11,12 @@ import {
   listCheckpoints,
   restoreCheckpoint,
 } from "../../model/workspaceCheckpoints";
+import { byeolDisk } from "../../model/byeol";
 import { diskLimits } from "../../model/diskLimits";
-import { normalizeWorkspaceConfig } from "../../model/workspaceRules";
+import {
+  normalizeWorkspaceConfig,
+  workspaceNamespace,
+} from "../../model/workspaceRules";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
 import {
   auditCheckpoint,
@@ -65,13 +69,20 @@ export async function handleWorkspaceCheckpointsRoute(
     });
   const name = route.name;
   // Only the Node runtime can make a disk over its old files.
-  if (process.env.LEGACY_WORKSPACE_BUCKET && !ref.storage.bucket)
-    await ctx.runAction(internal.aws.workspaceFiles.attach, {
-      accountId: accountId,
-      workspaceId: workspace._id,
-      storage: ref.storage,
-      ...(ref.folder ? { path: `${ref.folder}/-` } : {}),
+  if (!ref.storage.bucket) {
+    const namespace = await workspaceNamespace(accountId, workspace._id);
+    const disk = await byeolDisk(
+      ref.folder ? `${namespace}/${ref.folder}` : namespace,
+    );
+    await disk.openImport(async (): Promise<void> => {
+      await ctx.runAction(internal.aws.workspaceFiles.attach, {
+        accountId: accountId,
+        workspaceId: workspace._id,
+        storage: ref.storage,
+        ...(ref.folder ? { path: `${ref.folder}/-` } : {}),
+      });
     });
+  }
 
   if (name === undefined) {
     if (req.method === "GET") return json(await listCheckpoints(ref));

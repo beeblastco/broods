@@ -20,6 +20,7 @@ import {
   type ByeolS3Keys,
 } from "../model/byeol";
 import type { PolicyDocument } from "../model/policyRules";
+import { listS3Folders } from "../model/s3";
 import {
   normalizeFilesystemNamespace,
   workspaceNamespace,
@@ -720,12 +721,69 @@ test.each([
     );
 
     // As the module leaves it, for the tests after this one.
-    importLegacyFilesWith(keys);
+    importLegacyFilesWith(keys, listS3Folders);
     expect(answer.status).toBe(status);
     expect(await contents(base)).toEqual(["agent/readme.md", "plan.md"]);
   },
   20_000,
 );
+
+test("before the operator's import a list shows the old shared files, and a private one says what it waits for", async () => {
+  const t = convexTest(schema, modules);
+  const { ids, agent } = await seedCutover(t);
+  const base = `/v1/workspaces/${ids.workspaceId}`;
+
+  const listed = await call(t, "GET", `${base}/files`);
+  const answers = [
+    await call(t, "DELETE", `${base}/files`, { path: `${agent}/notes.md` }),
+    await call(t, "GET", `${base}/checkpoints?folder=${agent}`),
+    await call(t, "POST", `${base}/download-links`, {
+      path: `${agent}/notes.md`,
+    }),
+  ];
+
+  expect(
+    (listed.body as { files: { path: string }[] }).files.map((it) => it.path),
+  ).toEqual(["agent", "agent/readme.md", "plan.md"]);
+  for (const answer of answers)
+    expect(answer).toMatchObject({
+      status: 404,
+      body: {
+        error: {
+          message: expect.stringContaining(
+            "with the files it had before Byeol",
+          ),
+        },
+      },
+    });
+});
+
+test("with the old bucket's setting missing a first use is refused, until no old file is left", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const t = convexTest(schema, modules);
+  const { ids, base } = await seedCutover(t);
+  vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
+  vi.stubEnv("FILESYSTEM_BUCKET_NAME", "platform-files");
+  vi.stubEnv("AWS_ACCESS_KEY_ID", "key");
+  vi.stubEnv("AWS_SECRET_ACCESS_KEY", "secret");
+  const uses = async (): Promise<number[]> => {
+    const path = `/v1/workspaces/${ids.workspaceId}`;
+    const answers = [
+      await call(t, "GET", `${path}/files`),
+      await call(t, "POST", `${path}/checkpoints`, { name: "v1" }),
+    ];
+
+    return answers.map((answer) => answer.status);
+  };
+
+  const refused = await uses();
+  const made = byeol.disks.has(await byeolDiskId(base));
+  byeol.bucket.clear();
+
+  expect(refused).toEqual([503, 503]);
+  expect(made).toBe(false);
+  expect(await uses()).toEqual([200, 201]);
+});
 
 test("a run over every workspace reaches the private folders too", async () => {
   vi.useFakeTimers();

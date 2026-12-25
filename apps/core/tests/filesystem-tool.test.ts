@@ -183,7 +183,6 @@ beforeEach(() => {
   // An ephemeral VM's revoke runs after the call; sandbox-executor tests cover it.
   revokeSpy = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
   process.env.AWS_REGION = "us-east-1";
-  process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
   process.env.MICROVM_IMAGE_IDENTIFIER =
     "arn:aws:lambda:us-east-1:123456789012:microvm-image:sandbox";
   process.env.MICROVM_EGRESS_NETWORK_CONNECTOR_ARN =

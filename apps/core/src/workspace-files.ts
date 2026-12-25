@@ -30,6 +30,7 @@ import { workspaceDisk } from "./harness/sandbox/byeol-mount.ts";
 import { type AuthContext, resolveBearerAuth } from "./shared/auth.ts";
 import { resolveCliLoginAuth } from "./shared/cli-login.ts";
 import { adminMutation, adminQuery, internal } from "./shared/convex/client.ts";
+import { optionalEnv } from "./shared/env.ts";
 import { toErrorMessage } from "./shared/errors.ts";
 import { waitUntil } from "./shared/in-flight.ts";
 import { logWarn } from "./shared/log.ts";
@@ -311,9 +312,9 @@ export async function callerAuth(
   return auth;
 }
 
-// An isolated folder's path is read from that folder's own disk, and a write refused while it has
-// none, as the files route does. A write makes a managed shared disk that is not there yet; the
-// body streams, so it cannot be retried.
+// An isolated folder's path is on that folder's own disk. While it has none a write is refused, as
+// the files route does, and during the cutover a read too. A write makes a managed shared disk that
+// is not there yet; the body streams, so it cannot be retried.
 async function fileTarget(
   workspace: WorkspaceConfigRecord,
   rawPath: unknown,
@@ -332,7 +333,8 @@ async function fileTarget(
         disk: await workspaceDisk(storage, isolated),
         path: path.slice(folder.length + 1),
       };
-    if (write) throw new NoIsolatedDiskError(folder);
+    if (write || optionalEnv("LEGACY_WORKSPACE_BUCKET"))
+      throw new NoIsolatedDiskError(folder);
   }
   const disk = await workspaceDisk(storage, namespace);
   if (write && !storage?.bucket && (await disk.bytes()) === null)

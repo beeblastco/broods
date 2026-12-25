@@ -19,6 +19,8 @@ const SLOW_ROUTE = /^\/(?:files|import\/|relist)/;
 // The most entries one page of a recursive listing takes.
 const LIST_PAGE = 10_000;
 const LEGACY_KEYS_SECONDS = 30;
+// A managed workspace's folder in the platform bucket before Byeol.
+const LEGACY_FOLDER = /^fs-[0-9a-f]{40}\/$/;
 // How Byeol words a failure of the bucket behind a disk, and not its own.
 const BUCKET_FAILED = /"bucket: /;
 const UNLISTED = /"code": ?"listing"/;
@@ -41,6 +43,10 @@ const settledImports = new Set<string>();
 // Managed disks this process found fit to open: see `openImport`.
 const openedDisks = new Set<string>();
 let legacyKeys: LegacyKeys | undefined;
+let noOldFiles = false;
+let platformFolders:
+  | ((bucket: string, prefix: string) => Promise<string[]>)
+  | undefined;
 
 /** A sandbox user is not the API's uid 0, so files it must edit are writable by all. */
 export const FILE_MODE = 0o666;
@@ -620,7 +626,11 @@ export class ByeolDisk {
     | null
   > {
     if (!this.#namespace || settledImports.has(this.id)) return null;
-    if (!legacyKeys && !process.env.LEGACY_WORKSPACE_BUCKET) return null;
+    if (!process.env.LEGACY_WORKSPACE_BUCKET) {
+      await assertNoOldFiles(this);
+
+      return null;
+    }
     const status = await this.#status();
     if (!legacyKeys) {
       // Made without its import, a first disk would hide the old files for good.
@@ -944,17 +954,18 @@ export class ByeolDisk {
   }
 
   /**
-   * Refuses a managed disk whose old files were never listed, or may show private folders: the
-   * answer that said so may have been lost. During the cutover a missing one is made first, over
-   * its old files. A process with the old bucket's keys does that; any other refuses.
+   * Refuses a managed disk whose old files were never listed, or may show private folders. A
+   * missing one is made over its old files, by a process with the old bucket's keys or by `make`.
    * Every file call here does this; so must a caller that asks Byeol for files itself.
    */
-  async openImport(): Promise<void> {
+  async openImport(make?: () => Promise<void>): Promise<void> {
     if (!this.#namespace || openedDisks.has(this.id)) return;
     const status = await this.#status();
-    if (!status && !process.env.LEGACY_WORKSPACE_BUCKET) return;
-    if (!status || (status.import?.state === "listing" && legacyKeys))
-      await this.create();
+    const isListing = status?.import?.state === "listing";
+    if (make && (!status || isListing)) return await make();
+    if (!status && !process.env.LEGACY_WORKSPACE_BUCKET)
+      return await assertNoOldFiles();
+    if (!status || (isListing && legacyKeys)) await this.create();
     else if (status.import) assertOpen(status.import);
     openedDisks.add(this.id);
   }
@@ -1014,7 +1025,7 @@ export class ByeolChangedError extends ClientError {
 export class NoIsolatedDiskError extends ClientError {
   constructor(folder: string) {
     super(
-      `${folder} is an isolated agent's or user's folder that does not exist yet: its first run makes it`,
+      `${folder} is an isolated agent's or user's folder that does not exist yet: its first run makes it${process.env.LEGACY_WORKSPACE_BUCKET ? ", with the files it had before Byeol" : ""}`,
       "not_found",
     );
   }
@@ -1045,10 +1056,38 @@ export async function byeolDisk(
 }
 
 /**
- * Turns the cutover import on in this process, which must mint platform keys: on while
- * `LEGACY_WORKSPACE_BUCKET` names the bucket managed workspaces kept their files in.
+ * Refuses to go on without `LEGACY_WORKSPACE_BUCKET` while the platform bucket holds workspace
+ * files from before Byeol, or may: a first disk would hide them. A `disk` that exists passes.
+ * That there are none is kept for the life of the process.
  */
-export function importLegacyFilesWith(keys: LegacyKeys): void {
+export async function assertNoOldFiles(disk?: ByeolDisk): Promise<void> {
+  const bucket = process.env.FILESYSTEM_BUCKET_NAME;
+  if (noOldFiles || !bucket || process.env.LEGACY_WORKSPACE_BUCKET) return;
+  if (disk && (await disk.bytes()) !== null) return;
+  if (!platformFolders)
+    throw legacyBucketUnread("this process cannot list FILESYSTEM_BUCKET_NAME");
+  const folders = await platformFolders(bucket, "fs-").catch(
+    (error: unknown): never => {
+      throw legacyBucketUnread(error);
+    },
+  );
+  if (folders.some((folder) => LEGACY_FOLDER.test(folder)))
+    throw legacyBucketUnread(
+      "FILESYSTEM_BUCKET_NAME holds workspace files from before Byeol, and LEGACY_WORKSPACE_BUCKET is not set to it",
+    );
+  noOldFiles = true;
+}
+
+/**
+ * Turns the cutover import on in this process, which must mint platform keys: on while
+ * `LEGACY_WORKSPACE_BUCKET` names the bucket managed workspaces kept their files in. `folders`
+ * lists the platform bucket for `assertNoOldFiles`.
+ */
+export function importLegacyFilesWith(
+  keys: LegacyKeys,
+  folders?: typeof platformFolders,
+): void {
+  platformFolders = folders;
   legacyKeys = process.env.LEGACY_WORKSPACE_BUCKET
     ? (prefix): Promise<ByeolS3Keys> => fromLegacyBucket(keys(prefix))
     : undefined;
@@ -1317,7 +1356,7 @@ async function fromLegacyBucket(
 
 // The cause can name roles and hosts, so only the log has it.
 function legacyBucketUnread(cause: unknown): ClientError {
-  console.error("The bucket in LEGACY_WORKSPACE_BUCKET failed", cause);
+  console.error("The old workspace files cannot be read", cause);
 
   return new ClientError(
     "The bucket that holds this deployment's old workspace files cannot be read, so this workspace cannot be opened yet. Its operator checks LEGACY_WORKSPACE_BUCKET, LEGACY_WORKSPACE_BUCKET_ENDPOINT, AWS_REGION and the bucket's keys or role; the log has the cause",

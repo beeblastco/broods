@@ -24,6 +24,7 @@ await mock.module("../src/shared/s3.ts", () => ({
   s3ObjectExists: mock(async () => true),
   getS3ObjectUrl: mock(async () => "https://signed.example/photo"),
   readS3Text: mock(async () => ""),
+  listS3Folders: mock(async () => []),
   listS3Prefix: mock(async () => []),
   writeS3Object: mock(async () => 0),
   deleteS3Object: mock(async () => {}),

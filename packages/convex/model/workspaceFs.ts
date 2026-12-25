@@ -7,6 +7,7 @@ import type { ActionCtx } from "../_generated/server";
 import { randomToken, sha256Hex } from "./accountSecrets";
 import { diskLimits } from "./diskLimits";
 import { assumeScopedS3Credentials, platformBucketKeys } from "./aws";
+import { listS3Folders } from "./s3";
 import {
   ByeolFileTooLargeError,
   NoIsolatedDiskError,
@@ -39,7 +40,7 @@ import { ClientError } from "./clientError";
 const DOWNLOAD_URL_TTL_MS = 300_000;
 const LISTS_AT_ONCE = 8;
 
-importLegacyFilesWith(platformBucketKeys);
+importLegacyFilesWith(platformBucketKeys, listS3Folders);
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -308,7 +309,8 @@ export async function workspaceDisk(
 
 /**
  * The disk a workspace path lives on and its path there: an isolated folder is its own disk. A
- * `write` into one with no disk yet is refused: that disk, once made, would hide the file.
+ * `write` into one with no disk yet is refused: that disk, once made, would hide the file. So is
+ * a read during the cutover: its files are in the old bucket, not missing.
  */
 export async function workspacePathDisk(
   ref: WorkspaceFsRef,
@@ -319,7 +321,8 @@ export async function workspacePathDisk(
   for (const folder of isolatedFolderCandidates(path)) {
     const disk = await isolatedDisk(ref, namespace, folder);
     if (disk) return { disk: disk, path: path.slice(folder.length + 1) };
-    if (write) throw new NoIsolatedDiskError(folder);
+    if (write || process.env.LEGACY_WORKSPACE_BUCKET)
+      throw new NoIsolatedDiskError(folder);
   }
 
   return { disk: await workspaceDisk(ref), path: path };

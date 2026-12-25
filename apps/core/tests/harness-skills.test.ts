@@ -110,7 +110,6 @@ const DISK = "fs-0123456789abcdef0123456789abcdef01234567";
 beforeEach(() => {
   byeol = startFakeByeol();
   process.env.SKILLS_BUCKET_NAME = "test-skills-bucket";
-  delete process.env.FILESYSTEM_BUCKET_NAME;
   s3Writes.length = 0;
   s3Copies.length = 0;
   s3Deletes.length = 0;
@@ -371,7 +370,6 @@ describe("loadConfiguredSkillPrompt", () => {
     );
     const scriptBytes = new TextEncoder().encode("print('ok')\n");
 
-    process.env.FILESYSTEM_BUCKET_NAME = "workspace-bucket";
     readS3TextMock.mockImplementation(async (_bucket: string, key: string) => {
       if (key.endsWith("SKILL.md")) return skillContent;
       if (key.endsWith("scripts/analyze.py")) return "print('ok')\n";
@@ -455,7 +453,6 @@ describe("loadConfiguredSkillPrompt", () => {
       ]),
     );
 
-    process.env.FILESYSTEM_BUCKET_NAME = "workspace-bucket";
     readS3TextMock.mockImplementation(async (_bucket: string, key: string) => {
       if (key.endsWith("SKILL.md")) return skillContent;
       throw new Error("NoSuchKey");
@@ -507,7 +504,6 @@ describe("skill staging per workspace storage", () => {
   const skillContent = createSkillMarkdown("run-skill", "Run skill");
 
   beforeEach(() => {
-    process.env.FILESYSTEM_BUCKET_NAME = "workspace-bucket";
     readS3TextMock.mockImplementation(async () => skillContent);
     listS3PrefixMock.mockImplementation(async (_bucket, prefix) =>
       prefix === "acct_test/run-skill/"
