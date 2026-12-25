@@ -1098,7 +1098,7 @@ private def assertFileServerAnswers (call : Json) : Prog Json := do
   let context := Twin.callArg call 0
   let key := field context "reservationKey"
   let reserved ← Prog.effect "getSandboxReservationRecord"
-    [field context "provider", key, field context "accountId"]
+    [field context "provider", key]
   if field reserved "mountRoot" == Twin.undefinedJson && field reserved "mountSub" == Twin.undefinedJson then
     return Twin.undefinedJson
   let disk ← Prog.effect "byeolDisk" [← Prog.effect "keyNamespace" [key]]

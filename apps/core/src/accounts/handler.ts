@@ -422,15 +422,10 @@ async function auditedSandboxCall<T>(
 
 // In a mount whose file server is down a command hangs, so it is refused first, as an agent's is.
 async function assertFileServerAnswers({
-  accountId,
   provider,
   reservationKey,
 }: SandboxLifecycleContext): Promise<void> {
-  const reserved = await getSandboxReservationRecord(
-    provider,
-    reservationKey,
-    accountId,
-  );
+  const reserved = await getSandboxReservationRecord(provider, reservationKey);
   if (reserved?.mountRoot === undefined && reserved?.mountSub === undefined)
     return;
   const disk = await byeolDisk(keyNamespace(reservationKey));
