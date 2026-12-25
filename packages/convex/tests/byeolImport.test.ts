@@ -284,15 +284,32 @@ test("an unlisted disk stays closed when the old bucket's setting went too early
   expect(log).toHaveBeenCalled();
 });
 
-test("a process without the old bucket's keys never makes an old workspace's first disk", async () => {
+test("the old bucket's setting works in a process that started without it", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
-  importLegacyFilesWith(async () => ({
-    accessKeyId: "key",
-    secretAccessKey: "secret",
-  }));
+  vi.stubEnv("FILESYSTEM_BUCKET_NAME", "platform-files");
+  importLegacyFilesWith(
+    async () => ({ accessKeyId: "key", secretAccessKey: "secret" }),
+    async () => [`fs-${"a".repeat(40)}/`],
+  );
+  const disk = new ByeolDisk(SERVER, "fs-later", undefined, "fs-later");
+  await expect(disk.write("a.txt", "a")).rejects.toThrow(
+    "LEGACY_WORKSPACE_BUCKET",
+  );
+
   vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "platform-files");
-  const disk = new ByeolDisk(SERVER, "fs-first", undefined, "fs-first");
+  await disk.write("a.txt", "a");
+
+  expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+    import: { store: "s3://platform-files/fs-later" },
+  });
+});
+
+test("a process without the old bucket's keys never makes an old workspace's first disk", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.resetModules();
+  const keyless = await import("../model/byeol");
+  const disk = new keyless.ByeolDisk(SERVER, "fs-first", undefined, "fs-first");
 
   for (const use of [
     disk.create(),

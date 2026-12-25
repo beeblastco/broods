@@ -680,11 +680,10 @@ test.each([
       accessKeyId: "key",
       secretAccessKey: "secret",
     });
-    const forget = (): void => {
-      vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
-      importLegacyFilesWith(keys);
-      vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "platform-files");
-    };
+    const forget = (): void =>
+      importLegacyFilesWith(async (): Promise<never> => {
+        throw new Error("this runtime has no keys");
+      });
     const file = "../aws/workspaceFiles.ts";
     // Only the Node runtime, where `attach` runs, has the old bucket's keys.
     const split = {

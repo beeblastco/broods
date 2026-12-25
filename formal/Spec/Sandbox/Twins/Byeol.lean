@@ -617,9 +617,10 @@ def openImport (call : Json) : Prog Json := do
   let unlisted := str (field source "state") == "listing"
   if truthy (Twin.callArg call 0) && (!truthy status || unlisted) then
     return ← Prog.effect "make"
-  if !truthy status && !truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then
+  let named := truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET")
+  if !truthy status && !named then
     return ← Prog.effect "assertNoOldFiles"
-  if !truthy status || (unlisted && truthy (Twin.moduleValue call "legacyKeys")) then
+  if !truthy status || (unlisted && named && truthy (Twin.moduleValue call "legacyKeys")) then
     let _ ← Prog.effect "this.create"
   else if truthy source then
     let _ ← Prog.effect "assertOpen" [source]

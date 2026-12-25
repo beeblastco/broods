@@ -592,6 +592,7 @@ export class ByeolDisk {
   async refreshImport(complete = false): Promise<boolean> {
     const status = await this.#status();
     if (
+      !process.env.LEGACY_WORKSPACE_BUCKET ||
       !legacyKeys ||
       !status?.import ||
       (status.import.state === "complete" && !complete)
@@ -963,9 +964,9 @@ export class ByeolDisk {
     const status = await this.#status();
     const isListing = status?.import?.state === "listing";
     if (make && (!status || isListing)) return await make();
-    if (!status && !process.env.LEGACY_WORKSPACE_BUCKET)
-      return await assertNoOldFiles();
-    if (!status || (isListing && legacyKeys)) await this.create();
+    const oldBucket = process.env.LEGACY_WORKSPACE_BUCKET;
+    if (!status && !oldBucket) return await assertNoOldFiles();
+    if (!status || (isListing && oldBucket && legacyKeys)) await this.create();
     else if (status.import) assertOpen(status.import);
     openedDisks.add(this.id);
   }
@@ -1079,18 +1080,16 @@ export async function assertNoOldFiles(disk?: ByeolDisk): Promise<void> {
 }
 
 /**
- * Turns the cutover import on in this process, which must mint platform keys: on while
- * `LEGACY_WORKSPACE_BUCKET` names the bucket managed workspaces kept their files in. `folders`
- * lists the platform bucket for `assertNoOldFiles`.
+ * Gives the cutover import this process's platform keys. It runs while `LEGACY_WORKSPACE_BUCKET`
+ * names the bucket managed workspaces kept their files in, read at each use as an operator may set
+ * it later. `folders` lists the platform bucket for `assertNoOldFiles`.
  */
 export function importLegacyFilesWith(
   keys: LegacyKeys,
   folders?: typeof platformFolders,
 ): void {
   platformFolders = folders;
-  legacyKeys = process.env.LEGACY_WORKSPACE_BUCKET
-    ? (prefix): Promise<ByeolS3Keys> => fromLegacyBucket(keys(prefix))
-    : undefined;
+  legacyKeys = (prefix): Promise<ByeolS3Keys> => fromLegacyBucket(keys(prefix));
 }
 
 /** The old bucket's static keys, which a self-hosted deployment gives instead of a role. */
