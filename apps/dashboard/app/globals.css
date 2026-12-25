@@ -64,7 +64,7 @@
   --color-stage-custom: var(--chart-4);
   --color-canvas-agent: var(--chart-1);
   --color-canvas-subagent: var(--chart-1);
-  --color-canvas-mount: var(--chart-5);
+  --color-canvas-mount: var(--canvas-mount);
   --color-canvas-runs: var(--chart-6);
   --color-usage-input: var(--chart-1);
   --color-usage-output: var(--chart-3);
@@ -366,6 +366,7 @@ body {
   --folder: var(--info);
   --canvas-edge: rgba(0, 0, 0, 0.35);
   --canvas-grid: rgba(0, 0, 0, 0.16);
+  --canvas-mount: var(--chart-5);
   --canvas-bg: transparent;
   --run-reasoning: var(--needs-input);
   /* Trace bars, drawn at 70%: 3:1 on the page. */
@@ -421,6 +422,7 @@ body {
   --folder: var(--info);
   --canvas-edge: rgba(255, 255, 255, 0.4);
   --canvas-grid: rgba(255, 255, 255, 0.3);
+  --canvas-mount: var(--color-ink-mist);
   --canvas-bg: #000;
   --run-reasoning: var(--needs-input);
   --span-task: var(--color-ink-sky);
