@@ -328,6 +328,37 @@ test("a rerun past the deadline times out without a new child", async (): Promis
   expect(children.length).toBe(1);
 });
 
+test("a reused child that started the batch is not rerun, even on the idle exit code", async (): Promise<void> => {
+  await invoke(event("started_a"), say('\n{"t":"end"}\n'));
+  const text = await invoke(event("started_a"), (child: FakeChild): void => {
+    say("\n")(child);
+    die("", 113)(child);
+  });
+
+  expect(text).toBe(
+    '{"t":"error","error":"mcp server process exited with code 113 before it answered"}\n',
+  );
+  expect(children.length).toBe(1);
+});
+
+test.each([
+  ["with the first frame", ['\n{"t":"final","id":"1"}\n{"t":"end"}\n']],
+  ["alone", ["\n", '{"t":"final","id":"1"}\n{"t":"end"}\n']],
+  ["before a split frame", ['\n{"t":"fin', 'al","id":"1"}\n{"t":"e', 'nd"}\n']],
+])(
+  "the start marker is never forwarded when it comes %s",
+  async (_name: string, chunks: string[]): Promise<void> => {
+    const text = await invoke(
+      event(`mark_${_name}`),
+      (child: FakeChild): void => {
+        for (const chunk of chunks) say(chunk)(child);
+      },
+    );
+
+    expect(text).toBe('{"t":"final","id":"1"}\n{"t":"end"}\n');
+  },
+);
+
 test("death after output ends the stream without an error", async (): Promise<void> => {
   const script: Script = (child: FakeChild): void => {
     child.frames.emit("data", Buffer.from('{"t":"chunk"}\n'));

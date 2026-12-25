@@ -265,7 +265,7 @@ stateDiagram-v2
 
 Answers leave the child on their own pipe, fd 4. What a bundle prints to stdout is dropped, and its stderr shows up only in the error of a batch the child died in.
 
-An unhandled rejection retires the child. Between batches it exits with code 113, which tells the handler that a waiting batch never started, so that batch goes to a new child. Both children share the batch's 30 s. Any other exit is reported and never rerun, because a tool may have acted. One exception: a bundle that itself exits with code 113 in a reused child, before any answer, is rerun once.
+An unhandled rejection retires the child. Between batches it exits with code 113, which tells the handler that a waiting batch never started, so that batch goes to a new child. Both children share the batch's 30 s. Before any bundle code runs for a batch, the child writes a start marker (one newline) to fd 4, which the handler removes. A batch with a marker is never rerun, whatever the exit code, because a tool may have acted; neither is one that ended with any other code.
 
 A warm child whose pipe has ended is not reused, even if its exit is not reported yet.
 

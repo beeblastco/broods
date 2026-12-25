@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -382,6 +382,39 @@ describe("mcp-runner warm reuse", () => {
       },
     ]);
     expect(bundleFetches).toBe(1);
+  }, 30_000);
+
+  it("never reruns a call that acted and then exited with the idle code", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "broods-acted-"));
+    const actions = join(dir, "actions");
+    const bundle = [
+      `import { appendFileSync } from "node:fs";`,
+      `let calls = 0;`,
+      `export default () => {`,
+      `  calls += 1;`,
+      `  appendFileSync(${JSON.stringify(actions)}, "acted\\n");`,
+      `  if (calls === 2) process.exit(113);`,
+      `  return new Response(JSON.stringify({ calls: calls }));`,
+      `};`,
+    ].join("\n");
+
+    try {
+      const { runs, bundleFetches } = await invokeSequence([
+        { tenantId: "acct-1", bundle: bundle },
+        { tenantId: "acct-1", bundle: bundle },
+      ]);
+
+      expect(frames(runs[1])).toEqual([
+        {
+          t: "error",
+          error: "mcp server process exited with code 113 before it answered",
+        },
+      ]);
+      expect(await readFile(actions, "utf8")).toBe("acted\nacted\n");
+      expect(bundleFetches).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }, 30_000);
 
   it("keeps the answer whole whatever the bundle prints", async () => {

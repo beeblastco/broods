@@ -31,6 +31,7 @@ const DEFAULT_CHILD_IDLE_SECONDS = 300;
 const IDLE_EXIT_CODE = 113;
 const NOT_STARTED = Symbol("not started");
 const FRAMES_FD = 4;
+const START_MARKER = 0x0a;
 
 // Matched on line prefixes so big frames are never parsed; an id-less error ends the batch.
 const END_PREFIX = Buffer.from('{"t":"end"', "latin1");
@@ -112,6 +113,7 @@ async function runRequest(state, event, home, responseStream, deadline) {
   return await new Promise((resolve) => {
     const { child, frames } = state;
     state.stderr = "";
+    let started = false;
     let forwardedBytes = 0;
     let terminal = null;
     let settled = false;
@@ -137,7 +139,7 @@ async function runRequest(state, event, home, responseStream, deadline) {
         finish(state.stopReason, false);
       } else if (forwardedBytes === 0) {
         const reused = state.callsServed > 0;
-        if (reused && state.exit?.code === IDLE_EXIT_CODE)
+        if (reused && !started && state.exit?.code === IDLE_EXIT_CODE)
           finish(undefined, NOT_STARTED);
         else finish(deathReason(state), false);
       } else {
@@ -152,11 +154,15 @@ async function runRequest(state, event, home, responseStream, deadline) {
     };
     const timeout = setTimeout(
       () => stopForwarding(TIMED_OUT),
-      deadline - Date.now(),
+      Math.max(0, deadline - Date.now()),
     );
 
-    const onFrames = (chunk) => {
+    const onFrames = (data) => {
       if (state.stopReason || terminal !== null) return;
+      const chunk =
+        !started && data[0] === START_MARKER ? data.subarray(1) : data;
+      started = true;
+      if (chunk.length === 0) return;
       let cut = chunk.length;
       let index = 0;
       while (index < chunk.length) {

@@ -1,5 +1,5 @@
-// The bundle arrives once on fd 3; each stdin NDJSON line is one batch. Requests answer on fd 4 in
-// id-tagged frames, `end` closes the batch, and an untagged error frame retires the process.
+// The bundle arrives once on fd 3; each stdin NDJSON line is one batch. On fd 4 a batch writes its
+// start marker, id-tagged frames, then `end`; an untagged error frame instead retires the process.
 
 import { createHash } from "node:crypto";
 import { createReadStream, writeFileSync } from "node:fs";
@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 
 const BUNDLE_FD = 3;
 const FRAMES_FD = 4;
+const START_MARKER = "\n";
 // Tells handler.mjs no batch was running, so a waiting one may go to a new child; keep in step.
 const IDLE_EXIT_CODE = 113;
 const DEFAULT_TIMEOUT_SECONDS = 30;
@@ -38,6 +39,7 @@ async function runRequestLoop() {
   for await (const line of lines) {
     if (line.trim() === "") continue;
     settled = false;
+    writeFileSync(FRAMES_FD, START_MARKER);
     const cpuBaseline = process.cpuUsage();
     const controller = new AbortController();
     const timeout = setTimeout(() => {
