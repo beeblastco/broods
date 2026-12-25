@@ -30,7 +30,7 @@ test.afterAll(() => {
   if (projectId) run(STACK_ADMIN, "project:remove", { projectId: projectId });
 });
 
-test("a focused canvas card opens with Enter alone, and Escape goes back to it", async ({
+test("a focused canvas card opens with Enter alone, and Escape goes back to it @rollout", async ({
   page,
 }) => {
   const { card, heading } = await openCanvas(page);
@@ -45,7 +45,7 @@ test("a focused canvas card opens with Enter alone, and Escape goes back to it",
   await expect(card).toBeFocused();
 });
 
-test("Escape closes the open card while the Deploys panel is still fading out", async ({
+test("Escape closes the open card while the Deploys panel is still fading out @rollout", async ({
   page,
 }) => {
   await page.clock.install();
@@ -71,7 +71,7 @@ test("Escape closes the open card while the Deploys panel is still fading out", 
   await expect(deploys).toBeHidden();
 });
 
-test("the pages menu marks the open page and says nothing about the others", async ({
+test("the pages menu marks the open page and says nothing about the others @rollout", async ({
   page,
 }) => {
   await openCanvas(page);
