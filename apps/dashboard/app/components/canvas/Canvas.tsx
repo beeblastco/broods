@@ -112,7 +112,7 @@ import {
   connectionRefusal,
   type ConnectionGraph,
 } from "@/app/lib/canvasConnections";
-import { onCanvasAction } from "@/app/lib/canvasActions";
+import { MEMBER_REFUSAL, onCanvasAction } from "@/app/lib/canvasActions";
 import { toErrorMessage } from "@/app/lib/errors";
 import { MOTION_MS, prefersReducedMotion } from "@/app/lib/motion";
 import { reportPerf } from "@/app/lib/perfReport";
@@ -1410,7 +1410,7 @@ function CanvasInner({
   useEffect(
     () =>
       onCanvasAction(async (action): Promise<string | undefined> => {
-        if (!canWrite) return "Members read the canvas but cannot change it.";
+        if (!canWrite) return MEMBER_REFUSAL;
         if (action.kind === "connect") {
           const connection = dockConnection(nodesRef.current, action);
           if (typeof connection === "string") return connection;

@@ -187,6 +187,16 @@ const CREATING_COMMANDS: ReadonlySet<ShortcutId> = new Set(
   Object.values(NODE_TYPE_SHORTCUTS),
 );
 
+/** Commands that change the canvas, which a member may only read. */
+export const CANVAS_WRITE_COMMANDS: ReadonlySet<ShortcutId> = new Set([
+  ...CREATING_COMMANDS,
+  "canvas.delete",
+  "canvas.group",
+  "canvas.makeDefault",
+  "canvas.rename",
+  "canvas.tidy",
+]);
+
 export function actionTier(action: CopilotAction): CopilotTier {
   if (action.type === "command" && CREATING_COMMANDS.has(action.commandId)) {
     return "approval";

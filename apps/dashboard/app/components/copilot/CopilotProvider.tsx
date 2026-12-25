@@ -2,6 +2,7 @@
 
 import { useShortcutRegistry } from "@/app/components/ShortcutProvider";
 import { useDashboardIndex } from "@/app/hooks/useDashboardIndex";
+import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
 import { useStage } from "@/app/hooks/useStage";
 import type { DockFacts, DockSession } from "@/app/lib/agentDock";
@@ -9,6 +10,7 @@ import type { DockFile } from "@/app/lib/dockSource";
 import type { DockAnswer, DockTracePart } from "@/app/lib/dockTrace";
 import {
   actionTier,
+  CANVAS_WRITE_COMMANDS,
   changeKey,
   dockProposals,
   openProposal,
@@ -25,7 +27,7 @@ import {
 } from "@/app/lib/copilotActions";
 import type { CopilotContext } from "@/app/lib/copilotIntent";
 import { navHref } from "@/app/lib/navigation";
-import { requestCanvasAction } from "@/app/lib/canvasActions";
+import { MEMBER_REFUSAL, requestCanvasAction } from "@/app/lib/canvasActions";
 import { toErrorMessage } from "@/app/lib/errors";
 import type { SearchItem } from "@/app/lib/paletteSearch";
 import { STREAM_COMMIT_MS } from "@/app/lib/perfReport";
@@ -130,12 +132,13 @@ export function CopilotProvider({
   const { stageArgs, stageId } = useStage();
   const router = useRouter();
   const registry = useShortcutRegistry();
+  const { canWrite } = useOrgRole();
 
   // Most visits open neither the palette nor the dock, so the index subscribes once wanted.
   const [indexAwake, wakeIndex] = useReducer(() => true, false);
   const indexedProject = indexAwake ? projectId : null;
 
-  const items = useDashboardIndex(indexedProject);
+  const items = useDashboardIndex(projectId, indexAwake);
   const crons = useQuery(
     api.agent.crons.listForProject,
     indexedProject ? { projectId: indexedProject } : "skip",
@@ -300,6 +303,9 @@ export function CopilotProvider({
 
             return false;
           }
+          if (!canWrite && CANVAS_WRITE_COMMANDS.has(action.commandId)) {
+            throw new Error(MEMBER_REFUSAL);
+          }
           registry.trigger(action.commandId);
 
           return true;
@@ -348,7 +354,16 @@ export function CopilotProvider({
           return false;
       }
     },
-    [note, projectId, registry, router, setEnvVar, stageId, updateCron],
+    [
+      canWrite,
+      note,
+      projectId,
+      registry,
+      router,
+      setEnvVar,
+      stageId,
+      updateCron,
+    ],
   );
 
   // A refusal of a step that runs on its own is noted in the thread.

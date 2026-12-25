@@ -1,5 +1,25 @@
 import { describe, expect, test } from "bun:test";
-import { formatDuration } from "../app/lib/formatTime";
+import {
+  formatDate,
+  formatDateTime,
+  formatDateTimeMillis,
+  formatDuration,
+} from "../app/lib/formatTime";
+
+const THIS_YEAR = new Date().getFullYear();
+
+describe("dates", () => {
+  test("show the year only when it is not this one", () => {
+    for (const format of [formatDate, formatDateTime, formatDateTimeMillis]) {
+      expect(format(new Date(THIS_YEAR, 5, 15).getTime())).not.toContain(
+        String(THIS_YEAR),
+      );
+      expect(format(new Date(THIS_YEAR - 1, 5, 15).getTime())).toContain(
+        String(THIS_YEAR - 1),
+      );
+    }
+  });
+});
 
 describe("formatDuration", () => {
   test("picks the unit a span or run row reads best in", () => {

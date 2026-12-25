@@ -6,22 +6,15 @@ const CLOCK: Intl.DateTimeFormatOptions = {
 };
 
 // Built once: a streaming table formats every visible row on each render.
-const DATE_TIME = new Intl.DateTimeFormat([], {
-  month: "short",
-  day: "numeric",
-  ...CLOCK,
-});
-
-const DATE_TIME_MILLIS = new Intl.DateTimeFormat([], {
-  month: "short",
-  day: "numeric",
-  ...CLOCK,
-  fractionalSecondDigits: 3,
-});
-
+const DATE_TIME = datePair(CLOCK);
+const DATE_TIME_MILLIS = datePair({ ...CLOCK, fractionalSecondDigits: 3 });
 const TIME = new Intl.DateTimeFormat([], CLOCK);
+const DATE = datePair({});
 
-const DATE = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
+interface DatePair {
+  otherYear: Intl.DateTimeFormat;
+  thisYear: Intl.DateTimeFormat;
+}
 
 /** Time since `ms` in one short word ("7m", "3h", "2d"), and the date past a week. */
 export function formatAge(ms: number, now: number): string {
@@ -35,15 +28,15 @@ export function formatAge(ms: number, now: number): string {
 }
 
 export function formatDate(ms: number): string {
-  return DATE.format(ms);
+  return formatDay(DATE, ms);
 }
 
 export function formatDateTime(ms: number): string {
-  return DATE_TIME.format(ms);
+  return formatDay(DATE_TIME, ms);
 }
 
 export function formatDateTimeMillis(ms: number): string {
-  return DATE_TIME_MILLIS.format(ms);
+  return formatDay(DATE_TIME_MILLIS, ms);
 }
 
 export function formatTime(ms: number): string {
@@ -58,4 +51,23 @@ export function formatDuration(ms: number): string {
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 
   return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+}
+
+function datePair(time: Intl.DateTimeFormatOptions): DatePair {
+  const day: Intl.DateTimeFormatOptions = {
+    month: "short",
+    day: "numeric",
+    ...time,
+  };
+
+  return {
+    otherYear: new Intl.DateTimeFormat([], { year: "numeric", ...day }),
+    thisYear: new Intl.DateTimeFormat([], day),
+  };
+}
+
+function formatDay({ otherYear, thisYear }: DatePair, ms: number): string {
+  const sameYear = new Date(ms).getFullYear() === new Date().getFullYear();
+
+  return (sameYear ? thisYear : otherYear).format(ms);
 }

@@ -1,0 +1,139 @@
+import { expect, test } from "@playwright/test";
+import type { FunctionReturnType } from "convex/server";
+import type { api } from "../../../../packages/convex/_generated/api";
+import {
+  activeOrg,
+  addUser,
+  convex,
+  idOf,
+  type OrgRow,
+  removeUser,
+  run,
+  STACK_ADMIN,
+  type StackUser,
+} from "../lib/localStack";
+import { CANVAS_READY, probeAccount } from "../lib/session";
+
+test.skip(
+  !probeAccount.adminKey,
+  "Seeds its own org and agent, so it needs a self-hosted stack's E2E_ADMIN_KEY",
+);
+
+const KEYS_READY = '[data-slot="sidebar-container"][data-hydrated="true"]';
+const RUN_ID = Date.now().toString(36);
+const PROJECT = `lost-input-${RUN_ID}`;
+
+let adminOrg: OrgRow;
+let owner: StackUser;
+let projectId: string;
+
+test.beforeAll(() => {
+  adminOrg = activeOrg();
+  projectId = idOf(run(STACK_ADMIN, "project:create", { name: PROJECT }));
+  const stages = run(STACK_ADMIN, "dashboardReads:stages", {
+    projectId: projectId,
+  }) as FunctionReturnType<typeof api.dashboardReads.stages>;
+  run(STACK_ADMIN, "agent/config:create", {
+    projectId: projectId,
+    stageId: stages.find((stage) => stage.isDefault)?._id,
+    name: "config-probe",
+    position: { x: 0, y: 0 },
+  });
+});
+
+test.afterAll(() => {
+  if (projectId) run(STACK_ADMIN, "project:remove", { projectId: projectId });
+});
+
+test("a refused Config save keeps the typed JSON and says why", async ({
+  page,
+}) => {
+  await page.goto(`/${projectId}`);
+  await page.locator(".react-flow__node-agent").click();
+  await page.getByRole("tab", { name: "Config" }).click();
+  const editor = page.getByRole("textbox", { name: "Config" });
+  const saved = await editor.inputValue();
+  const refused = '{ "session": { "compaction": "not an object" } }';
+
+  await editor.fill(refused);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "compaction" }),
+  ).toBeVisible();
+  await expect(editor).toHaveValue(refused);
+
+  await editor.fill(saved.replace("{", '{\n  "session": { "maxTurns": 7 },'));
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Save", exact: true }),
+  ).toBeDisabled();
+});
+
+test("Switch project lists the projects on a page outside any project", async ({
+  page,
+}) => {
+  await page.goto("/settings/account");
+  await expect(page.locator(KEYS_READY)).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+p");
+  await page.getByRole("option", { name: PROJECT }).click();
+  await page.waitForURL(`**/${projectId}`);
+});
+
+test.describe("a member", () => {
+  let orgId: string;
+  let memberProjectId: string;
+
+  test.beforeAll(() => {
+    owner = addUser(
+      `e2e-lost-owner-${RUN_ID}`,
+      `lost-owner-${RUN_ID}@broods.local`,
+      "Ada Lovelace",
+    );
+    orgId = idOf(run(owner, "org/orgs:create", { name: "Member Lab" }));
+    convex([
+      "run",
+      "--identity",
+      owner.identity,
+      "org/lifecycle:provision",
+      JSON.stringify({ orgId: orgId }),
+    ]);
+    memberProjectId = idOf(run(owner, "project:create", { name: "read-only" }));
+    const invitationId = idOf(
+      run(owner, "org/invitations:create", {
+        orgId: orgId,
+        email: STACK_ADMIN.email,
+        role: "member",
+      }),
+    );
+    run(STACK_ADMIN, "org/invitations:accept", { invitationId: invitationId });
+    run(STACK_ADMIN, "org/orgs:setActive", { orgId: orgId });
+  });
+
+  test.afterAll(() => {
+    run(STACK_ADMIN, "org/orgs:setActive", { orgId: adminOrg._id });
+    if (orgId) run(owner, "org/orgs:remove", { orgId: orgId });
+    if (owner) removeUser(owner);
+  });
+
+  test("is told the canvas is read only, not that the change was applied", async ({
+    page,
+  }) => {
+    await page.goto(`/${memberProjectId}`);
+    await expect(page.locator(CANVAS_READY)).toBeVisible();
+    await expect(page.locator(KEYS_READY)).toBeVisible();
+    await page.keyboard.press("ControlOrMeta+j");
+    const dock = page.getByRole("complementary");
+    await dock.getByRole("textbox").fill("add an agent");
+    await page.keyboard.press("Enter");
+    await page
+      .locator("[data-apply-bar]")
+      .getByRole("button", { name: "Apply" })
+      .click();
+
+    await expect(dock.locator("[data-apply-status]")).toContainText(
+      "Members read the canvas but cannot change it.",
+    );
+  });
+});

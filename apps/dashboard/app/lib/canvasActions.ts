@@ -1,5 +1,7 @@
 const CANVAS_ACTION_EVENT = "broods:canvas-action";
 
+export const MEMBER_REFUSAL = "Members read the canvas but cannot change it.";
+
 export type CanvasAction =
   | { kind: "connect"; source: string; target: string }
   | { agent?: string; kind: "addMcp"; name: string; url: string }

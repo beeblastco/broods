@@ -11,6 +11,12 @@ import { toErrorMessage } from "@/app/lib/errors";
 
 const EMPTY_DEFAULT = "{}";
 
+/** Unsaved text, and the saved value it was typed over. */
+interface Edit {
+  base: string;
+  text: string;
+}
+
 /** `locked`: set in code, so the JSON reads as a code-set row and never saves. */
 export function BranchEditor({
   title,
@@ -32,21 +38,17 @@ export function BranchEditor({
     [value],
   );
 
-  const [draft, setDraft] = useState(serialized);
+  const [edit, setEdit] = useState<Edit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [syncedSource, setSyncedSource] = useState(serialized);
   const errorId = useId();
 
-  if (serialized !== syncedSource) {
-    setSyncedSource(serialized);
-    setDraft(serialized);
-    setError(null);
-    setSaved(false);
-  }
-
+  // A save shows its value early and a refusal takes it back: only a lasting change ends the edit.
+  const live = edit && (isSaving || edit.base === serialized) ? edit : null;
+  const draft = live?.text ?? serialized;
   const dirty = draft !== serialized;
+  const shownError = live ? error : null;
 
   async function handleSave(): Promise<void> {
     let parsed: unknown;
@@ -62,6 +64,7 @@ export function BranchEditor({
     setIsSaving(true);
     try {
       await onSave(parsed);
+      setEdit(null);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
@@ -79,22 +82,22 @@ export function BranchEditor({
           variant="code"
           value={draft}
           onChange={(e) => {
-            setDraft(e.target.value);
+            setEdit({ base: serialized, text: e.target.value });
             setError(null);
             setSaved(false);
           }}
           spellCheck={false}
           aria-label={title}
-          aria-invalid={error !== null}
-          aria-describedby={error !== null ? errorId : undefined}
+          aria-invalid={shownError !== null}
+          aria-describedby={shownError !== null ? errorId : undefined}
           rows={8}
           className="min-h-32 resize-y"
-          readOnly={!editable}
+          readOnly={!editable || isSaving}
         />
       </CodeSetRow>
-      {error && (
+      {shownError && (
         <p id={errorId} role="alert" className="text-sm text-destructive">
-          {error}
+          {shownError}
         </p>
       )}
       <div className="flex items-center gap-2">
