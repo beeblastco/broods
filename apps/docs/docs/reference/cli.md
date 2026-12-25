@@ -83,6 +83,8 @@ Every command except `mcp`, `update` and `completion` accepts these:
 | `--verbose`             | Also print each HTTP request's method, path, status and time on stderr          |
 | `-h`, `--help`          | Show the command's help                                                         |
 
+An option that the command's help does not list is refused before anything runs.
+
 `broods -v` prints the CLI version. `org`, `stage`, `env`, `agent`, `project` and `machine` print their help page when run without a subcommand.
 
 Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `delete`, and `remove` means `env rm`. In `workspace`, `ls`, `put`, `cat`, `mv` and `rm` act on the workspace's files instead.

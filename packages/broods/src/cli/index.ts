@@ -110,6 +110,7 @@ import {
   GLOBAL_OPTIONS,
   hasFlag,
   loginWithBrowser,
+  optionNames,
   optionValue,
   positionalArgs,
   promptConfirm,
@@ -659,6 +660,8 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (help) assertKnownOptions(command, help, args);
+
   // `dev` runs a `dev --once` child per sync: an update there would replace the running CLI.
   if (
     !["update", "completion", "mcp"].includes(command) &&
@@ -796,6 +799,20 @@ async function main(): Promise<void> {
         `Unknown command: ${command}\n\n${renderHelp(args, HELP_PLAIN)}`,
       );
   }
+}
+
+// A command does what its help says: an option that is not in there must not be dropped quietly.
+function assertKnownOptions(
+  command: string,
+  help: string,
+  args: string[],
+): void {
+  const known = new Set(`${help} --json`.match(/(?<![\w-])--?[a-z][\w-]*/gi));
+  const unknown = optionNames(args).find((name): boolean => !known.has(name));
+  if (unknown)
+    throw new Error(
+      `Unknown option ${unknown} for broods ${command}.\n\n${help}`,
+    );
 }
 
 function commandHelp(command: string): string {

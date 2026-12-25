@@ -108,6 +108,19 @@ export function optionValue(args: string[], name: string): string | undefined {
   return undefined;
 }
 
+/** The options given, without their values. What follows a bare `--` is not ours. */
+export function optionNames(args: string[]): string[] {
+  const names: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const name = /^(--?[a-z][\w-]*)(?:=|$)/i.exec(args[index] ?? "")?.[1];
+    if (args[index] === "--") break;
+    if (name) names.push(name);
+    if (VALUE_OPTIONS.has(args[index] ?? "")) index += 1;
+  }
+
+  return names;
+}
+
 export function positionalArgs(args: string[]): string[] {
   const positional: string[] = [];
 
