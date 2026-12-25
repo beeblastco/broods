@@ -299,7 +299,7 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
           name: "own",
           workspaceId: "own",
           namespace: "own",
-          config: { storage: { provider: "disk" } },
+          config: {},
           sandbox: { provider: "worker", controlPlane: { accountId: "acct" } },
         },
       ],
@@ -499,7 +499,7 @@ function replayBash(vector: Extract<Vector, { kind: "bash" }>): void {
           name: "w",
           workspaceId: "w",
           namespace: "w",
-          config: { storage: { provider: "disk" } },
+          config: {},
           sandbox: attachedSandbox(first ?? 0).sandbox,
         } as ResolvedWorkspace,
       ]
