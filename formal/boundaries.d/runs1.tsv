@@ -20,6 +20,7 @@ external	^new Date$	The system clock supplies the current epoch milliseconds; ex
 external	^acceptIngress$	Ingress admission is decided by the Convex mutation; the twin checks the whole candidate and only branches on the returned outcome and owner generation.
 external	^collectSecretValues$	The secret collector walks the configuration it is given; the twin checks exactly which configuration values are passed in.
 external	^(consumer\.consume|js\.consumers\.get|options\.connection\.jetstream)$	The NATS client builds consumers; the twin checks the stream name, subject filter and start policy.
+external	^messages ?\.closed$	The NATS client's close notification; the twin starts it and reads nothing from it.
 external	^jsm\.streams\.(info|getMessage)$	The NATS server reports stream state; the twin checks the subject filter and computes the snapshot from the answer.
 external	^createAgentHookDispatcher$	The hook dispatcher is built from checked account and agent config and is passed through unread.
 external	^crons\.(completeRun|failRun)$	The storage adapter writes the cron run row; the twin checks ids and the settled result.
