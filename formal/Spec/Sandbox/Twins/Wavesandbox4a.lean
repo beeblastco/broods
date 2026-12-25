@@ -1176,6 +1176,7 @@ def retiredDiskNamespaces (call : Json) : Prog Json := do
   let accountId := Twin.callArg call 0
   if !(items (Twin.callArg call 1)).any (field · "provider" == toJson "worker") then
     return .arr #[]
+  let _ ← Prog.effect "getStorage"
   let workspaces ← Prog.effect "getStorage().workspaceConfigs.list" [accountId]
   let mut own : List Json := []
   for workspace in items workspaces do
