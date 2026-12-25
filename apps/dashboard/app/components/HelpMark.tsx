@@ -13,7 +13,7 @@ export const HelpMark = memo(function HelpMark({
     <IconTooltip label={text}>
       <button
         type="button"
-        className="cursor-help text-muted-foreground"
+        className="cursor-help rounded-sm text-sm text-muted-foreground"
         onClick={(event) => event.stopPropagation()}
       >
         ?

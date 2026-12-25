@@ -1,7 +1,7 @@
 "use client";
 
 import { CopyButton } from "@/app/components/CopyButton";
-import { DocsLink } from "@/app/components/DocsLink";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { Button } from "@/app/components/ui/button";
 import {
   Dialog,
@@ -100,12 +100,12 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
                 and workspaces from your own code.
               </p>
               <div className="flex items-center gap-4">
-                <DocsLink href="https://docs.broods.app/reference/sdk">
+                <ExternalLink href="https://docs.broods.app/reference/sdk">
                   Use it from the SDK
-                </DocsLink>
-                <DocsLink href="https://docs.broods.app/api-reference">
+                </ExternalLink>
+                <ExternalLink href="https://docs.broods.app/api-reference">
                   API reference
-                </DocsLink>
+                </ExternalLink>
               </div>
             </div>
           )}
@@ -120,9 +120,9 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
                 in sync while it runs. Once it&apos;s up,{" "}
                 <Mono>broods-demo</Mono> appears on your projects page.
               </p>
-              <DocsLink href="https://docs.broods.app/quickstart">
+              <ExternalLink href="https://docs.broods.app/quickstart">
                 Full quickstart
-              </DocsLink>
+              </ExternalLink>
             </div>
           )}
         </div>

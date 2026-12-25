@@ -4434,6 +4434,25 @@ describe("createSandboxExecutor", () => {
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
   });
 
+  it("deletes a Daytona sandbox that create() made and then gave up on", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    daytonaCreateMock.mockImplementationOnce(async () => {
+      throw new SandboxTerminalStateError("daytona-failed", "error");
+    });
+
+    await expect(
+      createSandboxExecutor({ provider: "daytona" }).run({
+        code: "echo ok",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("daytona-failed");
+    expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
+    expect(daytonaDeleteMock).toHaveBeenCalledWith("daytona-failed");
+  });
+
   it("pulls a Daytona options.image even when it is a bare name", async () => {
     const {
       createSandboxExecutor,

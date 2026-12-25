@@ -597,7 +597,7 @@ function DayStrip({
                 "--bar-height": `${max > 0 ? (day.total / max) * 100 : 0}%`,
               }}
               className={cn(
-                "flex h-(--bar-height) min-h-px flex-1 cursor-pointer flex-col-reverse overflow-hidden rounded-t-xs transition-opacity duration-fast ease-snappy hover:opacity-100 focus-visible:outline-1 focus-visible:outline-foreground",
+                "flex h-(--bar-height) min-h-px flex-1 cursor-pointer flex-col-reverse overflow-hidden rounded-t-xs transition-opacity duration-fast ease-snappy hover:opacity-100",
                 (index < view.span.from || index > view.span.to) &&
                   "opacity-30",
               )}
@@ -680,7 +680,7 @@ function Region({
               type="button"
               aria-pressed={selected}
               onClick={onSelect}
-              className="flex min-w-0 cursor-pointer items-center gap-2 text-sm font-medium text-muted-foreground transition-colors duration-fast ease-snappy hover:text-foreground aria-pressed:text-foreground"
+              className="flex min-w-0 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium text-muted-foreground transition-colors duration-fast ease-snappy hover:text-foreground aria-pressed:text-foreground"
             >
               <span className={cn("size-2 shrink-0 rounded-sm", info.tone)} />
               <span className="truncate">{info.label}</span>
@@ -723,7 +723,7 @@ function Region({
       </header>
       <div
         className={cn(
-          "relative min-h-0 flex-1 overflow-hidden rounded-md border bg-card transition-colors duration-fast ease-snappy",
+          "relative min-h-0 flex-1 overflow-hidden rounded-lg border bg-card transition-colors duration-fast ease-snappy",
           selected ? "border-foreground/40" : "border-border",
         )}
         onPointerLeave={() => setReadout(null)}

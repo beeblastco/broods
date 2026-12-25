@@ -1,7 +1,6 @@
 "use client";
 
 import { ConfirmDialog } from "@/app/components/ConfirmDialog";
-import { DocsLink } from "@/app/components/DocsLink";
 import { RevealValue } from "@/app/components/RevealValue";
 import { usePermissions } from "@/app/hooks/usePermissions";
 import { CopyButton, CopyTextButton } from "@/app/components/CopyButton";
@@ -14,6 +13,7 @@ import {
   DataTableRow,
   DataTableSub,
 } from "@/app/components/DataTable";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { RevealSecretDialog } from "@/app/components/RevealSecretDialog";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -333,8 +333,8 @@ function ConnectionHelp(): React.JSX.Element {
 
   return (
     <div className="flex items-center gap-3">
-      <DocsLink href={DOCS_URL}>SDK</DocsLink>
-      <DocsLink href={`${DOCS_URL}#websocket`}>WebSocket</DocsLink>
+      <ExternalLink href={DOCS_URL}>SDK</ExternalLink>
+      <ExternalLink href={`${DOCS_URL}#websocket`}>WebSocket</ExternalLink>
       <CopyTextButton
         label="Copy setup prompt"
         title="Copy setup prompt"

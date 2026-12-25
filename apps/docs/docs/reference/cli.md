@@ -95,12 +95,16 @@ Creates the `broods/` project shell with a starter agent and sandbox, plus `.env
 
 ```bash
 broods init [--region <region>] [--force]
+broods init --example <name>
 ```
 
 | Flag                | Description                                                             |
 | ------------------- | ----------------------------------------------------------------------- |
+| `--example <name>`  | Copy this demo into a new `<name>/` folder instead                      |
 | `--region <region>` | Service region preference, `eu-west-1`, `us-east-1` or `ap-southeast-1` |
 | `--force`           | Overwrite existing starter files                                        |
+
+`--example` downloads one of the [demos](https://github.com/beeblastco/broods/tree/main/packages/demos) from GitHub, as it was when your CLI version was released, and sets it up to run on its own with the published `broods` package. `broods init --example` with no name lists them.
 
 In a repo that has `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.agent/` or `.agents/`, `init` and `dev` also write the broods skill to `.agents/skills/broods/`. It is written once and your edits survive. Only `--force` rewrites it.
 

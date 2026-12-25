@@ -7,7 +7,7 @@ import { EmptyState } from "@/app/components/EmptyState";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { StatusWord } from "@/app/components/StatusDot";
 import {
-  ExtIcon,
+  FileTypeIcon,
   RowAction,
   RUNTIME_FILES_POLL_MS,
   rowActionsClassName,
@@ -611,7 +611,7 @@ function ChangeRow({
       }}
     >
       <span className="w-4 shrink-0" />
-      <ExtIcon name={change.path.split("/").at(-1) ?? change.path} />
+      <FileTypeIcon name={change.path.split("/").at(-1) ?? change.path} />
       <span
         className={cn(
           "flex-1 truncate font-mono text-xs",
