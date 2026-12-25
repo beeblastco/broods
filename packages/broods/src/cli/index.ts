@@ -61,7 +61,6 @@ import {
   RouteNotMountedError,
 } from "../sync.ts";
 import { readStageSource } from "../source.ts";
-import { copyExample, exampleNames } from "./example.ts";
 import { readDeployInfo } from "./git.ts";
 import type { StageSource } from "../../../convex/model/stageSource.ts";
 import {
@@ -848,6 +847,8 @@ async function init(args: string[]): Promise<void> {
 }
 
 async function initExample(args: string[]): Promise<void> {
+  // Lazy: every command loads this entry, and only this path reads GitHub.
+  const { copyExample, exampleNames } = await import("./example.ts");
   const name = optionValue(args, "--example");
   if (!name) {
     console.log((await exampleNames()).join("\n"));
