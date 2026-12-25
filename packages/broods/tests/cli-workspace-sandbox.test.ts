@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -434,6 +435,54 @@ test("Ctrl-C on workspace mount waits for byeol to stop, then drops the token fi
     expect(existsSync(join(scratch, "shipped"))).toBe(true);
     expect(existsSync(`${dir}.token`)).toBe(false);
     expect(JSON.stringify(calls)).toContain("mount-tokens/mt_1");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("workspace mount refuses a folder with files in it, before it makes a token", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+  const dir = mkdtempSync(join(tmpdir(), "cli-mount-"));
+  writeFileSync(join(dir, "two.txt"), "two\n");
+  try {
+    const refused = await runCli(baseUrl, ["workspace", "mount", "docs", dir]);
+
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain(`${dir} is not empty (two.txt)`);
+    expect(refused.stderr).toContain("Move them away");
+    expect(JSON.stringify(calls)).not.toContain("mount-tokens");
+    expect(existsSync(join(dir, "two.txt"))).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workspace mount takes the folder it made away once the mount ended, and names what is left in it", async (): Promise<void> => {
+  const { baseUrl } = serveBackend();
+  const scratch = mkdtempSync(join(tmpdir(), "cli-mount-"));
+  const byeol = join(scratch, "byeol");
+  const endWith = (last: string): void =>
+    writeFileSync(byeol, `#!/bin/sh\n${last}\nexit 1\n`, { mode: 0o755 });
+  const mount = async (dir: string): Promise<string> => {
+    const args = ["workspace", "mount", "docs", dir, "--byeol", byeol];
+
+    return (await runCli(baseUrl, args)).stderr;
+  };
+  const [own, made, late] = ["own", "made", "late"].map((name): string =>
+    join(scratch, name),
+  ) as [string, string, string];
+  mkdirSync(own);
+  try {
+    endWith("");
+    await mount(own);
+    await mount(made);
+    endWith(`echo late > ${late}/late.txt`);
+    const told = await mount(late);
+
+    expect(existsSync(own)).toBe(true);
+    expect(existsSync(made)).toBe(false);
+    expect(existsSync(join(late, "late.txt"))).toBe(true);
+    expect(told).toContain(`${late} stays`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

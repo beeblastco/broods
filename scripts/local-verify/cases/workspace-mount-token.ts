@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -139,6 +145,15 @@ export async function workspaceMountToken(
     "the mount stops when unmounted and revokes its own token",
     exited === 0 && after.every((token) => token.status !== "active"),
     `${String(exited)} ${JSON.stringify(after)} ${await new Response(cli.stderr).text()}`,
+  );
+  writeFileSync(join(scratch, "mine.txt"), "mine\n");
+  const over = startBroodsCli(context, ["workspace", "mount", name, scratch]);
+  assertStep(
+    "the folder it made is gone, and a folder with files in it is refused",
+    !existsSync(writable) &&
+      (await over.exited) === 1 &&
+      (await new Response(over.stderr).text()).includes("is not empty"),
+    String(existsSync(writable)),
   );
   unmountWorkspace(writable);
   rmSync(scratch, { recursive: true, force: true });

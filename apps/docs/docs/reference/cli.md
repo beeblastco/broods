@@ -463,8 +463,9 @@ curl "$(broods workspace link notes docs/hello.txt --output text)"
 | `rm`          | Deletes each path given and says which were missing                                                                                                                          |
 | `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                |
 
+- `create` also takes a name that is in use. From then on the other verbs refuse that name and list the ids to pick from.
 - `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
-- `mount` runs until Ctrl-C: it waits for `byeol` to send what the mount still holds, then removes the token file and revokes the token.
+- `mount` runs until Ctrl-C: it waits for `byeol` to send what the mount still holds, then removes the token file, and the folder if it made it, and revokes the token. A `<dir>` with files in it is refused.
 - `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.
 - Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `--folder agent/fs-…` works on the checkpoints of an isolated agent's or user's folder instead of the shared files'. `changes` marks a renamed path `R <old> -> <new>`. `fork` makes a new workspace in the same project and stage with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
 

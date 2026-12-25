@@ -1,5 +1,12 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -529,7 +536,8 @@ async function listWorkspaces(args: string[]): Promise<void> {
 }
 
 // Runs `byeol mount` in the foreground with a fresh token, revoked again once the mount stops. A
-// Ctrl-C stops byeol, not this process, which cleans up once byeol shipped what it held.
+// Ctrl-C stops byeol, not this process, which cleans up once byeol shipped what it held. A folder
+// it made goes too: a program would write on in it, and no file there reaches the workspace.
 async function mountWorkspace(
   args: string[],
   client: BroodsAccountClient,
@@ -537,12 +545,17 @@ async function mountWorkspace(
   dir: string,
 ): Promise<void> {
   const readOnly = hasFlag(args, "--read-only");
+  const mountPath = resolve(dir);
+  const files = await readdir(mountPath).catch((): string[] => []);
+  if (files.length > 0)
+    throw new Error(
+      `${mountPath} is not empty (${files.slice(0, 3).join(", ")}${files.length > 3 ? ", ..." : ""}). These files are on this computer only, and the mount would hide them. Move them away, or mount in another folder`,
+    );
   const created = await client.createWorkspaceMountToken(
     workspaceId,
     mountTokenOptions(args, `mount on ${hostname()}`),
   );
-  const mountPath = resolve(dir);
-  await mkdir(mountPath, { recursive: true });
+  const made = await mkdir(mountPath, { recursive: true });
   const tokenFile = `${mountPath}.token`;
   await writeFile(tokenFile, `${created.token}\n`, { mode: 0o600 });
   console.error(
@@ -583,6 +596,12 @@ async function mountWorkspace(
   } finally {
     for (const signal of MOUNT_SIGNALS) process.off(signal, stop);
     await rm(tokenFile, { force: true });
+    if (made)
+      await rmdir(mountPath).catch((error: Error): void =>
+        console.error(
+          `${mountPath} stays: ${error.message}. Files in it did not reach the workspace`,
+        ),
+      );
     await client
       .revokeWorkspaceMountToken(workspaceId, created.tokenId)
       .catch((): null => null);
