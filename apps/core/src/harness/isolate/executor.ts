@@ -156,6 +156,8 @@ async function* streamViaOneShot(
         queue.close();
       });
 
+    // A runner that dies unread breaks this pipe; its exit already carries the reason.
+    child.stdin.on("error", () => {});
     child.stdin.end(request);
 
     for await (const frame of queue.frames()) {

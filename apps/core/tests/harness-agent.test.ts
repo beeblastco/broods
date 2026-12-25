@@ -3,6 +3,7 @@ import {
   createBroodsSandbox,
   type BroodsSandboxDriverCreateResult,
   type BroodsSandboxDriverSession,
+  type BroodsSandboxProcess,
 } from "@broods/ai-sdk-sandbox";
 import type { ModelMessage } from "ai";
 import { beforeEach, expect, it, mock, spyOn } from "bun:test";
@@ -17,6 +18,7 @@ import {
   harnessSteersMidTurn,
   type AiSdkHarnessType,
 } from "../src/harness/ai-sdk-harness/adapters/index.ts";
+import { createConfiguredClaudeCode } from "../src/harness/ai-sdk-harness/adapters/claude-code.ts";
 import { createConfiguredPi } from "../src/harness/ai-sdk-harness/adapters/pi.ts";
 import type { HarnessStepCallbacks } from "../src/harness/ai-sdk-harness/runtime.ts";
 import {
@@ -447,6 +449,77 @@ it("passes a real harness-v2 answer through to its reader", async () => {
   }
 });
 
+// The adapter pipes the process's stdout; an error nobody listens to there ends all of core.
+it("kills the process and fails only its turn when a Claude Code machine drops the output", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  const kill = mock(async (): Promise<void> => {});
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown): void => void uncaught.push(error);
+  process.on("uncaughtException", onUncaught);
+  try {
+    const { adapter, agentSettings } = createConfiguredClaudeCode({
+      harness: { type: "claude-code" },
+      model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+      provider: { anthropic: { apiKey: "sk-ant-test" } },
+    });
+    const agent = new HarnessAgent<HarnessAgentAdapter>({
+      ...agentSettings,
+      harness: adapter,
+      model: "claude-haiku-5-5",
+      getSandboxSession: async (): Promise<never> => {
+        throw new Error("the test opens its own sandbox");
+      },
+      tools: {},
+    });
+    const { nativeSession } = await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      agent: agent,
+      sandbox: createBroodsSandbox({
+        driver: {
+          createSession:
+            async (): Promise<BroodsSandboxDriverCreateResult> => ({
+              session: {
+                ...idleSandbox(directory),
+                // The adapter reads the machine's home folder from this output.
+                runCommand: async (): Promise<{
+                  exitCode: number;
+                  stdout: string;
+                  stderr: string;
+                }> => ({ exitCode: 0, stdout: directory, stderr: "" }),
+                spawnCommand: async (): Promise<BroodsSandboxProcess> =>
+                  droppedProcess(kill),
+              },
+              isFirstCreate: true,
+            }),
+        },
+        harnessV2: { sandboxId: "dropped" },
+      }),
+      stored: null,
+      type: "claude-code",
+    });
+    streamTurn = async (): Promise<unknown> =>
+      agent.stream({ session: nativeSession as never, prompt: "hello" });
+
+    const stream = (await startHarnessTurn(
+      "claude-code",
+      async () => null,
+    )) as AgentLoopStream;
+    const { readAgentFullStream } = await import("../src/harness/harness.ts");
+    const errors: string[] = [];
+    for await (const part of readAgentFullStream(stream)) {
+      if (part.type === "error") errors.push(String(part.error));
+    }
+
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(errors.join()).toContain("sandbox is stopping");
+    expect(uncaught).toEqual([]);
+    expect(stream.didFail()).toBe(true);
+  } finally {
+    process.off("uncaughtException", onUncaught);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 async function runHarnessTurn(
   type: AiSdkHarnessType,
   applySteeringIngress: () => Promise<unknown>,
@@ -530,6 +603,29 @@ async function startHarnessTurn(
       },
     },
   );
+}
+
+// A process on a machine that stops answering once it runs.
+function droppedProcess(kill: () => Promise<void>): BroodsSandboxProcess {
+  const dropped = new Error("[409 conflict] conflict: sandbox is stopping");
+
+  return {
+    stdin: new WritableStream<Uint8Array>(),
+    stdout: new ReadableStream<Uint8Array>({
+      pull: async (controller): Promise<void> => {
+        await Bun.sleep(20);
+        controller.error(dropped);
+      },
+    }),
+    stderr: new ReadableStream<Uint8Array>({
+      start: (controller): void => controller.close(),
+    }),
+    wait: async (): Promise<never> => {
+      await Bun.sleep(40);
+      throw dropped;
+    },
+    kill: kill,
+  };
 }
 
 // A machine that runs nothing: a plain answer needs no command.
