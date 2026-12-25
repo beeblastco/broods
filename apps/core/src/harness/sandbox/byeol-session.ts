@@ -11,7 +11,7 @@ import type {
   SandboxReservationRef,
   SandboxRunRequest,
 } from "./types.ts";
-import { requestNamespace, shellQuote } from "./utils.ts";
+import { answerAfter, requestNamespace, shellQuote } from "./utils.ts";
 
 /** Exit code of a `byeol session` whose writes are gone: trying again saves nothing. */
 export const WRITES_LOST_EXIT = 3;
@@ -324,14 +324,12 @@ async function session(
   env?: Record<string, string>,
 ): Promise<{ exitCode: number; mounts: SessionAnswer[] }> {
   const seconds = SESSION_WAIT_SECONDS * mountCount + ANSWER_SLACK_SECONDS;
-  const late = new Promise<ShellResult>((resolve): void => {
-    const stderr = `no answer within ${seconds} s`;
-    const answer = (): void => resolve({ stdout: "", stderr: stderr });
-    setTimeout(answer, seconds * 1000).unref();
-  });
   const { exitCode, stdout, stderr } = await Promise.race([
     shell(script, env),
-    late,
+    answerAfter<ShellResult>(seconds * 1000, {
+      stdout: "",
+      stderr: `no answer within ${seconds} s`,
+    }),
   ]);
   // A login shell may print around it.
   const json = stdout.split("\n").findLast((line) => line.startsWith('{"'));

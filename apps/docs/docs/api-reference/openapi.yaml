@@ -2948,7 +2948,7 @@ paths:
                   }
       responses:
         "200":
-          description: The command ran; `ok` is false when it exited non-zero
+          description: The command ran; `ok` is false when it exited non-zero. One that ran out of time has `exitCode` null, and `stderr` ends in `[timed out after <n>s]`
           content:
             application/json:
               schema:
@@ -2971,6 +2971,10 @@ paths:
         "403":
           {
             description: Reservation does not belong to this account or sandbox config,
+          }
+        "503":
+          {
+            description: "The sandbox holds a workspace and the file server is down or cannot be reached, so nothing was run. Retry in a few minutes",
           }
 
   /v1/sandboxes/{sandboxId}/refresh:

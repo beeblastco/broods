@@ -101,6 +101,13 @@ export class WorkspaceUnsavedError extends ClientError {
 // The server answers `timed_out` itself; this only catches a server that never answers.
 export const EXEC_GRACE_MS = 15_000;
 
+/** Resolves to `answer` after `ms`: raced against a sandbox that may never answer. */
+export function answerAfter<T>(ms: number, answer: T): Promise<T> {
+  return new Promise((resolve): void => {
+    setTimeout((): void => resolve(answer), ms).unref();
+  });
+}
+
 export function execRunResult(
   request: SandboxRunRequest,
   response: SandboxExecResponse,

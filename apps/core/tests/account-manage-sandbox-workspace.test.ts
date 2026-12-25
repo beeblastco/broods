@@ -1,5 +1,5 @@
 import { sessionStdout } from "./helpers/byeol.ts";
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { oweNotice } from "../src/harness/sandbox/byeol-session.ts";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
@@ -28,6 +28,7 @@ import {
 import { verifyTerminalToken } from "../../cloudflare-sandbox/src/terminal-token.ts";
 
 const ACCOUNT_ID = "acct_test";
+const BYEOL_URL = "https://byeol.example.com";
 const AUTH = { authorization: "Bearer bask_test" };
 const ORIGINAL_SERVICE_AUTH_SECRET = process.env.SERVICE_AUTH_SECRET;
 const ORIGINAL_ADMIN_ACCOUNT_SECRET = process.env.ADMIN_ACCOUNT_SECRET;
@@ -48,9 +49,17 @@ const PTY_TOKEN_EXPIRES_AT = "2099-01-01T00:00:00Z";
 let ptyTokenAuthorizations: string[] = [];
 let ptyTokenRedirects: RequestInit["redirect"][] = [];
 
+let fileServerDown = false;
+process.env.BYEOL_URL = BYEOL_URL;
+process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
 let fetchCalls: FetchCall[] = [];
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
+    if (String(url).startsWith(BYEOL_URL)) {
+      if (fileServerDown) throw new TypeError(`Unable to connect to ${url}`);
+
+      return Response.json({ bytes: 1 });
+    }
     const path = String(url).replace(/^https?:\/\/[^/]+/, "");
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body
@@ -96,6 +105,11 @@ const fetchMock = mock(
 const getSandboxExternalIdMock = mock(
   async (_provider: string, _key: string) => "sbx_handler",
 );
+const RESERVED = {
+  externalId: "sbx_handler",
+  mountRoot: "/mnt/workspaces",
+  claimedAt: Date.now(),
+};
 // Claimed just now, so the workdir executor's max-lifetime check never expires it.
 const getSandboxReservationRecordMock = mock(
   async (
@@ -103,13 +117,9 @@ const getSandboxReservationRecordMock = mock(
     _key: string,
   ): Promise<{
     externalId: string;
-    mountRoot: string;
+    mountRoot?: string;
     claimedAt: number;
-  } | null> => ({
-    externalId: "sbx_handler",
-    mountRoot: "/mnt/workspaces",
-    claimedAt: Date.now(),
-  }),
+  } | null> => RESERVED,
 );
 const claimSandboxInstanceMock = mock(async () => true);
 const saveSandboxInstanceMock = mock(async () => {});
@@ -198,6 +208,8 @@ await mock.module("@aws-sdk/client-lambda-microvms", () => ({
 }));
 
 const { handler } = await import("../src/accounts/handler.ts");
+const { WorkdirSandboxExecutor } =
+  await import("../src/harness/sandbox/workdir-executor.ts");
 
 afterEach(() => {
   if (ORIGINAL_SERVICE_AUTH_SECRET === undefined)
@@ -218,6 +230,7 @@ afterEach(() => {
     delete process.env.FILESYSTEM_BUCKET_NAME;
   else process.env.FILESYSTEM_BUCKET_NAME = ORIGINAL_FILESYSTEM_BUCKET_NAME;
   globalThis.fetch = realFetch;
+  fileServerDown = false;
   fetchCalls = [];
   ptyTokenAuthorizations = [];
   ptyTokenRedirects = [];
@@ -555,6 +568,59 @@ describe("account-manage sandbox endpoints", () => {
       stderr: expect.stringContaining("a.txt is gone"),
     });
     expect(await exec()).toMatchObject({ stderr: "stderr text" });
+  });
+
+  it("refuses an exec at once, as an agent's command, while the file server is down", async () => {
+    const reservationKey = "fs-0123456789abcdef0123456789abcdef01234567";
+    fileServerDown = true;
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await exec(reservationKey);
+    logged.mockRestore();
+    const body = JSON.stringify(await responseJson(response));
+
+    expect(response.status).toBe(503);
+    expect(body).toContain("the file server is down or cannot be reached");
+    expect(body).not.toContain("byeol.example.com");
+    expect(fetchCalls.some((call) => call.path.endsWith("/exec"))).toBe(false);
+
+    // A sandbox made for no workspace needs no file server.
+    getSandboxReservationRecordMock.mockResolvedValue({
+      externalId: "sbx_handler",
+      claimedAt: Date.now(),
+    });
+    try {
+      expect((await exec("scratch")).status).toBe(200);
+    } finally {
+      getSandboxReservationRecordMock.mockResolvedValue(RESERVED);
+    }
+  });
+
+  it("says when an exec ran out of time", async () => {
+    const run = spyOn(
+      WorkdirSandboxExecutor.prototype,
+      "run",
+    ).mockResolvedValue({
+      ok: false,
+      runtime: "bash",
+      exitCode: null,
+      stdout: "",
+      stderr: "half a line",
+      durationMs: 1000,
+      truncated: false,
+      timedOut: true,
+      provider: "sandbox",
+    });
+    try {
+      expect(
+        await responseJson(await exec("scratch", { timeoutSeconds: 1 })),
+      ).toMatchObject({
+        exitCode: null,
+        stderr: "half a line\n[timed out after 1s]\n",
+      });
+    } finally {
+      run.mockRestore();
+    }
   });
 
   it("runs exec on the account's own workdir whatever the budget", async () => {
@@ -1141,6 +1207,31 @@ function createFakeStorage() {
       },
     },
   } as never;
+}
+
+/** An exec on a new persistent sandbox of the platform's workdir. */
+async function exec(
+  reservationKey: string,
+  input: Record<string, unknown> = {},
+): Promise<Response> {
+  process.env.SERVICE_AUTH_SECRET = "service-secret";
+  process.env.WORKDIR_URL = "https://workdir.example.com";
+  process.env.WORKDIR_API_KEY = "tenant-key";
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  const created = await seedSandbox({
+    provider: "sandbox",
+    persistent: true,
+    options: { reservationKey: reservationKey },
+  });
+
+  return await handler(
+    createEvent(
+      "POST",
+      `/v1/sandboxes/${created.sandboxId}/exec`,
+      { authorization: "Bearer service-secret", "x-account-id": ACCOUNT_ID },
+      { reservationKey: reservationKey, code: "exit 7", ...input },
+    ),
+  );
 }
 
 function createEvent(

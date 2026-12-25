@@ -18,6 +18,7 @@ import type { SandboxExecutor } from "../harness/sandbox/types.ts";
 import {
   deleteSandboxInstance,
   getSandboxExternalId,
+  getSandboxReservationRecord,
 } from "../harness/sandbox/instance-store.ts";
 import {
   MICROVM_SHELL_AUTH_HEADER,
@@ -81,6 +82,7 @@ import {
   sandboxScope,
   type SandboxScope,
 } from "@broods/convex/model/sandboxRules";
+import { byeolDisk } from "@broods/convex/model/byeol";
 import {
   CLIENT_ERROR_STATUS,
   ClientError,
@@ -418,6 +420,22 @@ async function auditedSandboxCall<T>(
   }
 }
 
+// In a mount whose file server is down a command hangs, so it is refused first, as an agent's is.
+async function assertFileServerAnswers({
+  accountId,
+  provider,
+  reservationKey,
+}: SandboxLifecycleContext): Promise<void> {
+  const reserved = await getSandboxReservationRecord(
+    provider,
+    reservationKey,
+    accountId,
+  );
+  if (reserved?.mountRoot === undefined && reserved?.mountSub === undefined)
+    return;
+  await (await byeolDisk(keyNamespace(reservationKey))).summary();
+}
+
 async function execSandbox(
   context: SandboxLifecycleContext,
 ): Promise<Response> {
@@ -446,14 +464,16 @@ async function execSandbox(
     context.config.outputLimitBytes ?? limits.defaultOutputLimitBytes,
     limits.maxOutputLimitBytes,
   );
-  const result = await auditedSandboxCall(context, () =>
-    context.executor.run({
+  const result = await auditedSandboxCall(context, async () => {
+    await assertFileServerAnswers(context);
+
+    return await context.executor.run({
       code: code,
       reservationKey: context.reservationKey,
       timeoutSeconds: timeoutSeconds,
       outputLimitBytes: outputLimitBytes,
-    }),
-  );
+    });
+  });
   await queueMirrorStatus(context, "running");
   await context.audit(result.ok ? "ok" : "error", {
     status: "running",
@@ -462,12 +482,16 @@ async function execSandbox(
     truncated: result.truncated === true,
   });
 
+  const late = result.timedOut
+    ? `${/[^\n]$/.test(result.stderr) ? "\n" : ""}[timed out after ${timeoutSeconds}s]\n`
+    : "";
+
   return jsonResponse(200, {
     ok: result.ok,
     runtime: result.runtime,
     exitCode: result.exitCode,
     stdout: result.stdout,
-    stderr: `${tellNotice(withOwed(keyNamespace(context.reservationKey), result))}${result.stderr}`,
+    stderr: `${tellNotice(withOwed(keyNamespace(context.reservationKey), result))}${result.stderr}${late}`,
     durationMs: result.durationMs,
     truncated: result.truncated === true,
     provider: result.provider,

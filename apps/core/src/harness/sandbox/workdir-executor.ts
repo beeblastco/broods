@@ -71,6 +71,8 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  EXEC_GRACE_MS,
+  answerAfter,
   assertSnapshotBootable,
   configuredSandboxSpecs,
   configString,
@@ -225,14 +227,22 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             );
           // The workdir API has no exec timeout, so the command carries its own.
           const execStartedAt = Date.now();
-          const result = await sandbox.exec(
-            `timeout -k 5 ${request.timeoutSeconds} bash -c ${shellQuote(inWorkspace(point, request.code))}`,
-            {
-              env: mergeSandboxEnv(this.#config.envVars, {
-                principal: request.principal,
-              }),
-            },
-          );
+          const result = await Promise.race([
+            sandbox.exec(
+              `timeout -k 5 ${request.timeoutSeconds} bash -c ${shellQuote(inWorkspace(point, request.code))}`,
+              {
+                env: mergeSandboxEnv(this.#config.envVars, {
+                  principal: request.principal,
+                }),
+              },
+            ),
+            // One that waits for a file server that went away outlives a kill.
+            answerAfter(request.timeoutSeconds * 1000 + EXEC_GRACE_MS, {
+              exit_code: 124,
+              stdout: "",
+              stderr: "",
+            }),
+          ]);
           const stdout = truncateText(
             result.stdout ?? "",
             request.outputLimitBytes,

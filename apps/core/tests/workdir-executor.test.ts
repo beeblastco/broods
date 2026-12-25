@@ -572,6 +572,32 @@ describe("WorkdirSandboxExecutor.run", () => {
     }
   });
 
+  it("answers a command no signal ends shortly after its deadline", async (): Promise<void> => {
+    const started = Promise.withResolvers<void>();
+    duringExec = async (): Promise<void> => {
+      started.resolve();
+      await new Promise((): void => {});
+    };
+    const executor = await newExecutor({
+      provider: "sandbox",
+      options: { workdirUrl: BASE },
+    });
+    jest.useFakeTimers();
+    try {
+      const running = executor.run({
+        code: "cat gone.txt",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      await started.promise;
+      jest.advanceTimersByTime(45_000);
+
+      expect(await running).toMatchObject({ exitCode: null, timedOut: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("reports an exit 137 before the deadline as the command's own exit", async (): Promise<void> => {
     execResult = { exit_code: 137, stdout: "", stderr: "Killed" };
     const executor = await newExecutor({
