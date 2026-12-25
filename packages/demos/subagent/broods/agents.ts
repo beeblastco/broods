@@ -33,7 +33,7 @@ export const parent = defineAgent({
   },
   agent: {
     system:
-      "You are a helpful assistant. Please answer based on the informations provided",
+      "You are a helpful assistant. Answer from the information the subagents return.",
   },
   subagent: {
     enabled: true,

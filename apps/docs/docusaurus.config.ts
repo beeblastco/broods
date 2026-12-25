@@ -176,6 +176,7 @@ const LEGACY_REDIRECTS: { from: string; to: string }[] = [
 ];
 
 const presetOptions: Preset.Options = {
+  blog: false,
   docs: {
     sidebarPath: "./sidebar.ts",
     routeBasePath: "/",
