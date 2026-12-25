@@ -133,6 +133,7 @@ export function nodeStatus({
   if (nodeType === "agent") {
     return agentReadiness ? AGENT_READINESS_STATUS[agentReadiness] : null;
   }
+  if (live === STORAGE_REMOVED) return live;
   if (!connectedToAgent) return NOT_CONNECTED;
 
   return live ?? null;

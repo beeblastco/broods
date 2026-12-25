@@ -100,7 +100,20 @@ Two deletes take the old objects with them, each only those under the namespace 
 
 A workspace stored with `storage.provider: "disk"`, from before Byeol, is not imported. Its only files are those its persistent `worker` sandbox keeps in the Worker's R2 bucket, and releasing that sandbox deletes them. The best time to copy them out is before the deploy, with an agent that still runs on the workspace.
 
-After the deploy, every use of the workspace answers that `"disk"` was removed, and the sandbox sweep leaves its sandbox alone. `npx convex run workspace/configs:listStorageRuleViolations '{"paginationOpts": {"numItems": 100, "cursor": null}}'` lists these workspaces. To read the files then, call `POST /v1/sandboxes/<externalId>/exec` on the Worker with `persist: true`, taking `externalId` from the workspace's `sandboxReservations` row. Once they are copied, take `storage` out of the config: the workspace starts as an empty Byeol disk, and the sweep releases the old sandbox with what it still holds.
+After the deploy, every use of the workspace answers that `"disk"` was removed. Its canvas card says "Storage removed" and the rest of the canvas still saves, a closed conversation leaves it alone, and the sandbox sweep keeps its sandbox. To copy the files out:
+
+1. List these workspaces: `npx convex run workspace/configs:listStorageRuleViolations '{"paginationOpts": {"numItems": 100, "cursor": null}}'`.
+2. Find the sandbox: the `sandboxReservations` row with provider `worker` whose `reservationKey` is the workspace's namespace (`workspaceNamespace(accountId, workspaceId)`), or starts with it for a workspace with private folders. Its `externalId` is the id to call.
+3. Run commands in it through the Worker. Every field is required, and `script` is just-bash, which has no `tar`:
+
+   ```bash
+   curl -X POST "$CLOUDFLARE_WORKER_URL/v1/sandboxes/$EXTERNAL_ID/exec" \
+     -H "Authorization: Bearer $CLOUDFLARE_WORKER_API_KEY" -H "Content-Type: application/json" \
+     -d '{"script": "find . -type f", "args": [], "cwd": "/workspace", "env": {}, "timeoutMs": 60000, "outputLimitBytes": 1048576, "enableInternet": false, "persist": true}'
+   ```
+
+4. Read each file as `base64 -w 0 <path>`. An answer holds 1 MiB and says `"truncated": true` past it, so read a larger file in parts: `head -c 700000 <path> | tail -c 700000 | base64 -w 0`, then `head -c 1400000`, and so on. For the last part, `tail -c` takes what is left of `wc -c <path>`. Compare `md5sum <path>` at the end.
+5. Take `storage` out of the config, for example with `PATCH /v1/workspaces/<id>` and `{"config": {"storage": null}}`. The workspace starts as an empty Byeol disk, and the sweep releases the old sandbox, with what it still holds, within 7 days.
 
 ## Dashboard Files panel
 

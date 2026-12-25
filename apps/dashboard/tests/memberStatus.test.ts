@@ -217,6 +217,13 @@ describe("workspaceMemberStatus", () => {
     expect(workspaceMemberStatus({ kind: "readonly" }, config)).toMatchObject(
       removed,
     );
+    expect(
+      nodeStatus({
+        connectedToAgent: false,
+        live: workspaceMemberStatus(undefined, config) ?? undefined,
+        nodeType: "workspace",
+      }),
+    ).toMatchObject(removed);
   });
 });
 

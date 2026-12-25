@@ -556,6 +556,7 @@ export function WorkspaceResourceDetailsTab({
         <ToggleRow
           label="Isolation"
           description="Split the filesystem per conversation instead of sharing one root."
+          disabled={provider === "disk"}
           locked={managedByCode}
           checked={isolation !== undefined}
           onCheckedChange={(checked) =>
