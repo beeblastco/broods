@@ -416,18 +416,29 @@ describe("createRoute", () => {
   it("refuses a large body whose credential is still being checked at the read deadline", async () => {
     jest.useFakeTimers();
     try {
+      const checks: string[] = [];
       const { route, calls } = routeWith({
-        isSignedIn: async () => await new Promise<boolean>(() => {}),
+        isSignedIn: async (request) => {
+          checks.push(request.path);
+
+          return await new Promise<boolean>(() => {});
+        },
       });
       const response = route(
         new Request("http://127.0.0.1/v1/runs", {
           method: "POST",
           headers: { authorization: SIGNED_IN },
-          body: "x".repeat(1024 * 1024),
+          // Past the budget of callers without a login, which must not turn the 408 into a 503.
+          body: new ReadableStream<Uint8Array>({
+            start: function (controller): void {
+              controller.enqueue(new Uint8Array(33 * 1024 * 1024));
+            },
+          }),
         }),
         undefined,
       );
       for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      expect(checks).toEqual(["/v1/runs"]);
       jest.advanceTimersByTime(60_000);
 
       expect((await response).status).toBe(408);

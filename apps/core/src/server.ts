@@ -225,7 +225,7 @@ async function readBody(
           budget = "signedIn";
         }
       }
-      if (heldBodyBytes[budget] > BODY_BUDGET_BYTES[budget]) refused = 503;
+      if (heldBodyBytes[budget] > BODY_BUDGET_BYTES[budget]) refused ??= 503;
     }
   } catch (err) {
     heldBodyBytes[budget] -= bytes;
