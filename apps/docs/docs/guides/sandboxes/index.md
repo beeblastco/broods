@@ -25,17 +25,17 @@ Only `provider` is required. Without a workspace every `bash` call gets a fresh 
 
 ## Providers
 
-| Provider     | What it is                   | Workspace mount | Persistent            | Background jobs         | Network enforcement            |
-| ------------ | ---------------------------- | --------------- | --------------------- | ----------------------- | ------------------------------ |
-| `sandbox`    | Broods-hosted Firecracker VM | yes             | yes, pause and resume | yes, with logs and stop | all modes, domain + CIDR lists |
-| `lambda`     | AWS Lambda MicroVM           | yes             | yes, 8 h max per VM   | yes, with logs and stop | `allow-all` or no internet     |
-| `daytona`    | Daytona sandbox              | yes             | yes, native auto-stop | yes, with logs and stop | all modes, CIDR lists only     |
-| `e2b`        | E2B template                 | no              | yes, pause on timeout | yes, no logs or stop    | `allow-all` only               |
-| `vercel`     | Vercel Sandbox               | yes             | yes, named sandbox    | yes, with logs and stop | all modes, domain + CIDR lists |
-| `cloudflare` | Cloudflare Container         | no              | yes, while warm       | no                      | `allow-all` or no internet     |
-| `worker`     | Fast Cloudflare V8 Worker    | yes             | yes, files in storage | no                      | `allow-all` or no internet     |
-| `machine`    | Your own computer            | yes, on Linux   | no                    | no                      | `allow-all` only               |
-| `custom`     | Your own server over HTTP    | no              | no                    | no                      | `allow-all` only               |
+| Provider     | What it is                 | Workspace mount | Persistent            | Background jobs         | Network enforcement            |
+| ------------ | -------------------------- | --------------- | --------------------- | ----------------------- | ------------------------------ |
+| `sandbox`    | Self-hosted Firecracker VM | yes             | yes, pause and resume | yes, with logs and stop | all modes, domain + CIDR lists |
+| `lambda`     | AWS Lambda MicroVM         | yes             | yes, 8 h max per VM   | yes, with logs and stop | `allow-all` or no internet     |
+| `daytona`    | Daytona sandbox            | yes             | yes, native auto-stop | yes, with logs and stop | all modes, CIDR lists only     |
+| `e2b`        | E2B template               | no              | yes, pause on timeout | yes, no logs or stop    | `allow-all` only               |
+| `vercel`     | Vercel Sandbox             | yes             | yes, named sandbox    | yes, with logs and stop | all modes, domain + CIDR lists |
+| `cloudflare` | Cloudflare Container       | no              | yes, while warm       | no                      | `allow-all` or no internet     |
+| `worker`     | Fast Cloudflare V8 Worker  | yes             | yes, files in storage | no                      | `allow-all` or no internet     |
+| `machine`    | Your own computer          | yes, on Linux   | no                    | no                      | `allow-all` only               |
+| `custom`     | Your own server over HTTP  | no              | no                    | no                      | `allow-all` only               |
 
 Pick by where the code should run, then by whether files must outlive a call:
 

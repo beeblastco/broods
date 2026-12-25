@@ -38,7 +38,7 @@
     "packages/broods/src/cli/dev-watch.ts": {
       "watchSource": "27d6fd31e00b068c",
       "sourceSignature": "d6909e6f68af57f6",
-      "collectSourceFiles": "64606eb34f438dfe"
+      "collectSourceFiles": "2484e4da6600b888"
     }
   },
   "EscFilter": {

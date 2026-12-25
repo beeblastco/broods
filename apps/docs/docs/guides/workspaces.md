@@ -146,6 +146,22 @@ export const scratch = defineWorkspace({
 
 Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The folder is deleted for good, with its checkpoints, and a reopened conversation starts with an empty one. The dashboard Files view and the files API show the shared files and each child folder that exists, at the path it has under the root.
 
+## Several runs writing at once
+
+Nothing locks a shared folder. When two runs save the same file at the same time, the last save wins: it replaces the whole file, the other change is lost, and usually neither run gets an error. This can happen between any runs that mount the same folder: two agents on one workspace, two conversations of one agent, parallel subagents or cron jobs. An upload from the dashboard or the API replaces a file the same way. Turns of one conversation run one at a time.
+
+- `write` replaces the whole file, so it also undoes changes made since the agent last read it.
+- `edit` reads the file again first. It fails when the text it should replace is gone, or when another run changed the file before the edit was saved, so nothing is lost. Prefer it for shared files.
+- `memory_save` and `memory_delete` rewrite `memory/MEMORY.md`. When another run changed it first, they read it again and retry, so no line is lost.
+
+| When                                         | Do this                                                                                                                          |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Agents do not need each other's files        | Give each its own workspace, or set [`partitioned: "agent"`](#per-agent). Conversations of one agent still share its folder      |
+| Conversations do not need each other's files | Use [`partitioned: "conversation"`](#partitioning). API runs without a user token and cron jobs still share the root             |
+| One agent writes and the others read         | Attach the workspace to the readers with `sandbox: null`                                                                         |
+| Several runs must write to one folder        | Tell each in its instructions to write its own file, such as `reports/<topic>.md`, and let one agent combine them afterwards     |
+| A file must be created only once             | Tell the agent to call `write` with `createOnly: true`, which fails when the file exists. It does not work on a `worker` sandbox |
+
 ## Bring your own bucket
 
 A workspace can keep its files in an S3 bucket you own, as plain objects your other tools can read. Sandboxes still mount it through the file server, which reaches your bucket with your credentials, so sharing works the same. Your bucket needs your credentials:
