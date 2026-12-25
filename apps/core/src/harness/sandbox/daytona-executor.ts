@@ -494,10 +494,18 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         : snapshot;
       const sandbox = await client
         .create(image, options)
-        .catch(async (error: unknown): Promise<never> => {
+        .catch((error: unknown): never => {
           // The sandbox exists, and only this error still holds its id.
           if (error instanceof SandboxTerminalStateError) {
-            await client.delete(error.sandboxId).catch(() => {});
+            const { sandboxId } = error;
+            waitUntil(
+              client.delete(sandboxId).catch((deleteError: unknown): void => {
+                logWarn("daytona sandbox delete failed", {
+                  sandboxId: sandboxId,
+                  error: toErrorMessage(deleteError),
+                });
+              }),
+            );
           }
           throw error;
         });
