@@ -518,7 +518,7 @@ test("a turn queued behind a stopped one streams its answer, not the 202", async
   );
 });
 
-test("a queued turn that fails still counts as sent", async (): Promise<void> => {
+test("a queued turn that fails says why and still counts as sent", async (): Promise<void> => {
   const bodies: RunBody[] = [];
   const client = new BroodsClient({
     apiKey: "test-key",
@@ -527,7 +527,10 @@ test("a queued turn that fails still counts as sent", async (): Promise<void> =>
       async (...[input, init]: Parameters<typeof fetch>): Promise<Response> => {
         const url = input instanceof Request ? input.url : input.toString();
         if (url.endsWith("/v1/runs/run_2"))
-          return Response.json({ status: "failed" });
+          return Response.json({
+            status: "failed",
+            error: "model key refused",
+          });
         bodies.push(
           JSON.parse(
             typeof init?.body === "string" ? init.body : "",
@@ -551,10 +554,20 @@ test("a queued turn that fails still counts as sent", async (): Promise<void> =>
   await readTurn(transport, [userMessage("m1", "first")]).catch(
     (): undefined => undefined,
   );
-  await readTurn(transport, [
-    userMessage("m1", "first"),
-    userMessage("m2", "second"),
-  ]).catch((): undefined => undefined);
+  const second = await transport.sendMessages({
+    trigger: "submit-message",
+    chatId: "chat_1",
+    messageId: undefined,
+    messages: [userMessage("m1", "first"), userMessage("m2", "second")],
+    abortSignal: undefined,
+  });
+  const chunks = await Array.fromAsync(second).catch(
+    (error: Error): string => error.message,
+  );
+
+  expect(JSON.stringify(chunks)).toContain(
+    "The queued turn ended failed: model key refused",
+  );
 
   expect(bodies[1]?.events).toEqual([
     { role: "user", content: [{ type: "text", text: "second" }] },

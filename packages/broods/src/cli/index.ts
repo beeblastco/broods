@@ -97,6 +97,7 @@ import {
   type ResourceUsageOptions,
   type UsageResource,
 } from "../account.ts";
+import { errorEnvelope } from "../api-error.ts";
 import {
   CONNECTION_TYPES,
   CONNECTION_TYPE_NAMES,
@@ -975,8 +976,9 @@ async function logout(args: string[]): Promise<void> {
     headers: { Authorization: `Bearer ${auth.token}` },
   });
   if (!response.ok && response.status !== 401) {
+    const body = await response.text();
     throw new Error(
-      `Logout failed: ${response.status} ${await response.text()}`,
+      `Logout failed: ${response.status} ${errorEnvelope(body).message ?? body}`,
     );
   }
   await removeStoredAuth(auth.baseUrl);
@@ -3634,6 +3636,18 @@ async function loadAgentsWithIds(args: string[]): Promise<{
   return { manifest: manifest, agents: agents };
 }
 
+function unknownAgentError(name: string, manifest: CliManifest): Error {
+  const names = manifest.resources
+    .filter((resource): boolean => resource.kind === "agent")
+    .map((resource): string => resource.name);
+
+  return new Error(
+    names.length > 0
+      ? `No agent named "${name}" in ${PROJECT_DIR}/. Found: ${names.join(", ")}.`
+      : `No agents declared in ${PROJECT_DIR}/.`,
+  );
+}
+
 async function agentList(args: string[]): Promise<void> {
   const { manifest, agents } = await loadAgentsWithIds(args);
   if (agents.length === 0) {
@@ -3659,7 +3673,7 @@ async function agentGet(
   if (!name) throw new Error(`Missing agent name.\n\n${commandHelp("agent")}`);
   const { manifest, agents } = await loadAgentsWithIds(args);
   const agent = agents.find((entry): boolean => entry.name === name);
-  if (!agent) throw new Error(`Unknown local agent: ${name}`);
+  if (!agent) throw unknownAgentError(name, manifest);
 
   // Lazy: zod loads for the two commands that read a manifest branch, not for every command.
   const { agentModelLabel, CONFIG_BRANCH, SUBAGENT_REFS, WEBHOOK_LIST } =
@@ -3757,7 +3771,7 @@ async function run(args: string[]): Promise<void> {
     (resource): boolean =>
       resource.kind === "agent" && resource.name === agentName,
   );
-  if (!agent) throw new Error(`Unknown local agent: ${agentName}`);
+  if (!agent) throw unknownAgentError(agentName, manifest);
   const syncClient = new BroodsSyncClient({
     baseUrl: auth.baseUrl,
     token: auth.token,
