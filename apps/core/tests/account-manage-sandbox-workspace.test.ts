@@ -56,7 +56,8 @@ let fetchCalls: FetchCall[] = [];
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
     if (String(url).startsWith(BYEOL_URL)) {
-      if (fileServerDown) throw new TypeError(`Unable to connect to ${url}`);
+      if (fileServerDown)
+        throw new TypeError(`Unable to connect to ${String(url)}`);
 
       return Response.json({ bytes: 1 });
     }

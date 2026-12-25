@@ -20,3 +20,4 @@ external	^TRANSCRIPTION_FACTORIES\[providerName\]$	The AI SDK builds the transcr
 external	^createHash\("sha256"\) \.update(\("byeol-kid:"\) \.update(\(secret\) \.digest)?)?$	Node crypto hashes the checked prefix and secret; the twin cuts Byeol's kid from the recorded hex digest.
 external	^askLimits$	A port: the disk's maker passes it (workspaceDiskLimits in core), and the twin only sends its answer as the disk's limits.
 external	^new WorkspaceUnmountedError$	An empty Error subclass: the constructor returns an Error holding the message, which the twin checks.
+internal	apps/core/src/harness/sandbox/utils.ts#answerAfter	A timer as a promise: it answers what it was given after the checked time, or is still pending when the sandbox answered first.

@@ -131,6 +131,9 @@ private def create (call : Json) (createOpts : Json) : Prog Json := do
   let _ ← Prog.effect "assertSnapshotBootable" [field (config call) "controlPlane", field createOpts "image"]
   createOutcome (← Prog.attempt "this.#client.sandboxes.create" [createOpts])
 
+/-- `EXEC_GRACE_MS` in sandbox/utils.ts. -/
+private def execGraceMs : Int := 15000
+
 /-- `RECONNECT_BUDGET_MS` in workdir-executor.ts. -/
 private def reconnectBudgetMs : Nat := 60000
 
@@ -326,9 +329,16 @@ def workdirRun (call : Json) : Prog Json := do
     let quoted ← Prog.effect "shellQuote" [guarded]
     let env ← Prog.effect "mergeSandboxEnv" [field (config call) "envVars",
       objWhen [("principal", field request "principal", !isUndef (field request "principal"))]]
-    let result ← Prog.effect "sandbox.exec"
-      [toJson s!"timeout -k 5 {(field request "timeoutSeconds").compress} bash -c {str quoted}",
-       Json.mkObj [("env", env)]]
+    let limit := (field request "timeoutSeconds").getInt?.toOption.getD 0
+    let execed ← Prog.attempt "sandbox.exec"
+      [toJson s!"timeout -k 5 {limit} bash -c {str quoted}", Json.mkObj [("env", env)]]
+    let late ← Prog.attempt "answerAfter" [toJson (limit * 1000 + execGraceMs),
+      Json.mkObj [("exit_code", toJson 124), ("stdout", ""), ("stderr", "")]]
+    let result ← match execed, late with
+      | .ok value, _ => pure value
+      | .threw error _, _ => Prog.fail error
+      | .pending, .ok value => pure value
+      | _, _ => Prog.unsupported "a race nobody won"
     for stream in ["stdout", "stderr"] do
       let text := orElse (field result stream) (toJson "")
       let _ ← Prog.effect "truncateText" [text, field request "outputLimitBytes"]

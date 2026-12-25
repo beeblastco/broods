@@ -433,7 +433,8 @@ async function assertFileServerAnswers({
   );
   if (reserved?.mountRoot === undefined && reserved?.mountSub === undefined)
     return;
-  await (await byeolDisk(keyNamespace(reservationKey))).summary();
+  const disk = await byeolDisk(keyNamespace(reservationKey));
+  await disk.summary();
 }
 
 async function execSandbox(

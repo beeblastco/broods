@@ -989,9 +989,10 @@ private def executorHas (executor : Json) (method : String) : Bool :=
 
 /-- `auditedSandboxCall`, the callback it enters, and the executor call made inside that callback. -/
 private def callThrough (context : Json) (label : String) (argument : Json)
-    (more : List Json := []) : Prog Json := do
+    (more : List Json := []) (first : Prog Bool := pure true) : Prog Json := do
   let _ ← Prog.drain (fun _ _ => pure ()) 1
-  let _ ← Prog.attempt label (argument :: more)
+  if ← first then
+    let _ ← Prog.attempt label (argument :: more)
   let outer ← Prog.attempt "auditedSandboxCall" [context, obj [("$fn", .str "")]]
   match outer with
   | .ok value => return value
@@ -1092,6 +1093,26 @@ private def terminateSandbox (call : Json) : Prog Json := do
   auditThen context "ok" [("status", .str "terminating")]
   Prog.effect "jsonResponse" [toJson (200 : Nat), obj [("status", .str "terminated")]]
 
+/-- `assertFileServerAnswers`: a sandbox made for a workspace asks its file server first. -/
+private def assertFileServerAnswers (call : Json) : Prog Json := do
+  let context := Twin.callArg call 0
+  let key := field context "reservationKey"
+  let reserved ← Prog.effect "getSandboxReservationRecord"
+    [field context "provider", key, field context "accountId"]
+  if field reserved "mountRoot" == Twin.undefinedJson && field reserved "mountSub" == Twin.undefinedJson then
+    return Twin.undefinedJson
+  let disk ← Prog.effect "byeolDisk" [← Prog.effect "keyNamespace" [key]]
+  let _ ← Prog.effect "disk.summary"
+  let _ := disk
+  return Twin.undefinedJson
+
+/-- What an exec's stderr ends in once it ran out of time, on a line of its own. -/
+private def lateNote (result timeoutSeconds : Json) : String :=
+  if !truth (field result "timedOut") then "" else
+    let before := text (field result "stderr")
+    (if before.isEmpty || before.endsWith "\n" then "" else "\n") ++
+      s!"[timed out after {timeoutSeconds.compress}s]\n"
+
 private def execSandbox (call : Json) : Prog Json := do
   let context := Twin.callArg call 0
   let body := field context "body"
@@ -1107,6 +1128,10 @@ private def execSandbox (call : Json) : Prog Json := do
   let key := field context "reservationKey"
   let result ← callThrough context "context.executor.run"
     (obj [("code", .str code), ("reservationKey", key), ("timeoutSeconds", timeoutSeconds), ("outputLimitBytes", outputLimit)])
+    (first := do
+      match ← Prog.attempt "assertFileServerAnswers" [context] with
+      | .ok _ => return true
+      | _ => return false)
   let _ ← Prog.effect "queueMirrorStatus" [context, .str "running"]
   let truncated := Json.bool (field result "truncated" == .bool true)
   auditThen context (if truth (field result "ok") then "ok" else "error")
@@ -1115,7 +1140,7 @@ private def execSandbox (call : Json) : Prog Json := do
   let notice ← Prog.effect "tellNotice" [owed]
   Prog.effect "jsonResponse" [toJson (200 : Nat), defined
     [("ok", field result "ok"), ("runtime", field result "runtime"), ("exitCode", field result "exitCode"),
-     ("stdout", field result "stdout"), ("stderr", .str (text notice ++ text (field result "stderr"))), ("durationMs", field result "durationMs"),
+     ("stdout", field result "stdout"), ("stderr", .str (text notice ++ text (field result "stderr") ++ lateNote result timeoutSeconds)), ("durationMs", field result "durationMs"),
      ("truncated", truncated), ("provider", field result "provider")]]
 
 private def ticketTtl : Nat := 120000
@@ -1372,6 +1397,7 @@ def twins : List Spec.Twin :=
    Twin.traced (handler ++ "queueMirrorStatus") queueMirrorStatus,
    Twin.traced (handler ++ "refreshSandboxStatus") refreshSandboxStatus,
    Twin.traced (handler ++ "terminateSandbox") terminateSandbox,
+   Twin.traced (handler ++ "assertFileServerAnswers") assertFileServerAnswers,
    Twin.traced (handler ++ "execSandbox") execSandbox,
    Twin.traced (handler ++ "openSandboxTerminal") openSandboxTerminal,
    Twin.traced (handler ++ "handleAccountRequest") handleAccountRequest,
