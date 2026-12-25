@@ -42,6 +42,7 @@ describe("openAiSdkHarnessSession", () => {
         harnessType: "codex",
         sessionId: "native-session",
         checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
       },
       type: "codex",
     });
@@ -73,12 +74,40 @@ describe("openAiSdkHarnessSession", () => {
         harnessType: "opencode",
         sessionId: "native-session",
         resumeState: RESUME_STATE,
+        machine: "workdir:machine",
       },
       type: "opencode",
     });
 
     expect(createSession).toHaveBeenCalledWith(
       expect.objectContaining({ resumeFrom: RESUME_STATE }),
+    );
+  });
+
+  // A core without this field ran the session on a machine under another key.
+  it("starts fresh from a row that names no machine, though this turn's machine is there", async () => {
+    const createSession = mock(async () => ({ sessionId: "fresh" }));
+    const resumeSandbox = mock(async () => ({}));
+
+    await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: {
+        createSession: async () => ({}),
+        resumeSession: resumeSandbox,
+      } as never,
+      stored: {
+        harnessType: "codex",
+        sessionId: "native-session",
+        checkpoint: CHECKPOINT,
+      },
+      type: "codex",
+    });
+
+    expect(resumeSandbox).not.toHaveBeenCalled();
+    expect(createSession).not.toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: expect.anything() }),
     );
   });
 
@@ -122,6 +151,7 @@ describe("openAiSdkHarnessSession", () => {
         harnessType: "pi",
         sessionId: "pi-session",
         checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
       },
       type: "pi",
     });
@@ -159,6 +189,7 @@ describe("openAiSdkHarnessSession", () => {
         harnessType: "codex",
         sessionId: "native-session",
         checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
       },
       type: "codex",
     });
@@ -269,6 +300,7 @@ describe("openAiSdkHarnessSession", () => {
           harnessType: "codex",
           sessionId: "native-session",
           checkpoint: CHECKPOINT,
+          machine: "workdir:machine",
         },
         type: "codex",
       }),

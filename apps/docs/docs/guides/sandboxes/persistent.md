@@ -30,7 +30,7 @@ On `lambda`, a reserved MicroVM counts against your account's allocated memory q
 
 ## Which machine you get
 
-A persistent sandbox reserves one machine per workspace that mounts it. That machine belongs to the one sandbox record: another persistent sandbox on the same workspace gets its own, with its own network, image and `onCreate`, and both see the same workspace files. A persistent sandbox the agent uses without a workspace reserves one machine per agent and sandbox. Pointing the agent at a different sandbox record gives it that record's machine.
+A persistent sandbox reserves one machine per workspace that mounts it. That machine belongs to the one sandbox record: another persistent sandbox on the same workspace gets its own, with its own network, image and `onCreate`, and both see the same workspace files. A `disk` workspace is the exception: it is its `worker` sandbox's stored files, so every `worker` record on it shares them. A persistent sandbox the agent uses without a workspace reserves one machine per agent and sandbox. Pointing the agent at a different sandbox record gives it that record's machine.
 
 Set `options.reservationKey` to put every agent that uses this sandbox without a workspace on one machine, which is how several agents deliberately work on one box. Agents that mount the same workspace through the same sandbox share its machine without a key. A key belongs to its sandbox record: the same string on another sandbox or another account names a different machine.
 

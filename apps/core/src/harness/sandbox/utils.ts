@@ -238,14 +238,16 @@ export function sandboxNamePrefix(reservationKey: string): string {
 
 /**
  * The key a call reserves its machine under. A workspace's key names the sandbox config too: two
- * configs on one workspace differ in network, image or credentials, so each has a machine.
+ * configs on one workspace differ in network, image or credentials, so each has a machine. A
+ * `worker` is no machine but the stored files of a `disk` workspace, which its configs share.
  */
 export function sandboxReservationKey(
   request: SandboxReservationRef,
-  config: Pick<SandboxExecutorConfig, "controlPlane">,
+  config: Pick<SandboxExecutorConfig, "controlPlane" | "provider">,
 ): string | undefined {
   const { namespace, reservationKey } = request;
   if (reservationKey || !namespace) return reservationKey;
+  if (config.provider === "worker") return namespace;
 
   return configScopedKey(namespace, config.controlPlane?.sandboxConfigId);
 }

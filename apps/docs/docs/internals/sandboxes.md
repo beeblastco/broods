@@ -122,7 +122,7 @@ sequenceDiagram
 
 ## Reservations
 
-A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine. Every key names its sandbox config: one machine never serves two configs, which may differ in network, image or credentials. A workspace's key is `<namespace>@<sandboxConfigId>` (`configScopedKey`), and `keyNamespace` reads the namespace back for the mount folder and the job markers, so paths do not depend on the config.
+A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine. Every key names its sandbox config: one machine never serves two configs, which may differ in network, image or credentials. A workspace's key is `<namespace>@<sandboxConfigId>` (`configScopedKey`), on a `worker` the bare namespace, because there the reservation is the `disk` workspace itself, and `keyNamespace` reads the namespace back for the mount folder and the job markers, so paths do not depend on the config.
 
 ```mermaid
 flowchart TD

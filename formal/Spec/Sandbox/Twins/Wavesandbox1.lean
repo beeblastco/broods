@@ -1763,6 +1763,7 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
      let key := get (Twin.callArg c 0) "reservationKey"
      let namespace_ := get (Twin.callArg c 0) "namespace"
      if truthy key || !truthy namespace_ then return key
+     if get (Twin.callArg c 1) "provider" == toJson "worker" then return namespace_
      Prog.effect "configScopedKey"
        [namespace_, get (get (Twin.callArg c 1) "controlPlane") "sandboxConfigId"]),
    plain (sandbox "utils" "configScopedKey") (fun a =>

@@ -183,8 +183,7 @@ export async function openAiSdkHarnessSession(
     resumeFrom: resumeFrom,
   };
   // The agent's sandbox changed since. This machine may be there from before, without the session.
-  const moved =
-    stored.machine !== undefined && stored.machine !== options.machine;
+  const moved = stored.machine !== options.machine;
   if (!moved) {
     try {
       return await startHarnessSession(options, resumeSession, resumed);
