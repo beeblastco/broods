@@ -170,6 +170,7 @@ private def forwardAbortSignal (call : Json) : Prog Json := do
   let signal := Twin.callArg call 1
   if !truthy signal then return Twin.undefinedJson
   if truthy (field signal "$signal") then
+    Prog.drain (fun entered _ => if entered == "onAbort" then pure () else Prog.unsupported entered) 1
     let _ ← Prog.attempt "child.kill" [toJson "SIGUSR2"]
     return Twin.undefinedJson
   let _ ← Prog.effect "abortSignal.addEventListener"

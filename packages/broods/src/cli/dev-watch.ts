@@ -3,6 +3,7 @@ import { watch, type FSWatcher } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { GENERATED_DIR } from "../config.ts";
+import { printError } from "./output.ts";
 
 const SYNC_DEBOUNCE_MS = 150;
 
@@ -66,7 +67,7 @@ export function watchSource(
     syncing = true;
     syncChanged()
       .catch((error: unknown): void =>
-        console.error(error instanceof Error ? error.message : String(error)),
+        printError(error instanceof Error ? error.message : String(error)),
       )
       .finally((): void => {
         syncing = false;

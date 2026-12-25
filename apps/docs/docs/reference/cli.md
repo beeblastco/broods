@@ -31,9 +31,10 @@ Next
 Commands
   Develop   dev  diff  run  logs  stream
   Ship      deploy  env  stage  github
+  Resources workspace  sandbox
   Inspect   agent  runs  trace  audit  usage  whoami
-  Account   login  connect  disconnect  org  project
-  Tools     init  machine  mcp  update
+  Account   login  logout  connect  disconnect  org  project  keys
+  Tools     init  machine  mcp  update  completion
 
 Usage: broods <command> [options]    -h, --help    -v, --version
 Run `broods <command> --help` for a command's flags.
@@ -46,6 +47,8 @@ Pages of commands that act on a stage start with a target line. It appears on `-
 Options take their value as the next argument or inline, so `--stage staging` and `--stage=staging` are the same.
 
 Every command marks its output the same way. `✔` marks a completed change, `!` a warning and `✖` an error. Errors go to stderr and exit with code 1.
+
+The `workspace` and `sandbox` verbs print JSON when stdout is not a terminal, so `broods workspace list | jq` works without a flag. `--output text` or `--output json` forces one or the other. `workspace cat` always writes the file's own bytes, and `sandbox add` prints text. Every other command prints text unless you pass `--json`, so scripts that read its text keep working.
 
 ## Where a command acts
 
@@ -68,7 +71,7 @@ Four settings decide what a command touches.
 
 ## Global options
 
-Every command except `mcp` and `update` accepts these:
+Every command except `mcp`, `update` and `completion` accepts these:
 
 | Flag                    | Description                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------- |
@@ -76,11 +79,15 @@ Every command except `mcp` and `update` accepts these:
 | `--stage <name>`        | Stage override. Default: `BROODS_STAGE`                                         |
 | `--base-url <url>`      | Broods API base URL for sync and env calls. Default: set at login               |
 | `--dashboard-url <url>` | Dashboard URL for login and deep links. Default: `https://dashboard.broods.app` |
+| `--quiet`               | Print only results on stdout and errors. Notices and warnings are dropped       |
+| `--verbose`             | Also print each HTTP request's method, path, status and time on stderr          |
 | `-h`, `--help`          | Show the command's help                                                         |
 
 `broods -v` prints the CLI version. `org`, `stage`, `env`, `agent`, `project` and `machine` print their help page when run without a subcommand.
 
-Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `delete`, and `remove` means `env rm`.
+Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `delete`, and `remove` means `env rm`. In `workspace`, `ls`, `put`, `cat`, `mv` and `rm` act on the workspace's files instead.
+
+`--quiet` and `--verbose` work before or after the command. `--verbose` never prints query strings or download tokens.
 
 ## init
 
@@ -340,27 +347,6 @@ echo "$VALUE" | broods env set SOME_NAME
 
 The stage answers a SHA-256 of each value on request, so `sync` and `diff` compare without the CLI reading secrets. A project key can set and list variables but not read them.
 
-## sandbox
-
-Adds a sandbox to the current stage without writing code.
-
-```bash
-broods sandbox add <name> [--agent <name>]
-```
-
-| Option           | Description                                     |
-| ---------------- | ----------------------------------------------- |
-| `--agent <name>` | Connect it to an agent built in the dashboard   |
-| `--project`      | Project, default `BROODS_PROJECT` or the folder |
-| `--stage`        | Stage, default `BROODS_STAGE` or `development`  |
-
-- The sandbox is owned by the dashboard, not by code. It appears on Architecture as a card, and you edit or delete it there. `deploy` leaves it alone, `--prune` included, as long as `broods/` declares no sandbox of the same name. Declaring one takes it over: the next sync replaces its config and code owns it from then on.
-- It starts with the default config (`lambda`, permission mode `ask`). Change the config on the dashboard.
-- `--agent` works for an agent built in the dashboard. An agent defined in code takes its sandboxes from its code, so the command refuses it.
-- A name already used by a sandbox in the stage is refused.
-
-The route is `POST /v1/account/projects/{project}/stages/{stage}/sandboxes`. SDK callers use `BroodsSyncClient.addSandbox`, which also takes a `config`.
-
 ## run
 
 Opens a terminal chat with a deployed agent.
@@ -429,6 +415,78 @@ Prints the stage's recent runs, newest first, with the trace id `broods trace` t
 ```bash
 broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
 ```
+
+## workspace
+
+Creates, reads and deletes workspaces and their files. `<workspace>` is its id or its name. See [Workspaces](../guides/workspaces.md).
+
+```bash
+broods workspace list
+broods workspace get <workspace>
+broods workspace create <name> [--description <text>]
+broods workspace delete <workspace> [--yes]
+broods workspace ls <workspace> [prefix]
+broods workspace put <workspace> <path> [file]
+broods workspace cat <workspace> <path>
+broods workspace link <workspace> <path> [--expires <n>d|<n>h]
+broods workspace mv <workspace> <path> <new-path>
+broods workspace rm <workspace> <path>
+```
+
+```bash
+broods workspace create notes
+echo "hello" | broods workspace put notes docs/hello.txt
+broods workspace cat notes docs/hello.txt
+curl "$(broods workspace link notes docs/hello.txt --output text)"
+```
+
+| Verb     | What it does                                                                                                                               |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `delete` | Deletes the workspace and its files                                                                                                        |
+| `put`    | Uploads a local file, or stdin when the file is `-` or left out. A path ending in `/` keeps the local file's name; stdin needs a full path |
+| `cat`    | Writes the file's bytes to stdout                                                                                                          |
+| `link`   | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days         |
+| `ls`     | Lists files and folders with their size, optionally only those under `prefix`                                                              |
+
+- `delete` asks first; without a terminal it needs `--yes`.
+- `put` uploads files up to 512 KiB. `cat` and `link` have no size limit of their own.
+
+## sandbox
+
+Adds a sandbox without code, reads and deletes the sandboxes your agent code declares, and suspends, resumes, terminates or snapshots one reservation of a persistent sandbox. `<sandbox>` is its id or its name. See [Sandboxes](../guides/sandboxes/index.md).
+
+```bash
+broods sandbox add <name> [--agent <name>]
+broods sandbox list
+broods sandbox get <sandbox>
+broods sandbox delete <sandbox> [--yes]
+broods sandbox suspend <sandbox> --key <reservation-key>
+broods sandbox resume <sandbox> --key <reservation-key>
+broods sandbox terminate <sandbox> --key <reservation-key> [--yes]
+broods sandbox snapshot <sandbox> <name> --key <reservation-key>
+```
+
+- `--key` names the reservation, the key a persistent sandbox keeps one machine under, such as a conversation.
+- `get` shows the config with secrets redacted.
+- `snapshot` makes an image that this provider's sandboxes can pin. On `lambda` it builds for a few minutes.
+- `delete` and `terminate` ask first; without a terminal they need `--yes`.
+
+### add
+
+Adds a sandbox to the current stage without writing code.
+
+| Option           | Description                                     |
+| ---------------- | ----------------------------------------------- |
+| `--agent <name>` | Connect it to an agent built in the dashboard   |
+| `--project`      | Project, default `BROODS_PROJECT` or the folder |
+| `--stage`        | Stage, default `BROODS_STAGE` or `development`  |
+
+- The sandbox is owned by the dashboard, not by code. It appears on Architecture as a card, and you edit or delete it there. `deploy` leaves it alone, `--prune` included, as long as `broods/` declares no sandbox of the same name. Declaring one takes it over: the next sync replaces its config and code owns it from then on.
+- It starts with the default config (`lambda`, permission mode `ask`). Change the config on the dashboard.
+- `--agent` works for an agent built in the dashboard. An agent defined in code takes its sandboxes from its code, so the command refuses it.
+- A name already used by a sandbox in the stage is refused.
+
+The route is `POST /v1/account/projects/{project}/stages/{stage}/sandboxes`. SDK callers use `BroodsSyncClient.addSandbox`, which also takes a `config`.
 
 ## audit
 
@@ -623,9 +681,22 @@ Installs the newest release of the major you run, with the package manager that 
 
 ```bash
 broods update
+broods update auto [on|off]
 ```
 
 A global bun or npm install is replaced in place. Inside a project, the dependency is upgraded with the manager its lockfile names: bun, pnpm, yarn, or npm when there is none. A new major is only announced. Install it yourself, for example `npm install -g broods@1`.
+
+`broods update auto on` makes a global install update itself. Once a day a command checks npm, and a newer patch of the minor you run installs in the background after that command ends. The install's output goes to `~/.broods/update.log`. New minors and majors still wait for `broods update`, and a project dependency stays where its lockfile has it. Auto-update is off until you turn it on. `broods update auto` prints the setting.
+
+## completion
+
+Prints a shell completion script for commands, their verbs and the global flags.
+
+```bash
+echo 'source <(broods completion bash)' >> ~/.bashrc
+echo 'source <(broods completion zsh)' >> ~/.zshrc      # after compinit
+broods completion fish > ~/.config/fish/completions/broods.fish
+```
 
 ## Upgrading from older versions
 
