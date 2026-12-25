@@ -2,7 +2,10 @@
 
 Small runnable examples for the declarative `broods` SDK and deployed service.
 
-Run demos from their own folder:
+To start from one in your own project, run `broods init --example <name>`: it copies the demo into a
+new folder that needs nothing else from this repo.
+
+In this repo, run demos from their own folder:
 
 ```bash
 bun run --filter broods build   # from the repo root, once
