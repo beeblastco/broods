@@ -121,6 +121,30 @@ describe("LiveNatsPublisher", (): void => {
     expect(frames[1]!.sequence).toBe(2);
   });
 
+  it("keeps the payload of a frame of exactly max_payload and drops it one byte over", async (): Promise<void> => {
+    const publisher = new LiveNatsPublisher({
+      accountId: "acct_1",
+      agentId: "agent_1",
+      conversationKey: "conversation-1",
+      eventId: "event-1",
+      connectionId: "socket-1",
+    });
+    const sent = (): Uint8Array => connections.at(-1)!.published.at(-1)!.data;
+    await publisher.publish({ type: "text-delta", text: "" });
+    const room = MAX_PAYLOAD - sent().byteLength;
+
+    await publisher.publish({ type: "text-delta", text: "x".repeat(room) });
+    expect(sent().byteLength).toBe(MAX_PAYLOAD);
+    expect(new TextDecoder().decode(sent())).toContain("x".repeat(room));
+
+    await publisher.publish({ type: "text-delta", text: "x".repeat(room + 1) });
+    expect(JSON.parse(new TextDecoder().decode(sent())).data).toEqual({
+      type: "text-delta",
+      truncated: true,
+      originalBytes: MAX_PAYLOAD + 1,
+    });
+  });
+
   it("keeps every frame of a background job's answer under its run's event id", async (): Promise<void> => {
     const headers = {
       accountId: "acct_1",

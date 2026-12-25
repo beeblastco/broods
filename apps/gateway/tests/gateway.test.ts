@@ -993,6 +993,141 @@ test.each(["before the lookup", "after the lookup"] as const)(
   },
 );
 
+test("a client is cut off, not told done, when the run ended and its next frame takes too long to look up", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    lookupMs: 25_000,
+  });
+
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+});
+
+test.each([false, true])(
+  "a client is cut off, not told done, when a reopened reader delivers nothing, live %p",
+  async (live): Promise<void> => {
+    const { sequences, types, closed } = await followOver({
+      bytesPerSecond: 50_000,
+      agesOut: "inside the reader",
+      live: live,
+    });
+
+    expect(types).not.toContain("done");
+    expect(closed).toBe(true);
+    expect(sequences.length).toBeLessThan(21);
+  },
+);
+
+test("a client is cut off, not told done, when the run ends in the last moment of its wait", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    // The status read answers after 3,010 ms, and the wait wakes at 3,020 ms.
+    bytesPerSecond: (_sent, sinceSendMs): number =>
+      sinceSendMs > 3_012 ? 1_000_000_000 : 0,
+    backpressureBytes: 256 * 1024,
+    agesOut: "inside the reader",
+    laterStatus: "completed",
+    live: true,
+  });
+
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+});
+
+test("a client is cut off, not told done, when the reader never delivers what the run retained", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    reader: "delivers nothing",
+  });
+
+  expect(types).toEqual(["attached"]);
+  expect(closed).toBe(true);
+});
+
+test("a client is cut off, not told done, when a frame finds no room as its reader closes", async (): Promise<void> => {
+  const { sequences, types, closed, elapsedMs } = await followOver({
+    bytesPerSecond: 20_000,
+    backpressureBytes: 256 * 1024,
+    onlyFrame: "then a late one",
+  });
+
+  expect(sequences).toEqual([1]);
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  // At once: the client needs 5 seconds to make room.
+  expect(elapsedMs).toBeLessThan(4_000);
+});
+
+test("a client gets the rest of a run that ended while its next frame was looked up", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    live: true,
+    lookupMs: 4_000,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+test("a client gets the rest of a run that ended while the snapshots failed", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    live: true,
+    lookupMs: 4_000,
+    snapshotsFail: true,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+test("a client that got an error frame is still cut off when output after it is lost", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    agesOut: "inside the reader",
+    errorFirst: true,
+  });
+
+  expect(types).toContain("error");
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+});
+
+test("a run whose reader never opens ends with done", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    reader: "never opens",
+  });
+
+  expect(types).toEqual(["attached", "done"]);
+  expect(closed).toBe(false);
+});
+
+test("a client that has all of its run stays connected while another event of the conversation streams", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 10_000_000,
+    onlyFrame: "then other events",
+  });
+
+  expect(sequences).toEqual([1]);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+// With no frames left, the snapshot answers the last sequence of the whole stream.
+test("a run with no frames left ends with done while other conversations publish", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    othersPublish: true,
+  });
+
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
 // Both halves of the 20 ms wait, because either of the two waits may wake first.
 test.each([0, 10])(
   "no status frame follows done when both waited for the client, phase %i ms",
@@ -1083,6 +1218,9 @@ test("does not duplicate a streamed error when durable failure arrives without d
       1600,
       () => "consumer close",
     );
+    const closedAt = Date.now();
+    // Long enough for a second error to go out.
+    await waitForCondition((): boolean => Date.now() - closedAt >= 100);
     expect(
       sent.filter(
         (message) =>
@@ -3798,9 +3936,15 @@ function gatewaySocket(
 async function followOver(link: {
   bytesPerSecond: number | ((sent: number, sinceSendMs: number) => number);
   backpressureBytes?: number;
-  agesOut?: "before the lookup" | "after the lookup";
+  agesOut?: "before the lookup" | "after the lookup" | "inside the reader";
+  errorFirst?: boolean;
   laterStatus?: string;
+  live?: boolean;
   lookupMs?: number;
+  onlyFrame?: "then a late one" | "then other events";
+  reader?: "never opens" | "delivers nothing";
+  othersPublish?: boolean;
+  snapshotsFail?: boolean;
 }): Promise<{
   elapsedMs: number;
   sequences: number[];
@@ -3814,7 +3958,20 @@ async function followOver(link: {
     GATEWAY_RUN_START_TIMEOUT_MS: "1000",
     GATEWAY_BACKPRESSURE_BYTES: String(link.backpressureBytes ?? 1024 * 1024),
   });
-  const snapshot = { bufferedCount: 21, firstSequence: 1, lastSequence: 21 };
+  const snapshot = {
+    bufferedCount: link.live ? 0 : 21,
+    firstSequence: 1,
+    lastSequence: link.live ? 0 : 21,
+  };
+  const openedAt = Date.now();
+  if (link.onlyFrame) snapshot.lastSequence = 1;
+  if (link.othersPublish) snapshot.bufferedCount = 0;
+  if (link.othersPublish || link.onlyFrame === "then other events") {
+    const first = snapshot.lastSequence;
+    Object.defineProperty(snapshot, "lastSequence", {
+      get: (): number => first + Math.floor((Date.now() - openedAt) / 100),
+    });
+  }
   const sequences: number[] = [];
   const types: string[] = [];
   let done = false;
@@ -3822,6 +3979,7 @@ async function followOver(link: {
   let queued = 0;
   let queuedWhileBehind = 0;
   let startSequence = 1;
+  let closeReader = (): void => {};
   let buffered = 0;
   const startedAt = Date.now();
   let readAt = startedAt;
@@ -3847,17 +4005,23 @@ async function followOver(link: {
         type: string;
         data?: { type: string; sequence: number };
       };
-      types.push(frame.data?.type ?? frame.type);
+      const type = frame.data?.type ?? frame.type;
+      types.push(type);
+      done = type === "done";
       if (!frame.data) return;
       sentAt = Date.now();
       sequences.push(frame.data.sequence);
-      done = frame.data.type === "done";
     },
     terminate: (): void => {
       closed = true;
       stopActiveRun(socket);
     },
   });
+  const typeOf = (seq: number): string => {
+    if (seq === 1 && link.errorFirst) return "error";
+
+    return seq === 21 && !link.onlyFrame ? "done" : "text-delta";
+  };
   const connection = zeroBufferConnection(
     async () => ({
       [Symbol.asyncIterator]: async function* () {
@@ -3865,17 +4029,45 @@ async function followOver(link: {
           startSequence > 1 && link.agesOut === "after the lookup"
             ? startSequence + 1
             : startSequence;
+        let readerClosed = false;
+        const closed = new Promise<void>((resolve): void => {
+          closeReader = (): void => {
+            readerClosed = link.onlyFrame !== "then a late one";
+            resolve();
+          };
+        });
         try {
-          for (let seq = first; seq <= 21; seq += 1) {
+          if (
+            link.othersPublish ||
+            (startSequence > 1 && link.agesOut === "inside the reader")
+          ) {
+            snapshot.bufferedCount = 0;
+            await closed;
+
+            return;
+          }
+          if (link.reader === "delivers nothing") await closed;
+          const last = link.onlyFrame === "then other events" ? Infinity : 21;
+          for (let seq = first; seq <= last && !readerClosed; seq += 1) {
             queued = 21 - seq;
+            if (seq > 1 && link.onlyFrame === "then a late one") await closed;
+            // Each reaches the reader 600 ms after the snapshot counts it.
+            if (seq > 1 && link.onlyFrame === "then other events")
+              while (Date.now() < openedAt + (seq - 1) * 100 + 600)
+                await Bun.sleep(5);
             yield {
               seq: seq,
               data: new TextEncoder().encode(
                 JSON.stringify({
                   type: "stream",
-                  headers: { eventId: "child-task" },
+                  headers: {
+                    eventId:
+                      seq > 1 && link.onlyFrame === "then other events"
+                        ? "other-task"
+                        : "child-task",
+                  },
                   data: {
-                    type: seq === 21 ? "done" : "text-delta",
+                    type: typeOf(seq),
                     text: "x".repeat(seq === 21 ? 0 : 100_000),
                     sequence: seq,
                   },
@@ -3888,11 +4080,20 @@ async function followOver(link: {
           if (link.agesOut === "before the lookup") snapshot.firstSequence = 22;
         }
       },
-      close: async (): Promise<void> => {},
+      close: async (): Promise<void> => closeReader(),
     }),
     (options): void => {
+      if (link.reader === "never opens") throw new Error("no consumer");
       startSequence = options.opt_start_seq ?? 1;
       queued = 22 - startSequence;
+      if (link.live && startSequence === 1)
+        Object.assign(snapshot, { bufferedCount: 21, lastSequence: 21 });
+      if (link.snapshotsFail && startSequence === 1)
+        Object.defineProperty(snapshot, "bufferedCount", {
+          get: (): never => {
+            throw new Error("snapshot failed");
+          },
+        });
     },
     snapshot,
     link.lookupMs,

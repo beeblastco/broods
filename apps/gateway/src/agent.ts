@@ -419,6 +419,9 @@ async function followExecution(
     startSequence: execution.startSequence,
   }).catch(() => null);
   let following = true;
+  // The sequence of a frame that found no room, until it is sent. 0 when there is none.
+  let owed = 0;
+  let streamOpen = false;
   let lastConsumedSequence = execution.initialConsumedSequence;
   let sawDone = false;
   let sawError = false;
@@ -429,26 +432,27 @@ async function followExecution(
   let streamSettled = messages === null;
   const closeOnAbort = () => void messages?.close().catch(() => {});
   signal.addEventListener("abort", closeOnAbort, { once: true });
-  // Sends until the client is behind, and answers the frame that found no room.
+  // Sends until the client is behind, and answers the size of the frame that found no room.
   const relay = async (
     reader: NonNullable<typeof messages>,
-    resumeAt: number | null,
-  ): Promise<{ seq: number; bytes: number } | null> => {
-    let expected = resumeAt;
+  ): Promise<number | null> => {
     for await (const natsMessage of reader) {
       if (signal.aborted) break;
       const { seq, data } = natsMessage;
       // The stream dropped the frame between the check and the reader's start.
-      if (expected !== null && seq !== expected) {
+      if (owed && seq !== owed) {
         socket.terminate();
         break;
       }
-      expected = null;
       const event = decodeNatsStreamEvent(data);
       const wanted = event?.headers.eventId === execution.eventId;
       const buffered = socket.getBufferedAmount();
-      if (wanted && buffered > 0 && buffered + data.length > maxBuffered)
-        return { seq: seq, bytes: data.length };
+      if (wanted && buffered > 0 && buffered + data.length > maxBuffered) {
+        owed = seq;
+
+        return data.length;
+      }
+      owed = 0;
       lastConsumedSequence = Math.max(lastConsumedSequence, seq);
       if (!event || !wanted) continue;
       lastFrameAt = Date.now();
@@ -480,29 +484,27 @@ async function followExecution(
   };
   // A NATS reader queues without a limit, so none stays open while the client is behind.
   const stream = (async (): Promise<void> => {
-    let resumeAt: number | null = null;
     while (messages) {
-      const unsent = await relay(messages, resumeAt);
-      if (!unsent) return;
+      const unsentBytes = await relay(messages);
+      if (unsentBytes === null || !following) return;
       // A closed reader keeps its queue, so let go of it before the wait.
       messages = null;
       await waitForReader(
         socket,
         signal,
-        unsent.bytes,
+        unsentBytes,
         maxBuffered / 2,
         (): void => {
           readerWaits += 1;
         },
       );
       if (signal.aborted) return;
-      resumeAt = unsent.seq;
       // Before the reader opens, because an open reader queues while nobody reads it.
-      if (await retainedMessageSubject(execution.connection, resumeAt)) {
+      if (await retainedMessageSubject(execution.connection, owed)) {
         messages = await readConversationStream({
           connection: execution.connection,
           ...execution.scope,
-          startSequence: resumeAt,
+          startSequence: owed,
         }).catch(() => null);
       }
       if (signal.aborted || !following) {
@@ -576,13 +578,14 @@ async function followExecution(
         await waitForNatsTail({
           connection: execution.connection,
           ...execution.scope,
-          initialBoundary: execution.snapshot.lastSequence,
+          initialBoundary: Math.max(execution.snapshot.lastSequence, owed),
           lastConsumedSequence: () => lastConsumedSequence,
           sawDone: () => sawDone,
           signal: signal,
           streamSettled: () => streamSettled,
         });
       } while (readerWaits > waited);
+      streamOpen = !streamSettled;
     }
   } finally {
     following = false;
@@ -590,7 +593,14 @@ async function followExecution(
     await messages?.close().catch(() => {});
     await stream;
   }
-  if (signal.aborted || sawDone || sawError || !terminal) return;
+  if (signal.aborted || sawDone || !terminal) return;
+  // Output is missing: cut the client off, so it reconnects for the rest.
+  if (
+    owed ||
+    (streamOpen && lastConsumedSequence < execution.snapshot.lastSequence)
+  )
+    return socket.terminate();
+  if (sawError) return;
   await waitForReader(socket, signal, 0, maxBuffered);
   if (signal.aborted) return;
 
