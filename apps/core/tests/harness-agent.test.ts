@@ -449,9 +449,9 @@ it("passes a real harness-v2 answer through to its reader", async () => {
 });
 
 // The adapter pipes the process's stdout; an error nobody listens to there ends all of core.
-it("fails only the Claude Code turn when its machine drops the output", async () => {
+it("kills the process and fails only its turn when a Claude Code machine drops the output", async () => {
   const directory = await mkdtemp(join(tmpdir(), "harness-agent-"));
-  let started = 0;
+  const kill = mock(async (): Promise<void> => {});
   const uncaught: unknown[] = [];
   const onUncaught = (error: unknown): void => void uncaught.push(error);
   process.on("uncaughtException", onUncaught);
@@ -485,11 +485,8 @@ it("fails only the Claude Code turn when its machine drops the output", async ()
                   stdout: string;
                   stderr: string;
                 }> => ({ exitCode: 0, stdout: directory, stderr: "" }),
-                spawnCommand: async (): Promise<BroodsSandboxProcess> => {
-                  started += 1;
-
-                  return droppedProcess();
-                },
+                spawnCommand: async (): Promise<BroodsSandboxProcess> =>
+                  droppedProcess(kill),
               },
               isFirstCreate: true,
             }),
@@ -512,7 +509,7 @@ it("fails only the Claude Code turn when its machine drops the output", async ()
       if (part.type === "error") errors.push(String(part.error));
     }
 
-    expect(started).toBe(1);
+    expect(kill).toHaveBeenCalledTimes(1);
     expect(errors.join()).toContain("sandbox is stopping");
     expect(uncaught).toEqual([]);
     expect(stream.didFail()).toBe(true);
@@ -608,7 +605,7 @@ async function startHarnessTurn(
 }
 
 // A process on a machine that stops answering once it runs.
-function droppedProcess(): BroodsSandboxProcess {
+function droppedProcess(kill: () => Promise<void>): BroodsSandboxProcess {
   const dropped = new Error("[409 conflict] conflict: sandbox is stopping");
 
   return {
@@ -626,7 +623,7 @@ function droppedProcess(): BroodsSandboxProcess {
       await Bun.sleep(40);
       throw dropped;
     },
-    kill: async (): Promise<void> => {},
+    kill: kill,
   };
 }
 

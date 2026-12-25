@@ -1,6 +1,6 @@
-// Re-cuts patches/ for the harness adapters: `bun build --compile` does not embed their
-// `new URL("./bridge/...")` assets. Run after an adapter bump, then `bun install` and
-// `bun run format`.
+// Re-cuts patches/ for the adapters in ADAPTERS: `bun build --compile` does not embed the v1
+// `new URL("./bridge/...")` assets, and two adapters need a fix. Run after bumping one, then
+// `bun install` and `bun run format`.
 
 import { $ } from "bun";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
@@ -13,11 +13,11 @@ const ADAPTERS = [
   "@ai-sdk/harness-deepagents",
   "@ai-sdk/harness-opencode",
 ];
-// `pipe` does not forward errors, so one failed read of the machine's output ended all of core.
+// `pipe` does not forward errors, and a stream error nobody listens to ends the whole process.
 const CLAUDE_CODE_OUTPUT_FIX: [string, string][] = [
   [
     "\t\tthis.source = source;\n",
-    '\t\tthis.source = source;\n\t\tsource.on("error", (error) => this.fail(error));\n',
+    '\t\tthis.source = source;\n\t\tsource.on("error", (error) => {\n\t\t\tthis.kill();\n\t\t\tthis.fail(error);\n\t\t});\n',
   ],
 ];
 // Deep Agents stores messages as deltas on every checkpoint, and the bridge keeps only the last
