@@ -22,6 +22,10 @@ export const SANDBOX_VERBS = [
   "terminate",
   "snapshot",
 ] as const;
+const SANDBOX_VERB_ALIASES = new Map([
+  ["ls", "list"],
+  ["rm", "delete"],
+]);
 export const SANDBOX_HELP = `Usage: broods sandbox <verb> [sandbox] [args]
 
 Sandboxes are where agents run code. <sandbox> is a sandbox id or name. Your
@@ -55,7 +59,7 @@ Options:
 ${GLOBAL_OPTIONS}`;
 
 // The verb itself included; every other verb takes one sandbox.
-const ARGUMENT_COUNTS = new Map<string | undefined, number>([
+const ARGUMENT_COUNTS = new Map<string, number>([
   ["list", 1],
   ["snapshot", 3],
 ]);
@@ -63,13 +67,14 @@ const ARGUMENT_COUNTS = new Map<string | undefined, number>([
 export async function sandboxCommand(args: string[]): Promise<void> {
   // Throws on a bad --output before any verb changes something.
   wantsJson(args);
-  const [verb, needle, name] = positionalArgs(args);
-  refuseExtraArgs(args, ARGUMENT_COUNTS.get(verb) ?? 2);
-  if (verb === undefined) {
+  const [typed, needle, name] = positionalArgs(args);
+  if (typed === undefined) {
     console.log(SANDBOX_HELP);
 
     return;
   }
+  const verb = SANDBOX_VERB_ALIASES.get(typed) ?? typed;
+  refuseExtraArgs(args, ARGUMENT_COUNTS.get(verb) ?? 2);
   if (!SANDBOX_VERBS.some((known): boolean => known === verb))
     throw new Error(`Unknown sandbox verb: ${verb}\n\n${SANDBOX_HELP}`);
   const client = await accountClient(args);

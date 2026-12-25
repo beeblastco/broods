@@ -5153,19 +5153,6 @@ export declare const internal: {
       >;
     };
     deployments: {
-      getByAgentId: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; agentId: string },
-        {
-          accountId: Id<"accounts">;
-          endpointId: string;
-          projectId: Id<"projects">;
-          projectSlug: string;
-          stageId: Id<"stages">;
-          stageSlug: string;
-        } | null
-      >;
       touchLastUsed: FunctionReference<
         "mutation",
         "internal",
@@ -6292,30 +6279,6 @@ export declare const internal: {
           workspaceRef?: string;
         },
         Id<"channelRecords">
-      >;
-      getByExternalId: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; externalId: string; platform: string },
-        {
-          _creationTime: number;
-          _id: Id<"channelRecords">;
-          accountId: Id<"accounts">;
-          config: any;
-          createdAt: number;
-          createdBy?: Id<"users">;
-          deletedAt?: number;
-          description?: string;
-          externalId: string;
-          managedBy?: "cli" | "dashboard" | "api";
-          name: string;
-          platform: string;
-          projectId?: Id<"projects">;
-          stageId?: Id<"stages">;
-          status: "active" | "deleted";
-          updatedAt: number;
-          workspaceRef?: string;
-        } | null
       >;
       getById: FunctionReference<
         "query",
@@ -10717,47 +10680,6 @@ export declare const internal: {
       "internal",
       {},
       number
-    >;
-    recordTaskUsage: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        accountId: Id<"accounts">;
-        agentId: string;
-        cacheWriteTokens: number;
-        cachedInputTokens: number;
-        conversationKey: string;
-        durationMs: number;
-        endpointId: string;
-        finishedAt: number;
-        inputPreview?: string;
-        inputTokens: number;
-        modelId: string;
-        modelProvider: string;
-        outputTokens: number;
-        principalChain?: Array<
-          | { channel?: string; id: string; kind: "user"; name?: string }
-          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
-          | { agentId: string; kind: "agent" }
-        >;
-        reasoningTokens: number;
-        runtimeKind: string;
-        runtimeMemoryMb: number;
-        runtimeWallMs: number;
-        sandboxUsage: Array<{
-          cpuUsec: number;
-          role: "agent" | "tool";
-          toolName?: string;
-          type: string;
-        }>;
-        status: "completed" | "failed";
-        stepCount: number;
-        taskId: string;
-        toolCallCount: number;
-        totalTokens: number;
-        waiting?: boolean;
-      },
-      null
     >;
     recordTaskUsageBatch: FunctionReference<
       "mutation",

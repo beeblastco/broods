@@ -309,6 +309,17 @@ test("workspace trash lists deleted ones and undelete restores by id", async ():
   expect(calls).toContain("GET /v1/workspaces?deleted=1");
 });
 
+test("sandbox takes ls and rm like the other commands", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const listed = await runCli(baseUrl, ["sandbox", "ls"]);
+  const removed = await runCli(baseUrl, ["sandbox", "rm", "box"]);
+
+  expect(JSON.parse(listed.stdout).sandboxes[0].sandboxId).toBe("sb_1");
+  expect(removed.stderr).toContain("Pass --yes");
+  expect(calls).not.toContain("DELETE /v1/sandboxes/sb_1");
+});
+
 test("a bad --output is refused before anything changes", async (): Promise<void> => {
   const { baseUrl, calls } = serveBackend();
 
@@ -520,5 +531,6 @@ test("bash completion offers commands, then the command's verbs", async (): Prom
 
   expect(await complete("broods work")).toBe("workspace");
   expect(await complete("broods sandbox s")).toBe("suspend snapshot");
+  expect(await complete("broods machine n")).toBe("no-sleep");
   expect(await complete("broods deploy --verb")).toBe("--verbose");
 });
