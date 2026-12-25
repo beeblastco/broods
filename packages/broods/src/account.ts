@@ -1214,7 +1214,7 @@ export class BroodsAccountClient {
   }
 
   /**
-   * A link to one file, up to 20 MiB, that anyone holding it can download until it expires
+   * A link to one file that anyone holding it can download until it expires
    * (default a day, at most 30). Null when the workspace or file does not exist.
    */
   async createWorkspaceDownloadLink(

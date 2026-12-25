@@ -234,8 +234,8 @@ test("--verbose traces requests without the download token, --quiet drops notice
   );
   expect(verbose.stderr).toContain("/v1/downloads/… 200");
   expect(verbose.stderr).not.toContain("x.txt");
-  expect(quiet.stdout).toContain("Left it alone");
-  expect(quiet.stderr).toBe("");
+  expect(quiet.exitCode).toBe(1);
+  expect(quiet.stderr).toContain("Pass --yes");
 });
 
 test("bash completion offers commands, then the command's verbs", async (): Promise<void> => {

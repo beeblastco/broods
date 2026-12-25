@@ -217,12 +217,15 @@ export function resolveProjectStage(args: string[]): {
   return { project: project, stage: stage };
 }
 
-// --yes, or a yes at the prompt. Without a terminal the prompt answers no.
+// --yes, or a yes at the prompt. A script has no prompt, and must not read "nothing done" as done.
 export async function confirmed(
   args: string[],
   question: string,
 ): Promise<boolean> {
-  if (hasFlag(args, "--yes") || (await promptConfirm(question))) return true;
+  if (hasFlag(args, "--yes")) return true;
+  if (!process.stdin.isTTY)
+    throw new Error(`${question} Pass --yes: there is no terminal to ask.`);
+  if (await promptConfirm(question)) return true;
   console.log("Left it alone. Pass --yes to skip this prompt.");
 
   return false;
