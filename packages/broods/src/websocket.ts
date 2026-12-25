@@ -447,10 +447,12 @@ export function webSocketSubprotocols(
   apiKey: string,
   userToken?: string,
 ): string[] {
+  const token = headerCredential(userToken);
+
   return [
     "broods.v1",
     `broods.token.${apiKey}`,
-    ...(userToken ? [`${USER_TOKEN_SUBPROTOCOL_PREFIX}${userToken}`] : []),
+    ...(token ? [`${USER_TOKEN_SUBPROTOCOL_PREFIX}${token}`] : []),
   ];
 }
 

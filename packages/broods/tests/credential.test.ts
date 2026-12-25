@@ -31,7 +31,7 @@ test("the websocket client refuses such a key too", (): void => {
   const open = (): unknown =>
     new BroodsWebSocketClient({ apiKey: "bask_one\nbask_two" });
 
-  expect(open).toThrow("The Broods key holds a space");
+  expect(open).toThrow("The Broods key or token holds a space");
 });
 
 test.each(Object.entries(CLIENTS))(
@@ -62,9 +62,34 @@ test.each(Object.entries(CLIENTS))(
     await refusal(" bask_one\r\n");
     for (const key of ["bask_one\nbask_two", "bask_one two", "bask_on\u00e8"])
       expect(await refusal(key)).toBe(
-        "Error: The Broods key holds a space, a line break or another character no key has.",
+        "Error: The Broods key or token holds a space, a line break or another character none has.",
       );
 
     expect(sent).toEqual(["Bearer bask_one"]);
   },
 );
+
+test("a user token with a line break is refused without showing it, over HTTP and a socket", async (): Promise<void> => {
+  const userToken = "but_one\nbut_two";
+  const run = new BroodsClient({
+    apiKey: "bask_one",
+    baseUrl: BASE_URL,
+    userToken: userToken,
+  }).getAsyncStatus("run_1");
+  const open = (): unknown =>
+    new BroodsWebSocketClient({
+      apiKey: "bask_one",
+      baseUrl: BASE_URL,
+    }).subscribe({
+      endpointId: "ep_1",
+      input: "hi",
+      userToken: userToken,
+    });
+  const message =
+    "The Broods key or token holds a space, a line break or another character none has.";
+
+  expect(await run.catch((error: unknown): string => String(error))).toBe(
+    `Error: ${message}`,
+  );
+  expect(open).toThrow(message);
+});

@@ -587,10 +587,11 @@ export class BroodsClient {
   }
 
   private async userTokenHeaders(): Promise<Record<string, string>> {
-    const token =
+    const token = headerCredential(
       typeof this.userToken === "function"
         ? await this.userToken()
-        : this.userToken;
+        : this.userToken,
+    );
 
     return token ? { [USER_TOKEN_HEADER]: token } : {};
   }

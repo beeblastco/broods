@@ -10,7 +10,7 @@ export function headerCredential(
   const credential = value?.trim();
   if (credential && !/^[\x21-\x7e]+$/.test(credential))
     throw new Error(
-      "The Broods key holds a space, a line break or another character no key has.",
+      "The Broods key or token holds a space, a line break or another character none has.",
     );
 
   return credential;
