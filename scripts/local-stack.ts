@@ -134,10 +134,27 @@ const command = process.argv[2];
 const flags = new Set(process.argv.slice(3));
 const USAGE =
   "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--reset-byeol|--key|--record]";
+const COMMAND_FLAGS: Record<string, string[]> = {
+  up: ["--fresh", "--perf", "--dashboard", "--reset-byeol"],
+  down: ["--purge"],
+  status: ["--key"],
+  verify: [],
+  perf: ["--record"],
+};
 
 if (command !== "convex" && (flags.has("--help") || flags.has("-h"))) {
   console.log(USAGE);
   process.exit(0);
+}
+
+// A flag spelled wrong would do the command without it. `crash` and `convex` read their own.
+const known = COMMAND_FLAGS[command ?? ""];
+const unknown = process.argv.slice(3).find((flag) => !known?.includes(flag));
+if (known && unknown !== undefined) {
+  console.error(
+    `Unknown flag: ${unknown}. ${command} takes ${known.join(", ") || "no flags"}.\n${USAGE}`,
+  );
+  process.exit(2);
 }
 
 switch (command) {
