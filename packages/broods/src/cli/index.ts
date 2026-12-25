@@ -647,7 +647,11 @@ async function main(): Promise<void> {
     return;
   }
 
-  if (command !== "update" && command !== "completion" && command !== "mcp")
+  // `dev` runs a `dev --once` child per sync: an update there would replace the running CLI.
+  if (
+    !["update", "completion", "mcp"].includes(command) &&
+    !(command === "dev" && hasFlag(args, "--once"))
+  )
     await scheduleAutoUpdate();
 
   switch (command) {

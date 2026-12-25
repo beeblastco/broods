@@ -389,8 +389,8 @@ test("--verbose traces requests without the download token, --quiet drops notice
     "GET " + baseUrl + "/v1/workspaces/ws_docs/file 200",
   );
   expect(verbose.stderr).not.toContain("x.txt");
-  expect(quiet.stdout).toContain("Left it alone");
-  expect(quiet.stderr).toBe("");
+  expect(quiet.exitCode).toBe(1);
+  expect(quiet.stderr).toContain("Pass --yes");
 });
 
 test("Ctrl-C on workspace mount waits for byeol to stop, then drops the token file and revokes the token", async (): Promise<void> => {

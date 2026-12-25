@@ -611,10 +611,19 @@ export class BroodsClient {
   }
 
   private resolveStatusUrl(status: AsyncRequestAccepted | string): string {
-    if (typeof status !== "string") return status.statusUrl;
-    if (/^https?:\/\//.test(status)) return status;
+    // The request carries the API key, so it never leaves the origin of `baseUrl`.
+    if (typeof status !== "string")
+      return statusUrlFor(this.baseUrl, status.runId);
+    if (!/^https?:\/\//.test(status)) return statusUrlFor(this.baseUrl, status);
 
-    return statusUrlFor(this.baseUrl, status);
+    const { origin } = new URL(status);
+    const baseOrigin = new URL(this.baseUrl).origin;
+    if (origin !== baseOrigin)
+      throw new Error(
+        `Status URL is on ${origin}, not on this client's ${baseOrigin}. Pass the run id instead.`,
+      );
+
+    return status;
   }
 }
 
