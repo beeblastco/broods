@@ -158,8 +158,7 @@ Structured memory is one markdown file per fact, indexed by `memory/MEMORY.md`:
 ```mermaid
 flowchart LR
   Model["model calls memory_save<br/>or memory_delete"] --> Tool["memory.tool.ts<br/>memory-delete.tool.ts"]
-  Tool -->|"write or remove memory/slug.md,<br/>rewrite MEMORY.md"| Mount["sandbox mount"]
-  Mount --> Disk[("disk memory/")]
+  Tool -->|"write or remove memory/slug.md,<br/>rewrite MEMORY.md, admin API"| Disk[("disk memory/")]
   Disk -->|"next turn, admin API"| Load["Session.loadMemoryFile"]
   Load --> Prompt["system prompt<br/>memory index block"]
 ```
