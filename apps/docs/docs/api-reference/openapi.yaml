@@ -3094,7 +3094,9 @@ paths:
               type: object
               required: [name]
               properties:
-                name: { type: string }
+                name:
+                  type: string
+                  description: Not unique. Two workspaces made here may share a name, and `workspaceId` tells them apart; the CLI then asks for the id. Within a project's stage a name is unique.
                 description: { type: string }
                 config:
                   type: object
@@ -3496,7 +3498,7 @@ paths:
         "404": { description: Not in the trash, or kept past its 7 days }
         "409":
           {
-            description: A live workspace in its stage has its name; rename that one first. Or some of its files are gone from the trash already; the message says how many disks are missing and nothing is restored,
+            description: "A live workspace in its stage, or in the account when it belongs to no stage, has its name; rename that one first. Or some of its files are gone from the trash already; the message says how many disks are missing and nothing is restored",
           }
 
   /v1/workspaces/{workspaceId}/relist:
@@ -3848,7 +3850,7 @@ paths:
     put:
       tags: [Workspaces]
       summary: Write a workspace file
-      description: Replaces the whole file with the request body, streamed, up to 64 MiB a call. `mode` (permission bits, decimal, at most 4095), `uid` and `gid` set what a mount's `stat` shows. Without `mode` a new file is writable by every sandbox user (0666) and one that exists keeps its mode. With `If-Match` set to an `ETag`, the write is refused unless the file is still at that version. A scoped key or role session needs `workspaces:write`.
+      description: Replaces the whole file with the request body, streamed, up to 64 MiB a call. `mode` (permission bits, decimal, at most 4095), `uid` and `gid` set what a mount's `stat` shows. Without `mode` a new file is writable by every sandbox user (0666) and one that exists keeps its mode. With `If-Match` set to an `ETag`, the write is refused unless the file is still at that version. `If-None-Match` is not supported and answers 400. A scoped key or role session needs `workspaces:write`.
       security: [{ BearerAuth: [] }]
       parameters:
         - { name: mode, in: query, schema: { type: integer } }
@@ -3862,7 +3864,10 @@ paths:
             schema: { type: string, format: binary }
       responses:
         "200": { description: "Written; `HEAD` reads the new `ETag`" }
-        "400": { description: "Invalid path, or one that names a folder" }
+        "400":
+          {
+            description: "Invalid path, one that names a folder, or an `If-None-Match` header",
+          }
         "403":
           {
             description: "The caller may not write the workspace, or its bucket or path takes no writes",
@@ -3893,7 +3898,10 @@ paths:
             schema: { type: string, format: binary }
       responses:
         "200": { description: Appended }
-        "400": { description: "Invalid path, or one that names a folder" }
+        "400":
+          {
+            description: "Invalid path, one that names a folder, or an `If-None-Match` header",
+          }
         "403":
           {
             description: "The caller may not write the workspace, or its bucket or path takes no writes",
@@ -4321,6 +4329,10 @@ paths:
             schema: { type: string, format: binary }
       responses:
         "204": { description: Written }
+        "400":
+          {
+            description: "An `If-None-Match` header, which a write does not support",
+          }
         "403":
           { description: The workspace's bucket or that path takes no writes }
         "404": { description: "Unknown or expired token" }

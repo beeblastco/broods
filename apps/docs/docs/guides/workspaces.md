@@ -128,7 +128,7 @@ A new child folder starts empty. Files at the root are not copied in. A [channel
 
 ### Per agent
 
-`partitioned: "agent"` splits the workspace by agent instead of by conversation. Every agent that attaches it gets its own folder under `agent/`, with its own sandbox and mount, so two agents on one workspace cannot read each other's files, except on a `machine` sandbox. It needs no `partition` on the connections, and every conversation of one agent shares that agent's folder.
+`partitioned: "agent"` splits the workspace by agent instead of by conversation. Every agent that attaches it gets its own folder under `agent/`, with its own sandbox and mount, so two agents on one workspace cannot read each other's files, except on a `machine` sandbox. It needs no `partition` on the connections, and every conversation of one agent shares that agent's folder. The folder comes with the agent's first run. Until then, a file someone makes at that path on a mount of the shared files is listed there as if the agent had made it. It gives no access to the agent's real folder.
 
 ```ts
 export const scratch = defineWorkspace({
@@ -363,7 +363,7 @@ A file `PUT`, `POST` or an upload link makes is writable by every sandbox user (
 
 A role or scoped key with only `workspaces:write` puts files in and makes upload links, but gets nothing that reads: a download link, a fork and a mount token need `workspaces:read` as well. One that had only write and made those until now must be given read.
 
-A write that names an old version in `If-Match` answers 409, and so does one past the workspace's storage limit, with "The workspace is full": what was there stays, and deleting files makes room.
+A write that names an old version in `If-Match` answers 409, and so does one past the workspace's storage limit, with "The workspace is full": what was there stays, and deleting files makes room. `If-None-Match` on a write answers 400 and writes nothing: there is no write that only makes a new file.
 
 `GET /v1/workspaces/{id}/files` takes `prefix`, `delimiter=/` for one level, `limit` and `cursor` to page through a large workspace, and `DELETE` with `paths` deletes up to 2,000 in one call, one result per path.
 
@@ -401,6 +401,7 @@ broods workspace token revoke notes <token-id>
 - A role or scoped key needs `workspaces:read` to mint a read-only token, and `workspaces:write` too for one that writes. To revoke one it needs `workspaces:write`.
 - A read-only token mounts read-only: Byeol answers `EROFS` to a write.
 - Revoking ends its mounts within seconds and refuses it from then on; a token listed as revoked no longer works. A CLI login lent to an agent can list tokens but not make or revoke one. `broods workspace mount` revokes its own token when the mount stops.
+- `broods workspace mount` makes the folder when it is not there, and takes it away again once the mount ended. It refuses a folder with files in it: the mount would hide them, and they are not in the workspace. A folder you made yourself stays, so stop what writes there before the mount ends.
 
 ## Checkpoints
 
@@ -461,7 +462,7 @@ Deleting a workspace moves it to the trash for 7 days. It reads as not found and
 
 Gotchas:
 
-- A restore answers 409 when a live workspace in the same stage took the name meanwhile: rename that one first.
+- A restore answers 409 when a live workspace in the same stage, or in the account when it belongs to no stage, took the name meanwhile: rename that one first.
 - Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
 - A restore answers 409 when any of the files are gone from the trash already, says how many disks are missing, and the workspace stays there.
 - A delete that fails puts the workspace back. A run that was already working on it may write a little longer; what it still makes is deleted within two hours.
