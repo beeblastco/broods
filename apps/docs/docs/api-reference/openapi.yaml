@@ -13,7 +13,7 @@ info:
     > - Advanced integrations that need direct account-management access
     > - Admin operations using `ADMIN_ACCOUNT_SECRET`
 
-    Every core and config-plane response carries `X-Request-Id`. Every non-2xx body from core and the config plane is `{ error: { message, type, code, param? } }`; branch on `code`, never on `message`. Every 405 carries `Allow`. Every 429 carries `Retry-After`, and core and config-plane 429s also carry the IETF `RateLimit-*` fields. The edge may also limit requests per client address, and answers its own 429 as plain text with only `Retry-After`. Core holds a bounded amount of request-body bytes in memory at once: past that it refuses a new body over 64 KiB with `503 service_unavailable` and `Retry-After` before anything is recorded, and any body still arriving after 60 seconds gets `408 request_timeout`.
+    Every core and config-plane response carries `X-Request-Id`. Every non-2xx body from core and the config plane is `{ error: { message, type, code, param? } }`; branch on `code`, never on `message`. Besides the statuses an operation lists, any route may answer 405, 429 and 500 `internal_error`. Every 405 carries `Allow`. Every 429 carries `Retry-After`, and core and config-plane 429s also carry the IETF `RateLimit-*` fields. The edge may also limit requests per client address, and answers its own 429 as plain text with only `Retry-After`. Core holds a bounded amount of request-body bytes in memory at once: past that it refuses a new body over 64 KiB with `503 service_unavailable` and `Retry-After` before anything is recorded, and any body still arriving after 60 seconds gets `408 request_timeout`.
 
     Observability history subscribes accept an optional `range` with inclusive `from` and exclusive `to` in epoch milliseconds (at most 30 days). Bounded pages search at most one hour and their closing backfill frame includes `nextTo` when older coverage remains. Continue with the original `from` and `nextTo` as `to`; retry the same range after an error.
 
@@ -38,6 +38,12 @@ tags:
     description: Agent runtime for sync SSE, async jobs, status polling, and external tool completion.
   - name: Accounts
     description: Account lifecycle, metadata, and account key rotation.
+  - name: Projects
+    description: >-
+      Projects, their stages, and what `broods dev` and `broods deploy` write
+      to a stage. The CLI calls these routes for you.
+  - name: GitHub
+    description: Deploy a project from a GitHub repo. The CLI's `broods github` calls these routes.
   - name: Agents
     description: Account-owned agent configuration.
   - name: Environment Variables
@@ -434,6 +440,8 @@ paths:
                     conversationKey: conversation-identifier
                     status: failed
                     error: Model provider returned 503
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "403":
           description: Deployment-key caller polling an agent that has not opted into public access, polling an agent that requires a user token without one (`user_token_required`), polling a run of another user's conversation (`status_access_denied`), or a run token reading a run of another agent
           content:
@@ -542,8 +550,9 @@ paths:
                   id: 1
                   method: tools/call
                   params:
-                    name: support_bot
+                    name: ask_agent
                     arguments:
+                      agent: support_bot
                       prompt: Summarize yesterday's support tickets.
                     _meta:
                       io.modelcontextprotocol/protocolVersion: "2026-07-28"
@@ -572,6 +581,92 @@ paths:
                       pollIntervalMs: 2000
         "401":
           description: Missing or unknown credential, or the admin secret
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: An OAuth sign-in Broods refuses, such as one for another organization than `?org=` names. The message says what to do.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /.well-known/oauth-protected-resource:
+    get:
+      tags:
+        - Direct API
+      summary: OAuth metadata
+      description: >-
+        The OAuth protected resource metadata (RFC 9728) an MCP client reads to
+        find where to sign in to `/mcp`.
+      # checkov:skip=CKV_OPENAPI_5:A client reads this before it has a credential. It names the sign-in server and nothing else.
+      security: []
+      responses:
+        "200":
+          description: The metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [
+                    resource,
+                    authorization_servers,
+                    bearer_methods_supported,
+                    resource_name,
+                  ]
+                properties:
+                  resource: { type: string, format: uri }
+                  authorization_servers:
+                    type: array
+                    items: { type: string, format: uri }
+                  bearer_methods_supported:
+                    type: array
+                    items: { type: string, enum: [header] }
+                  resource_name: { type: string, enum: [Broods] }
+        "404":
+          description: This deployment has no OAuth sign-in for MCP
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /.well-known/oauth-protected-resource/mcp:
+    get:
+      tags:
+        - Direct API
+      summary: OAuth metadata of the MCP server
+      description: >-
+        The OAuth protected resource metadata (RFC 9728) an MCP client reads to
+        find where to sign in to `/mcp`.
+      # checkov:skip=CKV_OPENAPI_5:A client reads this before it has a credential. It names the sign-in server and nothing else.
+      security: []
+      responses:
+        "200":
+          description: The metadata
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [
+                    resource,
+                    authorization_servers,
+                    bearer_methods_supported,
+                    resource_name,
+                  ]
+                properties:
+                  resource: { type: string, format: uri }
+                  authorization_servers:
+                    type: array
+                    items: { type: string, format: uri }
+                  bearer_methods_supported:
+                    type: array
+                    items: { type: string, enum: [header] }
+                  resource_name: { type: string, enum: [Broods] }
+        "404":
+          description: This deployment has no OAuth sign-in for MCP
           content:
             application/json:
               schema:
@@ -717,8 +812,22 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ConversationFiles" }
-        "403": { description: No user token, or the agent is not public. }
-        "404": { description: No such agent, or no workspace with a sandbox. }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: No user token (`user_token_required`), or the agent is not public (`public_access_disabled`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such agent, or no workspace with a sandbox.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     put:
       tags:
         - Direct API
@@ -739,8 +848,28 @@ paths:
               schema:
                 type: object
                 properties: { files: { type: integer } }
-        "403": { description: No user token, or the agent is not public. }
-        "413": { description: The body is over 6 MiB. }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: No user token (`user_token_required`), or the agent is not public (`public_access_disabled`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such agent, or no workspace with a sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "413":
+          description: The body is over 6 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/sandbox-jobs/{resultId}/complete:
     post:
       tags:
@@ -769,8 +898,20 @@ paths:
       responses:
         "202":
           description: Result accepted
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "404":
           description: Unknown resultId or invalid token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The job result was already completed (`job_result_settled`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/media/{ticket}:
     get:
@@ -786,11 +927,24 @@ paths:
             type: string
       responses:
         "200":
-          description: The file, with its content type and an immutable cache header
+          description: The file, with its content type and an immutable cache header. HEAD answers the same headers without the body.
+          content:
+            "*/*":
+              schema:
+                type: string
+                format: binary
         "404":
           description: Ticket rejected, or the workspace or file no longer exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "413":
           description: File is larger than the 25 MB media limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/webhooks/{accountId}/{channelName}:
     get:
@@ -814,6 +968,22 @@ paths:
           description: The URL is live, or the provider's challenge echoed back as text/plain
         "401":
           description: No agent's verify token matched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: A handshake for an unknown or inactive account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The lookup of which agent holds the channel failed. Send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       tags:
         - Direct API
@@ -851,10 +1021,22 @@ paths:
           description: Provider-specific acknowledgement. A message refused by the account's plan (a monthly cap reached, or a burst past runs per minute) is still acknowledged so the provider does not redeliver it; the agent says why in the channel instead of running.
         "401":
           description: Provider authentication failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: Unknown account or channel, or no agent holds credentials for it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           description: No agent of the account configures this channel, or the lookup of which agent holds it failed. The second clears on its own, so the provider should redeliver.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/webhooks/{accountId}/dev/{endpointId}/{channelName}:
     get:
@@ -884,8 +1066,22 @@ paths:
           description: The URL is live, or the provider's challenge echoed back as text/plain
         "401":
           description: No agent's verify token matched
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: A handshake for an unknown account, or for an endpointId no stage of this account is deployed at (`unknown_webhook_stage`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The lookup of which agent holds the channel failed. Send the request again.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       tags:
         - Direct API
@@ -929,10 +1125,22 @@ paths:
           description: Provider-specific acknowledgement
         "401":
           description: Provider authentication failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: Unknown account or channel, or no stage of this account is deployed at that endpointId (`unknown_webhook_stage`). An unknown endpointId never falls back to the account-wide credential scan.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "503":
           description: No agent of the account configures this channel, or the lookup of which agent holds it failed. The second clears on its own, so the provider should redeliver.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/accounts:
     post:
@@ -1176,6 +1384,10 @@ paths:
                 properties:
                   account:
                     $ref: "#/components/schemas/Account"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
     patch:
       tags:
@@ -1194,7 +1406,7 @@ paths:
                 username:
                   type: string
                 description:
-                  type: string
+                  type: [string, "null"]
                 auditRetentionDays:
                   type: [integer, "null"]
                   minimum: 1
@@ -1228,6 +1440,12 @@ paths:
                       status: active
                       createdAt: "2026-05-01T00:00:00.000Z"
                       updatedAt: "2026-05-02T00:00:00.000Z"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
     delete:
       tags:
@@ -1243,8 +1461,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: The account no longer exists (`account_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
           description: Cleanup ran out of batches before it finished. The account stays disabled; send the same delete again to continue.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/account/auth/token:
     delete:
@@ -1264,10 +1494,107 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
-  /v1/account/projects:
+  /v1/account/onboarding:
+    get:
+      tags:
+        - Accounts
+      summary: Read the login's organizations
+      description: >-
+        Returns who is signed in, the organizations they belong to and the one
+        the login acts in. `broods org` calls it. Authenticate with a `broods
+        login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The login's organizations
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginContext"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
     post:
       tags:
         - Accounts
+      summary: Switch or create an organization
+      description: >-
+        Points the login at another organization, or creates one and points the
+        login at it. When both fields are sent, `createOrgName` wins.
+        Authenticate with a `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                orgId:
+                  type: string
+                  description: The organization to switch to
+                createOrgName:
+                  type: string
+                  description: Name of the organization to create
+      responses:
+        "200":
+          description: The login's organizations after the change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginContext"
+        "400":
+          description: Neither `orgId` nor `createOrgName`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "402":
+          description: Another organization needs the Pro plan (`payment_required`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: The login is not an owner or admin of that organization
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/projects:
+    get:
+      tags:
+        - Projects
+      summary: List projects
+      description: >-
+        Lists the projects of the login's org. Authenticate with a `broods
+        login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The org's projects
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects]
+                properties:
+                  projects:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Project"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+    post:
+      tags:
+        - Projects
       summary: Create a project
       description: >-
         Creates a project in the login's org with its Development stage. A name
@@ -1308,13 +1635,57 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "401":
-          description: Not a `bcli_` login
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          description: A member below admin, an inactive account, or a lent login whose conversation read logs (`read_only_after_logs`)
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+    delete:
+      tags:
+        - Projects
+      summary: Delete a project
+      description: >-
+        Deletes a project with everything in it. Authenticate with a `broods
+        login` token (`bcli_...`). The login lent to the dashboard agent may not
+        call it.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: projectId
+          in: query
+          required: true
+          description: The project's `id` from `GET /v1/account/projects`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The project that was deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    $ref: "#/components/schemas/Project"
+        "400":
+          description: No `projectId`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
         "403":
-          description: A lent login whose conversation read logs (`read_only_after_logs`)
+          description: The login is not an org owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such project in this org
           content:
             application/json:
               schema:
@@ -1349,6 +1720,14 @@ paths:
                       createdAt: "2026-05-01T00:00:00.000Z"
                       updatedAt: "2026-05-01T00:00:00.000Z"
                     secret: bask_new...
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: Only the account key itself may rotate. A scoped key, role session or CLI login is refused
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/account/keys:
     post:
@@ -1410,10 +1789,24 @@ paths:
                     format: date-time
         "400":
           description: Missing or out-of-range field
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           description: The caller may not mint keys
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: No such project and stage in this account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/account/storage-trust:
     get:
@@ -1458,6 +1851,10 @@ paths:
                       externalId: broods-3q2b1Zk9vT0sWmXyLp8eA4cRuHnD6fGj
                       principalArn: arn:aws:iam::999988887777:root
                       trustPolicy: '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::999988887777:root"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"sts:ExternalId":"broods-3q2b1Zk9vT0sWmXyLp8eA4cRuHnD6fGj"}}}]}'
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/account/connections:
     get:
@@ -1468,7 +1865,7 @@ paths:
         External accounts the account's agents act through, one of each type,
         signed in by `broods connect`.
         Never returns tokens. Accepts the account key or a CLI login token;
-        role sessions and runtime keys are refused.
+        role sessions and scoped keys answer 401, runtime keys 403.
       security:
         - BearerAuth: []
       responses:
@@ -1484,6 +1881,14 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Connection"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: A runtime key or a member below admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/account/connections/{type}/start:
     parameters:
@@ -1514,8 +1919,24 @@ paths:
                 $ref: "#/components/schemas/ConnectionStartResult"
         "400":
           description: A missing field or a redirect off loopback
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          description: A role session or runtime key, or `chatgpt` on a managed service without `CHATGPT_PLAN_ENABLED`
+          description: A runtime key or a member below admin, a login lent to the dashboard agent, or `chatgpt` on a managed service without `CHATGPT_PLAN_ENABLED`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Unknown connection type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/account/connections/{type}:
     parameters:
@@ -1533,8 +1954,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Connection"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: A runtime key or a member below admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
-          description: No connection of this type
+          description: No connection of this type, or an unknown type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     put:
       tags:
         - Connections
@@ -1562,8 +1995,24 @@ paths:
                 $ref: "#/components/schemas/Connection"
         "400":
           description: A missing field, a failed exchange or verification, or a grant missing its required scope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          description: A role session or runtime key, or `chatgpt` on a managed service without `CHATGPT_PLAN_ENABLED`
+          description: A runtime key or a member below admin, a login lent to the dashboard agent, or `chatgpt` on a managed service without `CHATGPT_PLAN_ENABLED`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Unknown connection type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags:
         - Connections
@@ -1580,6 +2029,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: A runtime key or a member below admin, or a login lent to the dashboard agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Unknown connection type
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/account/assume-role:
     post:
@@ -1624,9 +2087,22 @@ paths:
                   value:
                     token: bsts_abc...
                     expiresAt: "2026-05-01T01:00:00.000Z"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          description: Role disabled, or not scoped to the caller's stage
-        "404": { description: Role not found }
+          description: Role disabled or not scoped to the caller's stage, a member below admin, or a login lent to the dashboard agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Role not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/account/observability-session:
     post:
@@ -1674,8 +2150,16 @@ paths:
                     type: string
         "400":
           description: The body is missing a project or stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
           description: This login cannot read that stage's logs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/account/stage-session:
     post:
       tags:
@@ -1739,17 +2223,921 @@ paths:
                     stageSlug: development
         "400":
           description: Body is not JSON, or `project` or `stage` is missing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
           description: Missing token, or the token is not a `broods login` token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
           description: A member whose role does not allow `runs:read` on that stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: The project or stage does not exist, or has no deployment yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/stages:
+    get:
+      tags:
+        - Projects
+      summary: List a project's stages
+      description: >-
+        Lists the stages of one project, the default stage first. Authenticate
+        with a `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: query
+          required: true
+          description: Project name or slug
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The project's stages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stages]
+                properties:
+                  stages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Stage"
+        "400":
+          description: No `project`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "404":
+          description: No such project in this org
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags:
+        - Projects
+      summary: Create a stage
+      description: >-
+        Adds a stage to a project, empty or as a copy of another stage. The
+        names Development and Production give the stage that kind; any other
+        name makes a custom stage. Authenticate with a `broods login` token
+        (`bcli_...`).
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project, name]
+              properties:
+                project:
+                  type: string
+                  description: Project name or slug
+                name:
+                  type: string
+                from:
+                  type: string
+                  description: Name of the stage to copy
+            examples:
+              copy:
+                value:
+                  project: support
+                  name: staging
+                  from: development
+      responses:
+        "200":
+          description: Stage created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stage, clonedFrom]
+                properties:
+                  stage:
+                    $ref: "#/components/schemas/Stage"
+                  clonedFrom:
+                    type: [string, "null"]
+                    description: The stage it was copied from
+        "400":
+          description: A missing or invalid `project`, `name` or `from`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "404":
+          description: No such project, or no stage named `from`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A stage of that name already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags:
+        - Projects
+      summary: Delete a stage
+      description: >-
+        Deletes a stage with everything in it. The project's default stage
+        cannot be deleted. Authenticate with a `broods login` token
+        (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: stageId
+          in: query
+          required: true
+          description: The stage's `id` from `GET /v1/account/stages`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The stage that was deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    $ref: "#/components/schemas/Stage"
+        "400":
+          description: No `stageId`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          description: The login is not an org owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such stage in this org
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The stage is the project's default stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/projects/{project}/stages/{stage}/manifest:
+    get:
+      tags:
+        - Projects
+      summary: Read a stage's manifest
+      description: >-
+        Returns what the stage holds as the manifest `broods deploy` would
+        write, with the id of every resource. Authenticate with the account key,
+        a project key (`bpdk_...`) for this stage, or a `broods login` token
+        (`bcli_...`) of an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+      responses:
+        "200":
+          description: The stage's manifest
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StageManifest"
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "404":
+          description: The project or stage does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    put:
+      tags:
+        - Projects
+      summary: Sync a stage to a manifest
+      description: >-
+        Creates and updates the stage's agents, sandboxes, workspaces and other
+        resources to match the manifest. `broods dev` and `broods deploy` call
+        it, and it creates the project and stage when they do not exist.
+        Resources missing from the manifest stay unless `prune` names them.
+        Authenticate with the account key, a project key (`bpdk_...`) for this
+        stage, or a `broods login` token (`bcli_...`) of an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManifestSync"
+            examples:
+              deploy:
+                value:
+                  manifest:
+                    version: 1
+                    project: support
+                    stage: production
+                    resources:
+                      - kind: agent
+                        name: support-bot
+                        config:
+                          model:
+                            provider: openai
+                            modelId: gpt-5.5
+                  deploy:
+                    title: Answer refunds faster
+      responses:
+        "200":
+          description: The stage after the sync
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManifestSyncResult"
+        "400":
+          description: An invalid body or resource config, a `project` or `stage` that differs from the path, or an unknown or unavailable `region`. The message names it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "404":
+          description: Something the manifest names does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Another sync is running or the stage changed since `revision` (`manifest_conflict`), a name is taken (`conflict`), or the account no longer holds the files of a skill (`skill_upload_required`, with `skills`)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      skills:
+                        type: array
+                        items: { type: string }
+                        description: Skills whose files must be uploaded before the same request can succeed.
+
+  /v1/account/projects/{project}/stages/{stage}/mcp-bundle-uploads:
+    post:
+      tags:
+        - Projects
+      summary: Mint a MCP bundle upload URL for a manifest sync
+      description: >-
+        Mints a short-lived upload URL for a hosted MCP server bundle too large
+        for the manifest itself. POST the bytes there and send the answered
+        `storageId` as `bundleStorageId` in the server's manifest config. Each
+        account may hold 20 open upload URLs per hour. Authenticate with the
+        account key, a project key (`bpdk_...`) for this stage, or a `broods
+        login` token (`bcli_...`) of an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+      responses:
+        "200":
+          description: Upload URL minted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uploadUrl]
+                properties:
+                  uploadUrl: { type: string, format: uri }
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "429":
+          description: Upload quota reached for this account (`upload_quota_exceeded`)
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+            RateLimit-Limit:
+              $ref: "#/components/headers/RateLimitLimit"
+            RateLimit-Remaining:
+              $ref: "#/components/headers/RateLimitRemaining"
+            RateLimit-Reset:
+              $ref: "#/components/headers/RateLimitReset"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/projects/{project}/stages/{stage}/skill-uploads:
+    post:
+      tags:
+        - Projects
+      summary: Mint a skill file upload URL for a manifest sync
+      description: >-
+        Mints a short-lived upload URL for skill files too large for the
+        manifest itself. POST the bytes there and send the answered `storageId`
+        as `filesStorageId` in the skill's manifest config. Each account may
+        hold 20 open upload URLs per hour. Authenticate with the account key, a
+        project key (`bpdk_...`) for this stage, or a `broods login` token
+        (`bcli_...`) of an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+      responses:
+        "200":
+          description: Upload URL minted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [uploadUrl]
+                properties:
+                  uploadUrl: { type: string, format: uri }
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "429":
+          description: Upload quota reached for this account (`upload_quota_exceeded`)
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+            RateLimit-Limit:
+              $ref: "#/components/headers/RateLimitLimit"
+            RateLimit-Remaining:
+              $ref: "#/components/headers/RateLimitRemaining"
+            RateLimit-Reset:
+              $ref: "#/components/headers/RateLimitReset"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/projects/{project}/stages/{stage}/resources/{kind}/{name}:
+    delete:
+      tags:
+        - Projects
+      summary: Delete one resource of a stage
+      description: >-
+        Deletes an agent, workspace, sandbox or cron job by name. A name the
+        stage does not have also answers 200. Authenticate with the account key,
+        a project key (`bpdk_...`) for this stage, or a `broods login` token
+        (`bcli_...`) of an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [agent, workspace, sandbox, cron]
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Resource deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "400":
+          description: The path is not valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "404":
+          description: The project or stage does not exist, or `kind` is not one of the four
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: The sandbox still has a running instance that could not be terminated (`sandbox_instance_reserved`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/projects/{project}/stages/{stage}/env:
+    get:
+      tags:
+        - Projects
+      summary: List a stage's environment variables
+      description: >-
+        Lists names and digests, never values. A stage that does not exist
+        answers an empty list. Authenticate with the account key, a project key
+        (`bpdk_...`) for this stage, or a `broods login` token (`bcli_...`) of
+        an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+      responses:
+        "200":
+          description: The stage's variables
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [variables]
+                properties:
+                  variables:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/StageEnvVar"
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+
+  /v1/account/projects/{project}/stages/{stage}/env/{name}:
+    get:
+      tags:
+        - Projects
+      summary: Read an environment variable's value
+      description: >-
+        Returns the plain value, and records who read it. Authenticate with the
+        account key or a `broods login` token (`bcli_...`) of an org owner or
+        admin. Project keys cannot read values.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+        - $ref: "#/components/parameters/StageEnvVarName"
+      responses:
+        "200":
+          description: The value
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [value]
+                properties:
+                  value: { type: string }
+        "400":
+          description: The name is not a valid variable name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          description: A project key, or a `broods login` token of a member below admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: The project, stage or variable does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    put:
+      tags:
+        - Projects
+      summary: Set an environment variable
+      description: >-
+        Sets one variable of the stage. The project and stage are created when
+        they do not exist. Authenticate with the account key, a project key
+        (`bpdk_...`) for this stage, or a `broods login` token (`bcli_...`) of
+        an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+        - $ref: "#/components/parameters/StageEnvVarName"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: string }
+      responses:
+        "200":
+          description: Variable set
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+        "400":
+          description: The name is not a valid variable name, or `value` is not a string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+    delete:
+      tags:
+        - Projects
+      summary: Remove an environment variable
+      description: >-
+        Removes one variable from the stage. Authenticate with the account key,
+        a project key (`bpdk_...`) for this stage, or a `broods login` token
+        (`bcli_...`) of an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+        - $ref: "#/components/parameters/StageEnvVarName"
+      responses:
+        "200":
+          description: Whether the variable existed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: boolean }
+        "400":
+          description: The name is not a valid variable name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "404":
+          description: The project or stage does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A config of the stage still references the variable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/projects/{project}/stages/{stage}/runtime-key:
+    get:
+      tags:
+        - Projects
+      summary: Read a stage's runtime key
+      description: >-
+        Returns the stage's runtime key (`bsk_...`) and the `endpointId` its
+        agents answer at, minting the key the first time. Authenticate with the
+        account key, a project key (`bpdk_...`) for this stage, or a `broods
+        login` token (`bcli_...`) of an org owner or admin.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ProjectPath"
+        - $ref: "#/components/parameters/StagePath"
+      responses:
+        "200":
+          description: The runtime key
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [apiKey, keyHint, endpointId, projectSlug, stageSlug]
+                properties:
+                  apiKey: { type: string }
+                  keyHint:
+                    type: string
+                    description: The part of the key that is safe to show.
+                  endpointId: { type: string }
+                  projectSlug: { type: string }
+                  stageSlug: { type: string }
+        "401":
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "404":
+          description: The project or stage does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/github:
+    get:
+      tags:
+        - GitHub
+      summary: Read a project's GitHub link
+      description: >-
+        Returns the connected GitHub accounts, the repo the project deploys from
+        and its latest deploys. Authenticate with a `broods login` token
+        (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: query
+          required: true
+          description: Project slug
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The project's GitHub status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GitHubStatus"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
+        "404":
+          description: No such project in this org
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/github/repos:
+    get:
+      tags:
+        - GitHub
+      summary: List repos that can be linked
+      description: >-
+        Lists the repos the org's connected GitHub accounts reach. Authenticate
+        with a `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: query
+          required: true
+          description: Project slug
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The repos, sorted by name
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [repos]
+                properties:
+                  repos:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        [
+                          installationId,
+                          repoId,
+                          fullName,
+                          private,
+                          defaultBranch,
+                        ]
+                      properties:
+                        installationId: { type: integer }
+                        repoId: { type: integer }
+                        fullName: { type: string, example: acme/support }
+                        private: { type: boolean }
+                        defaultBranch: { type: string }
+        "400":
+          description: This deployment has no GitHub App
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          description: The login may not link this project's repo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such project in this org
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/github/link:
+    post:
+      tags:
+        - GitHub
+      summary: Link a repo to a project
+      description: >-
+        Links a repo so that pushes deploy the project, and sets up the deploy
+        workflow in the repo. `broods github link` calls it. Authenticate with a
+        `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: query
+          required: true
+          description: Project slug
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repo, baseUrl]
+              properties:
+                repo:
+                  type: string
+                  description: The repo as `owner/name`
+                folder:
+                  type: string
+                  description: The folder that holds `broods/`. Needed only when the repo has several.
+                baseUrl:
+                  type: string
+                  description: The Broods API the workflow deploys to
+                  example: https://gateway.broods.app
+                productionBranch:
+                  type: [string, "null"]
+                  description: Branch Production deploys from, or null for none. Defaults to the repo's default branch when the project has a Production stage.
+                developmentBranch:
+                  type: [string, "null"]
+                  description: Branch Development deploys from, or null for none. Defaults to `dev` beside Production, else the default branch.
+      responses:
+        "200":
+          description: The link
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [repo]
+                properties:
+                  repo:
+                    $ref: "#/components/schemas/ProjectRepo"
+        "400":
+          description: A missing field, a repo with no `broods/`, a `folder` that does not hold one, or no GitHub App on this deployment
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          description: The login may not link this project's repo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such project, or the repo is not in a connected GitHub account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    delete:
+      tags:
+        - GitHub
+      summary: Unlink a project's repo
+      description: >-
+        Pushes to the repo stop deploying the project. Authenticate with a
+        `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: project
+          in: query
+          required: true
+          description: Project slug
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Repo unlinked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [unlinked]
+                properties:
+                  unlinked: { type: boolean, enum: [true] }
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          description: The login may not unlink this project's repo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: No such project, or it has no linked repo
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/account/github/connect:
+    post:
+      tags:
+        - GitHub
+      summary: Start connecting a GitHub account
+      description: >-
+        Returns the GitHub page where a person installs the Broods GitHub App on
+        their account. Authenticate with a `broods login` token (`bcli_...`).
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The page to open
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url: { type: string, format: uri }
+        "400":
+          description: This deployment has no GitHub App
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/LoginRequired"
+        "403":
+          description: The login is not an org owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/account/projects/{project}/stages/{stage}/sandboxes:
     post:
       tags:
-        - Accounts
+        - Projects
       summary: Add a dashboard-owned sandbox to a stage
       description: >-
         Create a sandbox in one project stage together with its card on the
@@ -1816,20 +3204,36 @@ paths:
                     type: string
         "400":
           description: Missing name, or a config the sandbox rules refuse
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "401":
-          description: Missing token, an unknown key, or a project key for another project or stage
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
         "404":
           description: The project, stage or named agent does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "405":
           description: Any method but `POST`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
-          description: >-
-            A sandbox of that name already exists in the stage, the agent is
-            defined in code, or the agent has no card on the canvas
+          description: A sandbox of that name already exists in the stage, the agent is defined in code, or the agent has no card on the canvas
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/account/projects/{project}/stages/{stage}/deploys:
     get:
       tags:
-        - Accounts
+        - Projects
       summary: List a stage's deploys
       description: >-
         The last 50 deploys of a stage, newest first. A deploy is a manifest
@@ -1923,13 +3327,19 @@ paths:
                           type: integer
                           description: Milliseconds since the epoch
         "401":
-          description: Missing token, an unknown key, or a project key for another project or stage
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
         "405":
           description: Any method but `GET`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/account/projects/{project}/stages/{stage}/hand-changes:
     get:
       tags:
-        - Accounts
+        - Projects
       summary: List what people changed in a stage since its last sync
       description: >-
         The agents, sandboxes and workspaces that were added, edited or removed
@@ -1964,8 +3374,7 @@ paths:
                 required: [syncedAt, changes, unchecked]
                 properties:
                   syncedAt:
-                    type: integer
-                    nullable: true
+                    type: [integer, "null"]
                     description: When the stage last took a sync, in milliseconds since the epoch
                   changes:
                     type: array
@@ -1988,8 +3397,7 @@ paths:
                           type: integer
                           description: Milliseconds since the epoch
                   unchecked:
-                    type: string
-                    nullable: true
+                    type: [string, "null"]
                     enum: [busy, old, null]
                     description: >-
                       Set when the list may miss changes. `busy`: more records
@@ -1998,13 +3406,19 @@ paths:
                       `broods deploy` stops on either, unless it runs with
                       `--overwrite`.
         "401":
-          description: Missing token, an unknown key, or a project key for another project or stage
+          $ref: "#/components/responses/StageKeyRefused"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
         "405":
           description: Any method but `GET`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/account/projects/{project}/stages/{stage}/user-token-secret:
     post:
       tags:
-        - Accounts
+        - Projects
       summary: Rotate the stage's user token signing secret
       description: >-
         Mint a new user token signing secret (`bsig_...`) for one deployed
@@ -2052,13 +3466,25 @@ paths:
                     secret: bsig_abc...
                     hint: bsig_…wxyz
         "401":
-          description: Missing token, an unknown key, or a project key for another project or stage
+          $ref: "#/components/responses/StageKeyRefused"
         "403":
           description: The `broods login` token's member lacks `keys:write` on the stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: The project or stage does not exist, or has no runtime key yet
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "405":
           description: Any method but `POST`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/env:
     get:
@@ -2089,6 +3515,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /v1/env/{name}:
     put:
       tags:
@@ -2122,6 +3554,12 @@ paths:
                 properties:
                   name:
                     type: string
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     delete:
       tags:
         - Environment Variables
@@ -2142,6 +3580,12 @@ paths:
                 properties:
                   deleted:
                     type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
           description: An R2 workspace's `accessKeyId` or `secretAccessKey` still references the variable.
           content:
@@ -2228,6 +3672,14 @@ paths:
                     agentId: agent_xyz789
                     name: support-agent
                     description: Customer support agent
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           description: An agent with this name already exists in the account. `error.code` is `agent_name_exists` and the existing agent's id is quoted in `error.message`.
           content:
@@ -2261,6 +3713,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/agents/{agentId}:
     get:
@@ -2283,6 +3741,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Agent"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
     patch:
       tags:
@@ -2324,6 +3788,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Agent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           description: An agent with this name already exists in the account. `error.code` is `agent_name_exists` and the existing agent's id is quoted in `error.message`.
           content:
@@ -2347,6 +3819,16 @@ paths:
       responses:
         "200":
           description: Agent deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     post:
       tags:
         - Direct API
@@ -2471,6 +3953,11 @@ paths:
                           type: string
                         name:
                           type: string
+                        isPrivate:
+                          type: boolean
+                        isMember:
+                          type: boolean
+                          description: Whether the bot is in the channel.
                   truncated:
                     type: boolean
                     description: True when the provider had more channels than one listing returns.
@@ -2480,6 +3967,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           description: The agent has no bot token for this channel (`not_configured`)
           content:
@@ -2491,6 +3984,12 @@ paths:
           headers:
             Retry-After:
               $ref: "#/components/headers/RetryAfter"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: Slack refused the stored token (`invalid_auth`), the app lacks a scope (`missing_scope`), or Slack failed (`slack_error`)
           content:
             application/json:
               schema:
@@ -2665,11 +4164,22 @@ paths:
                     permissionMode: bypass
                     onCreate: ["npm install"]
       responses:
-        "201": { description: Sandbox created }
+        "201":
+          description: Sandbox created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
         "400":
-          {
-            description: "Invalid config, including a `snapshot` taken on a staged sandbox or on another account",
-          }
+          description: Invalid config, including a `snapshot` taken on a staged sandbox or on another account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     get:
       tags: [Sandboxes]
       summary: List sandboxes
@@ -2689,11 +4199,17 @@ paths:
                   sandboxes:
                     type: array
                     items:
-                      type: object
+                      $ref: "#/components/schemas/Sandbox"
                   hasMore:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/sandboxes/{sandboxId}:
     get:
@@ -2708,8 +4224,18 @@ paths:
             schema: { type: string },
           }
       responses:
-        "200": { description: Sandbox }
-        "404": { description: Not found }
+        "200":
+          description: Sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     patch:
       tags: [Sandboxes]
       summary: Update sandbox
@@ -2734,15 +4260,30 @@ paths:
                   type: object
                   description: Deep-merged into the stored config, same shape as create. Set a field to `null` to delete it; arrays are replaced whole.
       responses:
-        "200": { description: Updated }
+        "200":
+          description: Sandbox updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Sandbox"
         "400":
-          {
-            description: "Invalid config, including a `snapshot` taken on another stage, on another account, or before snapshots recorded their stage. Refused for every caller, an account key included.",
-          }
+          description: Invalid config, including a `snapshot` taken on another stage, on another account, or before snapshots recorded their stage. Refused for every caller, an account key included.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          {
-            description: "The sandbox is a registered computer and the patch moves it off the `machine` provider. Revoke it with `DELETE /v1/machines/{sandboxId}` first.",
-          }
+          description: The sandbox is a registered computer and the patch moves it off the `machine` provider. Revoke it with `DELETE /v1/machines/{sandboxId}` first.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [Sandboxes]
       summary: Delete sandbox
@@ -2755,7 +4296,18 @@ paths:
             schema: { type: string },
           }
       responses:
-        "200": { description: Deleted }
+        "200":
+          description: Sandbox deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/sandboxes/{sandboxId}/suspend:
     post:
@@ -2780,16 +4332,35 @@ paths:
               properties:
                 reservationKey: { type: string }
       responses:
-        "200": { description: Suspended }
+        "200":
+          description: Suspended
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [suspended] }
         "400":
-          {
-            description: "The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL",
-          }
+          description: The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          {
-            description: Reservation does not belong to this account or sandbox config,
-          }
-        "409": { description: Provider does not support suspend }
+          $ref: "#/components/responses/ReservationForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Provider does not support suspend
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SandboxUnreachable"
 
   /v1/sandboxes/{sandboxId}/resume:
     post:
@@ -2814,20 +4385,41 @@ paths:
               properties:
                 reservationKey: { type: string }
       responses:
-        "200": { description: Running }
+        "200":
+          description: Running
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [running] }
         "400":
-          {
-            description: "The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL",
-          }
+          description: The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "402":
-          {
-            description: "The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`), as for `POST /v1/runs`. A sandbox on the account's own provider credentials is never refused.",
-          }
+          description: The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`), as for `POST /v1/runs`. A sandbox on the account's own provider credentials is never refused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
-          {
-            description: Reservation does not belong to this account or sandbox config,
-          }
-        "409": { description: Provider does not support resume }
+          $ref: "#/components/responses/ReservationForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Provider does not support resume
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SandboxUnreachable"
 
   /v1/sandboxes/{sandboxId}/terminate:
     post:
@@ -2852,16 +4444,35 @@ paths:
               properties:
                 reservationKey: { type: string }
       responses:
-        "200": { description: Terminated }
+        "200":
+          description: Terminated
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [terminated] }
         "400":
-          {
-            description: "The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL",
-          }
+          description: The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          {
-            description: Reservation does not belong to this account or sandbox config,
-          }
-        "409": { description: Provider does not support terminate }
+          $ref: "#/components/responses/ReservationForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Provider does not support terminate
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SandboxUnreachable"
 
   /v1/sandboxes/{sandboxId}/snapshot:
     post:
@@ -2887,20 +4498,43 @@ paths:
                 reservationKey: { type: string }
                 name: { type: string }
       responses:
-        "200": { description: "Snapshot active, or building on lambda" }
+        "200":
+          description: Snapshot active, or building on lambda
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, snapshotId, externalImageId]
+                properties:
+                  status: { type: string, enum: [active, building] }
+                  snapshotId: { type: string }
+                  externalImageId:
+                    type: string
+                    description: Set this as a sandbox config's `snapshot`.
         "400":
-          {
-            description: "The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL",
-          }
+          description: The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          {
-            description: Reservation does not belong to this account or sandbox config,
-          }
-        "404": { description: No reserved instance for this reservation key }
+          $ref: "#/components/responses/ReservationForbidden"
+        "404":
+          description: No reserved instance for this reservation key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
-          {
-            description: "Provider does not support snapshot, or the name is already another provider's snapshot",
-          }
+          description: Provider does not support snapshot, or the name is already another provider's snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SandboxUnreachable"
 
   /v1/sandboxes/{sandboxId}/exec:
     post:
@@ -2954,15 +4588,25 @@ paths:
                   truncated: { type: boolean }
                   provider: { type: string }
         "400":
-          { description: "`code` is missing or longer than 20,000 characters" }
+          description: "`code` is missing or longer than 20,000 characters"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "402":
-          {
-            description: "The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`), as for `POST /v1/runs`. A sandbox on the account's own provider credentials is never refused.",
-          }
+          description: The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`), as for `POST /v1/runs`. A sandbox on the account's own provider credentials is never refused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
-          {
-            description: Reservation does not belong to this account or sandbox config,
-          }
+          $ref: "#/components/responses/ReservationForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "502":
+          $ref: "#/components/responses/SandboxUnreachable"
 
   /v1/sandboxes/{sandboxId}/refresh:
     post:
@@ -3000,11 +4644,22 @@ paths:
                       enum: [running, suspended, error, terminated],
                     }
                   externalId: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          {
-            description: Reservation does not belong to this account or sandbox config,
-          }
-        "409": { description: Provider does not support status refresh }
+          $ref: "#/components/responses/ReservationForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Provider does not support status refresh
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SandboxUnreachable"
 
   /v1/sandboxes/{sandboxId}/terminal:
     post:
@@ -3049,25 +4704,35 @@ paths:
                   expiresAt: { type: number }
                   websocketPath: { type: string }
         "400":
-          {
-            description: "The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL",
-          }
+          description: The sandbox config needs a fix first, such as a provider URL without its API key, a missing custom endpoint, or a non-public provider URL
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "402":
-          {
-            description: "The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`), as for `POST /v1/runs`. A sandbox on the account's own provider credentials is never refused.",
-          }
+          description: The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`), as for `POST /v1/runs`. A sandbox on the account's own provider credentials is never refused.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
-          {
-            description: Reservation does not belong to this account or sandbox config,
-          }
+          $ref: "#/components/responses/ReservationForbidden"
         "404":
-          {
-            description: "No reserved instance for this reservation key, or the workdir host no longer has the sandbox",
-          }
+          description: No reserved instance for this reservation key, or the workdir host no longer has the sandbox
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
-          {
-            description: "Provider does not support a live terminal, the MicroVM was launched without shell ingress, the Cloudflare Container is not running, or the workdir host is too old to issue terminal tokens",
-          }
+          description: Provider does not support a live terminal, the MicroVM was launched without shell ingress, the Cloudflare Container is not running, or the workdir host is too old to issue terminal tokens
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SandboxUnreachable"
 
   /v1/workspaces:
     post:
@@ -3186,11 +4851,22 @@ paths:
                         accessKeyId: "${R2_ACCESS_KEY_ID}"
                         secretAccessKey: "${R2_SECRET_ACCESS_KEY}"
       responses:
-        "201": { description: Workspace created }
+        "201":
+          description: Workspace created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
         "400":
-          {
-            description: "Invalid config, including a named bucket without its own credentials, or a role session naming an env var (`${NAME}`) it may not read with `env:read`",
-          }
+          description: Invalid config, including a named bucket without its own credentials, or a role session naming an env var (`${NAME}`) it may not read with `env:read`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     get:
       tags: [Workspaces]
       summary: List workspaces
@@ -3210,11 +4886,17 @@ paths:
                   workspaces:
                     type: array
                     items:
-                      type: object
+                      $ref: "#/components/schemas/Workspace"
                   hasMore:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/workspaces/{workspaceId}:
     get:
@@ -3229,8 +4911,18 @@ paths:
             schema: { type: string },
           }
       responses:
-        "200": { description: Workspace }
-        "404": { description: Not found }
+        "200":
+          description: Workspace
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     patch:
       tags: [Workspaces]
       summary: Update workspace
@@ -3257,9 +4949,24 @@ paths:
                   type: object
                   description: Deep-merged into the stored config, same shape as create. Set a field to `null` to delete it; arrays are replaced whole.
       responses:
-        "200": { description: Updated }
+        "200":
+          description: Workspace updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Workspace"
         "400":
           description: Invalid config, or a role session changed `storage` to name an env var (`${NAME}`) it may not read with `env:read`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     delete:
       tags: [Workspaces]
       summary: Delete workspace
@@ -3272,7 +4979,18 @@ paths:
             schema: { type: string },
           }
       responses:
-        "200": { description: Deleted }
+        "200":
+          description: Workspace deleted, with its files when they live in the managed bucket
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/workspaces/{workspaceId}/files:
     get:
@@ -3289,8 +5007,35 @@ paths:
           }
         - { name: path, in: query, required: false, schema: { type: string } }
       responses:
-        "200": { description: Workspace file list or download URL }
-        "404": { description: Workspace or file not found }
+        "200":
+          description: The file list, or a download URL when `path` is set
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [files]
+                    properties:
+                      files:
+                        type: array
+                        items:
+                          $ref: "#/components/schemas/WorkspaceFile"
+                  - type: object
+                    required: [url]
+                    properties:
+                      url: { type: string, format: uri }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Workspace or file not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       tags: [Workspaces]
       summary: Upload a workspace file
@@ -3315,7 +5060,28 @@ paths:
                 contentBase64: { type: string, format: byte }
                 contentType: { type: string }
       responses:
-        "201": { description: File uploaded }
+        "201":
+          description: File uploaded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [file]
+                properties:
+                  file:
+                    $ref: "#/components/schemas/WorkspaceFile"
+        "400":
+          description: Missing or invalid `path` or `contentBase64`, a file over 512 KiB, or a workspace whose storage is `disk`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     patch:
       tags: [Workspaces]
       summary: Rename a workspace file or folder
@@ -3338,7 +5104,23 @@ paths:
                 path: { type: string }
                 newPath: { type: string }
       responses:
-        "200": { description: File or folder renamed }
+        "200":
+          description: File or folder renamed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [renamed]
+                properties:
+                  renamed: { type: integer, description: Files moved. }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     delete:
       tags: [Workspaces]
       summary: Delete a workspace file or folder
@@ -3360,7 +5142,23 @@ paths:
               properties:
                 path: { type: string }
       responses:
-        "200": { description: File or folder deleted }
+        "200":
+          description: File or folder deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: integer, description: Files deleted. }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/workspaces/{workspaceId}/download-links:
     post:
@@ -3409,8 +5207,22 @@ paths:
                   downloadPath: { type: string, example: /v1/downloads/abc123 }
                   path: { type: string }
                   expiresInSeconds: { type: integer }
-        "400": { description: Invalid path or expiresInSeconds }
-        "404": { description: Workspace or file not found }
+        "400":
+          description: Invalid path or expiresInSeconds
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Workspace or file not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/downloads/{token}:
     get:
@@ -3426,8 +5238,20 @@ paths:
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
       responses:
-        "302": { description: Redirect to the file }
-        "404": { description: "Unknown, expired or revoked token" }
+        "302":
+          description: Redirect to the file. HEAD answers the same.
+          headers:
+            Location:
+              description: The presigned URL
+              schema:
+                type: string
+                format: uri
+        "404":
+          description: Unknown, expired or revoked token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/mcp:
     post:
@@ -3458,10 +5282,28 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Mcp"
-        "400": { description: "Missing project or stage, or invalid input" }
-        "404": { description: Project or stage not found }
+        "400":
+          description: Missing project or stage, or invalid input
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Project or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "409":
-          { description: A server with this name already exists in the stage }
+          description: A server with this name already exists in the stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     get:
       tags: [MCP servers]
       summary: List external MCP servers
@@ -3488,8 +5330,22 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
-        "400": { description: Missing project or stage }
-        "404": { description: Project or stage not found }
+        "400":
+          description: Missing project or stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Project or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/mcp/uploads:
     post:
@@ -3516,6 +5372,10 @@ paths:
                 properties:
                   uploadUrl:
                     type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "429":
           description: Upload quota reached for this account (`upload_quota_exceeded`)
           headers:
@@ -3562,15 +5422,34 @@ paths:
                   status: { type: string, enum: [pending] }
                   authorizeUrl: { type: string, format: uri }
                   next: { type: string }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          {
-            description: A stage session ticket held by a member,
-            not an owner or admin,
-          }
+          description: A stage session ticket held by a member, not an owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "422":
-          {
-            description: The server offers no OAuth sign-in Broods can register with,
-          }
+          description: The server offers no OAuth sign-in Broods can register with
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          description: The server's sign-in could not be started. The message says why.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The deployment has no public URL for the sign-in to return to
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     get:
       tags: [MCP servers]
       security: [{ BearerAuth: [] }]
@@ -3585,6 +5464,10 @@ paths:
                 required: [connected]
                 properties:
                   connected: { type: boolean }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
     delete:
       tags: [MCP servers]
       security: [{ BearerAuth: [] }]
@@ -3600,11 +5483,16 @@ paths:
                 required: [deleted]
                 properties:
                   deleted: { type: boolean }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
-          {
-            description: A stage session ticket held by a member,
-            not an owner or admin,
-          }
+          description: A stage session ticket held by a member, not an owner or admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/mcp/{serverId}:
     get:
@@ -3620,7 +5508,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Mcp"
-        "404": { description: Not found }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     patch:
       tags: [MCP servers]
       summary: Update external MCP server
@@ -3646,8 +5539,22 @@ paths:
                 $ref: "#/components/schemas/Mcp"
         "400":
           description: Invalid body, or a role repoints a server its agents send env vars the role may not read
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          { description: A server with this name already exists in the stage }
+          description: A server with this name already exists in the stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [MCP servers]
       summary: Delete external MCP server
@@ -3655,7 +5562,18 @@ paths:
       parameters:
         - { name: serverId, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: Deleted }
+        "200":
+          description: MCP server deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/hooks:
     get:
@@ -3683,6 +5601,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     post:
       tags:
         - Hooks
@@ -3724,6 +5648,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Hook"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/hooks/{hookId}:
     get:
@@ -3745,6 +5675,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Hook"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: Hook not found
           content:
@@ -3790,6 +5724,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Hook"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: Hook not found
           content:
@@ -3818,6 +5758,10 @@ paths:
                 properties:
                   deleted:
                     type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           description: Hook not found
           content:
@@ -3844,6 +5788,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AgentPolicy"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     get:
       tags: [Policies]
       summary: List agent policies
@@ -3868,6 +5818,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /v1/policies/{policyId}:
     get:
       tags: [Policies]
@@ -3882,7 +5838,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AgentPolicy"
-        "404": { description: Not found }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     patch:
       tags: [Policies]
       summary: Update agent policy
@@ -3906,8 +5867,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AgentPolicy"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
           description: Held by an organization role, or still referenced when deleting
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [Policies]
       summary: Delete agent policy
@@ -3921,10 +5894,24 @@ paths:
       parameters:
         - { name: policyId, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: Deleted }
-        "404": { description: Not found }
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          { description: Still referenced by an agent, channel record or role }
+          description: Still referenced by an agent, channel record or role
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/roles:
     post:
@@ -3952,6 +5939,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AccountRole"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     get:
       tags: [Roles]
       summary: List roles
@@ -3976,6 +5969,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /v1/roles/{roleId}:
     get:
       tags: [Roles]
@@ -3990,7 +5989,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AccountRole"
-        "404": { description: Not found }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     patch:
       tags: [Roles]
       summary: Update role
@@ -4012,6 +6016,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AccountRole"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     delete:
       tags: [Roles]
       summary: Delete role
@@ -4020,8 +6032,18 @@ paths:
       parameters:
         - { name: roleId, in: path, required: true, schema: { type: string } }
       responses:
-        "200": { description: Deleted }
-        "404": { description: Not found }
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/machines:
     get:
@@ -4043,6 +6065,10 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/AccountMachine"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /v1/machines/{sandboxId}:
     put:
       tags: [Sandboxes]
@@ -4089,12 +6115,24 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AccountMachine"
-        "400": { description: Not a P-256 public key }
-        "404": { description: Not found }
+        "400":
+          description: Not a P-256 public key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          description: >-
-            Already registered, the key is registered to another computer, or
-            the sandbox belongs to a stage or is not a machine
+          description: Already registered, the key is registered to another computer, or the sandbox belongs to a stage or is not a machine
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     patch:
       tags: [Sandboxes]
       summary: Set the agents a computer serves
@@ -4130,7 +6168,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AccountMachine"
-        "404": { description: Not registered }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [Sandboxes]
       summary: Remove a computer's registration
@@ -4155,7 +6204,16 @@ paths:
                 required: [revoked]
                 properties:
                   revoked: { type: boolean }
-        "404": { description: Not registered }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/usage:
     get:
@@ -4254,10 +6312,21 @@ paths:
                   - $ref: "#/components/schemas/ResourceUsage"
                   - $ref: "#/components/schemas/StageBill"
         "400":
-          description: >-
-            A missing `project` or `stage`, an unknown `range` or `resource`,
-            or a bad day range
-        "404": { description: No deployed stage or project by that name }
+          description: A missing `project` or `stage`, an unknown `range` or `resource`, or a bad day range
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No deployed stage or project by that name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/traces/{traceId}/reveal:
     post:
       tags: [Traces]
@@ -4323,8 +6392,18 @@ paths:
                     type: object
                     additionalProperties:
                       type: [string, "null"]
-        "400": { description: A malformed body }
-        "401": { description: Missing or invalid credential }
+        "400":
+          description: A malformed body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          description: Missing or invalid credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
           description: >-
             `trace_reveal_forbidden`: the signed-in person may not see sensitive
@@ -4336,6 +6415,10 @@ paths:
                 $ref: "#/components/schemas/Error"
         "503":
           description: The audit row could not be written, so nothing was revealed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /v1/audit:
     get:
       tags: [Audit]
@@ -4365,7 +6448,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditPage"
-        "400": { description: A malformed `since` or `limit` }
+        "400":
+          description: A malformed `since` or `limit`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /v1/audit/verify:
     get:
       tags: [Audit]
@@ -4400,7 +6492,15 @@ paths:
               schema:
                 $ref: "#/components/schemas/AuditVerification"
         "400":
-          { description: A bound below 1, or `fromSeq` greater than `toSeq` }
+          description: A bound below 1, or `fromSeq` greater than `toSeq`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /v1/audit/sink:
     get:
       tags: [Audit]
@@ -4413,7 +6513,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditSink"
-        "404": { description: No sink configured }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No sink configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     put:
       tags: [Audit]
       summary: Set the audit sink
@@ -4448,7 +6557,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AuditSink"
-        "400": { description: Invalid url or secret }
+        "400":
+          description: Invalid url or secret
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
     delete:
       tags: [Audit]
       summary: Remove the audit sink
@@ -4464,6 +6582,10 @@ paths:
                 properties:
                   deleted:
                     type: boolean
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/channels:
     post:
@@ -4486,10 +6608,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChannelRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "409":
-          {
-            description: An active record already exists for this platform and externalId,
-          }
+          description: An active record already exists for this platform and externalId
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     get:
       tags: [Channels]
       summary: List channel records
@@ -4514,6 +6644,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /v1/channels/{channelId}:
     get:
       tags: [Channels]
@@ -4533,7 +6669,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChannelRecord"
-        "404": { description: Not found }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
     patch:
       tags: [Channels]
       summary: Update channel record
@@ -4557,11 +6698,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ChannelRecord"
-        "404": { description: Not found }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "409":
-          {
-            description: An active record already exists for this platform and externalId,
-          }
+          description: An active record already exists for this platform and externalId
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       tags: [Channels]
       summary: Delete channel record
@@ -4574,8 +6724,18 @@ paths:
             schema: { type: string },
           }
       responses:
-        "200": { description: Deleted }
-        "404": { description: Not found }
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/skills:
     post:
@@ -4644,6 +6804,12 @@ paths:
                     path: acct_abc123/support-flow
                     name: support-flow
                     description: Handles support triage
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
     get:
       tags:
@@ -4670,6 +6836,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/skills/{skillName}:
     get:
@@ -4691,6 +6863,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Skill"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
     put:
       tags:
@@ -4750,6 +6928,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Skill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
     delete:
       tags:
@@ -4766,6 +6950,16 @@ paths:
       responses:
         "200":
           description: Skill deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/crons:
     post:
@@ -4797,8 +6991,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Cron"
-        "503":
-          description: Cron jobs unavailable
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
     get:
       tags:
@@ -4825,6 +7023,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 
   /v1/crons/{cronId}:
     get:
@@ -4846,6 +7050,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Cron"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
     patch:
       tags:
@@ -4872,6 +7082,14 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Cron"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
     delete:
       tags:
@@ -4888,6 +7106,16 @@ paths:
       responses:
         "200":
           description: Cron job deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /v1/crons/{cronId}/runs:
     post:
@@ -4903,10 +7131,48 @@ paths:
       responses:
         "200":
           description: Dispatch accepted. The timer and saved inputs remain unchanged.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: { type: boolean, enum: [true] }
         "400":
           description: One-time job, or a job that cannot start as saved. The body says why.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "402":
+          description: The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "403":
+          description: The credential may not run this job, or the agent's policy denies it (`invocation_denied`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "404":
           description: Job not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: A burst past the plan's runs per minute (`plan_limit_exceeded`)
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     get:
       tags:
         - Cron Jobs
@@ -4939,6 +7205,12 @@ paths:
                     type: boolean
                   nextCursor:
                     type: [string, "null"]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
 components:
   securitySchemes:
     BearerAuth:
@@ -5053,6 +7325,28 @@ components:
       schema:
         type: string
 
+    ProjectPath:
+      name: project
+      in: path
+      required: true
+      description: Project name or slug
+      schema:
+        type: string
+    StagePath:
+      name: stage
+      in: path
+      required: true
+      description: Stage name, e.g. `production`
+      schema:
+        type: string
+    StageEnvVarName:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Z][A-Z0-9_]*$"
+
     AccountEnvVarName:
       name: name
       in: path
@@ -5061,6 +7355,67 @@ components:
         type: string
         pattern: "^[A-Z][A-Z0-9_]*$"
         maxLength: 64
+
+  responses:
+    BadRequest:
+      description: >-
+        The request is malformed: invalid JSON, a missing or invalid field, or a bad `limit` or `cursor`. The message names it.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: >-
+        Missing, unknown, expired or revoked credential. After too many such attempts from one client address the config plane answers 429 `too_many_auth_failures` instead, with `Retry-After`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: >-
+        The credential may not do this. A role session or scoped key whose policy or scope does not allow it, or a member's login below admin.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: >-
+        No such resource in this account.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    SandboxUnreachable:
+      description: >-
+        The sandbox provider did not answer.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    LoginRequired:
+      description: Not a `bcli_` login
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    StageKeyRefused:
+      description: Missing token, an unknown key, or a project key for another project or stage
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    AdminLoginRequired:
+      description: A `broods login` token of a member below admin
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ReservationForbidden:
+      description: Reservation does not belong to this account or sandbox config
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
 
   schemas:
     ResourceAmounts:
@@ -5682,23 +8037,67 @@ components:
       type: object
       required:
         - status
-        - response
       properties:
         status:
           type: string
+          enum: [completed]
         response:
-          type: object
+          description: The job's result, any JSON value.
 
     ToolCompletionFailure:
       type: object
       required:
         - status
-        - error
       properties:
         status:
           type: string
+          enum: [failed]
         error:
           type: string
+
+    Sandbox:
+      type: object
+      required: [accountId, sandboxId, name, config, createdAt, updatedAt]
+      properties:
+        accountId: { type: string }
+        sandboxId: { type: string }
+        projectId: { type: string }
+        stageId:
+          type: string
+          description: Set with `projectId` on a sandbox a project stage owns.
+        name: { type: string }
+        description: { type: string }
+        config:
+          type: object
+          additionalProperties: true
+          description: The shape `POST /v1/sandboxes` takes. Secrets and every `envVars` value read `********`.
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    Workspace:
+      type: object
+      required: [accountId, workspaceId, name, config, createdAt, updatedAt]
+      properties:
+        accountId: { type: string }
+        workspaceId: { type: string }
+        name: { type: string }
+        description: { type: string }
+        config:
+          type: object
+          additionalProperties: true
+          description: "The shape `POST /v1/workspaces` takes. Created without one, it is `{ storage: { provider: s3 } }`."
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    WorkspaceFile:
+      type: object
+      required: [path, name, isFolder]
+      properties:
+        path: { type: string }
+        name: { type: string }
+        isFolder: { type: boolean }
+        sizeBytes: { type: integer }
+        updatedAt: { type: string, format: date-time }
 
     Hook:
       type: object
@@ -5752,44 +8151,48 @@ components:
           type: boolean
           description: False when a project of that name already existed
         project:
-          type: object
-          required:
-            [
-              id,
-              name,
-              slug,
-              empty,
-              stageCount,
-              agentCount,
-              variableCount,
-              deploymentCount,
-              fileCount,
-              updatedAt,
-            ]
-          properties:
-            id:
-              type: string
-            name:
-              type: string
-            slug:
-              type: string
-            empty:
-              type: boolean
-            stageCount:
-              type: integer
-            agentCount:
-              type: integer
-            variableCount:
-              type: integer
-            deploymentCount:
-              type: integer
-            fileCount:
-              type: integer
-            updatedAt:
-              type: number
+          $ref: "#/components/schemas/Project"
         stageId:
           type: [string, "null"]
           description: The project's default (Development) stage; null only for an older project that has none
+
+    Project:
+      type: object
+      required:
+        [
+          id,
+          name,
+          slug,
+          empty,
+          stageCount,
+          agentCount,
+          variableCount,
+          deploymentCount,
+          fileCount,
+          updatedAt,
+        ]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        slug:
+          type: string
+        empty:
+          type: boolean
+        stageCount:
+          type: integer
+        agentCount:
+          type: integer
+        variableCount:
+          type: integer
+        deploymentCount:
+          type: integer
+        fileCount:
+          type: integer
+        updatedAt:
+          type: number
+          description: Milliseconds since the epoch
     Error:
       type: object
       required:
@@ -5911,6 +8314,352 @@ components:
           type: string
           description: The envelope's `type`, renamed because `type` names the frame.
           example: conflict_error
+
+    Stage:
+      type: object
+      required:
+        [id, name, kind, isDefault, agentCount, variableCount, updatedAt]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [development, production, custom] }
+        isDefault: { type: boolean }
+        deploymentRegion:
+          $ref: "#/components/schemas/DeploymentRegion"
+        agentCount: { type: integer }
+        variableCount: { type: integer }
+        updatedAt:
+          type: number
+          description: Milliseconds since the epoch
+
+    DeploymentRegion:
+      type: string
+      enum: [ap-southeast-1, eu-west-1, us-east-1]
+      description: Only `eu-west-1` is available today.
+
+    StageEnvVar:
+      type: object
+      required: [name, updatedAt, valueDigest]
+      properties:
+        name: { type: string }
+        updatedAt:
+          type: number
+          description: Milliseconds since the epoch
+        valueDigest:
+          type: string
+          description: SHA-256 of the value, in hex. Compare it with a local value to see whether they differ.
+
+    Manifest:
+      type: object
+      required: [version, project, stage, resources]
+      properties:
+        version: { type: integer, enum: [1] }
+        project:
+          type: string
+          description: Must name the project in the path.
+        stage:
+          type: string
+          description: Must name the stage in the path.
+        region:
+          description: Production only. The first deploy fixes it; a later one that names another is refused.
+          allOf:
+            - $ref: "#/components/schemas/DeploymentRegion"
+        resources:
+          type: array
+          items:
+            type: object
+            required: [kind, name, config]
+            properties:
+              kind:
+                $ref: "#/components/schemas/ManifestResourceKind"
+              name: { type: string }
+              description: { type: string }
+              config:
+                type: object
+                additionalProperties: true
+                description: The resource's config, as the `broods/` files define it.
+
+    ManifestResourceKind:
+      type: string
+      enum:
+        [
+          agent,
+          workspace,
+          sandbox,
+          cron,
+          skill,
+          hook,
+          mcp,
+          policy,
+          channelRecord,
+        ]
+
+    ManifestIds:
+      type: object
+      description: The id of every resource, by kind and then by name.
+      required:
+        [
+          agents,
+          workspaces,
+          sandboxes,
+          crons,
+          skills,
+          hooks,
+          mcp,
+          policies,
+          channelRecords,
+        ]
+      properties:
+        agents:
+          type: object
+          additionalProperties: { type: string }
+        workspaces:
+          type: object
+          additionalProperties: { type: string }
+        sandboxes:
+          type: object
+          additionalProperties: { type: string }
+        crons:
+          type: object
+          additionalProperties: { type: string }
+        skills:
+          type: object
+          additionalProperties: { type: string }
+        hooks:
+          type: object
+          additionalProperties: { type: string }
+        mcp:
+          type: object
+          additionalProperties: { type: string }
+        policies:
+          type: object
+          additionalProperties: { type: string }
+        channelRecords:
+          type: object
+          additionalProperties: { type: string }
+
+    StageManifest:
+      type: object
+      required: [manifest, ids, revision, manifestHash]
+      properties:
+        manifest:
+          $ref: "#/components/schemas/Manifest"
+        ids:
+          $ref: "#/components/schemas/ManifestIds"
+        revision:
+          type: integer
+          description: Send it back as `revision` in a sync to be refused if the stage changed since.
+        manifestHash: { type: string }
+
+    ManifestSync:
+      type: object
+      required: [manifest]
+      properties:
+        manifest:
+          $ref: "#/components/schemas/Manifest"
+        prune:
+          description: Remove resources the manifest does not name. `true` removes all of them, a list only those it names.
+          oneOf:
+            - type: boolean
+            - type: array
+              items:
+                type: object
+                required: [kind, name]
+                properties:
+                  kind:
+                    $ref: "#/components/schemas/ManifestResourceKind"
+                  name: { type: string }
+        rotateRuntimeKey:
+          type: boolean
+          description: Replace the stage's runtime key. The old one stops working.
+        revision:
+          type: integer
+          description: The revision this sync starts from. A stage that moved on answers 409 `manifest_conflict`.
+        source:
+          type: object
+          required: [files]
+          description: The project's `broods/` files, kept with the stage. At most 400 files and 2,000,000 bytes.
+          properties:
+            files:
+              type: array
+              maxItems: 400
+              items:
+                type: object
+                required: [path, content]
+                properties:
+                  path: { type: string, example: broods/agents.ts }
+                  content: { type: string }
+            commitSha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        deploy:
+          type: object
+          description: Records the sync as a deploy in the stage's history. Send `{}` when you have nothing to say about it.
+          properties:
+            title: { type: string, maxLength: 200 }
+            commitSha: { type: string, pattern: "^[0-9a-f]{40}$" }
+            branch: { type: string, maxLength: 200 }
+            dirty:
+              type: boolean
+              description: The working tree had uncommitted changes.
+            ci: { type: boolean }
+
+    ManifestSyncResult:
+      allOf:
+        - $ref: "#/components/schemas/StageManifest"
+        - type: object
+          required: [warnings, deployment]
+          properties:
+            warnings:
+              type: object
+              required: [missingPolicies, reservedResources]
+              properties:
+                missingPolicies:
+                  type: array
+                  items: { type: string }
+                  description: Policies the manifest references that do not exist.
+                reservedResources:
+                  type: array
+                  items: { type: string }
+                  description: Resources `prune` left in place because a running instance still holds them.
+            deployment:
+              description: Where the stage's agents answer, or null.
+              oneOf:
+                - type: object
+                  required:
+                    [
+                      accountId,
+                      endpointId,
+                      projectSlug,
+                      stageSlug,
+                      stageKind,
+                      keyHint,
+                      apiKey,
+                    ]
+                  properties:
+                    accountId: { type: string }
+                    endpointId: { type: string }
+                    projectSlug: { type: string }
+                    stageSlug: { type: string }
+                    stageKind:
+                      { type: string, enum: [development, production, custom] }
+                    keyHint: { type: string }
+                    apiKey:
+                      type: string
+                      description: The stage's runtime key (`bsk_...`).
+                    userTokenSecretHint: { type: string }
+                - type: "null"
+            deployNumber:
+              type: integer
+              description: The deploy's number in the stage's history, when `deploy` was sent.
+            sourceRevision: { type: integer }
+
+    LoginContext:
+      type: object
+      required: [currentOrgId, orgs, projects, account, user]
+      properties:
+        currentOrgId: { type: string }
+        orgs:
+          type: array
+          items:
+            type: object
+            required: [id, name, slug, role, plan, accountStatus]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              slug: { type: string }
+              role: { type: string, enum: [owner, admin, member] }
+              plan: { type: string, enum: [free, pro] }
+              accountStatus: { type: string, enum: [active, missing, disabled] }
+        projects:
+          type: array
+          items:
+            type: object
+            required: [id, name, slug]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              slug: { type: string }
+        account:
+          type: [object, "null"]
+          required: [id, username, status]
+          properties:
+            id: { type: string }
+            username: { type: string }
+            status: { type: string, enum: [active, disabled] }
+        user:
+          type: object
+          required: [authId, email, name]
+          properties:
+            authId: { type: string }
+            email: { type: string }
+            name: { type: string }
+
+    GitHubStatus:
+      type: object
+      required:
+        [configured, canConnect, canLink, hasProduction, installations, deploys]
+      properties:
+        configured:
+          type: boolean
+          description: False when this deployment has no GitHub App.
+        canConnect:
+          type: boolean
+          description: Whether the login may connect GitHub accounts.
+        canLink:
+          type: boolean
+          description: Whether the login may link or unlink this project's repo.
+        webUrl: { type: string, format: uri }
+        hasProduction: { type: boolean }
+        installations:
+          type: array
+          items:
+            type: object
+            required: [installationId, login, accountType]
+            properties:
+              installationId: { type: integer }
+              login: { type: string }
+              accountType: { type: string }
+        repo:
+          $ref: "#/components/schemas/ProjectRepo"
+        deploys:
+          type: array
+          items:
+            type: object
+            required: [branch, runId, sha, status, url, updatedAt]
+            properties:
+              branch: { type: string }
+              runId: { type: integer }
+              sha: { type: string }
+              status: { type: string }
+              conclusion: { type: string }
+              error: { type: string }
+              url: { type: string, format: uri }
+              updatedAt:
+                type: number
+                description: Milliseconds since the epoch
+
+    ProjectRepo:
+      type: object
+      required:
+        [
+          installationId,
+          repoId,
+          fullName,
+          rootDirectory,
+          deployKeyIds,
+          protectedSecrets,
+        ]
+      properties:
+        installationId: { type: integer }
+        repoId: { type: integer }
+        fullName: { type: string }
+        rootDirectory: { type: string }
+        productionBranch: { type: string }
+        developmentBranch: { type: string }
+        deployKeyIds:
+          type: array
+          items: { type: string }
+        protectedSecrets: { type: boolean }
+        setupPullRequestUrl: { type: string, format: uri }
 
     Account:
       type: object
@@ -6154,6 +8903,7 @@ components:
           type: boolean
         cleanup:
           type: object
+          description: What an account delete removed. Only account deletion returns it.
           properties:
             conversationsDeleted:
               type: integer
