@@ -23,7 +23,7 @@ export function ExternalLink({
       )}
     >
       <span>{children}</span>
-      <ArrowUpRight className="size-[1em] shrink-0 opacity-70 group-hover/link:opacity-100" />
+      <ArrowUpRight className="size-em shrink-0 opacity-70 group-hover/link:opacity-100" />
     </a>
   );
 }

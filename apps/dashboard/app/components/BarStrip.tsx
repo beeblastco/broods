@@ -51,7 +51,7 @@ export function BarStrip({
       {/* A label may end at the client's clock, which the server render cannot know. */}
       <span
         suppressHydrationWarning
-        className="pointer-events-none absolute top-0 right-3 bg-background font-mono text-xs text-muted-foreground"
+        className="pointer-events-none absolute top-0 right-3 max-w-full truncate bg-background font-mono text-xs text-muted-foreground"
       >
         {label}
       </span>

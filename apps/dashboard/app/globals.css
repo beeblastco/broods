@@ -97,6 +97,8 @@
 /* Tokens that read the same in light and dark. */
 @theme {
   /* Mono reads a step larger than sans, so code and terminals sit one below text-sm. */
+  /* An icon as tall as the text around it. */
+  --spacing-em: 1em;
   --text-mono: 0.8125rem;
   --text-mono--line-height: 1.25rem;
   /* Canvas cards only: their box sizes are fixed by the saved layout, so their text cannot grow. */

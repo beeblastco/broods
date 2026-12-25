@@ -3674,6 +3674,7 @@ function TimelineBar({
             className={cn(
               "absolute inset-y-0 left-(--mark-left) w-0.5",
               STATUS_TONE_BG[issue.level],
+              failed && issue.level === "error" && "bg-background",
             )}
             style={{
               "--mark-left": `${Math.min(100, Math.max(0, ((issue.atMs - span.startTimeMs) / shownMs) * 100))}%`,
