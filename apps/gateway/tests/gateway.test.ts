@@ -925,24 +925,45 @@ test("backs off status polls while an attached run stays quiet", async () => {
   }
 }, 10_000);
 
-test("an attach replay waits for a slow reader, past the tail wait", async (): Promise<void> => {
-  const { frames, peakBuffered, terminated } = await replayTo({
+test("a slow client gets every frame, and nothing queues for it while it is behind", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind, closed } = await followOver({
     bytesPerSecond: 50_000,
   });
 
-  expect(frames.map((frame): unknown => frame.type)).toEqual([
-    "attached",
-    ...Array.from({ length: 21 }, (): string => "output"),
-  ]);
-  expect(peakBuffered).toBeLessThan(400_000);
-  expect(terminated).toBe(false);
+  expect(sequences).toEqual(Array.from({ length: 21 }, (_, i) => i + 1));
+  expect(queuedWhileBehind).toBe(0);
+  expect(closed).toBe(false);
 });
 
-test("an attach replay cuts off a reader that takes nothing", async (): Promise<void> => {
-  const { peakBuffered, terminated } = await replayTo({ bytesPerSecond: 0 });
+test("the wait follows a backpressure limit smaller than one frame", async (): Promise<void> => {
+  const { sequences, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    backpressureBytes: 64 * 1024,
+  });
 
-  expect(terminated).toBe(true);
-  expect(peakBuffered).toBeLessThan(400_000);
+  expect(sequences).toHaveLength(21);
+  expect(closed).toBe(false);
+});
+
+test("a client that takes nothing is cut off", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind, closed } = await followOver({
+    bytesPerSecond: 0,
+  });
+
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+  expect(queuedWhileBehind).toBe(0);
+});
+
+test("a client is cut off, not skipped ahead, when its next frame aged out", async (): Promise<void> => {
+  const { sequences, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    agesOut: true,
+  });
+
+  expect(closed).toBe(true);
+  expect(sequences).toEqual(sequences.map((_, i) => i + 1));
+  expect(sequences.length).toBeLessThan(21);
 });
 
 test("does not duplicate a streamed error when durable failure arrives without done", async () => {
@@ -3729,64 +3750,89 @@ function gatewaySocket(
   >;
 }
 
-// Attaches to a finished run with 2 MB of frames retained, over a link of the given speed.
-async function replayTo(link: { bytesPerSecond: number }): Promise<{
-  frames: Array<Record<string, unknown>>;
-  peakBuffered: number;
-  terminated: boolean;
+// Attaches to a finished run with 2 MB of frames retained, over a link of the given speed. As in
+// nats.js, every frame queues in an open reader; as in Bun, a send over the limit closes the socket.
+async function followOver(link: {
+  bytesPerSecond: number;
+  backpressureBytes?: number;
+  agesOut?: boolean;
+}): Promise<{
+  sequences: number[];
+  queuedWhileBehind: number;
+  closed: boolean;
 }> {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
-  const frames: Array<Record<string, unknown>> = [];
+  const limits = gatewayLimitsFromEnv({
+    GATEWAY_RUN_START_TIMEOUT_MS: "1000",
+    GATEWAY_BACKPRESSURE_BYTES: String(link.backpressureBytes ?? 1024 * 1024),
+  });
+  const snapshot = { bufferedCount: 21, firstSequence: 1, lastSequence: 21 };
+  const sequences: number[] = [];
+  let done = false;
+  let closed = false;
+  let queued = 0;
+  let queuedWhileBehind = 0;
+  let startSequence = 1;
   let buffered = 0;
-  let peakBuffered = 0;
   let readAt = Date.now();
-  let terminated = false;
-  const socket = Object.assign(gatewaySocket(frames), {
-    getBufferedAmount: (): number => {
-      const read = ((Date.now() - readAt) / 1000) * link.bytesPerSecond;
-      readAt = Date.now();
-      buffered = Math.max(0, buffered - read);
+  const drain = (): number => {
+    buffered -= ((Date.now() - readAt) / 1000) * link.bytesPerSecond;
+    buffered = Math.max(0, buffered);
+    readAt = Date.now();
 
-      return buffered;
-    },
+    return buffered;
+  };
+  const socket = Object.assign(gatewaySocket([]), {
+    getBufferedAmount: drain,
     send: (value: string): void => {
-      frames.push(JSON.parse(value) as Record<string, unknown>);
+      if (drain() > limits.backpressureBytes) return socket.terminate();
       buffered += value.length;
-      peakBuffered = Math.max(peakBuffered, buffered);
+      const frame = JSON.parse(value) as {
+        data?: { type: string; sequence: number };
+      };
+      if (!frame.data) return;
+      sequences.push(frame.data.sequence);
+      done = frame.data.type === "done";
     },
     terminate: (): void => {
-      terminated = true;
+      closed = true;
       stopActiveRun(socket);
     },
   });
-  let closed = false;
   const connection = zeroBufferConnection(
     async () => ({
       [Symbol.asyncIterator]: async function* () {
-        for (let seq = 1; seq <= 21 && !closed; seq += 1) {
-          const data =
-            seq === 21
-              ? { type: "done" }
-              : { type: "text-delta", text: "x".repeat(100_000) };
-          yield {
-            seq: seq,
-            data: new TextEncoder().encode(
-              JSON.stringify({
-                type: "stream",
-                headers: { eventId: "child-task" },
-                data: data,
-              }),
-            ),
-          };
+        const first = startSequence;
+        try {
+          for (let seq = first; seq <= 21; seq += 1) {
+            queued = 21 - seq;
+            yield {
+              seq: seq,
+              data: new TextEncoder().encode(
+                JSON.stringify({
+                  type: "stream",
+                  headers: { eventId: "child-task" },
+                  data: {
+                    type: seq === 21 ? "done" : "text-delta",
+                    text: "x".repeat(seq === 21 ? 0 : 100_000),
+                    sequence: seq,
+                  },
+                }),
+              ),
+            };
+          }
+        } finally {
+          queued = 0;
+          if (link.agesOut) snapshot.firstSequence = 22;
         }
       },
-      close: async (): Promise<void> => {
-        closed = true;
-      },
+      close: async (): Promise<void> => {},
     }),
-    undefined,
-    { bufferedCount: 21, firstSequence: 1, lastSequence: 21 },
+    (options): void => {
+      startSequence = options.opt_start_seq ?? 1;
+    },
+    snapshot,
   );
   globalThis.fetch = (async (): Promise<Response> =>
     Response.json({
@@ -3806,19 +3852,18 @@ async function replayTo(link: { bytesPerSecond: number }): Promise<{
         eventId: "child-task",
         runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       }),
-      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      limits,
       async (): Promise<never> => connection as never,
     );
     await waitForCondition(
-      (): boolean =>
-        terminated ||
-        frames.some(
-          (frame): boolean =>
-            (frame.data as { type?: string } | undefined)?.type === "done" ||
-            frame.type === "done",
-        ),
+      (): boolean => {
+        if (buffered > 0)
+          queuedWhileBehind = Math.max(queuedWhileBehind, queued);
+
+        return closed || done;
+      },
       10_000,
-      (): string => `the replay to end, saw ${frames.length} frames`,
+      (): string => `the replay to end, saw ${sequences.length} frames`,
     );
   } finally {
     stopActiveRun(socket);
@@ -3826,9 +3871,9 @@ async function replayTo(link: { bytesPerSecond: number }): Promise<{
   }
 
   return {
-    frames: frames,
-    peakBuffered: peakBuffered,
-    terminated: terminated,
+    sequences: sequences,
+    queuedWhileBehind: queuedWhileBehind,
+    closed: closed,
   };
 }
 
@@ -4189,12 +4234,18 @@ function zeroBufferConnection(
         add: async () => {},
         getMessage: async (
           _stream: string,
-          query: { last_by_subj?: string },
-        ) => ({
-          seq: query.last_by_subj
-            ? snapshot.lastSequence
-            : snapshot.firstSequence,
-        }),
+          query: { last_by_subj?: string; seq?: number },
+        ) => {
+          if (query.seq !== undefined && query.seq < snapshot.firstSequence)
+            throw new Error("no message found");
+
+          return {
+            seq: query.last_by_subj
+              ? snapshot.lastSequence
+              : snapshot.firstSequence,
+            subject: "retained",
+          };
+        },
         info: async (
           _name: string,
           options?: { subjects_filter?: string },

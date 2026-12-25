@@ -70,6 +70,7 @@ type ReplaySnapshot = Awaited<ReturnType<typeof conversationReplaySnapshot>>;
 // nats is set only when the turn started at once; a queued turn streams on the requested key.
 type CoreStartResponse = IngressHttpResponse & { nats?: ConversationScope };
 type FollowedExecution = {
+  backpressureBytes: number;
   connection: NatsConnection;
   scope: ConversationScope;
   eventId: string;
@@ -117,9 +118,8 @@ const STATUS_POLL_MAX_INTERVAL_MS = 5_000;
 // A control has no frames to reset its backoff, so it caps lower.
 const CONTROL_POLL_MAX_INTERVAL_MS = 2_000;
 const STATUS_QUIET_MS = 3_000;
-const REPLAY_BUFFERED_BYTES = 256 * 1024;
-const REPLAY_WAIT_MS = 20;
-const REPLAY_STALL_MS = 30_000;
+const READER_WAIT_MS = 20;
+const READER_STALL_MS = 30_000;
 const NATS_TAIL_GRACE_POLLS = 4;
 const NATS_TAIL_MAX_WAIT_MS = 10_000;
 
@@ -380,6 +380,7 @@ async function runCoreStream(
       }
     }
     await followExecution(socket, abort.signal, {
+      backpressureBytes: limits.backpressureBytes,
       connection: connection,
       scope: payload.nats ?? scope,
       eventId: payload.eventId,
@@ -409,11 +410,14 @@ async function followExecution(
   signal: AbortSignal,
   execution: FollowedExecution,
 ): Promise<void> {
-  const messages = await readConversationStream({
+  // Half the limit Bun closes the socket at, so the other half is room for a frame of any kind.
+  const maxBuffered = execution.backpressureBytes / 2;
+  let messages = await readConversationStream({
     connection: execution.connection,
     ...execution.scope,
     startSequence: execution.startSequence,
   }).catch(() => null);
+  let following = true;
   let lastConsumedSequence = execution.initialConsumedSequence;
   let sawDone = false;
   let sawError = false;
@@ -423,54 +427,83 @@ async function followExecution(
   let nextPollAt = 0;
   let streamSettled = messages === null;
   const closeOnAbort = () => void messages?.close().catch(() => {});
-  if (messages) {
-    signal.addEventListener("abort", closeOnAbort, { once: true });
-  }
-  const stream = messages
-    ? (async () => {
-        try {
-          for await (const natsMessage of messages) {
-            if (signal.aborted) break;
-            lastConsumedSequence = Math.max(
-              lastConsumedSequence,
-              natsMessage.seq,
-            );
-            const event = decodeNatsStreamEvent(natsMessage.data);
-            if (!event || event.headers.eventId !== execution.eventId) {
-              continue;
-            }
-            lastFrameAt = Date.now();
-            pollGapMs = STATUS_POLL_INTERVAL_MS;
-            nextPollAt = 0;
-            if (typeof event.data.type === "string") {
-              sendAgentTest(socket, {
-                type: "output",
-                eventId: execution.eventId,
-                cursor: formatCursor(
-                  execution.snapshot.generation,
-                  natsMessage.seq,
-                  execution.eventKey,
-                ),
-                replay: execution.isReplay(natsMessage.seq),
-                data: event.data as WebSocketServerMessage,
-              });
-              await waitForReader(socket, signal, (): void => {
-                readerWaits += 1;
-              });
-            }
-            if (event.data.type === "done") {
-              sawDone = true;
-              break;
-            }
-            if (event.data.type === "error") {
-              sawError = true;
-            }
-          }
-        } finally {
-          streamSettled = true;
-        }
-      })().catch(() => {})
-    : Promise.resolve();
+  signal.addEventListener("abort", closeOnAbort, { once: true });
+  // Sends until the client is behind, and answers the frame that found no room.
+  const relay = async (
+    reader: NonNullable<typeof messages>,
+  ): Promise<{ seq: number; bytes: number } | null> => {
+    for await (const natsMessage of reader) {
+      if (signal.aborted) break;
+      const { seq, data } = natsMessage;
+      const event = decodeNatsStreamEvent(data);
+      const wanted = event?.headers.eventId === execution.eventId;
+      const buffered = socket.getBufferedAmount();
+      if (wanted && buffered > 0 && buffered + data.length > maxBuffered)
+        return { seq: seq, bytes: data.length };
+      lastConsumedSequence = Math.max(lastConsumedSequence, seq);
+      if (!event || !wanted) continue;
+      lastFrameAt = Date.now();
+      pollGapMs = STATUS_POLL_INTERVAL_MS;
+      nextPollAt = 0;
+      if (typeof event.data.type === "string") {
+        sendAgentTest(socket, {
+          type: "output",
+          eventId: execution.eventId,
+          cursor: formatCursor(
+            execution.snapshot.generation,
+            seq,
+            execution.eventKey,
+          ),
+          replay: execution.isReplay(seq),
+          data: event.data as WebSocketServerMessage,
+        });
+      }
+      if (event.data.type === "done") {
+        sawDone = true;
+        break;
+      }
+      if (event.data.type === "error") {
+        sawError = true;
+      }
+    }
+
+    return null;
+  };
+  // A NATS reader queues without a limit, so none stays open while the client is behind.
+  const stream = (async (): Promise<void> => {
+    while (messages) {
+      const unsent = await relay(messages);
+      if (!unsent) return;
+      await waitForReader(
+        socket,
+        signal,
+        unsent.bytes,
+        maxBuffered / 2,
+        (): void => {
+          readerWaits += 1;
+        },
+      );
+      if (signal.aborted || !following) return;
+      messages = await readConversationStream({
+        connection: execution.connection,
+        ...execution.scope,
+        startSequence: unsent.seq,
+      }).catch(() => null);
+      const retained =
+        messages &&
+        (await retainedMessageSubject(execution.connection, unsent.seq));
+      if (retained && following && !signal.aborted) continue;
+      await messages?.close();
+      // The frame aged out while the client was behind: cut it off, never skip output silently.
+      if (!retained && !signal.aborted) socket.terminate();
+
+      return;
+    }
+  })()
+    .catch(() => {})
+    .finally((): void => {
+      streamSettled = true;
+    });
 
   const seed = execution.seedStatus;
   let terminal =
@@ -497,6 +530,8 @@ async function followExecution(
       const fingerprint = statusFingerprint(status);
       if (fingerprint !== previous) {
         previous = fingerprint;
+        await waitForReader(socket, signal, 0, maxBuffered);
+        if (signal.aborted) break;
         sendAgentTest(socket, {
           type: "status",
           requestId: execution.statusRequestId,
@@ -536,13 +571,14 @@ async function followExecution(
       } while (readerWaits > waited);
     }
   } finally {
-    if (messages) {
-      signal.removeEventListener("abort", closeOnAbort);
-      await messages.close().catch(() => {});
-    }
+    following = false;
+    signal.removeEventListener("abort", closeOnAbort);
+    await messages?.close().catch(() => {});
     await stream;
   }
   if (signal.aborted || sawDone || sawError || !terminal) return;
+  await waitForReader(socket, signal, 0, maxBuffered);
+  if (signal.aborted) return;
 
   sendTerminalFrame(
     socket,
@@ -830,6 +866,7 @@ async function attachCoreStream(
       snapshot,
       replayFrom,
       eventKey,
+      limits.backpressureBytes,
     );
   } catch (error) {
     if (!abort.signal.aborted)
@@ -849,6 +886,7 @@ async function followAttachedExecution(
   snapshot: ReplaySnapshot,
   replayFrom: number | null,
   eventKey: string,
+  backpressureBytes: number,
 ): Promise<void> {
   const buffered = snapshot.bufferedCount > 0;
   let startSequence: number | undefined = snapshot.lastSequence + 1;
@@ -862,6 +900,7 @@ async function followAttachedExecution(
   }
 
   await followExecution(socket, active.abort.signal, {
+    backpressureBytes: backpressureBytes,
     connection: connection,
     scope: {
       accountId: socket.data.accountId,
@@ -1011,23 +1050,25 @@ function sendAgentTest(
   socket.send(JSON.stringify(payload), socket.data.compress);
 }
 
-// Holds the relay until the socket drained: a replay outruns a slow link, and Bun closes a socket
-// past its backpressure limit. A reader that takes nothing for REPLAY_STALL_MS is cut off.
+// Until the socket is empty or has room for `bytes`. A reader that takes nothing for READER_STALL_MS is cut
+// off; one that is only slow stays, since nothing queues for it meanwhile.
 async function waitForReader(
   socket: Bun.ServerWebSocket<AgentTestGatewayData>,
   signal: AbortSignal,
-  onWait: () => void,
+  bytes: number,
+  maxBuffered: number,
+  onWait: () => void = (): void => {},
 ): Promise<void> {
   let buffered = socket.getBufferedAmount();
   let drainedAt = Date.now();
-  while (!signal.aborted && buffered > REPLAY_BUFFERED_BYTES) {
-    if (Date.now() - drainedAt > REPLAY_STALL_MS) {
+  while (!signal.aborted && buffered > 0 && buffered + bytes > maxBuffered) {
+    if (Date.now() - drainedAt > READER_STALL_MS) {
       socket.terminate();
 
       return;
     }
     onWait();
-    await Bun.sleep(REPLAY_WAIT_MS);
+    await Bun.sleep(READER_WAIT_MS);
     const left = socket.getBufferedAmount();
     if (left < buffered) drainedAt = Date.now();
     buffered = left;
