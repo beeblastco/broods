@@ -2476,17 +2476,27 @@ async function syncDev(
     token: auth.token,
   });
 
+  const { project, stage } = compiled.manifest;
+  const [refs, first] = await Promise.all([
+    inspectEnvRefs(client, compiled.manifest),
+    client.getManifest(project, stage),
+  ]);
   // The sync rejects unresolved env refs, so .env.local values go up first.
   const pushed = await pushLocalEnvVars(
     client,
     compiled.manifest,
-    await askForUnresolvedEnv(await inspectEnvRefs(client, compiled.manifest)),
+    await askForUnresolvedEnv(refs),
   );
   if (pushed.length > 0) printEnvSync(pushed);
 
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await syncDevOnce(client, compiled);
+      const remote =
+        attempt === 1 && pushed.length === 0
+          ? first
+          : await client.getManifest(project, stage);
+
+      return await syncDevOnce(client, compiled, remote);
     } catch (error) {
       if (
         !(error instanceof ManifestConflictError) ||
@@ -2501,9 +2511,9 @@ async function syncDev(
 async function syncDevOnce(
   client: BroodsSyncClient,
   compiled: Awaited<ReturnType<typeof compileProject>>,
+  remote: RemoteManifestResponse | null,
 ): Promise<RemoteManifestResponse> {
   const { manifest, resourceAliases, channels } = compiled;
-  const remote = await client.getManifest(manifest.project, manifest.stage);
   const diff = diffManifests(manifest, remote?.manifest ?? null);
   printDiffEntries(
     diff.filter((entry): boolean => entry.operation !== "delete"),
