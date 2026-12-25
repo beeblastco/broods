@@ -168,11 +168,7 @@ private def delegatedChain (args : Json) : Json :=
   if !truth chain then .null else .arr ((items chain ++ [obj [("kind", .str "agent"), ("agentId", field principal "agentId")]]).toArray)
 private def deletePlatformPrefix (call : Json) : Prog Json := do
   let bucket ← Prog.effect "optionalEnv" [Twin.callArg call 0]
-  if !truth bucket then
-    let _ ← Prog.effect "logWarn"
-      [.str "Account files skipped: bucket is not set",
-       obj [("bucket", Twin.callArg call 0), ("prefix", Twin.callArg call 1)]]
-    return toJson (0 : Nat)
+  if !truth bucket then return toJson (0 : Nat)
   Prog.effect "deleteS3Prefix" [bucket, Twin.callArg call 1]
 private def deleteAccountAttachments (call : Json) : Prog Json := do
   let pre ← Prog.effect "attachmentStorePrefix" [Twin.callArg call 0]
