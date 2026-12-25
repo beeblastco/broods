@@ -15,8 +15,10 @@ export const cron = defineAgent({
   publicAccess: true,
 });
 
+// Paused, so a deployed demo spends nothing. Set it to "active" to run every day at 09:00.
 export const dailyCron = defineCron({
   name: "daily-cron",
+  status: "paused",
   agent: cron,
   input: "Say hello and the current time.",
   scheduleExpression: "cron(0 9 * * ? *)",

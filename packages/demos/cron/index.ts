@@ -11,7 +11,10 @@ const [previous] = await account.listCronRuns(cronId, { limit: 1 });
 await account.runCron(cronId);
 
 let run = previous;
+const deadline = Date.now() + 120_000;
 while (!run || run.runId === previous?.runId || run.status === "started") {
+  if (Date.now() > deadline)
+    throw new Error("The run did not finish within two minutes");
   await Bun.sleep(1_000);
   [run] = await account.listCronRuns(cronId, { limit: 1 });
 }
