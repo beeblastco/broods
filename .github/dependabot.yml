@@ -118,10 +118,6 @@ updates:
       # its ws dependency does not start in the compiled Bun binary. Lift once it runs in a sandbox.
       - dependency-name: "@ai-sdk/harness-opencode"
         update-types: ["version-update:semver-major"]
-      # From 2.15 create() can throw after the sandbox exists, which leaks it. Moves from 2.13.0 to
-      # latest in one step, once daytona-executor.ts deletes that sandbox.
-      - dependency-name: "@daytona/sdk"
-        versions: [">2.13.0"]
       # rollup-plugin-dts takes rollup up to 4. Lift once its peer range accepts 5.
       - dependency-name: rollup
         update-types: ["version-update:semver-major"]

@@ -72,7 +72,7 @@
     "@chat-adapter/telegram": "^4.44.0",
     "@chat-adapter/twilio": "^4.44.0",
     "@chat-adapter/whatsapp": "^4.44.0",
-    "@daytona/sdk": "^2.13.0",
+    "@daytona/sdk": "^2.19.0",
     "@earendil-works/pi-ai": "^1.11.0",
     "@earendil-works/pi-coding-agent": "^1.11.0",
     "@linear/sdk": "^104.3.0",
