@@ -8,7 +8,7 @@ import { printError } from "./output.ts";
 const SYNC_DEBOUNCE_MS = 150;
 
 // `everyFile`: a sync uploads skill files and imports of any extension, not only `.ts`/`.md`.
-// Dot files such as `.DS_Store` are not source: a skill upload skips them too.
+// Finder's `.DS_Store` is not source. Other dot files are: agent code can read one.
 export async function collectSourceFiles(
   dir: string,
   files: string[],
@@ -29,7 +29,7 @@ export async function collectSourceFiles(
     }
     if (
       entry.isFile() &&
-      ((everyFile && !entry.name.startsWith(".")) ||
+      ((everyFile && entry.name !== ".DS_Store") ||
         entry.name.endsWith(".ts") ||
         entry.name.endsWith(".md"))
     )

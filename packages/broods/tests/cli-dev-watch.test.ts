@@ -63,7 +63,7 @@ test("an edit to a skill script syncs, not only .ts and .md edits", async (): Pr
   }
 });
 
-test("a dot file the system writes next to a skill does not sync", async (): Promise<void> => {
+test("a .DS_Store does not sync, a dot file agent code can read does", async (): Promise<void> => {
   const root = await mkdtemp(join(tmpdir(), "broods-dev-watch-"));
   await mkdir(join(root, "skills", "s"), { recursive: true });
   await writeFile(join(root, "skills", "s", "SKILL.md"), "# s\n");
@@ -78,6 +78,11 @@ test("a dot file the system writes next to a skill does not sync", async (): Pro
     await Bun.sleep(SETTLE_MS);
 
     expect(syncs - before).toBe(0);
+
+    await writeFile(join(root, ".prompt.txt"), "v2");
+    await Bun.sleep(SETTLE_MS);
+
+    expect(syncs - before).toBe(1);
   } finally {
     watcher.close();
     await rm(root, { recursive: true, force: true });
