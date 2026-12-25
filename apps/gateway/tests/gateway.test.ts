@@ -925,6 +925,26 @@ test("backs off status polls while an attached run stays quiet", async () => {
   }
 }, 10_000);
 
+test("an attach replay waits for a slow reader, past the tail wait", async (): Promise<void> => {
+  const { frames, peakBuffered, terminated } = await replayTo({
+    bytesPerSecond: 50_000,
+  });
+
+  expect(frames.map((frame): unknown => frame.type)).toEqual([
+    "attached",
+    ...Array.from({ length: 21 }, (): string => "output"),
+  ]);
+  expect(peakBuffered).toBeLessThan(400_000);
+  expect(terminated).toBe(false);
+});
+
+test("an attach replay cuts off a reader that takes nothing", async (): Promise<void> => {
+  const { peakBuffered, terminated } = await replayTo({ bytesPerSecond: 0 });
+
+  expect(terminated).toBe(true);
+  expect(peakBuffered).toBeLessThan(400_000);
+});
+
 test("does not duplicate a streamed error when durable failure arrives without done", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
@@ -3703,9 +3723,113 @@ function gatewaySocket(
     send: (value: string) =>
       sent.push(JSON.parse(value) as Record<string, unknown>),
     close: () => {},
+    getBufferedAmount: () => 0,
   } as unknown as Bun.ServerWebSocket<
     import("../src/agent.ts").AgentTestGatewayData
   >;
+}
+
+// Attaches to a finished run with 2 MB of frames retained, over a link of the given speed.
+async function replayTo(link: { bytesPerSecond: number }): Promise<{
+  frames: Array<Record<string, unknown>>;
+  peakBuffered: number;
+  terminated: boolean;
+}> {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const frames: Array<Record<string, unknown>> = [];
+  let buffered = 0;
+  let peakBuffered = 0;
+  let readAt = Date.now();
+  let terminated = false;
+  const socket = Object.assign(gatewaySocket(frames), {
+    getBufferedAmount: (): number => {
+      const read = ((Date.now() - readAt) / 1000) * link.bytesPerSecond;
+      readAt = Date.now();
+      buffered = Math.max(0, buffered - read);
+
+      return buffered;
+    },
+    send: (value: string): void => {
+      frames.push(JSON.parse(value) as Record<string, unknown>);
+      buffered += value.length;
+      peakBuffered = Math.max(peakBuffered, buffered);
+    },
+    terminate: (): void => {
+      terminated = true;
+      stopActiveRun(socket);
+    },
+  });
+  let closed = false;
+  const connection = zeroBufferConnection(
+    async () => ({
+      [Symbol.asyncIterator]: async function* () {
+        for (let seq = 1; seq <= 21 && !closed; seq += 1) {
+          const data =
+            seq === 21
+              ? { type: "done" }
+              : { type: "text-delta", text: "x".repeat(100_000) };
+          yield {
+            seq: seq,
+            data: new TextEncoder().encode(
+              JSON.stringify({
+                type: "stream",
+                headers: { eventId: "child-task" },
+                data: data,
+              }),
+            ),
+          };
+        }
+      },
+      close: async (): Promise<void> => {
+        closed = true;
+      },
+    }),
+    undefined,
+    { bufferedCount: 21, firstSequence: 1, lastSequence: 21 },
+  );
+  globalThis.fetch = (async (): Promise<Response> =>
+    Response.json({
+      eventId: "child-task",
+      agentId: "agent_child",
+      conversationKey: "child-conversation",
+      status: "completed",
+    })) as unknown as typeof fetch;
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "attach",
+        requestId: "attach-slow",
+        agentId: "agent_child",
+        conversationKey: "child-conversation",
+        eventId: "child-task",
+        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      async (): Promise<never> => connection as never,
+    );
+    await waitForCondition(
+      (): boolean =>
+        terminated ||
+        frames.some(
+          (frame): boolean =>
+            (frame.data as { type?: string } | undefined)?.type === "done" ||
+            frame.type === "done",
+        ),
+      10_000,
+      (): string => `the replay to end, saw ${frames.length} frames`,
+    );
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
+
+  return {
+    frames: frames,
+    peakBuffered: peakBuffered,
+    terminated: terminated,
+  };
 }
 
 // A runtime key of stage development: agent_public runs, agent_private is refused.

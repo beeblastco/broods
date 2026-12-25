@@ -440,7 +440,7 @@ sequenceDiagram
 ## WebSocket and JetStream contract
 
 - Subject: `<env>.v1.<accountId>.<agentId>.ws.response.<convToken>`, `<env>` the deployment's `DEPLOYMENT_ENVIRONMENT` and `convToken` the `base64url` public conversation key. One publish per frame, no per-frame ack, so replay is best effort.
-- `Nats-Msg-Id` (`eventId:sequence`) and a 2 minute duplicate window collapse retries.
+- Frames carry no `Nats-Msg-Id`. A background job's answer streams under its run's event id, so the duplicate window would drop it.
 - Cursors are opaque, bound to one event, and exclusive. A cursor the stream can no longer serve gets `replay_unavailable` and the durable status.
 - Convex ingress status is the truth for acceptance and terminal state. JetStream only carries output.
 - A frame over the server's `max_payload` goes out with `truncated: true`, `originalBytes` and no payload, so `done` still ends the stream.

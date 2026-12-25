@@ -117,6 +117,9 @@ const STATUS_POLL_MAX_INTERVAL_MS = 5_000;
 // A control has no frames to reset its backoff, so it caps lower.
 const CONTROL_POLL_MAX_INTERVAL_MS = 2_000;
 const STATUS_QUIET_MS = 3_000;
+const REPLAY_BUFFERED_BYTES = 256 * 1024;
+const REPLAY_WAIT_MS = 20;
+const REPLAY_STALL_MS = 30_000;
 const NATS_TAIL_GRACE_POLLS = 4;
 const NATS_TAIL_MAX_WAIT_MS = 10_000;
 
@@ -414,6 +417,7 @@ async function followExecution(
   let lastConsumedSequence = execution.initialConsumedSequence;
   let sawDone = false;
   let sawError = false;
+  let readerWaits = 0;
   let lastFrameAt = 0;
   let pollGapMs = STATUS_POLL_INTERVAL_MS;
   let nextPollAt = 0;
@@ -449,6 +453,9 @@ async function followExecution(
                 ),
                 replay: execution.isReplay(natsMessage.seq),
                 data: event.data as WebSocketServerMessage,
+              });
+              await waitForReader(socket, signal, (): void => {
+                readerWaits += 1;
               });
             }
             if (event.data.type === "done") {
@@ -513,15 +520,20 @@ async function followExecution(
       }
     }
     if (terminal && !sawDone && messages) {
-      await waitForNatsTail({
-        connection: execution.connection,
-        ...execution.scope,
-        initialBoundary: execution.snapshot.lastSequence,
-        lastConsumedSequence: () => lastConsumedSequence,
-        sawDone: () => sawDone,
-        signal: signal,
-        streamSettled: () => streamSettled,
-      });
+      let waited: number;
+      // Again while the relay waits on a slow reader: its replay may outlast one tail wait.
+      do {
+        waited = readerWaits;
+        await waitForNatsTail({
+          connection: execution.connection,
+          ...execution.scope,
+          initialBoundary: execution.snapshot.lastSequence,
+          lastConsumedSequence: () => lastConsumedSequence,
+          sawDone: () => sawDone,
+          signal: signal,
+          streamSettled: () => streamSettled,
+        });
+      } while (readerWaits > waited);
     }
   } finally {
     if (messages) {
@@ -997,6 +1009,29 @@ function sendAgentTest(
   payload: WebSocketServerMessage,
 ): void {
   socket.send(JSON.stringify(payload), socket.data.compress);
+}
+
+// Holds the relay until the socket drained: a replay outruns a slow link, and Bun closes a socket
+// past its backpressure limit. A reader that takes nothing for REPLAY_STALL_MS is cut off.
+async function waitForReader(
+  socket: Bun.ServerWebSocket<AgentTestGatewayData>,
+  signal: AbortSignal,
+  onWait: () => void,
+): Promise<void> {
+  let buffered = socket.getBufferedAmount();
+  let drainedAt = Date.now();
+  while (!signal.aborted && buffered > REPLAY_BUFFERED_BYTES) {
+    if (Date.now() - drainedAt > REPLAY_STALL_MS) {
+      socket.terminate();
+
+      return;
+    }
+    onWait();
+    await Bun.sleep(REPLAY_WAIT_MS);
+    const left = socket.getBufferedAmount();
+    if (left < buffered) drainedAt = Date.now();
+    buffered = left;
+  }
 }
 
 function sendTerminalFrame(

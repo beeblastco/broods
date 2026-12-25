@@ -90,6 +90,7 @@ function makeSocket(): { socket: AgentSocket; frames: Frame[] } {
       return text.length;
     },
     close: (): void => {},
+    getBufferedAmount: (): number => 0,
   } as unknown as AgentSocket;
   sockets.push(socket);
 
