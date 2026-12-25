@@ -54,11 +54,17 @@ Options:
 
 ${GLOBAL_OPTIONS}`;
 
+// The verb itself included; every other verb takes one sandbox.
+const ARGUMENT_COUNTS = new Map<string | undefined, number>([
+  ["list", 1],
+  ["snapshot", 3],
+]);
+
 export async function sandboxCommand(args: string[]): Promise<void> {
   // Throws on a bad --output before any verb changes something.
   wantsJson(args);
   const [verb, needle, name] = positionalArgs(args);
-  refuseExtraArgs(args, verb === "snapshot" ? 3 : 2);
+  refuseExtraArgs(args, ARGUMENT_COUNTS.get(verb) ?? 2);
   if (verb === undefined) {
     console.log(SANDBOX_HELP);
 

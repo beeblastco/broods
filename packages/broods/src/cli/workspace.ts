@@ -112,19 +112,29 @@ Options:
 
 ${GLOBAL_OPTIONS}`;
 
-const ONE_NAME_VERBS = new Set<string | undefined>([
-  "create",
-  "delete",
-  "get",
-  "relist",
-  "undelete",
+// The verb itself included; every other verb takes one workspace.
+const ARGUMENT_COUNTS = new Map<string | undefined, number>([
+  ["append", 4],
+  ["cat", 3],
+  ["checkpoint", 4],
+  ["fork", 4],
+  ["link", 3],
+  ["list", 1],
+  ["ls", 3],
+  ["mount", 3],
+  ["mv", 4],
+  ["put", 4],
+  ["rm", Infinity],
+  ["token", 4],
+  ["trash", 1],
+  ["upload-link", 3],
 ]);
 
 export async function workspaceCommand(args: string[]): Promise<void> {
   // Throws on a bad --output before any verb changes something.
   wantsJson(args);
   const [verb, needle, ...rest] = positionalArgs(args);
-  if (ONE_NAME_VERBS.has(verb)) refuseExtraArgs(args, 2);
+  refuseExtraArgs(args, ARGUMENT_COUNTS.get(verb) ?? 2);
   switch (verb) {
     case "checkpoint":
       return await checkpointCommand(args);
@@ -233,7 +243,7 @@ async function catFile(
 
 async function checkpointCommand(args: string[]): Promise<void> {
   const [, subcommand, needle, name] = positionalArgs(args);
-  refuseExtraArgs(args, 4);
+  if (subcommand === "list" || subcommand === "ls") refuseExtraArgs(args, 3);
   if (!subcommand) {
     console.log(WORKSPACE_HELP);
 
@@ -394,7 +404,6 @@ async function findWorkspaceId(
 
 async function forkCommand(args: string[]): Promise<void> {
   const [, needle, checkpoint, name] = positionalArgs(args);
-  refuseExtraArgs(args, 4);
   if (!needle || !checkpoint)
     throw new Error(`Missing workspace or checkpoint.\n\n${WORKSPACE_HELP}`);
   const client = await accountClient(args);
@@ -647,7 +656,7 @@ async function putFile(
 
 async function tokenCommand(args: string[]): Promise<void> {
   const [, action, needle, tokenId] = positionalArgs(args);
-  refuseExtraArgs(args, 4);
+  if (action === "create" || action === "list") refuseExtraArgs(args, 3);
   if (!needle) throw new Error(`Missing workspace.\n\n${WORKSPACE_HELP}`);
   const client = await accountClient(args);
   const workspaceId = await findWorkspaceId(client, needle);
