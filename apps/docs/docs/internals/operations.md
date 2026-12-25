@@ -241,6 +241,7 @@ stateDiagram-v2
 ```
 
 - Discord resets a token after 1000 IDENTIFYs in 24 hours. `DISCORD_IDENTIFY_LIMIT` (default 500) parks the socket first. The counter is in memory, so a crash loop defeats it.
+- The backoff starts over only after a connection outlasts `DISCORD_BACKOFF_CEILING_MS`. After nine failed dials, about 8 minutes by default, the forwarder drops the session and identifies on Discord's main gateway.
 - A RESUME spends no IDENTIFY and only dials a host under `.discord.gg`, so the bot token cannot be sent elsewhere.
 - Events go out as `GATEWAY_MESSAGE_CREATE` with a credential derived from the bot token (`discordForwarderToken` in `apps/core/src/shared/discord-wire.ts`) in `x-discord-gateway-token`, plus `thread` for a message in a thread. The bot token itself never crosses the edge, and core refuses it there.
 

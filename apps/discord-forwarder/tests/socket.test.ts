@@ -6,7 +6,7 @@ import { GatewaySocket } from "../src/socket.ts";
 
 const CONFIG: ForwarderConfig = {
   backoffCeilingMs: 300_000,
-  identifyLimit: 10,
+  identifyLimit: 500,
   planes: [],
   port: 3000,
 };
@@ -127,7 +127,74 @@ describe("gateway socket", (): void => {
     expect(second.sent[0]!.op).toBe(GatewayOpcode.Identify);
     gateway.stop();
   });
+
+  it("keeps the socket when Discord asks for a beat just before our own", (): void => {
+    const { gateway, first } = readySocket();
+    jest.advanceTimersByTime(HEARTBEAT_INTERVAL_MS * 0.5 - 10);
+
+    first.receive({ op: GatewayOpcode.Heartbeat });
+    jest.advanceTimersByTime(10);
+
+    expect(first.closeCode).toBeNull();
+    gateway.stop();
+  });
+
+  it("keeps backing off while sockets close soon after READY", (): void => {
+    const { gateway } = readySocket();
+
+    for (let second = 0; second < 600; second += 1) {
+      const socket = FakeWebSocket.opened.at(-1)!;
+      if (gateway.state === "connecting") sendReady(socket);
+      if (gateway.state === "ready") close(socket, 4009);
+      jest.advanceTimersByTime(1_000);
+    }
+
+    expect(FakeWebSocket.opened.length).toBeLessThanOrEqual(11);
+    gateway.stop();
+  });
+
+  it("starts the backoff over after a connection that lasted", (): void => {
+    const { gateway, first } = readySocket();
+    close(first, 4009);
+    jest.advanceTimersByTime(1_000);
+    const second = FakeWebSocket.opened[1]!;
+    sendReady(second);
+
+    for (let beat = 0; beat < 10; beat += 1) {
+      second.receive({ op: GatewayOpcode.HeartbeatAck });
+      jest.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
+    }
+    close(second, 1006);
+    jest.advanceTimersByTime(1_000);
+
+    expect(FakeWebSocket.opened).toHaveLength(3);
+    gateway.stop();
+  });
+
+  it("resumes through a short outage, then leaves a dead resume host", (): void => {
+    const { gateway, first } = readySocket();
+    close(first, 1006);
+
+    const dialAfter = (seconds: number): string => {
+      for (let second = 0; second < seconds; second += 1) {
+        jest.advanceTimersByTime(1_000);
+        if (gateway.state === "connecting") {
+          close(FakeWebSocket.opened.at(-1)!, 1006);
+        }
+      }
+
+      return FakeWebSocket.opened.at(-1)!.url;
+    };
+
+    expect(dialAfter(120)).toStartWith("wss://gateway-us-east1-b.discord.gg");
+    expect(dialAfter(900)).toStartWith("wss://gateway.discord.gg");
+    gateway.stop();
+  });
 });
+
+function close(socket: FakeWebSocket, code: number): void {
+  socket.dispatchEvent(new CloseEvent("close", { code: code }));
+}
 
 function readySocket(): { gateway: GatewaySocket; first: FakeWebSocket } {
   const gateway = new GatewaySocket({
@@ -138,11 +205,17 @@ function readySocket(): { gateway: GatewaySocket; first: FakeWebSocket } {
   });
   gateway.start();
   const first = FakeWebSocket.opened[0]!;
-  first.receive({
+  sendReady(first);
+
+  return { gateway: gateway, first: first };
+}
+
+function sendReady(socket: FakeWebSocket): void {
+  socket.receive({
     op: GatewayOpcode.Hello,
     d: { heartbeat_interval: HEARTBEAT_INTERVAL_MS },
   });
-  first.receive({
+  socket.receive({
     op: GatewayOpcode.Dispatch,
     s: 1,
     t: "READY",
@@ -152,6 +225,4 @@ function readySocket(): { gateway: GatewaySocket; first: FakeWebSocket } {
       user: { id: "bot-1", username: "bot" },
     },
   });
-
-  return { gateway: gateway, first: first };
 }
