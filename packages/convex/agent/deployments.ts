@@ -4,17 +4,13 @@ import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
-  internalQuery,
   mutation,
   query,
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
 import { authKit, type AuthUser, deriveName } from "../auth";
-import {
-  agentDeploymentScopeValidator,
-  runtimeCredential,
-} from "../runtimeLookups";
+import { runtimeCredential } from "../runtimeLookups";
 import { accountCipher, accountCipherForWrite } from "../model/accountKeys";
 import {
   auditDetailsJson,
@@ -116,46 +112,6 @@ export const ensureForStage = mutation({
     if (!result) throw new Error(PROVISION_ACCOUNT_FIRST);
 
     return toEnsureReturn(result);
-  },
-});
-
-export const getByAgentId = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    agentId: v.string(),
-  },
-  returns: v.union(agentDeploymentScopeValidator, v.null()),
-  handler: async (ctx, args) => {
-    const runtimeAgentId = ctx.db.normalizeId("agents", args.agentId);
-    if (!runtimeAgentId) return null;
-    const runtimeAgent = await ctx.db.get(runtimeAgentId);
-    if (!runtimeAgent || runtimeAgent.accountId !== args.accountId) return null;
-
-    const config = await ctx.db
-      .query("agentConfigs")
-      .withIndex("by_agentId", (q) => q.eq("agentId", args.agentId))
-      .unique();
-    if (!config) return null;
-
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_projectId_and_stageId_and_status", (q) =>
-        q
-          .eq("projectId", config.projectId)
-          .eq("stageId", config.stageId)
-          .eq("status", "active"),
-      )
-      .unique();
-    if (!deployment || deployment.accountId !== args.accountId) return null;
-
-    return {
-      accountId: deployment.accountId,
-      projectId: deployment.projectId,
-      stageId: deployment.stageId,
-      endpointId: deployment.endpointId,
-      projectSlug: deployment.projectSlug,
-      stageSlug: deployment.stageSlug,
-    };
   },
 });
 

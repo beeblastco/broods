@@ -16,7 +16,7 @@ description: Where to get help with Broods and how fast to expect an answer.
 | Area                           | Read first                                                       | Include when you ask                                 |
 | ------------------------------ | ---------------------------------------------------------------- | ---------------------------------------------------- |
 | Agents, models and runs        | [Agents](/guides/agents)                                         | Agent name, stage, the time of the run               |
-| Tools and MCP servers          | [Tools](/guides/tools)                                           | The tool name and the error from the Traces tab      |
+| Tools and MCP servers          | [Tools](/guides/tools)                                           | The tool name and the error from the Tracing tab     |
 | Sandboxes and workspaces       | [Sandboxes](/guides/sandboxes), [Workspaces](/guides/workspaces) | The sandbox provider and the instance id             |
 | Channels                       | [Channels](/channels)                                            | The channel type and when the message was sent       |
 | CLI, SDK and deploying         | [CLI reference](/reference/cli), [Deploying](/guides/deploying)  | `broods --version` and the full command output       |
@@ -28,7 +28,7 @@ description: Where to get help with Broods and how fast to expect an answer.
 ## Before you ask
 
 - The [quickstart](/quickstart) answers most first-day questions.
-- `broods logs --stage <stage>` and the Traces tab in the dashboard show what an agent did and why a run failed.
+- `broods logs --stage <stage>` and the Tracing tab in the dashboard show what an agent did and why a run failed.
 - Never paste account keys, project keys, runtime keys or other API keys.
 
 ## Status

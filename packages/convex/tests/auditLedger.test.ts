@@ -56,7 +56,6 @@ describe("chain", () => {
     const t = ledgerTest();
     const accountId = await seedAccount(t);
     const usage = {
-      accountId: accountId,
       endpointId: "ep-1",
       agentId: "agent-1",
       principalChain: [{ kind: "api" as const, keyKind: "account" as const }],
@@ -81,9 +80,15 @@ describe("chain", () => {
       toolCallCount: 1,
       inputPreview: "rm -rf /",
     };
-    await t.mutation(internal.usage.recordTaskUsage, usage);
+    await t.mutation(internal.usage.recordTaskUsageBatch, {
+      accountId: accountId,
+      items: [usage],
+    });
     // A retried write is deduplicated by taskId and appends nothing.
-    await t.mutation(internal.usage.recordTaskUsage, usage);
+    await t.mutation(internal.usage.recordTaskUsageBatch, {
+      accountId: accountId,
+      items: [usage],
+    });
 
     const rows = await allRows(t, accountId);
     expect(rows).toHaveLength(1);
