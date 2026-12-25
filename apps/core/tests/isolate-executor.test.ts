@@ -476,6 +476,41 @@ describe("streamIsolatePayload cross-process abort", () => {
     expect(outputs).toEqual([{ aborted: true }]);
   });
 
+  it("fails only the call when the runner dies before it reads the request", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "broods-runner-stub-"));
+    created.push(dir);
+    const stubPath = join(dir, "stub-runner.mjs");
+    await writeFile(stubPath, "setTimeout(() => {}, 5000);", "utf8");
+    process.env.ISOLATE_POOL = "0";
+    process.env.ISOLATE_RUNNER_PATH = stubPath;
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown): void => void uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
+
+    const { streamIsolatePayload } =
+      await import("../src/harness/isolate/executor.ts");
+    const bundle = "x".repeat(1024 * 1024);
+    try {
+      await expect(
+        streamIsolatePayload(
+          "acct_test",
+          {
+            bundleSourceB64: Buffer.from(bundle).toString("base64"),
+            expectedSha256: sha256(bundle),
+            toolName: "stub",
+            input: {},
+            config: {},
+          },
+          { abortSignal: AbortSignal.abort() },
+        ).next(),
+      ).rejects.toThrow("isolate runner did not return a result");
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+
+    expect(uncaught).toEqual([]);
+  });
+
   it("forwards the abortSignal on the pooled path too", async () => {
     const dir = await mkdtemp(join(tmpdir(), "broods-pool-stub-"));
     created.push(dir);
