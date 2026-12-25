@@ -150,7 +150,7 @@ describe("assertOneDirectPayloadShape", (): void => {
     });
 
     expect(message(answer)).toBe(
-      "Request body cannot combine continue with system or model overrides",
+      "Request body cannot combine continue or answers with system, model or tool overrides",
     );
   });
 
