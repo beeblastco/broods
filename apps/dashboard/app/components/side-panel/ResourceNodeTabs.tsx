@@ -8,6 +8,7 @@ import {
   SNAPSHOT_SANDBOX_PROVIDERS,
   type SandboxImage,
 } from "@broods/convex/model/sandboxRules";
+import { RETIRED_DISK_STORAGE } from "@broods/convex/model/sandboxProviders";
 import { isWorkspaceIsolation } from "@broods/convex/model/workspaceIsolation";
 import {
   CodeSetLock,
@@ -438,9 +439,15 @@ export function WorkspaceResourceDetailsTab({
             </SelectContent>
           </Select>
         </div>
+        {provider === "disk" && (
+          <p className="text-sm text-warning">
+            Storage provider {RETIRED_DISK_STORAGE}.
+          </p>
+        )}
         <ToggleRow
           label="Bring your own bucket"
           description="Mount your S3 bucket instead of the managed one."
+          disabled={provider === "disk"}
           locked={managedByCode}
           checked={ownBucket}
           onCheckedChange={(own) => {

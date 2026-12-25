@@ -44,6 +44,8 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
     let config := member record "config"
     if member config "isolation" != toJson "conversation" then
       continue
+    if member (member config "storage") "provider" == toJson "disk" then
+      continue
     let base ← Prog.effect "workspaceNamespace" [accountId, member ref "workspaceId"]
     let channelScopeKey ← Prog.effect "channelScopeKeyFromConversation" [conversationKey]
     let scopedKey ← Prog.effect "channelScopeKeyFromConversation"

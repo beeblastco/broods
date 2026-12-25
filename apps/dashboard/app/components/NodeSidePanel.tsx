@@ -65,6 +65,7 @@ import {
   mcpMemberStatus,
   nodeStatus,
   sandboxMemberStatus,
+  workspaceMemberStatus,
   type StatusLabel,
 } from "@/app/lib/memberStatus";
 import { includesSkillRef } from "@/app/lib/skillRefs";
@@ -294,6 +295,10 @@ export const NodeSidePanel = memo(function NodeSidePanel({
       );
     }
 
+    if (nodeType === "workspace") {
+      live = workspaceMemberStatus(undefined, nodeData?.config) ?? undefined;
+    }
+
     return nodeStatus({
       agentReadiness: readiness,
       connectedToAgent: isConnectedToAgent,
@@ -306,6 +311,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     isSkill,
     connectedAgentConfig,
     nodeType,
+    nodeData?.config,
     nodeData?.label,
   ]);
 

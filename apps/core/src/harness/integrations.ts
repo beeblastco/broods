@@ -1788,6 +1788,14 @@ async function cleanupChannelPartitions(options: {
       ref.workspaceId,
     );
     if (record?.config.isolation !== "conversation") continue;
+    const provider: string | undefined = record.config.storage?.provider;
+    if (provider === "disk") {
+      logWarn("Channel cleanup left a retired disk workspace alone", {
+        accountId: options.accountId,
+        workspaceId: ref.workspaceId,
+      });
+      continue;
+    }
 
     const namespace = isolatedWorkspaceNamespace(
       workspaceNamespace(options.accountId, ref.workspaceId),

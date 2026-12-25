@@ -48,6 +48,7 @@ import {
   assertWorkspaceStoreUnchanged,
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
+  type WorkspaceConfig,
 } from "./model/workspaceRules";
 
 const saveLayoutResult = v.object({
@@ -873,8 +874,7 @@ async function materializeWorkspaceNode(
   const { account, projectId, stageId, node, data, name, description } =
     options;
   const { resourceId, changed, now } = options;
-  // Same rules as the config API: a canvas save never stores what it refuses.
-  const config = normalizeWorkspaceConfig(data.config);
+  const storage = asRecord(asRecord(data.config).storage);
   const normalized = resourceId
     ? ctx.db.normalizeId("workspaceConfigs", resourceId)
     : null;
@@ -900,6 +900,13 @@ async function materializeWorkspaceNode(
           )
           .filter((q) => q.eq(q.field("deletedAt"), undefined))
           .first();
+  // Its config stays as stored: a row from before `disk` was removed must not block other cards.
+  const keepsDisk =
+    existing?.accountId === account._id && storage.provider === "disk";
+  // Same rules as the config API: a canvas save never stores what it refuses.
+  const config: WorkspaceConfig = keepsDisk
+    ? existing.config
+    : normalizeWorkspaceConfig(data.config);
   if (existing && existing.accountId === account._id) {
     if (
       existing.managedBy !== "cli" &&
@@ -919,7 +926,14 @@ async function materializeWorkspaceNode(
       });
     }
 
-    return { ...node, data: { ...data, resourceId: existing._id } };
+    return {
+      ...node,
+      data: {
+        ...data,
+        resourceId: existing._id,
+        ...(keepsDisk ? { config: config } : {}),
+      },
+    };
   }
 
   await assertNoAccountScopedResourceConflict(ctx, {

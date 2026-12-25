@@ -275,6 +275,20 @@ describe("channel partition cleanup", (): void => {
     }
   });
 
+  test("a closed issue leaves an old disk workspace and its sandboxes alone", async (): Promise<void> => {
+    const lookups: string[] = [];
+    install(lookups, { provider: "disk" });
+
+    const result = await closeIssue(
+      agentConfig({ by: "conversation", alias: "issue" }),
+    );
+
+    expect(result.status).toBe(200);
+    expect(lookups).toEqual(["ws_conversation", "ws_shared", "ws_missing"]);
+    expect(query).not.toHaveBeenCalled();
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
   test("a shared partition cleans nothing", async (): Promise<void> => {
     const lookups: string[] = [];
     install(lookups);

@@ -205,6 +205,19 @@ describe("workspaceMemberStatus", () => {
   test("a workspace no sandbox mounts has no state", () => {
     expect(workspaceMemberStatus(undefined)).toBeNull();
   });
+
+  test("a workspace on the retired disk storage says so, mounted or not", () => {
+    const config = { storage: { provider: "disk" } };
+    const removed = {
+      color: "bg-warning",
+      label: "Storage removed",
+      level: "warn",
+    };
+    expect(workspaceMemberStatus(undefined, config)).toMatchObject(removed);
+    expect(workspaceMemberStatus({ kind: "readonly" }, config)).toMatchObject(
+      removed,
+    );
+  });
 });
 
 describe("nodeStatus", () => {
