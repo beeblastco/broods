@@ -668,11 +668,10 @@ structure Acquired where
   endpoint : Json
   first : Bool
 
-/-- `release(request)` on the VM this call created, which the store names: it drops the key's
-cached entries and the VM's auth tokens. -/
-private def releaseCreated (request id : Json) : M Unit := do
+/-- `release(request)` on the VM this call created, which the store names: it drops the cached
+entries of the reservation `key` and the VM's auth tokens. -/
+private def releaseCreated (request id : Json) (key : String) : M Unit := do
   let _ ← outcomeOf "this.release" [request]
-  let key := str (orElse (field request "reservationKey") (field request "namespace"))
   calleeWrites do
     cacheDelete .reserved (· != key)
     cacheDelete .refresh (· != key)
@@ -691,7 +690,7 @@ private def prepareWorkspaceMount (cfg request : Json) (acquired : Acquired) (wo
   | .ok _ => pure ()
   | .error error =>
     if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
-    releaseCreated request acquired.id
+    releaseCreated request acquired.id (str key)
     raise error
 
 /-! ## Creating VMs -/
@@ -966,7 +965,7 @@ def acquireHarnessReservation (call : Json) : Prog Json :=
     | .ok value => pure value
     | .error error =>
       if reservation.first && field request "shared" != toJson true then
-        releaseCreated request reservation.id
+        releaseCreated request reservation.id (str (field request "reservationKey"))
       raise error)
 
 /-- `resumeHarnessReservation`. -/

@@ -203,8 +203,10 @@ async function readBody(
   let bytes = 0;
   let checked = false;
   let refused: 408 | 503 | undefined;
+  const late = Promise.withResolvers<false>();
   const deadline = setTimeout((): void => {
     refused = 408;
+    late.resolve(false);
     void reader.cancel();
   }, BODY_READ_DEADLINE_MS);
   try {
@@ -217,7 +219,7 @@ async function readBody(
       if (bytes <= SMALL_BODY_BYTES) continue;
       if (!checked && request.headers.has("authorization")) {
         checked = true;
-        if (await signedInOrFalse(isSignedIn)) {
+        if (await Promise.race([signedInOrFalse(isSignedIn), late.promise])) {
           heldBodyBytes.anonymous -= bytes;
           heldBodyBytes.signedIn += bytes;
           budget = "signedIn";

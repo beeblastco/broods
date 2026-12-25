@@ -281,7 +281,7 @@ def namespaceOfKey (key : String) : String :=
   | config :: before@(_ :: _) =>
     let name := "@".intercalate before.reverse
     if key.startsWith "fs-" && name.length > 3 && !config.isEmpty && !config.contains '/'
-        && !name.contains '\n' && !config.contains '\n'
+        && !name.any (['\n', '\r', '\u2028', '\u2029'].contains ·)
       then name else key
   | _ => key
 

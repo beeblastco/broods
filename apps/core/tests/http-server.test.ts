@@ -413,6 +413,30 @@ describe("createRoute", () => {
     }
   });
 
+  it("refuses a large body whose credential is still being checked at the read deadline", async () => {
+    jest.useFakeTimers();
+    try {
+      const { route, calls } = routeWith({
+        isSignedIn: async () => await new Promise<boolean>(() => {}),
+      });
+      const response = route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: { authorization: SIGNED_IN },
+          body: "x".repeat(1024 * 1024),
+        }),
+        undefined,
+      );
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      jest.advanceTimersByTime(60_000);
+
+      expect((await response).status).toBe(408);
+      expect(calls).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("turns a handler failure into a stamped 500 envelope", async () => {
     const { route } = routeWith({
       harnessHandler: async () => {
