@@ -74,6 +74,23 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       (await text("log.txt")) === "first\nsecond\nthird\n",
     stale,
   );
+  const createOnly = await fetch(
+    `${context.edgeUrl}/v1/workspaces/${workspaceId}/file?path=log.txt`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${context.accountSecret}`,
+        "If-None-Match": "*",
+      },
+      body: "replaced",
+    },
+  );
+  assertStep(
+    "a create-only write answers 400 and changes nothing",
+    createOnly.status === 400 &&
+      (await text("log.txt")) === "first\nsecond\nthird\n",
+    `${createOnly.status} ${await createOnly.text()}`,
+  );
 
   for (const name of ["a", "b", "c", "d", "e"])
     await account.writeWorkspaceFile(workspaceId, `page/${name}.txt`, name);
