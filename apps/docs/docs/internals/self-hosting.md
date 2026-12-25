@@ -266,7 +266,7 @@ Model and tool API keys are never deployment-wide. Accounts set them in agent co
 Generate the file-provider config from the route table: the three upstreams, then the hostnames your dashboard is served from (`*.` for subdomains; default is the broods.app ones and localhost).
 
 ```bash
-bun run --filter @broods/edge generate file \
+bun run --cwd apps/edge generate file \
   http://core:3000 https://your-deployment.convex.site http://gateway:3000 \
   agents.example.com localhost > edge.yaml
 ```
