@@ -93,7 +93,7 @@ Never call `signUserToken` in a browser: the signing secret speaks for every use
 | `accountWebhookUrl(accountId, type)`           | `string`                          | Production webhook URL for a channel type                                    |
 | `stageWebhookUrl(accountId, endpointId, type)` | `string`                          | Webhook URL pinned to one non-production stage                               |
 
-`AsyncAgentRun` has `runId`, `eventId`, `statusUrl`, `conversationKey`, `poll()` and `wait(options)`. `wait` and `waitForAsyncStatus` take `intervalMs`, default 2000, `timeoutMs`, default 180000, and `signal`, and return on `completed`, `failed`, `expired`, `awaiting_approval`, `awaiting_input` or `not_found`.
+`AsyncAgentRun` has `runId`, `eventId`, `statusUrl`, `conversationKey`, `poll()` and `wait(options)`. `wait` and `waitForAsyncStatus` take `intervalMs`, default 2000, `timeoutMs`, default 180000, and `signal`, and return on `completed`, `failed`, `expired`, `awaiting_approval`, `awaiting_input` or `not_found`. The API key only goes to the origin of the client's `baseUrl`: a run is polled there by its run id, and a status URL on another origin throws. When core's public URL differs from your `baseUrl`, pass the run id.
 
 ```ts
 const result = await client.run(api.agents.myAgent, { input: "Hello" });
