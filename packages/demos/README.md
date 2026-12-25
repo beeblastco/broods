@@ -11,7 +11,7 @@ bun run dev
 bun run start
 ```
 
-Each demo depends on `broods` as `file:../../broods`, whose entrypoint is
+Each demo but `harness` depends on `broods` as `file:../../broods`, whose entrypoint is
 `dist/`. Installing before that build produces a linked package with no
 entrypoint and `Cannot find package 'broods'` at runtime. Build first, and
 re-run `bun install` in the demo if you built afterwards.
@@ -64,7 +64,7 @@ to `gateway.broods.app`), so this swaps only the base URL. See
 - `subagent`: dispatch parallel subagents from a parent agent.
 - `agent-hooks`: a code hook that runs in the isolate at `agent.started` and injects a system instruction.
 - `webhook`: deliver agent lifecycle events to your own HTTPS endpoint.
-- `harness-codex`: run an agent on the Codex harness in a persistent sandbox.
+- [`harness`](harness): a coding agent on Claude Code, Codex, OpenCode or Pi that fixes a failing test, remembers it, and takes a correction while it works. It uses the published `broods` package, so the folder runs on its own.
 - `provider-tools`: give an agent the model provider's own tools. Web search and fetch run at the provider, bash and the text editor run on a sandbox.
 - `sandbox-obscura`: browse the web from a lambda sandbox on the Obscura image with the `browse` tool. Exits 1 unless browse answers in markdown and links mode, so it smoke-tests a stage.
 - `channel-discord`, `channel-pancake`, `channel-zalo`: declare provider channels and receive generated webhook URLs.

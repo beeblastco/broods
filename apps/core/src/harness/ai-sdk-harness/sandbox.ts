@@ -1,4 +1,7 @@
-import { createBroodsSandbox } from "@broods/ai-sdk-sandbox";
+import {
+  createBroodsSandbox,
+  type BroodsSandboxProviderOptions,
+} from "@broods/ai-sdk-sandbox";
 import type { SandboxUsage } from "../sandbox/live-status.ts";
 import { createMicrovmHarnessDriver } from "../sandbox/microvm-harness-driver.ts";
 import type { SandboxExecutorConfig } from "../sandbox/types.ts";
@@ -27,6 +30,8 @@ export interface AiSdkHarnessSandbox {
 export interface AiSdkHarnessSandboxOptions {
   bridgePort?: number;
   compute: AiSdkHarnessCompute;
+  /** The adapter speaks harness-v2; its session id then outlives the machine and the adapter. */
+  harnessV2: boolean;
   metadata?: SandboxRunMetadata;
   onUsage?: (usage: SandboxUsage) => void;
   reservationKey: string;
@@ -91,6 +96,7 @@ function createMicrovmHarnessSandbox(
       shared: options.shared,
     }),
     providerId: `broods-microvm-${options.type}`,
+    ...harnessV2Session(options),
   });
 
   return {
@@ -124,6 +130,7 @@ function createWorkdirHarnessSandbox(
       shared: options.shared,
     }),
     providerId: `broods-workdir-${options.type}`,
+    ...harnessV2Session(options),
   });
 
   return {
@@ -131,6 +138,14 @@ function createWorkdirHarnessSandbox(
     reservationKey: reservationKey,
     sandbox: sandbox,
   };
+}
+
+function harnessV2Session(
+  options: AiSdkHarnessSandboxOptions,
+): Pick<BroodsSandboxProviderOptions, "harnessV2"> {
+  return options.harnessV2
+    ? { harnessV2: { sandboxId: options.reservationKey } }
+    : {};
 }
 
 // An adapter version bump reserves a fresh machine.

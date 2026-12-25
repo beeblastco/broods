@@ -150,7 +150,8 @@ export function UsageChart({
             ? "Usage over time. Arrow keys move, Enter shows traces."
             : "Usage over time. Arrow keys move."
         }
-        className={`block w-full text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
+        style={{ "--chart-height": `${height}px` }}
+        className={`block h-(--chart-height) w-full text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft") setHover(Math.max(0, active - 1));
           else if (event.key === "ArrowRight")
@@ -658,11 +659,13 @@ function useElementWidth(
   initial: number,
 ): [number, (el: HTMLElement | null) => (() => void) | undefined] {
   const [width, setWidth] = useState(initial);
-  const measureRef = useCallback(
-    (el: HTMLElement | null) =>
-      el ? observeResize(el, () => setWidth(el.offsetWidth)) : undefined,
-    [],
-  );
+  const measureRef = useCallback((el: HTMLElement | null) => {
+    if (!el) return undefined;
+    // Before the first paint, so no frame shows an empty chart.
+    setWidth(el.offsetWidth);
+
+    return observeResize(el, () => setWidth(el.offsetWidth));
+  }, []);
 
   return [width, measureRef];
 }

@@ -87,6 +87,51 @@ describe("harness shell process", () => {
     expect(sandbox.killed).toBe(true);
   });
 
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "keeps stdin open across writes and ends the command when it closes",
+    async () => {
+      const process = await HarnessShellProcess.start({
+        executor: bash,
+        command: "cat; echo done >&2; exit 7",
+        workingDirectory: "/",
+        stdin: true,
+      });
+      const writer = process.stdin!.getWriter();
+      const sent = [
+        new TextEncoder().encode("first\n"),
+        crypto.getRandomValues(new Uint8Array(CHUNK_BYTES)),
+      ];
+      const collected = Bun.readableStreamToBytes(process.stdout);
+
+      for (const chunk of sent) await writer.write(chunk);
+      await writer.close();
+
+      expect(await process.wait()).toEqual({ exitCode: 7 });
+      expect(Buffer.from(await collected).equals(Buffer.concat(sent))).toBe(
+        true,
+      );
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "fails a write to a command that already exited",
+    async () => {
+      const process = await HarnessShellProcess.start({
+        executor: bash,
+        command: "exit 0",
+        workingDirectory: "/",
+        stdin: true,
+      });
+      await process.wait();
+
+      await expect(
+        process.stdin!.getWriter().write(new Uint8Array(1)),
+      ).rejects.toThrow("write stdin");
+    },
+  );
+
   test("stamps a symlinked file with the size of the file it points to", async () => {
     const dir = await mkdtemp(join(tmpdir(), "harness-shell-"));
     try {

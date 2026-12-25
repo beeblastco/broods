@@ -321,6 +321,7 @@ describe("streamed runs", (): void => {
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     });
+    spyOn(storage.agentDeployments, "getByAgentId").mockResolvedValue(null);
     spyOn(storage.agents, "getById").mockResolvedValue({
       accountId: "acct_1",
       agentId: "agent_1",
@@ -1576,6 +1577,27 @@ describe("streamed runs", (): void => {
         );
       }
 
+      function stubCaptionedPhoto(): ConversationIngressEvent[] {
+        const caption: ConversationIngressEvent[] = [
+          { role: "user", content: "/compact" },
+        ];
+        spyOn(sessions, "ingestChannelAttachments").mockResolvedValue({
+          inbound: { accountId: "acct_1", agentId: "agent_1", bytes: 1e9 },
+          events: caption,
+          turnEvents: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "/compact" },
+                { type: "image", image: "aGk=", mediaType: "image/png" },
+              ],
+            },
+          ],
+        });
+
+        return caption;
+      }
+
       it("links an upload's bytes to the run its message starts", async (): Promise<void> => {
         const runTraceIds: (string | undefined)[] = [];
         spyOn(
@@ -1607,6 +1629,56 @@ describe("streamed runs", (): void => {
             },
             [],
           ],
+        ]);
+      });
+
+      it("links a photo captioned with a command, since the photo makes it a run", async (): Promise<void> => {
+        const caption = stubCaptionedPhoto();
+        const run = spyOn(
+          continuation,
+          "runAgentLoopUntilSubagentsIdle",
+        ).mockResolvedValue({
+          didFail: false,
+          failureText: null,
+          questions: [],
+        });
+
+        await receive({
+          ...channelMessage(1),
+          endpointId: intake.endpointId,
+          content: "/compact",
+          events: caption,
+        });
+        await drainWorkerQueue();
+        await flushUsage();
+
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(record.mock.calls[0]?.[2]).toMatchObject({
+          contributions: [{ traces: [{ traceId: intake.traceId }] }],
+        });
+      });
+
+      it("does not say a queued photo captioned with a command will run as one", async (): Promise<void> => {
+        spyOn(ingress, "acceptIngress").mockResolvedValue({
+          outcome: "queued",
+        });
+        const caption = stubCaptionedPhoto();
+        const message = {
+          ...channelMessage(1),
+          content: "/compact",
+          events: caption,
+        };
+
+        await receive(message);
+        expect(sent).toEqual([]);
+
+        spyOn(sessions, "ingestChannelAttachments").mockResolvedValue({
+          events: caption,
+          turnEvents: caption,
+        });
+        await receive(message);
+        expect(sent).toEqual([
+          "/compact queued. It runs when the current turn finishes.",
         ]);
       });
 

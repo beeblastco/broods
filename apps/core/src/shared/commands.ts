@@ -211,11 +211,13 @@ export function queuedCommand(
   }
   const turn = events.filter((event) => event.role !== "system");
   const event = turn.length === 1 ? turn[0] : undefined;
-  // Only text: a file or image sent with the command would be dropped with it.
+  // Only text: a file or image sent with the command would be dropped with it. A channel file
+  // the model cannot read is a second text, the note on where it is.
   if (
     event?.role !== "user" ||
     (typeof event.content !== "string" &&
-      !event.content.every((part) => part.type === "text"))
+      (!event.content.every((part) => part.type === "text") ||
+        (channelName !== undefined && event.content.length > 1)))
   ) {
     return undefined;
   }

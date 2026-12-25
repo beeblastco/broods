@@ -2,32 +2,31 @@
 
 import { useNow } from "@/app/hooks/useNow";
 import type { StageDeploy } from "@/app/lib/deploys";
-import { relativeTime } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
-import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  useCanvasFrames,
+  type AgentRuns,
+} from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
 import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
-import { RunCount, RunStrip, type RunHour } from "@/app/components/RunStrip";
+import { runTotals } from "@/app/components/RunStrip";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
-import { formatDateTime } from "@/app/lib/formatTime";
+import { formatAge, formatDateTime } from "@/app/lib/formatTime";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
 import {
   nodeStatus,
   type AgentReadiness,
   type StatusLabel,
 } from "@/app/lib/memberStatus";
-import { observeResize } from "@/app/lib/observeResize";
 import { cn } from "@/app/lib/utils";
 import type { FrameSlot } from "@broods/convex/model/canvasFrames";
 import {
-  CARD_STATUS_ROW,
   NODE_HEIGHT,
   workspaceStateText,
 } from "@broods/convex/model/canvasLayout";
-import { Handle, Position, useConnection, useStore } from "@xyflow/react";
-import { Globe, Slash } from "lucide-react";
-import { useCallback, useState } from "react";
+import { Handle, Position, useConnection } from "@xyflow/react";
+import { Globe, History, Slash } from "lucide-react";
 
 export type BaseNodeData = {
   label: string;
@@ -59,14 +58,6 @@ const STATE_TEXT_TONE: Record<WorkspaceSandboxState["kind"], string> = {
   readonly: "text-muted-foreground",
 };
 
-// Rounded here, so a node renders on a visible size change, not on every zoom frame.
-const scaleSelector = (state: {
-  transform: [number, number, number];
-}): number =>
-  Math.round(
-    Math.min(Math.max(1 / Math.sqrt(state.transform[2]), 0.9), 1.2) * 100,
-  ) / 100;
-
 export function BaseNode({
   id,
   nodeType,
@@ -87,15 +78,10 @@ export function BaseNode({
   liveStatus?: StatusLabel;
   subtitle?: React.ReactNode;
   featureRows?: { key: string; icon?: React.ReactNode; label: string }[];
-  /** An agent's finished runs of the last 24 hours, drawn beside its status. */
-  runs?: {
-    hours: readonly RunHour[];
-    since: number;
-    lastFinishedAt: number | null;
-  };
+  /** An agent's finished runs of the last 24 hours; the card speaks up only when one failed. */
+  runs?: AgentRuns;
   showSideHandles?: boolean;
 }): React.JSX.Element {
-  const scale = useStore(scaleSelector);
   const {
     canWrite,
     lastDeployOf,
@@ -116,16 +102,6 @@ export function BaseNode({
     nodeType === "workspace" || nodeType === "sandbox"
       ? (infraAnalysis.agentRefCounts[id] ?? 0)
       : 0;
-
-  // A transform reserves no space: measure the unscaled header, reserve height * scale.
-  const [contentHeight, setContentHeight] = useState<number | null>(null);
-  const measureContent = useCallback(
-    (el: HTMLDivElement | null) =>
-      el
-        ? observeResize(el, () => setContentHeight(el.offsetHeight))
-        : undefined,
-    [],
-  );
 
   // From the shared traversal: a per-node graph walk ran on every ReactFlow update.
   const isConnectedToAgent =
@@ -175,11 +151,6 @@ export function BaseNode({
       part: data.ungrouped === true ? "out of group" : null,
     },
   ].filter(({ part }) => part !== undefined && part !== null);
-  // With activity, reserve 20px for runs and 32px for status inside the border.
-  const headerRoom = NODE_HEIGHT - 2 - (runs ? 20 + 32 : CARD_STATUS_ROW);
-  const headerScale = contentHeight
-    ? Math.min(scale, headerRoom / contentHeight)
-    : scale;
 
   return (
     <div
@@ -229,135 +200,81 @@ export function BaseNode({
         </>
       )}
 
-      <div
-        className="h-(--content-height)"
-        style={{
-          "--content-height":
-            contentHeight != null
-              ? `${contentHeight * headerScale}px`
-              : undefined,
-        }}
-      >
+      <div data-slot="card-header" className="px-3 pt-2.5">
         <div
-          ref={measureContent}
-          data-slot="card-header"
           className={cn(
-            "px-3 origin-top-left scale-(--node-scale) w-(--content-width)",
-            runs ? "pt-2" : "pt-2.5",
+            "flex items-center gap-1.5 min-w-0 text-xs font-medium",
+            renaming && "nodrag nopan",
           )}
-          style={{
-            "--content-width": `${100 / headerScale}%`,
-            "--node-scale": headerScale,
-          }}
         >
-          <div
-            className={cn(
-              "flex items-center gap-1.5 min-w-0 text-xs font-medium",
-              renaming && "nodrag nopan",
-            )}
-          >
-            {nodeType === "agent" ? (
-              <DitherAvatarSVG
-                seed={data.label}
-                size={14}
-                className="shrink-0"
-              />
-            ) : data.properties?.color ? (
-              <span
-                className="inline-block size-3 rounded-full shrink-0 bg-(--dot-color)"
-                style={{ "--dot-color": data.properties.color }}
-              />
-            ) : (
-              <span className="text-muted-foreground shrink-0">{icon}</span>
-            )}
-            {renaming && onRenameNode && onRenaming ? (
-              <InlineEdit
-                value={data.label}
-                label={`Rename ${data.label}`}
-                returnFocusTo=".react-flow__node"
-                onCommit={(label) => {
-                  onRenaming(null);
-                  onRenameNode(id, label);
-                }}
-                onCancel={() => onRenaming(null)}
-              />
-            ) : (
-              <span
-                className="text-xs font-medium text-foreground truncate min-w-0"
-                title={data.label}
-                onDoubleClick={
-                  canWrite && onRenameNode && onRenaming
-                    ? () => onRenaming(id)
-                    : undefined
-                }
-              >
-                {data.label}
-              </span>
-            )}
-            {isCodeManagedOwner(data.managedBy) && (
-              <CodeManagedLock className="ml-auto" owner={data.managedBy} />
-            )}
-          </div>
-          {details.length > 0 && (
-            <div
-              className={cn(
-                "truncate text-2xs text-muted-foreground",
-                runs ? "mt-0.5 leading-4" : "mt-1",
-              )}
-            >
-              {details.map(({ key, part }, index) => (
-                <span key={key} className={cn(index > 0 && "ml-2")}>
-                  {index > 0 && " "}
-                  {part}
-                </span>
-              ))}
-            </div>
+          {nodeType === "agent" ? (
+            <DitherAvatarSVG seed={data.label} size={14} className="shrink-0" />
+          ) : data.properties?.color ? (
+            <span
+              className="inline-block size-3 rounded-full shrink-0 bg-(--dot-color)"
+              style={{ "--dot-color": data.properties.color }}
+            />
+          ) : (
+            <span className="text-muted-foreground shrink-0">{icon}</span>
           )}
-          {lastDeploy && (
-            <button
-              type="button"
-              className="nodrag mt-1 block max-w-full cursor-pointer truncate text-2xs text-muted-foreground hover:text-foreground"
-              onClick={(event) => {
-                event.stopPropagation();
-                onOpenDeploys?.({ kind: nodeType, name: data.label });
+          {renaming && onRenameNode && onRenaming ? (
+            <InlineEdit
+              value={data.label}
+              label={`Rename ${data.label}`}
+              returnFocusTo=".react-flow__node"
+              onCommit={(label) => {
+                onRenaming(null);
+                onRenameNode(id, label);
               }}
+              onCancel={() => onRenaming(null)}
+            />
+          ) : (
+            <span
+              className="text-xs font-medium text-foreground truncate min-w-0"
+              title={data.label}
+              onDoubleClick={
+                canWrite && onRenameNode && onRenaming
+                  ? () => onRenaming(id)
+                  : undefined
+              }
             >
-              <DeployAge deploy={lastDeploy} />
-            </button>
+              {data.label}
+            </span>
+          )}
+          {isCodeManagedOwner(data.managedBy) && (
+            <CodeManagedLock className="ml-auto" owner={data.managedBy} />
           )}
         </div>
+        {details.length > 0 && (
+          <div className="mt-0.5 truncate text-2xs leading-4 text-muted-foreground">
+            {details.map(({ key, part }, index) => (
+              <span key={key} className={cn(index > 0 && "ml-2")}>
+                {index > 0 && " "}
+                {part}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
-      {runs && (
-        <div
-          data-slot="card-runs"
-          className={cn(
-            "mt-1 flex shrink-0 items-center gap-2 px-3 text-2xs leading-4 text-muted-foreground tabular-nums",
-            runs.lastFinishedAt !== null && "cursor-help",
-          )}
-          title={
-            runs.lastFinishedAt === null
-              ? undefined
-              : `Last run ${formatDateTime(runs.lastFinishedAt)}`
-          }
-        >
-          <RunStrip
-            hours={runs.hours}
-            since={runs.since}
-            className="min-w-0 flex-1"
-          />
-          <RunCount hours={runs.hours} />
-        </div>
-      )}
+      <div className="mt-auto">{runs && <FailedRuns runs={runs} />}</div>
 
       <div
         data-slot="card-status"
-        className={cn(
-          "mt-auto shrink-0 px-3 flex items-center gap-1.5",
-          runs ? "pt-1 pb-2" : "pt-2 pb-2.5",
-        )}
+        className="flex shrink-0 items-center gap-1.5 px-3 pb-2"
       >
-        {status && <NodeStatusLabel status={status} />}
+        {/* One line tall: an age with no room wraps out of sight, whole, until a key focuses it. */}
+        <div className="relative flex h-4 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 overflow-clip">
+          {status && <NodeStatusLabel status={status} />}
+          {lastDeploy && (
+            <LastDeploy
+              deploy={lastDeploy}
+              onOpen={() =>
+                onOpenDeploys?.({ kind: nodeType, name: data.label })
+              }
+            />
+          )}
+        </div>
         {showNetwork && (
           <NetworkBadge nodeType={nodeType} on={isNetworkOn(nodeType, data)} />
         )}
@@ -411,7 +328,7 @@ export function NodeStatusLabel({
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <span className={cn("size-1.5 shrink-0 rounded-full", status.color)} />
-      <span className="truncate text-2xs text-muted-foreground">
+      <span className="truncate text-2xs leading-4 text-muted-foreground">
         {status.label}
       </span>
     </span>
@@ -443,7 +360,51 @@ function stateLine(state: WorkspaceSandboxState | undefined): string | null {
   );
 }
 
+function FailedRuns({ runs }: { runs: AgentRuns }): React.JSX.Element | null {
+  const { runs: total, failed } = runTotals(runs.hours);
+  if (failed === 0) return null;
+
+  return (
+    <div
+      data-slot="card-failed-runs"
+      title={
+        runs.lastFinishedAt === null
+          ? "Last 24 hours"
+          : `Last 24 hours, last run ${formatDateTime(runs.lastFinishedAt)}`
+      }
+      className="relative flex cursor-help px-3 tabular-nums"
+    >
+      <NodeStatusLabel
+        status={{
+          color: "bg-destructive",
+          label: `${failed} of ${total} ${total === 1 ? "run" : "runs"} failed`,
+        }}
+      />
+      <span className="sr-only">in the last 24 hours</span>
+    </div>
+  );
+}
+
 // Its own component, so the clock tick redraws this line and not every card.
-function DeployAge({ deploy }: { deploy: StageDeploy }): string {
-  return `${relativeTime(deploy.createdAt, useNow())} by ${deploy.by}`;
+function LastDeploy({
+  deploy,
+  onOpen,
+}: {
+  deploy: StageDeploy;
+  onOpen: () => void;
+}): React.JSX.Element {
+  return (
+    <button
+      type="button"
+      title={`Deployed ${formatDateTime(deploy.createdAt)} by ${deploy.by}`}
+      className="nodrag ml-auto flex cursor-pointer items-center gap-1 bg-card text-2xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:absolute focus-visible:top-0 focus-visible:right-0 focus-visible:-outline-offset-1"
+      onClick={(event) => {
+        event.stopPropagation();
+        onOpen();
+      }}
+    >
+      <History aria-hidden className="size-3" />
+      {formatAge(deploy.createdAt, useNow())}
+    </button>
+  );
 }

@@ -3,6 +3,7 @@ import {
   createOpenCode,
   type OpenCodeHarnessSettings,
 } from "@ai-sdk/harness-opencode";
+import type { HarnessV1 } from "@ai-sdk/harness";
 import type { HarnessAgentAdapter } from "@ai-sdk/harness/agent";
 import type { AgentConfig } from "../../../shared/domain/agent-config.ts";
 import {
@@ -13,6 +14,7 @@ import {
   resolveOpenAiAuthEnv,
   warnReasoningChanged,
 } from "../provider.ts";
+import type { ConfiguredHarness } from "./index.ts";
 
 const OPENCODE_LEVELS = [
   "none",
@@ -27,9 +29,9 @@ type OpenCodeLevel = (typeof OPENCODE_LEVELS)[number];
 
 export const OPENCODE_HARNESS_VERSION = VERSION;
 
-export function createConfiguredOpenCodeAdapter(
+export function createConfiguredOpenCode(
   agentConfig: AgentConfig,
-): HarnessAgentAdapter {
+): ConfiguredHarness {
   const harness = agentConfig.harness!;
   const providerName = requireHarnessProviderName(agentConfig);
   const provider = requireHarnessProviderSettings(agentConfig, providerName);
@@ -50,18 +52,21 @@ export function createConfiguredOpenCodeAdapter(
   const reasoningVariant = openCodeVariant(agentConfig.model);
   warnReasoningChanged(agentConfig, reasoningVariant);
 
-  return createOpenCode({
-    auth: auth,
-    provider: providerName,
-    reasoningVariant: reasoningVariant,
-    startupTimeoutMs: harness.startupTimeoutMs,
-  });
+  return {
+    adapter: createOpenCodeAdapter({
+      auth: auth,
+      provider: providerName,
+      reasoningVariant: reasoningVariant,
+      startupTimeoutMs: harness.startupTimeoutMs,
+    }),
+  };
 }
 
 export function createOpenCodeAdapter(
   settings?: OpenCodeHarnessSettings,
 ): HarnessAgentAdapter {
-  return createOpenCode(settings);
+  // Built against harness 1.x, whose types differ from the 2.x agent's only in schema generics.
+  return createOpenCode(settings) as HarnessV1 as HarnessAgentAdapter;
 }
 
 // OpenCode stores any variant name and applies only the model's own, so send the nearest one.

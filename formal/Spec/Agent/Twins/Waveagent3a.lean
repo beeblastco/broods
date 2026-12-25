@@ -170,17 +170,6 @@ private def ownedSkillPaths (call : Json) : Prog Json := do
     let _ ← Prog.effect "parseOwnedSkillPath" [Twin.callArg call 0, skillPath]
   return .arr used.toArray
 
-private def piTrim (call : Json) : Prog Json := do
-  let result ← Prog.effect "truncateText" [Twin.callArg call 0, toJson (32768 : Nat)]
-  return field result "value"
-
-private def trimMediaPart (call : Json) : Prog Json := do
-  let part := Twin.callArg call 0
-  if field part "type" == toJson "image" then
-    return obj [("type", toJson "text"), ("text", toJson "[attachment not retained]")]
-  let text ← Prog.effect "trim" [field part "text"]
-  return spread part (obj [("text", text)])
-
 private def hookArgs (call : Json) : Prog Json := do
   let schema ← Prog.effect "asSchema" [field (Twin.callArg call 0) "inputSchema"]
   if undef (field schema "validate") then
@@ -306,8 +295,6 @@ def twins : List Spec.Twin :=
     Twin.traced (core "shared/skills.ts#parseSkillMarkdown") parseSkillMarkdown,
     Twin.traced (core "shared/skills.ts#isSupportedTextFile") isSupportedTextFile,
     Twin.traced (core "harness/skills.ts#ownedSkillPaths") ownedSkillPaths,
-    Twin.traced (core "harness/ai-sdk-harness/adapters/pi.ts#trim") piTrim,
-    Twin.traced (core "harness/ai-sdk-harness/adapters/pi.ts#trimMediaPart") trimMediaPart,
     Twin.traced (core "harness/hook-dispatcher.ts#hookArgs") hookArgs,
     Twin.traced (core "harness/plan-limits.ts#planRefusalResponse") planRefusalResponse,
     Twin.traced (core "harness/skills.ts#listConfiguredSkillMetadata") listConfiguredSkillMetadata,

@@ -1007,29 +1007,27 @@ export const runtimeHarnessSessionsFields = {
     v.literal("pi"),
   ),
   sessionId: v.string(),
-  resumeState: v.any(),
+  // A harness-v1 adapter's resume state; a harness-v2 one has `checkpointId`.
+  resumeState: v.optional(v.any()),
+  // The sealed session file `harnessCheckpoints.save` stored.
+  checkpointId: v.optional(v.id("_storage")),
   reservationKey: v.optional(v.string()),
-  // Highest entry sequence written for `sessionId`; the next append continues after it.
+  // No longer written; rows of older Pi sessions carry it.
   lastSequence: v.optional(v.number()),
   updatedAt: v.number(),
 };
-// One Pi session entry, as JSON text: tool arguments may hold keys Convex refuses.
-export const harnessSessionEntryFields = {
-  entryId: v.string(),
-  parentEntryId: v.optional(v.string()),
-  version: v.number(),
-  entry: v.string(),
-  // On a Pi compaction entry: the first entry its summary keeps.
-  firstKeptEntryId: v.optional(v.string()),
-};
+// No longer written: the entries of older Pi sessions, deleted when their chat goes on or goes.
 export const runtimeHarnessSessionEntriesFields = {
   accountId: v.id("accounts"),
   conversationKey: v.string(),
   sessionId: v.string(),
   sequence: v.number(),
-  // Sequence where the model context of this entry's branch starts; reads begin there.
   contextStart: v.optional(v.number()),
-  ...harnessSessionEntryFields,
+  entryId: v.string(),
+  parentEntryId: v.optional(v.string()),
+  version: v.number(),
+  entry: v.string(),
+  firstKeptEntryId: v.optional(v.string()),
 };
 export const runtimeClaimsFields = {
   accountId: v.id("accounts"),
@@ -1824,17 +1822,13 @@ export default defineSchema({
     .index("by_accountId", ["accountId"]),
   runtimeHarnessSessions: defineTable(runtimeHarnessSessionsFields)
     .index("by_conversationKey", ["conversationKey"])
-    .index("by_accountId", ["accountId"]),
+    .index("by_accountId", ["accountId"])
+    .index("by_checkpointId", ["checkpointId"]),
   runtimeHarnessSessionEntries: defineTable(runtimeHarnessSessionEntriesFields)
     .index("by_conversationKey_and_sessionId_and_sequence", [
       "conversationKey",
       "sessionId",
       "sequence",
-    ])
-    .index("by_conversationKey_and_sessionId_and_entryId", [
-      "conversationKey",
-      "sessionId",
-      "entryId",
     ])
     .index("by_accountId", ["accountId"]),
   runtimeClaims: defineTable(runtimeClaimsFields)

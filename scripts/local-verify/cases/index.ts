@@ -13,10 +13,12 @@ import { connections } from "./connections.ts";
 import { conversationFiles } from "./conversation-files.ts";
 import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
+import { directRunStage } from "./direct-run-stage.ts";
 import { edgeHeaders } from "./edge-headers.ts";
 import { githubRepo } from "./github-repo.ts";
 import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
+import { harnessCheckpoint } from "./harness-checkpoint.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
@@ -75,6 +77,7 @@ export const verifyCases: readonly VerifyCase[] = [
   websocketAttachAbort,
   websocketRuntimeKey,
   traceFetch,
+  directRunStage,
   userToken,
   queuedFollowup,
   queuedCompact,
@@ -124,6 +127,7 @@ export const verifyCases: readonly VerifyCase[] = [
   modelPrices,
   modelTimeout,
   refusedKeys,
+  harnessCheckpoint,
   mcpHeaderEnv,
   sensitiveMcp,
   traceReveal,

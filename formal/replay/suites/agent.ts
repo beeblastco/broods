@@ -14,8 +14,8 @@ export const suite: Suite = {
     {
       name: "entry batch one row too large",
       file: "packages/convex/model/harnessSessionEntries.ts",
-      find: "batches.at(-1)!.length >= ENTRY_BATCH.rows",
-      replace: "batches.at(-1)!.length > ENTRY_BATCH.rows",
+      find: "batch.length >= HARNESS_ENTRY_BATCH_ROWS",
+      replace: "batch.length > HARNESS_ENTRY_BATCH_ROWS",
     },
     {
       name: "running handbacks accepted",

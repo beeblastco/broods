@@ -501,16 +501,16 @@ def createAiSdkHarnessAdapter (call : Json) : Prog Json :=
     | _ => "createPiAdapter"
   Prog.effect creator [Twin.callArg call 1]
 
-/-- `createConfiguredAiSdkHarnessAdapter`: only Pi's adapter also takes the session. -/
-def createConfiguredAiSdkHarnessAdapter (call : Json) : Prog Json := do
+/-- `createConfiguredAiSdkHarness`: an unlisted type falls through to Pi. -/
+def createConfiguredAiSdkHarness (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   match truthyString (field (field config "harness") "type") with
   | none => bareError "config.harness is required"
-  | some "claude-code" => Prog.effect "createConfiguredClaudeCodeAdapter" [config]
-  | some "codex" => Prog.effect "createConfiguredCodexAdapter" [config]
-  | some "deepagents" => Prog.effect "createConfiguredDeepAgentsAdapter" [config]
-  | some "opencode" => Prog.effect "createConfiguredOpenCodeAdapter" [config]
-  | some _ => Prog.effect "createConfiguredPiAdapter" [config, Twin.callArg call 1]
+  | some "claude-code" => Prog.effect "createConfiguredClaudeCode" [config]
+  | some "codex" => Prog.effect "createConfiguredCodex" [config]
+  | some "deepagents" => Prog.effect "createConfiguredDeepAgents" [config]
+  | some "opencode" => Prog.effect "createConfiguredOpenCode" [config]
+  | some _ => Prog.effect "createConfiguredPi" [config]
 
 /-- `requireAiSdkHarnessCompute`: a harness needs a persistent sandbox or lambda machine. -/
 def requireAiSdkHarnessCompute (call : Json) : Prog Json := do
@@ -541,8 +541,8 @@ def twins : List Spec.Twin :=
    Twin.traced (harness "conversation-files.ts#writeConversationFiles") writeConversationFiles,
    Twin.traced (harness "ai-sdk-harness/adapters/index.ts#createAiSdkHarnessAdapter")
      createAiSdkHarnessAdapter,
-   Twin.traced (harness "ai-sdk-harness/adapters/index.ts#createConfiguredAiSdkHarnessAdapter")
-     createConfiguredAiSdkHarnessAdapter,
+   Twin.traced (harness "ai-sdk-harness/adapters/index.ts#createConfiguredAiSdkHarness")
+     createConfiguredAiSdkHarness,
    Twin.traced (harness "ai-sdk-harness/sandbox.ts#requireAiSdkHarnessCompute")
      requireAiSdkHarnessCompute]
 

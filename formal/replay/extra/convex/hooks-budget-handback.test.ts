@@ -4,10 +4,7 @@ import {
   accountHookBundleStorageKey,
   normalizeAccountHookUpload,
 } from "../../../../packages/convex/model/accountHooks";
-import {
-  findHarnessEntry,
-  takeHarnessEntryBatch,
-} from "../../../../packages/convex/model/harnessSessionEntries";
+import { takeHarnessEntryBatch } from "../../../../packages/convex/model/harnessSessionEntries";
 import {
   accountOrg,
   budgetLevel,
@@ -173,51 +170,15 @@ describe("account hook uploads", () => {
 });
 
 describe("harness entry rows", () => {
-  test("findHarnessEntry reads the first row of its index", async (): Promise<void> => {
-    const seen: string[] = [];
-    const builder = {
-      eq: function (field: string, value: string) {
-        seen.push(`${field}=${value}`);
-
-        return builder;
-      },
-    };
-    const db = {
-      query: (_table: string) => ({
-        withIndex: (_name: string, range: (q: typeof builder) => unknown) => {
-          range(builder);
-
-          return {
-            first: async (): Promise<{ entryId: string }> => ({ entryId: "e" }),
-          };
-        },
-      }),
-    };
-
-    expect(
-      await findHarnessEntry(
-        db as never,
-        { conversationKey: "c", sessionId: "s" },
-        "e",
-      ),
-    ).toEqual({ entryId: "e" } as never);
-    expect(seen).toEqual(["conversationKey=c", "sessionId=s", "entryId=e"]);
-  });
-
   test.each([
-    [["a", "b"], { rows: 2, bytes: 1000 }, 2, true],
-    [["a", "b", "c"], { rows: 5, bytes: 1000 }, 3, false],
-    [["aaaaaaaa", "b"], { rows: 5, bytes: 4 }, 1, true],
-    [[], { rows: 5, bytes: 4 }, 0, false],
+    [Array.from({ length: 101 }, (): string => "a"), 100, true],
+    [["a", "b", "c"], 3, false],
+    [["a".repeat(4_194_304), "b"], 1, true],
+    [[], 0, false],
   ])(
     "takeHarnessEntryBatch %#",
-    async (
-      entries: string[],
-      limits: { rows: number; bytes: number },
-      size: number,
-      full: boolean,
-    ): Promise<void> => {
-      const result = await takeHarnessEntryBatch(rows(entries), limits);
+    async (entries: string[], size: number, full: boolean): Promise<void> => {
+      const result = await takeHarnessEntryBatch(rows(entries));
 
       expect(result.batch.length).toBe(size);
       expect(result.full).toBe(full);

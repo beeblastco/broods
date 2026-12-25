@@ -95,7 +95,7 @@ export function FrameNode({
             collapsed ? `Expand ${frame.label}` : `Collapse ${frame.label}`
           }
           aria-expanded={!collapsed}
-          className="nodrag cursor-pointer hover:text-foreground"
+          className="nodrag -mr-1.5 flex size-6 shrink-0 cursor-pointer items-center justify-center hover:text-foreground"
           onClick={(event) => {
             // Toggling is not a focus click on the frame.
             event.stopPropagation();
