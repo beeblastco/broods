@@ -221,7 +221,7 @@ export const create = internalMutation({
     if (!account) {
       throw new Error(`Account not found: ${args.accountId}`);
     }
-    if (args.stageId && (await liveInStage(ctx, args.stageId, args.name)))
+    if (args.stageId && (await liveNamed(ctx, args, args.name)))
       throw new ClientError(
         `A workspace named ${args.name} exists in this stage; pick another name`,
         "conflict",
@@ -421,8 +421,7 @@ export const untrash = internalMutation({
     const doc = await ctx.db.get(args.workspaceId);
     if (!doc || doc.accountId !== args.accountId || doc.deletedAt === undefined)
       throw new ClientError("Workspace is not in the trash", "not_found");
-    const taken = await liveInStage(ctx, doc.stageId, doc.name);
-    if (taken && taken.accountId === doc.accountId)
+    if (await liveNamed(ctx, doc, doc.name))
       throw new ClientError(
         `A workspace named ${doc.name} exists: rename it, then restore this one`,
         "conflict",
@@ -543,17 +542,23 @@ export const bucketCredentials = internalMutation({
   },
 });
 
-async function liveInStage(
+// A live workspace of that name in the stage, or among the account's own that no stage has.
+async function liveNamed(
   ctx: Pick<QueryCtx, "db">,
-  stageId: Id<"stages"> | undefined,
+  scope: Pick<Doc<"workspaceConfigs">, "accountId" | "stageId">,
   name: string,
 ): Promise<Doc<"workspaceConfigs"> | null> {
   return await ctx.db
     .query("workspaceConfigs")
-    .withIndex("by_stageId_and_name", (q) =>
-      q.eq("stageId", stageId).eq("name", name),
+    .withIndex("by_accountId_and_name", (q) =>
+      q.eq("accountId", scope.accountId).eq("name", name),
     )
-    .filter((q) => q.eq(q.field("deletedAt"), undefined))
+    .filter((q) =>
+      q.and(
+        q.eq(q.field("stageId"), scope.stageId),
+        q.eq(q.field("deletedAt"), undefined),
+      ),
+    )
     .first();
 }
 

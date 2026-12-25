@@ -393,6 +393,40 @@ test("a restore fails, and leaves the workspace in the trash, once its disks are
   expect(byeol.disks.has(seeded.disk)).toBe(true);
 });
 
+test("a restore outside a stage looks for its name in its own account alone", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const make = async (accountId: Id<"accounts">) =>
+    await t.mutation(internal.workspace.configs.create, {
+      accountId: accountId,
+      name: "notes",
+      config: {},
+    });
+  const others = await t.run(async (ctx) => {
+    const { _id, _creationTime, ...account } = (await ctx.db.get(
+      seeded.accountId,
+    ))!;
+
+    return await ctx.db.insert("accounts", { ...account, username: "other" });
+  });
+  await make(others);
+  const deleted = {
+    accountId: seeded.accountId,
+    workspaceId: await make(seeded.accountId),
+  };
+  await t.mutation(internal.workspace.configs.trash, deleted);
+  const taken = await make(seeded.accountId);
+
+  await expect(
+    t.mutation(internal.workspace.configs.untrash, deleted),
+  ).rejects.toThrow("A workspace named notes exists");
+  await t.mutation(internal.workspace.configs.remove, {
+    accountId: seeded.accountId,
+    workspaceId: taken,
+  });
+  await t.mutation(internal.workspace.configs.untrash, deleted);
+});
+
 test("a purge during the cutover says the files' old objects stay", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);
