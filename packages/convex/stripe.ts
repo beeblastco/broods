@@ -79,6 +79,13 @@ export const createCheckoutSession = action({
             : []),
         ],
         allow_promotion_codes: true,
+        // Stripe shows this above the Pay button.
+        custom_text: {
+          submit: {
+            message:
+              "By paying you confirm that you buy Broods for your business or profession and accept the [terms](https://broods.app/terms).",
+          },
+        },
       },
     });
 
