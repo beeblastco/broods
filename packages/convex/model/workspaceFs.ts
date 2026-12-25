@@ -279,8 +279,14 @@ export async function withStorageAccess<Ref extends WorkspaceFsRef>(
   return { ...ref, plain: ownBucketStore(storage, prefix, keys) };
 }
 
-/** The workspace's disk, ready to use: an own-bucket one gets its fresh keys first. */
-export async function workspaceDisk(ref: WorkspaceFsRef): Promise<ByeolDisk> {
+/**
+ * The workspace's disk, ready to use: an own-bucket one gets its fresh keys first. Only a caller
+ * that `relists` gets one whose bucket was never listed.
+ */
+export async function workspaceDisk(
+  ref: WorkspaceFsRef,
+  relists = false,
+): Promise<ByeolDisk> {
   // A stored row that breaks the storage rule fails closed before any Byeol call.
   if (ref.storage) workspaceStorageOwnAuth(ref.storage);
   const plain = ref.storage?.bucket ? ref.plain : undefined;
@@ -290,12 +296,12 @@ export async function workspaceDisk(ref: WorkspaceFsRef): Promise<ByeolDisk> {
     await workspaceNamespace(ref.accountId, ref.workspaceId),
     plain
       ? async (self): Promise<void> => {
-          await self.attachPlain(plain);
+          await self.attachPlain(plain, true, undefined, relists);
         }
       : undefined,
     ref.limits,
   );
-  if (plain) await disk.attachPlain(plain);
+  if (plain) await disk.attachPlain(plain, true, undefined, relists);
 
   return disk;
 }

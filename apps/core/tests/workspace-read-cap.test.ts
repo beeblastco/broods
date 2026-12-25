@@ -49,18 +49,20 @@ test.each([
     process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
     let buffered = false;
     const realFetch = globalThis.fetch;
-    globalThis.fetch = (async (): Promise<Response> =>
-      new Response(
-        new ReadableStream(
-          {
-            pull: (): void => {
-              buffered = true;
-            },
-          },
-          { highWaterMark: 0 },
-        ),
-        { headers: { "content-length": String(2 * 1024 * 1024 * 1024) } },
-      )) as unknown as typeof fetch;
+    globalThis.fetch = (async (url: string): Promise<Response> =>
+      url.includes("/file")
+        ? new Response(
+            new ReadableStream(
+              {
+                pull: (): void => {
+                  buffered = true;
+                },
+              },
+              { highWaterMark: 0 },
+            ),
+            { headers: { "content-length": String(2 * 1024 * 1024 * 1024) } },
+          )
+        : Response.json({ bytes: 1 })) as unknown as typeof fetch;
 
     const failure = await read(workspace, rel).then(
       (): string => "read",

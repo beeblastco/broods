@@ -295,7 +295,7 @@ export const relist = internalAction({
   returns: v.union(v.null(), diskSummary),
   handler: async (ctx, args): Promise<ByeolDiskSummary | null> => {
     return await (
-      await workspaceDisk(await withStorageAccess(ctx, args))
+      await workspaceDisk(await withStorageAccess(ctx, args), true)
     ).relist();
   },
 });
@@ -307,8 +307,12 @@ export const attach = internalAction({
   returns: v.null(),
   handler: async (ctx, { path, ...ref }): Promise<null> => {
     const access = await withStorageAccess(ctx, ref);
-    if (path === undefined) await workspaceDisk(access);
-    else await workspacePathDisk(access, path);
+    const disk =
+      path === undefined
+        ? await workspaceDisk(access)
+        : (await workspacePathDisk(access, path)).disk;
+    // A managed disk has nothing to attach, only old files that may still have to be listed.
+    await disk.openImport();
 
     return null;
   },

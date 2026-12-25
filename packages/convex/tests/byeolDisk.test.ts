@@ -142,115 +142,125 @@ test("a disk delete revokes the disk's tokens first, this second's included", as
 });
 
 const BASE = `fs-${"a".repeat(40)}`;
-const ISOLATED = `${BASE}-${"b".repeat(20)}`;
 const FOLDER = `threads/fs-${"c".repeat(40)}/`;
 const STORE = {
   bucket: "acme",
   prefix: "agents/",
   credentials: { accessKeyId: "id", secretAccessKey: "secret" },
 };
-const attachIsolated = (): Promise<boolean> =>
-  new ByeolDisk(SERVER, ISOLATED).attachPlain(STORE, true, FOLDER);
-const hidden = (): string[] | undefined => byeol.settings.get(BASE)?.exclude;
-
-test("an isolated own-bucket folder leaves its base disk, and only a purge of its disk gives it back", async () => {
-  await new ByeolDisk(SERVER, BASE).attachPlain(STORE);
-  await attachIsolated();
-  expect(byeol.settings.get(ISOLATED)?.label).toBe(FOLDER);
-  expect(hidden()).toEqual([FOLDER]);
-
-  // In the trash it may come back, and its last deletes may not be in the bucket yet.
-  await new ByeolDisk(SERVER, ISOLATED).destroy();
-  expect(hidden()).toEqual([FOLDER]);
-
-  await new ByeolDisk(SERVER, ISOLATED).destroy({ purge: true });
-  await attachIsolated();
-  await new ByeolDisk(SERVER, ISOLATED).destroy({ purge: true });
-  expect(byeol.trash.size).toBe(0);
-  expect(hidden()).toEqual([]);
-});
-
-test("a base and an isolated own-bucket disk first made at once still leave the folder to one", async () => {
-  // Each looks for the other before either is made: every create waits until both have looked.
-  let release = (): void => {};
-  const bothLooked = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let creates = 0;
-  byeol.before = async (method): Promise<undefined> => {
-    if (method !== "PUT") return undefined;
-    creates++;
-    if (creates === 4) release();
-    if (creates > 2) await bothLooked;
-
-    return undefined;
-  };
-
-  await Promise.all([
-    new ByeolDisk(SERVER, BASE).attachPlain(STORE),
-    attachIsolated(),
-  ]);
-
-  expect(hidden()).toEqual([FOLDER]);
-});
-
 const AGENT = `agent/fs-${"d".repeat(40)}/`;
 const USER = `users/fs-${"e".repeat(40)}/`;
-
-async function attachFolder(folder: string): Promise<ByeolDisk> {
-  const disk = new ByeolDisk(
-    SERVER,
-    await byeolDiskId(isolatedNamespace(folder)),
-  );
-  await disk.attachPlain(STORE, true, folder);
-
-  return disk;
-}
-
 const isolatedNamespace = (folder: string): string =>
   `${BASE}/${folder.slice(0, -1)}`;
+const put = (path: string): unknown =>
+  byeol.bucket.set(`agents/${path}`, new TextEncoder().encode(path));
+const shown = (id: string): string[] => [...byeol.disks.get(id)!.keys()].sort();
 
-test.each(["agent first", "user first"])(
-  "a user's own-bucket folder inside an agent's leaves the agent's disk too, and a purge gives it back to both: %s",
-  async (order) => {
-    await new ByeolDisk(SERVER, BASE).attachPlain(STORE);
-    const nested = `${AGENT}${USER}`;
-    if (order === "agent first") await attachFolder(AGENT);
-    const user = await attachFolder(nested);
-    const agent = await attachFolder(AGENT);
-    const agentHides = (): string[] | undefined =>
-      byeol.settings.get(agent.id)?.exclude;
+test("an own-bucket disk hides every private folder in its bucket from the moment it is made, and those that come later", async () => {
+  for (const path of [
+    "plan.md",
+    "agent/readme.md",
+    `${AGENT}notes.md`,
+    `${AGENT}${USER}mine.md`,
+  ])
+    put(path);
+  const agentId = await byeolDiskId(isolatedNamespace(AGENT));
+  const agentStore = { ...STORE, prefix: `${STORE.prefix}${AGENT}` };
+  // What a reader that attaches nothing sees between two calls of the attach.
+  const seen: string[][] = [];
+  const answer = globalThis.fetch;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const response = await answer(url, init);
+    for (const id of [BASE, agentId])
+      if (byeol.disks.has(id)) seen.push(shown(id));
 
-    expect(agentHides()).toEqual([USER]);
-    expect([...hidden()!].sort()).toEqual([AGENT, nested].sort());
-    expect(byeol.settings.get(user.id)?.exclude).toEqual([]);
-
-    await user.destroy({ purge: true });
-    expect(agentHides()).toEqual([]);
-    expect(hidden()).toEqual([AGENT]);
-  },
-);
-
-test("an agent's and its user's own-bucket disks first made at once still leave the folder to one", async () => {
-  let release = (): void => {};
-  const bothLooked = new Promise<void>((resolve) => {
-    release = resolve;
+    return response;
   });
-  let creates = 0;
-  byeol.before = async (method, path): Promise<undefined> => {
-    if (method !== "PUT" || path.endsWith("/credentials")) return undefined;
-    if (++creates === 2) release();
-    await bothLooked;
 
-    return undefined;
-  };
+  await new ByeolDisk(SERVER, BASE).attachPlain(STORE);
+  // No label, as the config plane attaches it.
+  await new ByeolDisk(SERVER, agentId).attachPlain(agentStore);
 
-  const [agent] = await Promise.all([
-    attachFolder(AGENT),
-    attachFolder(`${AGENT}${USER}`),
-  ]);
+  expect(seen.flat().filter((path) => /mine|agent\/fs-/.test(path))).toEqual(
+    [],
+  );
+  expect(shown(BASE)).toEqual(["agent/readme.md", "plan.md"]);
+  expect(shown(agentId)).toEqual(["notes.md"]);
 
-  expect(byeol.settings.get(agent.id)?.exclude).toEqual([USER]);
+  // From outside, taken in by Byeol's own listing: Broods makes no call for it.
+  put(`${FOLDER}chat.md`);
+  put(`${AGENT}users/fs-${"9".repeat(40)}/late.md`);
+  put("late.md");
+  for (const id of [BASE, agentId])
+    await byeol.handle(
+      new Request(`${SERVER.url}/v1/disks/${id}/relist`, { method: "POST" }),
+    );
+  expect(shown(BASE)).toEqual(["agent/readme.md", "late.md", "plan.md"]);
+  expect(shown(agentId)).toEqual(["notes.md"]);
+  const base = new ByeolDisk(SERVER, BASE);
+  await expect(base.write(`${FOLDER}chat.md`, "x")).rejects.toThrow(
+    "Permission denied",
+  );
+  expect(await base.privateFolders()).toEqual({
+    folders: [AGENT, FOLDER].sort(),
+    count: 2,
+  });
+});
+
+test("a purge of a private folder's own-bucket disk gives it back to no other disk", async () => {
+  put(`${FOLDER}chat.md`);
+  const store = { ...STORE, prefix: `${STORE.prefix}${FOLDER}` };
+  const own = new ByeolDisk(
+    SERVER,
+    await byeolDiskId(isolatedNamespace(FOLDER)),
+  );
+  await new ByeolDisk(SERVER, BASE).attachPlain(STORE);
+  await own.attachPlain(store, true, FOLDER);
+  expect(byeol.settings.get(own.id)?.label).toBe(FOLDER);
+
+  await own.destroy({ purge: true });
+  await new ByeolDisk(SERVER, BASE).relist();
+
+  expect(shown(BASE)).toEqual([]);
+});
+
+test("an own-bucket disk from before the rule gets it at its next attach, once", async () => {
+  const id = `fs-${"7".repeat(40)}`;
+  put(`${AGENT}notes.md`);
+  put("plan.md");
+  byeol.old = true;
+  await byeol.handle(
+    new Request(`${SERVER.url}/v1/disks/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ plain: { store: "s3://acme/agents" } }),
+    }),
+  );
+  byeol.old = false;
+  expect(shown(id)).toEqual([`${AGENT}notes.md`, "plan.md"]);
+
+  await new ByeolDisk(SERVER, id).attachPlain(STORE, false);
+  await new ByeolDisk(SERVER, id).attachPlain(STORE, false);
+
+  expect(shown(id)).toEqual(["plan.md"]);
+  expect(
+    byeol.requests.filter((call) => call.endsWith("/exclude")),
+  ).toHaveLength(1);
+});
+
+test("a Byeol that does not know the rule is refused, and leaves no disk behind", async () => {
+  byeol.old = true;
+  put(`${AGENT}notes.md`);
+  const id = `fs-${"6".repeat(40)}`;
+  const attach = (): Promise<boolean> =>
+    new ByeolDisk(SERVER, id).attachPlain(STORE);
+
+  await expect(attach()).rejects.toThrow("a build that knows exclude_patterns");
+  expect(byeol.disks.has(id)).toBe(false);
+  // One an older Broods made stays, unopened.
+  byeol.before = (method): Response | undefined =>
+    method === "DELETE" ? new Response(null, { status: 204 }) : undefined;
+  await expect(attach()).rejects.toThrow("exclude_patterns");
+  await expect(attach()).rejects.toThrow("exclude_patterns");
 });
 
 test("managed disks of one workspace share no prefix, so none is hidden from another", async () => {
@@ -295,18 +305,4 @@ test("the sweep picks workspace disks no live namespace owns, and nothing else",
       new Set([live]),
     ),
   ).toEqual([gone, isolated(gone)]);
-});
-
-test("attaching an existing isolated own-bucket disk hides its folder on a base disk that still shows it, and only then", async () => {
-  await attachIsolated();
-  await new ByeolDisk(SERVER, BASE).attachPlain(STORE);
-  byeol.settings.get(BASE)!.exclude = [];
-
-  await attachIsolated();
-  await attachIsolated();
-
-  expect(hidden()).toEqual([FOLDER]);
-  expect(
-    byeol.requests.filter((call) => call.endsWith(`${BASE}/exclude`)),
-  ).toHaveLength(1);
 });

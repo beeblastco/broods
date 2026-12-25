@@ -20,6 +20,8 @@ const RETRYABLE_DELETE_CODES = new Set([
   "SlowDown",
 ]);
 const DELETE_ATTEMPTS = 3;
+// Longer than one page of names ever takes.
+const FOLDERS_PAGE_MS = 30_000;
 
 export interface S3ObjectInfo {
   key: string;
@@ -106,6 +108,39 @@ export async function headS3Object(
     }
     throw err;
   }
+}
+
+/** The key prefixes up to the next slash after `prefix`: the folders right there. */
+export async function listS3Folders(
+  bucket: string,
+  prefix: string,
+  access: S3Access,
+  signal: AbortSignal,
+): Promise<string[]> {
+  const client = await s3Client(access);
+  const folders: string[] = [];
+  let continuationToken: string | undefined;
+  do {
+    const page = await client.send(
+      new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: prefix,
+        Delimiter: "/",
+        ContinuationToken: continuationToken,
+      }),
+      {
+        abortSignal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(FOLDERS_PAGE_MS),
+        ]),
+      },
+    );
+    for (const { Prefix: folder } of page.CommonPrefixes ?? [])
+      if (folder) folders.push(folder);
+    continuationToken = page.NextContinuationToken;
+  } while (continuationToken);
+
+  return folders;
 }
 
 export async function listS3Prefix(

@@ -253,6 +253,8 @@ The Byeol server, the sandbox images that carry `byeol` and core speak one versi
 2. Deploy the Byeol server, publish the images (MicroVM, workdir and any `config.snapshot` or `options.image` of your own), then deploy core with `MICROVM_IMAGE_IDENTIFIER` on the new image.
 3. Take new snapshots: one from before boots the old `byeol`.
 
+Core and Convex need a Byeol build that knows `exclude_patterns`, on `plain` and on `import`, and answers `hidden`: deploy it before them. With an older one, an own-bucket workspace and a managed one that still has to import answer 503 "This deployment's workspace file server cannot keep private folders apart". Do not go back to an older build afterwards: it would show those folders in the shared disk.
+
 A server does not read the store of a Byeol from before `byeol session`: start it with an empty data dir and store.
 
 ## Runbooks

@@ -8,8 +8,10 @@ interface FakeDisk {
   snapshots: Map<string, Files>;
   label?: string;
   limits?: unknown;
-  /** The prefixes a plain disk leaves to others; unset on a managed one. */
-  exclude?: string[];
+  /** The patterns of the folders a plain disk hides; unset on a managed one. */
+  patterns?: string[];
+  /** The old objects a managed disk was made over; unset until its listing worked. */
+  import?: { store: string; patterns: string[]; keys?: string[] };
   revokedSubs: string[];
 }
 
@@ -22,6 +24,12 @@ export interface FakeByeolServer {
   plain: Map<string, unknown>;
   /** What else a disk has, live or in the trash. */
   settings: Map<string, Omit<FakeDisk, "files">>;
+  /** Object key to bytes of the one bucket imports and plain disks read, whatever its name. */
+  bucket: Files;
+  /** Set, a create with an import leaves its disk unlisted and answers 502, as Byeol does. */
+  unlistable?: boolean;
+  /** Set, it is a Byeol from before `exclude_patterns`, which it ignores. */
+  old?: boolean;
   /** `METHOD /v1/disks/...` of every request in order, a ranged read ending in its range. */
   requests: string[];
   /** Runs before a request is answered; a response it gives stands in for the answer. */
@@ -52,6 +60,7 @@ export function fakeByeolServer(): FakeByeolServer {
     trash: new Map(),
     plain: new Map(),
     settings: new Map(),
+    bucket: new Map(),
     requests: [],
     handle: async (request): Promise<Response> => {
       const url = new URL(request.url);
@@ -68,6 +77,40 @@ export function fakeByeolServer(): FakeByeolServer {
   };
 
   return fake;
+}
+
+/** One ListObjectsV2 page over `objects`, two entries long so every caller has to page. */
+export function listObjectsPage(
+  objects: Iterable<string>,
+  input: { Prefix?: string; Delimiter?: string; ContinuationToken?: string },
+): {
+  Contents: { Key: string }[];
+  CommonPrefixes: { Prefix: string }[];
+  NextContinuationToken?: string;
+} {
+  const prefix = input.Prefix ?? "";
+  const found = new Set<string>();
+  for (const key of objects) {
+    if (!key.startsWith(prefix)) continue;
+    const end = input.Delimiter
+      ? key.indexOf(input.Delimiter, prefix.length)
+      : -1;
+    found.add(end < 0 ? key : key.slice(0, end + 1));
+  }
+  const rest = [...found]
+    .sort()
+    .filter((entry) => entry > (input.ContinuationToken ?? ""));
+  const page = rest.slice(0, 2);
+  const folder = (entry: string): boolean =>
+    input.Delimiter !== undefined && entry.endsWith(input.Delimiter);
+
+  return {
+    Contents: page.filter((it) => !folder(it)).map((it) => ({ Key: it })),
+    CommonPrefixes: page.filter(folder).map((it) => ({ Prefix: it })),
+    ...(rest.length > page.length
+      ? { NextContinuationToken: page.at(-1)! }
+      : {}),
+  };
 }
 
 async function answer(
@@ -102,21 +145,26 @@ async function answer(
   }
   switch (`${method} ${route}`) {
     case "PUT credentials":
-      return disk.exclude
+      return disk.patterns || disk.import
         ? Response.json({})
         : refuse(409, "not a plain or importing disk");
     case "POST exclude": {
-      if (!disk.exclude) return refuse(409, "not a plain disk");
-      const change = (await request.json()) as {
-        add?: string[];
-        remove?: string[];
-      };
-      disk.exclude = [
-        ...new Set([...disk.exclude, ...(change.add ?? [])]),
-      ].filter((prefix) => !change.remove?.includes(prefix));
+      if (!disk.patterns) return refuse(409, "not a plain disk");
+      const change = (await request.json()) as { add_patterns?: string[] };
+      if (fake.old) return Response.json({ exclude: [] });
+      disk.patterns = [
+        ...new Set([...disk.patterns, ...(change.add_patterns ?? [])]),
+      ];
+      for (const path of disk.files.keys())
+        if (hides(disk.patterns, path)) disk.files.delete(path);
 
-      return Response.json({ exclude: disk.exclude });
+      return Response.json({ exclude: [], exclude_patterns: disk.patterns });
     }
+    case "POST relist":
+      if (!disk.patterns) return refuse(409, "not a plain disk");
+      takeListing(fake, id);
+
+      return Response.json(status(fake, id));
     case "POST revoke": {
       const { sub } = (await request.json()) as { sub?: string };
       if (sub) disk.revokedSubs.push(sub);
@@ -130,6 +178,8 @@ async function answer(
       );
     case "GET files":
       return listFiles(disk, url.searchParams);
+    case "POST import":
+      return importRoute(fake, disk, rest[0]);
     case "GET diff":
       return diff(disk, url.searchParams);
   }
@@ -189,18 +239,40 @@ async function diskRoute(
     const body = (text ? JSON.parse(text) : {}) as {
       label?: string;
       limits?: unknown;
-      plain?: { exclude?: string[] };
+      plain?: { store: string; exclude_patterns?: string[] };
+      import?: { store: string; exclude_patterns?: string[] };
     };
+    const asked = (body.plain ?? body.import)?.exclude_patterns ?? [];
+    const patterns = fake.old ? [] : asked;
     fake.settings.set(id, {
       snapshots: disk.snapshots,
       revokedSubs: disk.revokedSubs,
       label: body.label ?? disk.label,
       limits: body.limits ?? disk.limits,
-      exclude: disk.exclude ?? (body.plain && (body.plain.exclude ?? [])),
+      patterns: disk.patterns ?? (body.plain && patterns),
+      import: disk.import,
     });
-    if (body.plain) fake.plain.set(id, body);
+    // A listing is taken in once: a later create's import changes nothing.
+    if (body.import && !(there && (!disk.import || disk.import.keys))) {
+      const made = liveDisk(fake, id)!;
+      const { store } = body.import;
+      made.import = { store: store, patterns: patterns };
+      if (fake.unlistable) return refuse(502, "bucket: it cannot be listed");
+      const prefix = `${new URL(store).pathname.slice(1)}/`;
+      made.import.keys = [...fake.bucket.keys()].filter(
+        (key) =>
+          key.startsWith(prefix) && !hides(patterns, key.slice(prefix.length)),
+      );
+      for (const key of made.import.keys)
+        if (!made.files.has(key.slice(prefix.length)))
+          made.files.set(key.slice(prefix.length), fake.bucket.get(key)!);
+    }
+    if (body.plain) {
+      fake.plain.set(id, body);
+      if (!there) takeListing(fake, id);
+    }
 
-    return Response.json(status(liveDisk(fake, id)!), {
+    return Response.json(status(fake, id), {
       status: there ? 200 : 201,
     });
   }
@@ -218,7 +290,7 @@ async function diskRoute(
   }
   const disk = liveDisk(fake, id);
 
-  return disk ? Response.json(status(disk)) : missing();
+  return disk ? Response.json(status(fake, id)) : missing();
 }
 
 function entriesUnder(files: Files, path: string, recursive: boolean): Entry[] {
@@ -255,8 +327,7 @@ async function fileRoute(
       { error: "changed", version: current ? versionOf(current) : null },
       { status: 412 },
     );
-  const folder = `${path}/`;
-  if (disk.exclude?.some((prefix) => folder.startsWith(prefix)))
+  if (hides(disk.patterns ?? [], path))
     return refuse(403, "that path belongs to another disk");
   switch (request.method) {
     case "PUT":
@@ -291,6 +362,29 @@ async function fileRoute(
     default:
       return missing();
   }
+}
+
+function importRoute(
+  fake: FakeByeolServer,
+  disk: FakeDisk,
+  verb: string | undefined,
+): Response {
+  const keys = disk.import?.keys;
+  if (!keys) return refuse(409, "the import is not complete");
+  if (verb === "delete-source") {
+    for (const key of keys) fake.bucket.delete(key);
+
+    return Response.json({ deleted: keys.length });
+  }
+
+  return Response.json({
+    verified: true,
+    files: keys.length,
+    bytes: 0,
+    matched: keys.length,
+    mismatched: [],
+    mismatched_count: 0,
+  });
 }
 
 function listDisks(fake: FakeByeolServer, url: URL): Response {
@@ -443,7 +537,10 @@ async function snapshotRoute(
   return Response.json({});
 }
 
-function status(disk: FakeDisk): Record<string, unknown> {
+function status(fake: FakeByeolServer, id: string): Record<string, unknown> {
+  const disk = liveDisk(fake, id)!;
+  const { patterns } = disk;
+
   return {
     bytes: size(disk.files),
     inodes: disk.files.size + 1,
@@ -453,12 +550,86 @@ function status(disk: FakeDisk): Record<string, unknown> {
     revoked: { before: 0, subs: disk.revokedSubs },
     ...(disk.label ? { label: disk.label } : {}),
     ...(disk.limits ? { limits: disk.limits } : {}),
-    ...(disk.exclude
+    ...(disk.import
       ? {
-          plain: { credentials: "valid", exclude: disk.exclude, pending: 0 },
+          import: {
+            store: disk.import.store,
+            ...(fake.old ? {} : { exclude_patterns: disk.import.patterns }),
+            region: null,
+            endpoint: null,
+            credentials: "valid",
+            state: disk.import.keys ? "complete" : "listing",
+            files: disk.import.keys?.length ?? 0,
+            bytes: 0,
+            files_done: disk.import.keys?.length ?? 0,
+            bytes_done: 0,
+            error_count: 0,
+          },
+        }
+      : {}),
+    ...(patterns
+      ? {
+          plain: {
+            credentials: "valid",
+            pending: 0,
+            ...(fake.old
+              ? {}
+              : {
+                  exclude_patterns: patterns,
+                  hidden: hiddenFolders(fake, id, patterns),
+                }),
+          },
         }
       : {}),
   };
+}
+
+function takeListing(fake: FakeByeolServer, id: string): void {
+  const disk = liveDisk(fake, id)!;
+  for (const [path, bytes] of bucketFiles(fake, id))
+    if (!hides(disk.patterns!, path)) disk.files.set(path, bytes);
+}
+
+/** What a plain disk's prefix of the bucket holds, by path from there. */
+function bucketFiles(
+  fake: FakeByeolServer,
+  id: string,
+): [string, Uint8Array][] {
+  const { store } = (fake.plain.get(id) as { plain: { store: string } }).plain;
+  const root = new URL(store).pathname.slice(1);
+  const prefix = root ? `${root}/` : "";
+
+  return [...fake.bucket]
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([key, bytes]) => [key.slice(prefix.length), bytes]);
+}
+
+function hiddenFolders(
+  fake: FakeByeolServer,
+  id: string,
+  patterns: string[],
+): string[] {
+  const depth = patterns[0]?.split("/").length ?? 1;
+  const hidden = bucketFiles(fake, id)
+    .filter(([path]) => hides(patterns, path))
+    .map(([path]) => `${path.split("/", depth - 1).join("/")}/`);
+
+  return [...new Set(hidden)].sort();
+}
+
+// A name of a pattern is `*` or a regular expression of the whole name.
+function hides(patterns: string[], path: string): boolean {
+  return patterns.some((pattern) =>
+    pattern
+      .slice(0, -1)
+      .split("/")
+      .every(
+        (name, at) =>
+          path.split("/")[at] !== undefined &&
+          (name === "*" ||
+            new RegExp(`^(?:${name})$`).test(path.split("/")[at]!)),
+      ),
+  );
 }
 
 function versionOf(bytes: Uint8Array): string {

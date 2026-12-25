@@ -119,7 +119,7 @@ const fetchMock = mock(
         `${init?.method ?? "GET"} ${full.slice(BYEOL_URL.length)}`,
       );
 
-      return jsonResponse({});
+      return Response.json({});
     }
     const path = full.replace(/^https?:\/\/[^/]+/, "");
     const method = (init?.method ?? "GET").toUpperCase();

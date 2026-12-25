@@ -11070,19 +11070,25 @@ export declare const internal: {
         "action",
         "internal",
         { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> },
-        Array<{
-          disk: string;
-          import: null | {
-            bytes: number;
-            bytesDone: number;
-            errorCount: number;
-            files: number;
-            filesDone: number;
-            sourceDeleted?: number;
-            state: "listing" | "copying" | "complete";
-            verifiedAt?: string;
-          };
-        }>
+        {
+          disks: Array<{
+            disk: string;
+            folder: string | null;
+            import: null | {
+              bytes: number;
+              bytesDone: number;
+              errorCount: number;
+              files: number;
+              filesDone: number;
+              sourceDeleted?: number;
+              state: "listing" | "copying" | "complete";
+              verifiedAt?: string;
+            };
+          }>;
+          unnamed: number;
+          unowned: Array<string>;
+          waiting: Array<string>;
+        }
       >;
       verify: FunctionReference<
         "action",

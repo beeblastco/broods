@@ -2,7 +2,7 @@ import {
   importLegacyFilesWith,
   legacyStore,
   staticPlatformKeys,
-  type ByeolPlainCredentials,
+  type ByeolS3Keys,
 } from "@broods/convex/model/byeol";
 import { assumeScopedMountCredentials } from "../harness/sandbox/s3-mount.ts";
 import { optionalEnv } from "./env.ts";
@@ -36,9 +36,7 @@ export function startLegacyImport(): void {
 }
 
 // The mount role reached a managed workspace's prefix before Byeol, so it reaches its old files.
-async function platformBucketKeys(
-  prefix: string,
-): Promise<Extract<ByeolPlainCredentials, { accessKeyId: string }>> {
+async function platformBucketKeys(prefix: string): Promise<ByeolS3Keys> {
   const fixed = staticPlatformKeys();
   if (fixed) return fixed;
   const roleArn = optionalEnv("SANDBOX_MOUNT_ROLE_ARN");

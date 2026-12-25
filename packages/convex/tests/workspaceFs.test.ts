@@ -126,6 +126,7 @@ test("an own-bucket workspace is a plain disk made with the keys minted for its 
         session_token: "token",
         expires_at: 4070908800,
       },
+      exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
     },
   });
 });
@@ -163,8 +164,10 @@ test("a 502 on a plain disk sends its keys again once, as after a Byeol restart,
   // Next to it, the isolated folders the listing adds.
   expect(byeol.requests.filter((call) => call !== "GET /v1/disks")).toEqual([
     `PUT /v1/disks/${disk}/credentials`,
+    `GET /v1/disks/${disk}`,
     `GET /v1/disks/${disk}/files`,
     `PUT /v1/disks/${disk}/credentials`,
+    `GET /v1/disks/${disk}`,
     `GET /v1/disks/${disk}/files`,
   ]);
 });

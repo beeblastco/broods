@@ -233,6 +233,7 @@ async function byeolFile(
     );
   if (Number(request.headers.get("content-length")) > BYEOL_BODY_LIMIT_BYTES)
     throw new BodyTooLargeError();
+  await target.disk.openImport();
   // Byeol makes a new file its API's own; the sandbox user is another uid and must edit it.
   if (
     (request.method === "PUT" || request.method === "POST") &&
@@ -268,6 +269,7 @@ async function byeolFile(
 
     return errorResponse(404, "Workspace file not found");
   }
+  await target.disk.refuseUnreadImport(upstream);
   if (upstream.status === 413) throw new BodyTooLargeError();
   if (upstream.status !== 416) await settled(upstream, "file call");
 

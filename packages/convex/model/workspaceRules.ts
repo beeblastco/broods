@@ -521,16 +521,20 @@ export function workspaceEnvRefFields(config: WorkspaceConfig | undefined): {
   return { r2AccessKeyEnv: first, r2SecretAccessKeyEnv: second };
 }
 
-// Byte for byte core's normalizeFilesystemNamespace: S3 and reservation keys live under it.
+// Byte for byte core's: S3 and reservation keys live under it.
+export async function normalizeFilesystemNamespace(
+  key: string,
+): Promise<string> {
+  const hex = await sha256Hex(`filesystem-namespace\0${key}`);
+
+  return `${FILESYSTEM_NAMESPACE_PREFIX}${hex.slice(0, HASH_HEX_LENGTH)}`;
+}
+
 export async function workspaceNamespace(
   accountId: string,
   workspaceId: string,
 ): Promise<string> {
-  const hex = await sha256Hex(
-    `filesystem-namespace\0${accountId}:${workspaceId}`,
-  );
-
-  return `${FILESYSTEM_NAMESPACE_PREFIX}${hex.slice(0, HASH_HEX_LENGTH)}`;
+  return await normalizeFilesystemNamespace(`${accountId}:${workspaceId}`);
 }
 
 // Here, not in workspaceFs, so default-runtime HTTP routes need not bundle the S3 client.

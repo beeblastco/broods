@@ -702,9 +702,14 @@ private def assertWorkspaceStoreUnchanged (call : Json) : Prog Json := do
      toJson "conflict"]
   Prog.fail error
 
-/-- `workspaceNamespace`: the first 40 hex digits of a SHA-256 over the scoped id. -/
-private def workspaceNamespace (call : Json) : Prog Json := do
-  let text := s!"filesystem-namespace\x00{str (Twin.callArg call 0)}:{str (Twin.callArg call 1)}"
+/-- `workspaceNamespace`: the filesystem namespace of the account-scoped id. -/
+private def workspaceNamespace (call : Json) : Prog Json :=
+  Prog.effect "normalizeFilesystemNamespace"
+    [toJson s!"{str (Twin.callArg call 0)}:{str (Twin.callArg call 1)}"]
+
+/-- `normalizeFilesystemNamespace`: the first 40 hex digits of a SHA-256 over the key. -/
+private def normalizeFilesystemNamespace (call : Json) : Prog Json := do
+  let text := s!"filesystem-namespace\x00{str (Twin.callArg call 0)}"
   let hex ← Prog.effect "sha256Hex" [toJson text]
   pure (toJson ("fs-" ++ String.ofList ((str hex).toList.take 40)))
 
@@ -755,6 +760,7 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/workspaceRules.ts#normalizeUpdateWorkspaceConfigInput"
      normalizeUpdateWorkspaceConfigInput,
    Twin.traced "packages/convex/model/workspaceRules.ts#workspaceNamespace" workspaceNamespace,
+   Twin.traced "packages/convex/model/workspaceRules.ts#normalizeFilesystemNamespace" normalizeFilesystemNamespace,
    Twin.traced "packages/convex/model/workspaceRules.ts#workspaceStoreIdentity"
      workspaceStoreIdentity,
    Twin.traced "packages/convex/model/workspaceRules.ts#assertWorkspaceStoreUnchanged"

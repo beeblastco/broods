@@ -18,17 +18,28 @@ const SLOW_SECONDS = 600;
 const SLOW_ROUTE = /^\/(?:files|import\/|relist)/;
 // The most entries one page of a recursive listing takes.
 const LIST_PAGE = 10_000;
+const LEGACY_KEYS_SECONDS = 30;
+// How Byeol words a failure of the bucket behind a disk, and not its own.
+const BUCKET_FAILED = /"bucket: /;
+const UNLISTED = /"code": ?"listing"/;
+const FILE_ROUTE =
+  /^\/(?:files?|rename|grep|snapshots|diff|changes|branches)\b/;
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const VERSION_HEADER = "x-byeol-version";
 const WORKSPACE_DISK_ID = /^(fs-[0-9a-f]{40})(?:-[0-9a-f]{20})?$/;
 // An isolated namespace's suffix is pairs of `<folder>/fs-<hash>`: `agent/…`, `users/…`, an alias.
 const NAMESPACE_SEGMENT = /^fs-[0-9a-f]{40}$/;
+// The same folders as key prefixes of the disk around them, by name: one with no disk of its own
+// yet, or that comes from outside, is as private as the others.
+const PRIVATE_FOLDERS = "*/fs-[0-9a-f]{40}/";
 // The names Broods gives the checkpoints it takes on its own: before each turn and each restore.
 const AUTOMATIC_CHECKPOINT =
   /^(?:turn|before-restore)-\d{8}-\d{6}-[0-9a-f]{6}$/;
 
 // Disks this process found need no import: made without one, or done copying.
 const settledImports = new Set<string>();
+// Managed disks this process found fit to open: see `openImport`.
+const openedDisks = new Set<string>();
 let legacyKeys: LegacyKeys | undefined;
 
 /** A sandbox user is not the API's uid 0, so files it must edit are writable by all. */
@@ -183,15 +194,17 @@ export interface ByeolPlainStore {
 }
 
 export type ByeolPlainCredentials =
-  | {
-      accessKeyId: string;
-      secretAccessKey: string;
-      sessionToken?: string;
-      expiresAt?: Date;
-    }
+  | ByeolS3Keys
   | { serviceAccountKey: string }
   | { accountKey: string }
   | { tenantId: string; clientId: string; clientSecret: string };
+
+export interface ByeolS3Keys {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+  expiresAt?: Date;
+}
 
 interface ByeolAppended {
   /** The file's size after the append. */
@@ -207,9 +220,14 @@ interface ByeolDiskStatus {
   revoked?: ByeolRevocation;
   /** Mounts holding a lease on the disk. */
   writers: number;
+  /** Set for a disk over a bucket: false until that was listed once, whole. */
+  listed?: boolean;
   plain?: {
     credentials: ByeolPlainKeysState;
-    exclude?: string[];
+    exclude_patterns?: string[];
+    /** Folders the patterns hide that hold objects, at most 1,000. */
+    hidden?: string[];
+    hidden_count?: number;
     pending: number;
     not_mirrored?: ByeolSkipped[];
     not_mirrored_count?: number;
@@ -220,6 +238,7 @@ interface ByeolDiskStatus {
     store: string;
     region: string | null;
     endpoint: string | null;
+    exclude_patterns?: string[];
     credentials: ByeolPlainKeysState;
     state: ByeolImportProgress["state"];
     files: number;
@@ -261,7 +280,7 @@ interface ByeolListed {
 }
 
 /** Platform keys that read and delete one prefix of the platform bucket, for Byeol alone. */
-export type LegacyKeys = (prefix: string) => Promise<ByeolPlainCredentials>;
+export type LegacyKeys = (prefix: string) => Promise<ByeolS3Keys>;
 
 /** What a disk made now may hold; asked only when one is made. */
 export type ByeolLimits = () => Promise<ByeolDiskLimits | undefined>;
@@ -321,18 +340,11 @@ export class ByeolDisk {
   // Its tokens go first, so a live mount stops writing; Byeol 409s until the mount's lease ends.
   // A failed revoke costs only that wait: the delete below still says if a mount holds the disk.
   /**
-   * Moves the disk to Byeol's trash, undoable for 7 days; `purge` deletes it now. Only a purge
-   * gives an isolated own-bucket folder back to the disks around it: it ends after the bucket has
-   * every change, while a disk in the trash may come back or still have deletes under way.
+   * Moves the disk to Byeol's trash, undoable for 7 days; `purge` deletes it now. No other disk
+   * shows an isolated own-bucket folder after either: what is left of it stays in the bucket.
    */
   async destroy(options: { purge?: boolean } = {}): Promise<void> {
     await this.revoke(Math.floor(Date.now() / 1000) + 1).catch((): void => {});
-    const base = workspaceDiskBase(this.id);
-    // Without its status those disks keep hiding a folder nothing writes any more.
-    const status =
-      options.purge && base && base !== this.id
-        ? await this.#status().catch((): null => null)
-        : null;
     const deadline = Date.now() + WRITER_GRACE_MS;
     for (;;) {
       const response = await this.#call(
@@ -340,13 +352,6 @@ export class ByeolDisk {
         options.purge ? "?purge=1" : "",
       );
       if (response.status === 404) return;
-      if (response.ok && status?.plain && status.label && base) {
-        await response.body?.cancel();
-        for (const [id, folder] of await disksAround(base, status.label))
-          await new ByeolDisk(this.#server, id).exclude({ remove: [folder] });
-
-        return;
-      }
       if (response.status !== 409 || Date.now() >= deadline)
         return await settled(response, "delete disk");
       await response.body?.cancel();
@@ -533,16 +538,19 @@ export class ByeolDisk {
       ...(limits ? { limits: limits } : {}),
       ...(legacy ? { import: legacy } : {}),
     };
-    await settled(
-      await this.#call(
-        "PUT",
-        `?mode=${DISK_ROOT_MODE}`,
-        Object.keys(body).length > 0
-          ? { body: JSON.stringify(body), headers: JSON_HEADERS }
-          : {},
-      ),
-      "create disk",
+    const made = await this.#call(
+      "PUT",
+      `?mode=${DISK_ROOT_MODE}`,
+      Object.keys(body).length > 0
+        ? { body: JSON.stringify(body), headers: JSON_HEADERS }
+        : {},
     );
+    await settled(made, "create disk");
+    const { import: from } = await this.#hidden(
+      made,
+      legacy?.exclude_patterns ? "import" : undefined,
+    );
+    if (from) assertOpen(from);
   }
 
   /** Checks every copy of a complete import against its old object; 409 until complete. */
@@ -602,52 +610,61 @@ export class ByeolDisk {
   }
 
   // A managed workspace kept its files under `<namespace>/` of the platform bucket before Byeol.
-  // Its disk is made over them once; an unfinished copy gets fresh keys whenever Byeol lacks them.
+  // Its disk is made over them once, less the isolated folders inside, each its own disk's to
+  // import. A listing that failed is asked for again; an unfinished copy gets keys Byeol lacks.
   async #legacyImport(): Promise<
-    (ReturnType<typeof plainLocation> & { credentials: ByeolPlainKeys }) | null
+    | (ReturnType<typeof plainLocation> & {
+        credentials: ByeolPlainKeys;
+        exclude_patterns?: string[];
+      })
+    | null
   > {
-    if (!legacyKeys || !this.#namespace || settledImports.has(this.id))
-      return null;
+    if (!this.#namespace || settledImports.has(this.id)) return null;
+    if (!legacyKeys && !process.env.LEGACY_WORKSPACE_BUCKET) return null;
     const status = await this.#status();
+    if (!legacyKeys) {
+      // Made without its import, a first disk would hide the old files for good.
+      if (!status) throw legacyBucketUnread("this process has no keys to it");
+
+      return null;
+    }
     if (status && (!status.import || status.import.state === "complete")) {
       settledImports.add(this.id);
 
       return null;
     }
-    if (status?.import?.credentials === "valid") return null;
+    const listed = status?.import && status.import.state !== "listing";
+    if (listed && status.import?.credentials === "valid") return null;
     const store = legacyStore(this.#namespace);
 
     return {
       ...plainLocation(store),
       credentials: plainCredentials(await legacyKeys(store.prefix)),
+      ...(listed ? {} : { exclude_patterns: [PRIVATE_FOLDERS] }),
     };
+  }
+
+  /** Throws the old bucket's refusal when what failed on a managed disk came from there. */
+  async refuseUnreadImport(response: Response): Promise<void> {
+    // The only bucket behind a managed disk is the old one it imports from.
+    if (!this.#namespace || this.#reattach || response.ok) return;
+    const answer = await response.clone().text();
+    if (UNLISTED.test(answer) || BUCKET_FAILED.test(answer))
+      throw legacyBucketUnread(answer);
   }
 
   /**
    * Hands a plain disk fresh keys, naming the store they are for so Byeol refuses keys for
    * another one. A missing disk is made only when `create`; otherwise this answers false.
-   * An isolated disk is made with its folder as `label`, and the disks around it stop showing it.
+   * An isolated disk is made with its folder as `label`. No plain disk shows a private folder.
+   * One whose bucket was never listed is refused, unless the caller comes to `relists` it.
    */
   async attachPlain(
     store: ByeolPlainStore,
     create = true,
     label?: string,
+    relists = false,
   ): Promise<boolean> {
-    const base = workspaceDiskBase(this.id);
-    const hideFromAround = async (): Promise<void> => {
-      if (base && label)
-        for (const [id, folder] of await disksAround(base, label))
-          await new ByeolDisk(this.#server, id).#hide([folder]);
-    };
-    const inside = async (): Promise<string[]> =>
-      base
-        ? (await isolatedFolders(this.#server, base))
-            .filter((it) => it !== label && it.startsWith(label ?? ""))
-            .map((it): string => it.slice(label?.length ?? 0))
-        : [];
-    // Before the folder's own disk is made, and on every attach, so a failure in between never
-    // leaves a disk around it showing it.
-    await hideFromAround();
     const location = plainLocation(store);
     const credentials = store.credentials;
     // A public bucket has no keys to refresh; a PUT on the disk there would reset its exclude.
@@ -663,51 +680,27 @@ export class ByeolDisk {
     if (refreshed.status !== 404) {
       await settled(refreshed, "refresh keys");
       await refreshed.body?.cancel();
+      await this.#hidePrivate(relists);
 
       return true;
     }
     await refreshed.body?.cancel();
     if (!create) return false;
-    // A disk made after the isolated disks inside its folder starts out without their folders.
-    const exclude = await inside();
-    await settled(
-      await this.#send("PUT", `?mode=${DISK_ROOT_MODE}`, {
-        body: JSON.stringify({
-          plain: {
-            ...location,
-            ...(exclude.length > 0 ? { exclude: exclude } : {}),
-            ...(credentials
-              ? { credentials: plainCredentials(credentials) }
-              : { anonymous: true }),
-          },
-          ...(label ? { label: label } : {}),
-        }),
-        headers: JSON_HEADERS,
+    const made = await this.#send("PUT", `?mode=${DISK_ROOT_MODE}`, {
+      body: JSON.stringify({
+        plain: {
+          ...location,
+          exclude_patterns: [PRIVATE_FOLDERS],
+          ...(credentials
+            ? { credentials: plainCredentials(credentials) }
+            : { anonymous: true }),
+        },
+        ...(label ? { label: label } : {}),
       }),
-      "create plain disk",
-    );
-    // Two may be made at once, each before it saw the other: the one that ends last does.
-    await this.#hide(await inside());
-    await hideFromAround();
-
-    return true;
-  }
-
-  /** Changes the prefixes a plain disk leaves to other disks; false if missing or managed. */
-  async exclude(change: {
-    add?: string[];
-    remove?: string[];
-  }): Promise<boolean> {
-    const response = await this.#call("POST", "/exclude", {
-      body: JSON.stringify(change),
       headers: JSON_HEADERS,
     });
-    if (response.status === 404 || response.status === 409) {
-      await response.body?.cancel();
-
-      return false;
-    }
-    await settled(response, "change exclude");
+    await settled(made, "create plain disk");
+    await this.#hidden(made, "plain");
 
     return true;
   }
@@ -738,6 +731,17 @@ export class ByeolDisk {
       return;
     }
     await settled(response, "revoke tokens");
+  }
+
+  /**
+   * The private folders in a plain disk's bucket, with a disk of their own yet or not. Byeol names
+   * at most 1,000 of `count`.
+   */
+  async privateFolders(): Promise<{ folders: string[]; count: number }> {
+    const plain = (await this.#status())?.plain;
+    const folders = plain?.hidden ?? [];
+
+    return { folders: folders, count: plain?.hidden_count ?? folders.length };
   }
 
   /** Bytes the disk holds; null when it was never made. */
@@ -899,23 +903,73 @@ export class ByeolDisk {
     route: string,
     init: { body?: Blob | string; headers?: Record<string, string> } = {},
   ): Promise<Response> {
+    if (FILE_ROUTE.test(route)) await this.openImport();
     const response = await this.#send(method, route, init);
-    if (response.status !== 502 || !this.#reattach) return response;
-    await response.body?.cancel();
-    await this.#reattach(this);
+    if (response.status === 502 && this.#reattach) {
+      await response.body?.cancel();
+      await this.#reattach(this);
 
-    return await this.#send(method, route, init);
+      return await this.#send(method, route, init);
+    }
+    await this.refuseUnreadImport(response);
+
+    return response;
   }
 
-  /** Excludes the folders this plain disk still shows; a missing or managed one shows none. */
-  async #hide(folders: string[]): Promise<void> {
-    if (folders.length === 0) return;
-    const plain = (await this.#status())?.plain;
-    if (!plain) return;
-    const add = folders.filter(
-      (folder): boolean => !plain.exclude?.includes(folder),
-    );
-    if (add.length > 0) await this.exclude({ add: add });
+  // A disk from before the pattern gets it before anyone reads it. Asked at every attach, as no
+  // process knows what another made. `#send`, as a 502 here must not attach again.
+  async #hidePrivate(relists: boolean): Promise<void> {
+    const status = await this.#send("GET", "");
+    await settled(status, "status");
+    const { plain, listed } = (await status.json()) as ByeolDiskStatus;
+    if (listed === false && !relists) throw bucketUnlisted();
+    if (hidesPrivate(plain)) return;
+    const changed = await this.#send("POST", "/exclude", {
+      body: JSON.stringify({ add_patterns: [PRIVATE_FOLDERS] }),
+      headers: JSON_HEADERS,
+    });
+    if (changed.status === 404 || changed.status === 405)
+      throw byeolTooOldToHide();
+    if (changed.status === 409) {
+      // It names a file of a private folder, so only the log has it.
+      console.error("Byeol cannot hide a folder", await changed.text());
+      throw new ClientError(
+        "A private folder of this workspace holds a file its bucket cannot take, so it cannot be kept apart: the operator's log names the file to rename or remove",
+        "conflict",
+      );
+    }
+    await settled(changed, "hide private folders");
+    if (!hidesPrivate((await changed.json()) as ByeolDiskStatus["plain"]))
+      throw byeolTooOldToHide();
+  }
+
+  /**
+   * Refuses a managed disk whose old files were never listed, or may show private folders: the
+   * answer that said so may have been lost. During the cutover a missing one is made first, over
+   * its old files. A process with the old bucket's keys does that; any other refuses.
+   * Every file call here does this; so must a caller that asks Byeol for files itself.
+   */
+  async openImport(): Promise<void> {
+    if (!this.#namespace || openedDisks.has(this.id)) return;
+    const status = await this.#status();
+    if (!status && !process.env.LEGACY_WORKSPACE_BUCKET) return;
+    if (!status || (status.import?.state === "listing" && legacyKeys))
+      await this.create();
+    else if (status.import) assertOpen(status.import);
+    openedDisks.add(this.id);
+  }
+
+  // A create's answer. A Byeol that does not know the pattern ignores it, so a disk it just made
+  // over a bucket goes again; one that was there stays, and nobody opens it.
+  async #hidden(
+    made: Response,
+    asked: "import" | "plain" | undefined,
+  ): Promise<ByeolDiskStatus> {
+    const status = (await made.json()) as ByeolDiskStatus;
+    if (!asked || hidesPrivate(status[asked])) return status;
+    if (made.status === 201)
+      await settled(await this.#send("DELETE", "?purge=1"), "delete disk");
+    throw byeolTooOldToHide();
   }
 
   #send(
@@ -995,13 +1049,13 @@ export async function byeolDisk(
  * `LEGACY_WORKSPACE_BUCKET` names the bucket managed workspaces kept their files in.
  */
 export function importLegacyFilesWith(keys: LegacyKeys): void {
-  legacyKeys = process.env.LEGACY_WORKSPACE_BUCKET ? keys : undefined;
+  legacyKeys = process.env.LEGACY_WORKSPACE_BUCKET
+    ? (prefix): Promise<ByeolS3Keys> => fromLegacyBucket(keys(prefix))
+    : undefined;
 }
 
 /** The old bucket's static keys, which a self-hosted deployment gives instead of a role. */
-export function staticPlatformKeys():
-  | Extract<ByeolPlainCredentials, { accessKeyId: string }>
-  | undefined {
+export function staticPlatformKeys(): ByeolS3Keys | undefined {
   const accessKeyId = process.env.LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID;
   const secretAccessKey = process.env.LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY;
 
@@ -1201,23 +1255,6 @@ export function workspaceDiskIds(
   );
 }
 
-// The disks whose folder holds the isolated folder `label`, each with that folder's path there:
-// the workspace's own, and for a user's folder inside an agent's the agent's.
-async function disksAround(
-  base: string,
-  label: string,
-): Promise<[id: string, folder: string][]> {
-  const parts = label.split("/");
-  const around: [string, string][] = [[base, label]];
-  for (let depth = 2; depth < parts.length - 1; depth += 2)
-    around.push([
-      await byeolDiskId(`${base}/${parts.slice(0, depth).join("/")}`),
-      parts.slice(depth).join("/"),
-    ]);
-
-  return around;
-}
-
 function diskSummary(status: ByeolDiskStatus): ByeolDiskSummary {
   const plain = status.plain;
   const copy = status.import;
@@ -1257,6 +1294,35 @@ function diskSummary(status: ByeolDiskStatus): ByeolDiskSummary {
         }
       : {}),
   };
+}
+
+async function fromLegacyBucket(
+  keys: Promise<ByeolS3Keys>,
+): Promise<ByeolS3Keys> {
+  let timer!: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_resolve, reject): void => {
+    timer = setTimeout(
+      (): void => reject(new Error(`no keys in ${LEGACY_KEYS_SECONDS} s`)),
+      LEGACY_KEYS_SECONDS * 1000,
+    );
+  });
+  try {
+    return await Promise.race([keys, late]);
+  } catch (error) {
+    throw legacyBucketUnread(error);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The cause can name roles and hosts, so only the log has it.
+function legacyBucketUnread(cause: unknown): ClientError {
+  console.error("The bucket in LEGACY_WORKSPACE_BUCKET failed", cause);
+
+  return new ClientError(
+    "The bucket that holds this deployment's old workspace files cannot be read, so this workspace cannot be opened yet. Its operator checks LEGACY_WORKSPACE_BUCKET, LEGACY_WORKSPACE_BUCKET_ENDPOINT, AWS_REGION and the bucket's keys or role; the log has the cause",
+    "service_unavailable",
+  );
 }
 
 function listedFile(entry: ByeolListed, path: string): ByeolFile {
@@ -1309,6 +1375,32 @@ function plainLocation(store: ByeolPlainStore): {
 
 function encode(path: string): string {
   return encodeURIComponent(path);
+}
+
+function assertOpen(from: NonNullable<ByeolDiskStatus["import"]>): void {
+  if (from.state === "listing")
+    throw legacyBucketUnread("its files were never listed");
+  if (!hidesPrivate(from)) throw byeolTooOldToHide();
+}
+
+function bucketUnlisted(): ClientError {
+  return new ClientError(
+    "The workspace's bucket is not listed yet, so its files cannot be shown. Retry in a few minutes; if this stays, check the bucket and its keys",
+    "service_unavailable",
+  );
+}
+
+function byeolTooOldToHide(): ClientError {
+  return new ClientError(
+    "This deployment's workspace file server cannot keep private folders apart, so this workspace cannot be opened. Its operator updates Byeol to a build that knows exclude_patterns: see Upgrading Byeol in the operations docs",
+    "service_unavailable",
+  );
+}
+
+function hidesPrivate(
+  source: { exclude_patterns?: string[] } | undefined,
+): boolean {
+  return source?.exclude_patterns?.includes(PRIVATE_FOLDERS) === true;
 }
 
 // `fetch` with a deadline on the answer, so a server that takes a call and hangs holds no turn.
@@ -1364,8 +1456,10 @@ export async function settled(
   // An empty body reads as null in some runtimes.
   const body = (await response.json().catch(() => null)) as {
     error?: string;
+    code?: string;
   } | null;
   const message = body?.error;
+  if (body?.code === "listing") throw bucketUnlisted();
   if (response.status === 412) throw new ByeolChangedError();
   if (response.status === 507)
     throw new ClientError(
@@ -1382,12 +1476,17 @@ export async function settled(
       "forbidden",
     );
   if (response.status === 409 && message)
-    throw new ClientError(message, "conflict");
+    throw new ClientError(
+      message.includes("?purge=1")
+        ? "The workspace's files are in the trash: restore the workspace first"
+        : message,
+      "conflict",
+    );
   // A HEAD's refusal has no body.
   if (response.status === 400)
     throw new ClientError(message ?? "The path is not a file");
-  // A body that arrived too slowly, or a bucket that refuses the disk's keys.
-  if ((response.status === 408 || response.status === 502) && message)
+  // A body that arrived too slowly, or a bucket that refuses the disk's keys or is too slow.
+  if ([408, 502, 504].includes(response.status) && message)
     throw new ClientError(message, "service_unavailable");
   // A mount that did not share the disk within 45 s, or a bucket a plain disk cannot reach yet.
   if (response.status === 503)
@@ -1396,7 +1495,11 @@ export async function settled(
       "service_unavailable",
     );
   if (response.status === 413)
-    throw new ClientError("Byeol takes files up to 64 MiB through its API");
+    throw new ClientError(
+      message?.startsWith("bucket: ")
+        ? message
+        : "Byeol takes files up to 64 MiB through its API",
+    );
 
   throw new Error(
     `Byeol ${action} failed (${response.status}): ${message ?? response.statusText}`,

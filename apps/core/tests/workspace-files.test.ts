@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
+import { importLegacyFilesWith } from "@broods/convex/model/byeol";
 import { handleWorkspaceFilesRequest } from "../src/workspace-files.ts";
 
 const CREATED = "2026-01-01T00:00:00.000Z";
@@ -8,10 +9,12 @@ const LINK = "/v1/uploads/link-token-0123456789";
 const savedEnv = { ...process.env };
 let refusal: { status: number; error?: string };
 let wrote: boolean;
+let diskStatus: Record<string, unknown>;
 
 beforeEach((): void => {
   refusal = { status: 200 };
   wrote = false;
+  diskStatus = { bytes: 1 };
   process.env.CONVEX_URL = "https://convex.example.com";
   process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
   process.env.BYEOL_URL = "https://byeol.example.com";
@@ -55,7 +58,8 @@ it.each([
   [404, "no such file", 404, "Workspace file not found"],
   [408, "the body arrives too slowly", 503, "the body arrives too slowly"],
   [413, "the body is over 64 MiB", 413, "A file write takes up to 64 MiB"],
-  [502, "bucket: credentials are expired", 503, "bucket: credentials are"],
+  [502, "bucket: credentials are expired", 503, "The bucket that holds"],
+  [504, "bucket: not listed within 300 s", 503, "The bucket that holds"],
   [401, "missing or wrong bearer token", 502, "File call failed"],
   [500, "input/output error", 502, "File call failed"],
 ])(
@@ -78,6 +82,76 @@ it("a HEAD of a folder, whose refusal has no body, answers 400 as its GET does",
   const response = await call("HEAD", "/v1/workspaces/ws_1/file?path=docs");
 
   expect(response.status).toBe(400);
+});
+
+it.each([
+  [502, "bucket: connect 10.1.2.3:9000 refused"],
+  [504, "bucket: 10.1.2.3:9000 was not listed in time"],
+  [413, "bucket: 10.1.2.3:9000 holds more than 9 new objects"],
+])(
+  "during the import, the old bucket's failure (%d) names its settings, not its host",
+  async (status, error): Promise<void> => {
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    process.env.LEGACY_WORKSPACE_BUCKET = "platform-files";
+    const unused = async (): Promise<never> => {
+      throw new Error("not asked");
+    };
+    importLegacyFilesWith(unused);
+    try {
+      refusal = { status: status, error: error };
+
+      const response = await put("/v1/workspaces/ws_1/file?path=a.txt");
+      const text = await response.text();
+
+      expect(response.status).toBe(503);
+      expect(text).toContain("LEGACY_WORKSPACE_BUCKET_ENDPOINT");
+      expect(text).not.toContain("10.1.2.3");
+      expect(log).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.LEGACY_WORKSPACE_BUCKET;
+      importLegacyFilesWith(unused);
+      log.mockRestore();
+    }
+  },
+);
+
+it("a file of a disk whose old files were never listed is a refusal, not a missing file", async (): Promise<void> => {
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  process.env.LEGACY_WORKSPACE_BUCKET = "platform-files";
+  importLegacyFilesWith(async () => ({
+    accessKeyId: "key",
+    secretAccessKey: "secret",
+  }));
+  diskStatus = {
+    import: { store: "s3://platform-files/fs", state: "listing" },
+  };
+  refusal = { status: 502, error: "bucket: no route to host" };
+  // Another disk than the tests before opened, which is asked for its listing once.
+  spyOn(getStorage().workspaceConfigs, "getById").mockResolvedValue({
+    accountId: "acct_1",
+    workspaceId: "ws_unlisted",
+    name: "notes",
+    config: { storage: { provider: "s3" } },
+    createdAt: CREATED,
+    updatedAt: CREATED,
+  });
+  try {
+    const response = await handleWorkspaceFilesRequest(
+      new Request("https://core.example.com/v1/workspaces/ws_1/file?path=a", {
+        headers: { authorization: "Bearer bcli_login" },
+      }),
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.text()).toContain("LEGACY_WORKSPACE_BUCKET");
+  } finally {
+    delete process.env.LEGACY_WORKSPACE_BUCKET;
+    importLegacyFilesWith(async () => ({
+      accessKeyId: "",
+      secretAccessKey: "",
+    }));
+    log.mockRestore();
+  }
 });
 
 it("an upload link into a full workspace says so, and into a missing folder is a flat 404", async (): Promise<void> => {
@@ -141,7 +215,7 @@ async function answer(
     // A HEAD has no body: only a refusal that names no error is one of it.
     return url.pathname.endsWith("/file")
       ? new Response(null, { status: refusal.error ? 404 : refusal.status })
-      : Response.json({ bytes: 1 });
+      : Response.json(diskStatus);
   }
   const { path } = (await request.json()) as { path: string };
 

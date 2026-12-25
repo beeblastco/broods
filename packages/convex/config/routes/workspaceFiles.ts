@@ -113,7 +113,7 @@ export async function handleWorkspaceLinkRoute(
 
   // Checked now so a download link is never handed out for a file that would 404 when followed.
   if (link === "download") {
-    const size = await attachedDisk(
+    const at = await attachedDisk(
       ctx,
       {
         accountId: accountId,
@@ -121,10 +121,9 @@ export async function handleWorkspaceLinkRoute(
         storage: normalizeWorkspaceConfig(workspace.config).storage,
       },
       path,
-    )
-      .then((at) => at.disk.size(at.path))
-      .catch(() => null);
-    if (size === null) return jsonError(404, "Workspace file not found");
+    );
+    if ((await at.disk.size(at.path)) === null)
+      return jsonError(404, "Workspace file not found");
   }
 
   const kind =
@@ -384,8 +383,8 @@ export function parseDownloadRoute(pathname: string): string | null {
   return match?.[1] ?? null;
 }
 
-// An own bucket's keys are minted in a Node action; the bytes then stream from here. A path in an
-// isolated folder is read from that folder's own disk.
+// An own bucket's keys, and the old bucket's during the cutover, are minted in a Node action; the
+// bytes then stream from here. A path in an isolated folder is read from that folder's own disk.
 async function attachedDisk(
   ctx: ActionCtx,
   ref: {
@@ -401,7 +400,7 @@ async function attachedDisk(
       path: path,
     });
   };
-  if (ref.storage.bucket) await attach();
+  if (ref.storage.bucket || process.env.LEGACY_WORKSPACE_BUCKET) await attach();
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   const reattach = ref.storage.bucket ? attach : undefined;
   for (const folder of isolatedFolderCandidates(path)) {

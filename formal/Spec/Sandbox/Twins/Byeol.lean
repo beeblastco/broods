@@ -94,13 +94,40 @@ private def noReattach (self : Json) : Bool :=
   | .ok value => isUndef value
   | .error _ => false
 
+/-- `FILE_ROUTE`: the routes that read or change files, which an import must have listed first. -/
+private def readsFiles (route : String) : Bool :=
+  let word := String.ofList ((route.toList.drop 1).takeWhile fun c => c.isAlphanum || c == '_')
+  ["file", "files", "rename", "grep", "snapshots", "diff", "changes", "branches"].contains word
+
 /-- `#call`: a 502 on a disk with a `reattach` sends its keys again and retries, which the
-recorder does not see as one effect, so that path is left out. -/
+recorder does not see as one effect, so that path is left out. Any other answer goes past
+`refuseUnreadImport`, which throws when the old bucket behind a managed disk is what failed. -/
 private def callDisk (self : Json) (method route : String)
     (headers : List (String × Json) := []) (body : Option Json := none) : Prog Json := do
+  if readsFiles route then
+    let _ ← Prog.effect "this.openImport"
   let response ← send self method route headers body
-  if status response != 502 || noReattach self then return response
-  Prog.unsupported "a 502 that hands a plain disk its keys again"
+  if status response == 502 && !noReattach self then
+    return ← Prog.unsupported "a 502 that hands a plain disk its keys again"
+  let _ ← Prog.effect "this.refuseUnreadImport" [response]
+  return response
+
+/-- Whether a recorded text has `part` in it. -/
+private def has (text : Json) (part : String) : Bool := ((str text).splitOn part).length > 1
+
+/-- `ByeolDisk.refuseUnreadImport`: a refusal of a managed disk whose bucket was never listed is the
+old bucket's, and so is one in which Byeol blames the bucket behind it; its words go to the log
+alone. -/
+def refuseUnreadImport (call : Json) : Prog Json := do
+  let self := Twin.self call
+  if !truthy (Twin.field self "#namespace") || !noReattach self
+      || responseOk (Twin.callArg call 0) then return undef
+  let _ ← Prog.effect "response.clone"
+  let answer ← Prog.effect "response.clone().text"
+  let unlisted := has answer "\"code\":\"listing\"" || has answer "\"code\": \"listing\""
+  if unlisted || has answer "\"bucket: " then
+    return ← Prog.fail (← Prog.effect "legacyBucketUnread" [answer])
+  return undef
 
 /-- `JSON.stringify` of an object in the key order given. -/
 private def stringifyIn (pairs : List (String × Json)) : String :=
@@ -186,8 +213,9 @@ def reach (call : Json) : Prog Json := do
     Prog.fail down
   | .pending => Prog.unsupported "an answer that never came"
 
-/-- `settled`: a 2xx passes; a conflict or a bad request with a message, a busy disk, a bucket out of
-reach and a file over the API's cap are client errors; anything else names the action and status. -/
+/-- `settled`: a 2xx passes; a disk whose bucket is not listed yet, a conflict or a bad request with a
+message, a busy disk, a bucket out of reach and a file over the API's cap are client errors; anything
+else names the action and status. A hint only an operator can follow is worded anew. -/
 def settled (call : Json) : Prog Json := do
   let response := Twin.callArg call 0
   let action := str (Twin.callArg call 1)
@@ -198,6 +226,8 @@ def settled (call : Json) : Prog Json := do
     | .threw _ _ => pure (Json.mkObj [])
     | .pending => Prog.unsupported "a body that never arrived"
   let message := field body "error"
+  if same (field body "code") (.str "listing") then
+    return ← Prog.fail (← Prog.effect "bucketUnlisted")
   if code == 412 then return ← Prog.fail (← Prog.effect "new ByeolChangedError" [])
   if code == 507 && ((str message).splitOn "--max-snapshots").length > 1 then
     return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "conflict"])
@@ -212,32 +242,31 @@ def settled (call : Json) : Prog Json := do
       else s!"Permission denied: {str message}"
     return ← Prog.fail (← Prog.effect "new ClientError" [.str text, .str "forbidden"])
   if code == 409 && truthy message then
-    return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "conflict"])
+    let text := if has message "?purge=1" then
+      Json.str "The workspace's files are in the trash: restore the workspace first" else message
+    return ← Prog.fail (← Prog.effect "new ClientError" [text, .str "conflict"])
   if code == 400 then
     let text := if isUndef message || message == .null then .str "The path is not a file" else message
     return ← Prog.fail (← Prog.effect "new ClientError" [text])
-  if (code == 408 || code == 502) && truthy message then
+  if (code == 408 || code == 502 || code == 504) && truthy message then
     return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "service_unavailable"])
   if code == 503 then
     return ← Prog.fail (← Prog.effect "new ClientError"
       [.str "The workspace is busy: a sandbox mount is still sharing its writes, or its bucket cannot be reached. Retry in a few seconds",
        .str "service_unavailable"])
   if code == 413 then
-    return ← Prog.fail (← Prog.effect "new ClientError" [.str "Byeol takes files up to 64 MiB through its API"])
+    let text := if (str message).startsWith "bucket: " then message
+      else Json.str "Byeol takes files up to 64 MiB through its API"
+    return ← Prog.fail (← Prog.effect "new ClientError" [text])
   let reason := if isUndef message then str (field (field response "$response") "statusText") else str message
   Prog.throwError "Error" s!"Byeol {action} failed ({code}): {reason}"
 
 /-- `ByeolDisk.destroy`: its tokens are revoked first, best effort; a disk already gone is not an
-error. Only a purge gives an isolated plain disk's folder back to the disks around it. -/
+error. -/
 def destroy (call : Json) : Prog Json := do
   let some now := (← Prog.effect "Date.now").getInt?.toOption
     | Prog.unsupported "a clock that is not an integer"
   let _ ← Prog.attempt "this.revoke" [toJson (now / 1000 + 1)]
-  let id := Twin.field (Twin.self call) "id"
-  let base ← Prog.effect "workspaceDiskBase" [id]
-  let diskState ← if truthy (field (Twin.callArg call 0) "purge") && truthy base && base != id then
-      Prog.catchFail (diskStatus (Twin.self call)) fun _ => pure .null
-    else pure .null
   let some started := (← Prog.effect "Date.now").getInt?.toOption
     | Prog.unsupported "a clock that is not an integer"
   -- At least one try every `DESTROY_RETRY_MS` inside `WRITER_GRACE_MS`, so this bound is loose.
@@ -245,15 +274,6 @@ def destroy (call : Json) : Prog Json := do
     let response ← callDisk (Twin.self call) "DELETE"
       (if truthy (field (Twin.callArg call 0) "purge") then "?purge=1" else "")
     if status response == 404 then return undef
-    let label := field diskState "label"
-    if responseOk response && truthy (field diskState "plain") && truthy label && truthy base then
-      -- A 204 has no body to cancel.
-      if status response != 204 then let _ ← Prog.effect "response.body?.cancel"
-      for around in items (← Prog.effect "disksAround" [base, label]) do
-        let _ ← Prog.effect "new ByeolDisk" [Twin.field (Twin.self call) "#server", Twin.arg around 0]
-        let _ ← Prog.effect "new ByeolDisk(this.#server, id).exclude"
-          [Json.mkObj [("remove", Json.arr #[Twin.arg around 1])]]
-      return undef
     let expired ← if status response != 409 then pure true else do
       let some now := (← Prog.effect "Date.now").getInt?.toOption
         | Prog.unsupported "a clock that is not an integer"
@@ -484,8 +504,59 @@ def write (call : Json) : Prog Json := do
   settledEffect response "write"
   return undef
 
+/-- `PRIVATE_FOLDERS`: every isolated folder, as key prefixes of the disk around it. -/
+def privateFolders : String := "*/fs-[0-9a-f]{40}/"
+
+/-- `hidesPrivate`: whether a disk's source leaves the private folders out by name. -/
+def hidesPrivate (call : Json) : Prog Json :=
+  return .bool ((items (field (Twin.callArg call 0) "exclude_patterns")).any (same · (.str privateFolders)))
+
+/-- `#hidden`: a create's answer. A Byeol that ignored the pattern it was asked for loses the disk it
+just made, and the call fails. -/
+private def hidden (self made : Json) (asked : Option String) : Prog Json := do
+  let answer ← Prog.effect "made.json"
+  let some source := asked | return answer
+  if truthy (← Prog.effect "hidesPrivate" [field answer source]) then return answer
+  if status made == 201 then
+    settledEffect (← send self "DELETE" "?purge=1" [] none) "delete disk"
+  Prog.fail (← Prog.effect "byeolTooOldToHide")
+
+/-- `#legacyImport`: during the cutover, the old prefix a disk starts from, less the isolated
+folders inside it, left out by name. A disk that listed it is sent only keys Byeol lacks, and once
+settled nothing. A process without the old bucket's keys refuses to make a first disk. -/
+private def legacyImport (call : Json) : Prog Json := do
+  let self := Twin.self call
+  let ns := Twin.field self "#namespace"
+  let settled := items (field (Twin.moduleValue call "settledImports") "$set")
+  let id := Twin.field self "id"
+  let keyed := truthy (Twin.moduleValue call "legacyKeys")
+  if !truthy ns || settled.any (same · id) then return undef
+  if !keyed && !truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then return undef
+  let status ← diskStatus self
+  if !keyed then
+    if !truthy status then
+      return ← Prog.fail (← Prog.effect "legacyBucketUnread" [.str "this process has no keys to it"])
+    return undef
+  let copy := field status "import"
+  let state := str (field copy "state")
+  if truthy status && (!truthy copy || state == "complete") then
+    Prog.setState "module.settledImports"
+      (Json.mkObj [("$set", .arr (settled ++ [id]).toArray)])
+    return undef
+  let listed := truthy copy && state != "listing"
+  if listed && str (field copy "credentials") == "valid" then return undef
+  let store ← Prog.effect "legacyStore" [ns]
+  let location ← Prog.effect "plainLocation" [store]
+  let keys ← Prog.effect "legacyKeys" [field store "prefix"]
+  let credentials ← Prog.effect "plainCredentials" [keys]
+  let parts := (["store", "region", "endpoint"].map fun name => (name, field location name)) ++
+    [("credentials", credentials), ("exclude_patterns", if listed then undef else .arr #[.str privateFolders])]
+  let present := parts.filter fun (_, value) => !isUndef value
+  return Json.mkObj (present ++ [("$keys", .arr (present.map (Json.str ·.1)).toArray)])
+
 /-- `ByeolDisk.create`: makes the disk with its root open to every sandbox user, the folder of its
-namespace as label and the limits its maker answers. -/
+namespace as label, the limits its maker answers and its files from before Byeol. An answer whose
+import is not fit to open fails the call. -/
 def create (call : Json) : Prog Json := do
   let ns := Twin.field (Twin.self call) "#namespace"
   let label ← if truthy ns then Prog.effect "isolatedFolder" [ns] else pure undef
@@ -493,12 +564,36 @@ def create (call : Json) : Prog Json := do
   let limits ← if (field (Twin.self call) "$fields").getObjVal? "#limits" |>.toOption |>.isSome
     then pure undef
     else Prog.effect "askLimits"
+  let legacy ← legacyImport call
   let body := (if truthy label then [("label", label)] else []) ++
-    (if truthy limits then [("limits", limits)] else [])
+    (if truthy limits then [("limits", limits)] else []) ++
+    (if truthy legacy then [("import", legacy)] else [])
   let payload : Option Json := if body.isEmpty then none else some (Json.str (stringifyIn body))
   let headers := if body.isEmpty then [] else jsonHeaders
   let response ← callDisk (Twin.self call) "PUT" s!"?mode={diskRootMode}" headers payload
   settledEffect response "create disk"
+  let answer ← hidden (Twin.self call) response
+    (if truthy (field legacy "exclude_patterns") then some "import" else none)
+  if truthy (field answer "import") then
+    let _ ← Prog.effect "assertOpen" [field answer "import"]
+  return undef
+
+/-- `ByeolDisk.openImport`: before a managed disk's first use in a process, one that is missing during
+the cutover or never listed is made over its old files, and one not fit to open is refused. -/
+def openImport (call : Json) : Prog Json := do
+  let self := Twin.self call
+  let id := Twin.field self "id"
+  let opened := items (field (Twin.moduleValue call "openedDisks") "$set")
+  if !truthy (Twin.field self "#namespace") || opened.any (same · id) then return undef
+  let status ← diskStatus self
+  if !truthy status && !truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then return undef
+  let source := field status "import"
+  let unlisted := str (field source "state") == "listing"
+  if !truthy status || (unlisted && truthy (Twin.moduleValue call "legacyKeys")) then
+    let _ ← Prog.effect "this.create"
+  else if truthy source then
+    let _ ← Prog.effect "assertOpen" [source]
+  Prog.setState "module.openedDisks" (Json.mkObj [("$set", .arr (opened ++ [id]).toArray)])
   return undef
 
 /-- `listByeolDisks`: the disks on the server whose id starts with `prefix`, or all. -/
@@ -617,53 +712,37 @@ private def orderedPairs (value : Json) : List (String × Json) :=
     | .ok v => some (key, v)
     | .error _ => none
 
-/-- `#hide`: adds the folders the plain disk `disk` still shows to its exclude list. -/
-private def hide (disk : Json) (folders : List Json) : Prog Unit := do
-  if folders.isEmpty then return
-  let plain := field (← diskStatus disk) "plain"
-  if !truthy plain then return
-  let shown := folders.filter fun folder => !(items (field plain "exclude")).any (same · folder)
-  if !shown.isEmpty then
-    let _ ← Prog.effect "this.exclude" [Json.mkObj [("add", Json.arr shown.toArray)]]
-
-/-- `disksAround`: the disks whose folder holds the isolated folder `label`, each with that folder's
-path there: the base disk, and one for every pair of path segments above the last. -/
-def disksAround (call : Json) : Prog Json := do
-  let base := Twin.callArg call 0
-  let label := str (Twin.callArg call 1)
-  let parts := label.splitOn "/"
-  let mut around : List Json := [Json.arr #[base, .str label]]
-  for step in List.range (parts.length / 2) do
-    let depth := 2 * step + 2
-    if depth < parts.length - 1 then
-      let id ← Prog.effect "byeolDiskId" [.str s!"{str base}/{"/".intercalate (parts.take depth)}"]
-      around := around ++ [Json.arr #[id, .str ("/".intercalate (parts.drop depth))]]
-  return Json.arr around.toArray
+/-- `#hidePrivate`: a plain disk from before the pattern gets it before anyone reads it. One whose
+bucket is not listed, unless the caller `relists` it, that cannot take the pattern or is on an older
+server is refused. -/
+private def hidePrivate (self : Json) (relists : Bool) : Prog Unit := do
+  let status ← send self "GET" "" [] none
+  settledEffect status "status"
+  let answer ← Prog.effect "status.json"
+  if same (field answer "listed") (.bool false) && !relists then
+    let _ ← Prog.fail (α := Json) (← Prog.effect "bucketUnlisted")
+  if truthy (← Prog.effect "hidesPrivate" [field answer "plain"]) then return
+  let changed ← send self "POST" "/exclude" jsonHeaders
+    (some (.str (stringifyIn [("add_patterns", .arr #[.str privateFolders])])))
+  if Byeol.status changed == 404 || Byeol.status changed == 405 then
+    let _ ← Prog.fail (α := Json) (← Prog.effect "byeolTooOldToHide")
+  if Byeol.status changed == 409 then
+    let _ ← Prog.effect "changed.text"
+    let _ ← Prog.fail (α := Json) (← Prog.effect "new ClientError"
+      [.str "A private folder of this workspace holds a file its bucket cannot take, so it cannot be kept apart: the operator's log names the file to rename or remove",
+       .str "conflict"])
+  settledEffect changed "hide private folders"
+  if !truthy (← Prog.effect "hidesPrivate" [← Prog.effect "changed.json"]) then
+    let _ ← Prog.fail (α := Json) (← Prog.effect "byeolTooOldToHide")
 
 /-- `ByeolDisk.attachPlain`: fresh keys for a plain disk, named with the store they are for; a
 missing disk is made with its store only when `create` is not false, and answers false otherwise.
-An isolated disk's folder leaves the disks around it first, on every attach, and a disk just made
-looks at the others once more, as two may be made at once. -/
+Before it answers true, the disk leaves every private folder out by name. -/
 def attachPlain (call : Json) : Prog Json := do
   let self := Twin.self call
   let store := Twin.callArg call 0
   let create := !same (Twin.callArg call 1) (.bool false)
   let label := Twin.callArg call 2
-  let id := Twin.field self "id"
-  let server := Twin.field self "#server"
-  let base ← Prog.effect "workspaceDiskBase" [id]
-  let hideFromAround : Prog Unit := do
-    if truthy base && truthy label then
-      for around in items (← Prog.effect "disksAround" [base, label]) do
-        hide (← Prog.effect "new ByeolDisk" [server, Twin.arg around 0]) [Twin.arg around 1]
-  let own := if isUndef label then "" else str label
-  -- The folders of the isolated disks inside this one's, as this one names them.
-  let inside : Prog (List Json) := do
-    if !truthy base then return []
-    let folders := (items (← Prog.effect "isolatedFolders" [server, base])).map str
-    return (folders.filter fun it => it != own && it.startsWith own).map fun it =>
-      .str (it.drop own.length).toString
-  hideFromAround
   let location ← Prog.effect "plainLocation" [store]
   let credentials := field store "credentials"
   -- A public bucket has no keys: its status is read instead, so its exclude list stays.
@@ -675,33 +754,20 @@ def attachPlain (call : Json) : Prog Json := do
   if status refreshed != 404 then
     settledEffect refreshed "refresh keys"
     let _ ← Prog.effect "refreshed.body?.cancel"
+    hidePrivate self (truthy (Twin.callArg call 3))
     return .bool true
   let _ ← Prog.effect "refreshed.body?.cancel"
   if !create then return .bool false
-  let folders ← inside
-  let exclude := if folders.isEmpty then [] else [("exclude", Json.arr folders.toArray)]
   let access ← if truthy credentials then do
       let again ← Prog.effect "plainCredentials" [credentials]
       pure [("credentials", again)]
     else pure [("anonymous", Json.bool true)]
   let body := "{\"plain\":" ++
-    stringifyIn (orderedPairs location ++ exclude ++ access) ++
+    stringifyIn (orderedPairs location ++ [("exclude_patterns", .arr #[.str privateFolders])] ++ access) ++
     (if truthy label then s!",\"label\":{label.compress}" else "") ++ "}"
-  let created ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
-  settledEffect created "create plain disk"
-  hide self (← inside)
-  hideFromAround
-  return .bool true
-
-/-- `ByeolDisk.exclude`: a plain disk's excluded prefixes change; false for a missing or managed
-disk. -/
-def exclude (call : Json) : Prog Json := do
-  let response ← callDisk (Twin.self call) "POST" "/exclude" jsonHeaders
-    (some (.str (Twin.jsonStringify 16 (Twin.callArg call 0))))
-  if status response == 404 || status response == 409 then
-    let _ ← Prog.effect "response.body?.cancel"
-    return .bool false
-  settledEffect response "change exclude"
+  let made ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
+  settledEffect made "create plain disk"
+  let _ ← hidden self made (some "plain")
   return .bool true
 
 /-- `ByeolDisk.revoke`: Byeol refuses the disk's tokens issued before `before`; a missing disk has
@@ -901,16 +967,17 @@ def twins : List Spec.Twin :=
    Twin.traced (model "ByeolDisk.size") size,
    Twin.traced (model "ByeolDisk.write") write,
    Twin.traced (model "ByeolDisk.create") create,
+   Twin.traced (model "ByeolDisk.refuseUnreadImport") refuseUnreadImport,
    Twin.traced (model "listByeolDisks") listByeolDisks,
    Twin.traced (model "destroyByeolWorkspace") destroyByeolWorkspace,
    Twin.traced (model "ByeolDisk.plainKeys") plainKeys,
    Twin.traced (model "plainCredentials") plainCredentials,
    Twin.traced (model "plainLocation") plainLocation,
-   Twin.traced (model "disksAround") disksAround,
    Twin.traced (model "ByeolDisk.attachPlain") attachPlain,
    Twin.traced (model "ByeolDisk.revoke") revoke,
    Twin.traced (model "ByeolDisk.revokeSub") revokeSub,
-   Twin.traced (model "ByeolDisk.exclude") exclude,
+   Twin.traced (model "ByeolDisk.openImport") openImport,
+   Twin.traced (model "hidesPrivate") hidesPrivate,
    Twin.traced (model "isolatedFolder") isolatedFolder,
    Twin.traced (model "isolatedFolders") isolatedFolders,
    Twin.traced "apps/core/src/byeol-files.ts#mintedClaims" mintedClaims,

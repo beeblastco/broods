@@ -5,14 +5,28 @@ import {
 } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { deleteAccountRuntimeData } from "../src/accounts/cleanup.ts";
+import { byeolDiskToken } from "../src/harness/sandbox/byeol-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
-import { deleteLegacyFiles } from "../src/shared/legacy-import.ts";
+import type { WorkspaceStorageConfig } from "../src/shared/domain/workspace-config.ts";
+import {
+  deleteLegacyFiles,
+  startLegacyImport,
+} from "../src/shared/legacy-import.ts";
+import {
+  agentNamespaceFolder,
+  normalizeFilesystemNamespace,
+} from "../src/shared/runtime-keys.ts";
 import {
   resetStorageForTests,
   setStorageForTests,
 } from "../src/shared/storage.ts";
-import { workspaceNamespace } from "../src/shared/workspaces.ts";
+import {
+  resolveAgentRuntime,
+  workspaceNamespace,
+  type WorkspaceIsolationScope,
+} from "../src/shared/workspaces.ts";
 import { type FakeByeol, startFakeByeol } from "./helpers/byeol.ts";
+import { listObjectsPage } from "./helpers/fake-byeol.ts";
 
 const BASE = `fs-${"a".repeat(40)}`;
 const CHAT = `${BASE}/threads/fs-${"b".repeat(40)}`;
@@ -30,11 +44,10 @@ beforeEach((): void => {
   spyOn(S3Client.prototype, "send").mockImplementation(
     async (command: object) => {
       if (command instanceof ListObjectsV2Command)
-        return {
-          Contents: [...objects]
-            .filter((key) => key.startsWith(command.input.Prefix ?? ""))
-            .map((key) => ({ Key: key })),
-        };
+        return listObjectsPage(
+          [...objects, ...byeol.bucket.keys()],
+          command.input,
+        );
       if (command instanceof DeleteObjectsCommand)
         for (const { Key: key = "" } of command.input.Delete?.Objects ?? [])
           objects.delete(key);
@@ -126,3 +139,135 @@ test("an account delete takes the old objects of its managed workspaces, the tra
 
   expect([...objects]).toEqual(kept);
 });
+
+test("a run opens its private folder's old files on its own disk, and the shared disk holds none", async () => {
+  const base = workspaceNamespace("acct_1", "ws_private");
+  const chat = normalizeFilesystemNamespace("slack:T1:C1");
+  const user = normalizeFilesystemNamespace("bsu:u1");
+  const agent = agentNamespaceFolder("agent_1");
+  const old = {
+    "plan.md": "shared",
+    [`${agent}/notes.md`]: "the agent's",
+    [`${agent}/users/${user}/mine.md`]: "the user's with that agent",
+    [`users/${user}/mine.md`]: "the user's",
+    [`support/${chat}/chat.md`]: "the conversation's",
+    [`agent/fs-${"0".repeat(40)}/lost.md`]: "a deleted agent's",
+  };
+  for (const [path, text] of Object.entries(old))
+    byeol.bucket.set(`${base}/${path}`, new TextEncoder().encode(text));
+  startLegacyImport();
+  const conversation: WorkspaceIsolationScope = {
+    channelName: "slack",
+    conversationKey: "slack:T1:C1",
+    partition: { by: "conversation", alias: "support" },
+  };
+  const user1 = { userConversationKey: "bsu:u1" };
+
+  // Whatever opens first: the shared disk leaves the folders out before their disks exist.
+  expect(await openedFiles(undefined, {})).toEqual({ "plan.md": "shared" });
+  expect(await openedFiles("agent", {})).toEqual({ "notes.md": "the agent's" });
+  expect(await openedFiles("agent", user1)).toEqual({
+    "mine.md": "the user's with that agent",
+  });
+  expect(await openedFiles(undefined, user1)).toEqual({
+    "mine.md": "the user's",
+  });
+  expect(await openedFiles("conversation", conversation)).toEqual({
+    "chat.md": "the conversation's",
+  });
+  const held = [...byeol.disks.values()].flatMap((files) => [...files.keys()]);
+  expect(held).toHaveLength(5);
+  expect(byeol.bucket.size).toBe(6);
+});
+
+test("a private folder opened again keeps what was written after the cutover", async () => {
+  const base = workspaceNamespace("acct_1", "ws_again");
+  const key = `${base}/${agentNamespaceFolder("agent_1")}/notes.md`;
+  byeol.bucket.set(key, new TextEncoder().encode("old"));
+  startLegacyImport();
+  byeol.unlistable = true;
+  await expect(openedFiles("agent", {}, "ws_again")).rejects.toThrow(
+    "old workspace files cannot be read",
+  );
+  byeol.unlistable = false;
+  expect(await openedFiles("agent", {}, "ws_again")).toEqual({
+    "notes.md": "old",
+  });
+  const [files] = byeol.disks.values();
+  files!.set("notes.md", new TextEncoder().encode("written since"));
+
+  // Nothing is read from the old bucket a second time, even when an object changed there.
+  byeol.bucket.set(key, new TextEncoder().encode("old, changed late"));
+  expect(await openedFiles("agent", {}, "ws_again")).toEqual({
+    "notes.md": "written since",
+  });
+});
+
+test("a run on an own bucket's shared disk finds no private folder before its owner's first run", async () => {
+  const agent = agentNamespaceFolder("agent_1");
+  const put = (path: string): unknown =>
+    byeol.bucket.set(`team/${path}`, new TextEncoder().encode(path));
+  for (const path of ["plan.md", `${agent}/notes.md`]) put(path);
+  const own = {
+    provider: "s3" as const,
+    bucket: "acme",
+    prefix: "team/",
+    endpoint: `https://${"0".repeat(32)}.r2.cloudflarestorage.com`,
+    auth: {
+      type: "r2" as const,
+      accessKeyId: "${R2_ACCESS_KEY_ID}",
+      secretAccessKey: "${R2_SECRET_ACCESS_KEY}",
+    },
+    owner: { accountId: "acct_1", workspaceId: "ws_own" },
+  };
+
+  expect(await openedFiles(undefined, {}, "ws_own", own)).toEqual({
+    "plan.md": "plan.md",
+  });
+  expect(await openedFiles("agent", {}, "ws_own", own)).toEqual({
+    "notes.md": `${agent}/notes.md`,
+  });
+  expect(byeol.bucket.size).toBe(2);
+});
+
+// The files on the disk one run of `agent_1` mounts, opened as a sandbox opens it.
+async function openedFiles(
+  isolation: "agent" | "conversation" | undefined,
+  scope: WorkspaceIsolationScope,
+  workspaceId = "ws_private",
+  storage: WorkspaceStorageConfig = { provider: "s3" },
+): Promise<Record<string, string>> {
+  setStorageForTests({
+    workspaceConfigs: {
+      getById: async () => ({
+        config: {
+          storage: storage,
+          ...(isolation ? { isolation: isolation } : {}),
+        },
+      }),
+      mintBucketCredentials: async () => ({
+        accessKeyId: "id",
+        secretAccessKey: "secret",
+      }),
+    },
+  } as never);
+  const { workspaces } = await resolveAgentRuntime(
+    { workspaces: [{ name: "files", workspaceId: workspaceId }] },
+    { accountId: "acct_1", agentId: "agent_1" },
+    scope,
+  );
+  const [workspace] = workspaces;
+  const { disk } = await byeolDiskToken(
+    workspace!.config.storage,
+    workspace!.namespace,
+    60,
+    { aud: "mount", sub: "sandbox-1" },
+  );
+
+  return Object.fromEntries(
+    [...byeol.disks.get(disk)!].map(([path, bytes]) => [
+      path,
+      new TextDecoder().decode(bytes),
+    ]),
+  );
+}

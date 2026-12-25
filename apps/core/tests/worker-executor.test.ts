@@ -78,6 +78,7 @@ beforeEach((): void => {
     });
     if (requestUrl(input).endsWith("/exec")) return Response.json(EXEC_OK);
     if (init?.method === "GET") return Response.json({ exists: true });
+    if (requestUrl(input).includes("/v1/disks/")) return Response.json({});
 
     return new Response(null, { status: 204 });
   });

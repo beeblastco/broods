@@ -22,10 +22,15 @@ vi.mock("../model/aws", () => ({
   s3Client: vi.fn(),
   platformBucketKeys: vi.fn(),
 }));
-// The own bucket is a plain Byeol disk: every call to the server answers empty.
+// The own bucket is a plain Byeol disk that hides private folders; every listing is empty.
 vi.stubGlobal(
   "fetch",
-  vi.fn(async (): Promise<Response> => Response.json({ files: [] })),
+  vi.fn(async (): Promise<Response> =>
+    Response.json({
+      files: [],
+      plain: { exclude_patterns: ["*/fs-[0-9a-f]{40}/"] },
+    }),
+  ),
 );
 
 const modules = import.meta.glob("../**/*.ts");

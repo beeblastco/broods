@@ -699,8 +699,7 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
     BROODS_ACCOUNT_MANAGE_URL: `http://host.docker.internal:${ports(state).core}`,
     BROODS_AUTH_PROVIDER: "self-host",
     BROODS_SESSION_JWKS: JSON.stringify({ keys: [publicJwk(signingKey)] }),
-    // The minio port is published on loopback only, so the container reaches it on the bridge.
-    ...storageEnv(state, `http://${minioBridgeIp(state)}:9000`),
+    ...storageEnv(state),
     BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
     BYEOL_URL: byeolUrl(state, "host.docker.internal"),
     SERVICE_AUTH_SECRET: state.secrets.serviceAuth,
@@ -712,7 +711,7 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
 // back at CONVEX_CLOUD_ORIGIN from inside the container.
 function ensureConvexContainer(state: InstanceState): void {
   const name = containerName(state.instanceId);
-  const { convexApi, convexSite } = ports(state);
+  const { convexApi, convexSite, minio } = ports(state);
   const containerState = dockerContainerState(name);
   // HostConfig, not `docker port`, which lists only a running container's bindings.
   if (
@@ -720,10 +719,10 @@ function ensureConvexContainer(state: InstanceState): void {
     !docker(
       ["inspect", "--format", "{{json .HostConfig.PortBindings}}", name],
       { allowFailure: true },
-    ).includes(`"${convexApi}/tcp"`)
+    ).includes(`"${minio}/tcp"`)
   ) {
     throw new Error(
-      "this stack predates Node action callbacks; run `bun run local:up -- --fresh` to recreate it",
+      "this stack predates minio in Convex's network; run `bun run local:up -- --fresh` to recreate it",
     );
   }
   if (containerState === "running") return;
@@ -743,6 +742,8 @@ function ensureConvexContainer(state: InstanceState): void {
     `${convexApi}:${convexApi}`,
     "-p",
     `${convexSite}:${convexSite}`,
+    "-p",
+    `127.0.0.1:${minio}:${minio}`,
     "-v",
     `${dataVolumeName(state.instanceId)}:/convex/data`,
     "--add-host",
@@ -1003,7 +1004,7 @@ function startCore(state: InstanceState): void {
       ADMIN_ACCOUNT_SECRET: state.secrets.adminAccount,
       // Pinned over the shell's: the perf fake answers only this host; a gateway would bill.
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
-      ...storageEnv(state, minioUrl(state)),
+      ...storageEnv(state),
       BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
       BYEOL_MOUNT_ADDRESS: `127.0.0.1:${ports(state).byeolMount}`,
       // A deployment exposes its mount port only by choice; the local one is this host's own.
@@ -1443,15 +1444,13 @@ function currentInstanceId(): string {
   return `${basename}-${digest}`;
 }
 
-// Byeol reaches the legacy store on loopback; the caller reads skills at `s3Endpoint`.
-function storageEnv(
-  state: InstanceState,
-  s3Endpoint: string,
-): Record<string, string> {
+// Convex, core and Byeol all read the legacy store, and Byeol keeps its address, so it has to be
+// one the host and the Convex container both reach: see `ensureMinioContainer`.
+function storageEnv(state: InstanceState): Record<string, string> {
   return {
     ALLOW_PRIVATE_STORAGE_ENDPOINTS: "true",
     AWS_ACCESS_KEY_ID: MINIO_KEYS.id,
-    AWS_ENDPOINT_URL_S3: s3Endpoint,
+    AWS_ENDPOINT_URL_S3: minioUrl(state),
     AWS_REGION: "us-east-1",
     AWS_SECRET_ACCESS_KEY: MINIO_KEYS.secret,
     LEGACY_WORKSPACE_BUCKET: LEGACY_BUCKET,
@@ -1475,19 +1474,12 @@ function minioUrl(state: InstanceState): string {
   return `http://127.0.0.1:${ports(state).minio}`;
 }
 
-function minioBridgeIp(state: InstanceState): string {
-  return docker([
-    "inspect",
-    "-f",
-    "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-    minioContainerName(state.instanceId),
-  ]).trim();
-}
-
 function minioContainerName(instanceId: string): string {
   return `broods-minio-${instanceId}`;
 }
 
+// In the Convex container's network, which publishes its port: a Mac's host has no route to a
+// container's own address, and 127.0.0.1 with that port is minio on both sides.
 async function ensureMinioContainer(state: InstanceState): Promise<void> {
   const name = minioContainerName(state.instanceId);
   const containerState = dockerContainerState(name);
@@ -1499,8 +1491,8 @@ async function ensureMinioContainer(state: InstanceState): Promise<void> {
         "-d",
         "--name",
         name,
-        "-p",
-        `127.0.0.1:${ports(state).minio}:9000`,
+        "--network",
+        `container:${containerName(state.instanceId)}`,
         "-e",
         `MINIO_ROOT_USER=${MINIO_KEYS.id}`,
         "-e",
@@ -1508,6 +1500,8 @@ async function ensureMinioContainer(state: InstanceState): Promise<void> {
         MINIO_IMAGE,
         "server",
         "/data",
+        "--address",
+        `:${ports(state).minio}`,
       ]);
   }
   await waitForHttp(`${minioUrl(state)}/minio/health/ready`, "minio");

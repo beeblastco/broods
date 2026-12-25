@@ -1,17 +1,29 @@
 /// <reference types="vite/client" />
 
+import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
   fakeByeolServer,
+  listObjectsPage,
   type FakeByeolServer,
 } from "../../../apps/core/tests/helpers/fake-byeol";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { accountCipherForWrite } from "../model/accountKeys";
 import { sha256Hex } from "../model/accountSecrets";
-import { byeolDiskId } from "../model/byeol";
+import {
+  ByeolDisk,
+  byeolDiskId,
+  byeolServer,
+  importLegacyFilesWith,
+  type ByeolS3Keys,
+} from "../model/byeol";
 import type { PolicyDocument } from "../model/policyRules";
-import { workspaceNamespace } from "../model/workspaceRules";
+import {
+  normalizeFilesystemNamespace,
+  workspaceNamespace,
+} from "../model/workspaceRules";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
@@ -30,6 +42,7 @@ interface Seeded {
 }
 
 let byeol: FakeByeolServer;
+let cutovers = 0;
 
 beforeEach(() => {
   byeol = fakeByeolServer();
@@ -43,6 +56,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -451,9 +465,7 @@ test("one disk the import cannot make does not stop the others, and is reported"
     name: "other",
     config: {},
   });
-  vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "platform-files");
-  vi.stubEnv("LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID", "key");
-  vi.stubEnv("LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY", "secret");
+  startCutover();
   const trashed = await t.mutation(internal.workspace.configs.create, {
     accountId: seeded.accountId,
     name: "trashed",
@@ -485,6 +497,250 @@ test("one disk the import cannot make does not stop the others, and is reported"
   ).toBe(false);
 });
 
+test("the import gives each private folder's old files to its own disk alone, and lists those nobody owns", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  const t = convexTest(schema, modules);
+  const cutover = await seedCutover(t);
+  const { ids, base, agent, user, chat, record, gone, before } = cutover;
+  const counts = async (): Promise<Record<string, number>> => {
+    const { disks } = await t.action(
+      internal.workspace.legacyImport.status,
+      ids,
+    );
+
+    return Object.fromEntries(
+      disks.map((disk) => [disk.folder ?? "", disk.import?.files ?? 0]),
+    );
+  };
+
+  const first = await t.action(internal.workspace.legacyImport.start, ids);
+
+  expect(first).toEqual({ done: 6, failed: [] });
+  expect(await contents(base)).toEqual(["agent/readme.md", "plan.md"]);
+  expect(await contents(`${base}/${agent}`)).toEqual(["notes.md"]);
+  expect(await contents(`${base}/${agent}/${user}`)).toEqual(["mine.md"]);
+  expect(await contents(`${base}/${user}`)).toEqual(["mine.md"]);
+  expect(await contents(`${base}/${chat}`)).toEqual(["chat.md"]);
+  expect(await contents(`${base}/${record}`)).toEqual(["chat.md"]);
+  // Made as a disk always is: the folder as label and the plan's limits.
+  expect(
+    byeol.settings.get(await byeolDiskId(`${base}/${agent}`)),
+  ).toMatchObject({
+    label: `${agent}/`,
+    limits: { bytes: 10_000_000_000 },
+  });
+  const status = await t.action(internal.workspace.legacyImport.status, ids);
+  expect(status.waiting).toEqual([]);
+  expect(status.unowned.sort()).toEqual([...gone].sort());
+  for (const folder of gone)
+    expect(byeol.disks.has(await byeolDiskId(`${base}/${folder}`))).toBe(false);
+  expect(await counts()).toEqual({
+    "": 2,
+    [agent]: 1,
+    [`${agent}/${user}`]: 1,
+    [user]: 1,
+    [chat]: 1,
+    [record]: 1,
+  });
+  expect(byeol.bucket.size).toBe(before);
+
+  // Verified, the sources go disk by disk; what no disk took stays.
+  const deleted = await t.action(
+    internal.workspace.legacyImport.deleteSource,
+    ids,
+  );
+  expect(deleted.reduce((sum, disk) => sum + disk.deleted, 0)).toBe(7);
+  expect([...byeol.bucket.keys()].sort()).toEqual(
+    gone.map((folder) => `${base}/${folder}/lost.md`).sort(),
+  );
+});
+
+test("an import run again finishes what failed and keeps what was written since", async () => {
+  const t = convexTest(schema, modules);
+  const { ids, base, agent } = await seedCutover(t);
+  byeol.unlistable = true;
+  const failed = await t.action(internal.workspace.legacyImport.start, ids);
+  expect(failed.done).toBe(0);
+  expect(failed.failed).toHaveLength(6);
+
+  byeol.unlistable = false;
+  await t.action(internal.workspace.legacyImport.start, ids);
+  expect(await contents(`${base}/${agent}`)).toEqual(["notes.md"]);
+  const files = byeol.disks.get(await byeolDiskId(`${base}/${agent}`))!;
+  files.set("notes.md", bytes("after the cutover"));
+  files.set("new.md", bytes("new"));
+  const again = await t.action(internal.workspace.legacyImport.start, ids);
+
+  expect(again.failed).toEqual([]);
+  expect(new TextDecoder().decode(files.get("notes.md"))).toBe(
+    "after the cutover",
+  );
+  expect([...files.keys()].sort()).toEqual(["new.md", "notes.md"]);
+  expect(await contents(base)).toEqual(["agent/readme.md", "plan.md"]);
+});
+
+test("an own bucket's private folders are listed for the operator, the unowned apart", async () => {
+  const t = convexTest(schema, modules);
+  const { ids, agent, gone } = await seedCutover(t);
+  const workspaceId = await t.run((ctx) =>
+    ctx.db.insert("workspaceConfigs", {
+      accountId: ids.accountId,
+      name: "own",
+      config: { storage: { provider: "s3", bucket: "acme" } },
+      createdAt: 0,
+      updatedAt: 0,
+    }),
+  );
+  const base = await workspaceNamespace(ids.accountId, workspaceId);
+  for (const folder of [agent, gone[0]!])
+    byeol.bucket.set(`${folder}/notes.md`, bytes("private"));
+  await new ByeolDisk(byeolServer(), base).attachPlain({
+    bucket: "acme",
+    prefix: "",
+    credentials: { accessKeyId: "id", secretAccessKey: "secret" },
+  });
+
+  const status = await t.action(internal.workspace.legacyImport.status, {
+    accountId: ids.accountId,
+    workspaceId: workspaceId,
+  });
+
+  expect(status).toEqual({
+    disks: [{ disk: base, folder: null, import: null }],
+    waiting: [agent],
+    unowned: [gone[0]],
+    unnamed: 0,
+  });
+});
+
+test("a relist reaches an own bucket that was never listed, which nothing else opens", async () => {
+  const t = convexTest(schema, modules);
+  const { accountId } = await seed(t);
+  const storage = {
+    provider: "s3" as const,
+    bucket: "open",
+    auth: { type: "anonymous" as const },
+  };
+  const workspaceId = await t.mutation(internal.workspace.configs.create, {
+    accountId: accountId,
+    name: "own",
+    config: { storage: storage },
+  });
+  const ref = { accountId: accountId, workspaceId: workspaceId };
+  const path = `/v1/disks/${await workspaceNamespace(accountId, workspaceId)}`;
+  await t.action(internal.aws.workspaceFiles.attach, {
+    ...ref,
+    storage: storage,
+  });
+  let relists = 0;
+  let listed = false;
+  byeol.before = (method, route): Response | undefined => {
+    if (method === "POST" && route === `${path}/relist`) {
+      relists += 1;
+      listed = relists > 2;
+
+      return listed
+        ? undefined
+        : Response.json({ error: "bucket: no route" }, { status: 502 });
+    }
+
+    return route === path && !listed
+      ? Response.json({
+          listed: false,
+          plain: { exclude_patterns: ["*/fs-[0-9a-f]{40}/"] },
+        })
+      : undefined;
+  };
+  const relist = async (): Promise<unknown> =>
+    await t.action(internal.aws.workspaceFiles.relist, {
+      ...ref,
+      storage: storage,
+    });
+  const list = async (): Promise<unknown> =>
+    await t.action(internal.aws.workspaceFiles.list, {
+      ...ref,
+      storage: storage,
+    });
+
+  await expect(list()).rejects.toThrow("not listed yet");
+  // Still away: the caller reads why.
+  await expect(relist()).rejects.toThrow("bucket: no route");
+  expect(await relist()).not.toBeNull();
+  await list();
+});
+
+test.each([
+  ["checkpoints", { name: "v1" }, 201],
+  ["download-links", { path: "plan.md" }, 200],
+])(
+  "the first %s call on an old workspace with no disk imports its files, though that runtime has no keys",
+  async (leaf, body, status) => {
+    const keys = async (): Promise<ByeolS3Keys> => ({
+      accessKeyId: "key",
+      secretAccessKey: "secret",
+    });
+    const forget = (): void => {
+      vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
+      importLegacyFilesWith(keys);
+      vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "platform-files");
+    };
+    const file = "../aws/workspaceFiles.ts";
+    // Only the Node runtime, where `attach` runs, has the old bucket's keys.
+    const split = {
+      ...modules,
+      [file]: async (): Promise<unknown> => {
+        const loaded = (await modules[file]!()) as {
+          attach: { _handler: (...args: unknown[]) => Promise<unknown> };
+        };
+
+        return {
+          ...loaded,
+          attach: Object.assign(Object.create(loaded.attach), {
+            _handler: async (...args: unknown[]): Promise<unknown> => {
+              importLegacyFilesWith(keys);
+              try {
+                return await loaded.attach._handler(...args);
+              } finally {
+                forget();
+              }
+            },
+          }),
+        };
+      },
+    };
+    const t = convexTest(schema, split);
+    const { ids, base } = await seedCutover(t);
+    forget();
+
+    const answer = await call(
+      t,
+      "POST",
+      `/v1/workspaces/${ids.workspaceId}/${leaf}`,
+      body,
+    );
+
+    // As the module leaves it, for the tests after this one.
+    importLegacyFilesWith(keys);
+    expect(answer.status).toBe(status);
+    expect(await contents(base)).toEqual(["agent/readme.md", "plan.md"]);
+  },
+  20_000,
+);
+
+test("a run over every workspace reaches the private folders too", async () => {
+  vi.useFakeTimers();
+  try {
+    const t = convexTest(schema, modules);
+    const { base, agent } = await seedCutover(t);
+    await t.action(internal.workspace.legacyImport.start, {});
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    expect(await contents(`${base}/${agent}`)).toEqual(["notes.md"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 function bytes(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
@@ -506,6 +762,12 @@ async function call(
   });
 
   return { status: response.status, body: await response.json() };
+}
+
+async function contents(namespace: string): Promise<string[]> {
+  const files = byeol.disks.get(await byeolDiskId(namespace));
+
+  return [...(files?.keys() ?? [])].sort();
 }
 
 function fork(seeded: Seeded): string {
@@ -532,6 +794,115 @@ async function roleSession(
 }
 
 // One workspace in a stage, with checkpoint `v1` of the one file it holds.
+/** A managed workspace with no disk yet, over an old bucket with a folder of every kind. */
+async function seedCutover(t: T): Promise<{
+  ids: { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> };
+  base: string;
+  agent: string;
+  user: string;
+  chat: string;
+  record: string;
+  /** Folders with no owner: a deleted agent's, a retired alias's and two older layouts'. */
+  gone: string[];
+  before: number;
+}> {
+  const { accountId } = await seed(t);
+  startCutover();
+  // convex-test gives every test the same ids, and a process asks a finished disk only once.
+  cutovers++;
+  for (let filler = 0; filler < cutovers; filler++)
+    await t.run((ctx) =>
+      ctx.db.insert("orgs", {
+        name: "filler",
+        slug: `filler-${filler}`,
+        ownerAuthId: "auth_owner",
+        plan: "free",
+        createdAt: 0,
+      }),
+    );
+  const workspaceId = await t.mutation(internal.workspace.configs.create, {
+    accountId: accountId,
+    name: "cutover",
+    config: { isolation: "conversation" },
+  });
+  const config = {
+    channels: {
+      slack: { id: "slack", partition: { by: "conversation", alias: "chats" } },
+      telegram: { id: "telegram" },
+    },
+  };
+  const sealed = await t.run(async (ctx) =>
+    (await accountCipherForWrite(ctx, accountId)).encrypt(
+      "agents:encryptedConfig",
+      config,
+    ),
+  );
+  const agentId = await t.mutation(internal.agent.agents.create, {
+    accountId: accountId,
+    name: "helper",
+    encryptedConfig: sealed.ciphertext,
+    encryptionIv: sealed.iv,
+    encryptionTag: sealed.tag,
+  });
+  await t.mutation(internal.channel.records.create, {
+    accountId: accountId,
+    platform: "slack",
+    externalId: "C1",
+    name: "support",
+    config: {
+      agentBindings: [],
+      partition: { by: "conversation", alias: "support" },
+    },
+  });
+  const hash = (digit: string): string => `fs-${digit.repeat(40)}`;
+  const base = await workspaceNamespace(accountId, workspaceId);
+  const agent = `agent/${await normalizeFilesystemNamespace(agentId)}`;
+  const user = `users/${hash("b")}`;
+  const chat = `chats/${hash("c")}`;
+  const record = `support/${hash("d")}`;
+  const gone = [
+    `agent/${hash("e")}`,
+    `retired/${hash("f")}`,
+    `channels/${hash("1")}`,
+    `channels/${hash("1")}/conversations/${hash("2")}`,
+  ];
+  for (const [path, text] of [
+    ["plan.md", "shared"],
+    ["agent/readme.md", "shared"],
+    [`${agent}/notes.md`, "the agent's"],
+    [`${agent}/${user}/mine.md`, "a user's with that agent"],
+    [`${user}/mine.md`, "a user's"],
+    [`${chat}/chat.md`, "a conversation's"],
+    [`${record}/chat.md`, "a conversation's"],
+    ...gone.map((folder) => [`${folder}/lost.md`, "whose?"]),
+  ] as [string, string][])
+    byeol.bucket.set(`${base}/${path}`, bytes(text));
+
+  return {
+    ids: { accountId: accountId, workspaceId: workspaceId },
+    base: base,
+    agent: agent,
+    user: user,
+    chat: chat,
+    record: record,
+    gone: gone,
+    before: byeol.bucket.size,
+  };
+}
+
+/** Turns the import on over the fake's old bucket, which the AWS client then lists. */
+function startCutover(): void {
+  vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "platform-files");
+  vi.stubEnv("LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID", "key");
+  vi.stubEnv("LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY", "secret");
+  vi.spyOn(S3Client.prototype, "send").mockImplementation(
+    async (command: object) =>
+      command instanceof ListObjectsV2Command
+        ? listObjectsPage(byeol.bucket.keys(), command.input)
+        : {},
+  );
+}
+
 async function seed(t: T): Promise<Seeded> {
   const ids = await t.run(async (ctx) => {
     const now = Date.now();

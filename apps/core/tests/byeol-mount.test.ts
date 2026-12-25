@@ -47,6 +47,7 @@ const R2_STORAGE = {
   },
   owner: { accountId: "acct_1", workspaceId: "ws_1" },
 };
+const PRIVATE_FOLDERS = "*/fs-[0-9a-f]{40}/";
 const realFetch = globalThis.fetch;
 
 let calls: { method: string; path: string; body: string }[] = [];
@@ -81,7 +82,10 @@ beforeEach(() => {
     if (failure) return new Response("{}", { status: failure });
 
     return Response.json(
-      { bytes: 0, plain: { credentials: keysState } },
+      {
+        bytes: 0,
+        plain: { credentials: keysState, exclude_patterns: [PRIVATE_FOLDERS] },
+      },
       { status: missing.has(path) ? 404 : 200 },
     );
   }) as typeof fetch;
@@ -271,7 +275,11 @@ describe("workspaceDisk on an own bucket", () => {
     expect(JSON.parse(calls[0]!.body)).toEqual({ ...location, ...keys });
     // An isolated disk is labelled with its folder, so the file browser lists it there.
     expect(JSON.parse(calls[1]!.body)).toEqual({
-      plain: { ...location, credentials: keys },
+      plain: {
+        ...location,
+        credentials: keys,
+        exclude_patterns: [PRIVATE_FOLDERS],
+      },
       label: "users/abc/",
     });
   });
@@ -282,9 +290,11 @@ describe("workspaceDisk on an own bucket", () => {
 
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "PUT /v1/disks/fs-moved/credentials",
+      "GET /v1/disks/fs-moved",
       "PUT /v1/disks/fs-moved/credentials",
+      "GET /v1/disks/fs-moved",
     ]);
-    expect(JSON.parse(calls[1]!.body)).toMatchObject({
+    expect(JSON.parse(calls[2]!.body)).toMatchObject({
       store: "s3://agent-files-2/broods",
     });
   });
@@ -305,7 +315,9 @@ describe("workspaceDisk on an own bucket", () => {
 
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "PUT /v1/disks/fs-expiring/credentials",
+      "GET /v1/disks/fs-expiring",
       "PUT /v1/disks/fs-expiring/credentials",
+      "GET /v1/disks/fs-expiring",
     ]);
   });
 });
@@ -414,6 +426,7 @@ describe("plain disk keys Byeol lost", () => {
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "GET /v1/disks/fs-restarted/file?path=a.txt",
       "PUT /v1/disks/fs-restarted/credentials",
+      "GET /v1/disks/fs-restarted",
       "GET /v1/disks/fs-restarted/file?path=a.txt",
     ]);
   });
@@ -428,6 +441,7 @@ describe("plain disk keys Byeol lost", () => {
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "PUT /v1/disks/fs-vanished/file?path=a.txt&mode=438",
       "PUT /v1/disks/fs-vanished/credentials",
+      "GET /v1/disks/fs-vanished",
       "PUT /v1/disks/fs-vanished/file?path=a.txt&mode=438",
     ]);
   });

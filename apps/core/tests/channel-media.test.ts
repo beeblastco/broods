@@ -279,6 +279,7 @@ describe("ingestInboundAttachments", () => {
           secret_access_key: "byo-secret",
           session_token: "byo-token",
         },
+        exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
       },
     });
     expect(

@@ -36,10 +36,34 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
     },
   });
   try {
+    // A private folder from before its owner had a disk: the first use must not show it.
+    const secret = `agent/fs-${"1".repeat(40)}/private.txt`;
+    await s3Request(context.s3, "PUT", `/${bucket}/agents/${secret}`, {
+      body: "an agent's own",
+    });
     await account.uploadWorkspaceFile(keys.workspaceId, {
       path: "notes/hello.txt",
       contentBase64: Buffer.from("hello bucket").toString("base64"),
     });
+    const shown = (await account.listWorkspaceFiles(keys.workspaceId)).map(
+      (file) => file.path,
+    );
+    const direct = await account
+      .readWorkspaceFile(keys.workspaceId, secret)
+      .then(
+        (file): boolean => file !== null,
+        (): boolean => false,
+      );
+    assertStep(
+      "a private folder with no disk yet is not on the shared disk, and stays in the bucket",
+      shown.includes("notes/hello.txt") &&
+        !shown.some((path) => path.startsWith("agent")) &&
+        !direct &&
+        (await listKeys(context.s3, bucket, "agents/")).includes(
+          `agents/${secret}`,
+        ),
+      JSON.stringify({ shown: shown, direct: direct }),
+    );
     const mirrored = await context.measure(
       "an API write reaches the bucket by static keys",
       () =>
@@ -207,10 +231,10 @@ async function nestedFolders(
   );
   await user.destroy({ purge: true });
   await agent.relist();
-  const back = (await agent.list()).map((file) => file.path);
+  const after = (await agent.list()).map((file) => file.path);
   assertStep(
-    "a purge of the user's disk gives its folder back to the agent's",
-    back.some((path) => path.endsWith("private.txt")),
-    JSON.stringify(back),
+    "a purge of the user's disk shows its folder to nobody",
+    !after.some((path) => path.endsWith("private.txt")),
+    JSON.stringify(after),
   );
 }
