@@ -390,6 +390,7 @@ def spawnCommand (call : Json) : Prog Json := do
         ("workingDirectory",
           orElse (field options "workingDirectory") (Twin.field self "#defaultWorkingDirectory")),
         ("env", Json.mkObj (spread (Twin.field self "#env") ++ spread (field options "env")))] ++
+      (if isUndef (field options "stdin") then [] else [("stdin", field options "stdin")]) ++
       (if truthy signal then [("abortSignal", signal)] else []))]
 
 /-- The session's proxy after `close` ran on it: routes and sockets dropped, the server stopped. -/

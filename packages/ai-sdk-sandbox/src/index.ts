@@ -5,6 +5,8 @@ import {
   type HarnessV1PortEndpoint,
   type HarnessV1NetworkPolicy,
   type HarnessV1NetworkSandboxSession,
+  type HarnessV2NetworkSandboxSession,
+  type HarnessV2RequestTransformation,
 } from "@ai-sdk/harness";
 import {
   extractLines,
@@ -40,11 +42,22 @@ if [ -d "$p" ] && [ ! -L "$p" ]; then echo "is a directory: $p" >&2; exit 21; fi
 if [ ! -e "$p" ] && [ ! -L "$p" ]; then echo missing; exit 0; fi
 rm -f -- "$p" && echo deleted`;
 
+const BEARER_PREFIX = /^Bearer /;
+
 export interface BroodsSandboxCommandOptions {
   command: string;
   workingDirectory?: string;
   env?: Record<string, string>;
   abortSignal?: AbortSignal;
+}
+
+export interface BroodsSandboxSpawnOptions extends BroodsSandboxCommandOptions {
+  /** Keep stdin open and return it as the process's `stdin`. */
+  stdin?: boolean;
+}
+
+export interface BroodsSandboxProcess extends Experimental_SandboxProcess {
+  readonly stdin?: WritableStream<Uint8Array>;
 }
 
 export interface BroodsSandboxFileOptions {
@@ -67,8 +80,8 @@ export interface BroodsSandboxDriverSession {
     stderr: string;
   }>;
   spawnCommand(
-    options: BroodsSandboxCommandOptions,
-  ): PromiseLike<Experimental_SandboxProcess>;
+    options: BroodsSandboxSpawnOptions,
+  ): PromiseLike<BroodsSandboxProcess>;
   readFile(options: BroodsSandboxFileOptions): PromiseLike<Uint8Array | null>;
   writeFile(options: BroodsSandboxWriteFileOptions): PromiseLike<void>;
   getPortUrl?(options: {
@@ -116,7 +129,15 @@ export interface BroodsSandboxDriver {
 export interface BroodsSandboxProviderOptions {
   driver: BroodsSandboxDriver;
   providerId?: string;
+  /**
+   * Set for harness-v2 adapters, never for harness-v1 ones: a stable session id that outlives the
+   * machine, and the real credential in a process's env where the adapter put its placeholder.
+   */
+  harnessV2?: { sandboxId: string };
 }
+
+export type BroodsNetworkSession = HarnessV1NetworkSandboxSession &
+  HarnessV2NetworkSandboxSession;
 
 type CreateSessionOptions = {
   sessionId?: string;
@@ -138,12 +159,14 @@ export class BroodsSandboxProvider {
   readonly providerId: string;
   readonly resumeSession?: (
     options: BroodsSandboxDriverResumeOptions,
-  ) => Promise<HarnessV1NetworkSandboxSession>;
+  ) => Promise<BroodsNetworkSession>;
 
   readonly #driver: BroodsSandboxDriver;
+  readonly #harnessV2: BroodsSandboxProviderOptions["harnessV2"];
 
   constructor(options: BroodsSandboxProviderOptions) {
     this.#driver = options.driver;
+    this.#harnessV2 = options.harnessV2;
     this.providerId = options.providerId ?? "broods-sandbox";
 
     const resumeSession = options.driver.resumeSession?.bind(options.driver);
@@ -152,14 +175,18 @@ export class BroodsSandboxProvider {
         resumeOptions.abortSignal?.throwIfAborted();
         const driverSession = await resumeSession(resumeOptions);
 
-        return new BroodsNetworkSandboxSession(driverSession, this.providerId);
+        return new BroodsNetworkSandboxSession(
+          driverSession,
+          this.providerId,
+          this.#harnessV2,
+        );
       };
     }
   }
 
   readonly createSession = async (
     options: CreateSessionOptions = {},
-  ): Promise<HarnessV1NetworkSandboxSession> => {
+  ): Promise<BroodsNetworkSession> => {
     options.abortSignal?.throwIfAborted();
     const { session: driverSession, isFirstCreate } =
       await this.#driver.createSession({
@@ -176,6 +203,7 @@ export class BroodsSandboxProvider {
     const session = new BroodsNetworkSandboxSession(
       driverSession,
       this.providerId,
+      this.#harnessV2,
     );
 
     if (options.onFirstCreate && isFirstCreate) {
@@ -207,9 +235,14 @@ export class BroodsSandboxProvider {
 class BroodsSandboxSession implements Experimental_SandboxSession {
   // Harness narrows leased ports with Object.create(session): state must read through it.
   protected readonly session: BroodsSandboxDriverSession;
+  protected readonly credentials: Map<string, string>;
 
-  constructor(session: BroodsSandboxDriverSession) {
+  constructor(
+    session: BroodsSandboxDriverSession,
+    credentials: Map<string, string>,
+  ) {
     this.session = session;
+    this.credentials = credentials;
   }
 
   get description(): string {
@@ -264,17 +297,19 @@ class BroodsSandboxSession implements Experimental_SandboxSession {
   ): Promise<Experimental_SandboxProcess | Experimental_WritableSandboxProcess>;
   async spawn(
     options: Experimental_SandboxSpawnOptions,
-  ): Promise<Experimental_SandboxProcess> {
+  ): Promise<BroodsSandboxProcess> {
     options.abortSignal?.throwIfAborted();
-    if (options.stdin) {
-      throw new HarnessCapabilityUnsupportedError({
-        harnessId: "broods-sandbox",
-        message: "Broods sandboxes cannot keep a process's stdin open.",
-      });
-    }
-    const { stdin: _stdin, ...command } = options;
+    const env = Object.entries(options.env ?? {}).map(
+      ([name, value]): [string, string] => [
+        name,
+        this.credentials.get(value) ?? value,
+      ],
+    );
 
-    return await this.session.spawnCommand(this.command(command));
+    return await this.session.spawnCommand({
+      ...this.command(options),
+      ...(options.env ? { env: Object.fromEntries(env) } : {}),
+    });
   }
 
   async stat(
@@ -410,21 +445,38 @@ class BroodsSandboxSession implements Experimental_SandboxSession {
 
 class BroodsNetworkSandboxSession
   extends BroodsSandboxSession
-  implements HarnessV1NetworkSandboxSession
+  implements BroodsNetworkSession
 {
   readonly #providerId: string;
+  readonly #sandboxId: string | undefined;
   #stopPromise: Promise<void> | undefined;
   #destroyPromise: Promise<void> | undefined;
 
+  readonly addRequestTransformations?: (
+    transformations: ReadonlyArray<HarnessV2RequestTransformation>,
+  ) => Promise<void>;
   readonly setNetworkPolicy?: (policy: HarnessV1NetworkPolicy) => Promise<void>;
   readonly setPorts?: (
     ports: ReadonlyArray<number>,
     options?: { abortSignal?: AbortSignal },
   ) => Promise<void>;
 
-  constructor(session: BroodsSandboxDriverSession, providerId: string) {
-    super(session);
+  constructor(
+    session: BroodsSandboxDriverSession,
+    providerId: string,
+    harnessV2: BroodsSandboxProviderOptions["harnessV2"],
+  ) {
+    super(session, new Map());
     this.#providerId = providerId;
+    this.#sandboxId = harnessV2?.sandboxId;
+
+    if (harnessV2) {
+      this.addRequestTransformations = async (transformations) => {
+        for (const transformation of transformations) {
+          this.#rememberCredential(transformation);
+        }
+      };
+    }
 
     if (session.setNetworkPolicy) {
       this.setNetworkPolicy = async (policy) => {
@@ -440,7 +492,7 @@ class BroodsNetworkSandboxSession
   }
 
   get id(): string {
-    return this.session.id;
+    return this.#sandboxId ?? this.session.id;
   }
 
   get defaultWorkingDirectory(): string {
@@ -464,6 +516,11 @@ class BroodsNetworkSandboxSession
 
     return { url: await this.session.getPortUrl(options) };
   };
+
+  readonly getPortUrl = async (options: {
+    port: number;
+    protocol?: "http" | "https" | "ws";
+  }): Promise<string> => (await this.getPortEndpoint(options)).url;
 
   readonly stop = (): Promise<void> => {
     if (this.#destroyPromise) return this.#destroyPromise;
@@ -490,7 +547,19 @@ class BroodsNetworkSandboxSession
   };
 
   restricted(): Experimental_SandboxSession {
-    return new BroodsSandboxSession(this.session);
+    return new BroodsSandboxSession(this.session, this.credentials);
+  }
+
+  #rememberCredential(transformation: HarnessV2RequestTransformation): void {
+    for (const { key, value } of transformation.match.headers ?? []) {
+      if (!key || !value || !("exact" in key) || !("exact" in value)) continue;
+      const credential = transformation.transform.headers[key.exact];
+      if (credential === undefined) continue;
+      this.credentials.set(
+        value.exact.replace(BEARER_PREFIX, ""),
+        credential.replace(BEARER_PREFIX, ""),
+      );
+    }
   }
 }
 

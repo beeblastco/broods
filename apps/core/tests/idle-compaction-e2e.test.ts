@@ -31,7 +31,8 @@ void mock.module("@ai-sdk/anthropic", () => ({
 
 // Load the harness after registering the mock provider.
 const { Session } = await import("../src/harness/session.ts");
-const { runAgentLoop } = await import("../src/harness/harness.ts");
+const { readAgentFullStream, runAgentLoop } =
+  await import("../src/harness/harness.ts");
 
 function makeStream(
   text: string,
@@ -168,9 +169,12 @@ async function turn(
     [{ role: "user", content: text }],
   );
   const loop = await runAgentLoop(session, context, config, undefined, options);
-  await loop.consumeStream();
+  let answer = "";
+  for await (const part of readAgentFullStream(loop)) {
+    if (part.type === "text-delta") answer += part.text;
+  }
 
-  return loop.text;
+  return answer;
 }
 
 describe("idle compaction end-to-end", () => {

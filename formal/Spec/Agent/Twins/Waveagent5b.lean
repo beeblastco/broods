@@ -499,8 +499,8 @@ def resumeLostSubagentResults (call : Json) : Prog Json := do
     Prog.setState "module.heldLostResults" next
   return undef
 
-/-- `createConfiguredOpenCodeAdapter` -/
-def createConfiguredOpenCodeAdapter (call : Json) : Prog Json := do
+/-- `createConfiguredOpenCode` -/
+def createConfiguredOpenCode (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let name ← Prog.effect "requireHarnessProviderName" [config]
   let provider ← Prog.effect "requireHarnessProviderSettings" [config, name]
@@ -514,9 +514,10 @@ def createConfiguredOpenCodeAdapter (call : Json) : Prog Json := do
       "config.harness.type opencode requires the anthropic, openai, or vercel model provider"
   let variant ← Prog.effect "openCodeVariant" [field config "model"]
   let _ ← Prog.effect "warnReasoningChanged" [config, variant]
-  Prog.effect "createOpenCode"
+  let adapter ← Prog.effect "createOpenCodeAdapter"
     [obj [("auth", auth), ("provider", name), ("reasoningVariant", variant),
           ("startupTimeoutMs", field (field config "harness") "startupTimeoutMs")]]
+  return obj [("adapter", adapter)]
 
 private def compactionPrompt : String :=
   "You compact conversation history for an agentic AI session.\n\nSummarize the older messages into durable context for future turns.\n\nPreserve user goals, decisions, constraints, important facts, tool outcomes, open tasks, and unresolved questions. Do not duplicate content already captured in other artifacts (PRDs, plans, ADRs, issues, commits, diffs). Reference them by path or URL instead.\n\nDo not invent new facts. Do not answer the user.\n"
@@ -702,7 +703,7 @@ def twins : List Spec.Twin :=
    Twin.traced (sess "releaseMessageTurn") releaseMessageTurn,
    Twin.traced (sess "release") sessionRelease,
    Twin.traced (sess "appendIngressEvents") appendIngressEvents,
-   Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#createConfiguredOpenCodeAdapter" createConfiguredOpenCodeAdapter,
+   Twin.traced "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#createConfiguredOpenCode" createConfiguredOpenCode,
    Twin.traced "apps/core/src/harness/compaction.ts#summarizeConversation" summarizeConversation,
    Twin.traced "apps/core/src/shared/env.ts#optionalEnv" optionalEnv,
    Twin.traced "apps/core/src/shared/env.ts#positiveIntegerEnv" positiveIntegerEnv,

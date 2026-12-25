@@ -428,29 +428,6 @@ def wrapToolsWithHooks (call : Json) : Prog Json := do
   let wrapped ← Prog.effect "wrapToolExecute" [Twin.callArg call 0, fnRef ""]
   return wrapped
 
-private def containsBig : Nat → Json → Bool
-  | 0, _ => false
-  | fuel + 1, value =>
-    match value with
-    | .arr values => values.toList.any (containsBig fuel)
-    | .obj entries =>
-      entries.keys.contains "$big" ||
-        entries.keys.any fun key => containsBig fuel (field value key)
-    | _ => false
-
-/-- `fitPiEntry`: `MAX_HARNESS_SESSION_ENTRY_BYTES` is 512 KiB. The recorder writes `$big` for a
-serialization holding a value it already cut. -/
-def fitPiEntry (call : Json) : Prog Json := do
-  let data := Twin.callArg call 0
-  let big := containsBig 64 data
-  let serialized := stringify data
-  let bytes ← Prog.effect "harnessEntryBytes"
-    [if big then Json.mkObj [("$big", toJson true)] else str serialized]
-  if (bytes.getNat?).toOption.getD 0 <= 524288 then
-    return str serialized
-  let trimmed ← Prog.effect "trimEntry" [data]
-  return str (stringify trimmed)
-
 def runSecretValues (call : Json) : Prog Json := do
   let env ← Prog.effect "sensitiveEnvValues"
   Prog.effect "mergeSecretArrays" [env, field (Twin.observabilityContext call) "secretValues"]
@@ -563,7 +540,6 @@ def stageSkillBundleForSandbox (call : Json) : Prog Json := do
 def twins : List Spec.Twin :=
   let harness := "apps/core/src/harness/"
   let shared := "apps/core/src/shared/"
-  let pi := harness ++ "ai-sdk-harness/adapters/pi.ts#"
   [ Twin.traced (shared ++ "env.ts#requireEnv") requireEnv
   , Twin.traced (shared ++ "log.ts#isSensitiveEnvName") isSensitiveEnvName
   , Twin.traced (shared ++ "log.ts#matchableSecrets") matchableSecrets
@@ -580,7 +556,6 @@ def twins : List Spec.Twin :=
   , Twin.traced (harness ++ "policy.ts#createPolicyToolApproval") createPolicyToolApproval
   , Twin.traced (harness ++ "tool-execute.ts#wrapToolsWithOwnerFence") wrapToolsWithOwnerFence
   , Twin.traced (harness ++ "hook-dispatcher.ts#wrapToolsWithHooks") wrapToolsWithHooks
-  , Twin.traced (pi ++ "fitPiEntry") fitPiEntry
   , Twin.traced (shared ++ "log.ts#runSecretValues") runSecretValues
   , Twin.traced (shared ++ "log.ts#emit") emit
   , Twin.traced (harness ++ "skills.ts#loadConfiguredSkillPrompt") loadConfiguredSkillPrompt

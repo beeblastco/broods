@@ -654,12 +654,13 @@ export class BroodsAccountClient {
       fetchObservabilityTrace,
       revealObservabilityTrace,
       TraceRevealRefusedError,
+      withoutSealedFields,
     } = await observabilityClient();
     const spans = await fetchObservabilityTrace(
       await this.openObservabilitySession(scope.project, scope.stage),
       traceId,
     );
-    if (!options.reveal) return traceSteps(spans);
+    if (!options.reveal) return traceSteps(spans.map(withoutSealedFields));
     // A lent or role credential cannot open a stage session, so it cannot reveal either.
     const session = await this.request<{ token: string }>(
       "POST",

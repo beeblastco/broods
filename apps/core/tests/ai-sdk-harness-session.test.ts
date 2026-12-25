@@ -5,18 +5,25 @@ import {
   openAiSdkHarnessSession,
   parkAiSdkHarnessSession,
   prepareHarnessTurn,
+  streamHarnessTurn,
+  type HarnessTurnStream,
   type OpenedHarnessSession,
   type PrepareHarnessTurnOptions,
 } from "../src/harness/ai-sdk-harness/session.ts";
+import type { HarnessCheckpoint } from "../src/harness/harness-checkpoint.ts";
 import { sandboxNeighbours } from "../src/harness/sandbox/live-status.ts";
 import { SandboxGoneError } from "../src/harness/sandbox/utils.ts";
 
-const CHECKPOINT = {
+const RESUME_STATE = {
   type: "resume-session",
-  harnessId: "codex",
+  harnessId: "opencode",
   specificationVersion: "harness-v1",
   data: { threadId: "thread-1" },
 } as const;
+const CHECKPOINT: HarnessCheckpoint = {
+  openApprovals: ["approval-1"],
+  state: { runId: "run-1", data: "log" } as never,
+};
 
 describe("openAiSdkHarnessSession", () => {
   it("resumes the native session from the Broods checkpoint on the resumed machine", async () => {
@@ -32,7 +39,7 @@ describe("openAiSdkHarnessSession", () => {
       stored: {
         harnessType: "codex",
         sessionId: "native-session",
-        resumeState: CHECKPOINT,
+        checkpoint: CHECKPOINT,
       },
       type: "codex",
     });
@@ -43,12 +50,88 @@ describe("openAiSdkHarnessSession", () => {
     });
     expect(createSession).toHaveBeenCalledWith({
       sessionId: "native-session",
-      resumeFrom: CHECKPOINT,
+      resumeFrom: CHECKPOINT.state,
       sandboxSession: machine,
       abortSignal: abortController.signal,
     });
     expect(opened.sandboxSession).toBe(machine as never);
+    expect(opened.openApprovals).toEqual(["approval-1"]);
     expect(machine.stop).not.toHaveBeenCalled();
+  });
+
+  it("resumes a harness-v1 session from its resume state", async () => {
+    const createSession = mock(async () => ({ sessionId: "native-session" }));
+
+    await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      agent: { createSession: createSession } as never,
+      sandbox: { resumeSession: async () => ({}) } as never,
+      stored: {
+        harnessType: "opencode",
+        sessionId: "native-session",
+        resumeState: RESUME_STATE,
+      },
+      type: "opencode",
+    });
+
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: RESUME_STATE }),
+    );
+  });
+
+  it("starts fresh from a row an older adapter version saved", async () => {
+    const createSession = mock(async () => ({ sessionId: "fresh" }));
+
+    await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      agent: { createSession: createSession } as never,
+      sandbox: { createSession: async () => ({}) } as never,
+      stored: {
+        harnessType: "codex",
+        sessionId: "native-session",
+        resumeState: RESUME_STATE,
+      },
+      type: "codex",
+    });
+
+    expect(createSession).not.toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: expect.anything() }),
+    );
+  });
+
+  it("resumes the stored Pi session on a fresh machine when its own was released", async () => {
+    const fresh = { id: "fresh-machine" };
+    const createSandbox = mock(async () => fresh);
+    const createSession = mock(async () => ({ sessionId: "pi-session" }));
+
+    const opened = await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      agent: { createSession: createSession } as never,
+      sandbox: {
+        createSession: createSandbox,
+        resumeSession: async (): Promise<never> => {
+          throw new SandboxGoneError("no reserved MicroVM");
+        },
+      } as never,
+      stored: {
+        harnessType: "pi",
+        sessionId: "pi-session",
+        checkpoint: CHECKPOINT,
+      },
+      type: "pi",
+    });
+
+    expect(createSandbox).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "pi-session" }),
+    );
+    expect(createSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: "pi-session",
+        resumeFrom: CHECKPOINT.state,
+        sandboxSession: fresh,
+      }),
+    );
+    expect(opened.openApprovals).toEqual(["approval-1"]);
   });
 
   it("starts fresh on a new machine when the stored session's machine was released", async () => {
@@ -69,12 +152,13 @@ describe("openAiSdkHarnessSession", () => {
       stored: {
         harnessType: "codex",
         sessionId: "native-session",
-        resumeState: CHECKPOINT,
+        checkpoint: CHECKPOINT,
       },
       type: "codex",
     });
 
     expect(opened.nativeSession).toMatchObject({ sessionId: "fresh" });
+    expect(opened.openApprovals).toEqual([]);
     expect(createSession).toHaveBeenCalledTimes(1);
     expect(createSession).toHaveBeenCalledWith({
       sessionId: expect.any(String),
@@ -103,7 +187,7 @@ describe("openAiSdkHarnessSession", () => {
         stored: {
           harnessType: "codex",
           sessionId: "native-session",
-          resumeState: CHECKPOINT,
+          checkpoint: CHECKPOINT,
         },
         type: "codex",
       }),
@@ -141,7 +225,6 @@ describe("openAiSdkHarnessSession", () => {
         stored: {
           harnessType: "pi",
           sessionId: "native-session",
-          resumeState: {},
         },
         type: "codex",
       }),
@@ -182,7 +265,6 @@ describe("harnessReservationKey", () => {
     const stored = {
       harnessType: "pi" as const,
       sessionId: "s",
-      resumeState: {},
     };
 
     expect(
@@ -376,6 +458,7 @@ describe("prepareHarnessTurn", () => {
       applySteering: async (): Promise<void> => {
         calls.push("steering");
       },
+      callbacks: {},
       configuredApprovals: new Map(),
       createAgent: (): AiSdkHarnessRuntime => {
         calls.push("createAgent");
@@ -426,8 +509,8 @@ describe("parkAiSdkHarnessSession", () => {
     const native = {
       sessionId: "native-session",
       destroy: mock(async (): Promise<void> => {}),
-      detach: mock(overrides.detach ?? (async () => CHECKPOINT)),
-      stop: mock(overrides.stop ?? (async () => CHECKPOINT)),
+      detach: mock(overrides.detach ?? (async () => RESUME_STATE)),
+      stop: mock(overrides.stop ?? (async () => RESUME_STATE)),
     };
     const machine = {
       destroy: mock(async (): Promise<void> => {}),
@@ -439,10 +522,13 @@ describe("parkAiSdkHarnessSession", () => {
       native: native,
       machine: machine,
       save: save,
-      park: (turn: { successful: boolean; type: "codex" | "deepagents" }) =>
+      park: (turn: { successful: boolean; type: "deepagents" | "opencode" }) =>
         parkAiSdkHarnessSession({
+          agent: {} as never,
           broodsSession: { saveHarnessSession: save } as never,
           nativeSession: native as never,
+          openApprovals: [],
+          settled: true,
           sandboxSession: machine as never,
           reservationKey: "acct:a:agent:b:sandbox",
           ...turn,
@@ -461,14 +547,14 @@ describe("parkAiSdkHarnessSession", () => {
     expect(save).toHaveBeenCalledWith({
       harnessType: "deepagents",
       sessionId: "native-session",
-      resumeState: CHECKPOINT,
+      resumeState: RESUME_STATE,
       reservationKey: "acct:a:agent:b:sandbox",
     });
   });
 
   it("stops snapshot-backed adapters and their machine after successful turns", async () => {
     const { native, machine, park } = parked({});
-    await park({ successful: true, type: "codex" });
+    await park({ successful: true, type: "opencode" });
 
     expect(native.detach).not.toHaveBeenCalled();
     expect(native.stop).toHaveBeenCalledTimes(1);
@@ -492,7 +578,7 @@ describe("parkAiSdkHarnessSession", () => {
       },
     });
 
-    await expect(park({ successful: true, type: "codex" })).rejects.toThrow(
+    await expect(park({ successful: true, type: "opencode" })).rejects.toThrow(
       "stop failed",
     );
     expect(machine.stop).toHaveBeenCalledTimes(1);
@@ -528,11 +614,153 @@ describe("parkAiSdkHarnessSession", () => {
   });
 });
 
+describe("parkAiSdkHarnessSession on harness-v2", () => {
+  it.each([true, false])(
+    "saves only a settled turn: %p",
+    async (settled): Promise<void> => {
+      const stop = mock(async (): Promise<void> => {});
+      const save = mock(async (): Promise<void> => {});
+      const parked = parkAiSdkHarnessSession({
+        agent: { exportCheckpoint: async () => CHECKPOINT.state } as never,
+        broodsSession: { saveHarnessSession: save } as never,
+        nativeSession: { runId: "run-1", sessionId: "native-session" } as never,
+        openApprovals: CHECKPOINT.openApprovals,
+        reservationKey: "acct:a:agent:b:sandbox",
+        sandboxSession: { stop: stop } as never,
+        settled: settled,
+        successful: true,
+        type: "codex",
+      });
+
+      if (settled) {
+        await parked;
+        expect(save).toHaveBeenCalledWith({
+          harnessType: "codex",
+          sessionId: "native-session",
+          checkpoint: CHECKPOINT,
+          reservationKey: "acct:a:agent:b:sandbox",
+        });
+      } else {
+        await expect(parked).rejects.toThrow("did not end in time");
+        expect(save).not.toHaveBeenCalled();
+      }
+      expect(stop).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe("streamHarnessTurn on harness-v2", () => {
+  const user = [{ role: "user" as const, content: "never mind" }];
+  const step = (type: string, isAutomatic?: boolean): unknown => ({
+    content: [
+      { type: type, approvalId: "approval-2", isAutomatic: isAutomatic },
+    ],
+  });
+
+  async function streamed(
+    openApprovals: string[],
+    steps: Promise<unknown>,
+    abortSignal: AbortSignal = new AbortController().signal,
+  ): Promise<{ calls: [string, unknown][]; turn: HarnessTurnStream }> {
+    const calls: [string, unknown][] = [];
+    const record =
+      (name: string, result?: unknown) =>
+      async (call: { messages?: unknown; prompt?: unknown }) => {
+        calls.push([name, call.messages ?? call.prompt]);
+
+        return result;
+      };
+    const turn = await streamHarnessTurn({
+      abortSignal: abortSignal,
+      agent: {
+        cancel: record("cancel"),
+        steer: record("steer"),
+        stream: record("stream", { steps: steps }),
+      } as never,
+      approvalAnswers: [],
+      messages: user,
+      nativeSession: { runId: "run-1" } as never,
+      openApprovals: openApprovals,
+    });
+
+    return { calls: calls, turn: turn };
+  }
+
+  it("denies the approvals a new message leaves unanswered, and never cancels their turn", async () => {
+    const { calls } = await streamed(["approval-1"], Promise.resolve([]));
+
+    expect(calls).toEqual([
+      ["steer", user],
+      [
+        "stream",
+        [
+          {
+            role: "tool",
+            content: [
+              {
+                type: "tool-approval-response",
+                approvalId: "approval-1",
+                approved: false,
+                reason: expect.any(String),
+              },
+            ],
+          },
+        ],
+      ],
+    ]);
+  });
+
+  it("cancels a turn a step limit left open", async () => {
+    const { calls } = await streamed([], Promise.resolve([]));
+
+    expect(calls).toEqual([
+      ["cancel", undefined],
+      ["stream", user],
+    ]);
+  });
+
+  it("reports the approvals the turn waits for, not those already answered", async () => {
+    const steps = Promise.resolve([step("tool-approval-request")]);
+    const { turn } = await streamed([], steps);
+    const automatic = await streamed(
+      [],
+      Promise.resolve([step("tool-approval-request", true)]),
+    );
+    await Bun.sleep(0);
+
+    expect(turn.openApprovals()).toEqual(["approval-2"]);
+    expect(await turn.settled()).toBe(true);
+    expect(automatic.turn.openApprovals()).toEqual([]);
+  });
+
+  it("does not settle a turn stopped while it waits for approval", async () => {
+    const steps = Promise.resolve([step("tool-approval-request")]);
+    const { turn } = await streamed([], steps, AbortSignal.abort());
+    await Bun.sleep(0);
+
+    expect(await turn.settled()).toBe(false);
+  });
+
+  it("cancels a stopped turn and settles once it ended", async () => {
+    const abort = new AbortController();
+    const ended = Promise.withResolvers<unknown>();
+    const { calls, turn } = await streamed([], ended.promise, abort.signal);
+    abort.abort(new Error("stopped"));
+    const settled = turn.settled();
+    const early = await Promise.race([settled, Bun.sleep(20).then(() => null)]);
+    ended.resolve([step("text")]);
+
+    expect(early).toBeNull();
+    expect(await settled).toBe(true);
+    expect(calls.map(([name]) => name)).toEqual(["cancel", "stream", "cancel"]);
+  });
+});
+
 describe("Session.saveHarnessSession", () => {
   const state = {
-    harnessType: "codex",
+    harnessType: "opencode",
     sessionId: "native-session",
-    resumeState: CHECKPOINT,
+    resumeState: RESUME_STATE,
     reservationKey: "acct:a:agent:b:sandbox",
   } as const;
 
@@ -567,7 +795,6 @@ describe("Session.saveHarnessSession", () => {
           ownerEventId: "event",
           ownerGeneration: 3,
           ...state,
-          entries: [],
         },
       ],
     ]);

@@ -53,7 +53,6 @@ export function AgentSourceOptions({
     <div className="flex flex-col">
       {SOURCE_OPTIONS.map(({ key, label, hint, icon: Icon }) => (
         <Button
-          size="sm"
           key={key}
           variant="ghost"
           tone="muted"

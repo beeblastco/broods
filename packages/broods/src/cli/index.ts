@@ -3496,7 +3496,7 @@ async function trace(args: string[]): Promise<void> {
     console.error(
       opened.revealed === 0
         ? "nothing to reveal: no step of this run kept a sealed copy (hash-only, or recorded before reveal)"
-        : `revealed ${opened.revealed} step${opened.revealed === 1 ? "" : "s"} · logged in the audit log as you${opened.unreadable > 0 ? `; ${opened.unreadable} field${opened.unreadable === 1 ? "" : "s"} could not be opened (cut short by trace storage, or sealed under an older key) and keep their hash` : ""}`,
+        : `revealed ${opened.revealed} step${opened.revealed === 1 ? "" : "s"} · logged in the audit log as you${opened.unreadable > 0 ? `; ${opened.unreadable} field${opened.unreadable === 1 ? "" : "s"} could not be opened (sealed under an older key, or cut short by trace storage before Broods could open cut values) and keep their hash` : ""}`,
     );
 
     return;
