@@ -241,6 +241,46 @@ test("a reused child that retired idle hands the batch to a new child", async ()
   expect(children.length).toBe(2);
 });
 
+test("a warm child whose frames ended is not reused, though its exit is not reported yet", async (): Promise<void> => {
+  await invoke(event("ended_a"), say('{"t":"end"}\n'));
+  children[0]?.frames.emit("end");
+  const text = await invoke(event("ended_a"), say('{"t":"end"}\n'));
+
+  expect(text).toBe('{"t":"end"}\n');
+  expect(children.length).toBe(2);
+  expect(children[0]?.stdin.written.length).toBe(1);
+});
+
+test("the time limit settles a run whose child died but whose frames never end", async (): Promise<void> => {
+  const timers = spyOn(globalThis, "setTimeout");
+  const text = await invoke(event("held_a"), (child: FakeChild): void => {
+    child.emit("exit", 1, null);
+    const limit = timers.mock.calls[0]?.[0] as () => void;
+    limit();
+  });
+  timers.mockRestore();
+
+  expect(text).toContain("mcp server run timed out");
+});
+
+test("a rerun gets only the time the first child left", async (): Promise<void> => {
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation((): number => now);
+  const timers = spyOn(globalThis, "setTimeout");
+  await invoke(event("clock_a"), say('{"t":"end"}\n'));
+  timers.mockClear();
+  scripts.push((child: FakeChild): void => {
+    now += 10_000;
+    die("", 113)(child);
+  });
+  await invoke(event("clock_a"), say('{"t":"end"}\n'));
+  const delays = timers.mock.calls.map((call): unknown => call[1]);
+  timers.mockRestore();
+  clock.mockRestore();
+
+  expect(delays).toEqual([30_000, 20_000]);
+});
+
 test("death after output ends the stream without an error", async (): Promise<void> => {
   const script: Script = (child: FakeChild): void => {
     child.frames.emit("data", Buffer.from('{"t":"chunk"}\n'));

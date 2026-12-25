@@ -311,6 +311,53 @@ describe("mcp-runner warm reuse", () => {
     expect(runs.flatMap(finalBodies)).toEqual([{ calls: 1 }, { calls: 1 }]);
   }, 30_000);
 
+  it.each([1, 113])(
+    "answers a call that arrives after the frames end and before exit %i",
+    async (code) => {
+      // Closing fd 4 first stretches the gap in which the exit is not reported yet.
+      const bundle = [
+        `import { closeSync } from "node:fs";`,
+        `let calls = 0;`,
+        `export default () => {`,
+        `  calls += 1;`,
+        `  if (calls === 1) setTimeout(() => {`,
+        `    closeSync(4);`,
+        `    for (const until = Date.now() + 400; Date.now() < until; );`,
+        `    process.exit(${code});`,
+        `  }, 10);`,
+        `  return new Response(JSON.stringify({ calls: calls }));`,
+        `};`,
+      ].join("\n");
+
+      const { runs } = await invokeSequence([
+        { tenantId: "acct-1", bundle: bundle, waitMs: 100 },
+        { tenantId: "acct-1", bundle: bundle },
+      ]);
+
+      expect(runs.flatMap(finalBodies)).toEqual([{ calls: 1 }, { calls: 1 }]);
+    },
+    30_000,
+  );
+
+  it("gives the next call a new child when the bundle closed the answer pipe", async () => {
+    const bundle = [
+      `import { closeSync } from "node:fs";`,
+      `let calls = 0;`,
+      `export default () => {`,
+      `  calls += 1;`,
+      `  if (calls === 1) setTimeout(() => closeSync(4), 10);`,
+      `  return new Response(JSON.stringify({ calls: calls }));`,
+      `};`,
+    ].join("\n");
+
+    const { runs } = await invokeSequence([
+      { tenantId: "acct-1", bundle: bundle, waitMs: 200 },
+      { tenantId: "acct-1", bundle: bundle },
+    ]);
+
+    expect(runs.flatMap(finalBodies)).toEqual([{ calls: 1 }, { calls: 1 }]);
+  }, 30_000);
+
   it("never reruns a call that ended the reused child itself", async () => {
     const bundle = [
       `let calls = 0;`,
