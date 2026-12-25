@@ -123,20 +123,6 @@ const taskUsageItemFields = {
   inputPreview: v.optional(v.string()),
 };
 
-export const recordTaskUsage = internalMutation({
-  args: {
-    accountId: v.id("accounts"),
-    ...taskUsageItemFields,
-  },
-  returns: v.null(),
-  handler: async (ctx, args): Promise<null> => {
-    const { accountId, ...item } = args;
-    await recordAccountTaskUsageItems(ctx, accountId, [item]);
-
-    return null;
-  },
-});
-
 export const recordTaskUsageBatch = internalMutation({
   args: {
     accountId: v.id("accounts"),
