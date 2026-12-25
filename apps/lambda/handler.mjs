@@ -18,8 +18,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Covers a rerun too. A child aborts CHILD_GRACE_MS before it; the Lambda timeout is above both.
+// A child aborts CHILD_GRACE_MS before this, except in a rerun; the Lambda timeout is above both.
 const RUN_TIMEOUT_MS = 30_000;
+const TIMED_OUT = "mcp server run timed out";
 const CHILD_GRACE_MS = 2_000;
 // Far below Lambda's 200 MB stream cap: every byte lands in core's memory and agent context.
 const OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024;
@@ -68,13 +69,14 @@ export const handler = streamifyResponse(async (event, responseStream) => {
       if (home) rmSync(home, { recursive: true, force: true });
       reapStrays();
       emptyTmp();
+      if (Date.now() >= deadline) throw new Error(TIMED_OUT);
       home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
       const bundle = readBundleSource(event);
       bundle.catch(() => {});
       state = spawnChild(key, home, bundle);
       keep = await runRequest(state, event, home, responseStream, deadline);
     }
-    if (keep && key !== null && state.dead !== true) {
+    if (keep && key !== null && !state.dead && !state.drained) {
       state.callsServed += 1;
       state.lastUsedAt = Date.now();
       warm = state;
@@ -108,8 +110,7 @@ async function readBundleSource(event) {
 
 async function runRequest(state, event, home, responseStream, deadline) {
   return await new Promise((resolve) => {
-    const child = state.child;
-    const frames = child.stdio[FRAMES_FD];
+    const { child, frames } = state;
     state.stderr = "";
     let forwardedBytes = 0;
     let terminal = null;
@@ -145,12 +146,12 @@ async function runRequest(state, event, home, responseStream, deadline) {
     };
     const stopForwarding = (reason) => {
       if (settled) return;
-      state.stopReason = reason;
+      state.stopReason ??= reason;
       killGroup(child);
       settleDead();
     };
     const timeout = setTimeout(
-      () => stopForwarding("mcp server run timed out"),
+      () => stopForwarding(TIMED_OUT),
       deadline - Date.now(),
     );
 
@@ -245,6 +246,7 @@ function spawnChild(key, home, bundle) {
     child: child,
     bundle: bundle,
     bundleStream: child.stdio[3],
+    frames: child.stdio[FRAMES_FD],
     callsServed: 0,
     lastUsedAt: Date.now(),
     stderr: "",
@@ -273,7 +275,7 @@ function spawnChild(key, home, bundle) {
     state.onExit?.();
   });
   // Can come before `exit`, between two calls: matchesWarm must see it.
-  child.stdio[FRAMES_FD].once("end", () => {
+  state.frames.once("end", () => {
     state.drained = true;
     state.onExit?.();
   });
@@ -443,6 +445,7 @@ function reapStrays() {
 function retire(state) {
   if (warm === state) warm = null;
   killGroup(state.child);
+  state.frames.destroy();
 }
 
 function reuseKey(event) {

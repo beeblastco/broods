@@ -2,6 +2,10 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 
 class FakeStream extends EventEmitter {
+  destroyed = false;
+  destroy(): void {
+    this.destroyed = true;
+  }
   setEncoding(): void {}
   pause(): void {}
   resume(): void {}
@@ -261,6 +265,33 @@ test("the time limit settles a run whose child died but whose frames never end",
   timers.mockRestore();
 
   expect(text).toContain("mcp server run timed out");
+  expect(children[0]?.frames.destroyed).toBe(true);
+});
+
+test("the first reason to stop a run is the one it reports", async (): Promise<void> => {
+  const timers = spyOn(globalThis, "setTimeout");
+  const text = await invoke(
+    { toolName: "tool", tenantId: "t", expectedSha256: "c".repeat(64) },
+    (child: FakeChild): void => {
+      const limit = timers.mock.calls[0]?.[0] as () => void;
+      setImmediate((): void => {
+        limit();
+        die("", null, "SIGKILL")(child);
+      });
+    },
+  );
+  timers.mockRestore();
+
+  expect(text).toContain("mcp runner event needs bundleUrl");
+});
+
+test("a child whose frames ended with its answer is retired", async (): Promise<void> => {
+  await invoke(event("closed_a"), (child: FakeChild): void => {
+    say('{"t":"end"}\n')(child);
+    child.frames.emit("end");
+  });
+
+  expect(children[0]?.frames.destroyed).toBe(true);
 });
 
 test("a rerun gets only the time the first child left", async (): Promise<void> => {
@@ -279,6 +310,22 @@ test("a rerun gets only the time the first child left", async (): Promise<void> 
   clock.mockRestore();
 
   expect(delays).toEqual([30_000, 20_000]);
+});
+
+test("a rerun past the deadline times out without a new child", async (): Promise<void> => {
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation((): number => now);
+  await invoke(event("late_b"), say('{"t":"end"}\n'));
+  scripts.push((child: FakeChild): void => {
+    now += 30_000;
+    die("", 113)(child);
+  });
+  const text = await invoke(event("late_b"), say('{"t":"end"}\n'));
+  clock.mockRestore();
+  scripts.length = 0;
+
+  expect(text).toBe('{"t":"error","error":"mcp server run timed out"}\n');
+  expect(children.length).toBe(1);
 });
 
 test("death after output ends the stream without an error", async (): Promise<void> => {

@@ -289,6 +289,7 @@ def retire (call : Json) : Prog Json := do
   if Twin.moduleValue call "warm" == Twin.callArg call 0 then
     Prog.setState "module.warm" .null
   let _ ← Prog.effect "killGroup" [field (Twin.callArg call 0) "child"]
+  let _ ← Prog.effect "state.frames.destroy"
   undefinedResult
 
 private def responseOk (response : Json) : Bool :=

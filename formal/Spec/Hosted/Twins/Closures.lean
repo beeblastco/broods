@@ -240,10 +240,22 @@ private def notifyExit (state : Json) : Prog Unit := do
   if Access.Js.truthy (field state "onExit") && !undef (field state "onExit") then
     let _ ← Prog.effect "state.onExit" []
 
+/-- Leaves out a listener call whose `state.onExit` settles the run: that changes `state` itself, and
+the recorder does not attribute the change to it. A dying child settles it when its frames already
+ended or it was stopped (LIMITS L607). -/
+private def refuseSettling (state : Json) (settles : Bool) : Prog Unit := do
+  if settles && Access.Js.truthy (field state "onExit") then
+    Prog.unsupported "state.onExit settles the run"
+
+/-- Whether a run settles as soon as its child is dead. -/
+private def endedOrStopped (state : Json) : Bool :=
+  Access.Js.truthy (field state "drained") || Access.Js.truthy (field state "stopReason")
+
 /-- `spawnChild`'s `error` listener: marks the child dead and keeps the error as its stderr. -/
 def childError (call : Json) : Prog Json := do
   enter "arg1"
   let state := Twin.moduleValue call "state"
+  refuseSettling state (endedOrStopped state)
   let error := Twin.callArg call 0
   let message := match field error "$error" with
     | .null => none
@@ -258,19 +270,11 @@ def childError (call : Json) : Prog Json := do
   notifyExit state
   return Twin.undefinedJson
 
-/-- Leaves out a listener call whose `state.onExit` settles the run: that changes `state` itself, and
-the recorder does not attribute the change to it. -/
-private def refuseSettling (state : Json) : Prog Unit := do
-  if Access.Js.truthy (field state "onExit") then
-    Prog.unsupported "state.onExit settles the run"
-
-/-- `spawnChild`'s `exit` listener: records the exit, drops the warm slot and kills the group. A
-run settles here when its frames already ended or it was stopped. -/
+/-- `spawnChild`'s `exit` listener: records the exit, drops the warm slot and kills the group. -/
 def childExit (call : Json) : Prog Json := do
   enter "arg1"
   let state := Twin.moduleValue call "state"
-  if Access.Js.truthy (field state "drained") || Access.Js.truthy (field state "stopReason") then
-    refuseSettling state
+  refuseSettling state (endedOrStopped state)
   let exit := Json.mkObj [("code", Twin.callArg call 0), ("signal", Twin.callArg call 1)]
   Prog.setState "module.state" (merge (plain state) [("dead", toJson true), ("exit", exit)])
   if Twin.moduleValue call "warm" == state then
@@ -284,8 +288,7 @@ settles here when the exit came first. -/
 def childFramesEnd (call : Json) : Prog Json := do
   enter "arg1"
   let state := Twin.moduleValue call "state"
-  if Access.Js.truthy (field state "dead") then
-    refuseSettling state
+  refuseSettling state (Access.Js.truthy (field state "dead"))
   Prog.setState "module.state" (merge (plain state) [("drained", toJson true)])
   notifyExit state
   return Twin.undefinedJson
