@@ -278,7 +278,7 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
   globalThis.fetch = (async (url, options): Promise<Response> => {
     const target = String(url as string | URL);
     if (target.startsWith("https://byeol.test/v1/disks/"))
-      return new Response(null, { status: 200 });
+      return Response.json({});
     if (!target.startsWith("https://worker.test/v1/sandboxes/"))
       throw new Error("unstubbed fetch");
     const payload = JSON.parse(options?.body as string) as { script: string };
