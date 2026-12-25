@@ -820,7 +820,7 @@ private def budgetLive (c : Json) (body : List Json → Nat → Nat → Json) : 
   let self := Twin.self c
   return body (items stamps) (nat (Twin.field self "limit")) (nat (Twin.field self "windowMs"))
 
-private def postAttempts (target body token : Json) : Nat → Nat → Option Nat → Prog Json
+private def postAttempts (target body botToken token : Json) : Nat → Nat → Option Nat → Prog Json
   | 0, _, _ => pure Twin.undefinedJson
   | remaining + 1, attempt, retry => do
     if attempt > 1 then
@@ -839,17 +839,17 @@ private def postAttempts (target body token : Json) : Nat → Nat → Option Nat
     | .pending => Prog.unsupported "unfinished forward"
     | .threw _ _ =>
       if last then
-        let _ ← Prog.effect "tokenHint" [token]
-      postAttempts target body token remaining (attempt + 1) none
+        let _ ← Prog.effect "tokenHint" [botToken]
+      postAttempts target body botToken token remaining (attempt + 1) none
     | .ok response =>
       let status := statusOf response
       if 200 ≤ status && status < 300 then return Twin.undefinedJson
       let retryable := status ≥ 500 || status == 408 || status == 429
       if last || !retryable then
-        let _ ← Prog.effect "tokenHint" [token]
+        let _ ← Prog.effect "tokenHint" [botToken]
         return Twin.undefinedJson
       let next := (headerOf response "retry-after").bind retryMillis?
-      postAttempts target body token remaining (attempt + 1) next
+      postAttempts target body botToken token remaining (attempt + 1) next
 
 private def fetchChannel (c : Json) : Prog Json := do
   Spec.Channels.Wavechannels8a.threadInFlightStarted (Twin.self c) (a c 0)
@@ -1142,8 +1142,9 @@ private def fourthTwins : List Twin := [
       | [] => .null),
   Twin.traced (forwarder "identify-budget" "IdentifyBudget.remaining") (fun c =>
     budgetLive c fun stamps limit _ => toJson (limit - stamps.length)),
-  Twin.traced (forwarder "forward" "post") (fun c =>
-    postAttempts (a c 0) (a c 1) (a c 2) 3 1 none),
+  Twin.traced (forwarder "forward" "post") (fun c => do
+    let token ← Prog.effect "discordForwarderToken" [a c 2]
+    postAttempts (a c 0) (a c 1) (a c 2) token 3 1 none),
   Twin.traced (forwarder "threads" "ThreadDirectory.fetchChannel") fetchChannel,
   Twin.traced (forwarder "supervisor" "warnOnSharedToken") (fun c => do
     if (items (a c 1)).length < 2 then return Twin.undefinedJson

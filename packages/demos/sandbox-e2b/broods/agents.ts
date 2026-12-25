@@ -8,7 +8,7 @@ export const e2bSandbox = defineSandbox({
   timeout: 120,
   outputLimitBytes: 65536,
   envVars: {
-    SANDBOX_SMOKE_VAR: env("SANDBOX_SMOKE_VAR"),
+    SANDBOX_SMOKE_VAR: "sandbox-env-ok",
   },
   // Optional: snapshot: "my-template" boots that E2B template instead of the base one.
   options: {
