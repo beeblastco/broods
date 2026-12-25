@@ -14,7 +14,6 @@ const FLAGS = [
   "--dashboard-url",
   "--quiet",
   "--verbose",
-  "--json",
   "--help",
 ];
 

@@ -38,7 +38,7 @@
     "packages/broods/src/cli/dev-watch.ts": {
       "watchSource": "27d6fd31e00b068c",
       "sourceSignature": "d6909e6f68af57f6",
-      "collectSourceFiles": "64606eb34f438dfe"
+      "collectSourceFiles": "2484e4da6600b888"
     }
   },
   "EscFilter": {
@@ -86,7 +86,7 @@
   },
   "StageTicket": {
     "packages/broods/src/cli/index.ts": {
-      "run": "a9d84124cd5b5072"
+      "run": "96b20906f9c714c1"
     },
     "packages/convex/agent/deployments.ts": {
       "mintStageSessionTicket": "5f99c099aedf26dd"
