@@ -30,7 +30,7 @@ Next
 
 Commands
   Develop   dev  diff  run  logs  stream
-  Ship      deploy  env  stage  github
+  Ship      deploy  deploys  env  stage  github
   Resources workspace  sandbox
   Inspect   agent  runs  trace  audit  usage  whoami
   Account   login  logout  connect  disconnect  org  project  keys
@@ -368,7 +368,7 @@ broods run my-agent "ping" > answer.txt   # plain text, no UI
 
 ## agent
 
-Inspects the agents in the current project and stage.
+Inspects the agents this project's code declares, and shows whether each is deployed to the current stage. An agent built only in the dashboard is not listed.
 
 ```bash
 broods agent list          # name, public or private, model, deploy status
@@ -627,7 +627,13 @@ Connects this computer to a `machine` sandbox, so agents on it run `bash` here a
 ```bash
 broods machine <sandbox> [--cwd <dir>] [--computer] [--mcp <file>] [--force]
 broods machine --doctor [--request]
+broods machine setup [name]
+broods machine <status|start|stop|uninstall>
+broods machine no-sleep <on|off>
+broods machine agents [list | add <agentId>... | remove <agentId>...]
 ```
+
+`setup` registers this computer and installs a background service, and the other subcommands manage that service. The flags below are for `broods machine <sandbox>`, which connects only while it runs. `broods machine --help` lists the `setup` options.
 
 | Flag                   | Description                                                                                                 |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -658,11 +664,11 @@ With a stored `broods login`, it also registers `list-orgs`, `create-org`, `sele
 
 The server reads credentials from the environment once, at startup.
 
-| Credential                               | What the agent can reach                 |
-| ---------------------------------------- | ---------------------------------------- |
-| `BROODS_SESSION_TOKEN`, a role session   | What the role's policy allows. Preferred |
-| `BROODS_ACCOUNT_SECRET`, the account key | The whole account                        |
-| Stored `broods login` only               | Org, project and stage tools only        |
+| Credential                               | What the agent can reach                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------- |
+| `BROODS_SESSION_TOKEN`, a role session   | What the role's policy allows. Preferred                                        |
+| `BROODS_ACCOUNT_SECRET`, the account key | The whole account                                                               |
+| Stored `broods login` only               | Org, project and stage tools, plus run, log, trace, usage, bill and audit reads |
 
 The server enforces these guards itself.
 
