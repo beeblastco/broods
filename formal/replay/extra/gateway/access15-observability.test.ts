@@ -166,7 +166,11 @@ describe("fetchTempoBackfill", (): void => {
   test("yields no rows for a trace Tempo no longer has", async (): Promise<void> => {
     globalThis.fetch = (async (url: string | URL): Promise<Response> =>
       String(url).includes("/api/search")
-        ? Response.json({ traces: [{ traceID: "gone" }] })
+        ? Response.json({
+            traces: [
+              { traceID: "gone", startTimeUnixNano: `${Date.now()}000000` },
+            ],
+          })
         : new Response(null, { status: 404 })) as unknown as typeof fetch;
     const chunks = [];
     for await (const chunk of fetchTempoBackfill(

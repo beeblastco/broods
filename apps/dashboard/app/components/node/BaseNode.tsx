@@ -156,7 +156,7 @@ export function BaseNode({
     <div
       data-slot="card"
       data-min-height={NODE_HEIGHT}
-      className={`relative w-44 h-(--card-height) flex flex-col rounded-md border bg-card transition duration-200 hover:shadow-md ${borderClass}`}
+      className={`relative w-44 h-(--card-height) flex flex-col rounded-lg border bg-card transition duration-200 hover:shadow-md ${borderClass}`}
       style={{ "--card-height": `${NODE_HEIGHT}px` }}
     >
       {/* Keeps its id: xyflow previews an id-less handle's snap at the first one, a side. */}

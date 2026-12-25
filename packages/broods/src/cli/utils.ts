@@ -38,6 +38,7 @@ const VALUE_OPTIONS = new Set([
   "--dashboard-url",
   "--description",
   "--development-branch",
+  "--example",
   "--expires",
   "--folder",
   "--production-branch",

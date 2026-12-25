@@ -78,8 +78,8 @@ export function VolumeStrip({
         bin.error > 0
           ? "bg-destructive/70"
           : bin.warn > 0
-            ? "bg-warning/60"
-            : "bg-muted",
+            ? "bg-warning/70"
+            : "bg-muted-foreground/50",
       dimmed: shown !== null && !inSelection,
     };
   });

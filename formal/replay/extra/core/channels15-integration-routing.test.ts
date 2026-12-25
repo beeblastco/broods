@@ -77,6 +77,7 @@ async function route(
       account: ACCOUNT,
     }),
     agentLoader: async (): Promise<typeof AGENT> => AGENT,
+    deploymentLoader: async (): Promise<null> => null,
     ...options,
   });
   const response = await router(
@@ -149,7 +150,7 @@ describe("assertOneDirectPayloadShape", (): void => {
     });
 
     expect(message(answer)).toBe(
-      "Request body cannot combine continue with system or model overrides",
+      "Request body cannot combine continue or answers with system, model or tool overrides",
     );
   });
 

@@ -33,10 +33,11 @@ import { api } from "@broods/convex/_generated/api";
 import { useSession } from "@/app/lib/session";
 import { useConvexAuth, useQuery } from "convex/react";
 import {
+  ArrowUpRight,
   Building2,
   ChevronsUpDown,
+  CircleHelp,
   FileText,
-  HelpCircle,
   LogOut,
   Monitor,
   Moon,
@@ -80,7 +81,7 @@ const DOC_LINKS: ReadonlyArray<{
   },
   {
     href: "https://docs.broods.app/support",
-    icon: HelpCircle,
+    icon: CircleHelp,
     label: "Support",
   },
 ];
@@ -247,6 +248,7 @@ export function UserMenu(): React.JSX.Element | null {
                     >
                       <link.icon />
                       {link.label}
+                      <ArrowUpRight className="ml-auto" />
                     </a>
                   }
                 />

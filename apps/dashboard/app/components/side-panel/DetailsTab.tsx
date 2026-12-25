@@ -506,7 +506,7 @@ export function DetailsTab({
                       type="number"
                       min={0}
                       disabled={locked}
-                      className="h-7 w-24"
+                      className="h-8 w-24"
                       placeholder="4096"
                       value={reasoningBudgetText}
                       onChange={(e) => setReasoningBudgetText(e.target.value)}
@@ -811,7 +811,7 @@ export function DetailsTab({
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-7 cursor-pointer"
+                        className="h-8 cursor-pointer"
                         onClick={() => schemaFileInputRef.current?.click()}
                       >
                         Import schema
@@ -820,7 +820,7 @@ export function DetailsTab({
                         type="button"
                         variant="outline"
                         size="sm"
-                        className="h-7 cursor-pointer"
+                        className="h-8 cursor-pointer"
                         onClick={handleApplySchema}
                       >
                         Save schema
