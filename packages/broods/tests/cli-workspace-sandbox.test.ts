@@ -249,6 +249,23 @@ test("--verbose traces requests without the download token, --quiet drops notice
   expect(quiet.stderr).toContain("Pass --yes");
 });
 
+test("an option the command does not have stops it, before anything is deleted", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const refused = await runCli(baseUrl, [
+    "workspace",
+    "delete",
+    "docs",
+    "--",
+    "--yes",
+    "--dry-run",
+  ]);
+
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr).toContain("Unknown option --dry-run");
+  expect(calls).toEqual([]);
+});
+
 test("bash completion offers commands, then the command's verbs", async (): Promise<void> => {
   const script = await runCli("http://127.0.0.1:1", ["completion", "bash"]);
   const complete = async (line: string): Promise<string> => {
