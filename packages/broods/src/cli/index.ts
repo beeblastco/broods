@@ -110,6 +110,7 @@ import {
   GLOBAL_OPTIONS,
   hasFlag,
   loginWithBrowser,
+  optionNames,
   optionValue,
   positionalArgs,
   promptConfirm,
@@ -448,6 +449,7 @@ Options:
   --deny-apps <ids>     Comma-separated bundle ids blocked from screen control
   --allow-apps <ids>    Bundle ids removed from the default sensitive-app blocklist (* clears all)
   --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
+  --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
   --force               Take the record over from another daemon, even one on this computer
   --doctor [--request]  Check the macOS permissions computer use needs; --request prompts for them
 
@@ -659,6 +661,8 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (help) assertKnownOptions(command, help, args);
+
   // `dev` runs a `dev --once` child per sync: an update there would replace the running CLI.
   if (
     !["update", "completion", "mcp"].includes(command) &&
@@ -796,6 +800,20 @@ async function main(): Promise<void> {
         `Unknown command: ${command}\n\n${renderHelp(args, HELP_PLAIN)}`,
       );
   }
+}
+
+// A command does what its help says: an option that is not in there must not be dropped quietly.
+function assertKnownOptions(
+  command: string,
+  help: string,
+  args: string[],
+): void {
+  const known = new Set(help.match(/(?<![\w-])--?[a-z][\w-]*/gi));
+  const unknown = optionNames(args).find((name): boolean => !known.has(name));
+  if (unknown)
+    throw new Error(
+      `Unknown option ${unknown} for broods ${command}.\n\n${help}`,
+    );
 }
 
 function commandHelp(command: string): string {
@@ -3086,6 +3104,7 @@ async function machine(args: string[]): Promise<void> {
     await runMachineDaemon({
       allowApps: allowApps,
       baseUrl: baseUrl,
+      bash: !hasFlag(args, "--no-bash"),
       computer: computer,
       credential: credential,
       cwd: cwd,
