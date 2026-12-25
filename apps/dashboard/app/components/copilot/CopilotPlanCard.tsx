@@ -1,5 +1,6 @@
 "use client";
 
+import { ExternalLink } from "@/app/components/ExternalLink";
 import {
   actionTier,
   applyStatus,
@@ -67,16 +68,11 @@ export function CopilotPlanCard({
           {proposal.apply.phase === "deployed" && proposal.apply.runUrl && (
             <>
               {" "}
-              <a
-                href={proposal.apply.runUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="cursor-pointer underline"
-              >
+              <ExternalLink inline href={proposal.apply.runUrl}>
                 {proposal.apply.finishedAt === undefined
                   ? "Pull request"
                   : "Run"}
-              </a>
+              </ExternalLink>
             </>
           )}
         </p>

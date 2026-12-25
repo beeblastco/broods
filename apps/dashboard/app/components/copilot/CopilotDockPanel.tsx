@@ -14,7 +14,7 @@ import {
 } from "@/app/components/ui/input-group";
 import { useStickToBottom } from "@/app/hooks/useStickToBottom";
 import { sameOriginPath } from "@/app/lib/navigation";
-import { ArrowUp, Square } from "lucide-react";
+import { ArrowUp, ArrowUpRight, Square } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import type { Components, ExtraProps } from "streamdown";
@@ -197,6 +197,7 @@ function AnswerLink({
   return (
     <a href={href} target="_blank" rel="noreferrer" className={className}>
       {children}
+      <ArrowUpRight className="ml-0.5 inline size-3" />
     </a>
   );
 }

@@ -46,7 +46,7 @@ export function RevealValue({
         aria-pressed={visible}
         aria-disabled={pending}
         className={cn(
-          "group/reveal relative block min-h-6 w-full min-w-0 cursor-pointer rounded-sm text-left focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-not-allowed",
+          "group/reveal relative block min-h-6 w-full min-w-0 cursor-pointer rounded-sm text-left aria-disabled:cursor-not-allowed",
           visible && "select-text",
         )}
         onClick={(event): void => {

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCopilot } from "@/app/components/copilot/CopilotProvider";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { Button } from "@/app/components/ui/button";
 import { useNow } from "@/app/hooks/useNow";
 import {
@@ -323,14 +324,11 @@ function RunLink({ href }: { href?: string }): React.JSX.Element | null {
   if (!href) return null;
 
   return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="shrink-0 cursor-pointer text-xs text-muted-foreground underline"
-    >
-      Run
-    </a>
+    <span className="shrink-0 text-xs text-muted-foreground">
+      <ExternalLink inline href={href}>
+        Run
+      </ExternalLink>
+    </span>
   );
 }
 

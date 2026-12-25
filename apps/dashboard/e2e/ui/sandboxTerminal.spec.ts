@@ -11,8 +11,9 @@ test("the terminal fills the dock and draws in a real monospace font", async ({
   // measures a fallback font and pads the real one with letter spacing.
   const rows = page.locator(".xterm-rows");
   await expect(rows).toHaveCount(1);
-  const spacing = await rows.evaluate((node) =>
-    Number.parseFloat(getComputedStyle(node).letterSpacing),
+  // Read from the style xterm sets: the computed value of 0px is "normal".
+  const spacing = await rows.evaluate((node: HTMLElement) =>
+    Number.parseFloat(node.style.letterSpacing),
   );
   expect(Math.abs(spacing)).toBeLessThan(0.5);
 });

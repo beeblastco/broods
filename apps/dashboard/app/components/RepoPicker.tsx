@@ -1,5 +1,6 @@
 "use client";
 
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { GitHubLogo } from "@/app/components/GitHubLogo";
 import { Button } from "@/app/components/ui/button";
 import { Label } from "@/app/components/ui/label";
@@ -257,18 +258,16 @@ function RepoAccess({
       {installations.map((installation, index) => (
         <span key={installation.installationId}>
           {index > 0 && ", "}
-          <a
+          <ExternalLink
+            inline
             href={
               installation.accountType === "Organization"
                 ? `${webUrl}/organizations/${installation.login}/settings/installations/${installation.installationId}`
                 : `${webUrl}/settings/installations/${installation.installationId}`
             }
-            target="_blank"
-            rel="noreferrer"
-            className="cursor-pointer underline-offset-2 hover:underline"
           >
             {installation.login}
-          </a>
+          </ExternalLink>
         </span>
       ))}
     </p>

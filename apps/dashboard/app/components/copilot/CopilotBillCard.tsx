@@ -8,7 +8,7 @@ import { COST_FOCUS, tabHref } from "@/app/lib/navigation";
 import { PLAN_CONFIGS } from "@/app/lib/pricing";
 import { dayLabel, monthDays } from "@/app/lib/resourceUsage";
 import { cn } from "@/app/lib/utils";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { useMemo } from "react";
 import * as z from "zod/mini";
@@ -106,7 +106,7 @@ export function CopilotBillCard({
     <>
       <span className="flex items-center justify-between border-b border-border px-3 py-2 font-medium">
         This month
-        {href && <ArrowUpRight className="size-3.5 text-muted-foreground" />}
+        {href && <ArrowRight className="size-3.5 text-muted-foreground" />}
       </span>
       <dl className="divide-y divide-border">
         {billRows(bill).map((row) => (
