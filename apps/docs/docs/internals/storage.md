@@ -100,7 +100,7 @@ Two deletes take the old objects with them, each only those under the namespace 
 
 A workspace stored with `storage.provider: "disk"`, from before Byeol, is not imported. Its only files are those its persistent `worker` sandbox keeps in the Worker's R2 bucket, and releasing that sandbox deletes them. The best time to copy them out is before the deploy, with an agent that still runs on the workspace.
 
-After the deploy, every use of the workspace answers that `"disk"` was removed. Its canvas card says "Storage removed" and the rest of the canvas still saves, a closed conversation leaves it alone, and the sandbox sweep keeps its sandbox. To copy the files out:
+After the deploy, every use of the workspace answers that `"disk"` was removed. Its canvas card says "Storage removed" and the rest of the canvas still saves (an agent that uses it still shows "Healthy", though none of its runs starts), a closed conversation leaves it alone, and the sandbox sweep keeps its sandbox. To copy the files out:
 
 1. List these workspaces: `npx convex run workspace/configs:listStorageRuleViolations '{"paginationOpts": {"numItems": 100, "cursor": null}}'`.
 2. Find the sandbox: the `sandboxReservations` row with provider `worker` whose `reservationKey` is the workspace's namespace (`workspaceNamespace(accountId, workspaceId)`), or starts with it for a workspace with private folders. Its `externalId` is the id to call.

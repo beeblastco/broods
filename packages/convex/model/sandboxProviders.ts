@@ -38,7 +38,7 @@ export const WORKSPACE_MOUNT_SANDBOX_PROVIDERS: ReadonlySet<string> =
 export const WORKSPACE_SANDBOX_HINT = `a workspace mounts only on a sandbox whose provider is one of ${[...WORKSPACE_MOUNT_SANDBOX_PROVIDERS].join(", ")}: give it one, or set sandbox: null to reach its files without a sandbox`;
 // For `storage.provider: "disk"`, whose files were its persistent worker sandbox's own.
 export const RETIRED_DISK_STORAGE =
-  '"disk" was removed: every workspace is a Byeol disk now. Files it had stay in its old worker sandbox: have them copied out first, then omit config.storage';
+  '"disk" was removed: every workspace is a Byeol disk now. Files it had stay in its old worker sandbox: have them copied out first, then set config.storage to null in a PATCH, or leave storage out of your broods/ code and deploy';
 
 export function sandboxHoldsWorkspace(sandbox: { provider: string }): boolean {
   return WORKSPACE_MOUNT_SANDBOX_PROVIDERS.has(sandbox.provider);

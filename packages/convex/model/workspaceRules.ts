@@ -420,6 +420,9 @@ export function normalizeUpdateWorkspaceConfigInput(
 export function workspaceStorageOwnAuth(
   storage: WorkspaceStorageConfig,
 ): WorkspaceStorageOwnAuth | undefined {
+  const provider: string = storage.provider;
+  if (provider === "disk")
+    throw new ClientError(`config.storage.provider ${RETIRED_DISK_STORAGE}`);
   if (storage.region !== undefined && !REGION_PATTERN.test(storage.region))
     throw new ClientError(
       "config.storage.region must be 1 to 32 lowercase letters, digits and hyphens",

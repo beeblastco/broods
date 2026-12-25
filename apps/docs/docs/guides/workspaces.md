@@ -400,7 +400,7 @@ broods workspace token revoke notes <token-id>
 - A token outlives the login or role that made it: removing that person, role or key does not end it. It works until it expires, you revoke it, or the workspace is deleted.
 - A role or scoped key needs `workspaces:read` to mint a read-only token, and `workspaces:write` too for one that writes. To revoke one it needs `workspaces:write`.
 - A read-only token mounts read-only: Byeol answers `EROFS` to a write.
-- Revoking ends its mounts within seconds and refuses it from then on; a token listed as revoked no longer works. A CLI login lent to an agent can list tokens but not make or revoke one. `broods workspace mount` revokes its own token when the mount stops.
+- Revoking refuses the token from then on. Within seconds its mounts take no write and open no folder they had not listed, but they stay up: what that computer has already read, and files in folders it had listed, can stay readable there until it is unmounted. A CLI login lent to an agent can list tokens but not make or revoke one. `broods workspace mount` revokes its own token when the mount stops.
 - `broods workspace mount` makes the folder when it is not there, and takes it away again once the mount ended. It refuses a folder with files in it: the mount would hide them, and they are not in the workspace. A folder you made yourself stays, so stop what writes there before the mount ends.
 
 ## Checkpoints

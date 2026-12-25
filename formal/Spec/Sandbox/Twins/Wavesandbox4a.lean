@@ -182,6 +182,10 @@ def bucketNamed (provider bucket : String) : Bool :=
 def regionNamed (region : String) : Bool :=
   1 ≤ region.length && region.length ≤ 32 && region.toList.all fun c => lowerAlnum c || c == '-'
 
+/-- `RETIRED_DISK_STORAGE` in `sandboxProviders.ts`. -/
+def retiredDiskStorage : String :=
+  "\"disk\" was removed: every workspace is a Byeol disk now. Files it had stay in its old worker sandbox: have them copied out first, then set config.storage to null in a PATCH, or leave storage out of your broods/ code and deploy"
+
 /-- `workspaceStorageOwnAuth`. -/
 def workspaceStorageOwnAuth (call : Json) : Prog Json := do
   let storage := Twin.callArg call 0
@@ -190,6 +194,8 @@ def workspaceStorageOwnAuth (call : Json) : Prog Json := do
   let auth := field storage "auth"
   let authType := field auth "type"
   let region := field storage "region"
+  if field storage "provider" == toJson "disk" then
+    return ← clientError s!"config.storage.provider {retiredDiskStorage}"
   if !isUndef region && !regionNamed (str region) then
     return ← clientError
       "config.storage.region must be 1 to 32 lowercase letters, digits and hyphens"

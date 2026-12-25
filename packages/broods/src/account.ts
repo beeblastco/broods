@@ -1367,11 +1367,17 @@ export class BroodsAccountClient {
     return result;
   }
 
-  /** The file's bytes as a stream, or one byte range of them (206). Null when missing. */
+  /**
+   * The file's bytes as a stream, or one byte range of them (206). Null when missing; with
+   * `orThrow` that throws too, so the server's reason is kept.
+   */
   async readWorkspaceFile(
     workspaceId: string,
     path: string,
-    options: { range?: { start: number; end?: number } } = {},
+    options: {
+      range?: { start: number; end?: number };
+      orThrow?: boolean;
+    } = {},
   ): Promise<Response | null> {
     const range = options.range;
     const response = await this.send(
@@ -1380,7 +1386,7 @@ export class BroodsAccountClient {
       range ? { Range: `bytes=${range.start}-${range.end ?? ""}` } : {},
     );
 
-    return await rawFileResponse("GET", path, response);
+    return await rawFileResponse("GET", path, response, options.orThrow);
   }
 
   async statWorkspaceFile(
@@ -1514,7 +1520,10 @@ export class BroodsAccountClient {
     return result?.tokens ?? [];
   }
 
-  /** Ends the token's mounts within seconds and refuses it from then on. Null when unknown. */
+  /**
+   * Refuses the token, and within seconds every write of its mounts. What that computer had
+   * read can stay readable there until it is unmounted. Null when unknown.
+   */
   async revokeWorkspaceMountToken(
     workspaceId: string,
     tokenId: string,
@@ -2400,8 +2409,9 @@ async function rawFileResponse(
   method: string,
   path: string,
   response: Response,
+  orThrow = false,
 ): Promise<Response | null> {
-  if (response.status === 404) {
+  if (response.status === 404 && !orThrow) {
     await response.body?.cancel();
 
     return null;

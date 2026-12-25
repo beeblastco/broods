@@ -251,7 +251,7 @@ test("a missing file is an error, not empty output", async (): Promise<void> => 
   const cat = await runCli(baseUrl, ["workspace", "cat", "docs", "nope.txt"]);
 
   expect(cat.exitCode).not.toBe(0);
-  expect(cat.stderr).toContain("No file nope.txt");
+  expect(cat.stderr).toContain("No file nope.txt: not found");
 });
 
 test("sandbox verbs print JSON when piped and text on request", async (): Promise<void> => {

@@ -12,7 +12,11 @@ import { basename, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
-import type { AccountWorkspace, BroodsAccountClient } from "../account.ts";
+import {
+  BroodsAccountApiError,
+  type AccountWorkspace,
+  type BroodsAccountClient,
+} from "../account.ts";
 import { accountClient, expirySeconds } from "./account.ts";
 import {
   GLOBAL_OPTIONS,
@@ -79,7 +83,8 @@ Files:
 Mount from anywhere (when the deployment lets mounts in from outside):
   token create <workspace>               A mount token for byeol mount (--name, --read-only, --expires up to 24h)
   token list <workspace>                 Its tokens: active, expired or revoked
-  token revoke <workspace> <token-id>    End the token's mounts and refuse it
+  token revoke <workspace> <token-id>    Refuse the token and its mounts' writes; what a mount has
+                                         read can stay readable there until it is unmounted
   mount <workspace> <dir>                Mount it at <dir> with byeol until Ctrl-C or the token expires
                                          (--read-only, --expires up to 24h, --byeol <path to byeol>)
 
@@ -235,9 +240,14 @@ async function catFile(
   workspaceId: string,
   path: string,
 ): Promise<void> {
-  const response = await client.readWorkspaceFile(workspaceId, path);
-  if (!response) throw new Error(`No file ${path}.`);
-  if (response.body)
+  const response = await client
+    .readWorkspaceFile(workspaceId, path, { orThrow: true })
+    .catch((error: unknown): never => {
+      throw error instanceof BroodsAccountApiError && error.status === 404
+        ? new Error(`No file ${path}: ${error.serverMessage}`)
+        : error;
+    });
+  if (response?.body)
     await pipeline(Readable.fromWeb(response.body), process.stdout);
 }
 

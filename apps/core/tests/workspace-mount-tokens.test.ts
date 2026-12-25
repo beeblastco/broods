@@ -97,6 +97,24 @@ it.each([
   },
 );
 
+it("a retired disk workspace gets no mount token, and is told why", async (): Promise<void> => {
+  process.env.BYEOL_PUBLIC_MOUNT_ADDRESS = "tls://mount.example.com:9000";
+  process.env.BYEOL_TOKEN_SECRET = "stage-secret";
+  spyOn(getStorage().workspaceConfigs, "getById").mockResolvedValue({
+    accountId: ACCOUNT.accountId,
+    workspaceId: "ws_1",
+    name: "notes",
+    config: { storage: { provider: "disk" as never } },
+    createdAt: ACCOUNT.createdAt,
+    updatedAt: ACCOUNT.updatedAt,
+  });
+
+  const response = await send("POST", "");
+
+  expect(response.status).toBe(400);
+  expect(await response.text()).toContain("was removed: every workspace");
+});
+
 it("a mount token is marked revoked only after Byeol refused it", async (): Promise<void> => {
   expect((await send("DELETE", "/tok_1")).status).toBe(200);
   expect(calls).toEqual([

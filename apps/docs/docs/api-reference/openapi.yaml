@@ -3783,7 +3783,7 @@ paths:
     delete:
       tags: [Workspaces]
       summary: Revoke a mount token
-      description: Byeol refuses the token's session from now on and ends its live mounts within seconds. The token shows as revoked only once Byeol confirmed that; until then the answer is 502 and the token still works. Needs `workspaces:write`; a login lent to an agent is refused.
+      description: Byeol refuses the token's session from now on. Within seconds its mounts take no write and open no folder they had not listed, but they stay up, and files in folders that computer had listed can stay readable there until it is unmounted. The token shows as revoked only once Byeol confirmed that; until then the answer is 502 and the token still works. Needs `workspaces:write`; a login lent to an agent is refused.
       security: [{ BearerAuth: [] }]
       responses:
         "200":

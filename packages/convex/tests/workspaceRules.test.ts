@@ -15,6 +15,7 @@ import {
   ownBucketStore,
   workspaceEnvRefFields,
   type WorkspaceConfig,
+  workspaceStorageOwnAuth,
 } from "../model/workspaceRules";
 import { upsertEnvironmentVariable } from "../model/environmentWrites";
 import schema from "../schema";
@@ -1132,6 +1133,18 @@ describe("workspace storage on Byeol", () => {
     expect(() =>
       normalizeWorkspaceConfig({ storage: { provider: "disk" } }),
     ).toThrow('"disk" was removed: every workspace is a Byeol disk now');
+  });
+
+  it("leaves a retired disk by the null its refusal names, and by nothing less", () => {
+    const retired = { storage: { provider: "disk" as never } };
+    const patch = (config: object): object =>
+      normalizeUpdateWorkspaceConfigInput(retired, { config: config }).config;
+
+    expect(() => patch({})).toThrow("set config.storage to null in a PATCH");
+    expect(patch({ storage: null })).toEqual({ storage: { provider: "s3" } });
+    expect(() => workspaceStorageOwnAuth(retired.storage)).toThrow(
+      '"disk" was removed',
+    );
   });
 
   it("mounts on the sandboxes that run byeol mount or read it over the file API, and on nothing else", () => {
