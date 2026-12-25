@@ -633,7 +633,7 @@ broods machine no-sleep <on|off>
 broods machine agents [list | add <agentId>... | remove <agentId>...]
 ```
 
-`setup` registers this computer and installs a background service, and the other subcommands manage that service. The flags below are for `broods machine <sandbox>`, which connects only while it runs. `broods machine --help` lists the `setup` options.
+`setup` registers this computer and installs a background service, and the other subcommands manage that service. The flags below are for `broods machine <sandbox>`, which connects only while it runs. `no-sleep` works on macOS only. `broods machine --help` lists the `setup` options.
 
 | Flag                   | Description                                                                                                 |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------- |

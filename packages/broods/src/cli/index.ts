@@ -381,6 +381,7 @@ ${GLOBAL_OPTIONS}`,
   machine: `Usage: broods machine <sandbox> [options]
        broods machine setup [name] [options]
        broods machine <status|start|stop|uninstall>
+       broods machine no-sleep <on|off>
        broods machine agents [list | add <agentId>... | remove <agentId>...]
 
 setup turns this computer into one agents reach without a terminal open. It
