@@ -26,14 +26,15 @@ class FakeWritable extends EventEmitter {
 
 class FakeChild extends EventEmitter {
   pid = 424242;
-  stdout = new FakeStream();
+  frames = new FakeStream();
   stderr = new FakeStream();
   stdin = new FakeWritable();
-  stdio: [null, null, null, FakeWritable] = [
+  stdio: [null, null, null, FakeWritable, FakeStream] = [
     null,
     null,
     null,
     new FakeWritable(),
+    this.frames,
   ];
   kill(): boolean {
     return true;
@@ -107,7 +108,7 @@ function event(tenant: string, extra: HandlerEvent = {}): HandlerEvent {
 
 function say(lines: string): Script {
   return (child: FakeChild): void => {
-    child.stdout.emit("data", Buffer.from(lines));
+    child.frames.emit("data", Buffer.from(lines));
   };
 }
 
@@ -119,7 +120,7 @@ function die(
   return (child: FakeChild): void => {
     if (stderr) child.stderr.emit("data", stderr);
     child.emit("exit", code, signal);
-    child.stdout.emit("end");
+    child.frames.emit("end");
   };
 }
 
@@ -212,9 +213,9 @@ test("a batch error frame retires the child", async (): Promise<void> => {
 
 test("frames split across chunks still end the batch", async (): Promise<void> => {
   const split: Script = (child: FakeChild): void => {
-    child.stdout.emit("data", Buffer.from('{"t":"fin'));
-    child.stdout.emit("data", Buffer.from('al","id":"1"}\n{"t":"e'));
-    child.stdout.emit("data", Buffer.from('nd"}\ntrailing'));
+    child.frames.emit("data", Buffer.from('{"t":"fin'));
+    child.frames.emit("data", Buffer.from('al","id":"1"}\n{"t":"e'));
+    child.frames.emit("data", Buffer.from('nd"}\ntrailing'));
   };
 
   expect(await invoke(event("split_a"), split)).not.toContain("trailing");
@@ -222,8 +223,8 @@ test("frames split across chunks still end the batch", async (): Promise<void> =
 
 test.each([
   ["stderr", die("kaboom\n", 1), "kaboom"],
-  ["exit code", die("", 7), "exit 7"],
-  ["signal", die("", null, "SIGSEGV"), "signal SIGSEGV"],
+  ["exit code", die("", 7), "exited with code 7"],
+  ["signal", die("", null, "SIGSEGV"), "killed by SIGSEGV"],
 ])(
   "child death reports %s",
   async (_name: string, script: Script, expected: string): Promise<void> => {
@@ -231,9 +232,18 @@ test.each([
   },
 );
 
+test("a reused child that retired idle hands the batch to a new child", async (): Promise<void> => {
+  await invoke(event("idle_a"), say('{"t":"end"}\n'));
+  scripts.push(die("", 113));
+  const text = await invoke(event("idle_a"), say('{"t":"end"}\n'));
+
+  expect(text).toBe('{"t":"end"}\n');
+  expect(children.length).toBe(2);
+});
+
 test("death after output ends the stream without an error", async (): Promise<void> => {
   const script: Script = (child: FakeChild): void => {
-    child.stdout.emit("data", Buffer.from('{"t":"chunk"}\n'));
+    child.frames.emit("data", Buffer.from('{"t":"chunk"}\n'));
     die("", 1)(child);
   };
 
@@ -243,7 +253,7 @@ test("death after output ends the stream without an error", async (): Promise<vo
 test("a spawn error reports the failure", async (): Promise<void> => {
   const script: Script = (child: FakeChild): void => {
     child.emit("error", new Error("spawn EPERM"));
-    child.stdout.emit("end");
+    child.frames.emit("end");
   };
 
   expect(await invoke(event("eperm_a"), script)).toContain("spawn EPERM");

@@ -1,14 +1,17 @@
-// The bundle arrives once on fd 3; each stdin NDJSON line is one batch. Requests answer in
+// The bundle arrives once on fd 3; each stdin NDJSON line is one batch. Requests answer on fd 4 in
 // id-tagged frames, `end` closes the batch, and an untagged error frame retires the process.
 
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 
 const BUNDLE_FD = 3;
+const FRAMES_FD = 4;
+// Tells handler.mjs no batch was running, so a waiting one may go to a new child; keep in step.
+const IDLE_EXIT_CODE = 113;
 const DEFAULT_TIMEOUT_SECONDS = 30;
 
 // Served from memory by the loader hook, yet it must be a file URL: bundlers emit
@@ -18,12 +21,11 @@ const BUNDLE_URL = pathToFileURL(
 ).href;
 
 let settled = true;
-let retiring = false;
 let poisoned = false;
 process.on("unhandledRejection", (reason) => {
   console.error("[mcp-runner] unhandled rejection:", reason);
   poisoned = true;
-  if (settled && !retiring) process.exit(1);
+  if (settled) process.exit(IDLE_EXIT_CODE);
 });
 
 await runRequestLoop();
@@ -76,12 +78,11 @@ async function runRequestLoop() {
         }),
       );
       clearTimeout(timeout);
-      emitTerminal({ t: "end" }, cpuBaseline, poisoned ? 1 : null);
+      emitTerminal({ t: "end" }, cpuBaseline, poisoned ? IDLE_EXIT_CODE : null);
     } catch (error) {
       clearTimeout(timeout);
       emitTerminal({ t: "error", error: errorMessage(error) }, cpuBaseline, 1);
     }
-    if (retiring) return;
   }
   process.exit(0);
 }
@@ -150,21 +151,15 @@ async function importBundle(source) {
 // Every frame leads with `t` (then `id` when tagged): handler.mjs classifies lines by prefix.
 function emitRequestFrame(frame) {
   if (settled) return;
-  process.stdout.write(`${JSON.stringify(frame)}\n`);
+  writeFrameSync(frame);
 }
 
 function emitTerminal(frame, cpuBaseline, exitCode) {
   if (settled) return;
   settled = true;
-  if (exitCode !== null) retiring = true;
   const cpu = process.cpuUsage(cpuBaseline);
-  const stamped = { ...frame, cpuUsec: cpu.user + cpu.system };
-  const line = `${JSON.stringify(stamped)}\n`;
-  if (exitCode === null) {
-    process.stdout.write(line);
-  } else {
-    process.stdout.write(line, () => process.exit(exitCode));
-  }
+  writeFrameSync({ ...frame, cpuUsec: cpu.user + cpu.system });
+  if (exitCode !== null) process.exit(exitCode);
 }
 
 function errorMessage(error) {
@@ -212,6 +207,10 @@ function parseRequest(request) {
       body: typeof mcp.body === "string" ? mcp.body : undefined,
     },
   };
+}
+
+function writeFrameSync(frame) {
+  writeFileSync(FRAMES_FD, `${JSON.stringify(frame)}\n`);
 }
 
 function runTimeoutMs() {

@@ -258,9 +258,14 @@ stateDiagram-v2
   Serving --> Warm: clean end frame
   Warm --> Serving: same key, under 64 batches,<br/>idle under 300 s
   Warm --> Retired: other key, or a bound reached
+  Warm --> Spawning: child retired itself<br/>before reading the batch
   Serving --> Retired: error frame, timeout, crash,<br/>output over 16 MiB
   Retired --> [*]: process group SIGKILLed
 ```
+
+Answers leave the child on their own pipe, fd 4. What a bundle prints to stdout is dropped, and its stderr shows up only in the error of a batch the child died in.
+
+An unhandled rejection retires the child. Between batches it exits with code 113, which tells the handler that a waiting batch never started, so that batch goes to a new child. Any other exit is reported and never rerun, because a tool may have acted.
 
 Before every spawn the handler also kills every other process of its user (`reapStrays`), so a bundle that escaped its group never sits next to the next child. It does so only inside Lambda (`LAMBDA_TASK_ROOT` set): on a dev box or CI runner that user owns the shell and everything else. `MCP_CHILD_MAX_CALLS` and `MCP_CHILD_IDLE_SECONDS` set the bounds, and `MCP_CHILD_REUSE=0` makes every child one-shot. The isolation model is in [security](security.md#hosted-mcp-servers).
 
