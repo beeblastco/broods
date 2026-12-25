@@ -42,7 +42,10 @@ export const handle = httpAction(async (ctx, req): Promise<Response> => {
 
     const authResult = await resolveCliRequestAuth(ctx, token, route);
     if (!authResult)
-      return jsonError(401, "Invalid or out-of-scope project key");
+      return jsonError(
+        401,
+        "This login or key is invalid, expired, or not allowed for this project and stage.",
+      );
 
     switch (route.kind) {
       case "manifest":
@@ -79,7 +82,10 @@ export const handle = httpAction(async (ctx, req): Promise<Response> => {
     }
     console.error("CLI request failed", error);
 
-    return jsonError(500, "CLI request failed");
+    return jsonError(
+      500,
+      "The server hit an unexpected error. Try again. On a self-hosted server, the Convex logs have the cause.",
+    );
   }
 });
 

@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { stdin as input, stdout as output } from "node:process";
 import type { Interface, ReadLineOptions } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { errorEnvelope } from "../api-error.ts";
 import {
   gatewayUrlForDashboard,
   readStoredAuth,
@@ -576,8 +577,9 @@ async function pollLogin(
       response.status !== 429 &&
       response.status < 500
     ) {
+      const body = await response.text();
       throw new Error(
-        `Login failed: ${response.status} ${await response.text()}`,
+        `Login failed: ${response.status} ${errorEnvelope(body).message ?? body}\nRun \`broods login\` again.`,
       );
     }
     await new Promise(
