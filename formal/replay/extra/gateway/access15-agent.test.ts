@@ -160,7 +160,13 @@ function connection(fake: FakeStream): NatsConnection {
     }),
     jetstream: (): unknown => ({
       consumers: {
-        get: async (): Promise<unknown> => ({ consume: fake.consume }),
+        get: async (): Promise<unknown> => ({
+          consume: async (): Promise<unknown> => ({
+            closed: (): Promise<void> => new Promise<never>(() => {}),
+            ...(await fake.consume()),
+          }),
+          delete: async (): Promise<boolean> => true,
+        }),
       },
     }),
   } as unknown as NatsConnection;
