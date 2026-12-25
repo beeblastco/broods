@@ -166,15 +166,23 @@ private def delegatedChain (args : Json) : Json :=
   let principal := Twin.arg args 0
   let chain := field principal "chain"
   if !truth chain then .null else .arr ((items chain ++ [obj [("kind", .str "agent"), ("agentId", field principal "agentId")]]).toArray)
+private def deletePlatformPrefix (call : Json) : Prog Json := do
+  let bucket ← Prog.effect "optionalEnv" [Twin.callArg call 0]
+  if !truth bucket then
+    let _ ← Prog.effect "logWarn"
+      [.str "Account files skipped: bucket is not set",
+       obj [("bucket", Twin.callArg call 0), ("prefix", Twin.callArg call 1)]]
+    return toJson (0 : Nat)
+  Prog.effect "deleteS3Prefix" [bucket, Twin.callArg call 1]
 private def deleteAccountAttachments (call : Json) : Prog Json := do
-  let bucket ← Prog.effect "optionalEnv" [.str "FILESYSTEM_BUCKET_NAME"]
-  if !truth bucket then return toJson (0 : Nat)
   let pre ← Prog.effect "attachmentStorePrefix" [Twin.callArg call 0]
-  Prog.effect "deleteS3Prefix" [bucket, pre]
+  Prog.effect "deletePlatformPrefix" [.str "FILESYSTEM_BUCKET_NAME", pre]
+/-- Only the platform bucket is cleared, so a workspace in the customer's own bucket keeps its files. -/
 private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
   let mut total : JsonNumber := natNum 0
   for workspace in items (Twin.callArg call 1) do
-    let deleted ← Prog.effect "deleteWorkspaceFilesystem" [Twin.callArg call 0, field workspace "workspaceId", field (field workspace "config") "storage"]
+    let base ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
+    let deleted ← Prog.effect "deletePlatformPrefix" [.str "FILESYSTEM_BUCKET_NAME", .str (text base ++ "/")]
     match deleted with | .num n => total := numAdd total n | _ => return ← Prog.unsupported "non-numeric deletion count"
   return .num total
 private def handleMcpServiceRoute (call : Json) : Prog Json := do
@@ -541,19 +549,19 @@ private def retiredOptionsRefusal (call : Json) : Prog Json := do
       if truth refusal then field refusal "message" else .str "Invalid sandbox configuration"]
 
 private def deleteAccountBundles (call : Json) : Prog Json := do
-  let bucket ← Prog.effect "requireEnv" [.str "TOOL_BUNDLES_BUCKET_NAME"]
+  let bucket := Json.str "TOOL_BUNDLES_BUCKET_NAME"
   let encoded := encodeURIComponent (text (Twin.callArg call 0))
   let outcomes ← Prog.all
-    [("deleteS3Prefix", [bucket, .str ("account-hooks/" ++ encoded ++ "/")]),
-     ("deleteS3Prefix", [bucket, .str ("account-mcp/" ++ encoded ++ "/")])]
+    [("deletePlatformPrefix", [bucket, .str ("account-hooks/" ++ encoded ++ "/")]),
+     ("deletePlatformPrefix", [bucket, .str ("account-mcp/" ++ encoded ++ "/")])]
   match outcomes with
   | [.ok (.num hooks), .ok (.num mcp)] => return .num (numAdd hooks mcp)
   | [.threw err _, _] | [_, .threw err _] => Prog.fail err
   | _ => Prog.unsupported "non-numeric deletion count"
 
 private def deleteAccountSkills (call : Json) : Prog Json := do
-  let bucket ← Prog.effect "skillsBucketName"
-  Prog.effect "deleteS3Prefix" [bucket, .str (text (Twin.callArg call 0) ++ "/")]
+  Prog.effect "deletePlatformPrefix"
+    [.str "SKILLS_BUCKET_NAME", .str (text (Twin.callArg call 0) ++ "/")]
 
 private def isDottedQuad (host : String) : Bool :=
   match host.splitOn "." with
@@ -943,7 +951,8 @@ private def accountRoutes (request auth : Json) (method rawPath : String) : Prog
       let _ ← Prog.effect "getStorage"
       let account ← Prog.effect "getStorage().accounts.getById" [accountId]
       if !truth account then
-        return ← Prog.effect "errorResponse" [toJson (404 : Nat), .str "Account not found"]
+        return ← Prog.effect "errorResponse"
+          [toJson (404 : Nat), .str "Account not found", obj [("code", .str "account_not_found")]]
       return ← Prog.effect "deleteAccountResponse" [account]
   | _ => pure ()
   Prog.effect "errorResponse" [toJson (404 : Nat), .str "Not found"]
@@ -1380,6 +1389,7 @@ def twins : List Spec.Twin :=
    Twin.traced (gateway ++ "responseJson") responseJson,
    plain (http ++ "parseJsonBody") parseJsonBody,
    Twin.traced (cleanup ++ "deleteAccountAttachments") deleteAccountAttachments,
+   Twin.traced (cleanup ++ "deletePlatformPrefix") deletePlatformPrefix,
    Twin.traced (cleanup ++ "deleteWorkspaceFilesystems") deleteWorkspaceFilesystems,
    plain (principal ++ "channelPrincipalChain") channelPrincipalChain,
    plain (principal ++ "runPrincipal") runPrincipal,

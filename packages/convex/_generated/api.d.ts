@@ -2833,12 +2833,6 @@ export declare const internal: {
           username: string;
         }>
       >;
-      remove: FunctionReference<
-        "mutation",
-        "internal",
-        { accountId: Id<"accounts"> },
-        null
-      >;
       removeBatch: FunctionReference<
         "mutation",
         "internal",
@@ -7310,6 +7304,24 @@ export declare const internal: {
     };
   };
   org: {
+    orgCleanup: {
+      purgeNextProject: FunctionReference<
+        "mutation",
+        "internal",
+        { orgId: Id<"orgs"> },
+        boolean
+      >;
+      run: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountIds: Array<Id<"accounts">>;
+          failures?: number;
+          orgId: Id<"orgs">;
+        },
+        null
+      >;
+    };
     orgs: {
       getByIdForKeyWriter: FunctionReference<
         "query",

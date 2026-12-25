@@ -1,5 +1,4 @@
 import { v, type ObjectType } from "convex/values";
-import { internal } from "../_generated/api";
 import type { Doc } from "../_generated/dataModel";
 import {
   internalMutation,
@@ -60,22 +59,7 @@ export const list = internalQuery({
   },
 });
 
-// One bounded batch per call, rescheduled until gone. S3 cleanup is the caller's job.
-export const remove = internalMutation({
-  args: { accountId: v.id("accounts") },
-  returns: v.null(),
-  handler: async (ctx, args): Promise<null> => {
-    const complete = await deleteAccountContentsBatch(ctx, args.accountId);
-    if (!complete) {
-      await ctx.scheduler.runAfter(0, internal.account.accounts.remove, {
-        accountId: args.accountId,
-      });
-    }
-
-    return null;
-  },
-});
-
+// One bounded batch per call; core calls it until it returns true, after clearing the files.
 export const removeBatch = internalMutation({
   args: { accountId: v.id("accounts") },
   returns: v.boolean(),

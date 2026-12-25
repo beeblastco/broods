@@ -23,7 +23,7 @@ metadata:
 Keep replies to a few sentences unless asked for detail.
 ```
 
-Saving again under the same title replaces that memory. `memory_delete` removes one that no longer holds: it deletes the file and its index line together. It does not return the deleted text, since a policy may allow writing a memory but not reading it. The Broods-managed bucket keeps earlier versions of each file, so an operator can restore one; a bucket you bring keeps whatever versioning you set on it.
+Saving again under the same title replaces that memory. `memory_delete` removes one that no longer holds: it deletes the file and its index line together. It does not return the deleted text, since a policy may allow writing a memory but not reading it. The Broods-managed bucket keeps earlier versions of each file for 30 days, so an operator can restore one; a bucket you bring keeps whatever versioning you set on it.
 
 `originSessionId` records the conversation the fact came from, so agents that share a workspace across channels can tell where a memory was learned. A `<memory>` block in the prompt gives the agent the current conversation and two rules. The index holds summaries only, and current instructions always outrank memory. Today's date comes from the `<environment>` block every run gets.
 

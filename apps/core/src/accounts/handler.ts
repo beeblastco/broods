@@ -245,7 +245,9 @@ async function handleAccountRequest(request: CoreRequest): Promise<Response> {
       if (method === "DELETE") {
         const account = await getStorage().accounts.getById(accountId);
         if (!account) {
-          return errorResponse(404, "Account not found");
+          return errorResponse(404, "Account not found", {
+            code: "account_not_found",
+          });
         }
 
         return deleteAccountResponse(account);
