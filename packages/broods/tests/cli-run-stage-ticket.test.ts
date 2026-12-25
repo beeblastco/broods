@@ -98,6 +98,7 @@ function serveBackend(
 
 async function runAgent(
   baseUrl: string,
+  agentName = "support",
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const cwd = await mkdtemp(join(tmpdir(), "broods-run-ticket-"));
   workdirs.push(cwd);
@@ -119,7 +120,7 @@ export const support = defineAgent({
     'BROODS_PROJECT="demo-app"\nBROODS_STAGE="x"\n',
   );
   const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, "run", "support", "ping"],
+    cmd: [process.execPath, CLI, "run", agentName, "ping"],
     cwd: cwd,
     stdout: "pipe",
     stderr: "pipe",
@@ -167,4 +168,16 @@ test("run without a login keeps the runtime key and says what it reaches", async
   expect(result.exitCode).toBe(0);
   expect(backend.authorizations).toEqual(["Bearer bsk_runtime-key-test"]);
   expect(result.stdout + result.stderr).toContain("No broods login");
+});
+
+test("run names the declared agents when the name is unknown", async (): Promise<void> => {
+  const backend = serveBackend(15 * 60_000);
+
+  const result = await runAgent(backend.baseUrl, "suport");
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain(
+    'No agent named "suport" in broods/. Found: support.',
+  );
+  expect(backend.authorizations).toEqual([]);
 });
