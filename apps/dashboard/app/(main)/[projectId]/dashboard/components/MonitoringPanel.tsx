@@ -33,7 +33,7 @@ import {
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
 import { cn } from "@/app/lib/utils";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { usePathname, useSearchParams } from "next/navigation";
 import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
@@ -294,7 +294,7 @@ export function MonitoringPanel({
                       onClick={() => viewTrace(selectedTraceId)}
                     >
                       View trace
-                      <ArrowUpRight />
+                      <ArrowRight />
                     </Button>
                   )}
                 </div>
@@ -308,7 +308,7 @@ export function MonitoringPanel({
       >
         <table className="w-full table-fixed text-sm">
           <colgroup>
-            <col className="w-40" />
+            <col className="w-46" />
             <col className="w-19" />
             <col className="w-36" />
             <col />
@@ -511,7 +511,7 @@ const LogRow = memo(function LogRow({
     <tr
       onClick={() => onSelect(entryKey(entry))}
       className={cn(
-        "cursor-pointer border-b border-border/40 transition-colors",
+        "cursor-pointer border-b border-border/40 align-baseline transition-colors",
         isSelected ? "bg-accent/30" : "hover:bg-accent/20",
       )}
     >

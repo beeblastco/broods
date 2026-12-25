@@ -50,7 +50,7 @@ import {
   PLAN_LIMITS,
 } from "@broods/convex/model/planLimits";
 import { useAction, useQuery } from "convex/react";
-import { ArrowRight, ArrowUpRight, CreditCard, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Plus } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -350,8 +350,8 @@ function PlanActions({
           onClick={onPortal}
           disabled={portalLoading}
         >
-          <CreditCard className="size-3.5" />
           {portalLoading ? "Loading…" : "Manage subscription"}
+          <ArrowUpRight />
         </Button>
       )}
       {showUpgrade && (
@@ -361,8 +361,8 @@ function PlanActions({
           onClick={onUpgrade}
           disabled={checkoutLoading || !owner}
         >
-          <ArrowUpRight />
           {checkoutLoading ? "Loading…" : "Upgrade to Pro"}
+          <ArrowUpRight />
         </Button>
       )}
     </div>

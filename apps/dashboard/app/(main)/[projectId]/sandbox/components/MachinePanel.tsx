@@ -2,7 +2,7 @@
 
 import { CopyButton } from "@/app/components/CopyButton";
 import { DetailPanel } from "@/app/components/DetailSplit";
-import { DocsLink } from "@/app/components/DocsLink";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import {
   isRegisteredMachine,
   MACHINE_STATE_LABEL,
@@ -120,7 +120,7 @@ export function MachinePanel({
         <h4 className="text-sm font-medium text-foreground">
           On that computer
         </h4>
-        <DocsLink href={DOCS_URL}>Machine guide</DocsLink>
+        <ExternalLink href={DOCS_URL}>Machine guide</ExternalLink>
       </div>
       <div className="mt-2 rounded-lg border border-border bg-card px-4">
         {mode.commands.map(({ command, purpose }): React.JSX.Element => (
