@@ -1285,7 +1285,6 @@ export function FileTypeIcon({ name }: { name: string }): React.JSX.Element {
   return <Icon className="mr-1.5 size-3.5 shrink-0 text-muted-foreground" />;
 }
 
-// A row button of the Files tree; History's rows use it too, so both lists keep one size.
 // Copies the link and shows a check where the click happened; a failure shows in the tooltip.
 function ShareAction({
   node,
@@ -1324,6 +1323,7 @@ function ShareAction({
   );
 }
 
+// A row button of the Files tree; History's rows use it too, so both lists keep one size.
 export function RowAction({
   label,
   tone,

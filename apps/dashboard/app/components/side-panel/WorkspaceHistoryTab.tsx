@@ -292,7 +292,7 @@ function CheckpointHistory({
       </div>
 
       {forkedAs && (
-        <div className="mx-3 mb-2 rounded-md bg-muted px-3 py-2 text-2xs text-muted-foreground">
+        <div className="mx-3 mb-2 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
           Forked as workspace {forkedAs}.
           <button
             className="ml-2 cursor-pointer underline"
@@ -304,7 +304,7 @@ function CheckpointHistory({
       )}
 
       {error && (
-        <div className="mx-3 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-2xs text-destructive">
+        <div className="mx-3 mb-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {error}
           <button
             className="ml-2 cursor-pointer underline"
@@ -320,7 +320,7 @@ function CheckpointHistory({
           <EmptyState title={unavailable} />
         ) : !listing ? (
           <div className="flex items-center justify-center py-10">
-            <span className="text-xs text-muted-foreground">Loading…</span>
+            <span className="text-sm text-muted-foreground">Loading…</span>
           </div>
         ) : listing.checkpoints.length === 0 && newName === null ? (
           <EmptyState title="No checkpoints yet." />
@@ -499,9 +499,9 @@ function CheckpointRow({
           )}
         </span>
         <Bookmark className="mr-1.5 size-3.5 shrink-0 text-muted-foreground" />
-        <span className="flex-1 truncate font-mono text-xs">{name}</span>
+        <span className="flex-1 truncate font-mono">{name}</span>
         <span
-          className="mr-1 shrink-0 text-3xs text-muted-foreground"
+          className="mr-1 shrink-0 text-xs text-muted-foreground"
           title={checkpoint.createdAt}
         >
           {relativeTime(Date.parse(checkpoint.createdAt))}
@@ -563,7 +563,7 @@ function ChangeNote({
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <div className="flex h-5.5 items-center pl-14 text-xs text-muted-foreground">
+    <div className="flex h-5.5 items-center pl-14 text-sm text-muted-foreground">
       {children}
     </div>
   );
@@ -614,7 +614,7 @@ function ChangeRow({
       <FileTypeIcon name={change.path.split("/").at(-1) ?? change.path} />
       <span
         className={cn(
-          "flex-1 truncate font-mono text-xs",
+          "flex-1 truncate font-mono",
           removed && "text-muted-foreground",
         )}
       >
@@ -622,7 +622,7 @@ function ChangeRow({
       </span>
       <span
         className={cn(
-          "w-3 shrink-0 text-center font-mono text-2xs font-medium",
+          "w-3 shrink-0 text-center font-mono text-xs font-medium",
           mark.tone,
         )}
       >
