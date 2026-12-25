@@ -193,9 +193,10 @@ export class MachineSandboxExecutor implements SandboxExecutor {
     const stderr = truncateText(reply.stderr, request.outputLimitBytes);
 
     return {
-      ok: reply.exitCode === 0,
+      // The shell can exit 0 before the limit while a program it left behind runs into it.
+      ok: reply.exitCode === 0 && !reply.timedOut,
       runtime: "bash",
-      exitCode: reply.exitCode,
+      exitCode: reply.timedOut ? null : reply.exitCode,
       stdout: stdout.value,
       stderr: stderr.value,
       durationMs: reply.durationMs,

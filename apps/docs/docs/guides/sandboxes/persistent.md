@@ -97,7 +97,7 @@ On the managed service, sandbox time counts from each use until `idleTimeoutSeco
 
 `onCreate` runs once on each machine, when it is first reserved. `onResume` runs when it is acquired again. Both need `persistent: true`.
 
-A workspace outlives its machines. The next machine runs `onCreate` again with the files of the last one already there, so a command that writes into the workspace must work a second time: `git clone` into a folder that exists fails.
+A workspace outlives its machines. The next machine runs `onCreate` again with the files of the last one already there, so a command that writes into the workspace must work a second time: `git clone` into a folder that exists fails. A machine started from a snapshot that was taken on the same workspace is the exception: it carries the mark that the setup is done, so its own `onCreate` does not run.
 
 | Provider                       | When `onResume` runs                         |
 | ------------------------------ | -------------------------------------------- |

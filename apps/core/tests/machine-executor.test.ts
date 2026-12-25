@@ -151,6 +151,24 @@ test("a run round-trips through the daemon socket that claimed the record", asyn
   });
 });
 
+test("a command past its time limit failed, though its shell had exited 0 with a program left behind", async () => {
+  await connectDaemon(core(), "my-mac", (frame, socket) => {
+    socket.send(
+      JSON.stringify(result(frame.id, { exitCode: 0, timedOut: true })),
+    );
+  });
+
+  const outcome = await new MachineSandboxExecutor(machineExecutorConfig()).run(
+    {
+      code: "sleep 99 & echo started",
+      timeoutSeconds: 3,
+      outputLimitBytes: 1024,
+    },
+  );
+
+  expect(outcome).toMatchObject({ ok: false, exitCode: null, timedOut: true });
+});
+
 test("a workspace mounts in an exec of its own, so the command's env never holds the token, and the result carries what the mount lost", async () => {
   const byeol = startFakeByeol();
   const frames: MachineExecFrame[] = [];
