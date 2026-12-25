@@ -1,0 +1,12 @@
+diff --git a/dist/index.js b/dist/index.js
+index 48e3048f65aef92153303114fe66c591adcf57fe..22746c4d109a5aaf6022b37d39f5bed948c431f2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1819,6 +1819,7 @@ var SandboxSpawnedProcess = class extends EventEmitter {
+ 		});
+ 		const source = Readable.fromWeb(process.stdout);
+ 		this.source = source;
++		source.on("error", (error) => this.fail(error));
+ 		let currentLineBytes = 0;
+ 		const maxLineBytes = this.maxStdoutLineBytes;
+ 		const lineGuard = new Transform({ transform: (chunk, _encoding, callback) => {

@@ -107,6 +107,7 @@
     "bun": ">=1.4.2"
   },
   "patchedDependencies": {
+    "@ai-sdk/harness-claude-code@2.0.14": "patches/@ai-sdk%2Fharness-claude-code@2.0.14.patch",
     "@ai-sdk/harness-deepagents@1.0.226": "patches/@ai-sdk%2Fharness-deepagents@1.0.226.patch",
     "@ai-sdk/harness-opencode@1.0.214": "patches/@ai-sdk%2Fharness-opencode@1.0.214.patch"
   },

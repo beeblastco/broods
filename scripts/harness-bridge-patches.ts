@@ -8,7 +8,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const ADAPTERS = ["@ai-sdk/harness-deepagents", "@ai-sdk/harness-opencode"];
+const ADAPTERS = [
+  "@ai-sdk/harness-claude-code",
+  "@ai-sdk/harness-deepagents",
+  "@ai-sdk/harness-opencode",
+];
+// `pipe` does not forward errors, so one failed read of the machine's output ended all of core.
+const CLAUDE_CODE_OUTPUT_FIX: [string, string][] = [
+  [
+    "\t\tthis.source = source;\n",
+    '\t\tthis.source = source;\n\t\tsource.on("error", (error) => this.fail(error));\n',
+  ],
+];
 // Deep Agents stores messages as deltas on every checkpoint, and the bridge keeps only the last
 // one, so each turn forgot the chat. These keep all of them, in memory and in the saved file.
 const DEEPAGENTS_MEMORY_FIX: [string, string][] = [
@@ -77,10 +88,19 @@ async function adapterPatch(name: string, version: string): Promise<string> {
       .cwd(pkg)
       .quiet();
     const index = join(pkg, "dist/index.js");
-    await Bun.write(index, embedBridgeAssets(await Bun.file(index).text()));
+    const source = await Bun.file(index).text();
+    await Bun.write(
+      index,
+      name === "@ai-sdk/harness-claude-code"
+        ? applyFixes(source, CLAUDE_CODE_OUTPUT_FIX)
+        : embedBridgeAssets(source),
+    );
     if (name === "@ai-sdk/harness-deepagents") {
       const bridge = join(pkg, "dist/bridge/index.mjs");
-      await Bun.write(bridge, keepAllMemory(await Bun.file(bridge).text()));
+      await Bun.write(
+        bridge,
+        applyFixes(await Bun.file(bridge).text(), DEEPAGENTS_MEMORY_FIX),
+      );
     }
     const diff = await $`git add -A && git diff --cached --full-index`
       .cwd(pkg)
@@ -90,6 +110,14 @@ async function adapterPatch(name: string, version: string): Promise<string> {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+function applyFixes(source: string, fixes: [string, string][]): string {
+  return fixes.reduce((text, [from, to]): string => {
+    if (!text.includes(from)) throw new Error(`the adapter changed: ${from}`);
+
+    return text.replace(from, () => to);
+  }, source);
 }
 
 function embedBridgeAssets(source: string): string {
@@ -105,12 +133,4 @@ function embedBridgeAssets(source: string): string {
   if (imports.length === 0) throw new Error("no bridge assets to embed");
 
   return `${imports.join("\n")}\n${rewritten}`;
-}
-
-function keepAllMemory(source: string): string {
-  return DEEPAGENTS_MEMORY_FIX.reduce((text, [from, to]): string => {
-    if (!text.includes(from)) throw new Error(`the bridge changed: ${from}`);
-
-    return text.replace(from, () => to);
-  }, source);
 }
