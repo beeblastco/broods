@@ -69,7 +69,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
 
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     const controlPlane = this.#config.controlPlane;
     const reserved =
       this.#config.persistent === true && key !== undefined
@@ -125,7 +125,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
   async getInstanceInfo(
     request: SandboxReservationRef,
   ): Promise<SandboxInstanceInfo | null> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     const id = key ? await getSandboxExternalId("cloudflare", key) : null;
     if (!id) return null;
     const response = await callPlatformWorker(
@@ -142,7 +142,7 @@ export class CloudflareSandboxExecutor implements SandboxExecutor {
   async release(request: SandboxReleaseRequest): Promise<void> {
     await releasePlatformSandbox(
       "cloudflare",
-      this.#config.controlPlane?.accountId,
+      this.#config,
       request,
       (id): Promise<void> => this.#destroy(id),
     );

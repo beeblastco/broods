@@ -1261,14 +1261,16 @@ private def reservePlatformSandbox (call : Json) : Prog Json := do
 
 private def releasePlatformSandbox (call : Json) : Prog Json := do
   let provider := Twin.callArg call 0
+  let config := Twin.callArg call 1
   let request := Twin.callArg call 2
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then return Twin.undefinedJson
   let expected := field request "expectedExternalId"
   let id ← if undef expected || expected == .null then Prog.effect "getSandboxExternalId" [provider, key] else pure expected
   if !truthy id then return Twin.undefinedJson
   let _ ← Prog.effect "drop" [id]
-  let _ ← Prog.effect "deleteSandboxInstance" [provider, key, Twin.callArg call 1, id]
+  let _ ← Prog.effect "deleteSandboxInstance"
+    [provider, key, field (field config "controlPlane") "accountId", id]
   return Twin.undefinedJson
 
 private def resolveS3Mount (call : Json) : Prog Json := do
@@ -1348,7 +1350,7 @@ private def releaseOnProvider (call : Json) : Prog Json := do
     let done ← Prog.catchFail (do
       let executor ← Prog.effect "providerExecutor" [config]
       let _ := executor
-      let _ ← Prog.effect "executor.release" [obj [("namespace", namespace_), ("expectedExternalId", field target "externalId")]]
+      let _ ← Prog.effect "executor.release" [obj [("reservationKey", namespace_), ("expectedExternalId", field target "externalId")]]
       pure true)
       (fun error => do
         let _ ← Prog.effect "toErrorMessage" [error]

@@ -423,6 +423,7 @@ it("passes a real harness-v2 answer through to its reader", async () => {
     const { nativeSession } = await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
       agent: agent,
+      machine: "sandbox:machine",
       sandbox: sandbox,
       stored: null,
       type: "pi",
