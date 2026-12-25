@@ -54,6 +54,7 @@ private def markReady (call : Json) : Prog Json := do
   if timerSet self "connectTimer" then let _ ← Prog.effect "clearTimeout" [timer]
   stateChange "self.connectTimer" (Twin.field self "connectTimer") .null
   let now ← Prog.effect "Date.now"
+  stateChange "self.failedResumes" (Twin.field self "failedResumes") (num 0)
   stateChange "self.readyAt" (Twin.field self "readyAt") now
   stateChange "self.state" (Twin.field self "state") (.str "ready")
   return undef

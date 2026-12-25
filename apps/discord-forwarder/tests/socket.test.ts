@@ -15,6 +15,8 @@ const HEARTBEAT_INTERVAL_MS = 40_000;
 // The jittered first beat, the beat that finds it unacked, then the first backoff (<= 1s).
 const UNTIL_REDIAL_MS = HEARTBEAT_INTERVAL_MS * 2 + 1_000;
 
+const RESUME_URL = "wss://gateway-us-east1-b.discord.gg";
+
 const realWebSocket = globalThis.WebSocket;
 
 class FakeWebSocket extends EventTarget {
@@ -171,29 +173,52 @@ describe("gateway socket", (): void => {
     gateway.stop();
   });
 
-  it("resumes through a short outage, then leaves a dead resume host", (): void => {
+  it("keeps the session when one dial fails after many short connections", (): void => {
     const { gateway, first } = readySocket();
     close(first, 1006);
+    for (let drop = 0; drop < 9; drop += 1) {
+      const socket = nextDial();
+      socket.receive({ op: GatewayOpcode.Dispatch, t: "RESUMED" });
+      close(socket, 1006);
+    }
 
-    const dialAfter = (seconds: number): string => {
-      for (let second = 0; second < seconds; second += 1) {
-        jest.advanceTimersByTime(1_000);
-        if (gateway.state === "connecting") {
-          close(FakeWebSocket.opened.at(-1)!, 1006);
-        }
-      }
+    close(nextDial(), 1006);
 
-      return FakeWebSocket.opened.at(-1)!.url;
-    };
+    expect(nextDial().url).toStartWith(RESUME_URL);
+    gateway.stop();
+  });
 
-    expect(dialAfter(120)).toStartWith("wss://gateway-us-east1-b.discord.gg");
-    expect(dialAfter(900)).toStartWith("wss://gateway.discord.gg");
+  it("resumes through a short outage, then leaves a dead resume host once", (): void => {
+    const { gateway, first } = readySocket();
+    const start = Date.now();
+    close(first, 1006);
+    const dials: { at: number; url: string }[] = [];
+    while (Date.now() - start < 600_000) {
+      const socket = nextDial();
+      dials.push({ at: Date.now() - start, url: socket.url });
+      close(socket, 1006);
+    }
+
+    const left = dials.findIndex(
+      (dial): boolean => !dial.url.startsWith(RESUME_URL),
+    );
+    expect(dials[left - 1]!.at).toBeGreaterThan(45_000);
+    expect(dials[left]!.at).toBeLessThan(65_000);
+    // The main gateway is down too: one prompt dial, then the backoff goes on growing.
+    expect(dials[left + 1]!.at - dials[left]!.at).toBeGreaterThan(60_000);
     gateway.stop();
   });
 });
 
 function close(socket: FakeWebSocket, code: number): void {
   socket.dispatchEvent(new CloseEvent("close", { code: code }));
+}
+
+function nextDial(): FakeWebSocket {
+  const dials = FakeWebSocket.opened.length;
+  while (FakeWebSocket.opened.length === dials) jest.advanceTimersByTime(1_000);
+
+  return FakeWebSocket.opened.at(-1)!;
 }
 
 function readySocket(): { gateway: GatewaySocket; first: FakeWebSocket } {
@@ -220,7 +245,7 @@ function sendReady(socket: FakeWebSocket): void {
     s: 1,
     t: "READY",
     d: {
-      resume_gateway_url: "wss://gateway-us-east1-b.discord.gg",
+      resume_gateway_url: RESUME_URL,
       session_id: "session-1",
       user: { id: "bot-1", username: "bot" },
     },

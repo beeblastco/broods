@@ -243,27 +243,30 @@ private def downloadFile (call : Json) : Prog Json := do
         Prog.throwError "Error" s!"Failed to download Telegram file {text fileId}: {status}"
 
 /-- `MAX_FAILED_RESUMES`. -/
-private def maxFailedResumes : Nat := 9
+private def maxFailedResumes : Nat := 6
 
 private def scheduleReconnect (call : Json) : Prog Json := do
   let self := Twin.self call
   let options := Twin.field self "options"
   let ceiling := get (get options "config") "backoffCeilingMs"
   let readyAt := Twin.field self "readyAt"
-  let failed := (Twin.field self "attempt").getNat?.toOption.getD 0
+  let count := fun (name : String) => (Twin.field self name).getNat?.toOption.getD 0
   let lasted ←
-    if readyAt == .null then do
-      if failed ≥ maxFailedResumes then let _ ← Prog.effect "this.forgetSession"
-      pure false
+    if readyAt == .null then pure false
     else do
       let now ← Prog.effect "Date.now"
       pure !(asNum (subtract now readyAt) < asNum ceiling)
-  let attempt := if lasted then 0 else failed
-  let backoff ← Prog.effect "backoffDelayMs" [num attempt, ceiling]
+  let attempt := if lasted then 0 else count "attempt"
+  let failed := count "failedResumes" +
+    if readyAt == .null && jsTruthy (Twin.field self "sessionId") then 1 else 0
+  let leaveHost := failed ≥ maxFailedResumes
+  if leaveHost then let _ ← Prog.effect "this.forgetSession"
+  let backoff ← Prog.effect "backoffDelayMs" [num (if leaveHost then 0 else attempt), ceiling]
   let _ ← Prog.effect "budget.remaining" [get options "botToken"]
   let timer ← Prog.effect "setTimeout" [fnJson "", maxNumber (Twin.callArg call 2) backoff]
   Spec.Channels.Wavechannels8a.socketFields self
     [("attempt", num (attempt + 1)), ("readyAt", .null),
+     ("failedResumes", num (if leaveHost then 0 else failed)),
      ("state", .str "backoff"), ("reconnectTimer", timer)]
   return undef
 

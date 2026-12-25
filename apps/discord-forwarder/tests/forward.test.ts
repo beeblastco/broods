@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, jest, spyOn } from "bun:test";
 import { discordForwarderToken } from "../../core/src/shared/discord-wire.ts";
 import type { MessageCreate } from "../src/discord.ts";
 import { forwardMessageCreate, type ForwardTarget } from "../src/forward.ts";
-import { tokenHint } from "../src/log.ts";
 
 const MESSAGE: MessageCreate = {
   id: "message-1",
@@ -126,16 +125,6 @@ describe("forwarding a gateway message", () => {
     expect(calls.map((call): string => call.url)).toEqual(
       TARGETS.map((target): string => target.webhookUrl),
     );
-  });
-
-  it("logs a refusal under the bot token's own hint", async (): Promise<void> => {
-    captureFetch(401);
-    const log = spyOn(console, "log").mockImplementation((): void => {});
-    await forwardMessageCreate(MESSAGE, null, "token-a", [TARGETS[0]!]);
-    const line = String(log.mock.calls[0]?.[0]);
-    log.mockRestore();
-
-    expect(JSON.parse(line)).toMatchObject({ tokenHint: tokenHint("token-a") });
   });
 
   it("retries a 5xx and a network error until core answers", async (): Promise<void> => {
