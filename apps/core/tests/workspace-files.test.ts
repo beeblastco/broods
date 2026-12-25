@@ -7,8 +7,11 @@ const CREATED = "2026-01-01T00:00:00.000Z";
 const LINK = "/v1/uploads/link-token-0123456789";
 const savedEnv = { ...process.env };
 let refusal: { status: number; error?: string };
+let wrote: boolean;
 
 beforeEach((): void => {
+  refusal = { status: 200 };
+  wrote = false;
   process.env.CONVEX_URL = "https://convex.example.com";
   process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
   process.env.BYEOL_URL = "https://byeol.example.com";
@@ -89,6 +92,17 @@ it("an upload link into a full workspace says so, and into a missing folder is a
   expect(await missing.text()).not.toContain("disk");
 });
 
+it.each(["/v1/workspaces/ws_1/file?path=a.txt", LINK])(
+  "a PUT to %s with If-None-Match is refused before it writes",
+  async (path): Promise<void> => {
+    const response = await call("PUT", path, "bytes", { "if-none-match": "*" });
+
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("If-None-Match");
+    expect(wrote).toBe(false);
+  },
+);
+
 async function put(path: string): Promise<Response> {
   return await call("PUT", path, "bytes");
 }
@@ -97,11 +111,12 @@ async function call(
   method: string,
   path: string,
   body?: string,
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   return await handleWorkspaceFilesRequest(
     new Request(`https://core.example.com${path}`, {
       method: method,
-      headers: { authorization: "Bearer bcli_login" },
+      headers: { authorization: "Bearer bcli_login", ...headers },
       body: body,
     }),
   );
@@ -115,6 +130,8 @@ async function answer(
     input instanceof Request ? input : new Request(input.toString(), init);
   const url = new URL(request.url);
   if (url.hostname === "byeol.example.com") {
+    if (request.method === "PUT" && url.pathname.endsWith("/file"))
+      wrote = true;
     if (request.method === "PUT")
       return Response.json(
         { error: refusal.error },

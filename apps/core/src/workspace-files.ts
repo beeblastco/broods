@@ -16,7 +16,10 @@ import {
   isolatedFolderCandidates,
   settled,
 } from "@broods/convex/model/byeol";
-import { clientErrorResponse } from "@broods/convex/model/clientError";
+import {
+  ClientError,
+  clientErrorResponse,
+} from "@broods/convex/model/clientError";
 import { normalizeFilePath } from "@broods/convex/model/workspaceRules";
 import {
   BYEOL_BODY_LIMIT_BYTES,
@@ -220,6 +223,14 @@ async function byeolFile(
   target: FileTarget,
   query: URLSearchParams,
 ): Promise<Response> {
+  // Byeol's file API has no write that only makes a new file, so ignoring this would overwrite one.
+  if (
+    (request.method === "PUT" || request.method === "POST") &&
+    request.headers.has("if-none-match")
+  )
+    throw new ClientError(
+      "If-None-Match is not supported on a write, so nothing was written. Send If-Match with the file's ETag to refuse a stale write",
+    );
   if (Number(request.headers.get("content-length")) > BYEOL_BODY_LIMIT_BYTES)
     throw new BodyTooLargeError();
   // Byeol makes a new file its API's own; the sandbox user is another uid and must edit it.
