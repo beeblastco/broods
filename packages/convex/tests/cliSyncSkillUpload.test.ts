@@ -51,6 +51,17 @@ vi.mock("../model/s3", async (importOriginal) => ({
 
     return object ? { Metadata: object.metadata } : null;
   },
+  // A PUT's ETag is the MD5 of its bytes, as in S3.
+  listS3Prefix: async (
+    _bucket: string,
+    prefix: string,
+  ): Promise<Array<{ key: string; etag: string }>> =>
+    [...bucket]
+      .filter(([key]) => key.startsWith(prefix))
+      .map(([key, object]) => ({
+        key: key,
+        etag: createHash("md5").update(object.body).digest("hex"),
+      })),
   writeS3Object: async (
     _bucket: string,
     key: string,
@@ -336,6 +347,61 @@ test("a delete that failed part way leaves the skill unheld", async (): Promise<
   expect((await putSkill(tt, "development", files, {})).status).toBe(409);
 });
 
+test("an unchanged inline re-sync writes neither the skill nor its canvas files", async (): Promise<void> => {
+  const tt = t();
+  await seedAccount(tt);
+  const files = skillFiles(PROD_NOTES);
+  expect((await putInline(tt, files)).status).toBe(200);
+  const [written, canvas] = [writes.count, await canvasFiles(tt)];
+
+  expect((await putInline(tt, files)).status).toBe(200);
+  expect(writes.count).toBe(written);
+  expect(await canvasFiles(tt)).toEqual(canvas);
+
+  expect((await putInline(tt, skillFiles(DEV_NOTES))).status).toBe(200);
+  expect(notes()).toBe(DEV_NOTES);
+  expect(await canvasFiles(tt)).not.toEqual(canvas);
+});
+
+test("an unchanged inline re-sync repairs a skill whose stored files drifted", async (): Promise<void> => {
+  const tt = t();
+  await seedAccount(tt);
+  const files = skillFiles(PROD_NOTES);
+  expect((await putInline(tt, files)).status).toBe(200);
+  const synced = new Map(bucket);
+  const key = [...bucket.keys()].find((name) => name.endsWith("/notes.md"))!;
+  const other = {
+    body: new TextEncoder().encode(PROD_NOTES.replace("prod", "beta")),
+    metadata: undefined,
+  };
+  // SKILL.md stays as synced, so the content hash it carries would hide each of these.
+  const drifts = [
+    (): boolean => bucket.delete(key),
+    () => bucket.set(key, other),
+    () => bucket.set(key.replace("notes", "extra"), other),
+  ];
+
+  for (const drift of drifts) {
+    drift();
+    expect((await putInline(tt, files)).status).toBe(200);
+    expect(bucket).toEqual(synced);
+  }
+});
+
+test("an inline file whose declared sha256 is wrong still reaches the canvas", async (): Promise<void> => {
+  const tt = t();
+  await seedAccount(tt);
+  const files = skillFiles(PROD_NOTES);
+  expect((await putInline(tt, files)).status).toBe(200);
+  const canvas = await canvasFiles(tt);
+
+  const declaredAs = sha(Buffer.from(PROD_NOTES));
+  expect((await putInline(tt, skillFiles(DEV_NOTES), declaredAs)).status).toBe(
+    200,
+  );
+  expect(await canvasFiles(tt)).not.toEqual(canvas);
+});
+
 test("two skills naming one blob are refused, and the stage stays free", async (): Promise<void> => {
   const tt = t();
   await seedAccount(tt);
@@ -473,6 +539,14 @@ async function blobExists(tt: T, id: Id<"_storage">): Promise<boolean> {
   );
 }
 
+async function canvasFiles(tt: T): Promise<Array<Id<"_storage"> | undefined>> {
+  return await tt.run(async (ctx) =>
+    (await ctx.db.query("workspaceFiles").collect()).map(
+      (file) => file.storageId,
+    ),
+  );
+}
+
 function notes(): string | undefined {
   const object = [...bucket.entries()].find(([key]) =>
     key.endsWith("/docs/notes.md"),
@@ -545,7 +619,12 @@ function cliManifest(stage: string, files: File[]): Manifest {
 async function putDeclared(
   tt: T,
   stage: string,
-  files: Array<{ path: string; size: number; sha256: string }>,
+  files: Array<{
+    path: string;
+    size: number;
+    sha256: string;
+    contentBase64?: string;
+  }>,
   extra: { filesStorageId?: Id<"_storage"> },
   token = SECRET,
 ): Promise<Response> {
@@ -581,6 +660,28 @@ async function putDeclared(
         prune: true,
       }),
     },
+  );
+}
+
+// Files sent base64 in the manifest, as the CLI sends a small skill; `notesSha` misdeclares one.
+async function putInline(
+  tt: T,
+  files: File[],
+  notesSha?: string,
+): Promise<Response> {
+  return await putDeclared(
+    tt,
+    "development",
+    files.map((file) => ({
+      path: file.path,
+      size: Buffer.byteLength(file.text),
+      sha256:
+        file.path === "notes.md" && notesSha !== undefined
+          ? notesSha
+          : sha(Buffer.from(file.text)),
+      contentBase64: Buffer.from(file.text).toString("base64"),
+    })),
+    {},
   );
 }
 
