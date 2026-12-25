@@ -7,7 +7,7 @@ const client = new BroodsClient({
 });
 
 for await (const chunk of client.stream(api.agents.hookedAgent, {
-  input: "In two sentence, what is a beehive?",
+  input: "In two sentences, what is a beehive?",
 })) {
   switch (chunk.type) {
     case "text-delta":

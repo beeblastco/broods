@@ -8,7 +8,7 @@ const client = new BroodsClient({
 
 for await (const chunk of client.stream(api.agents.sandboxAssistant, {
   input:
-    "Interacte with the sandbox for me, write file, access internet, etc. Play with it.",
+    "Try out the sandbox: write a file, read it back, and fetch a page from the internet.",
 })) {
   switch (chunk.type) {
     case "reasoning-delta":
