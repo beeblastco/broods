@@ -1324,7 +1324,7 @@ async function reach(
       (): void =>
         reject(
           new ClientError(
-            `The workspace could not be reached: the file server did not answer within ${seconds} s. Retry in a few minutes`,
+            `${WORKSPACE_UNREACHABLE}: the file server did not answer within ${seconds} s. Retry in a few minutes`,
             "service_unavailable",
           ),
         ),
@@ -1342,6 +1342,14 @@ async function reach(
       }),
       late,
     ]);
+  } catch (error) {
+    if (error instanceof ClientError) throw error;
+    // The reason names the server's address, so it goes to the log only.
+    console.error("The file server cannot be reached", error);
+    throw new ClientError(
+      `${WORKSPACE_UNREACHABLE}: the file server is down or cannot be reached. Retry in a few minutes`,
+      "service_unavailable",
+    );
   } finally {
     clearTimeout(timer);
   }

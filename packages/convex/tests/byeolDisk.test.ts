@@ -4,6 +4,7 @@ import {
   type FakeByeolServer,
 } from "../../../apps/core/tests/helpers/fake-byeol";
 import { ByeolDisk, byeolDiskId, orphanWorkspaceDisks } from "../model/byeol";
+import { clientErrorData } from "../model/clientError";
 
 const SERVER = { url: "http://byeol.test", bearer: "admin-secret" };
 
@@ -66,6 +67,25 @@ test("a server that takes a call and never answers is given up on, a listing lat
   expect(await Promise.race([list, "waiting"])).toContain(
     "The workspace could not be reached",
   );
+});
+
+test("a file server that is down is named as such, without its address", async () => {
+  vi.stubGlobal("fetch", () =>
+    Promise.reject(
+      Object.assign(new Error(`Unable to connect to ${SERVER.url}`), {
+        code: "ConnectionRefused",
+      }),
+    ),
+  );
+  const failure = await disk()
+    .list()
+    .catch((error: unknown) => error);
+
+  expect(clientErrorData(failure)).toEqual({
+    code: "service_unavailable",
+    message:
+      "The workspace could not be reached: the file server is down or cannot be reached. Retry in a few minutes",
+  });
 });
 
 test("a checkpoint past the server's cap says so, not that files must go", async () => {

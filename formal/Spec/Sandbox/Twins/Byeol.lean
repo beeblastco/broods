@@ -161,8 +161,8 @@ def byeolDisk (call : Json) : Prog Json := do
 def answerSeconds : Nat := 90
 def slowSeconds : Nat := 600
 
-/-- `reach`: a fetch whose answer has a deadline, ten minutes for a slow route. The recording holds no
-call that ran past it. -/
+/-- `reach`: a fetch whose answer has a deadline, ten minutes for a slow route. A fetch
+that fails is told as a server that is down. The recording holds no call that ran past it. -/
 def reach (call : Json) : Prog Json := do
   let init := Twin.callArg call 1
   let seconds := if truthy (Twin.callArg call 2) then slowSeconds else answerSeconds
@@ -174,10 +174,16 @@ def reach (call : Json) : Prog Json := do
   let signal ← Prog.effect "AbortSignal.timeout" [toJson ((seconds + more) * 1000)]
   let given := match init with | .obj kvs => kvs.toList | _ => []
   let answer ← Prog.attempt "fetch" [Twin.callArg call 0, Json.mkObj (given ++ [("signal", signal)])]
-  let _ ← Prog.effect "clearTimeout" [timer]
   match answer with
-  | .ok response => return response
-  | .threw error _ => Prog.fail error
+  | .ok response =>
+    let _ ← Prog.effect "clearTimeout" [timer]
+    return response
+  | .threw _ _ =>
+    let down ← Prog.effect "new ClientError"
+      [.str "The workspace could not be reached: the file server is down or cannot be reached. Retry in a few minutes",
+       .str "service_unavailable"]
+    let _ ← Prog.effect "clearTimeout" [timer]
+    Prog.fail down
   | .pending => Prog.unsupported "an answer that never came"
 
 /-- `settled`: a 2xx passes; a conflict or a bad request with a message, a busy disk, a bucket out of
