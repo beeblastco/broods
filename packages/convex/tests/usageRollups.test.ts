@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import type { FunctionArgs } from "convex/server";
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { internal } from "../_generated/api";
@@ -25,9 +26,24 @@ const DAY_MS = 24 * HOUR_MS;
 
 const t = () => convexTest(schema, modules);
 type T = ReturnType<typeof t>;
+type TaskUsageItem = FunctionArgs<
+  typeof internal.usage.recordTaskUsageBatch
+>["items"][number];
 
 // fetchUsageStats needs the WorkOS component convex-test does not register, so the reader
 // test hits the grain-selection and row-collection helpers it delegates to.
+
+async function recordTask(
+  tt: T,
+  usage: TaskUsageItem & { accountId: Id<"accounts"> },
+): Promise<null> {
+  const { accountId, ...item } = usage;
+
+  return await tt.mutation(internal.usage.recordTaskUsageBatch, {
+    accountId: accountId,
+    items: [item],
+  });
+}
 
 async function seedAccount(tt: T): Promise<Id<"accounts">> {
   return await tt.run(async (ctx) => {
@@ -75,17 +91,14 @@ function taskUsageArgs(
   };
 }
 
-test("recordTaskUsage folds each sample into 5m, hour, and day buckets", async () => {
+test("recordTaskUsageBatch folds each sample into 5m, hour, and day buckets", async () => {
   const tt = t();
   const accountId = await seedAccount(tt);
 
-  await tt.mutation(
-    internal.usage.recordTaskUsage,
-    taskUsageArgs(accountId, "task-1", FINISHED_AT),
-  );
+  await recordTask(tt, taskUsageArgs(accountId, "task-1", FINISHED_AT));
   // Same hour, new 5-minute window: a second 5m bucket, but the same hour and day buckets.
-  await tt.mutation(
-    internal.usage.recordTaskUsage,
+  await recordTask(
+    tt,
     taskUsageArgs(accountId, "task-2", FINISHED_AT + 10 * 60 * 1000),
   );
 
@@ -124,7 +137,7 @@ test("a waiting pass bills usage and only the final outcome counts", async (): P
   const accountId = await seedAccount(tt);
   const scope = { accountId: accountId, endpointId: ENDPOINT_ID };
   for (const status of ["completed", "failed"] as const) {
-    await tt.mutation(internal.usage.recordTaskUsage, {
+    await recordTask(tt, {
       ...taskUsageArgs(accountId, `${status}#waiting`, FINISHED_AT),
       waiting: true,
     });
@@ -132,8 +145,8 @@ test("a waiting pass bills usage and only the final outcome counts", async (): P
       ...taskUsageArgs(accountId, `${status}#final`, FINISHED_AT + HOUR_MS),
       status: status,
     };
-    await tt.mutation(internal.usage.recordTaskUsage, final);
-    await tt.mutation(internal.usage.recordTaskUsage, final);
+    await recordTask(tt, final);
+    await recordTask(tt, final);
   }
   const rows = await tt.run(
     async (ctx) =>
@@ -151,7 +164,7 @@ test("a waiting pass bills usage and only the final outcome counts", async (): P
   ).toHaveLength(4);
 });
 
-test("recordTaskUsage counts finished runs per agent per hour, once per task", async () => {
+test("recordTaskUsageBatch counts finished runs per agent per hour, once per task", async () => {
   const tt = t();
   const accountId = await seedAccount(tt);
   const record = async (
@@ -163,7 +176,7 @@ test("recordTaskUsage counts finished runs per agent per hour, once per task", a
       stepCount?: number;
     } = {},
   ): Promise<null> =>
-    await tt.mutation(internal.usage.recordTaskUsage, {
+    await recordTask(tt, {
       ...taskUsageArgs(accountId, taskId, finishedAt),
       ...fields,
     });
@@ -295,7 +308,7 @@ test("collectUsageTasks reads only tasks that finished inside the bin", async ()
     ["last#t2", binEnd - 1],
     ["after#t3", binEnd],
   ] as const) {
-    await tt.mutation(internal.usage.recordTaskUsage, {
+    await recordTask(tt, {
       ...taskUsageArgs(accountId, taskId, finishedAt),
       inputPreview: `prompt for ${taskId}`,
     });
@@ -324,7 +337,7 @@ test("collectUsageTasks for one model skips other models before the limit", asyn
     ["other#t1", "other-model"],
     ["kept#t2", "claude-test"],
   ] as const) {
-    await tt.mutation(internal.usage.recordTaskUsage, {
+    await recordTask(tt, {
       ...taskUsageArgs(accountId, taskId, binStart + 1),
       modelId: modelId,
     });

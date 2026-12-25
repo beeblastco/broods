@@ -17,6 +17,10 @@ import { logError, logInfo, logWarn, tokenHint } from "./log.ts";
 
 const CONNECT_DEADLINE_MS = 30_000;
 
+// From a fresh backoff, a minute of refused dials or four of dials that time out. Discord keeps a
+// session "a few minutes", so fewer would drop one that could still be replayed.
+const MAX_FAILED_RESUMES = 6;
+
 // Discord asks for a random 1-5s wait after INVALID_SESSION before the next dial.
 const INVALID_SESSION_MIN_WAIT_MS = 1_000;
 const INVALID_SESSION_WAIT_SPREAD_MS = 4_000;
@@ -49,7 +53,9 @@ export class GatewaySocket {
   private attempt = 0;
   private awaitingAck = false;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private failedResumes = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private readyAt: number | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private resumeUrl: string | null = null;
   private sequence: number | null = null;
@@ -201,7 +207,6 @@ export class GatewaySocket {
     }
 
     if (payload.op === GatewayOpcode.Heartbeat) {
-      this.awaitingAck = true;
       this.send(socket, { op: GatewayOpcode.Heartbeat, d: this.sequence });
 
       return;
@@ -285,7 +290,8 @@ export class GatewaySocket {
   private markReady(message: string, botUsername?: string): void {
     if (this.connectTimer) clearTimeout(this.connectTimer);
     this.connectTimer = null;
-    this.attempt = 0;
+    this.failedResumes = 0;
+    this.readyAt = Date.now();
     this.state = "ready";
     logInfo(message, {
       botUserId: this.botIdentity ?? undefined,
@@ -327,9 +333,22 @@ export class GatewaySocket {
     minDelayMs: number,
   ): void {
     const { botToken, budget, config } = this.options;
+    // Reset only past the ceiling, or a socket that dies on READY re-dials every second.
+    if (this.readyAt === null) {
+      if (this.sessionId) this.failedResumes += 1;
+    } else if (Date.now() - this.readyAt >= config.backoffCeilingMs) {
+      this.attempt = 0;
+    }
+    this.readyAt = null;
+    const leaveHost = this.failedResumes >= MAX_FAILED_RESUMES;
+    if (leaveHost) {
+      this.failedResumes = 0;
+      this.forgetSession();
+    }
     const delayMs = Math.max(
       minDelayMs,
-      backoffDelayMs(this.attempt, config.backoffCeilingMs),
+      // One prompt dial of the main gateway; `attempt` keeps growing in case that is down too.
+      backoffDelayMs(leaveHost ? 0 : this.attempt, config.backoffCeilingMs),
     );
     this.attempt += 1;
     this.state = "backoff";

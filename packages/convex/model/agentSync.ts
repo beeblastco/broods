@@ -139,6 +139,14 @@ export async function deleteAgentRow(
     )
     .collect();
   for (const cron of crons) await deleteCron(ctx, cron);
+  // No other write drops them before the hourly reconcile, and the forwarder would stay connected.
+  const endpoints = await ctx.db
+    .query("channelEndpoints")
+    .withIndex("by_accountId", (q) => q.eq("accountId", agent.accountId))
+    .collect();
+  for (const endpoint of endpoints) {
+    if (endpoint.agentId === agent._id) await ctx.db.delete(endpoint._id);
+  }
   await ctx.db.delete(agent._id);
   await ctx.scheduler.runAfter(0, internal.runtime.deleteAgentRuntimeData, {
     accountId: agent.accountId,
@@ -271,6 +279,9 @@ export async function pushEncryptedConfigToAgentRow(
         })
       : null;
   if (current && stableJson(current) === stableJson(resolved)) return;
+  const channelsChanged =
+    (agent.encryptedConfig !== undefined && !current) ||
+    stableJson(current?.channels) !== stableJson(resolved.channels);
   const encrypted = await cipher.encrypt("agents:encryptedConfig", resolved);
 
   await ctx.db.patch(normalized, {
@@ -279,7 +290,8 @@ export async function pushEncryptedConfigToAgentRow(
     encryptionTag: encrypted.tag,
     updatedAt: Date.now(),
   });
-  await refreshAccountChannelEndpoints(ctx, accountId);
+  // The refresh decrypts every deployed agent, so a sync that calls it per agent is quadratic.
+  if (channelsChanged) await refreshAccountChannelEndpoints(ctx, accountId);
 }
 
 export async function refreshAgentConfigsForEnvironmentVariable(

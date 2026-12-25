@@ -110,6 +110,7 @@ import {
   GLOBAL_OPTIONS,
   hasFlag,
   loginWithBrowser,
+  optionNames,
   optionValue,
   positionalArgs,
   promptConfirm,
@@ -207,7 +208,15 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   env: ["set", "get", "list", "rm", "sync"],
   github: ["status", "repos", "link", "unlink", "connect"],
   keys: KEYS_VERBS,
-  machine: ["setup", "status", "start", "stop", "uninstall", "agents"],
+  machine: [
+    "setup",
+    "status",
+    "start",
+    "stop",
+    "no-sleep",
+    "uninstall",
+    "agents",
+  ],
   org: ["list", "use", "create"],
   project: ["list", "delete"],
   sandbox: SANDBOX_VERBS,
@@ -244,7 +253,7 @@ const COMMAND_HELP: Record<string, string> = {
   agent: `Usage: broods agent <list|get> [name]
 
 Subcommands:
-  list                 List the agents in the current project/stage scope
+  list                 List the agents your code declares and their deploy status
   get <name>           Show an agent's model, sandboxes, workspaces, tools and channels
 
 ${GLOBAL_OPTIONS}`,
@@ -374,6 +383,7 @@ ${GLOBAL_OPTIONS}`,
   machine: `Usage: broods machine <sandbox> [options]
        broods machine setup [name] [options]
        broods machine <status|start|stop|uninstall>
+       broods machine no-sleep <on|off>
        broods machine agents [list | add <agentId>... | remove <agentId>...]
 
 setup turns this computer into one agents reach without a terminal open. It
@@ -439,6 +449,7 @@ Options:
   --deny-apps <ids>     Comma-separated bundle ids blocked from screen control
   --allow-apps <ids>    Bundle ids removed from the default sensitive-app blocklist (* clears all)
   --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
+  --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
   --force               Take the record over from another daemon, even one on this computer
   --doctor [--request]  Check the macOS permissions computer use needs; --request prompts for them
 
@@ -603,7 +614,7 @@ Auth comes from the environment, same as the SDK. Prefer a role session
 BROODS_ACCOUNT_SECRET (the account key) is the full-tenant fallback. Mint a
 session with the assume-role tool, or with the account key from another
 client. With only a stored \`broods login\`, the org, project and stage tools
-still register.
+and the run, log, trace, usage, bill and audit reads still register.
 
 rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
@@ -649,6 +660,8 @@ async function main(): Promise<void> {
 
     return;
   }
+
+  if (help) assertKnownOptions(command, help, args);
 
   // `dev` runs a `dev --once` child per sync: an update there would replace the running CLI.
   if (
@@ -787,6 +800,20 @@ async function main(): Promise<void> {
         `Unknown command: ${command}\n\n${renderHelp(args, HELP_PLAIN)}`,
       );
   }
+}
+
+// A command does what its help says: an option that is not in there must not be dropped quietly.
+function assertKnownOptions(
+  command: string,
+  help: string,
+  args: string[],
+): void {
+  const known = new Set(help.match(/(?<![\w-])--?[a-z][\w-]*/gi));
+  const unknown = optionNames(args).find((name): boolean => !known.has(name));
+  if (unknown)
+    throw new Error(
+      `Unknown option ${unknown} for broods ${command}.\n\n${help}`,
+    );
 }
 
 function commandHelp(command: string): string {
@@ -2467,17 +2494,27 @@ async function syncDev(
     token: auth.token,
   });
 
+  const { project, stage } = compiled.manifest;
+  const [refs, first] = await Promise.all([
+    inspectEnvRefs(client, compiled.manifest),
+    client.getManifest(project, stage),
+  ]);
   // The sync rejects unresolved env refs, so .env.local values go up first.
   const pushed = await pushLocalEnvVars(
     client,
     compiled.manifest,
-    await askForUnresolvedEnv(await inspectEnvRefs(client, compiled.manifest)),
+    await askForUnresolvedEnv(refs),
   );
   if (pushed.length > 0) printEnvSync(pushed);
 
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await syncDevOnce(client, compiled);
+      const remote =
+        attempt === 1 && pushed.length === 0
+          ? first
+          : await client.getManifest(project, stage);
+
+      return await syncDevOnce(client, compiled, remote);
     } catch (error) {
       if (
         !(error instanceof ManifestConflictError) ||
@@ -2492,9 +2529,9 @@ async function syncDev(
 async function syncDevOnce(
   client: BroodsSyncClient,
   compiled: Awaited<ReturnType<typeof compileProject>>,
+  remote: RemoteManifestResponse | null,
 ): Promise<RemoteManifestResponse> {
   const { manifest, resourceAliases, channels } = compiled;
-  const remote = await client.getManifest(manifest.project, manifest.stage);
   const diff = diffManifests(manifest, remote?.manifest ?? null);
   printDiffEntries(
     diff.filter((entry): boolean => entry.operation !== "delete"),
@@ -3067,6 +3104,7 @@ async function machine(args: string[]): Promise<void> {
     await runMachineDaemon({
       allowApps: allowApps,
       baseUrl: baseUrl,
+      bash: !hasFlag(args, "--no-bash"),
       computer: computer,
       credential: credential,
       cwd: cwd,

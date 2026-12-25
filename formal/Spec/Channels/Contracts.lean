@@ -121,8 +121,10 @@ stale close/message events do nothing. stop clears timers and closes 1000; recon
 4004/4010..4014 stop; 4007/4009 forget session; invalid-session may forget, waits random 1..5s.
 Resume URL must be wss single-label discord.gg, no port/path; revalidated before sending token.
 IDENTIFY consumes sliding-window budget (default 500/day) before dial; exhaustion waits; state
-is process-local and forgotten on restart. READY/RESUMED resets attempts. A single process is
-required for global socket ownership; cross-process uniqueness is not proved.
+is process-local and forgotten on restart. A connection that outlasts the backoff ceiling resets
+attempts. Six failed resume dials in a row, counted apart from attempts and cleared by
+READY/RESUMED, forget the session; the next dial is prompt, later ones keep the grown backoff.
+A single process is required for global socket ownership; cross-process uniqueness is not proved.
 -/
 namespace Spec.Channels
 end Spec.Channels
