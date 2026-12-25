@@ -520,17 +520,26 @@ def normalizeSandboxConfig (value stored : Json) : R Json := do
   assertEnvVarsAndOptions value provider stored
   pure (buildNormalizedConfig value provider fallbackProvider network image snapshot persistentFields)
 
+/-- `resourceName`: a non-empty string whose trimmed text holds no control character. -/
+def checkResourceName (name : Json) : R Unit := do
+  if !isNonEmptyString name then fail "name must be a non-empty string"
+  let control (c : Char) : Bool := c.toNat < 0x20 || (0x7F ≤ c.toNat && c.toNat ≤ 0x9F)
+  match name with
+  | .str text =>
+    if (jsTrim text).toList.any control then fail "name must not contain control characters"
+  | _ => pure ()
+
 /-- `resourceCreateInput` with its first issue. -/
 def checkCreateInput (input : Json) : R Unit := do
   if !isObj input then fail "Request body must be an object"
-  if !isNonEmptyString (get input "name") then fail "name must be a non-empty string"
+  checkResourceName (get input "name")
   checkString "description" (opt input "description")
 
 /-- `resourceUpdateInput` with its first issue. -/
 def checkUpdateInput (input : Json) : R Unit := do
   if !isObj input then fail "Request body must be an object"
   match opt input "name" with
-  | some name => if !isNonEmptyString name then fail "name must be a non-empty string"
+  | some name => checkResourceName name
   | none => pure ()
   match opt input "description" with
   | none | some .null | some (.str _) => pure ()
