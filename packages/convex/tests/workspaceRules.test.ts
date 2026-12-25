@@ -332,9 +332,12 @@ describe("workspace config", () => {
       expect(() => normalizeCreateWorkspaceConfigInput(input)).toThrow(
         "name must not contain control characters",
       );
-      expect(() => normalizeUpdateWorkspaceConfigInput({}, input)).toThrow(
-        "name must not contain control characters",
-      );
+      expect(() =>
+        normalizeUpdateWorkspaceConfigInput(
+          normalizeWorkspaceConfig({}),
+          input,
+        ),
+      ).toThrow("name must not contain control characters");
     }
   });
 
