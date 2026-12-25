@@ -20,7 +20,12 @@ export function startFakeCore(
     fetch: (request, bunServer): Response | undefined =>
       bunServer.upgrade(request)
         ? undefined
-        : new Response("no", { status: 400 }),
+        : Response.json({
+            token: "ticket",
+            expiresAt: Date.now() + 60_000,
+            projectSlug: "demo",
+            stageSlug: "development",
+          }),
     websocket: {
       message: function (socket, raw): void {
         const frame = parseDaemonFrame(raw);

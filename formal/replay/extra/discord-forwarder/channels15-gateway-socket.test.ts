@@ -160,7 +160,7 @@ describe("handlePayload", (): void => {
     const { gateway, first } = started();
     hello(first);
     ready(first);
-    first.receive({ op: GatewayOpcode.Heartbeat, d: null });
+    jest.advanceTimersByTime(HEARTBEAT_INTERVAL_MS / 2);
     first.receive({ op: GatewayOpcode.HeartbeatAck, d: null });
 
     jest.advanceTimersByTime(HEARTBEAT_INTERVAL_MS);
