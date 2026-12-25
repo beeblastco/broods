@@ -181,7 +181,8 @@ test("restore and delete need --yes without a terminal", async (): Promise<void>
     "--yes",
   ]);
 
-  expect(unconfirmed.stdout).toContain("Left it alone");
+  expect(unconfirmed.exitCode).toBe(1);
+  expect(unconfirmed.stderr).toContain("Pass --yes");
   expect(restored.stdout).toContain(
     "The files before it are checkpoint before-restore-20261212-110000",
   );
