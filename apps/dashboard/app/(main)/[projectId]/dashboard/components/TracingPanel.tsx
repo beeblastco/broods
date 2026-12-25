@@ -3609,7 +3609,7 @@ function TimelineBar({
   const stale = isStale(span, taskRunning);
   const live = span.status === "running" && taskRunning;
   const barColor = failed
-    ? "bg-destructive/70"
+    ? "bg-destructive/70 dark:bg-destructive"
     : ((span.name === WAIT_SPAN_NAME ? WAIT_BAR[span.status] : undefined) ??
       kindBar(span.kind));
   const end = runsToNow
