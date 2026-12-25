@@ -11,6 +11,8 @@ const CYAN = "\x1b[36m";
 const LABEL_BG_GREEN = "\x1b[42m\x1b[30m\x1b[1m";
 const LABEL_BG_YELLOW = "\x1b[43m\x1b[30m\x1b[1m";
 
+let quiet = false;
+
 export interface FormatOptions {
   color?: boolean;
   now?: Date;
@@ -276,8 +278,9 @@ export function printEnvSync(names: string[]): void {
   console.error(formatEnvSync(names));
 }
 
+// Straight to stderr, so --quiet never hides it.
 export function printError(message: string): void {
-  console.error(formatError(message, { stream: "stderr" }));
+  process.stderr.write(`${formatError(message, { stream: "stderr" })}\n`);
 }
 
 export function printReadyLine(durationMs: number): void {
@@ -289,7 +292,47 @@ export function printSuccess(message: string): void {
 }
 
 export function printWarning(message: string): void {
+  if (quiet) return;
   console.log(formatWarning(message, { stream: "stdout" }));
+}
+
+// --quiet: results on stdout and errors stay; notices, warnings and progress on stderr go.
+export function silenceNotices(): void {
+  quiet = true;
+  console.error = (): void => {};
+  console.warn = (): void => {};
+}
+
+// --verbose: each HTTP request's method, path, status and time on stderr. Queries and
+// download tokens are left out, since both can carry credentials.
+export function traceRequests(): void {
+  const original = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const method =
+        init?.method ?? (input instanceof Request ? input.method : "GET");
+      const path = url.pathname.replace(/^(\/v1\/downloads\/).+/, "$1…");
+      const started = performance.now();
+      const line = (outcome: string): boolean =>
+        process.stderr.write(
+          `${method} ${url.origin}${path} ${outcome} ${Math.round(performance.now() - started)}ms\n`,
+        );
+      try {
+        const response = await original(input, init);
+        line(String(response.status));
+
+        return response;
+      } catch (error) {
+        line("failed");
+        throw error;
+      }
+    },
+    original,
+  );
 }
 
 function formatDiffMarker(

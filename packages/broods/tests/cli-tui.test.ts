@@ -495,12 +495,12 @@ test("a turn queued behind a stopped one streams its answer, not the 202", async
     fetch: Object.assign(
       async (...[input]: Parameters<typeof fetch>): Promise<Response> =>
         (input instanceof Request ? input.url : input.toString()).endsWith(
-          "/status/run_2",
+          "/v1/runs/run_2",
         )
           ? Response.json({ status: "completed", response: "queued answer" })
           : Response.json(
               {
-                statusUrl: "http://core.test/status/run_2",
+                statusUrl: "http://core.test/v1/runs/run_2",
                 runId: "run_2",
                 status: "queued",
               },
@@ -526,7 +526,7 @@ test("a queued turn that fails still counts as sent", async (): Promise<void> =>
     fetch: Object.assign(
       async (...[input, init]: Parameters<typeof fetch>): Promise<Response> => {
         const url = input instanceof Request ? input.url : input.toString();
-        if (url.endsWith("/status/run_2"))
+        if (url.endsWith("/v1/runs/run_2"))
           return Response.json({ status: "failed" });
         bodies.push(
           JSON.parse(
@@ -536,7 +536,7 @@ test("a queued turn that fails still counts as sent", async (): Promise<void> =>
 
         return Response.json(
           {
-            statusUrl: "http://core.test/status/run_2",
+            statusUrl: "http://core.test/v1/runs/run_2",
             runId: "run_2",
             status: "queued",
           },
@@ -568,7 +568,7 @@ test("a queued turn waiting on approval shows its approval card", async (): Prom
     fetch: Object.assign(
       async (...[input]: Parameters<typeof fetch>): Promise<Response> =>
         (input instanceof Request ? input.url : input.toString()).endsWith(
-          "/status/run_2",
+          "/v1/runs/run_2",
         )
           ? Response.json({
               status: "awaiting_approval",
@@ -583,7 +583,7 @@ test("a queued turn waiting on approval shows its approval card", async (): Prom
             })
           : Response.json(
               {
-                statusUrl: "http://core.test/status/run_2",
+                statusUrl: "http://core.test/v1/runs/run_2",
                 runId: "run_2",
                 status: "queued",
               },

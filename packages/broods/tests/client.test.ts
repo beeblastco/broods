@@ -478,6 +478,41 @@ test("client polls async status by run id", async (): Promise<void> => {
   ]);
 });
 
+test("status polling keeps the API key on the client's own origin", async (): Promise<void> => {
+  const runId = "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const urls: string[] = [];
+  const client = new BroodsClient({
+    baseUrl: "http://core.internal:8080",
+    apiKey: "runtime-key",
+    fetch: async (input, init): Promise<Response> => {
+      urls.push(requestUrl(input));
+
+      return init?.method === "POST"
+        ? Response.json(
+            {
+              runId: runId,
+              statusUrl: `https://public.example/v1/runs/${runId}`,
+            },
+            { status: 202 },
+          )
+        : Response.json({ status: "completed" });
+    },
+  });
+  const ownUrl = `http://core.internal:8080/v1/runs/${runId}`;
+
+  const run = await client.runAsync({ agentId: "agent_1", input: "hello" });
+  await run.poll();
+  await client.getAsyncStatus(ownUrl);
+
+  await expect(client.getAsyncStatus(run.statusUrl)).rejects.toThrow(
+    "Status URL is on https://public.example, not on this client's http://core.internal:8080. Pass the run id instead.",
+  );
+  await expect(
+    client.getAsyncStatus(`http://core.internal:8080@evil.example/${runId}`),
+  ).rejects.toThrow("Status URL is on http://evil.example");
+  expect(urls).toEqual(["http://core.internal:8080/v1/runs", ownUrl, ownUrl]);
+});
+
 test("stream cancels the response body when the consumer stops early", async (): Promise<void> => {
   let canceled = 0;
   const body = new ReadableStream<Uint8Array>({
