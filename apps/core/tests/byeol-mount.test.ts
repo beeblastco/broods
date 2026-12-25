@@ -213,6 +213,13 @@ describe("byeol mount", () => {
   });
 });
 
+test("a workspace stored as a retired disk is refused, not opened empty", async () => {
+  await expect(
+    workspaceDisk({ provider: "disk" } as never, "fs-retired"),
+  ).rejects.toThrow('"disk" was removed');
+  expect(calls).toEqual([]);
+});
+
 describe("workspaceDisk on an own bucket", () => {
   const mints: string[] = [];
   let mint: { mockRestore(): void } | undefined;

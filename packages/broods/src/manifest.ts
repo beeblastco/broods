@@ -25,6 +25,7 @@ import {
 } from "../../convex/model/modelProviders.ts";
 import { isWorkersSafeBundle } from "../../convex/model/isolateSafety.ts";
 import {
+  RETIRED_DISK_STORAGE,
   sandboxHoldsWorkspace,
   WORKSPACE_SANDBOX_HINT,
 } from "../../convex/model/sandboxProviders.ts";
@@ -569,7 +570,7 @@ function assertSupportedWorkspaceStorage(resource: AnyResource): void {
   }
   throw new Error(
     provider === "disk"
-      ? `Workspace "${resource.name}" uses storage.provider "disk", which was removed: every workspace is a Byeol disk now, so omit config.storage`
+      ? `Workspace "${resource.name}" storage.provider ${RETIRED_DISK_STORAGE}`
       : `Workspace "${resource.name}" config.storage.provider must be "s3", "gcs" or "azure"`,
   );
 }

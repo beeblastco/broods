@@ -1170,17 +1170,34 @@ def resolveImages (call : Json) : Prog Json := do
         [("type", toJson "image"), ("url", url), ("name", name), ("mimeType", mimeType)]]
     return .arr images.toArray
 
-/-- `releaseExpiredSandboxes`. -/
+/-- `retiredDiskNamespaces`: the namespaces whose worker sandbox holds a retired `disk` workspace's
+only copy, looked up when a worker is among the reservations. -/
+def retiredDiskNamespaces (call : Json) : Prog Json := do
+  let accountId := Twin.callArg call 0
+  if !(items (Twin.callArg call 1)).any (field · "provider" == toJson "worker") then
+    return .arr #[]
+  let workspaces ← Prog.effect "getStorage().workspaceConfigs.list" [accountId]
+  let mut own : List Json := []
+  for workspace in items workspaces do
+    if field (field (field workspace "config") "storage") "provider" == toJson "disk" then
+      own := own ++ [← Prog.effect "workspaceNamespace" [accountId, field workspace "workspaceId"]]
+  return .arr own.toArray
+
+/-- `releaseExpiredSandboxes`: a retired `disk` workspace's sandbox is left alone. -/
 def releaseExpiredSandboxes (call : Json) : Prog Json := do
   let accountId := Twin.callArg call 0
   let reservations := items (Twin.callArg call 1)
   if reservations.isEmpty then return .arr #[]
   let configs ← Prog.effect "sandboxConfigs" [accountId]
+  let diskNamespaces ← Prog.effect "retiredDiskNamespaces" [accountId, .arr reservations.toArray]
   let mut released : List Json := []
   for reservation in reservations do
     let provider := field reservation "provider"
     let key := field reservation "reservationKey"
     let externalId := field reservation "externalId"
+    if (items diskNamespaces).any fun own =>
+        key == own || (str key).startsWith (str own ++ "/") then
+      continue
     let takenOutcome ← Prog.attempt "deleteSandboxInstance"
       [provider, key, accountId, externalId, toJson true]
     let taken ←
@@ -1348,6 +1365,7 @@ def twins : List Spec.Twin :=
    Twin.traced (tools ++ "runSandboxOn") runSandboxOn,
    Twin.traced (tools ++ "runSandbox") runSandbox,
    Twin.traced "apps/core/src/harness/tools/channel.tool.ts#resolveImages" resolveImages,
+   Twin.traced (cleanup ++ "retiredDiskNamespaces") retiredDiskNamespaces,
    Twin.traced (cleanup ++ "releaseExpiredSandboxes") releaseExpiredSandboxes,
    Twin.traced (cleanup ++ "accountReservationKeys") accountReservationKeys,
    Twin.traced (cleanup ++ "releaseReservedSandboxes") releaseReservedSandboxes,

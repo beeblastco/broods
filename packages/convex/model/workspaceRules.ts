@@ -18,6 +18,7 @@ import {
   resourceCreateInput,
   resourceUpdateInput,
 } from "./inputSchema";
+import { RETIRED_DISK_STORAGE } from "./sandboxProviders";
 import { configObject } from "./storedJson";
 import {
   WORKSPACE_ISOLATION_LEVELS,
@@ -132,7 +133,7 @@ const WORKSPACE_CONFIG = z.looseObject({
             issue.input === "vercel"
               ? '"vercel" is not supported yet; Vercel Drive workspace storage is not wired. Use "s3", "gcs" or "azure", or omit config.storage.'
               : issue.input === "disk"
-                ? '"disk" was removed: every workspace is a Byeol disk now, so omit config.storage'
+                ? RETIRED_DISK_STORAGE
                 : undefined,
         }),
       ),

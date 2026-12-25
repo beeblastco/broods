@@ -116,9 +116,7 @@ describe("normalizeWorkspaceConfig storage", (): void => {
   test("disk storage was removed", (): void => {
     expect((): unknown =>
       normalizeWorkspaceConfig({ storage: { provider: "disk" } }),
-    ).toThrow(
-      '"disk" was removed: every workspace is a Byeol disk now, so omit config.storage',
-    );
+    ).toThrow('"disk" was removed: every workspace is a Byeol disk now');
   });
 
   test("a bucket needs a prefix", (): void => {

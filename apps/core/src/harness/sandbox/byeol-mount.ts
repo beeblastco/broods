@@ -10,6 +10,8 @@ import {
   workspaceDiskBase,
   type ByeolDisk,
 } from "@broods/convex/model/byeol";
+import { ClientError } from "@broods/convex/model/clientError";
+import { RETIRED_DISK_STORAGE } from "@broods/convex/model/sandboxProviders";
 import {
   ownBucketStore,
   workspaceStorageOwnAuth,
@@ -274,6 +276,9 @@ export async function workspaceDisk(
   namespace: string,
   attribution?: S3MountAttribution,
 ): Promise<ByeolDisk> {
+  const provider: string | undefined = storage?.provider;
+  if (provider === "disk")
+    throw new ClientError(`config.storage.provider ${RETIRED_DISK_STORAGE}`);
   if (!storage?.bucket)
     return await byeolDisk(namespace, undefined, () =>
       workspaceDiskLimits(attribution?.accountId ?? storage?.owner?.accountId),

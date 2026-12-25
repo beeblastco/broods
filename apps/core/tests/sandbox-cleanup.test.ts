@@ -125,9 +125,16 @@ const { E2BSandboxExecutor } =
   await import("../src/harness/sandbox/e2b-executor.ts");
 const { WorkspaceUnsavedError } =
   await import("../src/harness/sandbox/utils.ts");
+const { workspaceNamespace } = await import("../src/shared/workspaces.ts");
 
 setStorageForTests({
   sandboxConfigs: { list: async () => accountConfigs },
+  workspaceConfigs: {
+    list: async () => [
+      { workspaceId: "ws-old", config: { storage: { provider: "disk" } } },
+      { workspaceId: "ws-new", config: { storage: { provider: "s3" } } },
+    ],
+  },
 } as unknown as Storage);
 
 afterAll(() => {
@@ -354,6 +361,31 @@ it("leaves a machine alone when a run refreshed its reservation since the listin
   expect(released).toEqual([]);
   expect(e2bKillMock).not.toHaveBeenCalled();
   expect(removeSandboxInstanceMock).not.toHaveBeenCalled();
+});
+
+// Its stored files are the only copy: nothing but the workspace's delete may take them.
+it("never sweeps the worker sandbox that holds a retired disk workspace's files", async () => {
+  const old = workspaceNamespace("acct-1", "ws-old");
+  const released = await releaseExpiredSandboxes(
+    "acct-1",
+    [old, `${old}/users/fs-a`].map((key) => ({
+      provider: "worker" as const,
+      reservationKey: key,
+      externalId: "fp-p-old",
+    })),
+  );
+
+  expect(released).toEqual([]);
+  expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+
+  await releaseExpiredSandboxes("acct-1", [
+    {
+      provider: "worker",
+      reservationKey: `${workspaceNamespace("acct-1", "ws-new")}@cfg`,
+      externalId: "fp-p-new",
+    },
+  ]);
+  expect(deleteSandboxInstanceMock).toHaveBeenCalled();
 });
 
 // The release follows the provider the reservation names, not the current config.

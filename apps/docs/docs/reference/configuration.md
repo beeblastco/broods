@@ -414,7 +414,7 @@ Every connection also takes `allowedChannelIds`, where `["*"]` answers everywher
 - Every `env("NAME")` needs a stored value on the stage.
 - Skill folders need a `SKILL.md`.
 - Hosted MCP bundles must build as ESM and export a fetch-style handler.
-- Workspace storage is `s3` (default) or `disk`.
+- Workspace storage is `s3` (default), `gcs` or `azure`.
 - The old `sandbox` agent key fails. List sandboxes in `sandboxes`. A stored agent that still carries `sandbox` refuses to run until you resync.
 - A connection with no declared channels and no `allowedChannelIds` fails. `"*"` as a channel id fails.
 

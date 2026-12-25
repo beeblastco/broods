@@ -339,12 +339,19 @@ private def mapSet (map : Json) (key value : Json) : Json :=
 private def promiseOf (value : Json) : Json :=
   Json.mkObj [("$opaque", .str "Promise"), ("$fields", Json.mkObj [("$resolved", value)])]
 
-/-- `workspaceDisk`: a managed disk as it is; a plain disk with keys to its bucket, kept fresh
+/-- `RETIRED_DISK_STORAGE` in `sandboxProviders.ts`. -/
+def retiredDiskStorage : String :=
+  "\"disk\" was removed: every workspace is a Byeol disk now. Files it had stay in its old worker sandbox: have them copied out first, then omit config.storage"
+
+/-- `workspaceDisk`: refuses a retired `disk` row; a managed disk as it is; a plain disk with keys to its bucket, kept fresh
 for every mount by a sweep the first plain disk starts. -/
 def workspaceDisk (call : Json) : Prog Json := do
   let storage := Twin.callArg call 0
   let ns := Twin.callArg call 1
   let attribution := Twin.callArg call 2
+  if same (field storage "provider") (.str "disk") then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [.str s!"config.storage.provider {retiredDiskStorage}"])
   if !truthy (field storage "bucket") then
     return ← Prog.effect "byeolDisk" [ns, undef, Json.mkObj [("$fn", .str "")]]
   let disk ← Prog.effect "byeolDisk" [ns, Json.mkObj [("$fn", .str "")]]

@@ -648,7 +648,7 @@ export const coder = defineAgent({ name: "coder", sandboxes: [box], workspaces: 
       cwd: await project(', storage: { provider: "disk" as never }'),
       command: "dev",
     }),
-  ).rejects.toThrow('"disk", which was removed');
+  ).rejects.toThrow('storage.provider "disk" was removed');
   await expect(
     compileProject({ cwd: await project(""), command: "dev" }),
   ).rejects.toThrow('uses sandbox "box" (e2b): a workspace mounts only');

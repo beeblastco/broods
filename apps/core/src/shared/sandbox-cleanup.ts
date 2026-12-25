@@ -31,7 +31,7 @@ import type {
 } from "./domain/sandbox-config.ts";
 import { logWarn } from "./log.ts";
 import { getStorage } from "./storage.ts";
-import { runsOnOwnCredentials } from "./workspaces.ts";
+import { runsOnOwnCredentials, workspaceNamespace } from "./workspaces.ts";
 
 const RELEASABLE_PROVIDERS: readonly SandboxProvider[] =
   SANDBOX_PROVIDERS.filter(
@@ -88,11 +88,14 @@ export async function releaseExpiredSandboxes(
     return [];
   }
   const configs = await sandboxConfigs(accountId);
+  const diskNamespaces = await retiredDiskNamespaces(accountId, reservations);
 
   const released: ReservedSandbox[] = [];
   const removals: Promise<void>[] = [];
   for (const reservation of reservations) {
     const key = reservation.reservationKey;
+    if (diskNamespaces.some((own) => key === own || key.startsWith(`${own}/`)))
+      continue;
     const taken = await deleteSandboxInstance(
       reservation.provider,
       key,
@@ -363,4 +366,21 @@ async function sandboxConfigs(
 
       return [];
     });
+}
+
+// The keys that hold the only copy of a retired `disk` workspace's files, until it is deleted.
+async function retiredDiskNamespaces(
+  accountId: string,
+  reservations: ReservedSandbox[],
+): Promise<string[]> {
+  if (!reservations.some(({ provider }) => provider === "worker")) return [];
+  const workspaces = await getStorage().workspaceConfigs.list(accountId);
+
+  return workspaces
+    .filter(({ config }): boolean => {
+      const provider: string = config.storage.provider;
+
+      return provider === "disk";
+    })
+    .map(({ workspaceId }) => workspaceNamespace(accountId, workspaceId));
 }
