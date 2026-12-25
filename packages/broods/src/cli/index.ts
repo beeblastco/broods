@@ -61,7 +61,7 @@ import {
   RouteNotMountedError,
 } from "../sync.ts";
 import { readStageSource } from "../source.ts";
-import { copyExample } from "./example.ts";
+import { copyExample, exampleNames } from "./example.ts";
 import { readDeployInfo } from "./git.ts";
 import type { StageSource } from "../../../convex/model/stageSource.ts";
 import {
@@ -832,10 +832,8 @@ function renderHelp(args: string[], options: FormatOptions): string {
 }
 
 async function init(args: string[]): Promise<void> {
+  if (hasFlag(args, "--example")) return initExample(args);
   const force = hasFlag(args, "--force");
-  if (hasFlag(args, "--example")) {
-    return initExample(optionValue(args, "--example"), force);
-  }
   const root = resolve(process.cwd(), PROJECT_DIR);
   await mkdir(resolve(root, GENERATED_DIR), { recursive: true });
   await writeStarter(resolve(root, "index.ts"), starterAgent(), force);
@@ -845,7 +843,40 @@ async function init(args: string[]): Promise<void> {
     force,
   );
   await ensureAgentSkill(force);
-  // Like login and dev: BROODS_DASHBOARD_URL / BROODS_BASE_URL pick the server.
+  await writeInitDefaults(args);
+  printSuccess(`Created ${PROJECT_DIR}/`);
+}
+
+async function initExample(args: string[]): Promise<void> {
+  const name = optionValue(args, "--example");
+  if (!name) {
+    console.log((await exampleNames()).join("\n"));
+
+    return;
+  }
+  // Before the move, so the copy keeps the server this folder points at.
+  loadBroodsRuntimeConfig();
+  const { files, scripts } = await copyExample({
+    cwd: process.cwd(),
+    name: name,
+    force: hasFlag(args, "--force"),
+  });
+  process.chdir(name);
+  await writeInitDefaults(args);
+  printSuccess(`Created ${name}/`);
+  console.log(`\n  cd ${name}\n  bun install`);
+  if (scripts.includes("dev")) {
+    console.log("  bun run dev      # deploys the agent, keep it running");
+  }
+  for (const script of scripts) {
+    if (["check", "deploy", "dev"].includes(script)) continue;
+    console.log(`  bun run ${script}`);
+  }
+  if (files.includes("README.md")) console.log(`\nMore in ${name}/README.md`);
+}
+
+// Like login and dev: BROODS_DASHBOARD_URL / BROODS_BASE_URL pick the server.
+async function writeInitDefaults(args: string[]): Promise<void> {
   const runtime = loadBroodsRuntimeConfig();
   const dashboardFlag = optionValue(args, "--dashboard-url");
   const dashboardUrl =
@@ -859,31 +890,8 @@ async function init(args: string[]): Promise<void> {
     project: optionValue(args, "--project") ?? inferProjectName(process.cwd()),
     stage: optionValue(args, "--stage") ?? "development",
     region: optionValue(args, "--region") ?? DEFAULT_SERVICE_REGION,
-    force: force,
+    force: hasFlag(args, "--force"),
   });
-  printSuccess(`Created ${PROJECT_DIR}/`);
-}
-
-async function initExample(
-  name: string | undefined,
-  force: boolean,
-): Promise<void> {
-  const { files, scripts } = await copyExample({
-    cwd: process.cwd(),
-    name: name,
-    version: VERSION,
-    force: force,
-  });
-  printSuccess(`Created ${name}/ (${files.length} files)`);
-  console.log(`\n  cd ${name}\n  bun install`);
-  if (scripts.includes("dev")) {
-    console.log("  bun run dev      # deploys the agent, keep it running");
-  }
-  for (const script of scripts) {
-    if (["check", "deploy", "dev"].includes(script)) continue;
-    console.log(`  bun run ${script}`);
-  }
-  if (files.includes("README.md")) console.log(`\nMore in ${name}/README.md`);
 }
 
 async function login(args: string[]): Promise<void> {
