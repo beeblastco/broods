@@ -76,7 +76,10 @@ import {
   createSubagentTaskId,
   scopedDirectEventId,
 } from "../../core/src/shared/runtime-keys.ts";
-import { streamResponseSubject } from "../../core/src/shared/nats.ts";
+import {
+  RESPONSE_STREAM_MAX_AGE_MS,
+  streamResponseSubject,
+} from "../../core/src/shared/nats.ts";
 import {
   isObservabilityClientMessage,
   MAX_OBSERVABILITY_BACKFILL,
@@ -955,16 +958,56 @@ test("a client that takes nothing is cut off", async (): Promise<void> => {
   expect(queuedWhileBehind).toBe(0);
 });
 
-test("a client is cut off, not skipped ahead, when its next frame aged out", async (): Promise<void> => {
-  const { sequences, closed } = await followOver({
-    bytesPerSecond: 50_000,
-    agesOut: true,
+test("a client that takes a few bytes now and then is cut off after the stream's maximum age", async (): Promise<void> => {
+  const { sequences, closed, elapsedMs } = await followOver({
+    bytesPerSecond: 200,
   });
 
   expect(closed).toBe(true);
-  expect(sequences).toEqual(sequences.map((_, i) => i + 1));
   expect(sequences.length).toBeLessThan(21);
+  expect(elapsedMs).toBeGreaterThan(RESPONSE_STREAM_MAX_AGE_MS);
+  expect(elapsedMs).toBeLessThan(RESPONSE_STREAM_MAX_AGE_MS + 5_000);
 });
+
+test("no reader is open while the next frame is looked up", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind } = await followOver({
+    bytesPerSecond: 50_000,
+    lookupMs: 100,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(queuedWhileBehind).toBe(0);
+});
+
+test.each(["before the lookup", "after the lookup"] as const)(
+  "a client is cut off, not skipped ahead, when its next frame ages out %s",
+  async (agesOut): Promise<void> => {
+    const { sequences, closed } = await followOver({
+      bytesPerSecond: 50_000,
+      agesOut: agesOut,
+    });
+
+    expect(closed).toBe(true);
+    expect(sequences).toEqual(sequences.map((_, i) => i + 1));
+    expect(sequences.length).toBeLessThan(21);
+  },
+);
+
+// Both halves of the 20 ms wait, because either of the two waits may wake first.
+test.each([0, 10])(
+  "no status frame follows done when both waited for the client, phase %i ms",
+  async (phaseMs): Promise<void> => {
+    const { types } = await followOver({
+      // One frame per wait, so only `done` is left when the client stops reading for 8 seconds.
+      backpressureBytes: 64 * 1024,
+      bytesPerSecond: (sent, sinceSendMs): number =>
+        sent < 20 || sinceSendMs > 8_000 + phaseMs ? 10_000_000 : 0,
+      laterStatus: "completed",
+    });
+
+    expect(types.at(-1)).toBe("done");
+  },
+);
 
 test("does not duplicate a streamed error when durable failure arrives without done", async () => {
   jest.useFakeTimers();
@@ -3753,11 +3796,15 @@ function gatewaySocket(
 // Attaches to a finished run with 2 MB of frames retained, over a link of the given speed. Every
 // frame queues in an open reader (nats.js); a send over the limit closes the socket (Bun).
 async function followOver(link: {
-  bytesPerSecond: number;
+  bytesPerSecond: number | ((sent: number, sinceSendMs: number) => number);
   backpressureBytes?: number;
-  agesOut?: boolean;
+  agesOut?: "before the lookup" | "after the lookup";
+  laterStatus?: string;
+  lookupMs?: number;
 }): Promise<{
+  elapsedMs: number;
   sequences: number[];
+  types: string[];
   queuedWhileBehind: number;
   closed: boolean;
 }> {
@@ -3769,15 +3816,23 @@ async function followOver(link: {
   });
   const snapshot = { bufferedCount: 21, firstSequence: 1, lastSequence: 21 };
   const sequences: number[] = [];
+  const types: string[] = [];
   let done = false;
   let closed = false;
   let queued = 0;
   let queuedWhileBehind = 0;
   let startSequence = 1;
   let buffered = 0;
-  let readAt = Date.now();
+  const startedAt = Date.now();
+  let readAt = startedAt;
+  let sentAt = startedAt;
+  let statusReads = 0;
   const drain = (): number => {
-    buffered -= ((Date.now() - readAt) / 1000) * link.bytesPerSecond;
+    const speed =
+      typeof link.bytesPerSecond === "number"
+        ? link.bytesPerSecond
+        : link.bytesPerSecond(sequences.length, Date.now() - sentAt);
+    buffered -= ((Date.now() - readAt) / 1000) * speed;
     buffered = Math.max(0, buffered);
     readAt = Date.now();
 
@@ -3789,9 +3844,12 @@ async function followOver(link: {
       if (drain() > limits.backpressureBytes) return socket.terminate();
       buffered += value.length;
       const frame = JSON.parse(value) as {
+        type: string;
         data?: { type: string; sequence: number };
       };
+      types.push(frame.data?.type ?? frame.type);
       if (!frame.data) return;
+      sentAt = Date.now();
       sequences.push(frame.data.sequence);
       done = frame.data.type === "done";
     },
@@ -3803,7 +3861,10 @@ async function followOver(link: {
   const connection = zeroBufferConnection(
     async () => ({
       [Symbol.asyncIterator]: async function* () {
-        const first = startSequence;
+        const first =
+          startSequence > 1 && link.agesOut === "after the lookup"
+            ? startSequence + 1
+            : startSequence;
         try {
           for (let seq = first; seq <= 21; seq += 1) {
             queued = 21 - seq;
@@ -3824,23 +3885,31 @@ async function followOver(link: {
           }
         } finally {
           queued = 0;
-          if (link.agesOut) snapshot.firstSequence = 22;
+          if (link.agesOut === "before the lookup") snapshot.firstSequence = 22;
         }
       },
       close: async (): Promise<void> => {},
     }),
     (options): void => {
       startSequence = options.opt_start_seq ?? 1;
+      queued = 22 - startSequence;
     },
     snapshot,
+    link.lookupMs,
   );
-  globalThis.fetch = (async (): Promise<Response> =>
-    Response.json({
+  globalThis.fetch = (async (): Promise<Response> => {
+    statusReads += 1;
+    // Half a wait, so the status frame and the relay check the client at different times.
+    await Bun.sleep(10);
+
+    return Response.json({
       eventId: "child-task",
       agentId: "agent_child",
       conversationKey: "child-conversation",
-      status: "completed",
-    })) as unknown as typeof fetch;
+      status:
+        link.laterStatus && statusReads === 1 ? "processing" : "completed",
+    });
+  }) as unknown as typeof fetch;
   try {
     handleAgentMessage(
       socket,
@@ -3862,16 +3931,21 @@ async function followOver(link: {
 
         return closed || done;
       },
-      10_000,
+      40_000,
       (): string => `the replay to end, saw ${sequences.length} frames`,
     );
+    const endedAt = Date.now();
+    // Long enough for a frame that waited beside the last one to go out.
+    await waitForCondition((): boolean => Date.now() - endedAt >= 100);
   } finally {
     stopActiveRun(socket);
     globalThis.fetch = originalFetch;
   }
 
   return {
+    elapsedMs: Date.now() - startedAt,
     sequences: sequences,
+    types: types,
     queuedWhileBehind: queuedWhileBehind,
     closed: closed,
   };
@@ -4229,6 +4303,7 @@ function zeroBufferConnection(
     firstSequence: 1,
     lastSequence: 20,
   },
+  lookupMs = 0,
 ) {
   return {
     jetstreamManager: async () => ({
@@ -4238,6 +4313,8 @@ function zeroBufferConnection(
           _stream: string,
           query: { last_by_subj?: string; seq?: number },
         ) => {
+          if (lookupMs > 0 && query.seq !== undefined)
+            await Bun.sleep(lookupMs);
           if (query.seq !== undefined && query.seq < snapshot.firstSequence)
             throw new Error("no message found");
 

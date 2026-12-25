@@ -523,6 +523,9 @@ private def wildcardSubject (kind : String) (call : Json) : Prog Json := do
   return .str (Wave12.nameOf n "subjectRoot" ++ "." ++ text (Twin.callArg call 0) ++ "." ++
     text (Twin.callArg call 1) ++ "." ++ text token ++ "." ++ kind ++ ".>")
 
+/-- `READER_MAX_MESSAGES`. -/
+private def readerMaxMessages : Nat := 16
+
 private def readConversationStream (call : Json) : Prog Json := do
   let o := Twin.callArg call 0
   let _ ← Prog.effect "ensureResponseStream" [field o "connection"]
@@ -533,7 +536,7 @@ private def readConversationStream (call : Json) : Prog Json := do
   let policy ← Prog.effect "consumerStartPolicy" [field o "startSequence", field o "startTime"]
   let _ ← Prog.effect "js.consumers.get" [.str (Wave12.nameOf n "responseStream"),
     spread (obj [("filterSubjects", subject)]) (Access.Js.entries policy)]
-  let messages ← Prog.effect "consumer.consume"
+  let messages ← Prog.effect "consumer.consume" [obj [("max_messages", toJson readerMaxMessages)]]
   Prog.spawn "messages .closed"
   return messages
 
