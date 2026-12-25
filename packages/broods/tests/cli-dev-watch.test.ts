@@ -62,3 +62,24 @@ test("an edit to a skill script syncs, not only .ts and .md edits", async (): Pr
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a dot file the system writes next to a skill does not sync", async (): Promise<void> => {
+  const root = await mkdtemp(join(tmpdir(), "broods-dev-watch-"));
+  await mkdir(join(root, "skills", "s"), { recursive: true });
+  await writeFile(join(root, "skills", "s", "SKILL.md"), "# s\n");
+  let syncs = 0;
+  const watcher = watchSource(root, async (): Promise<void> => {
+    syncs += 1;
+  });
+  try {
+    await Bun.sleep(SETTLE_MS);
+    const before = syncs;
+    await writeFile(join(root, "skills", "s", ".DS_Store"), "finder");
+    await Bun.sleep(SETTLE_MS);
+
+    expect(syncs - before).toBe(0);
+  } finally {
+    watcher.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

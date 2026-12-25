@@ -8,6 +8,7 @@ import { printError } from "./output.ts";
 const SYNC_DEBOUNCE_MS = 150;
 
 // `everyFile`: a sync uploads skill files and imports of any extension, not only `.ts`/`.md`.
+// Dot files such as `.DS_Store` are not source: a skill upload skips them too.
 export async function collectSourceFiles(
   dir: string,
   files: string[],
@@ -28,7 +29,9 @@ export async function collectSourceFiles(
     }
     if (
       entry.isFile() &&
-      (everyFile || entry.name.endsWith(".ts") || entry.name.endsWith(".md"))
+      ((everyFile && !entry.name.startsWith(".")) ||
+        entry.name.endsWith(".ts") ||
+        entry.name.endsWith(".md"))
     )
       files.push(full);
   }

@@ -4,8 +4,9 @@
 `watchSource` in `packages/broods/src/cli/dev-watch.ts`, which `dev()` runs. A watcher event
 arms a debounce timer; one sync runs at a time with one queued rerun, and a child may fail
 midway. The source (`α`) is every file under `broods/` outside the generated folders, the
-ones `sourceSignature` hashes. `watch()` is armed before the first `runSync()`, so every change
-reaches the timer. Any number of changes.
+ones `sourceSignature` hashes. Dot files other than `.ts` and `.md` are not source: a skill
+upload skips them. `watch()` is armed before the first `runSync()`, so every change reaches the
+timer. Any number of changes.
 -/
 
 namespace Broods.DevWatch
