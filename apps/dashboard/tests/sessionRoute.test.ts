@@ -3,6 +3,8 @@ import { OauthException } from "@workos-inc/node";
 
 // It throws outside a server build, so it is stubbed before the route loads.
 await mock.module("server-only", () => ({}));
+// The route picks its sign-in mode on load, and a self-hosting checkout sets this.
+delete process.env.BROODS_SESSION_SIGNING_KEY;
 const authkit = await import("@workos-inc/authkit-nextjs");
 const { GET } = await import("@/app/auth/session/route");
 
