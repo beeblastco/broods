@@ -165,8 +165,9 @@ import {
   type OnNodeDrag,
   type OnNodesChange,
 } from "@xyflow/react";
+import type { OptimisticLocalStore } from "convex/browser";
 import { useAction, useMutation, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Group } from "lucide-react";
 import { useTheme } from "next-themes";
 import dynamic from "next/dynamic";
@@ -352,6 +353,33 @@ function hydrateEncodedHandleEdge(
   }
 
   return edge;
+}
+
+function applyLayoutSave(
+  localStore: OptimisticLocalStore,
+  args: FunctionArgs<typeof api.canvas.saveLayout>,
+): void {
+  // A bare URL reads the stage-less entry, which mirrors only the default stage.
+  const layout = {
+    nodes: args.nodes,
+    edges: args.edges,
+    updatedAt: args.seen ?? 0,
+  };
+  localStore.setQuery(
+    api.canvas.getByProject,
+    { projectId: args.projectId, stageId: args.stageId },
+    layout,
+  );
+  const stages = localStore.getQuery(api.dashboardReads.stages, {
+    projectId: args.projectId,
+  });
+  if (stages && defaultStage(stages)?._id === args.stageId) {
+    localStore.setQuery(
+      api.canvas.getByProject,
+      { projectId: args.projectId },
+      layout,
+    );
+  }
 }
 
 function hydrateMountEdge(edge: Edge): Edge {
@@ -644,31 +672,12 @@ function CanvasInner({
     },
     [collapsedFrames, collapsedKey],
   );
-  const saveLayoutMutation = useMutation(
-    api.canvas.saveLayout,
-  ).withOptimisticUpdate((localStore, args) => {
-    // A bare URL reads the stage-less entry, which mirrors only the default stage.
-    const layout = {
-      nodes: args.nodes,
-      edges: args.edges,
-      updatedAt: args.seen ?? 0,
-    };
-    localStore.setQuery(
-      api.canvas.getByProject,
-      { projectId: args.projectId, stageId: args.stageId },
-      layout,
-    );
-    const stages = localStore.getQuery(api.dashboardReads.stages, {
-      projectId: args.projectId,
-    });
-    if (stages && defaultStage(stages)?._id === args.stageId) {
-      localStore.setQuery(
-        api.canvas.getByProject,
-        { projectId: args.projectId },
-        layout,
-      );
-    }
-  });
+  const saveLayout = useMutation(api.canvas.saveLayout);
+  // One function for the page's life: every card reads callbacks built on it.
+  const saveLayoutMutation = useMemo(
+    () => saveLayout.withOptimisticUpdate(applyLayoutSave),
+    [saveLayout],
+  );
   const updateRuntimeRefs = useMutation(api.agent.config.updateRuntimeRefs);
   const updateSubagentRefs = useMutation(api.agent.config.updateSubagentRefs);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);

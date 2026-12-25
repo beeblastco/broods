@@ -6,6 +6,7 @@ import {
   browserCommand,
   hasFlag,
   loginWithBrowser,
+  optionNames,
   optionValue,
   positionalArgs,
 } from "../src/cli/utils.ts";
@@ -53,6 +54,19 @@ test("hasFlag reads a value option inline and a boolean flag only bare", (): voi
 test("hasFlag ignores a boolean flag given a value", (): void => {
   expect(hasFlag(["--yes=false"], "--yes")).toBe(false);
   expect(hasFlag(["--prune=false"], "--prune")).toBe(false);
+});
+
+test("optionNames lists every option, never a value, also after a bare --", (): void => {
+  expect(
+    optionNames(["docs", "--key", "-abc", "-n", "5", "--", "--yes"]),
+  ).toEqual(["--key", "-n", "--yes"]);
+  expect(optionNames(["--stage=x", "- a list item", "-1", "-"])).toEqual([
+    "--stage",
+  ]);
+});
+
+test("optionNames keeps the value on a flag that takes none, so it matches no help", (): void => {
+  expect(optionNames(["--no-bash=true"])).toEqual(["--no-bash=true"]);
 });
 
 test("broods login waits through a failed poll, then collects the approved login with no callback to this machine", async (): Promise<void> => {

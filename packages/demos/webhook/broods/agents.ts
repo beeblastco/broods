@@ -20,8 +20,8 @@ export const webhookAgent = defineAgent({
     webhooks: [
       {
         enabled: true,
-        url: env("WEBHOOK_URL")!,
-        secret: env("WEBHOOK_SECRET")!,
+        url: env("WEBHOOK_URL"),
+        secret: env("WEBHOOK_SECRET"),
         events: [
           "agent.started",
           "tool.call.started",
