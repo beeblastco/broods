@@ -1550,8 +1550,7 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
   if !truth resume then
     return ← Prog.unsupported "HarnessCapabilityUnsupportedError has no recording"
   let resumed := obj [("sessionId", field stored "sessionId"), ("resumeFrom", resumeFrom)]
-  let machine := field stored "machine"
-  if undef machine || machine == field opts "machine" then
+  if field stored "machine" == field opts "machine" then
     match ← Prog.attempt "startHarnessSession" [opts, resume, resumed] with
     | .ok value => return value
     | .pending => return ← Prog.unsupported "resume never settled"
