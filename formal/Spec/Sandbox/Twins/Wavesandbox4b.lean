@@ -387,10 +387,11 @@ private def machineExecutorRun (call : Json) : Prog Json := do
   let limit := field request "outputLimitBytes"
   let stdout ← Prog.effect "truncateText" [field reply "stdout", limit]
   let stderr ← Prog.effect "truncateText" [field reply "stderr", limit]
+  let late := truthy (field reply "timedOut")
   return Json.mkObj
-    ([("ok", toJson (field reply "exitCode" == toJson (0 : Nat))),
+    ([("ok", toJson (field reply "exitCode" == toJson (0 : Nat) && !late)),
      ("runtime", jsStr "bash"),
-     ("exitCode", field reply "exitCode"), ("stdout", field stdout "value"),
+     ("exitCode", if late then Json.null else field reply "exitCode"), ("stdout", field stdout "value"),
      ("stderr", field stderr "value"), ("durationMs", field reply "durationMs"),
      ("timedOut", field reply "timedOut"),
      ("truncated", toJson (truthy (field reply "truncated") || truthy (field stdout "truncated") ||
