@@ -147,6 +147,7 @@ describe("waitUntil drain", () => {
 
 describe("createRoute", () => {
   const REQUEST_BUDGET_MS = 60_000;
+  const SIGNED_IN = "Bearer known";
 
   function routeWith(overrides: Partial<CoreRouteHandlers> = {}): {
     route: ReturnType<typeof createRoute>;
@@ -173,6 +174,8 @@ describe("createRoute", () => {
 
           return new Response("harness");
         },
+        isSignedIn: async (request) =>
+          request.headers.authorization === SIGNED_IN,
         readiness: async () => ({ convex: "ok" }),
         routesToMedia: () => false,
         ...overrides,
@@ -287,15 +290,16 @@ describe("createRoute", () => {
       route(
         new Request("http://127.0.0.1/v1/webhooks/acct/slack", {
           method: "POST",
+          headers: { authorization: SIGNED_IN },
           body: "x".repeat(bytes),
         }),
         undefined,
       );
-    // The server takes 10 MiB a request: twelve of those and one more leave 16 KiB of budget.
+    // The server takes 10 MiB a request: nine of those and one more leave 16 KiB of budget.
     const mib = 1024 * 1024;
     const held = [
-      ...Array.from({ length: 12 }, () => post(10 * mib)),
-      post(8 * mib - 16 * 1024),
+      ...Array.from({ length: 9 }, () => post(10 * mib)),
+      post(6 * mib - 16 * 1024),
     ];
     while (calls.length < held.length) {
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -311,9 +315,77 @@ describe("createRoute", () => {
     release();
     await Promise.all(held);
 
-    expect(early).toEqual({ refused: 503, small: 200, calls: 14 });
+    expect(early).toEqual({ refused: 503, small: 200, calls: 11 });
     expect(refused.headers.get("retry-after")).toBe("5");
     expect((await post(10 * mib)).status).toBe(200);
+  });
+
+  it("keeps the signed-in callers' budget when stalled bodies come without a valid credential", async () => {
+    const { route, calls } = routeWith();
+    const mib = 1024 * 1024;
+    const uploads: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const stalled = Array.from({ length: 32 }, (_, i) =>
+      route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: i % 2 ? { authorization: "Bearer made-up" } : {},
+          body: new ReadableStream<Uint8Array>({
+            start: function (controller): void {
+              uploads.push(controller);
+              controller.enqueue(new Uint8Array(4 * mib));
+            },
+          }),
+        }),
+        undefined,
+      ),
+    );
+    await Bun.sleep(20);
+    const post = (bytes: number, authorization?: string): Promise<Response> =>
+      route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: authorization ? { authorization: authorization } : {},
+          body: "x".repeat(bytes),
+        }),
+        undefined,
+      );
+    const signedIn = await post(10 * mib, SIGNED_IN);
+    const madeUp = await post(mib, "Bearer made-up");
+    const webhook = await post(32 * 1024);
+    // Closed first so a failed assert cannot leave the uploads pending.
+    for (const upload of uploads)
+      try {
+        upload.close();
+      } catch {
+        // Refused, so core already cancelled it.
+      }
+    const answers = await Promise.all(stalled);
+
+    expect([signedIn.status, madeUp.status, webhook.status]).toEqual([
+      200, 503, 200,
+    ]);
+    expect(answers.filter(({ status }) => status === 503).length).toBe(24);
+    expect(calls.length).toBe(10);
+    expect((await post(10 * mib)).status).toBe(200);
+  });
+
+  it("answers a large body as one without a login when its credential cannot be checked", async () => {
+    const { route } = routeWith({
+      isSignedIn: async () => {
+        throw new Error("convex is away");
+      },
+    });
+
+    const response = await route(
+      new Request("http://127.0.0.1/v1/runs", {
+        method: "POST",
+        headers: { authorization: SIGNED_IN },
+        body: "x".repeat(1024 * 1024),
+      }),
+      undefined,
+    );
+
+    expect(response.status).toBe(200);
   });
 
   it("refuses a body that is still arriving at the read deadline", async () => {
