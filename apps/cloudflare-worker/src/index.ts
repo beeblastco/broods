@@ -157,7 +157,7 @@ async function writeState(
   if (after === null && before === null) return;
   if (after !== null && after.byteLength > MAX_STATE_BYTES)
     throw new StateTooLarge(
-      `the sandbox's files exceed ${MAX_STATE_BYTES} bytes compressed; remove some before the next command`,
+      `this command left more than ${MAX_STATE_BYTES} bytes of files compressed, so none of its changes were kept; write less and run it again`,
     );
   const stored = await bucket.put(key, after ?? EMPTY_DISK, {
     onlyIf:

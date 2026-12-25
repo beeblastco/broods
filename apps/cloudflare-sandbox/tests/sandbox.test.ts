@@ -1,4 +1,4 @@
-import { expect, it, mock } from "bun:test";
+import { afterEach, expect, it, mock, setSystemTime } from "bun:test";
 
 interface StartOptions {
   enableInternet: boolean;
@@ -19,7 +19,12 @@ interface SandboxModule {
   Sandbox: new (
     ctx: object,
     env: object,
-  ) => { exec(request: ExecCall): Promise<{ ok: boolean }> };
+  ) => {
+    exec(
+      request: ExecCall,
+    ): Promise<{ exit_code: number | null; timed_out: boolean }>;
+    fetch(request: Request): Promise<Response>;
+  };
 }
 
 await mock.module("cloudflare:workers", () => ({
@@ -34,6 +39,49 @@ await mock.module("cloudflare:workers", () => ({
 const { Sandbox }: SandboxModule = await import(
   new URL("../src/index.ts", import.meta.url).href
 );
+
+afterEach((): void => {
+  setSystemTime();
+});
+
+it("keeps a cold Container's boot out of the command's deadline", async (): Promise<void> => {
+  const fake = fakeSandbox();
+
+  const killed = fake.sandbox.exec({
+    ...call(true),
+    env: { WANT: "internet", EXIT: "137" },
+    timeoutMs: 5000,
+  });
+  setSystemTime(Date.now() + 6000);
+  fake.booted.resolve();
+
+  expect(await killed).toMatchObject({ exit_code: 137, timed_out: false });
+});
+
+it("handles a terminal shell whose exit code never arrives", async (): Promise<void> => {
+  const fake = fakeSandbox();
+  fake.booted.resolve();
+  await fake.sandbox.exec(call(true));
+  const server = Object.assign(new EventTarget(), {
+    accept: (): void => {},
+    close: (): void => {},
+  });
+  Object.assign(globalThis, {
+    WebSocketPair: class {
+      0 = {};
+      1 = server;
+    },
+  });
+
+  const response = await fake.sandbox.fetch(
+    new Request("https://bridge/", { headers: { Upgrade: "websocket" } }),
+  );
+  server.dispatchEvent(new Event("close"));
+  // Bun fails the test on a rejection nobody handled.
+  await Bun.sleep(0);
+
+  expect(response.status).toBe(101);
+});
 
 it("refuses a call for another network policy while the Container boots", async (): Promise<void> => {
   const fake = fakeSandbox();
@@ -106,7 +154,11 @@ function fakeSandbox(): {
     setInactivityTimeout: async (): Promise<void> => {},
     exec: async (
       _argv: string[],
-      options: { env: Record<string, string> },
+      options: {
+        env: Record<string, string>;
+        pty?: object;
+        signal: AbortSignal;
+      },
     ): Promise<object> => {
       await booted.promise;
       container.running = true;
@@ -117,7 +169,22 @@ function fakeSandbox(): {
       if (options.env.HOLD)
         await new Promise<void>((_resolve, reject) => void held.push(reject));
 
-      return { stdout: null, stderr: null, exitCode: Promise.resolve(0) };
+      if (options.pty)
+        return {
+          stdin: new WritableStream(),
+          stdout: null,
+          exitCode: new Promise<number>((_resolve, reject): void => {
+            options.signal.addEventListener("abort", (): void =>
+              reject(new Error("killed")),
+            );
+          }),
+        };
+
+      return {
+        stdout: null,
+        stderr: null,
+        exitCode: Promise.resolve(Number(options.env.EXIT ?? 0)),
+      };
     },
   };
   const sandbox = new Sandbox(
