@@ -12,13 +12,13 @@ The base URL is `https://gateway.broods.app`, or your own gateway when self-host
 
 Every request sends `Authorization: Bearer <credential>`.
 
-| Endpoint                                | Accepts                                               |
-| --------------------------------------- | ----------------------------------------------------- |
-| `POST /v1/runs`, `GET /v1/runs/{runId}` | Runtime key, account key, or a stage session ticket   |
-| `GET /v1/runs/{runId}`                  | Also a run token, from inside a sandbox               |
-| Agent WebSocket                         | Runtime key or a stage session ticket                 |
-| `/v1/*` config routes                   | Account key, or a role session within its policy      |
-| Logs and traces socket                  | Stage session ticket only. The runtime key is refused |
+| Endpoint                                | Accepts                                                                                                                                                                                                                                                                                                                             |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/runs`, `GET /v1/runs/{runId}` | Runtime key, account key, or a stage session ticket                                                                                                                                                                                                                                                                                 |
+| `GET /v1/runs/{runId}`                  | Also a run token, from inside a sandbox                                                                                                                                                                                                                                                                                             |
+| Agent WebSocket                         | Runtime key or a stage session ticket                                                                                                                                                                                                                                                                                               |
+| `/v1/*` config routes                   | Account key, a role session within its policy, or a `broods login` token within its owner's org role. A login cannot rotate the account key, delete the account, or run the sandbox actions (`suspend`, `resume`, `terminate`, `snapshot`, `refresh`, `exec`, `terminal`), and connections and `assume-role` need an owner or admin |
+| Logs and traces socket                  | Stage session ticket only. The runtime key is refused                                                                                                                                                                                                                                                                               |
 
 The runtime key only reaches agents with `publicAccess: true` in its own stage, over HTTP and on the agent WebSocket alike. A run token (`brt_`, read from `BROODS_RUN_TOKEN` inside a sandbox) only reads its own agent's runs. Starting a run with it is not enabled yet, so `POST /v1/runs` and every other route answer `403 run_token_scope`, and config routes answer `401`. Prefixes, lifetimes and the other limits of each credential are in [Security](../guides/security.md). Every credential starts with `b` (`bsk_`, `bask_`, ...).
 

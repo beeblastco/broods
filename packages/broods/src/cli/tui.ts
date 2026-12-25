@@ -283,7 +283,8 @@ async function* queuedAnswer(
       (value): value is string => typeof value === "string",
     );
     if (status.status !== "completed" || answer === undefined) {
-      throw new Error(`The queued turn ended ${status.status}.`);
+      const reason = status.error ? `: ${status.error}` : ".";
+      throw new Error(`The queued turn ended ${status.status}${reason}`);
     }
     yield { type: "text-start", id: "queued" };
     yield { type: "text-delta", id: "queued", text: answer };

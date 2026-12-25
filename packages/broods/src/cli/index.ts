@@ -97,6 +97,7 @@ import {
   type ResourceUsageOptions,
   type UsageResource,
 } from "../account.ts";
+import { errorEnvelope } from "../api-error.ts";
 import {
   CONNECTION_TYPES,
   CONNECTION_TYPE_NAMES,
@@ -206,7 +207,15 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   env: ["set", "get", "list", "rm", "sync"],
   github: ["status", "repos", "link", "unlink", "connect"],
   keys: KEYS_VERBS,
-  machine: ["setup", "status", "start", "stop", "uninstall", "agents"],
+  machine: [
+    "setup",
+    "status",
+    "start",
+    "stop",
+    "no-sleep",
+    "uninstall",
+    "agents",
+  ],
   org: ["list", "use", "create"],
   project: ["list", "delete"],
   sandbox: SANDBOX_VERBS,
@@ -243,7 +252,7 @@ const COMMAND_HELP: Record<string, string> = {
   agent: `Usage: broods agent <list|get> [name]
 
 Subcommands:
-  list                 List the agents in the current project/stage scope
+  list                 List the agents your code declares and their deploy status
   get <name>           Show an agent's model, sandboxes, workspaces, tools and channels
 
 ${GLOBAL_OPTIONS}`,
@@ -373,6 +382,7 @@ ${GLOBAL_OPTIONS}`,
   machine: `Usage: broods machine <sandbox> [options]
        broods machine setup [name] [options]
        broods machine <status|start|stop|uninstall>
+       broods machine no-sleep <on|off>
        broods machine agents [list | add <agentId>... | remove <agentId>...]
 
 setup turns this computer into one agents reach without a terminal open. It
@@ -602,7 +612,7 @@ Auth comes from the environment, same as the SDK. Prefer a role session
 BROODS_ACCOUNT_SECRET (the account key) is the full-tenant fallback. Mint a
 session with the assume-role tool, or with the account key from another
 client. With only a stored \`broods login\`, the org, project and stage tools
-still register.
+and the run, log, trace, usage, bill and audit reads still register.
 
 rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
@@ -975,8 +985,9 @@ async function logout(args: string[]): Promise<void> {
     headers: { Authorization: `Bearer ${auth.token}` },
   });
   if (!response.ok && response.status !== 401) {
+    const body = await response.text();
     throw new Error(
-      `Logout failed: ${response.status} ${await response.text()}`,
+      `Logout failed: ${response.status} ${errorEnvelope(body).message ?? body}`,
     );
   }
   await removeStoredAuth(auth.baseUrl);
@@ -3634,6 +3645,18 @@ async function loadAgentsWithIds(args: string[]): Promise<{
   return { manifest: manifest, agents: agents };
 }
 
+function unknownAgentError(name: string, manifest: CliManifest): Error {
+  const names = manifest.resources
+    .filter((resource): boolean => resource.kind === "agent")
+    .map((resource): string => resource.name);
+
+  return new Error(
+    names.length > 0
+      ? `No agent named "${name}" in ${PROJECT_DIR}/. Found: ${names.join(", ")}.`
+      : `No agents declared in ${PROJECT_DIR}/.`,
+  );
+}
+
 async function agentList(args: string[]): Promise<void> {
   const { manifest, agents } = await loadAgentsWithIds(args);
   if (agents.length === 0) {
@@ -3659,7 +3682,7 @@ async function agentGet(
   if (!name) throw new Error(`Missing agent name.\n\n${commandHelp("agent")}`);
   const { manifest, agents } = await loadAgentsWithIds(args);
   const agent = agents.find((entry): boolean => entry.name === name);
-  if (!agent) throw new Error(`Unknown local agent: ${name}`);
+  if (!agent) throw unknownAgentError(name, manifest);
 
   // Lazy: zod loads for the two commands that read a manifest branch, not for every command.
   const { agentModelLabel, CONFIG_BRANCH, SUBAGENT_REFS, WEBHOOK_LIST } =
@@ -3757,7 +3780,7 @@ async function run(args: string[]): Promise<void> {
     (resource): boolean =>
       resource.kind === "agent" && resource.name === agentName,
   );
-  if (!agent) throw new Error(`Unknown local agent: ${agentName}`);
+  if (!agent) throw unknownAgentError(agentName, manifest);
   const syncClient = new BroodsSyncClient({
     baseUrl: auth.baseUrl,
     token: auth.token,

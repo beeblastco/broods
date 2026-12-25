@@ -120,11 +120,14 @@ test("loginWithBrowser stops with the server's reason when the login is refused"
     fetch: (request: Request): Response =>
       new URL(request.url).pathname === "/cli-auth/config"
         ? Response.json({ base_url: server.url.origin })
-        : new Response("Login code is invalid or expired", { status: 400 }),
+        : Response.json(
+            { error: { message: "Login code is invalid or expired" } },
+            { status: 400 },
+          ),
   });
   try {
     await expect(loginWithBrowser(server.url.origin)).rejects.toThrow(
-      "Login failed: 400 Login code is invalid or expired",
+      "Login failed: 400 Login code is invalid or expired\nRun `broods login` again.",
     );
   } finally {
     await server.stop(true);
