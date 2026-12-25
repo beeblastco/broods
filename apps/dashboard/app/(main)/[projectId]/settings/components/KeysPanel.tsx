@@ -104,7 +104,7 @@ export function KeysPanel({ projectId, stageId }: Props): React.JSX.Element {
     return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   if (keys === null) {
-    return <NoPermission permission="keys.read" scope="this project" />;
+    return <NoPermission permission="keys:read" scope="this project" />;
   }
 
   return (
