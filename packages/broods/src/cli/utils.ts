@@ -27,6 +27,7 @@ const VALUE_OPTIONS = new Set([
   "--cwd",
   "--dashboard-url",
   "--development-branch",
+  "--example",
   "--expires",
   "--folder",
   "--production-branch",

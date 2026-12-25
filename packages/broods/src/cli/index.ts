@@ -61,6 +61,7 @@ import {
   RouteNotMountedError,
 } from "../sync.ts";
 import { readStageSource } from "../source.ts";
+import { copyExample } from "./example.ts";
 import { readDeployInfo } from "./git.ts";
 import type { StageSource } from "../../../convex/model/stageSource.ts";
 import {
@@ -295,9 +296,11 @@ push on every sync; \`deploy\` never does, so Production stays explicit.
 ${GLOBAL_OPTIONS}`,
   init: `Usage: broods init [options]
 
-Creates the broods/ project shell and .env.local defaults.
+Creates the broods/ project shell and .env.local defaults. With --example it
+copies a runnable demo into a new folder instead.
 
 Options:
+  --example <name>      Copy this demo into <name>/. Without a name, lists them
   --region <region>     Broods service region preference (default: ${DEFAULT_SERVICE_REGION})
   --force               Overwrite existing starter files
 
@@ -830,6 +833,9 @@ function renderHelp(args: string[], options: FormatOptions): string {
 
 async function init(args: string[]): Promise<void> {
   const force = hasFlag(args, "--force");
+  if (hasFlag(args, "--example")) {
+    return initExample(optionValue(args, "--example"), force);
+  }
   const root = resolve(process.cwd(), PROJECT_DIR);
   await mkdir(resolve(root, GENERATED_DIR), { recursive: true });
   await writeStarter(resolve(root, "index.ts"), starterAgent(), force);
@@ -856,6 +862,28 @@ async function init(args: string[]): Promise<void> {
     force: force,
   });
   printSuccess(`Created ${PROJECT_DIR}/`);
+}
+
+async function initExample(
+  name: string | undefined,
+  force: boolean,
+): Promise<void> {
+  const { files, scripts } = await copyExample({
+    cwd: process.cwd(),
+    name: name,
+    version: VERSION,
+    force: force,
+  });
+  printSuccess(`Created ${name}/ (${files.length} files)`);
+  console.log(`\n  cd ${name}\n  bun install`);
+  if (scripts.includes("dev")) {
+    console.log("  bun run dev      # deploys the agent, keep it running");
+  }
+  for (const script of scripts) {
+    if (["check", "deploy", "dev"].includes(script)) continue;
+    console.log(`  bun run ${script}`);
+  }
+  if (files.includes("README.md")) console.log(`\nMore in ${name}/README.md`);
 }
 
 async function login(args: string[]): Promise<void> {
