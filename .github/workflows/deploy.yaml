@@ -1,8 +1,8 @@
 # Deploy pipeline: `sst deploy` of the AWS data plane and the Cloudflare Workers.
 # `main` = production: PR CI already validated, skip re-validation and deploy
 #   directly to the production region.
-# `dev` = the dev stage: a push skips it too, since `dev` only takes an up-to-date PR whose
-#   required checks passed on the same tree. A manual run validates (check + test + build).
+# `dev` = the dev stage: a push skips it too, since a PR lands on `dev` only after its required
+#   checks passed on the tree that lands. A manual run validates (check + test + build).
 #   Requires the development Convex credentials.
 
 name: Deploy
