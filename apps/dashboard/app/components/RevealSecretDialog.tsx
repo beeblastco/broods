@@ -27,7 +27,12 @@ export function RevealSecretDialog({
   onClose: () => void;
 }): React.JSX.Element {
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open
+      // A stray click outside would lose the only copy.
+      disablePointerDismissal
+      onOpenChange={(open) => !open && onClose()}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>

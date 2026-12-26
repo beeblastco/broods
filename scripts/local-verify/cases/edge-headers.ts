@@ -58,6 +58,17 @@ export async function edgeHeaders(context: VerifyContext): Promise<void> {
     String(unauthenticated.headers.get("x-request-id")),
   );
 
+  const wrongMethod = await fetch(`${context.edgeUrl}/v1/account/github`, {
+    method: "PUT",
+    signal: AbortSignal.timeout(10_000),
+  });
+  await wrongMethod.body?.cancel();
+  assertStep(
+    "a wrong method is a 405 naming the allowed ones",
+    wrongMethod.status === 405 && wrongMethod.headers.get("allow") === "GET",
+    `status ${wrongMethod.status} allow ${wrongMethod.headers.get("allow")}`,
+  );
+
   const preflight = async (origin: string): Promise<string | null> => {
     const response = await fetch(`${context.edgeUrl}/v1/agents`, {
       method: "OPTIONS",

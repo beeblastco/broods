@@ -71,6 +71,7 @@ export function ConnectionsPanel(): React.JSX.Element {
           }}
           resourceName={CONNECTION_TYPES[removing.type].label}
           resourceType="connection"
+          verb="Disconnect"
           critical={false}
           onConfirm={handleDisconnect}
           isDeleting={isRemoving}

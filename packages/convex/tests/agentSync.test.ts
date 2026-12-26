@@ -8,10 +8,13 @@ import {
   fromNestedAgentConfig,
   type NestedAgentConfig,
 } from "../model/agentConfigCodec";
+import { saveAgentRuntimeSecrets } from "../model/agentRuntimeSecrets";
 import {
+  deleteAgentRow,
   ensureAgentsRowForConfig,
   pushEncryptedConfigToAgentRow,
 } from "../model/agentSync";
+import { ensureStageDeployment } from "../agent/deployments";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
@@ -128,6 +131,75 @@ const configFor = (tt: T, agentId: Id<"agents">) =>
       .withIndex("by_agentId", (q) => q.eq("agentId", agentId))
       .first(),
   );
+
+// An agent on a deployed stage; `push` saves it with its bot token held in `${BOT}`.
+async function seedDeployedAgent(): Promise<{
+  agentId: Id<"agents">;
+  clear: () => Promise<void>;
+  digests: () => Promise<string[]>;
+  push: (
+    token: string,
+    agent: { system: string },
+    channel?: boolean,
+  ) => Promise<void>;
+  tt: T;
+}> {
+  vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
+  const tt = t();
+  const { accountId } = await seedOrg(tt, {
+    orgName: "beeblast",
+    slug: "beeblast",
+    username: "beeblast",
+    email: "owner@example.com",
+  });
+  const agentId = await createAgent(tt, accountId, "support");
+  const config = (await configFor(tt, agentId))!;
+  await tt.run(async (ctx): Promise<void> => {
+    await ensureStageDeployment(ctx, {
+      authId: config.authId,
+      accountId: accountId,
+      projectId: config.projectId,
+      stageId: config.stageId,
+      projectSlug: "beeblast",
+      stageSlug: "development",
+    });
+  });
+
+  return {
+    agentId: agentId,
+    clear: async (): Promise<void> => {
+      await tt.run(async (ctx): Promise<void> => {
+        for (const row of await ctx.db.query("channelEndpoints").collect()) {
+          await ctx.db.delete(row._id);
+        }
+      });
+    },
+    digests: async (): Promise<string[]> =>
+      await tt.run(async (ctx): Promise<string[]> => {
+        const rows = await ctx.db.query("channelEndpoints").collect();
+
+        return rows.map((row): string => row.digest);
+      }),
+    push: async (token, agent, channel = true): Promise<void> => {
+      await tt.run(async (ctx): Promise<void> => {
+        await ctx.db.patch(
+          config._id,
+          fromNestedAgentConfig({
+            agent: { ...agent },
+            ...(channel
+              ? { channels: { discord: { botToken: "${BOT}" } } }
+              : {}),
+          }),
+        );
+        await saveAgentRuntimeSecrets(ctx, config._id, [
+          { key: "BOT", value: token },
+        ]);
+        await pushEncryptedConfigToAgentRow(ctx, config._id, accountId);
+      });
+    },
+    tt: tt,
+  };
+}
 
 describe("backSyncCanvasFromAgentRow", () => {
   test("puts an API-created agent under a project named after the account", async () => {
@@ -579,6 +651,53 @@ describe("pushEncryptedConfigToAgentRow", () => {
       "config.model.providerOptions is not supported with config.harness",
     );
     await expect(save(harnessAgent)).resolves.toBeNull();
+  });
+
+  test("rebuilds the channel projection only when the resolved channels change", async () => {
+    const { clear, digests, push } = await seedDeployedAgent();
+
+    await push("first", { system: "One." });
+    const [first] = await digests();
+    expect(first).toBeDefined();
+    // Same `${BOT}` reference, new value.
+    await push("second", { system: "One." });
+    const [second] = await digests();
+    expect(second).not.toBe(first);
+
+    // A cleared projection shows whether the push rebuilt it.
+    await clear();
+    await push("second", { system: "Two." });
+    expect(await digests()).toEqual([]);
+    await push("third", { system: "Two." });
+    expect(await digests()).toHaveLength(1);
+    await push("third", { system: "Two." }, false);
+    expect(await digests()).toEqual([]);
+  });
+
+  test("rebuilds the channel projection over a stored config it cannot read", async () => {
+    const { agentId, digests, push, tt } = await seedDeployedAgent();
+    await push("first", { system: "One." });
+    await tt.run(async (ctx): Promise<void> => {
+      await ctx.db.patch(agentId, { encryptedConfig: "not-decodable" });
+    });
+
+    await push("first", { system: "One." }, false);
+
+    expect(await digests()).toEqual([]);
+  });
+});
+
+describe("deleteAgentRow", () => {
+  test("takes the agent's channel endpoints with it", async () => {
+    const { agentId, digests, push, tt } = await seedDeployedAgent();
+    await push("first", { system: "One." });
+    expect(await digests()).toHaveLength(1);
+
+    await tt.run(async (ctx): Promise<void> => {
+      await deleteAgentRow(ctx, (await ctx.db.get(agentId))!);
+    });
+
+    expect(await digests()).toEqual([]);
   });
 });
 
