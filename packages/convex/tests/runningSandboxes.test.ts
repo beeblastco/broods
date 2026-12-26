@@ -52,6 +52,12 @@ test("lists the sandboxes an account may be running, by key", async (): Promise<
         ...fields,
       }),
     );
+  // More suspended rows than one read takes must not hide the running ones.
+  await Promise.all(
+    Array.from({ length: 4000 }, (_, index) =>
+      sandbox(`old-${index}`, { status: "suspended" }),
+    ),
+  );
   await sandbox("in-use");
   await sandbox("stopping", { status: "terminating" });
   await sandbox("long-idle-limit", {
@@ -65,11 +71,12 @@ test("lists the sandboxes an account may be running, by key", async (): Promise<
   await sandbox("failed", { status: "error" });
   await sandbox("one-call", { ephemeral: true });
   await sandbox("own-key", { ownCredentials: true });
+  await sandbox("shell-worker", { provider: "worker" });
   await sandbox("someone-else", { accountId: other });
 
   expect(
     await t.query(internal.sandbox.instances.listRunningKeys, {
       accountId: mine,
     }),
-  ).toEqual(["in-use", "stopping", "long-idle-limit"]);
+  ).toEqual(["in-use", "long-idle-limit", "stopping"]);
 });

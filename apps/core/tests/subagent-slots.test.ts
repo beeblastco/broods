@@ -44,6 +44,22 @@ describe("subagent slots", (): void => {
     expect(statuses(coordinator)).toEqual(Array(CAP + 2).fill("completed"));
   });
 
+  it("refuses a child once four times the cap already wait", async (): Promise<void> => {
+    const held = holdChildren();
+    const coordinator = parent("account_1");
+
+    await dispatch(coordinator, CAP * 5);
+    await dispatch(parent("account_1"), 1, "refused");
+    await settled();
+    while (held.running.length > 0) await held.finishOldest();
+
+    expect(await coordinator.waitForIdle()).toBe("idle");
+    expect(statuses(coordinator)).toEqual(Array(CAP * 5).fill("completed"));
+    expect(
+      mutate!.mock.calls.map((call) => JSON.stringify(call)),
+    ).toContainEqual(expect.stringContaining(`and ${CAP * 4} more wait`));
+  });
+
   it("counts every parent run of an account together, and no other account", async (): Promise<void> => {
     const held = holdChildren();
     const first = parent("account_1");

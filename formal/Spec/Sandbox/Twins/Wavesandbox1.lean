@@ -1421,7 +1421,7 @@ private def createSandboxExecutor (call : Json) : Prog Json := do
 private def budgeted (_call : Json) : Prog Json :=
   pure (Json.mkObj [("$fn", toJson "")])
 
-/-- `EXTERNAL_PROVIDERS`: machines this deployment does not start. -/
+/-- `EXTERNAL_SANDBOX_PROVIDERS`: machines this deployment does not start. -/
 private def externalProviders : List String := ["custom", "machine", "worker"]
 
 /-- The wrapper `budgeted` returns: checks the account's budget, holds the sandbox against the
@@ -1434,7 +1434,7 @@ private def budgetedCall (call : Json) : Prog Json := do
   if externalProviders.contains (text (get config "provider")) then
     return ← Prog.effect "call" [request]
   let key ← if truthy (get config "persistent") then
-    Prog.effect "sandboxReservationKey" [request] else pure Twin.undefinedJson
+    Prog.effect "sandboxReservationKey" [request, config] else pure Twin.undefinedJson
   let _ ← Prog.effect "holdSandbox" [accountId, key]
   let result ← Prog.attempt "call" [request]
   let _ ← Prog.effect "end"

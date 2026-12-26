@@ -35,6 +35,7 @@ export async function holdSandbox(
   ) {
     throw new ClientError(
       `This account already runs ${MAX_ACCOUNT_SANDBOXES} sandboxes, the most it can run at once. Stop or delete the ones you no longer need, or set a shorter lifecycle.idleTimeoutSeconds, then try again.`,
+      "conflict",
     );
   }
   const call = key === undefined ? {} : { key: key };

@@ -1,3 +1,4 @@
+import { ClientError } from "@broods/convex/model/clientError";
 import { positiveIntegerEnv } from "../shared/env.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logWarn } from "../shared/log.ts";
@@ -6,6 +7,7 @@ import { DEFAULT_CONVERSATION_LEASE_TTL_MS } from "./ingress.ts";
 import type { Session } from "./session.ts";
 
 const MAX_ACCOUNT_SUBAGENTS = positiveIntegerEnv("MAX_ACCOUNT_SUBAGENTS", 50);
+const MAX_WAITING_SUBAGENTS = MAX_ACCOUNT_SUBAGENTS * 4;
 const WAITING_LEASE_RENEW_INTERVAL_MS = DEFAULT_CONVERSATION_LEASE_TTL_MS / 3;
 
 interface AccountSlots {
@@ -18,7 +20,8 @@ const accounts = new Map<string, AccountSlots>();
 
 /**
  * Waits until the account of `child` runs fewer than `MAX_ACCOUNT_SUBAGENTS` subagents, in the
- * order they came, and returns the call that gives the slot back. Rejects when `stop` aborts.
+ * order they came, and returns the call that gives the slot back. Rejects when `stop` aborts,
+ * or when `MAX_WAITING_SUBAGENTS` already wait.
  */
 export async function takeSubagentSlot(
   accountId: string,
@@ -29,7 +32,14 @@ export async function takeSubagentSlot(
   const slots = accounts.get(accountId) ?? { taken: 0, waiting: [] };
   accounts.set(accountId, slots);
   if (slots.taken < MAX_ACCOUNT_SUBAGENTS) slots.taken += 1;
-  else await waitForSlot(slots, child, stop);
+  else if (slots.waiting.length < MAX_WAITING_SUBAGENTS) {
+    await waitForSlot(slots, child, stop);
+  } else {
+    throw new ClientError(
+      `This account already runs ${MAX_ACCOUNT_SUBAGENTS} subagents and ${MAX_WAITING_SUBAGENTS} more wait, the most it can have. Start this one again once some have finished.`,
+      "conflict",
+    );
+  }
   let held = true;
 
   return (): void => {

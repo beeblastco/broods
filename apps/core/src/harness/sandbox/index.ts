@@ -1,3 +1,4 @@
+import { EXTERNAL_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { CloudflareSandboxExecutor } from "./cloudflare-executor.ts";
 import { DaytonaSandboxExecutor } from "./daytona-executor.ts";
 import { E2BSandboxExecutor } from "./e2b-executor.ts";
@@ -33,10 +34,6 @@ const EXECUTORS: Record<SandboxProvider, SandboxExecutorFactory> = {
   vercel: (config): SandboxExecutor => new VercelSandboxExecutor(config),
   worker: (config): SandboxExecutor => new WorkerSandboxExecutor(config),
 };
-
-// Not machines this deployment starts, so they do not count toward an account's running ones.
-const EXTERNAL_PROVIDERS: ReadonlySet<SandboxProvider> =
-  new Set<SandboxProvider>(["custom", "machine", "worker"]);
 
 // Checked per call: a run admitted just before its budget ran out cannot keep launching machines.
 export function createSandboxExecutor(
@@ -118,10 +115,10 @@ function budgeted<Request extends SandboxReservationRef, Result>(
 ): (request: Request) => Promise<Result> {
   return async (request: Request): Promise<Result> => {
     await assertSandboxBudget(accountId);
-    if (EXTERNAL_PROVIDERS.has(config.provider)) return call(request);
+    if (EXTERNAL_SANDBOX_PROVIDERS.has(config.provider)) return call(request);
     const end = await holdSandbox(
       accountId,
-      config.persistent ? sandboxReservationKey(request) : undefined,
+      config.persistent ? sandboxReservationKey(request, config) : undefined,
     );
     try {
       return await call(request);
