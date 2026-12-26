@@ -1,9 +1,11 @@
+import { promisify } from "node:util";
 import { dns } from "bun";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
-import { requestUrl } from "./helpers/http.ts";
+import { requestUrl, stubPublicDns } from "./helpers/http.ts";
 import {
   assertPublicHttpsUrl,
   publicHostFetch,
+  publicHostLookup,
   resetPublicHostsForTests,
 } from "../src/shared/http.ts";
 
@@ -167,6 +169,48 @@ describe("publicHostFetch", () => {
     expect(init.tls?.serverName).toBe("api.example.com");
   });
 
+  it("hands a redirect back unfollowed when the caller asked for manual", async () => {
+    const restoreDns = stubPublicDns();
+    const redirects: Array<string | undefined> = [];
+    globalThis.fetch = (async (_input, init) => {
+      redirects.push(init?.redirect);
+
+      return new Response(null, { status: 302 });
+    }) as typeof fetch;
+    try {
+      const response = await publicHostFetch("https://api.example.com/v1", {
+        redirect: "manual",
+      });
+
+      expect(response.status).toBe(302);
+    } finally {
+      restoreDns();
+    }
+
+    expect(redirects).toEqual(["manual"]);
+  });
+
+  it("gives a node lookup the checked address or an error", async () => {
+    const lookup = promisify(publicHostLookup);
+    const restoreDns = stubPublicDns("169.254.169.254");
+    try {
+      await expect(lookup("api.example.com", { all: true })).rejects.toThrow(
+        /private address/,
+      );
+    } finally {
+      restoreDns();
+    }
+    const restorePublic = stubPublicDns();
+    try {
+      expect(await lookup("api.example.com", { all: true })).toEqual([
+        expect.objectContaining({ address: "93.184.216.34", family: 4 }),
+      ]);
+      expect(await lookup("api.example.com", {})).toBe("93.184.216.34");
+    } finally {
+      restorePublic();
+    }
+  });
+
   it("reuses a validated address without a second lookup", async () => {
     const lookup = spyOn(dns, "lookup").mockResolvedValue([
       { address: "93.184.216.34", family: 4, ttl: 30 },
@@ -189,6 +233,35 @@ describe("publicHostFetch", () => {
     expect(urls).toEqual([
       "https://93.184.216.34/v1/chat",
       "https://93.184.216.34/v1/models",
+    ]);
+  });
+
+  it("dials IPv4 when a host has both, and an IPv6 literal without its brackets", async () => {
+    const lookup = spyOn(dns, "lookup").mockResolvedValue([
+      { address: "2606:4700::1111", family: 6, ttl: 30 },
+      { address: "93.184.216.34", family: 4, ttl: 30 },
+    ]);
+    const urls: string[] = [];
+    globalThis.fetch = (async (input) => {
+      urls.push(requestUrl(input));
+
+      return new Response("ok");
+    }) as typeof fetch;
+    try {
+      await publicHostFetch("https://api.example.com/v1");
+      lookup.mockResolvedValue([
+        { address: "2606:4700::1111", family: 6, ttl: 0 },
+      ]);
+      await publicHostFetch("https://[2606:4700::1111]/v1");
+
+      expect(lookup).toHaveBeenLastCalledWith("2606:4700::1111");
+    } finally {
+      lookup.mockRestore();
+    }
+
+    expect(urls).toEqual([
+      "https://93.184.216.34/v1",
+      "https://[2606:4700::1111]/v1",
     ]);
   });
 
