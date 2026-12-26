@@ -1,6 +1,6 @@
 import * as net from "node:net";
 import { dns } from "bun";
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
 import { resetPublicHostsForTests } from "../../core/src/shared/http.ts";
 import { TLS_CERT, TLS_KEY } from "../../core/tests/helpers/tls.ts";
 import {
@@ -29,6 +29,11 @@ await mock.module("node:net", () => ({
     return realConnect(upstreamPort, "127.0.0.1", onConnect);
   },
 }));
+
+// The other gateway test files share this process.
+afterAll(async (): Promise<void> => {
+  await mock.module("node:net", () => ({ ...net, connect: realConnect }));
+});
 
 afterEach((): void => {
   globalThis.WebSocket = RealWebSocket;
