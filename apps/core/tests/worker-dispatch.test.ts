@@ -383,12 +383,13 @@ describe("in-process worker dispatch", () => {
 
   it("resumes a yielded run after the other accounts that wait", async (): Promise<void> => {
     const pod = heldRuns();
-    for (let i = 0; i < WORKER_SLOTS; i += 1) {
-      pod.dispatch(`busy-${i}`, "busy");
-    }
-    pod.dispatch("other", "other");
+    for (let i = 0; i < 9; i += 1) pod.dispatch(`busy-${i}`, "busy");
     const resumed = pod.yieldSlot("busy-0");
     await flushMicrotasks();
+    expect(pod.started.at(-1)).toBe("busy-8");
+
+    pod.dispatch("other", "other");
+    await pod.release("busy-1");
     expect(pod.started.at(-1)).toBe("other");
 
     await pod.release("other");
