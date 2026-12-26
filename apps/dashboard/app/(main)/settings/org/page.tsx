@@ -73,8 +73,6 @@ export default function OrgSettingsPage(): React.JSX.Element {
         return <PermissionsPanel />;
       case "danger":
         return <OrgDangerPanel org={org} />;
-      default:
-        return <OrgGeneralPanel key={org._id} org={org} />;
     }
   };
 

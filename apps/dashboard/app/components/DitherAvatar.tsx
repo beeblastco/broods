@@ -118,9 +118,8 @@ function ditherAvatarMarkup(seed: string): string {
 }
 
 function generateDensityGrid(seed: string): number[][] {
-  const hashes = hashMultiple(seed, 2);
-  const angle = (hashes[0] % 360) * (Math.PI / 180);
-  const offset = ((hashes[1] % 100) / 100) * 0.4 - 0.2;
+  const angle = (hashString(seed + ":0") % 360) * (Math.PI / 180);
+  const offset = ((hashString(seed + ":1") % 100) / 100) * 0.4 - 0.2;
   const cosA = Math.cos(angle);
   const sinA = Math.sin(angle);
 
@@ -138,15 +137,6 @@ function generateDensityGrid(seed: string): number[][] {
   }
 
   return grid;
-}
-
-function hashMultiple(str: string, count: number): number[] {
-  const results: number[] = [];
-  for (let i = 0; i < count; i++) {
-    results.push(hashString(str + ":" + i));
-  }
-
-  return results;
 }
 
 function hashString(str: string): number {

@@ -4,6 +4,7 @@ import { WorkdirSandboxExecutor } from "../../../../apps/core/src/harness/sandbo
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
 import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
+import { stubPublicDns } from "../../../../apps/core/tests/helpers/http.ts";
 
 type Spy = { mockRestore: () => void };
 
@@ -21,11 +22,7 @@ let execExit = 0;
 let snapshotBody: Record<string, unknown> = {};
 
 function reply(payload: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status: status,
-    text: async (): Promise<string> => JSON.stringify(payload),
-  } as unknown as Response;
+  return Response.json(payload, { status: status });
 }
 
 function sandboxObject(id: string, state = "running"): Record<string, unknown> {
@@ -126,6 +123,7 @@ beforeEach((): void => {
   spies = [
     claim,
     removeRow,
+    { mockRestore: stubPublicDns() },
     spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(null),
     spyOn(instanceStore, "saveSandboxInstance").mockResolvedValue(undefined),
     spyOn(sandboxInstances, "upsertSandboxInstance").mockResolvedValue(
