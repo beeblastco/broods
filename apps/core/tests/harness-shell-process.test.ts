@@ -87,6 +87,29 @@ describe("harness shell process", () => {
     expect(sandbox.killed).toBe(true);
   });
 
+  test("reports the exit code of a command checked while that code is being written", async () => {
+    const process = await HarnessShellProcess.start({
+      executor: {
+        exec: async function (command) {
+          const root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+          if (command.includes("setsid")) {
+            return bash.exec(`: > ${root}.running; : > ${root}.exit`);
+          }
+          const result = await bash.exec(command);
+          if (command.includes("echo unknown")) {
+            await bash.exec(`echo 7 > ${root}.exit; rm -f ${root}.running`);
+          }
+
+          return result;
+        },
+      },
+      command: "exit 7",
+      workingDirectory: "/",
+    });
+
+    expect(await process.wait()).toEqual({ exitCode: 7 });
+  });
+
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid"))(
     "keeps stdin open across writes and ends the command when it closes",

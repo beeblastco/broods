@@ -156,8 +156,8 @@ export class HarnessShellProcess {
       `rm -f ${q(`${root}.exit`)} ${q(`${root}.pid`)}`,
       `setsid bash -c "$(printf %s ${q(wrapperBase64)} | base64 -d)" < /dev/null > /dev/null 2>&1 &`,
       "__attempt=0",
-      `while [ ! -f ${q(`${root}.pid`)} ] && [ "$__attempt" -lt 100 ]; do sleep 0.01; __attempt=$((__attempt + 1)); done`,
-      `[ -f ${q(`${root}.pid`)} ]`,
+      `while [ ! -s ${q(`${root}.pid`)} ] && [ "$__attempt" -lt 100 ]; do sleep 0.01; __attempt=$((__attempt + 1)); done`,
+      `[ -s ${q(`${root}.pid`)} ]`,
     ].join("\n");
     const result = await options.executor.exec(launch, {
       ...(options.env ? { env: options.env } : {}),
@@ -279,8 +279,9 @@ export class HarnessShellProcess {
     const q = shellQuote;
     const result = await this.#executor.exec(
       [
-        `if [ -f ${q(`${this.#root}.exit`)} ]; then echo "done $(cat ${q(`${this.#root}.exit`)})"`,
-        `elif [ -f ${q(`${this.#root}.running`)} ] && { [ ! -f ${q(`${this.#root}.pid`)} ] || kill -0 "$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null; }; then echo running`,
+        // The exit code lands before `.running` goes, so it is read last and never while empty.
+        `if [ ! -s ${q(`${this.#root}.exit`)} ] && [ -f ${q(`${this.#root}.running`)} ] && { [ ! -f ${q(`${this.#root}.pid`)} ] || kill -0 "$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null; }; then echo running`,
+        `elif [ -s ${q(`${this.#root}.exit`)} ]; then echo "done $(cat ${q(`${this.#root}.exit`)})"`,
         "else echo unknown",
         "fi",
       ].join("; "),
