@@ -136,7 +136,7 @@ Stack outputs:
 | `convexBootstrapUserName`                                     | mint the key for Convex `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`                                                                                                                                           |
 | `cloudflareWorkers`                                           | the [cloudflare-mcp](#cloudflare-mcp-runtime-optional), [sandbox bridge](#cloudflare-sandbox-bridge-optional) and [V8 Worker](#cloudflare-v8-worker-optional) names, when the deploy had `CLOUDFLARE_API_TOKEN` |
 
-Fixed names, not outputs: `SANDBOX_MOUNT_ROLE_ARN` is the role `<stage>-<project>-sandbox-s3mount-<account>-<region>` (no `<stage>-` on production), and `MICROVM_LOG_GROUP_NAME` is `/broods/<stage>/microvms`. Production stages retain and protect their buckets. Add every long-lived stage to `.github/workflows/drift-cleanup.yaml`, see [CI/CD](ci-cd.md#drift-cleanup).
+Fixed names, not outputs: `SANDBOX_MOUNT_ROLE_ARN` is the role `<stage>-<project>-sandbox-s3mount-<account>-<region>` (no `<stage>-` on production), and `MICROVM_LOG_GROUP_NAME` is `/broods/<stage>/microvms`. Production stages retain and protect their buckets. Every bucket is versioned and expires a replaced or deleted object's old versions after 30 days, along with stale delete markers and multipart uploads left unfinished for 7 days; MicroVM snapshot staging under `sandbox-snapshots/` in the filesystem bucket expires after 1 day. Add every long-lived stage to `.github/workflows/drift-cleanup.yaml`, see [CI/CD](ci-cd.md#drift-cleanup).
 
 ## 2. Configure and deploy Convex
 
