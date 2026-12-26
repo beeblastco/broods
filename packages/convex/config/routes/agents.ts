@@ -27,6 +27,7 @@ import {
   writeAudit,
 } from "./shared";
 import { ClientError } from "../../model/clientError";
+import { validateSkillName } from "../../model/skillRules";
 
 type PreparedAccountAgentConfig = {
   encrypted: EncryptedBlob;
@@ -437,24 +438,6 @@ async function prepareAccountAgentConfig(
   };
 }
 
-async function validateAgentPolicyIds(
-  ctx: ActionCtx,
-  accountId: Id<"accounts">,
-  config: AgentConfig,
-): Promise<void> {
-  for (const policyId of config.policies ?? []) {
-    const policy: Doc<"agentPolicies"> | null = await ctx.runQuery(
-      internal.runtimeLookups.policyById,
-      {
-        accountId: accountId,
-        policyId: policyId,
-      },
-    );
-    if (!policy)
-      throw new ClientError(`Agent policy not found: ${policyId}`, "not_found");
-  }
-}
-
 function agentConfigRefs(config: AgentConfig | undefined): StageScopedRef[] {
   return [
     ...(config?.sandboxes ?? []).map((id) => ({
@@ -480,22 +463,53 @@ function agentConfigRefs(config: AgentConfig | undefined): StageScopedRef[] {
   ];
 }
 
+// Every lookup runs at once; the first failure in skills, subagents, policies order is thrown.
 async function validateAgentReferences(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   config: AgentConfig,
 ): Promise<void> {
-  await validateAgentSkillPaths(ctx, accountId, config);
-  await validateAgentSubagentIds(ctx, accountId, config);
-  await validateAgentPolicyIds(ctx, accountId, config);
+  const skillNames = agentSkillNames(accountId, config);
+  const settled = await Promise.allSettled([
+    skillNames.length === 0
+      ? []
+      : ctx
+          .runAction(internal.aws.skills.missing, {
+            accountId: accountId,
+            skillNames: skillNames,
+          })
+          .then((missing) =>
+            missing.map((name) => `Skill not found: ${accountId}/${name}`),
+          ),
+    ...(config.subagent?.allowed ?? []).map(async (agentId) =>
+      (await ctx.runQuery(internal.runtimeLookups.agentById, {
+        accountId: accountId,
+        agentId: agentId,
+      }))
+        ? []
+        : [`Subagent not found: ${agentId}`],
+    ),
+    ...(config.policies ?? []).map(async (policyId) =>
+      (await ctx.runQuery(internal.runtimeLookups.policyById, {
+        accountId: accountId,
+        policyId: policyId,
+      }))
+        ? []
+        : [`Agent policy not found: ${policyId}`],
+    ),
+  ]);
+  for (const result of settled) {
+    if (result.status === "rejected") throw result.reason;
+    const [notFound] = result.value;
+    if (notFound) throw new ClientError(notFound, "not_found");
+  }
 }
 
-async function validateAgentSkillPaths(
-  ctx: ActionCtx,
+function agentSkillNames(
   accountId: Id<"accounts">,
   config: AgentConfig,
-): Promise<void> {
-  for (const skillPath of config.skills?.allowed ?? []) {
+): string[] {
+  return (config.skills?.allowed ?? []).map((skillPath) => {
     const parts = skillPath.split("/");
     if (parts.length !== 2 || !parts[0] || !parts[1]) {
       throw new ClientError(`Invalid skill path: ${skillPath}`);
@@ -506,29 +520,8 @@ async function validateAgentSkillPaths(
         "unauthorized",
       );
     }
-    const skill = await ctx.runAction(internal.aws.skills.get, {
-      accountId: accountId,
-      skillName: parts[1],
-    });
-    if (!skill)
-      throw new ClientError(`Skill not found: ${skillPath}`, "not_found");
-  }
-}
+    validateSkillName(parts[1]);
 
-async function validateAgentSubagentIds(
-  ctx: ActionCtx,
-  accountId: Id<"accounts">,
-  config: AgentConfig,
-): Promise<void> {
-  for (const agentId of config.subagent?.allowed ?? []) {
-    const agent: Doc<"agents"> | null = await ctx.runQuery(
-      internal.runtimeLookups.agentById,
-      {
-        accountId: accountId,
-        agentId: agentId,
-      },
-    );
-    if (!agent)
-      throw new ClientError(`Subagent not found: ${agentId}`, "not_found");
-  }
+    return parts[1];
+  });
 }

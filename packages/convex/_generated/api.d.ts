@@ -5670,6 +5670,12 @@ export declare const internal: {
         { accountId: Id<"accounts"> },
         Array<{ description: string; name: string; path: string }>
       >;
+      missing: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; skillNames: Array<string> },
+        Array<string>
+      >;
       remove: FunctionReference<
         "action",
         "internal",
