@@ -36,6 +36,7 @@ import { appendAuditEvent, auditDetailsJson } from "./model/auditEvents";
 import { resolveProjectStage } from "./model/projectScope";
 import { hasReservation } from "./model/cliSyncResources";
 import { endMachineMounts } from "./sandbox/machineMounts";
+import { trashWorkspace } from "./workspace/configs";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
 import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
@@ -1006,7 +1007,7 @@ export async function pruneOrphanedDashboardRows(
     !referenced.has(row._id);
   for (const row of workspaces) {
     if (orphaned(row) && !isRetiredDisk(row.config))
-      await ctx.db.delete(row._id);
+      await trashWorkspace(ctx, row, 0);
   }
   for (const row of sandboxes) {
     if (orphaned(row) && !(await hasReservation(ctx, row._id))) {

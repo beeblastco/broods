@@ -7,6 +7,12 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { FakeFileSystemServer } from "../../../apps/core/tests/helpers/fake-file-system";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
+import type { MutationCtx } from "../_generated/server";
+import { pruneOrphanedDashboardRows } from "../canvas";
+import {
+  deleteWorkspaceResource,
+  pruneWorkspaceResources,
+} from "../model/cliSyncResources";
 import { fileSystemDisk } from "../model/fileSystem";
 import { workspaceNamespace } from "../model/workspaceRules";
 import schema from "../schema";
@@ -200,6 +206,51 @@ test("a pass that lists the disks only after a restore leaves the ones made sinc
 
   expect([...fileSystem.disks.keys()].sort()).toEqual([seeded.disk, made.id]);
 });
+
+test.each<
+  [string, "cli" | "dashboard", (ctx: MutationCtx) => Promise<unknown>]
+>([
+  [
+    "taken off the canvas",
+    "dashboard",
+    async (ctx) => {
+      const account = await ctx.db.get(seeded.accountId);
+      await pruneOrphanedDashboardRows(ctx, account, seeded.stageId, []);
+    },
+  ],
+  [
+    "left out of a deploy that prunes",
+    "cli",
+    (ctx) => pruneWorkspaceResources(ctx, seeded.stageId, []),
+  ],
+  [
+    "deleted by name",
+    "cli",
+    (ctx) => deleteWorkspaceResource(ctx, seeded.stageId, "docs"),
+  ],
+])(
+  "a workspace %s goes to the trash: its tokens end, its disk follows, and it comes back whole",
+  async (_name, managedBy, remove) => {
+    await mint(Date.now());
+    await t.run((ctx) =>
+      ctx.db.patch(seeded.workspaceId, { managedBy: managedBy }),
+    );
+    await t.run(async (ctx) => {
+      await remove(ctx as MutationCtx);
+    });
+
+    expect(await trash()).toEqual(["docs"]);
+    expect(await tokens()).toEqual(["revoked"]);
+    await passes(60_000);
+    await t.finishInProgressScheduledFunctions();
+    expect([...fileSystem.trash.keys()]).toEqual([seeded.disk]);
+
+    expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+    expect(files(seeded.disk)).toEqual(["kept.txt"]);
+    // Or the next canvas save would take it away again.
+    expect((await row(seeded.workspaceId))?.managedBy).not.toBe("dashboard");
+  },
+);
 
 test.each([
   ["on time", 0],

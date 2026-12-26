@@ -1,4 +1,5 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
+import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { listFileSystemDisks } from "../../../packages/convex/model/fileSystem.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -18,7 +19,8 @@ const TOKEN_GRACE_MS = 5_000;
 type DiskPlace = "live" | "trash" | "gone";
 
 // A deleted workspace's disk sits in the file server's trash, a restore brings the same workspace
-// and its files back, and a purge deletes the disk, from the trash too.
+// and its files back, and a purge deletes the disk, from the trash too. A delete that comes late
+// takes nothing, and a deploy that prunes a workspace is a delete like any other.
 export async function workspaceTrash(context: VerifyContext): Promise<void> {
   const key = `trash-${context.runId}`;
   const account = context.account;
@@ -118,6 +120,7 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
   );
 
   await mountSurvivesUndelete(context, workspaceId, accountId);
+  await prunedGoesToTrash(context, where, read);
 
   await account.deleteWorkspace(workspaceId);
   await context.measure("purge a workspace in the trash", () =>
@@ -145,6 +148,48 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
       !purged.listed &&
       purged.undelete === 404,
     JSON.stringify(purged),
+  );
+}
+
+async function prunedGoesToTrash(
+  { account, accountSecret, edgeUrl, runId }: VerifyContext,
+  where: (workspaceId: string) => Promise<DiskPlace>,
+  read: (workspaceId: string) => Promise<string | null>,
+): Promise<void> {
+  const client = new BroodsSyncClient({
+    baseUrl: edgeUrl,
+    token: accountSecret,
+  });
+  const name = `pruned-${runId}`;
+  const manifest = {
+    version: 1 as const,
+    project: name,
+    stage: "development",
+    resources: [{ kind: "workspace" as const, name: name, config: {} }],
+  };
+  await client.putManifest(manifest, false);
+  const made = (await account.listWorkspaces()).find(
+    (entry) => entry.name === name,
+  );
+  const workspaceId = made?.workspaceId ?? "";
+  await account.uploadWorkspaceFile(workspaceId, {
+    path: "note.txt",
+    contentBase64: btoa(NOTE),
+  });
+  await client.putManifest({ ...manifest, resources: [] }, true);
+  const trashedMs = await seenIn(
+    async () => (await where(workspaceId)) === "trash",
+  );
+  await account.undeleteWorkspace(workspaceId);
+  const back = {
+    trashedMs: trashedMs,
+    disk: await where(workspaceId),
+    note: await read(workspaceId),
+  };
+  assertStep(
+    "a workspace a deploy prunes goes to the trash with its disk and comes back with its files",
+    back.trashedMs >= 0 && back.disk === "live" && back.note === NOTE,
+    JSON.stringify(back),
   );
 }
 
