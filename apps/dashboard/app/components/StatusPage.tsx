@@ -7,13 +7,11 @@ export function StatusPage({
   children,
   description,
   error,
-  label,
   title,
 }: {
   children: React.ReactNode;
   description?: React.ReactNode;
   error?: unknown;
-  label?: string;
   title: string;
 }): React.JSX.Element {
   const isError = error !== undefined;
@@ -33,7 +31,7 @@ export function StatusPage({
           isError ? "text-destructive" : "text-muted-foreground",
         )}
       >
-        {isError ? "error" : (label ?? "404")}
+        {isError ? "error" : "404"}
       </p>
       <h1 className="text-base font-semibold text-foreground">{title}</h1>
       {(description || ref) && (
@@ -63,7 +61,7 @@ export function StatusFacts({
         .map(([label, value]): React.JSX.Element => (
           <div key={label} className="contents">
             <dt className="text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 truncate text-foreground">{value}</dd>
+            <dd className="min-w-0 wrap-anywhere text-foreground">{value}</dd>
           </div>
         ))}
     </dl>

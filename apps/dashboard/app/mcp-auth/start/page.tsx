@@ -1,8 +1,9 @@
 // MCP sign-in's browser step: WorkOS sends an MCP client's sign-in here (its Login URI), and
 // the org picked here goes into the client's token, so dashboard switching never moves it.
 
+import { PaintingPage } from "@/app/components/PaintingPage";
 import { Private } from "@/app/components/Private";
-import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
+import { StatusFacts } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { connectMcpClient } from "@/app/mcp-auth/start/actions";
 import {
@@ -40,13 +41,11 @@ export default async function McpAuthStartPage({
   }
   if (firstParam(params.cancelled)) {
     return (
-      <StatusPage
-        label="mcp"
+      <PaintingPage
+        label="MCP sign-in"
         title="Connection cancelled"
         description="Your MCP client is not connected. You can close this tab."
-      >
-        {null}
-      </StatusPage>
+      />
     );
   }
   if (failed === "not-admin") return <NotAdmin />;
@@ -79,30 +78,32 @@ export default async function McpAuthStartPage({
   if (orgs.length === 0) return <NotAdmin />;
 
   return (
-    <StatusPage label="mcp" title="One last check">
+    <PaintingPage label="MCP sign-in" title="One last check">
       <OrgPicker
         email={user.email}
         externalAuthId={externalAuthId}
         orgs={orgs}
       />
-    </StatusPage>
+    </PaintingPage>
   );
 }
 
 function Continue({ url }: { url: string }): React.JSX.Element {
   return (
-    <StatusPage
-      label="mcp"
+    <PaintingPage
+      label="MCP sign-in"
       title="Connecting your MCP client"
       description="Taking you back to sign-in."
+      whole={true}
     >
       <meta httpEquiv="refresh" content={`0;url=${url}`} />
       <Button
+        size="lg"
         nativeButton={false}
         render={<a href={url}>Continue</a>}
-        className="cursor-pointer"
+        className="cursor-pointer md:w-fit"
       />
-    </StatusPage>
+    </PaintingPage>
   );
 }
 
@@ -114,15 +115,16 @@ function Failure({
   title: string;
 }): React.JSX.Element {
   return (
-    <StatusPage title={title} description={description} error={true}>
+    <PaintingPage label="error" title={title} description={description}>
       <Button
+        size="lg"
         nativeButton={false}
         render={<Link href="/" />}
-        className="cursor-pointer"
+        className="cursor-pointer md:w-fit"
       >
         Open dashboard
       </Button>
-    </StatusPage>
+    </PaintingPage>
   );
 }
 
@@ -145,14 +147,13 @@ function OrgPicker({
   orgs: (McpSignInOrg & { role: OrgRole; selected: boolean })[];
 }): React.JSX.Element {
   return (
-    <form action={connectMcpClient} className="flex w-72 flex-col gap-3">
+    <form action={connectMcpClient} className="flex max-w-md flex-col gap-5">
       <input type="hidden" name="external_auth_id" value={externalAuthId} />
-      <p className="text-sm text-warning">
-        Connect only if you started this from your MCP client. It works in the
-        organization you pick until you connect again.
-      </p>
       <StatusFacts facts={[["Account", <Private>{email}</Private>]]} />
-      <fieldset className="flex max-h-52 flex-col overflow-y-auto rounded-md border text-left">
+      <p className="text-sm text-pretty text-foreground">
+        The client works in the organization you pick until you connect again.
+      </p>
+      <fieldset className="flex max-h-52 min-w-0 flex-col overflow-y-auto rounded-md border text-left">
         <legend className="sr-only">Organization</legend>
         {orgs.map((org, index) => (
           <label
@@ -168,7 +169,7 @@ function OrgPicker({
               className="cursor-pointer accent-primary"
             />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-sm font-medium text-foreground">
+              <span className="text-sm font-medium wrap-anywhere text-foreground">
                 {org.name}
               </span>
               <span className="font-mono text-xs text-muted-foreground">
@@ -182,17 +183,21 @@ function OrgPicker({
           </label>
         ))}
       </fieldset>
-      <div className="flex justify-center gap-2">
+      <p className="text-lg font-semibold text-pretty text-foreground">
+        Connect only if you started this from your MCP client.
+      </p>
+      <div className="grid gap-2 md:flex">
+        <Button type="submit" size="lg" className="cursor-pointer">
+          Connect
+        </Button>
         <Button
           variant="outline"
+          size="lg"
           nativeButton={false}
           render={<Link href={`${MCP_SIGN_IN_PATH}?cancelled=1`} />}
           className="cursor-pointer"
         >
           Cancel
-        </Button>
-        <Button type="submit" className="cursor-pointer">
-          Connect
         </Button>
       </div>
     </form>

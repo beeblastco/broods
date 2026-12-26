@@ -91,14 +91,11 @@ export default async function CliAuthStartPage({
 
   return (
     <PaintingPage label="broods login" title="One last check">
-      <form
-        action={approveCliLogin}
-        className="flex max-w-md flex-col items-start gap-5"
-      >
+      <form action={approveCliLogin} className="flex max-w-md flex-col gap-5">
         <input type="hidden" name="code_challenge" value={codeChallenge} />
         <input type="hidden" name="org" value={org.slug} />
         <div>
-          <p className="font-mono text-2xl tracking-widest text-foreground">
+          <p className="font-mono text-4xl tracking-widest sm:text-5xl text-foreground">
             {code}
           </p>
           <p className="text-sm text-foreground">Must match your terminal</p>
@@ -114,12 +111,13 @@ export default async function CliAuthStartPage({
           Approve only if you ran broods login yourself. Whoever sent you this
           link gets your access.
         </p>
-        <div className="flex gap-2">
-          <Button type="submit" className="cursor-pointer">
+        <div className="grid gap-2 md:flex">
+          <Button type="submit" size="lg" className="cursor-pointer">
             Approve
           </Button>
           <Button
             variant="outline"
+            size="lg"
             nativeButton={false}
             render={<Link href="/cli-auth/start?outcome=cancelled" />}
             className="cursor-pointer"
@@ -138,12 +136,12 @@ function Failure({ description }: { description: string }): React.JSX.Element {
       label="error"
       title="broods login failed"
       description={description}
-      isError={true}
     >
       <Button
+        size="lg"
         nativeButton={false}
         render={<Link href="/" />}
-        className="w-fit cursor-pointer"
+        className="cursor-pointer md:w-fit"
       >
         Open dashboard
       </Button>
