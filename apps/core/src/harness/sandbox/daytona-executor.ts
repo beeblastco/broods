@@ -39,6 +39,7 @@ import {
 } from "./jobs.ts";
 import {
   fileSystemMountCidrs,
+  fileSystemMountHost,
   revokeSandboxTokens,
 } from "./file-system-mount.ts";
 import {
@@ -95,6 +96,8 @@ const ENDING_STATES: ReadonlySet<SandboxState> = new Set([
   "destroying",
   "destroyed",
 ]);
+// Under a domain list Daytona answers these itself, to check the name.
+const WEB_PORTS: ReadonlySet<number> = new Set([80, 443]);
 // Answers for a sandbox id from before SDK 2.x: the reservation is recreated on v2.
 const V0_GONE_CODES: ReadonlySet<string> = new Set([
   "V0_SANDBOX_NOT_FOUND",
@@ -792,7 +795,6 @@ async function daytonaCreateOptions(
   };
 }
 
-// Daytona enforces CIDRs only, so a workspace sandbox gets the file server host's addresses.
 async function daytonaNetworkPolicy(
   config: SandboxExecutorConfig,
   mounts: boolean,
@@ -807,20 +809,26 @@ async function daytonaNetworkPolicy(
       ? { blockAll: true, allowCidrs: fileSystemCidrs }
       : { blockAll: true };
   }
-  if ((network.allowDomains?.length ?? 0) > 0) {
-    logWarn(
-      "daytona sandbox ignores restricted network domain allowlist; only CIDRs are enforced",
-      {
-        allowDomains: network.allowDomains?.length ?? 0,
-      },
-    );
-  }
-
+  // Under a domain list Daytona resolves only listed names, so the file server's joins it.
+  const server = mounts ? fileSystemMountHost() : undefined;
   const allowCidrs = [...(network.allowCidrs ?? []), ...fileSystemCidrs];
+  const allowDomains = network.allowDomains ?? [];
+  if (server && allowDomains.length > 0 && WEB_PORTS.has(server.port))
+    throw new ClientError(
+      `A Daytona sandbox with network.allowDomains cannot mount a workspace on port ${server.port}: Daytona ends the TLS of ports 80 and 443 itself. Remove allowDomains, or have the operator serve mounts on another port (FILE_SYSTEM_MOUNT_ADDRESS)`,
+    );
 
   return {
     blockAll: true,
     ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
+    ...(allowDomains.length > 0
+      ? {
+          allowDomains:
+            server && !server.ip
+              ? [...allowDomains, server.host]
+              : allowDomains,
+        }
+      : {}),
   };
 }
 
