@@ -64,7 +64,10 @@ const originalFetch = globalThis.fetch;
 const sockets: AgentSocket[] = [];
 
 function limits(timeoutMs: number): GatewayLimits {
-  return { runStartTimeoutMs: timeoutMs } as unknown as GatewayLimits;
+  return {
+    backpressureBytes: 1024 * 1024,
+    runStartTimeoutMs: timeoutMs,
+  } as unknown as GatewayLimits;
 }
 
 function json(status: number, body: unknown): Response {
@@ -90,6 +93,7 @@ function makeSocket(): { socket: AgentSocket; frames: Frame[] } {
       return text.length;
     },
     close: (): void => {},
+    getBufferedAmount: (): number => 0,
   } as unknown as AgentSocket;
   sockets.push(socket);
 

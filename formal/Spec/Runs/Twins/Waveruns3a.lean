@@ -216,7 +216,7 @@ def encodeWithinLimit (call : Json) : Prog Json := do
   let limit := match field info "max_payload" with
     | .num value => value.mantissa.toNat
     | _ => 1024 * 1024
-  if encoded.length + 1024 <= limit then
+  if encoded.length <= limit then
     return bytesJson encoded
   let kept := keptFields.filterMap fun key =>
     if isStringJson (field data key) then some (key, field data key) else none
@@ -266,15 +266,12 @@ def publish (call : Json) : Prog Json := do
             Prog.setState "self.streamReady" promiseTag
             let _ ← Prog.effect "ensureResponseStream" [connection]
           Prog.setState "self.isStreamReady" (.bool true)
-        let hdrs ← Prog.effect "natsHeaders"
         let sequence := nat (Twin.field self "sequence") + 1
         Prog.setState "self.sequence" (toJson sequence)
-        let eventId := text (field (Twin.field self "headers") "eventId")
-        let _ ← Prog.effect "hdrs.set" ["Nats-Msg-Id", toJson s!"{eventId}:{sequence}"]
         let safe ← Prog.effect "this.redactPayload" [data]
         let encoded ← Prog.effect "this.encodeWithinLimit" [connection, safe]
         let _ ← Prog.effect "connection.publish"
-          [Twin.field self "subject", encoded, Json.mkObj [("headers", hdrs)]]
+          [Twin.field self "subject", encoded]
         return Twin.undefinedJson)
       (fun _ => pure Twin.undefinedJson)
   | _ => return Twin.undefinedJson
