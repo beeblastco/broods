@@ -8,7 +8,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import * as esbuild from "esbuild";
+import type { BuildOptions } from "esbuild";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,11 +19,15 @@ await mock.module("server-only", () => ({}));
 delete process.env.BROODS_SESSION_SIGNING_KEY;
 const authkit = await import("@workos-inc/authkit-nextjs");
 const { POST } = await import("../app/api/mcp/bundle/route");
+// After the route, which sets the program esbuild starts.
+const esbuild = await import("esbuild");
 
 type AuthResult = Awaited<ReturnType<typeof authkit.withAuth>>;
 
 const SESSION_MODULE = "@/app/lib/selfHostSession";
 const SOURCE = "console.log(1);";
+const TOO_COMPLEX =
+  "MCP server is too complex to build here, simplify the code or deploy it with broods deploy";
 
 beforeEach(() => signInAs("user_1"));
 
@@ -152,7 +156,7 @@ const x = process.argv[2];`;
     let running = 0;
     let most = 0;
     spyOn(esbuild, "build").mockImplementation((async (
-      options: esbuild.BuildOptions,
+      options: BuildOptions,
     ) => {
       running += 1;
       most = Math.max(most, running);
@@ -196,7 +200,7 @@ const x = process.argv[2];`;
       await realStop();
     });
     spyOn(esbuild, "build")
-      .mockImplementation(((options: esbuild.BuildOptions) => {
+      .mockImplementation(((options: BuildOptions) => {
         order.push("next build");
 
         return realBuild(options);
@@ -222,20 +226,55 @@ const x = process.argv[2];`;
       error: "MCP server took too long to build",
     });
     expect((await second).status).toBe(200);
-    expect(order).toEqual(["slow build", "stop", "next build"]);
+    expect(order).toEqual(["slow build", "stop", "next build", "stop"]);
   });
 
   test("starts a fresh bundler after it stops working", async () => {
-    const stop = spyOn(esbuild, "stop");
     spyOn(esbuild, "build").mockRejectedValueOnce(
       new Error("The service is no longer running"),
     );
+    const answer = await post(SOURCE);
 
-    expect((await post(SOURCE)).status).toBe(422);
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect((await post("const x: = 1;")).status).toBe(422);
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(answer.status).toBe(422);
+    expect(await answer.json()).toEqual({ error: TOO_COMPLEX });
     expect((await post(SOURCE)).status).toBe(200);
+  });
+
+  // Only Linux enforces the limits, which the image and CI run on.
+  test.if(process.platform === "linux").each([
+    ["nests deep", `x=${"-+".repeat(16_000)}y`],
+    ["writes much", `${"{".repeat(2500)}x()${"}".repeat(2500)}`],
+    [
+      "repeats a long line in every error",
+      `const x = /${"a".repeat(16_000)}/;\n${"x=1;".repeat(4000)}`,
+    ],
+    [
+      "bundles one file many times",
+      Array.from(
+        { length: 480 },
+        (_, i) => `require("@modelcontextprotocol/server/ext/events?${i}");`,
+      ).join(""),
+    ],
+  ])(
+    "refuses source that %s, then builds the next",
+    async (_name, source) => {
+      const before = process.memoryUsage().rss;
+      const answer = await post(source);
+
+      expect(answer.status).toBe(422);
+      expect((await answer.text()).length).toBeLessThan(64 * 1024);
+      expect(process.memoryUsage().rss - before).toBeLessThan(150 * 1024 ** 2);
+      expect((await post(SOURCE)).status).toBe(200);
+    },
+    20_000,
+  );
+
+  test("reports ten errors at most", async () => {
+    const response = await post("let a;".repeat(50));
+    const { error } = (await response.json()) as { error: string };
+
+    expect(response.status).toBe(422);
+    expect(error.split("; ")).toHaveLength(10);
   });
 
   test("needs a signed-in user, hosted or self-hosted", async () => {

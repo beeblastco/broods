@@ -1,15 +1,16 @@
 // Same esbuild flags as the CLI's deploy bundle. AuthKit's proxy gates this path.
+import { limitEsbuild } from "@/app/lib/limitEsbuild";
 import { MCP_BUNDLE_PACKAGES } from "@/app/lib/mcpBundlePackages";
 import { currentSession, selfHosted } from "@/app/lib/selfHostSession";
 import { withAuth } from "@workos-inc/authkit-nextjs";
 import type { BuildFailure, Plugin } from "esbuild";
-import { build, stop } from "esbuild";
 import { builtinModules } from "node:module";
 
 const BUILD_TIMEOUT_MS = 10_000;
 // Running and waiting, over all users.
 const MAX_BUILDS = 5;
 const MAX_SOURCE_BYTES = 32 * 1024;
+const MAX_REPORTED_ERRORS = 10;
 // JSON escapes one source byte into six at most.
 const MAX_BODY_BYTES = 6 * MAX_SOURCE_BYTES + 1024;
 const ALLOWED_PACKAGES = new Set(MCP_BUNDLE_PACKAGES);
@@ -19,8 +20,12 @@ const SOURCE_NAMESPACE = "source";
 // How esbuild names the submitted source in its metafile and messages.
 const SOURCE_INPUT = `${SOURCE_NAMESPACE}:${SOURCE_FILE}`;
 const TIMED_OUT = new Error("MCP server took too long to build");
+const TOO_COMPLEX =
+  "MCP server is too complex to build here, simplify the code or deploy it with broods deploy";
 const TOO_LARGE = `sourceCode must be at most ${MAX_SOURCE_BYTES} bytes, deploy a larger server with broods deploy`;
 const IMPORT_RULE = `hosted MCP source may import ${[...ALLOWED_PACKAGES].join(", ")} and node builtins`;
+
+limitEsbuild(process.cwd());
 
 // Users with a build running or waiting. Builds run one at a time, in order.
 const building = new Set<string>();
@@ -133,6 +138,8 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 async function bundle(sourceCode: string): Promise<Response> {
+  // Lazy: esbuild reads the path of its program once, on load.
+  const { build, stop } = await import("esbuild");
   const timeout = Promise.withResolvers<never>();
   const timer = setTimeout(timeout.reject, BUILD_TIMEOUT_MS, TIMED_OUT);
   try {
@@ -169,23 +176,23 @@ async function bundle(sourceCode: string): Promise<Response> {
 
     return Response.json({ bundle: result.outputFiles[0]!.text });
   } catch (error) {
-    // The next build starts on a fresh esbuild process.
-    if (!isBuildFailure(error)) await stop();
     if (error === TIMED_OUT) {
       return Response.json({ error: TIMED_OUT.message }, { status: 504 });
     }
+    if (!isBuildFailure(error)) {
+      console.error("MCP bundler stopped", error);
+
+      return Response.json({ error: TOO_COMPLEX }, { status: 422 });
+    }
     // Messages located outside the submitted source can carry server paths.
-    const details = isBuildFailure(error)
-      ? error.errors
-          .flatMap((entry) =>
-            entry.location?.file === SOURCE_INPUT
-              ? [
-                  `${entry.location.line}:${entry.location.column} ${entry.text}`,
-                ]
-              : [],
-          )
-          .join("; ")
-      : "";
+    const details = error.errors
+      .flatMap((entry) =>
+        entry.location?.file === SOURCE_INPUT
+          ? [`${entry.location.line}:${entry.location.column} ${entry.text}`]
+          : [],
+      )
+      .slice(0, MAX_REPORTED_ERRORS)
+      .join("; ");
 
     return Response.json(
       {
@@ -197,6 +204,8 @@ async function bundle(sourceCode: string): Promise<Response> {
     );
   } finally {
     clearTimeout(timer);
+    // The limits count per process, so each build gets a fresh one.
+    await stop();
   }
 }
 
