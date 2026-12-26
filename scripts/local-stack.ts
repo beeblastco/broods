@@ -108,6 +108,7 @@ interface PerfStep {
 
 const repoRoot = resolve(import.meta.dir, "..");
 const dashboardDir = join(repoRoot, "apps", "dashboard");
+const CONVEX_RUN = join(import.meta.dir, "local-verify", "convex-run.ts");
 const command = process.argv[2];
 const flags = new Set(process.argv.slice(3));
 
@@ -188,7 +189,7 @@ function convex(args: readonly string[]): void {
     console.error(`no local stack for this worktree (${currentInstanceId()})`);
     process.exit(1);
   }
-  const result = tryConvexCli(state, args);
+  const result = tryConvexCli(state, ["bunx", "convex", ...args]);
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.ok ? 0 : 1;
@@ -765,9 +766,9 @@ function runConvexCli(
 
 function tryConvexCli(
   state: InstanceState,
-  args: readonly string[],
+  [program = "", ...args]: readonly string[],
 ): { ok: boolean; output: string; stdout: string; stderr: string } {
-  const result = spawnSync("bunx", ["convex", ...args], {
+  const result = spawnSync(program, args, {
     cwd: join(repoRoot, "packages", "convex"),
     encoding: "utf8",
     env: convexCliEnv(state),
@@ -784,9 +785,9 @@ function tryConvexCli(
 /** `tryConvexCli` without blocking, so a server the case runs in process can answer the backend. */
 async function tryConvexCliAsync(
   state: InstanceState,
-  args: readonly string[],
+  command: readonly string[],
 ): Promise<{ ok: boolean; output: string }> {
-  const child = Bun.spawn(["bunx", "convex", ...args], {
+  const child = Bun.spawn([...command], {
     cwd: join(repoRoot, "packages", "convex"),
     env: convexCliEnv(state),
     stdout: "pipe",
@@ -1128,6 +1129,13 @@ async function createAccount(
   return body.secret;
 }
 
+// The command behind a verify case's `convex <args>`: the CLI, except that `run` skips its startup.
+function verifyCommand([command = "", ...args]: readonly string[]): string[] {
+  return command === "run"
+    ? ["bun", CONVEX_RUN, ...args]
+    : ["bunx", "convex", command, ...args];
+}
+
 function verifyContext(
   state: InstanceState,
   accountSecret: string,
@@ -1145,8 +1153,8 @@ function verifyContext(
     accountSecret: accountSecret,
     client: new BroodsClient({ apiKey: accountSecret, baseUrl: edgeUrl }),
     configPlaneUrl: `http://127.0.0.1:${ports(state).convexSite}`,
-    convex: (args) => tryConvexCli(state, args),
-    convexAsync: (args) => tryConvexCliAsync(state, args),
+    convex: (args) => tryConvexCli(state, verifyCommand(args)),
+    convexAsync: (args) => tryConvexCliAsync(state, verifyCommand(args)),
     coreLogPath: join(instanceDir(state.instanceId), "logs", "core.log"),
     edgeUrl: edgeUrl,
     measure: measure,
