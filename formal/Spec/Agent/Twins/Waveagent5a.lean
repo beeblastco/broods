@@ -123,13 +123,6 @@ def toolOutputErrorText (call : Json) : Prog Json := do
     return value
   return undef
 
-/-- `steeringModelMessages`: system events are dropped before media is rehydrated. -/
-def steeringModelMessages (call : Json) : Prog Json := do
-  let events := (items (Twin.callArg call 0)).filter fun event =>
-    (asString (field event "role")) != some "system"
-  let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [.arr events.toArray]
-  Prog.effect "rehydrateStoredMedia" [stripped, Twin.callArg call 1, Twin.callArg call 2]
-
 /-! ## `log.ts` -/
 
 private def setOf (value : Json) : Bool :=
@@ -528,7 +521,6 @@ private def harness (name : String) : String :=
 def twins : List Spec.Twin :=
   [Twin.traced (harness "policy.ts#formatPolicyInputPreview") formatPolicyInputPreview,
    Twin.traced (harness "harness.ts#toolOutputErrorText") toolOutputErrorText,
-   Twin.traced (harness "harness.ts#steeringModelMessages") steeringModelMessages,
    Twin.traced "apps/core/src/shared/log.ts#entryName" entryName,
    Twin.traced "apps/core/src/shared/log.ts#collectSecretValues" collectSecretValues,
    Twin.traced "apps/core/src/shared/log.ts#redactSerialized" redactSerialized,

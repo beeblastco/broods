@@ -118,18 +118,6 @@ def toolResultIdsOf (call : Json) : Prog Json := do
         !undeliveredOutputs.contains (text (field (field part "output") "type"))
     then mapGet reads (field part "toolCallId") else none)
 
-/-- `sanitizeAssistantMessage` -/
-def sanitizeAssistantMessage (call : Json) : Prog Json := do
-  let message := Twin.callArg call 0
-  let retains := isTrue (Twin.callArg call 1)
-  if isString (field message "content") then return message
-  let content ← filterEffect (fun part => do
-    let kept ← Prog.effect "isPersistedAssistantContentPart" [part]
-    return isTrue kept && (retains || !isStr (field part "type") "reasoning"))
-    (items (field message "content"))
-  let content ← Prog.effect "withStorableToolResults" [message, arr content]
-  return if (items content).isEmpty then Json.null else setKey message "content" content
-
 /-- `safeStringify`. A value the recorder could not carry is outside the model. -/
 def safeStringify (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
@@ -142,18 +130,6 @@ private def latestCompactionThen (call : Json) (offset : Nat) : Prog Json := do
   if index == toJson (-1 : Int) then return entries
   let at_ := (index.getNat?).toOption.getD 0
   return arr ((items entries).drop (at_ + offset))
-
-/-- `toStoredConversationEvent` -/
-def toStoredConversationEvent (call : Json) : Prog Json := do
-  let message := Twin.callArg call 0
-  if message == Json.null then return Json.null
-  let metadata := Twin.callArg call 2
-  let model := Twin.callArg call 3
-  return Json.mkObj
-    ([("version", toJson (1 : Nat)), ("sourceEventId", Twin.callArg call 1)] ++
-      (if isUndef metadata then [] else [("metadata", metadata)]) ++
-      (if isUndef model then [] else [("model", model)]) ++
-      [("message", message)])
 
 /-- `Session.channelLabel` -/
 def channelLabel (call : Json) : Prog Json := do
@@ -791,8 +767,6 @@ def normalizeUpdatePolicyInput (call : Json) : Prog Json := do
       describe ++ document ++
       optKey (!isUndef (field input "status")) "status" (field input "status"))
 
-private def isNull (value : Json) : Bool := value == Json.null
-
 private def withoutKeys (value : Json) (keys : List String) : Json :=
   let entries : List (String × Json) :=
     (value.getObj?.toOption.map (·.toList)).getD []
@@ -1227,36 +1201,6 @@ def takeParentMessages (call : Json) : Prog Json := do
     parentMessageState call queued queued.length []
     return arr messages
 
-private def noReplyNote : String :=
-  "No reply from your parent: it ended its turn or stopped waiting on you. Carry on with your best judgment and say what you assumed. A late reply still arrives as a later message."
-
-private def noTurnsLeftNote : String :=
-  "No reply from your parent, and this run has no message turns left, so you cannot message your parent again. Finish now with your best judgment and say what you assumed."
-
-/-- `SubagentCoordinator.wakeChild`. A failure is logged, and the log's message is an effect. Not registered:
-it re-reads the module map `unanswered` after its awaits, and a recording holds only the value at entry. -/
-def wakeChild (call : Json) : Prog Json := do
-  if Twin.abortedRead call 0 then return undef
-  let question := Twin.callArg call 0
-  let unanswered := Twin.moduleValue call "unanswered"
-  Prog.catchFail
-    (do
-      let address ← Prog.effect "childAddress" [question]
-      let child ← Prog.effect "this.resolveAddress" [address]
-      let charged ← Prog.effect "this.parentSession.claimMessageTurn" [toJson (40 : Nat)]
-      if mapGet unanswered (field question "conversationKey") != some (field question "eventId") then
-        if isTrue charged then
-          let _ ← Prog.effect "this.parentSession.releaseMessageTurn"
-        return undef
-      let resumed ← Prog.effect "this.resumeChild"
-        [child, toJson (if isTrue charged then noReplyNote else noTurnsLeftNote), charged]
-      if isStr (field resumed "outcome") "owner" then
-        let _ ← Prog.effect "this.detachTask" [field (field resumed "task") "taskId", toJson false]
-      return undef)
-    (fun error => do
-      let _ ← Prog.effect "toErrorMessage" [error]
-      return undef)
-
 /-- `SubagentCoordinator.resumeParentWith` -/
 def resumeParentWith (call : Json) : Prog Json := do
   let message := Twin.callArg call 0
@@ -1304,11 +1248,9 @@ private def voidTwin (source : String) : Twin :=
 def twins : List Spec.Twin :=
   [ plain (stored "withoutUnresolvedToolCalls") withoutUnresolvedToolCalls
   , plain (stored "Session.toolResultIdsOf") toolResultIdsOf
-  , plain (stored "sanitizeAssistantMessage") sanitizeAssistantMessage
   , plain "apps/core/src/harness/hook-runner.ts#safeStringify" safeStringify
   , plain (stored "entriesSinceLatestCompactionSummary") (latestCompactionThen · 0)
   , plain (stored "projectActiveConversationEntries") (latestCompactionThen · 1)
-  , plain (stored "toStoredConversationEvent") toStoredConversationEvent
   , plain (stored "Session.channelLabel") channelLabel
   , plain (stored "Session.enableDefaultHarness") enableDefaultHarness
   , plain (stored "Session.assertRecentOwner") assertRecentOwner
