@@ -76,7 +76,7 @@ private def createTeamsChannel (call : Json) : Prog Json := do
   let logger ← childLogger "teams"
   let tenant := if get options "appType" == .str "MultiTenant" then undef
     else get options "appTenantId"
-  let _ ← Prog.effect "new TeamsAdapter" [Json.mkObj (
+  let _ ← Prog.effect "new BroodsTeamsAdapter" [Json.mkObj (
     picked options ["apiUrl", "appId", "appPassword", "appType", "userName"] ++
     [("logger", logger)] ++ (if missing tenant then [] else [("appTenantId", tenant)]))]
   return channelObject "teams"

@@ -2,10 +2,6 @@ import Spec.Twin
 import Spec.Config.Twins.Js
 import Spec.Access.Twins.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign4/hosted4a.tsv`.
--/
-
 namespace Spec.Hosted.Wavehosted4a
 
 open Lean Spec
@@ -423,7 +419,7 @@ private def callMcpToolResult (call : Json) : Prog Json := do
     .fail error
   | .pending => Prog.unsupported "withClient never settled"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   let harness := "apps/core/src/harness/"
   [Twin.traced "packages/convex/model/mcp.ts#normalizeMcpInput" normalizeMcpInput,

@@ -82,7 +82,7 @@ flowchart LR
 Teach your coding tool to build Broods agents:
 
 ```bash
-npx skills add https://github.com/beeblastco/broods/tree/main/packages/broods/skills/broods
+npx skills add beeblastco/broods/packages/broods#main
 ```
 
 Or start in your own terminal (Bun 1.2+ or Node 22.15+):
