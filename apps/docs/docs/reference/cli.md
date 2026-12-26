@@ -418,6 +418,18 @@ Prints the stage's recent runs, newest first, with the trace id `broods trace` t
 broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
 ```
 
+## dreams
+
+An agent with [`dreaming: true`](../guides/memory-and-sessions.md#dreaming) rereads its new chats every night and corrects its memory. Takes the agent's name or id. Needs a `broods login` token.
+
+```bash
+broods dreams list <agent> [--json]
+broods dreams start <agent> [--json]
+broods dreams undo <agent> [--json]
+```
+
+`list` prints what each night read, changed and cost, newest first. `start` dreams now, on the agent's own model key. `undo` puts the memory back as it was before the newest dream.
+
 ## workspace
 
 Creates, reads and deletes workspaces and their files. `<workspace>` is its id or its name. See [Workspaces](../guides/workspaces.md).
@@ -660,7 +672,7 @@ Serves the account config plane to a coding agent over MCP on stdio. Start it fr
 claude mcp add broods -- broods mcp
 ```
 
-Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. The others are `list-machines`, `set-machine-agents`, `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
+Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. The others are `list-machines`, `set-machine-agents`, `list-cron-runs`, `dreams`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
 With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys`, `create-stage` and `add-sandbox`. `create-project` makes the project with its Development stage. A name already in use returns that project. `create-stage` needs the project to exist. `add-sandbox` does what `broods sandbox add` does.
 

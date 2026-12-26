@@ -288,7 +288,7 @@ interface StoredConversationEvent extends StoredEventBase {
   message: ModelMessage;
 }
 
-interface StoredConversationEntry {
+export interface StoredConversationEntry {
   createdAt: string;
   event: StoredConversationEvent;
 }
@@ -375,7 +375,7 @@ export class Session {
   readonly #userCredential: string | undefined;
   // Set for good once a steer from anyone but the run's requester joins it.
   #startedByUnknown: boolean;
-  private readonly agentConfig: AgentConfig;
+  readonly agentConfig: AgentConfig;
   private readonly persist: boolean;
   private messageSequence = 0;
   private lastSystemCursor: string | null = null;
@@ -1146,6 +1146,27 @@ export class Session {
   /** Records that tool call `toolCallId` handed the model the async tool result `resultId`. */
   recordToolResultRead(toolCallId: string, resultId: string): void {
     this.toolResultReads.set(toolCallId, resultId);
+  }
+
+  /** What a dream reads of this chat: its rows after `since`, and the folder its saves go to. */
+  async dreamSource(since: string): Promise<{
+    entries: StoredConversationEntry[];
+    workspace: ResolvedWorkspace | undefined;
+  }> {
+    const { workspaces } = await this.ensureResolvedRuntime();
+    const workspace = workspaces.find(
+      ({ config, sandbox }) =>
+        sandbox &&
+        config.storage.provider !== "disk" &&
+        workspaceMemoryHarnessEnabled(config),
+    );
+
+    return {
+      entries: workspace
+        ? await this.loadConversationEntries({ afterCreatedAt: since })
+        : [],
+      workspace: workspace,
+    };
   }
 
   /** The agent's own secret values, which every log line and span of its runs drops. */

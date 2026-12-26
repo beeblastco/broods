@@ -3,7 +3,7 @@
 The deliverable for [#58](https://github.com/beeblastco/broods/issues/58): two skill bundles that let an agent operate the broods platform itself. Both use the Agent Skills format the platform already parses, a `SKILL.md` with `name` and `description` frontmatter plus optional scripts staged executable in the sandbox.
 
 - `broods/` is account scope. Give it to Claude Code or a development agent working with a developer. It covers onboarding and sign-in, creating a broods project, defining and deploying agents with the CLI, and integrating deployed agents into application code with the SDK. It points at the docs for information instead of restating routes, and ships an onboard script that installs the CLI and walks the user through browser login.
-- `maintain/` is agent scope. Give it to a deployed agent running on broods infra. It covers self-check across health, current config, system prompt, skills, and schedules, plus self-scheduling, self-configuration, sandbox lifecycle, and the dreaming loop.
+- `maintain/` is agent scope. Give it to a deployed agent running on broods infra. It covers self-check across health, current config, system prompt, skills, and schedules, plus self-scheduling, self-configuration and sandbox lifecycle. Learning from past chats is not a skill: set `dreaming: true` on the agent.
 
 To deploy one, copy the folder into a `broods/` project dir and register it with `defineSkill`. `resolveContainedResourcePath` needs the bundle inside the project dir, so this folder is the source of truth and the project copy is vendored. The `broods/` bundle is also vendored at `packages/broods/skills/broods/`, which the CLI inlines and installs into user repos on `broods dev`/`init` (agent-marker repos only, at `.agents/skills/broods/`). Nothing checks any of the copies for drift yet.
 
@@ -27,15 +27,3 @@ Each of these is prose in a `SKILL.md` today. An agent that ignores it meets no 
 
 - Sandbox images: `applyChannelRecord` copies `sandboxImages` onto the runtime config, and provisioning rejects anything outside it, as an allow-list rather than a default (see #74).
 - A self-handle tool in `apps/core/src/harness/tools/`, exposing a deployed agent to itself for self-update and self-configuration. It does the role exchange server-side, so a raw token never reaches the model loop, and it takes the agent id from the run context the way `schedule.tool.ts` already does, which turns two of the three prose rules above into code. The agent-scope counterpart to the MCP server: MCP serves agents outside the platform, a built-in tool serves the one inside it, because only the built-in tool knows which agent is calling.
-- Dreaming as a documented preset rather than new infrastructure. The operator sets it up once:
-
-```ts
-defineCron({
-  name: "dream",
-  agent: myAgent,
-  scheduleExpression: "cron(0 3 * * ? *)",
-  input: "Dream: run the dreaming loop from the maintain skill.",
-});
-```
-
-The fired run reads `maintain/references/dreaming.md`: review the window, extract one lesson, patch its instructions or its `skills.allowed` list, log the diff.

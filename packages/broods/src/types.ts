@@ -110,6 +110,24 @@ export interface CronRun {
   completedAt?: string;
 }
 
+/** One night of an agent with `dreaming` on: the chats it read and what it changed in memory. */
+export interface Dream {
+  dreamId: string;
+  agentId: string;
+  status: "running" | "completed" | "failed";
+  startedAt: string;
+  finishedAt?: string;
+  chatsRead: number;
+  changes: Array<{
+    kind: "learned" | "fixed" | "merged" | "removed";
+    note: string;
+  }>;
+  costUsd?: number;
+  error?: string;
+  undoneAt?: string;
+  canUndo: boolean;
+}
+
 export interface Sandbox {
   sandboxId: string;
   name: string;

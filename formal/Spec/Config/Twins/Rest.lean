@@ -196,7 +196,7 @@ def assembleNested (extra agent model tools : Json) : Json :=
   let acc := ["provider", "sandboxes", "workspaces", "session", "hooks", "channels"].foldl copyTruthy acc
   let acc := copyPruned acc "tools" tools
   let acc := ["mcp", "denyTools", "skills", "subagent", "scheduler", "browser", "policies"].foldl copyTruthy acc
-  copyBool (copyBool acc "publicAccess") "allowRunOverrides"
+  ["publicAccess", "allowRunOverrides", "dreaming"].foldl copyBool acc
 
 /-- `toNestedAgentConfig`. -/
 def toNested (flat : Json) : Out :=
@@ -219,7 +219,7 @@ def collectExtra (nested agent model tools : Json) : Json :=
   let extra := branches.foldl (fun acc branch => setOpt acc branch (field? nested branch)) extra
   let boolean (acc : Json) (key : String) : Json :=
     if isBool (get nested key) then set acc key (get nested key) else acc
-  boolean (boolean extra "publicAccess") "allowRunOverrides"
+  ["publicAccess", "allowRunOverrides", "dreaming"].foldl boolean extra
 
 /-- `REMOVED_BRANCH_HINTS`, in its order. -/
 def removedBranchHints : List (String × String) :=

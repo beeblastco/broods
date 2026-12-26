@@ -4,6 +4,7 @@ import { PageLink } from "@/app/components/EmptyState";
 import { DetailRows } from "@/app/components/DetailSections";
 import { CopyButton } from "@/app/components/CopyButton";
 import { ChannelsSection } from "@/app/components/side-panel/ChannelsSection";
+import { DreamingSection } from "@/app/components/side-panel/DreamingSection";
 import {
   CodeSetLock,
   CodeSetRow,
@@ -56,7 +57,13 @@ export type StageDeployment = {
 
 export type AgentProvider = AccountModelProviderName;
 
-type SaveSection = "name" | "model" | "reasoning" | "access" | "tools";
+type SaveSection =
+  | "name"
+  | "model"
+  | "reasoning"
+  | "access"
+  | "dreaming"
+  | "tools";
 
 const providerOptions: Array<{ value: AgentProvider; label: string }> =
   ACCOUNT_MODEL_PROVIDER_NAMES.map((name) => ({
@@ -104,6 +111,7 @@ export function DetailsTab({
   onUpdateChannelConfig,
   onUpdateModelReasoning,
   onUpdatePublicAccess,
+  onUpdateDreaming,
   onUpdateBrowser,
 }: {
   agentConfig: Doc<"agentConfigs"> | null | undefined;
@@ -138,6 +146,7 @@ export function DetailsTab({
     effort?: string;
   }) => Promise<void>;
   onUpdatePublicAccess?: (enabled: boolean) => Promise<void>;
+  onUpdateDreaming?: (enabled: boolean) => Promise<void>;
   onUpdateBrowser?: (enabled: boolean) => Promise<void>;
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
@@ -710,6 +719,22 @@ export function DetailsTab({
           </div>
         )}
       </div>
+
+      {agentConfig && onUpdateDreaming && (
+        <>
+          <Separator />
+          <DreamingSection
+            configId={agentConfig._id}
+            enabled={agentConfig.extraConfig?.dreaming === true}
+            hasWorkspace={
+              (agentConfig.extraConfig?.workspaces?.length ?? 0) > 0
+            }
+            locked={locked}
+            onToggle={(next) => save("dreaming", onUpdateDreaming(next))}
+          />
+          {saveErrorFor("dreaming")}
+        </>
+      )}
 
       {agentConfig && onUpdateToolConfig && (
         <>

@@ -30,7 +30,7 @@ import {
   traceSteps,
   type TraceStep,
 } from "./observability-read.ts";
-import type { Cron, CronRun, Skill } from "./types.ts";
+import type { Cron, CronRun, Dream, Skill } from "./types.ts";
 import type {
   Connection,
   ConnectionCode,
@@ -1129,6 +1129,34 @@ export class BroodsAccountClient {
     );
 
     return result?.runs ?? [];
+  }
+
+  /** An agent's last 30 dreams, newest first. */
+  async listDreams(agentId: string): Promise<Dream[]> {
+    const result = await this.request<{ dreams: Dream[] }>(
+      "GET",
+      `/v1/agents/${encodeURIComponent(agentId)}/dreams`,
+    );
+
+    return result?.dreams ?? [];
+  }
+
+  /** Dream now instead of tonight. False when no chat is new or a dream is already running. */
+  async startDream(agentId: string): Promise<boolean> {
+    const path = `/v1/agents/${encodeURIComponent(agentId)}/dreams`;
+    const result = await this.request<{ started: boolean }>("POST", path, {});
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Agent not found");
+
+    return result.started;
+  }
+
+  /** Put the memory back as it was before a dream. Files changed since then stay as they are. */
+  async undoDream(agentId: string, dreamId: string): Promise<void> {
+    const path = `/v1/agents/${encodeURIComponent(agentId)}/dreams/${encodeURIComponent(dreamId)}/undo`;
+    const result = await this.request<{ undone: boolean }>("POST", path, {});
+    if (!result)
+      throw new BroodsAccountApiError("POST", path, 404, "Dream not found");
   }
 
   async listWorkspaces(): Promise<AccountWorkspace[]> {

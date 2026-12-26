@@ -712,7 +712,8 @@ private def routers : List Json :=
      rule "/v1/audit(?:/verify)?" ["GET"], rule "/v1/usage" ["GET"],
      rule "/v1/audit/sink" ["GET", "PUT", "DELETE"],
      rule s!"/v1/(?:skills|mcp|hooks|workspaces|sandboxes|machines|policies|roles|channels|crons)(?:/{segment})?",
-     rule s!"/v1/workspaces/{segment}/files", rule s!"/v1/crons/{segment}/runs"],
+     rule s!"/v1/workspaces/{segment}/files", rule s!"/v1/crons/{segment}/runs",
+     rule s!"/v1/agents/{segment}/dreams", rule s!"/v1/agents/{segment}/dreams/{segment}/undo"],
    router "secret-webhooks" "core" "none"
     [rule s!"/v1/webhooks/{segment}(?:/dev/{segment})?/pancake",
      rule "/v1/webhooks/.*[^/]" ["GET"]] true,

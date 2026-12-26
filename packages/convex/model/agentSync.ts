@@ -24,6 +24,7 @@ import { applyTidyLayout } from "./canvasLayout";
 import { refreshAccountChannelEndpoints } from "./channelEndpoints";
 import { redactConfigSecrets } from "./configValues";
 import { deleteCron } from "./cronSchedules";
+import { deleteDream, dreamsOfAgent } from "./dreamRecords";
 import { loadMcpServersByNode } from "./mcp";
 import { stableJson } from "./objects";
 
@@ -147,6 +148,8 @@ export async function deleteAgentRow(
   for (const endpoint of endpoints) {
     if (endpoint.agentId === agent._id) await ctx.db.delete(endpoint._id);
   }
+  for (const dream of await dreamsOfAgent(ctx, agent))
+    await deleteDream(ctx, dream._id);
   await ctx.db.delete(agent._id);
   await ctx.scheduler.runAfter(0, internal.runtime.deleteAgentRuntimeData, {
     accountId: agent.accountId,
@@ -288,6 +291,7 @@ export async function pushEncryptedConfigToAgentRow(
     encryptedConfig: encrypted.ciphertext,
     encryptionIv: encrypted.iv,
     encryptionTag: encrypted.tag,
+    dreaming: resolved.dreaming === true,
     updatedAt: Date.now(),
   });
   // The refresh decrypts every deployed agent, so a sync that calls it per agent is quadratic.

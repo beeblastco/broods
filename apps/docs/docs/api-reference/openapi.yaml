@@ -2434,6 +2434,120 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /v1/agents/{agentId}/dreams:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Agents]
+      summary: List an agent's dreams
+      description: What each night of an agent with `dreaming` on read, changed and cost, newest first. The last 30.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The dreams
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dreams:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Dream"
+        "404":
+          description: Agent not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [Agents]
+      summary: Dream now
+      description: Starts what the agent does each night, on its own model key, whether or not `dreaming` is on. Read the result with the list.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: "`started` is false when no chat is new or a dream is already running."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  started: { type: boolean }
+        "402":
+          description: The account has used up its plan's monthly budget
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Agent not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: The account is past its runs per minute
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The runtime is not reachable, or runs as many dreams as it can. Try again in a few minutes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/agents/{agentId}/dreams/{dreamId}/undo:
+    post:
+      tags: [Agents]
+      summary: Undo the newest dream
+      description: Puts back every memory file the dream changed, except one that changed again since.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: agentId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: dreamId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Undone
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  undone: { type: boolean }
+        "404":
+          description: Agent or dream not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Already undone, still running, or not the newest dream that changed memory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The runtime is not reachable. Try again in a few minutes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
   /v1/agents/{agentId}/channels/{channelType}/directory:
     get:
       tags:
@@ -6031,6 +6145,36 @@ components:
         lastError:
           type: string
 
+    Dream:
+      type: object
+      description: One night of an agent with `dreaming` on.
+      properties:
+        dreamId: { type: string }
+        agentId: { type: string }
+        status:
+          type: string
+          enum: [running, completed, failed]
+        startedAt: { type: string }
+        finishedAt: { type: string }
+        chatsRead: { type: integer }
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [learned, fixed, merged, removed]
+              note:
+                type: string
+                description: One sentence on what changed.
+        costUsd:
+          type: number
+          description: Model cost at public rates. Absent when the model's price is unknown.
+        error: { type: string }
+        undoneAt: { type: string }
+        canUndo: { type: boolean }
+
     CronRun:
       type: object
       description: One recorded execution of a cron job.
@@ -6223,6 +6367,9 @@ components:
         allowRunOverrides:
           type: boolean
           description: "Let a runtime-key caller send `system` messages and `model` overrides on a run. Off by default: the runtime key is embeddable, so without this a request carrying either is refused with HTTP 403 (code run_overrides_disabled). Account keys are unaffected."
+        dreaming:
+          type: boolean
+          description: "Reread the agent's new chats every night and correct its workspace memory, on the agent's own model key. Off by default."
         sandboxes:
           type: array
           items: { type: string }

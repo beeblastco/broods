@@ -58,6 +58,7 @@ const RUNTIME_CONFIG_KEYS = [
   "policies",
   "publicAccess",
   "allowRunOverrides",
+  "dreaming",
 ] as const;
 const AGENT_HARNESS_STARTUP_TIMEOUT_LIMIT = 10 * 60 * 1_000;
 // Input tokens; above every model context window shipped today.
@@ -886,6 +887,7 @@ export const AGENT_CONFIG = z.looseObject({
   policies: z.nullish(nonEmptyStrings),
   publicAccess: optionalBoolean,
   allowRunOverrides: optionalBoolean,
+  dreaming: optionalBoolean,
 });
 
 const OPTIONAL_MODEL = z.nullish(MODEL);

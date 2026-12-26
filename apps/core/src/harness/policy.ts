@@ -45,6 +45,18 @@ import { COMPUTER_TOOL_NAME } from "./tools/computer.tool.ts";
 import { MEMORY_DIR, memorySlug } from "./tools/memory.tool.ts";
 import type { SandboxStandIn } from "./tools/sandbox-stand-in.ts";
 
+const CALLER_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "channelId",
+  "cronManagedBy",
+  "cronName",
+  "principal",
+  "threadId",
+  "trigger",
+  "userId",
+  "userName",
+  "userRoles",
+]);
+
 // httpPolicyClient has no timeout, and a hung OPA would stall every gated tool call.
 const OPA_EVALUATE_TIMEOUT_MS = 3000;
 
@@ -619,6 +631,27 @@ export function policyInputForTool(
   }
 
   return { action: "tool.call", ...base };
+}
+
+/** Whether a policy denies writes by who is asking, which a dream over old chats cannot tell. */
+export async function deniesWritesByCaller(
+  accountId: string,
+  policyIds: string[],
+): Promise<boolean> {
+  const documents = await loadPolicyDocuments(accountId, policyIds);
+
+  return documents.some(
+    ({ mode, rules }) =>
+      mode === "enforce" &&
+      rules.some(
+        ({ actions, conditions, effect }) =>
+          effect === "deny" &&
+          (actions.includes("workspace.write") || actions.includes("*")) &&
+          conditions?.some(({ attribute }) =>
+            CALLER_ATTRIBUTES.has(attribute.split(".")[0]!),
+          ),
+      ),
+  );
 }
 
 function enforcingMode(documents: PolicyDocument[]): PolicyMode {

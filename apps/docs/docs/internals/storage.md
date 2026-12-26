@@ -170,6 +170,35 @@ flowchart LR
   Load --> Prompt["system prompt<br/>memory index block"]
 ```
 
+[Dreaming](../guides/memory-and-sessions.md#dreaming) rewrites the same files at night, over the S3 API:
+
+```mermaid
+sequenceDiagram
+  participant C as Convex agent/dreams.ts
+  participant D as core harness/dream.ts
+  participant M as agent's model
+  participant S3 as memory/
+
+  C->>D: POST /v1/dreams, one per agent with dreaming on
+  D->>C: begin: which chats are new
+  D->>C: read each chat, resolve its folder as its run does
+  loop each memory folder
+    D->>S3: read every memory
+    D->>M: readers take notes when the chats are too long for one call
+    D->>M: one writer returns the edits as JSON
+    D->>C: saveFiles: the undo copies
+    D->>S3: write files changed by nobody meanwhile, then the index
+  end
+  D->>C: finish: changes and tokens
+```
+
+- The model has no tools here. It returns edits and core applies them, only to names inside `memory/`.
+- One writer per folder in a dream, because two writers lose each other's facts. Two agents on one workspace each dream over it, and the check before each write keeps the newer file.
+- A memory is removed only when every save of the same dream landed, since a merge moves its facts into one of them.
+- Core runs two dreams at once and answers `503` to the rest. The nightly sweep asks again every two minutes for 12 hours.
+- `begin` reads the agent's rows in `taskUsage`, so a chat counts as new when a run in it finished. A subagent's chat is left out: it may act for one user of its parent, and its key does not say which. So is a scheduled job with `context: "inherited"`, which answers from another conversation.
+- `dreamFiles` holds the undo copies of the newest dream only. A row still `running` after an hour is marked failed by the next `begin`, and the next night covers the same chats. After three failed dreams that used tokens, those chats are given up.
+
 ## Skills
 
 Skills live in the skills bucket under `<accountId>/<skill-name>`, named by the `SKILL.md` frontmatter, not the upload folder.

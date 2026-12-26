@@ -96,4 +96,5 @@ export const agentExtraConfigColumn = v.object({
   policies: v.optional(v.union(v.array(v.string()), v.null())),
   publicAccess: v.optional(v.boolean()),
   allowRunOverrides: v.optional(v.boolean()),
+  dreaming: v.optional(v.boolean()),
 }) as Column<StoredAgentConfig>;
