@@ -3,7 +3,11 @@
 
 import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
-import { assumeScopedS3Credentials, type S3Access } from "./aws";
+import {
+  assumeScopedS3Credentials,
+  type AssumedCredentials,
+  type S3Access,
+} from "./aws";
 import {
   copyS3Object,
   deleteS3Object,
@@ -39,14 +43,14 @@ export interface WorkspaceFsRef {
   accountId: string;
   workspaceId: string;
   storage?: WorkspaceStorageConfig;
-  r2Credentials?: S3Access["credentials"];
+  r2Credentials?: AssumedCredentials;
   externalId?: string;
 }
 
 interface WorkspaceFsTarget {
   bucket: string;
   prefix: string;
-  access?: S3Access;
+  access: S3Access;
 }
 
 export async function deleteWorkspacePath(
@@ -185,7 +189,7 @@ export async function renameWorkspacePath(
     moves.map(({ to }) => to),
     target.access,
   );
-  // Moving a folder up into its own parent can copy onto a key still to be read: keep the order.
+  // Moving a folder up can overwrite an unread file. One at a time is repeatable, not safe.
   const sources = new Set(moves.map(({ from }) => from));
   const overlaps = moves.some(({ to }) => sources.has(to));
   await forEachS3(
@@ -294,7 +298,11 @@ async function resolveTarget(ref: WorkspaceFsRef): Promise<WorkspaceFsTarget> {
   if (!storage?.bucket) {
     const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
 
-    return { bucket: filesystemBucketName(), prefix: `${namespace}/` };
+    return {
+      bucket: filesystemBucketName(),
+      prefix: `${namespace}/`,
+      access: { credentials: "platform" },
+    };
   }
   const auth = workspaceStorageOwnAuth(storage);
   if (!auth) throw new Error("Workspace storage has no credentials of its own");

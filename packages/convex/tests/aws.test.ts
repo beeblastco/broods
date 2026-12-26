@@ -1,6 +1,6 @@
 import { STSClient } from "@aws-sdk/client-sts";
 import { afterEach, expect, test, vi } from "vitest";
-import { s3Client } from "../model/aws";
+import { s3Client, type S3Access } from "../model/aws";
 
 const CREDENTIALS = {
   accessKeyId: "key",
@@ -9,6 +9,7 @@ const CREDENTIALS = {
 };
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
@@ -29,28 +30,41 @@ test("one access reuses its client and another access never gets it", async () =
   expect(await s3Client({ ...access, region: "eu-west-1" })).not.toBe(client);
 });
 
-test("our own role's client is dropped when its credentials near expiry", async () => {
+test("calls for our own bucket share a client only through one access", async () => {
+  stubPlatform();
+  const operation: S3Access = { credentials: "platform" };
+
+  expect(await s3Client(operation)).toBe(await s3Client(operation));
+  expect(await s3Client({ credentials: "platform" })).not.toBe(
+    await s3Client(operation),
+  );
+  expect(await s3Client()).not.toBe(await s3Client());
+});
+
+test("one client renews our role's credentials as they expire", async () => {
+  stubPlatform();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  let assumed = 0;
+  vi.spyOn(STSClient.prototype, "send").mockImplementation(async () => ({
+    Credentials: {
+      AccessKeyId: `key-${(assumed += 1)}`,
+      SecretAccessKey: "secret",
+      SessionToken: "session",
+      Expiration: new Date(Date.now() + 3600_000),
+    },
+  }));
+  const client = await s3Client();
+  const keyId = async (): Promise<string> =>
+    (await client.config.credentials()).accessKeyId;
+
+  expect([await keyId(), await keyId()]).toEqual(["key-1", "key-1"]);
+  vi.setSystemTime(Date.now() + 3590_000);
+  expect(await keyId()).toBe("key-2");
+});
+
+function stubPlatform(): void {
   vi.stubEnv("AWS_REGION", "eu-west-1");
   vi.stubEnv("CONVEX_AWS_ROLE_ARN", "arn:aws:iam::1:role/test");
   vi.stubEnv("AWS_ACCESS_KEY_ID", "bootstrap");
   vi.stubEnv("AWS_SECRET_ACCESS_KEY", "bootstrap");
-  const lifetimes = [30_000, 3600_000];
-  const assume = vi
-    .spyOn(STSClient.prototype, "send")
-    .mockImplementation(async () => ({
-      Credentials: {
-        AccessKeyId: `key-${lifetimes.length}`,
-        SecretAccessKey: "secret",
-        SessionToken: "session",
-        Expiration: new Date(Date.now() + lifetimes.shift()!),
-      },
-    }));
-
-  const expiring = await s3Client();
-  const fresh = await s3Client();
-
-  expect(fresh).not.toBe(expiring);
-  expect((await fresh.config.credentials()).accessKeyId).toBe("key-1");
-  expect(await s3Client()).toBe(fresh);
-  expect(assume).toHaveBeenCalledTimes(2);
-});
+}
