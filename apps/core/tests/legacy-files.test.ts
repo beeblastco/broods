@@ -4,10 +4,13 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { byeolDisk } from "@broods/convex/model/byeol";
 import { deleteAccountRuntimeData } from "../src/accounts/cleanup.ts";
+import { createIncomingEventRouter } from "../src/harness/integrations.ts";
 import { byeolDiskToken } from "../src/harness/sandbox/byeol-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
+import * as log from "../src/shared/log.ts";
 import type { WorkspaceStorageConfig } from "../src/shared/domain/workspace-config.ts";
 import {
   deleteLegacyFiles,
@@ -22,40 +25,32 @@ import {
   setStorageForTests,
 } from "../src/shared/storage.ts";
 import {
+  isolatedWorkspaceNamespace,
   resolveAgentRuntime,
   workspaceNamespace,
   type WorkspaceIsolationScope,
 } from "../src/shared/workspaces.ts";
 import { type FakeByeol, startFakeByeol } from "./helpers/byeol.ts";
 import { listObjectsPage } from "./helpers/fake-byeol.ts";
+import { coreRequest } from "./helpers/http.ts";
 
 const BASE = `fs-${"a".repeat(40)}`;
 const CHAT = `${BASE}/threads/fs-${"b".repeat(40)}`;
+const ISSUE = "gh:owner/repo:issue:7";
 const savedEnv = { ...process.env };
 let byeol: FakeByeol;
 let objects: Set<string>;
+// How many deletes S3 refuses before it takes one.
+let refusals: number;
 
-// A bucket by S3's own rule: a prefix matches any key that starts with it.
 beforeEach((): void => {
   byeol = startFakeByeol();
   process.env.LEGACY_WORKSPACE_BUCKET = "platform-files";
   process.env.LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID = "key";
   process.env.LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY = "secret";
   objects = new Set();
-  spyOn(S3Client.prototype, "send").mockImplementation(
-    async (command: object) => {
-      if (command instanceof ListObjectsV2Command)
-        return listObjectsPage(
-          [...objects, ...byeol.bucket.keys()],
-          command.input,
-        );
-      if (command instanceof DeleteObjectsCommand)
-        for (const { Key: key = "" } of command.input.Delete?.Objects ?? [])
-          objects.delete(key);
-
-      return {};
-    },
-  );
+  refusals = 0;
+  spyOn(S3Client.prototype, "send").mockImplementation(answerS3);
 });
 
 afterEach((): void => {
@@ -102,34 +97,7 @@ test.each([
 });
 
 test("an account delete takes the old objects of its managed workspaces, the trash included", async () => {
-  const record = (workspaceId: string, bucket?: string): object => ({
-    workspaceId: workspaceId,
-    config: {
-      storage: { provider: "s3", ...(bucket ? { bucket: bucket } : {}) },
-    },
-  });
-  const none = async (): Promise<number> => 0;
-  setStorageForTests({
-    workspaceConfigs: {
-      list: async (_accountId: string, deleted?: boolean) =>
-        deleted ? [record("trashed")] : [record("live"), record("own", "acme")],
-      removeAllForAccount: none,
-    },
-    sandboxConfigs: { list: async () => [], removeAllForAccount: none },
-  } as never);
-  spyOn(runtime, "query").mockResolvedValue({
-    page: [],
-    cursor: null,
-    isDone: true,
-  } as never);
-  spyOn(runtime, "mutate").mockResolvedValue({
-    conversationsDeleted: 0,
-    processedEventsDeleted: 0,
-    asyncAgentResultDeleted: 0,
-    asyncToolResultDeleted: 0,
-    sandboxReservationDeleted: 0,
-    totalDeleted: 0,
-  } as never);
+  accountToDelete([record("live"), record("own", "acme")], [record("trashed")]);
   const key = (accountId: string, workspaceId: string): string =>
     `${workspaceNamespace(accountId, workspaceId)}/file.txt`;
   const kept = [key("acct_1", "own"), key("acct_2", "live")];
@@ -139,6 +107,120 @@ test("an account delete takes the old objects of its managed workspaces, the tra
   await deleteAccountRuntimeData({ accountId: "acct_1" } as never);
 
   expect([...objects]).toEqual(kept);
+});
+
+test("a disk that a late call makes during an account delete takes no old file in, and goes too", async () => {
+  accountToDelete([record("live")], []);
+  const folder = `${workspaceNamespace("acct_1", "live")}/threads/fs-${"b".repeat(40)}`;
+  byeol.bucket.set(`${folder}/secret.txt`, new Uint8Array(3));
+  await startLegacyImport();
+  let taken: number | undefined;
+  const lateCall = async (): Promise<void> => {
+    if (taken !== undefined) return;
+    taken = -1;
+    const disk = await byeolDisk(folder);
+    await disk.create();
+    taken = byeol.disks.get(disk.id)?.size;
+  };
+  // Between the two deletes, whichever comes first.
+  spyOn(S3Client.prototype, "send").mockImplementation(
+    async (command: object): Promise<object> => {
+      if (byeol.requests.includes("GET /v1/disks")) await lateCall();
+      const answer = await answerS3(command);
+      if (command instanceof DeleteObjectsCommand) await lateCall();
+
+      return answer;
+    },
+  );
+
+  await deleteAccountRuntimeData({ accountId: "acct_1" } as never);
+
+  expect(taken).toBe(0);
+  expect(byeol.disks.size).toBe(0);
+});
+
+test.each([0, 2])(
+  "a closed issue's old files are gone before its disk, also when S3 refuses %i times",
+  async (failures) => {
+    spyOn(Bun, "sleep").mockResolvedValue();
+    refusals = failures;
+    const left: number[] = [];
+    const closing = closeIssue();
+    objects.add(`${closing.namespace}/old.md`);
+    byeol.before = (method): undefined => {
+      if (method === "DELETE") left.push(objects.size);
+    };
+
+    await closing.run();
+
+    expect(left).toEqual([0]);
+    expect(objects.size).toBe(0);
+  },
+);
+
+test("a closed issue whose old files cannot be deleted keeps its disk as it was, and the next close ends both", async () => {
+  spyOn(Bun, "sleep").mockResolvedValue();
+  const errors = spyOn(log, "logError").mockImplementation((): void => {});
+  await startLegacyImport();
+  const closing = closeIssue();
+  byeol.bucket.set(`${closing.namespace}/plan.md`, bytes("old"));
+  const disk = await byeolDisk(closing.namespace);
+  await disk.create();
+  byeol.disks.get(disk.id)?.set("plan.md", bytes("edited"));
+
+  refusals = Infinity;
+  await closing.run();
+  expect(errors.mock.calls.map(([, data]) => data?.namespace)).toEqual([
+    closing.namespace,
+  ]);
+  await (await byeolDisk(closing.namespace)).create();
+  expect(byeol.disks.get(disk.id)?.get("plan.md")).toEqual(bytes("edited"));
+
+  refusals = 0;
+  await closing.run();
+  expect(byeol.bucket.size + byeol.disks.size + byeol.trash.size).toBe(0);
+});
+
+test("an account delete that cannot delete an old file fails, keeps every disk and row, and can be repeated", async () => {
+  spyOn(Bun, "sleep").mockResolvedValue();
+  const removed = accountToDelete([record("live"), record("other")], []);
+  for (const id of ["live", "other"]) {
+    const namespace = workspaceNamespace("acct_1", id);
+    await (await byeolDisk(namespace)).create();
+    objects.add(`${namespace}/file.txt`);
+  }
+
+  refusals = Infinity;
+  await expect(
+    deleteAccountRuntimeData({ accountId: "acct_1" } as never),
+  ).rejects.toThrow("S3 is down");
+  expect([byeol.disks.size, removed()]).toEqual([2, 0]);
+
+  refusals = 0;
+  await deleteAccountRuntimeData({ accountId: "acct_1" } as never);
+  expect([byeol.disks.size, objects.size, removed()]).toEqual([0, 0, 2]);
+});
+
+test("without the old bucket's setting a cleanup fails and deletes no old file, and with it the next one does", async () => {
+  const errors = spyOn(log, "logError").mockImplementation((): void => {});
+  await startLegacyImport();
+  const closing = closeIssue();
+  objects.add(`${closing.namespace}/old.md`);
+  process.env.FILESYSTEM_BUCKET_NAME = "platform-files";
+  delete process.env.LEGACY_WORKSPACE_BUCKET;
+
+  await expect(deleteLegacyFiles(closing.namespace)).rejects.toThrow(
+    "cannot be opened yet",
+  );
+  await closing.run();
+  expect(objects.size).toBe(1);
+  expect(errors.mock.calls.map(([, data]) => data?.namespace)).toEqual([
+    closing.namespace,
+  ]);
+
+  process.env.LEGACY_WORKSPACE_BUCKET = "platform-files";
+  await closing.run();
+  expect(objects.size).toBe(0);
 });
 
 test("a run opens its private folder's old files on its own disk, and the shared disk holds none", async () => {
@@ -304,4 +386,143 @@ async function openedFiles(
       new TextDecoder().decode(bytes),
     ]),
   );
+}
+
+/** The rows of `acct_1`; answers how many kinds of them are removed. */
+function accountToDelete(live: object[], trashed: object[]): () => number {
+  let kinds = 0;
+  const remove = async (): Promise<number> => ++kinds;
+  setStorageForTests({
+    workspaceConfigs: {
+      list: async (_accountId: string, deleted?: boolean) =>
+        deleted ? trashed : live,
+      removeAllForAccount: remove,
+    },
+    sandboxConfigs: { list: async () => [], removeAllForAccount: remove },
+  } as never);
+  spyOn(runtime, "query").mockResolvedValue({
+    page: [],
+    cursor: null,
+    isDone: true,
+  } as never);
+  spyOn(runtime, "mutate").mockResolvedValue({
+    conversationsDeleted: 0,
+    processedEventsDeleted: 0,
+    asyncAgentResultDeleted: 0,
+    asyncToolResultDeleted: 0,
+    sandboxReservationDeleted: 0,
+    totalDeleted: 0,
+  } as never);
+
+  return (): number => kinds;
+}
+
+// A bucket by S3's own rule: a prefix matches any key that starts with it.
+async function answerS3(command: object): Promise<object> {
+  if (command instanceof ListObjectsV2Command)
+    return listObjectsPage([...objects, ...byeol.bucket.keys()], command.input);
+  if (command instanceof DeleteObjectsCommand) {
+    if (refusals-- > 0) throw new Error("S3 is down");
+    for (const { Key: key = "" } of command.input.Delete?.Objects ?? []) {
+      objects.delete(key);
+      byeol.bucket.delete(key);
+    }
+  }
+
+  return {};
+}
+
+function bytes(text: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(text);
+}
+
+/** A GitHub issue with a folder of its own; `run` closes it and waits for the cleanup. */
+function closeIssue(): { namespace: string; run: () => Promise<void> } {
+  const secret = "issue-secret";
+  const config = {
+    channels: {
+      github: {
+        webhookSecret: secret,
+        appId: "app-1",
+        privateKey: "key",
+        partition: { by: "conversation", alias: "issue" },
+      },
+    },
+    workspaces: [{ name: "notes", workspaceId: "ws_issue", access: "write" }],
+  };
+  setStorageForTests({
+    sandboxConfigs: { list: async () => [] },
+    workspaceConfigs: {
+      getById: async () => ({
+        workspaceId: "ws_issue",
+        config: { isolation: "conversation", storage: { provider: "s3" } },
+      }),
+    },
+  } as never);
+  spyOn(runtime, "query").mockResolvedValue([] as never);
+  const body = JSON.stringify({
+    action: "closed",
+    repository: {
+      full_name: "owner/repo",
+      name: "repo",
+      owner: { login: "owner" },
+    },
+    issue: { number: 7, title: "Bug", body: "Details" },
+    installation: { id: 99 },
+  });
+  const agent = { accountId: "acct_1", agentId: "agent_1", config: config };
+  const pending: Promise<unknown>[] = [];
+  const route = createIncomingEventRouter({
+    accountLoader: async () =>
+      ({ accountId: "acct_1", status: "active", config: {} }) as never,
+    agentLoader: async () => ({ ...agent, status: "active" }) as never,
+    agentLister: async () => [{ ...agent, status: "active" }] as never,
+    deploymentLoader: async () => null,
+    channelRecordLoader: async () => null,
+    waitUntil: (promise): void => {
+      pending.push(Promise.resolve(promise));
+    },
+  });
+
+  return {
+    namespace: isolatedWorkspaceNamespace(
+      workspaceNamespace("acct_1", "ws_issue"),
+      "conversation",
+      {
+        channelName: "github",
+        channelScopeKey: ISSUE,
+        conversationKey: ISSUE,
+        partition: { by: "conversation", alias: "issue" },
+      },
+    ),
+    run: async (): Promise<void> => {
+      const response = await route(
+        coreRequest(
+          "POST",
+          "/v1/webhooks/acct_1/github",
+          {
+            "x-github-event": "issues",
+            "x-github-delivery": "delivery-closed",
+            "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
+          },
+          body,
+        ),
+        {
+          handleDirectRequest: async () => new Response("ok"),
+          handleChannelRequest: async (): Promise<void> => {},
+        },
+      );
+      expect(response.status).toBe(200);
+      await Promise.all(pending);
+    },
+  };
+}
+
+function record(workspaceId: string, bucket?: string): object {
+  return {
+    workspaceId: workspaceId,
+    config: {
+      storage: { provider: "s3", ...(bucket ? { bucket: bucket } : {}) },
+    },
+  };
 }

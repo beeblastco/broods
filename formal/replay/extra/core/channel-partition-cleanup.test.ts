@@ -73,6 +73,8 @@ const { startFakeByeol } =
   await import("../../../../apps/core/tests/helpers/byeol.ts");
 const { workspaceNamespace } =
   await import("../../../../apps/core/src/shared/workspaces.ts");
+const { startLegacyImport } =
+  await import("../../../../apps/core/src/shared/legacy-import.ts");
 
 const SECRET = "partition-secret";
 const BUCKET = "managed-bucket";
@@ -80,6 +82,9 @@ const previousBucket = process.env["FILESYSTEM_BUCKET_NAME"];
 process.env["FILESYSTEM_BUCKET_NAME"] = BUCKET;
 process.env["CONVEX_URL"] ??= "https://convex.test";
 process.env["CONVEX_DEPLOY_KEY"] ??= "prod:test|key";
+// Core starts with this look at the bucket, which holds no files from before Byeol here.
+await startLegacyImport();
+sent.length = 0;
 
 afterEach((): void => {
   sent.length = 0;
@@ -252,7 +257,6 @@ describe("channel partition cleanup", (): void => {
       expect(disk.startsWith(`${base}-`)).toBe(true);
       expect(byeol.requests).toEqual([
         `POST /v1/disks/${disk}/revoke`,
-        `GET /v1/disks/${disk}`,
         `DELETE /v1/disks/${disk}`,
       ]);
       // Purged, not in the trash: an issue that opens again gets an empty disk, not a 409.

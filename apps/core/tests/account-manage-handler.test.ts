@@ -360,7 +360,8 @@ describe("account management HTTP handler", () => {
           },
         },
         workspaceConfigs: {
-          list: async () => [{ workspaceId: "ws_1" }],
+          list: async (_accountId: string, deleted?: boolean) =>
+            deleted ? [] : [{ workspaceId: "ws_1", config: {} }],
         },
       }),
     );

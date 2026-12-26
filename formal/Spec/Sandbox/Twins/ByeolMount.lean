@@ -581,19 +581,33 @@ def legacyNamespace (name : String) : Bool :=
   | [base, one, hash, two, last] => hashed base && folder one hash && folder two last
   | _ => false
 
-/-- `deleteLegacyFiles`: the old objects under one purged namespace, and under nothing else. -/
+private def deleteOldObjects (store : Json) : Prog Json := do
+  let keys ← Prog.effect "platformBucketKeys" [field store "prefix"]
+  let kept (name : String) : List (String × Json) :=
+    if truthy (field store name) then [(name, field store name)] else []
+  Prog.effect "deleteS3Prefix" [field store "bucket", field store "prefix",
+    Json.mkObj ([("credentials", keys)] ++ kept "region" ++ kept "endpoint")]
+
+/-- One try, then one more after each of these pauses. The last failure is thrown. -/
+private def deleteWithTries (store : Json) : List Nat → Prog Json
+  | [] => deleteOldObjects store
+  | delay :: rest => do
+    try deleteOldObjects store
+    catch _ =>
+      let _ ← Prog.effect "Bun.sleep" [toJson delay]
+      deleteWithTries store rest
+
+/-- `deleteLegacyFiles`: the old objects under one namespace, and under nothing else. Without the old
+bucket's setting it refuses while there may be any. -/
 def deleteLegacyFiles (call : Json) : Prog Json := do
+  let _ ← Prog.effect "assertNoOldFiles"
   if !truthy (← Prog.effect "optionalEnv" [.str "LEGACY_WORKSPACE_BUCKET"]) then
     return toJson (0 : Nat)
   let ns := Twin.callArg call 0
   if !legacyNamespace (str ns) then
     return ← Prog.throwError "Error" s!"not a workspace namespace: {ns.compress}"
   let store ← Prog.effect "legacyStore" [ns]
-  let keys ← Prog.effect "platformBucketKeys" [field store "prefix"]
-  let kept (name : String) : List (String × Json) :=
-    if truthy (field store name) then [(name, field store name)] else []
-  Prog.effect "deleteS3Prefix" [field store "bucket", field store "prefix",
-    Json.mkObj ([("credentials", keys)] ++ kept "region" ++ kept "endpoint")]
+  deleteWithTries store [1000, 5000]
 
 /-- This file's twins. -/
 def twins : List Spec.Twin :=

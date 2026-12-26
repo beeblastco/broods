@@ -14,23 +14,32 @@ const LEGACY_NAMESPACE =
   /^fs-[0-9a-f]{40}(?:\/(?!\.{1,2}\/)[^/]+\/fs-[0-9a-f]{40}){0,2}$/;
 
 const ASK_AGAIN_MS = 10_000;
+const DELETE_RETRY_DELAYS_MS = [1_000, 5_000];
 
 /**
- * Deletes what a managed namespace, purged for good, kept in the platform bucket before Byeol, or
- * its disk would import it again. 0 once the cutover is over. Answers the objects deleted.
+ * Deletes what a managed namespace kept in the platform bucket before Byeol, with a few tries.
+ * Call it before the disk is deleted and leave the disk if it throws: a new disk would import what
+ * is left. 0 once the cutover is over. Answers the objects deleted.
  */
 export async function deleteLegacyFiles(namespace: string): Promise<number> {
+  await assertNoOldFiles();
   if (!optionalEnv("LEGACY_WORKSPACE_BUCKET")) return 0;
   if (!LEGACY_NAMESPACE.test(namespace))
     throw new Error(`not a workspace namespace: ${JSON.stringify(namespace)}`);
   const store = legacyStore(namespace);
-  const keys = await platformBucketKeys(store.prefix);
-
-  return await deleteS3Prefix(store.bucket, store.prefix, {
-    credentials: keys,
-    ...(store.region ? { region: store.region } : {}),
-    ...(store.endpoint ? { endpoint: store.endpoint } : {}),
-  });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await deleteS3Prefix(store.bucket, store.prefix, {
+        credentials: await platformBucketKeys(store.prefix),
+        ...(store.region ? { region: store.region } : {}),
+        ...(store.endpoint ? { endpoint: store.endpoint } : {}),
+      });
+    } catch (error) {
+      const delayMs = DELETE_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined) throw error;
+      await Bun.sleep(delayMs);
+    }
+  }
 }
 
 /**

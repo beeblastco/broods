@@ -173,20 +173,19 @@ private def deleteAccountAttachments (call : Json) : Prog Json := do
   Prog.effect "deleteS3Prefix" [bucket, pre]
 private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
   let mut total : JsonNumber := natNum 0
+  -- The managed workspaces' objects from before Byeol go first, the trash's included.
+  let _ ← Prog.effect "getStorage"
+  let trashed ← Prog.effect "getStorage().workspaceConfigs.list" [Twin.callArg call 0, .bool true]
+  for workspace in items (Twin.callArg call 1) ++ items trashed do
+    if !truth (field (field (field workspace "config") "storage") "bucket") then
+      let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
+      match ← Prog.effect "deleteLegacyFiles" [ns] with
+      | .num n => total := numAdd total n
+      | _ => return ← Prog.unsupported "non-numeric deletion count"
   for workspace in items (Twin.callArg call 1) do
     let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
     let deleted ← Prog.effect "destroyByeolWorkspace" [ns]
     match deleted with | .num n => total := numAdd total n | _ => return ← Prog.unsupported "non-numeric deletion count"
-  -- While the old bucket is named, the managed workspaces' objects there go too, the trash's included.
-  if truth (← Prog.effect "optionalEnv" [.str "LEGACY_WORKSPACE_BUCKET"]) then
-    let _ ← Prog.effect "getStorage"
-    let trashed ← Prog.effect "getStorage().workspaceConfigs.list" [Twin.callArg call 0, .bool true]
-    for workspace in items (Twin.callArg call 1) ++ items trashed do
-      if !truth (field (field (field workspace "config") "storage") "bucket") then
-        let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
-        match ← Prog.effect "deleteLegacyFiles" [ns] with
-        | .num n => total := numAdd total n
-        | _ => return ← Prog.unsupported "non-numeric deletion count"
   return .num total
 private def handleMcpServiceRoute (call : Json) : Prog Json := do
   if Twin.callArg call 1 != .str "POST" || Twin.callArg call 2 != .str "/v1/mcp-service/rpc" then return .null
@@ -597,16 +596,13 @@ private def deleteAccountRuntimeData (call : Json) : Prog Json := do
   let workspaces ← Prog.effect "getStorage().workspaceConfigs.list" [account]
   let keys ← Prog.effect "accountReservationKeys" [account]
   let released ← Prog.effect "releaseReservedSandboxes" [account, keys]
-  let results ← settled (← Prog.all
-    [("deleteConvexRuntimeRows", [account]), ("deleteWorkspaceFilesystems", [account, workspaces])])
+  let runtime ← Prog.effect "deleteConvexRuntimeRows" [account]
+  let deleted ← Prog.effect "deleteWorkspaceFilesystems" [account, workspaces]
   let _ ← Prog.effect "getStorage"
   let _ ← settled (← Prog.all
     [("getStorage().sandboxConfigs.removeAllForAccount", [account]), ("getStorage", []),
      ("getStorage().workspaceConfigs.removeAllForAccount", [account])])
-  match results with
-  | [runtime, deleted] =>
-    return obj (entries runtime ++ [("filesystemObjectsDeleted", deleted), ("reservedSandboxesReleased", released)])
-  | _ => Prog.unsupported "unfinished cleanup"
+  return obj (entries runtime ++ [("filesystemObjectsDeleted", deleted), ("reservedSandboxesReleased", released)])
 
 private def deleteAccountResponse (call : Json) : Prog Json := do
   let account := Twin.callArg call 0

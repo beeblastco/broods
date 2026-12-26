@@ -77,6 +77,7 @@ import {
   type ChannelRecord,
 } from "../shared/domain/channel-record.ts";
 import { getHarnessPublicUrl, requireEnv } from "../shared/env.ts";
+import { toErrorMessage } from "../shared/errors.ts";
 import {
   createGoogleChatChannel,
   parseServiceAccountKey,
@@ -1816,6 +1817,21 @@ async function cleanupChannelPartitions(options: {
       options.accountId,
       await accountReservationKeys(options.accountId, namespace),
     );
+    if (!record.config.storage?.bucket)
+      try {
+        deleted += await deleteLegacyFiles(namespace);
+      } catch (error) {
+        logError(
+          "Channel cleanup left a conversation's workspace as it was: its files from before Byeol are not all deleted",
+          {
+            accountId: options.accountId,
+            workspaceId: ref.workspaceId,
+            namespace: namespace,
+            error: toErrorMessage(error),
+          },
+        );
+        continue;
+      }
     // A plain disk's files are objects in the customer's bucket: delete them, then the disk. A
     // purge, as a conversation that opens again gets an empty disk and not one in the trash.
     const disk = await workspaceDisk(record.config.storage, namespace);
@@ -1823,8 +1839,6 @@ async function cleanupChannelPartitions(options: {
       for (const entry of await disk.entries())
         deleted += await disk.remove(entry.path);
     await disk.destroy({ purge: true });
-    if (!record.config.storage?.bucket)
-      deleted += await deleteLegacyFiles(namespace);
   }
 
   logInfo("Channel workspace scoped cleanup completed", {

@@ -27,8 +27,8 @@ private def number (value : Json) : Nat :=
   | _ => 0
 
 /-- `cleanupChannelPartitions`: a conversation-partitioned channel drops each conversation-isolated
-workspace's reserved sandboxes, its files when they are objects in the customer's own bucket, then
-the disk itself for good, with what a managed one had in the platform bucket before Byeol. -/
+workspace's reserved sandboxes, then its files: a managed one's from before Byeol, or the objects in
+the customer's own bucket. The disk goes last, for good, and stays while an old file is left. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let accountId := member options "accountId"
@@ -56,14 +56,18 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
          ("conversationKey", scopedKey), ("partition", partition)]]
     let keys ← Prog.effect "accountReservationKeys" [accountId, isolated]
     let _ ← Prog.effect "releaseReservedSandboxes" [accountId, keys]
+    let own := (member (member config "storage") "bucket").getStr?.toOption.any (!·.isEmpty)
+    if !own then
+      match ← Prog.attempt "deleteLegacyFiles" [isolated] with
+      | .ok gone => deleted := deleted + number gone
+      | .threw _ _ => continue
+      | .pending => return ← Prog.unsupported "the delete never settled"
     let _ ← Prog.effect "workspaceDisk" [member config "storage", isolated]
-    if (member (member config "storage") "bucket").getStr?.toOption.any (!·.isEmpty) then
+    if own then
       for entry in items (← Prog.effect "disk.entries" []) do
         let removed ← Prog.effect "disk.remove" [member entry "path"]
         deleted := deleted + number removed
     let _ ← Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true)]]
-    if !(member (member config "storage") "bucket").getStr?.toOption.any (!·.isEmpty) then
-      deleted := deleted + number (← Prog.effect "deleteLegacyFiles" [isolated])
   return Twin.undefinedJson
 
 /-- `setLogService`: later log lines carry this service name. -/

@@ -65,10 +65,12 @@ export async function deleteAccountRuntimeData(
     account.accountId,
     await accountReservationKeys(account.accountId),
   );
-  const [runtimeDeleted, filesystemObjectsDeleted] = await Promise.all([
-    deleteConvexRuntimeRows(account.accountId),
-    deleteWorkspaceFilesystems(account.accountId, workspaces),
-  ]);
+  const runtimeDeleted = await deleteConvexRuntimeRows(account.accountId);
+  // Last before the rows: it also takes a disk made by a call that was still running.
+  const filesystemObjectsDeleted = await deleteWorkspaceFilesystems(
+    account.accountId,
+    workspaces,
+  );
   await Promise.all([
     getStorage().sandboxConfigs.removeAllForAccount(account.accountId),
     getStorage().workspaceConfigs.removeAllForAccount(account.accountId),
@@ -158,22 +160,22 @@ async function deleteWorkspaceFilesystems(
   accountId: string,
   workspaces: WorkspaceConfigRecord[],
 ): Promise<number> {
-  // Byeol forgets an own bucket's disk; its files stay the customer's, as on a workspace delete.
   let deleted = 0;
+  // Every old object before any disk, or a disk that a late call makes would import them. Those of
+  // the trash too: their disks are in Byeol's already, their old objects are not.
+  for (const workspace of [
+    ...workspaces,
+    ...(await getStorage().workspaceConfigs.list(accountId, true)),
+  ])
+    if (!workspace.config.storage?.bucket)
+      deleted += await deleteLegacyFiles(
+        workspaceNamespace(accountId, workspace.workspaceId),
+      );
+  // Byeol forgets an own bucket's disk; its files stay the customer's, as on a workspace delete.
   for (const workspace of workspaces)
     deleted += await destroyByeolWorkspace(
       workspaceNamespace(accountId, workspace.workspaceId),
     );
-  // Those in the trash too: their disks are in Byeol's already, their old objects are not.
-  if (optionalEnv("LEGACY_WORKSPACE_BUCKET"))
-    for (const workspace of [
-      ...workspaces,
-      ...(await getStorage().workspaceConfigs.list(accountId, true)),
-    ])
-      if (!workspace.config.storage?.bucket)
-        deleted += await deleteLegacyFiles(
-          workspaceNamespace(accountId, workspace.workspaceId),
-        );
 
   return deleted;
 }
