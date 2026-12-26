@@ -474,7 +474,6 @@ it("kills the process and fails only its turn when a Claude Code machine drops t
     const { nativeSession } = await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
       agent: agent,
-      machine: "sandbox:machine",
       sandbox: createBroodsSandbox({
         driver: {
           createSession:

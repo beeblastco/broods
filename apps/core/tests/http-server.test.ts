@@ -504,24 +504,28 @@ describe("createRoute", () => {
           return await new Promise<boolean>(() => {});
         },
       });
-      const response = route(
-        new Request("http://127.0.0.1/v1/runs", {
-          method: "POST",
-          headers: { authorization: SIGNED_IN },
-          // Past the budget of callers without a login, which must not turn the 408 into a 503.
-          body: new ReadableStream<Uint8Array>({
-            start: function (controller): void {
-              controller.enqueue(new Uint8Array(33 * 1024 * 1024));
-            },
+      // Together past the budget of callers without a login, which must not turn a 408 into a 503.
+      const responses = Array.from({ length: 4 }, () =>
+        route(
+          new Request("http://127.0.0.1/v1/runs", {
+            method: "POST",
+            headers: { authorization: SIGNED_IN },
+            body: new ReadableStream<Uint8Array>({
+              start: function (controller): void {
+                controller.enqueue(new Uint8Array(9 * 1024 * 1024));
+              },
+            }),
           }),
-        }),
-        undefined,
+          undefined,
+        ),
       );
       for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
-      expect(checks).toEqual(["/v1/runs"]);
+      expect(checks).toEqual(Array(4).fill("/v1/runs"));
       jest.advanceTimersByTime(60_000);
 
-      expect((await response).status).toBe(408);
+      expect(
+        (await Promise.all(responses)).map(({ status }) => status),
+      ).toEqual([408, 408, 408, 408]);
       expect(calls).toEqual([]);
     } finally {
       jest.useRealTimers();
