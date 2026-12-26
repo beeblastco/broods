@@ -19,9 +19,6 @@ def comparable : Nat → Json → Json
 def stateChange (path : String) (before after : Json) : Prog Unit :=
   if comparable 64 before == comparable 64 after then pure () else Prog.setState path after
 
-def socketTimer : Json :=
-  Json.mkObj [("$opaque", .str "Timeout")]
-
 def socketFields (self : Json) (changes : List (String × Json)) : Prog Unit := do
   for (name, value) in changes do
     stateChange ("self." ++ name) (Twin.field self name) value

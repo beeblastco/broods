@@ -44,10 +44,6 @@ private def promiseRef : Json := Json.mkObj [("$opaque", toJson "Promise")]
 private def objWhen (entries : List (String × Json × Bool)) : Json :=
   Json.mkObj (entries.filterMap fun (key, value, keep) => if keep then some (key, value) else none)
 
-/-- JSON drops a key whose value is `undefined`. -/
-private def present (entries : List (String × Json)) : Json :=
-  Json.mkObj (entries.filter fun entry => !isUndef entry.2)
-
 private def config (call : Json) : Json := Twin.field (Twin.self call) "#config"
 
 private def options (call : Json) : Json := orElse (field (config call) "options") (Json.mkObj [])

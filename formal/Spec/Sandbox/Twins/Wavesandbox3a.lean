@@ -747,7 +747,6 @@ private def workdirDriver : String := sandboxDir ++ "workdir-harness-driver.ts#W
 private def microvmDriver : String := sandboxDir ++ "microvm-harness-driver.ts#MicrovmHarnessSession."
 private def s3 : String := core ++ "shared/s3.ts#"
 private def machineSocket : String := core ++ "shared/machine-socket.ts#"
-private def utils : String := sandboxDir ++ "utils.ts#"
 private def instances : String := core ++ "shared/convex/sandbox-instances.ts#"
 private def snapshots : String := core ++ "shared/convex/sandbox-snapshots.ts#"
 private def store : String := sandboxDir ++ "instance-store.ts#"

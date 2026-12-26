@@ -142,9 +142,6 @@ def resolveAgentRuntime (call : Json) : Prog Json := do
 private def isNullish (value : Json) : Bool :=
   isUndefined value || value == .null
 
-private def orElse (value fallback : Json) : Json :=
-  if isNullish value then fallback else value
-
 private def base64Value (c : Char) : Option Nat :=
   if 'A' ≤ c ∧ c ≤ 'Z' then some (c.toNat - 'A'.toNat)
   else if 'a' ≤ c ∧ c ≤ 'z' then some (c.toNat - 'a'.toNat + 26)
