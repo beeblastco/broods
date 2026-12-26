@@ -1,6 +1,6 @@
 // A real TLS server: the pinned guard opens its own socket, so no fetch stub can stand in.
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import {
   HttpSandboxExecutor,
   type HttpSandboxExecutorSeams,
@@ -30,6 +30,10 @@ const OK_RESPONSE: SandboxExecResponse = {
 };
 
 describe("HttpSandboxExecutor", () => {
+  afterEach((): void => {
+    setSystemTime();
+  });
+
   it("posts the exec request with the bearer token and extra headers, and maps the answer", async () => {
     await withExecServer(OK_RESPONSE, async (endpoint, received) => {
       const executor = new HttpSandboxExecutor(
@@ -111,6 +115,30 @@ describe("HttpSandboxExecutor", () => {
       const executor = new HttpSandboxExecutor(config(endpoint), {
         ...seams(),
         graceMs: 50,
+      });
+
+      await expect(
+        executor.run(run({ timeoutSeconds: 0.1 })),
+      ).rejects.toMatchObject({
+        name: "TimeoutError",
+        message: "timed out",
+      });
+    });
+  });
+
+  it("reports the same timeout when the socket's own timer fires first", async () => {
+    await withExecServer(null, async (endpoint) => {
+      const executor = new HttpSandboxExecutor(config(endpoint), {
+        graceMs: 50,
+        transport: {
+          ...loopbackTransport(),
+          // The deadline is already set, so a later clock leaves the socket a shorter wait.
+          lookup: async (): Promise<{ address: string; family: number }[]> => {
+            setSystemTime(Date.now() + 100);
+
+            return [{ address: "127.0.0.1", family: 4 }];
+          },
+        },
       });
 
       await expect(
