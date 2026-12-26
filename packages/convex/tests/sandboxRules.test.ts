@@ -404,7 +404,7 @@ describe("sandbox config defaults & validation", () => {
           options: { mountAwsS3Buckets: true },
         }),
       ).toThrow(
-        "config.options.mountAwsS3Buckets was removed; workspaces mount through the deployment's Byeol server",
+        "config.options.mountAwsS3Buckets was removed; workspaces mount through the deployment's file server",
       );
   });
 

@@ -1,5 +1,5 @@
 "use node";
-// The deployment's Byeol server is the single source of truth for workspace contents.
+// The deployment's file server is the single source of truth for workspace contents.
 
 import { v } from "convex/values";
 import type { Id } from "../_generated/dataModel";

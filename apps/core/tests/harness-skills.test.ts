@@ -12,7 +12,10 @@ import * as realS3 from "../src/shared/s3.ts";
 import type { WorkspaceRuntimeConfig } from "../src/shared/domain/workspace-config.ts";
 import { getStorage } from "../src/shared/storage.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
-import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
+import {
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "./helpers/file-system.ts";
 
 const ORIGINAL_ENV = { ...process.env };
 const s3Writes: Array<{
@@ -104,11 +107,11 @@ await mock.module("../src/shared/s3.ts", () => ({
   ensureS3DirectoryMarkers: ensureS3DirectoryMarkersMock,
 }));
 
-let byeol: FakeByeol;
+let fileSystem: FakeFileSystem;
 const DISK = "fs-0123456789abcdef0123456789abcdef01234567";
 
 beforeEach(() => {
-  byeol = startFakeByeol();
+  fileSystem = startFakeFileSystem();
   process.env.SKILLS_BUCKET_NAME = "test-skills-bucket";
   s3Writes.length = 0;
   s3Copies.length = 0;
@@ -125,7 +128,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  byeol.stop();
+  fileSystem.stop();
   process.env = { ...ORIGINAL_ENV };
 });
 
@@ -428,7 +431,7 @@ describe("loadConfiguredSkillPrompt", () => {
     );
     // Mirrored into the .agents/skills location for tools that expect it.
     expect(result.prompt.content).toContain("`.agents/skills/script-skill`");
-    const staged = byeol.disks.get(DISK);
+    const staged = fileSystem.disks.get(DISK);
     for (const dir of [".claude/skills", ".agents/skills"]) {
       expect(staged?.get(`${dir}/script-skill/scripts/analyze.py`)).toEqual(
         scriptBytes,
@@ -442,7 +445,7 @@ describe("loadConfiguredSkillPrompt", () => {
   it("re-stages from source on every load, replacing stale staged files", async () => {
     const skillContent = createSkillMarkdown("refresh-skill", "Refresh skill");
     // A stale file from a prior load that is no longer in the source bundle.
-    byeol.disks.set(
+    fileSystem.disks.set(
       DISK,
       new Map([
         [".claude/skills/refresh-skill/old.py", new Uint8Array(10)],
@@ -477,8 +480,12 @@ describe("loadConfiguredSkillPrompt", () => {
 
     // The skill is there at every step: a run may read it while it is staged again.
     const missing: string[] = [];
-    byeol.before = (method, path): undefined => {
-      if (!byeol.disks.get(DISK)?.has(".claude/skills/refresh-skill/SKILL.md"))
+    fileSystem.before = (method, path): undefined => {
+      if (
+        !fileSystem.disks
+          .get(DISK)
+          ?.has(".claude/skills/refresh-skill/SKILL.md")
+      )
         missing.push(`${method} ${path}`);
     };
     const result = await loadConfiguredSkillPrompt(
@@ -489,10 +496,10 @@ describe("loadConfiguredSkillPrompt", () => {
       workspace({ provider: "s3" }),
     );
 
-    byeol.before = undefined;
+    fileSystem.before = undefined;
     expect(missing).toEqual([]);
     expect(result.stagedFiles).toEqual(["SKILL.md"]);
-    expect([...(byeol.disks.get(DISK)?.keys() ?? [])].sort()).toEqual([
+    expect([...(fileSystem.disks.get(DISK)?.keys() ?? [])].sort()).toEqual([
       ".agents/skills/refresh-skill/SKILL.md",
       ".claude/skills/refresh-skill/SKILL.md",
       "keep.md",
@@ -551,10 +558,10 @@ describe("skill staging per workspace storage", () => {
       );
 
       expect(result.stagedFiles).toEqual(["run.sh"]);
-      expect(byeol.plain.get(DISK)).toMatchObject({
+      expect(fileSystem.plain.get(DISK)).toMatchObject({
         plain: { store: "s3://customer-bucket/team" },
       });
-      expect([...(byeol.disks.get(DISK)?.keys() ?? [])].sort()).toEqual([
+      expect([...(fileSystem.disks.get(DISK)?.keys() ?? [])].sort()).toEqual([
         ".agents/skills/run-skill/run.sh",
         ".claude/skills/run-skill/run.sh",
       ]);

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
 import { MAX_TIMEOUT_MS } from "../../cloudflare-worker/src/limits.ts";
 import * as planLimits from "../src/harness/plan-limits.ts";
-import { verifyByeolToken } from "../src/harness/sandbox/byeol-mount.ts";
+import { verifyFileSystemToken } from "../src/harness/sandbox/file-system-mount.ts";
 import * as instanceStore from "../src/harness/sandbox/instance-store.ts";
 import {
   WorkerSandboxExecutor,
@@ -322,9 +322,11 @@ it("reports stored files as a kept sandbox and drops them on release", async ():
 });
 
 it("mounts a workspace's disk through core with a token for that disk that dies with the call", async (): Promise<void> => {
-  process.env.BYEOL_URL = "http://byeol.test:7002";
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
-  process.env.BYEOL_TOKEN_SECRET = "token-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_URL = "http://file-system.test:7002";
+  process.env.FILE_SYSTEM_ADMIN_SECRET =
+    "admin-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_TOKEN_SECRET =
+    "token-secret-0123456789abcdef0123456789";
   process.env.PUBLIC_BASE_URL = "https://api.example.com/";
   try {
     await new WorkerSandboxExecutor(config).run({
@@ -333,24 +335,24 @@ it("mounts a workspace's disk through core with a token for that disk that dies 
       namespace: "fs-0123abcd",
     });
   } finally {
-    delete process.env.BYEOL_URL;
-    delete process.env.BYEOL_ADMIN_SECRET;
-    delete process.env.BYEOL_TOKEN_SECRET;
+    delete process.env.FILE_SYSTEM_URL;
+    delete process.env.FILE_SYSTEM_ADMIN_SECRET;
+    delete process.env.FILE_SYSTEM_TOKEN_SECRET;
     delete process.env.PUBLIC_BASE_URL;
   }
   const exec = calls.find((call): boolean => call.url.endsWith("/exec"));
   const workspace = exec?.body?.workspace as Record<string, string>;
 
   expect(calls[0]?.url).toBe(
-    "http://byeol.test:7002/v1/disks/fs-0123abcd?mode=511",
+    "http://file-system.test:7002/v1/disks/fs-0123abcd?mode=511",
   );
   expect(exec?.body?.cwd).toBe("/workspace/fs-0123abcd");
   expect(workspace).toMatchObject({
     path: "/workspace/fs-0123abcd",
-    url: "https://api.example.com/v1/byeol",
+    url: "https://api.example.com/v1/file-system",
     disk: "fs-0123abcd",
   });
-  const claims = verifyByeolToken(
+  const claims = verifyFileSystemToken(
     "token-secret-0123456789abcdef0123456789",
     workspace.token ?? "",
   );

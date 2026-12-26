@@ -1,28 +1,29 @@
-// Byeol's file API for a worker sandbox, which cannot reach Byeol: a files token opens its disk.
+// The file server's API for a worker sandbox, which cannot reach the file server: a files token
+// opens its disk.
 
 import {
-  ByeolDisk,
-  byeolServer,
-  type ByeolRevocation,
-} from "@broods/convex/model/byeol";
+  FileSystemDisk,
+  fileSystemServer,
+  type FileSystemRevocation,
+} from "@broods/convex/model/file-system";
 import {
-  verifyByeolToken,
-  type ByeolTokenClaims,
-} from "./harness/sandbox/byeol-mount.ts";
+  verifyFileSystemToken,
+  type FileSystemTokenClaims,
+} from "./harness/sandbox/file-system-mount.ts";
 import { optionalEnv } from "./shared/env.ts";
 import { errorResponse, methodNotAllowed } from "./shared/http.ts";
 import { getStorage } from "./shared/storage.ts";
 
-export const BYEOL_FILES_PREFIX = "/v1/byeol";
+export const FILE_SYSTEM_FILES_PREFIX = "/v1/file-system";
 
 const ROUTE =
-  /^\/v1\/byeol\/v1\/disks\/([a-z0-9-]{1,64})\/(file|files|rename)$/;
+  /^\/v1\/file-system\/v1\/disks\/([a-z0-9-]{1,64})\/(file|files|rename)$/;
 const METHODS: Readonly<Record<string, string[]>> = {
   file: ["GET", "HEAD", "PUT", "POST", "PATCH", "DELETE"],
   files: ["GET"],
   rename: ["POST"],
 };
-// The two modes `ByeolDisk.write` and `chmod` send; owner ids stay Byeol's own.
+// The two modes `FileSystemDisk.write` and `chmod` send; owner ids stay the file server's own.
 const FILE_MODES: ReadonlySet<string> = new Set(["438", "511"]);
 // A command makes many file calls; a disabled account loses them within this, well inside a token.
 const ACCOUNT_CHECK_TTL_MS = 15_000;
@@ -30,13 +31,13 @@ const accountChecks = new Map<
   string,
   { active: Promise<boolean>; at: number }
 >();
-// Byeol's own cap on one call's body; past it nothing is forwarded.
-export const BYEOL_BODY_LIMIT_BYTES = 64 * 1024 * 1024;
+// The file server's own cap on one call's body; past it nothing is forwarded.
+export const FILE_SYSTEM_BODY_LIMIT_BYTES = 64 * 1024 * 1024;
 // A revoke reaches the files route within this, far inside a files token's one command.
 const REVOCATION_CHECK_TTL_MS = 5_000;
 const revocations = new Map<
   string,
-  { revoked: Promise<ByeolRevocation | null>; at: number }
+  { revoked: Promise<FileSystemRevocation | null>; at: number }
 >();
 const BODY_TOO_LARGE = "A file write takes up to 64 MiB per call";
 const PASSED_HEADERS = [
@@ -44,7 +45,7 @@ const PASSED_HEADERS = [
   "content-length",
   "content-range",
   "content-type",
-  "x-byeol-version",
+  "x-file-system-version",
 ];
 
 /** What a body cut off by `byteCap` rejects its fetch with. */
@@ -54,12 +55,14 @@ export class BodyTooLargeError extends Error {
   }
 }
 
-export function routesToByeolFiles(pathname: string): boolean {
-  return pathname.startsWith(`${BYEOL_FILES_PREFIX}/`);
+export function routesToFileSystemFiles(pathname: string): boolean {
+  return pathname.startsWith(`${FILE_SYSTEM_FILES_PREFIX}/`);
 }
 
-/** Forwards one file call to Byeol when the bearer is a live files token for that disk. */
-export async function handleByeolFilesRequest(
+/**
+ * Forwards one file call to the file server when the bearer is a live files token for that disk.
+ */
+export async function handleFileSystemFilesRequest(
   request: Request,
 ): Promise<Response> {
   const url = new URL(request.url);
@@ -85,7 +88,9 @@ export async function handleByeolFilesRequest(
     (claims.sub !== undefined && (revoked.subs ?? []).includes(claims.sub))
   )
     return errorResponse(401, "the disk token was revoked");
-  if (Number(request.headers.get("content-length")) > BYEOL_BODY_LIMIT_BYTES)
+  if (
+    Number(request.headers.get("content-length")) > FILE_SYSTEM_BODY_LIMIT_BYTES
+  )
     return errorResponse(413, BODY_TOO_LARGE);
   const query = new URLSearchParams();
   const path = url.searchParams.get("path");
@@ -100,7 +105,7 @@ export async function handleByeolFilesRequest(
     const value = url.searchParams.get(name);
     if (value !== null) query.set(name, value);
   }
-  const server = byeolServer();
+  const server = fileSystemServer();
   const range = request.headers.get("range");
   const contentType = request.headers.get("content-type");
   const upstream = await fetch(
@@ -113,7 +118,11 @@ export async function handleByeolFilesRequest(
         ...(contentType ? { "Content-Type": contentType } : {}),
       },
       ...(request.body
-        ? { body: request.body.pipeThrough(byteCap(BYEOL_BODY_LIMIT_BYTES)) }
+        ? {
+            body: request.body.pipeThrough(
+              byteCap(FILE_SYSTEM_BODY_LIMIT_BYTES),
+            ),
+          }
         : {}),
     },
   ).catch((error: unknown): Response => {
@@ -134,10 +143,13 @@ export async function handleByeolFilesRequest(
 }
 
 // While an operator rotates the secret, a running command's token is signed with the previous one.
-function mintedClaims(token: string): ByeolTokenClaims | null {
-  for (const name of ["BYEOL_TOKEN_SECRET", "BYEOL_TOKEN_SECRET_PREVIOUS"]) {
+function mintedClaims(token: string): FileSystemTokenClaims | null {
+  for (const name of [
+    "FILE_SYSTEM_TOKEN_SECRET",
+    "FILE_SYSTEM_TOKEN_SECRET_PREVIOUS",
+  ]) {
     const secret = optionalEnv(name);
-    const claims = secret ? verifyByeolToken(secret, token) : null;
+    const claims = secret ? verifyFileSystemToken(secret, token) : null;
     if (claims) return claims;
   }
 
@@ -176,13 +188,13 @@ export function byteCap(max: number): TransformStream<Uint8Array, Uint8Array> {
 }
 
 // Cached a few seconds: a command makes many file calls on one disk.
-function diskRevocation(disk: string): Promise<ByeolRevocation | null> {
+function diskRevocation(disk: string): Promise<FileSystemRevocation | null> {
   const now = Date.now();
   for (const [id, check] of revocations)
     if (now - check.at > REVOCATION_CHECK_TTL_MS) revocations.delete(id);
   const known = revocations.get(disk);
   if (known) return known.revoked;
-  const revoked = new ByeolDisk(byeolServer(), disk).revocation();
+  const revoked = new FileSystemDisk(fileSystemServer(), disk).revocation();
   revocations.set(disk, { revoked: revoked, at: now });
   // A failed lookup is not kept: the next call asks again.
   revoked.catch((): void => {

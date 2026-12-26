@@ -1,7 +1,7 @@
 import {
   AUTOMATIC_CHECKPOINT_PREFIX,
   RESERVED_CHECKPOINT_NAME,
-} from "@broods/convex/model/byeol";
+} from "@broods/convex/model/file-system";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import { workspaceCheckpointTool } from "../../shared/domain/workspace-config.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";

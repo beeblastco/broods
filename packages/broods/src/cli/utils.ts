@@ -37,7 +37,7 @@ const VALUE_OPTIONS = new Set([
   "--agents",
   "--allow-apps",
   "--base-url",
-  "--byeol",
+  "--file-system",
   "--cwd",
   "--dashboard-url",
   "--deny-apps",

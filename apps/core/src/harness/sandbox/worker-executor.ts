@@ -7,9 +7,12 @@ import type { WorkerWorkspace } from "../../../../cloudflare-worker/src/contract
 import type { SandboxExecResponse } from "../../shared/domain/sandbox-config.ts";
 import { getHarnessPublicUrl } from "../../shared/env.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
-import { BYEOL_FILES_PREFIX } from "../../byeol-files.ts";
+import { FILE_SYSTEM_FILES_PREFIX } from "../../file-system-files.ts";
 import { recordUsage } from "../plan-limits.ts";
-import { byeolDiskToken, revokeSandboxTokens } from "./byeol-mount.ts";
+import {
+  fileSystemDiskToken,
+  revokeSandboxTokens,
+} from "./file-system-mount.ts";
 import { getSandboxExternalId } from "./instance-store.ts";
 import {
   callPlatformWorker,
@@ -216,7 +219,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
     const account = this.#config.controlPlane?.accountId;
     if (!account)
       throw new Error("A worker sandbox's workspace needs the run's account");
-    const { disk, token } = await byeolDiskToken(
+    const { disk, token } = await fileSystemDiskToken(
       this.#config.storage,
       request.namespace,
       Math.ceil((timeoutMs + WORKER_OVERHEAD_MS) / 1000),
@@ -226,7 +229,7 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
 
     return {
       path: path,
-      url: `${baseUrl}${BYEOL_FILES_PREFIX}`,
+      url: `${baseUrl}${FILE_SYSTEM_FILES_PREFIX}`,
       disk: disk,
       token: token,
     };

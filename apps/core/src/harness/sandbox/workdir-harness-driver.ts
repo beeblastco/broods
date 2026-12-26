@@ -15,7 +15,7 @@ import type {
 import type { Sandbox } from "@mv37/workdir";
 import { createSandboxExecutor } from "./index.ts";
 import { optionalEnv } from "../../shared/env.ts";
-import { inSandbox } from "./byeol-session.ts";
+import { inSandbox } from "./file-system-session.ts";
 import {
   HARNESS_FILE_MAX_BYTES,
   HarnessShellProcess,

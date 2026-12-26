@@ -57,19 +57,19 @@ const CONVEX_IMAGE =
   "ghcr.io/convex/convex-backend@sha256:b756b06641d15a55b5ec0692897ce5ad3715ddccfd02e1e213621e9e764255c8";
 // Keep equal to the cluster's Traefik.
 const TRAEFIK_IMAGE = "traefik:v3.7.12";
-// The S3 store own-bucket and cutover cases use, the one Byeol's own tests pin.
+// The S3 store own-bucket and cutover cases use, the one the file server's own tests pin.
 const MINIO_IMAGE =
   "chainguard/minio@sha256:8f5871e8b468f4495c6c25abd7823e8b41dd8e74eb3c6befc0447a22bcb24ad5";
 const MINIO_KEYS = { id: "broods-local", secret: "broods-local-secret" };
-// Where managed workspaces kept their files before Byeol, for the cutover import.
+// Where managed workspaces kept their files before the file system, for the cutover import.
 const LEGACY_BUCKET = "broods-legacy";
 const SKILLS_BUCKET = "broods-skills";
 const HEALTH_TIMEOUT_MS = 60_000;
 const STATE_ROOT = join(homedir(), ".broods-local");
 interface InstancePorts {
   minio: number;
-  byeolAdmin: number;
-  byeolMount: number;
+  fileSystemAdmin: number;
+  fileSystemMount: number;
   convexApi: number;
   convexSite: number;
   core: number;
@@ -86,8 +86,8 @@ interface InstanceSecrets {
   accountConfigEncryption: string;
   adminAccount: string;
   /** Filled in on an older stack. */
-  byeolAdmin?: string;
-  byeolToken?: string;
+  fileSystemAdmin?: string;
+  fileSystemToken?: string;
   /** PKCS#1 PEM the fake GitHub App signs its JWTs with; filled in on an older stack. */
   githubAppKey?: string;
   githubWebhook?: string;
@@ -100,9 +100,9 @@ interface InstanceSecrets {
 
 interface InstanceState {
   adminKey?: string;
-  /** The `byeol` binary this stack serves workspaces with, and its size and mtime. */
-  byeolBin?: string;
-  byeolBuild?: string;
+  /** The `file-system` binary this stack serves workspaces with, and its size and mtime. */
+  fileSystemBin?: string;
+  fileSystemBuild?: string;
   convexSourceHash?: string;
   deploymentEnvHash?: string;
   instanceId: string;
@@ -110,7 +110,12 @@ interface InstanceState {
   perf?: boolean;
   /** The dashboard serves the production build, not next dev. */
   dashboardProduction?: boolean;
-  pids: { byeol?: number; core?: number; dashboard?: number; gateway?: number };
+  pids: {
+    fileSystem?: number;
+    core?: number;
+    dashboard?: number;
+    gateway?: number;
+  };
   portBase: number;
   secrets: InstanceSecrets;
 }
@@ -133,9 +138,9 @@ const dashboardDir = join(repoRoot, "apps", "dashboard");
 const command = process.argv[2];
 const flags = new Set(process.argv.slice(3));
 const USAGE =
-  "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--reset-byeol|--key|--record]";
+  "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--reset-file-system|--key|--record]";
 const COMMAND_FLAGS: Record<string, string[]> = {
-  up: ["--fresh", "--perf", "--dashboard", "--reset-byeol"],
+  up: ["--fresh", "--perf", "--dashboard", "--reset-file-system"],
   down: ["--purge"],
   status: ["--key"],
   verify: [],
@@ -163,7 +168,7 @@ switch (command) {
       flags.has("--fresh"),
       flags.has("--perf"),
       flags.has("--dashboard"),
-      flags.has("--reset-byeol"),
+      flags.has("--reset-file-system"),
     );
     break;
   case "down":
@@ -202,7 +207,7 @@ async function down(purge: boolean): Promise<void> {
     stopProcess(state.pids.dashboard, "dashboard"),
     stopProcess(state.pids.gateway, "gateway"),
     stopProcess(state.pids.core, "core"),
-    stopProcess(state.pids.byeol, "byeol"),
+    stopProcess(state.pids.fileSystem, "file-system"),
   ]);
   state.pids = {};
   saveState(state);
@@ -281,7 +286,7 @@ async function status(printKey: boolean): Promise<void> {
     `dashboard ${processState(state.pids.dashboard)} (:${ports(state).dashboard})`,
   );
   console.log(
-    `byeol     ${processState(state.pids.byeol)} (:${ports(state).byeolMount} mounts, :${ports(state).byeolAdmin} admin)`,
+    `file-system     ${processState(state.pids.fileSystem)} (:${ports(state).fileSystemMount} mounts, :${ports(state).fileSystemAdmin} admin)`,
   );
 
   const health = await probeHttp(
@@ -309,45 +314,45 @@ async function up(
   fresh: boolean,
   perfMode: boolean,
   withDashboard: boolean,
-  resetByeol: boolean,
+  resetFileSystem: boolean,
 ): Promise<void> {
   const startedAt = Date.now();
   const perf: PerfStep[] = [];
   if (fresh) {
     await down(true);
   }
-  const byeolBin = process.env.BYEOL_BIN ?? Bun.which("byeol");
-  if (!byeolBin) {
+  const fileSystemBin = process.env.FILE_SYSTEM_BIN ?? Bun.which("file-system");
+  if (!fileSystemBin) {
     console.error(
-      "local:up needs Byeol, the workspace file server: set BYEOL_BIN to a byeol binary or put one on PATH (cargo build --release in beeblastco/byeol)",
+      "local:up needs the workspace file server: set FILE_SYSTEM_BIN to a file-system binary or put one on PATH (cargo build --release in beeblastco/file-system)",
     );
     process.exit(1);
   }
   const state = loadOrCreateState();
-  const { size, mtimeMs } = statSync(byeolBin);
-  const byeolBuild = `${size}-${mtimeMs}`;
-  // A new build serves the data the old one left; only --reset-byeol deletes it. Core caches
-  // the disks it made, so it restarts with Byeol.
+  const { size, mtimeMs } = statSync(fileSystemBin);
+  const fileSystemBuild = `${size}-${mtimeMs}`;
+  // A new build serves the data the old one left; only --reset-file-system deletes it. Core caches
+  // the disks it made, so it restarts with the file server.
   if (
-    resetByeol ||
-    state.byeolBin !== byeolBin ||
-    state.byeolBuild !== byeolBuild
+    resetFileSystem ||
+    state.fileSystemBin !== fileSystemBin ||
+    state.fileSystemBuild !== fileSystemBuild
   ) {
     await Promise.all([
       stopProcess(state.pids.core, "core"),
-      stopProcess(state.pids.byeol, "byeol"),
+      stopProcess(state.pids.fileSystem, "file-system"),
     ]);
     state.pids.core = undefined;
-    state.pids.byeol = undefined;
+    state.pids.fileSystem = undefined;
   }
-  if (resetByeol) {
-    const dir = join(instanceDir(state.instanceId), "byeol");
+  if (resetFileSystem) {
+    const dir = join(instanceDir(state.instanceId), "file-system");
     for (const sub of ["data", "store"])
       rmSync(join(dir, sub), { recursive: true, force: true });
-    console.log(`reset ${state.instanceId}'s Byeol data`);
+    console.log(`reset ${state.instanceId}'s file system data`);
   }
-  state.byeolBin = byeolBin;
-  state.byeolBuild = byeolBuild;
+  state.fileSystemBin = fileSystemBin;
+  state.fileSystemBuild = fileSystemBuild;
   const dashboard = withDashboard ? dashboardUrl(state) : undefined;
   const traefikImage = pullImage(TRAEFIK_IMAGE);
   const minioImage = pullImage(MINIO_IMAGE);
@@ -408,7 +413,7 @@ async function up(
   }
   state.perf = perfMode;
   await measureStep(perf, "start core + gateway + edge", async () => {
-    startByeol(state);
+    startFileSystem(state);
     startCore(state);
     startGateway(state);
     await traefikImage;
@@ -423,14 +428,15 @@ async function up(
       waitForHttp(`${edgeUrl}/healthz`, "gateway via edge"),
       waitForHttp(`http://127.0.0.1:${ports(state).core}/healthz`, "core"),
       waitForHttp(`${edgeUrl}/v1/agents`, "config plane via edge", 401),
-      waitForHttp(`${byeolUrl(state, "127.0.0.1")}/healthz`, "byeol").catch(
-        (error: unknown): never => {
-          console.error(
-            `byeol did not start; see ${join(instanceDir(state.instanceId), "logs")}. If its data is from another Byeol build, delete this stack's Byeol data with: bun run local:up -- --reset-byeol`,
-          );
-          throw error;
-        },
-      ),
+      waitForHttp(
+        `${fileSystemUrl(state, "127.0.0.1")}/healthz`,
+        "file-system",
+      ).catch((error: unknown): never => {
+        console.error(
+          `file-system did not start; see ${join(instanceDir(state.instanceId), "logs")}. If its data is from another file system build, delete this stack's file system data with: bun run local:up -- --reset-file-system`,
+        );
+        throw error;
+      }),
     ]);
   });
 
@@ -700,8 +706,8 @@ function deploymentEnvEntries(state: InstanceState): Record<string, string> {
     BROODS_AUTH_PROVIDER: "self-host",
     BROODS_SESSION_JWKS: JSON.stringify({ keys: [publicJwk(signingKey)] }),
     ...storageEnv(state),
-    BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
-    BYEOL_URL: byeolUrl(state, "host.docker.internal"),
+    FILE_SYSTEM_ADMIN_SECRET: state.secrets.fileSystemAdmin ?? "",
+    FILE_SYSTEM_URL: fileSystemUrl(state, "host.docker.internal"),
     SERVICE_AUTH_SECRET: state.secrets.serviceAuth,
     STAGE_TICKET_SECRET: state.secrets.stageTicket,
   };
@@ -943,19 +949,19 @@ function spawnDetached(options: {
   return child.pid;
 }
 
-// The admin API binds every interface: Convex calls it from inside its container. Byeol wants
-// TLS off loopback; this dev stack takes plain HTTP with `--insecure` instead.
-function startByeol(state: InstanceState): void {
-  if (!state.byeolBin || isProcessAlive(state.pids.byeol)) return;
-  const dir = join(instanceDir(state.instanceId), "byeol");
+// The admin API binds every interface: Convex calls it from inside its container. The file server
+// wants TLS off loopback; this dev stack takes plain HTTP with `--insecure` instead.
+function startFileSystem(state: InstanceState): void {
+  if (!state.fileSystemBin || isProcessAlive(state.pids.fileSystem)) return;
+  const dir = join(instanceDir(state.instanceId), "file-system");
   mkdirSync(join(dir, "store"), { recursive: true });
-  state.pids.byeol = spawnDetached({
+  state.pids.fileSystem = spawnDetached({
     args: [
       "serve",
       "--listen",
-      `127.0.0.1:${ports(state).byeolMount}`,
+      `127.0.0.1:${ports(state).fileSystemMount}`,
       "--admin",
-      `0.0.0.0:${ports(state).byeolAdmin}`,
+      `0.0.0.0:${ports(state).fileSystemAdmin}`,
       "--data-dir",
       join(dir, "data"),
       "--store",
@@ -964,14 +970,14 @@ function startByeol(state: InstanceState): void {
       // Own buckets and the old managed bucket are the stack's MinIO, on loopback.
       "--allow-private-endpoints",
     ],
-    command: state.byeolBin,
+    command: state.fileSystemBin,
     cwd: dir,
     env: {
-      BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
-      BYEOL_TOKEN_SECRET: state.secrets.byeolToken ?? "",
+      FILE_SYSTEM_ADMIN_SECRET: state.secrets.fileSystemAdmin ?? "",
+      FILE_SYSTEM_TOKEN_SECRET: state.secrets.fileSystemToken ?? "",
     },
     instanceId: state.instanceId,
-    logName: "byeol",
+    logName: "file-system",
   });
 }
 
@@ -1005,12 +1011,12 @@ function startCore(state: InstanceState): void {
       // Pinned over the shell's: the perf fake answers only this host; a gateway would bill.
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
       ...storageEnv(state),
-      BYEOL_ADMIN_SECRET: state.secrets.byeolAdmin ?? "",
-      BYEOL_MOUNT_ADDRESS: `127.0.0.1:${ports(state).byeolMount}`,
+      FILE_SYSTEM_ADMIN_SECRET: state.secrets.fileSystemAdmin ?? "",
+      FILE_SYSTEM_MOUNT_ADDRESS: `127.0.0.1:${ports(state).fileSystemMount}`,
       // A deployment exposes its mount port only by choice; the local one is this host's own.
-      BYEOL_PUBLIC_MOUNT_ADDRESS: `127.0.0.1:${ports(state).byeolMount}`,
-      BYEOL_TOKEN_SECRET: state.secrets.byeolToken ?? "",
-      BYEOL_URL: byeolUrl(state, "127.0.0.1"),
+      FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS: `127.0.0.1:${ports(state).fileSystemMount}`,
+      FILE_SYSTEM_TOKEN_SECRET: state.secrets.fileSystemToken ?? "",
+      FILE_SYSTEM_URL: fileSystemUrl(state, "127.0.0.1"),
       CONVEX_DEPLOY_KEY: state.adminKey ?? "",
       CONVEX_URL: `http://127.0.0.1:${ports(state).convexApi}`,
       IDLE_COMPACTION_MAX_DELAY_MS: "2000",
@@ -1272,12 +1278,12 @@ function verifyContext(
       baseUrl: edgeUrl,
     }),
     accountSecret: accountSecret,
-    byeol: {
-      adminSecret: state.secrets.byeolAdmin ?? "",
-      bin: state.byeolBin ?? "byeol",
-      mountAddress: `127.0.0.1:${ports(state).byeolMount}`,
-      tokenSecret: state.secrets.byeolToken ?? "",
-      url: byeolUrl(state, "127.0.0.1"),
+    fileSystem: {
+      adminSecret: state.secrets.fileSystemAdmin ?? "",
+      bin: state.fileSystemBin ?? "file-system",
+      mountAddress: `127.0.0.1:${ports(state).fileSystemMount}`,
+      tokenSecret: state.secrets.fileSystemToken ?? "",
+      url: fileSystemUrl(state, "127.0.0.1"),
     },
     client: new BroodsClient({ apiKey: accountSecret, baseUrl: edgeUrl }),
     configPlaneUrl: `http://127.0.0.1:${ports(state).convexSite}`,
@@ -1444,8 +1450,9 @@ function currentInstanceId(): string {
   return `${basename}-${digest}`;
 }
 
-// Convex, core and Byeol all read the legacy store, and Byeol keeps its address, so it has to be
-// one the host and the Convex container both reach: see `ensureMinioContainer`.
+// Convex, core and the file server all read the legacy store, and the file server keeps its
+// address, so it has to be one the host and the Convex container both reach: see
+// `ensureMinioContainer`.
 function storageEnv(state: InstanceState): Record<string, string> {
   return {
     ALLOW_PRIVATE_STORAGE_ENDPOINTS: "true",
@@ -1509,8 +1516,8 @@ async function ensureMinioContainer(state: InstanceState): Promise<void> {
     await ensureBucket(minioStore(state), bucket);
 }
 
-function byeolUrl(state: InstanceState, host: string): string {
-  return `http://${host}:${ports(state).byeolAdmin}`;
+function fileSystemUrl(state: InstanceState, host: string): string {
+  return `http://${host}:${ports(state).fileSystemAdmin}`;
 }
 
 function dashboardUrl(state: InstanceState): string {
@@ -1544,9 +1551,9 @@ function loadOrCreateState(): InstanceState {
     existing.secrets.githubWebhook = randomBytes(24).toString("hex");
     saveState(existing);
   }
-  if (existing && !existing.secrets.byeolAdmin) {
-    existing.secrets.byeolAdmin = randomBytes(24).toString("hex");
-    existing.secrets.byeolToken = randomBytes(24).toString("hex");
+  if (existing && !existing.secrets.fileSystemAdmin) {
+    existing.secrets.fileSystemAdmin = randomBytes(24).toString("hex");
+    existing.secrets.fileSystemToken = randomBytes(24).toString("hex");
     saveState(existing);
   }
   if (existing) return existing;
@@ -1560,8 +1567,8 @@ function loadOrCreateState(): InstanceState {
       secrets: {
         accountConfigEncryption: randomBytes(24).toString("hex"),
         adminAccount: `local_admin_${randomBytes(18).toString("hex")}`,
-        byeolAdmin: randomBytes(24).toString("hex"),
-        byeolToken: randomBytes(24).toString("hex"),
+        fileSystemAdmin: randomBytes(24).toString("hex"),
+        fileSystemToken: randomBytes(24).toString("hex"),
         githubAppKey: newGitHubAppKey(),
         githubWebhook: randomBytes(24).toString("hex"),
         mediaTicket: randomBytes(24).toString("hex"),
@@ -1608,8 +1615,8 @@ function ports(state: InstanceState): InstancePorts {
 
   return {
     minio: sidePort(base),
-    byeolAdmin: base + 8,
-    byeolMount: base + 7,
+    fileSystemAdmin: base + 8,
+    fileSystemMount: base + 7,
     convexApi: base + 2,
     convexSite: base + 3,
     core: base + 1,

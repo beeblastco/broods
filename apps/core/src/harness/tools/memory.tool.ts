@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
-import { ByeolChangedError, type ByeolDisk } from "@broods/convex/model/byeol";
+import {
+  FileSystemChangedError,
+  type FileSystemDisk,
+} from "@broods/convex/model/file-system";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import { workspaceMemoryHarnessEnabled } from "../../shared/domain/workspace-config.ts";
 import { channelScopeKeyFromConversation } from "../../shared/runtime-keys.ts";
-import { workspaceDisk } from "../sandbox/byeol-mount.ts";
+import { workspaceDisk } from "../sandbox/file-system-mount.ts";
 import {
   resolveWorkspace,
   workspaceParamSchema,
@@ -90,8 +93,8 @@ Usage notes:
             "",
           ].join("\n");
           const indexLine = `- [${cleanTitle}](${slug}.md) — ${cleanDescription}`;
-          // On Byeol from core for every provider: a shell rewrite of the index would drop a line
-          // another save wrote between its read and its write.
+          // On the file system from core for every provider: a shell rewrite of the index would
+          // drop a line another save wrote between its read and its write.
           const disk = await workspaceDisk(ws.config.storage, ws.namespace);
           await disk.write(filePath, entry);
           // Made empty if missing, in one call, so two first saves cannot drop each other's line.
@@ -115,7 +118,7 @@ Usage notes:
 // Rewrites the index from what it holds at that moment, on the version read: a write by another
 // save in between makes it read again. Answers false when there is no index.
 export async function rewriteMemoryIndex(
-  disk: ByeolDisk,
+  disk: FileSystemDisk,
   change: (body: string) => string | null,
 ): Promise<boolean> {
   for (let attempt = 1; ; attempt++) {
@@ -131,7 +134,7 @@ export async function rewriteMemoryIndex(
 
       return true;
     } catch (error) {
-      if (!(error instanceof ByeolChangedError)) throw error;
+      if (!(error instanceof FileSystemChangedError)) throw error;
       if (attempt >= INDEX_REWRITE_ATTEMPTS)
         throw new Error(
           `Error: ${MEMORY_INDEX_PATH} kept changing while this rewrote it; retry`,

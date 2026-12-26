@@ -50,7 +50,7 @@ import {
   transcriptAdvice,
   type TranscriptOutcome,
 } from "./transcribe.ts";
-import { workspaceDisk } from "./sandbox/byeol-mount.ts";
+import { workspaceDisk } from "./sandbox/file-system-mount.ts";
 import { toolContentItems, type ToolContentPart } from "./tools/utils.ts";
 
 const MEDIA_DIRECTORY = "media";

@@ -81,12 +81,12 @@ Files:
   rm <workspace> <path>...               Delete files or folders
 
 Mount from anywhere (when the deployment lets mounts in from outside):
-  token create <workspace>               A mount token for byeol mount (--name, --read-only, --expires up to 24h)
+  token create <workspace>               A mount token for file-system mount (--name, --read-only, --expires up to 24h)
   token list <workspace>                 Its tokens: active, expired or revoked
   token revoke <workspace> <token-id>    Refuse the token and its mounts' writes; what a mount has
                                          read can stay readable there until it is unmounted
-  mount <workspace> <dir>                Mount it at <dir> with byeol until Ctrl-C or the token expires
-                                         (--read-only, --expires up to 24h, --byeol <path to byeol>)
+  mount <workspace> <dir>                Mount it at <dir> with file-system until Ctrl-C or the token expires
+                                         (--read-only, --expires up to 24h, --file-system <path to file-system>)
 
 Checkpoints:
   checkpoint list <workspace>            Checkpoints, newest first, and how many mounts write now
@@ -113,7 +113,7 @@ Options:
                         of a workspace in the trash too
   --read-only           With token create and mount: the mount refuses writes (EROFS)
   --name <name>         With token create: what the token is listed as
-  --byeol <path>        With mount: the byeol binary to run (default byeol on PATH)
+  --file-system <path>        With mount: the file-system binary to run (default file-system on PATH)
   --yes                 Skip the delete, restore and checkpoint delete confirmation
 
 ${GLOBAL_OPTIONS}`;
@@ -566,9 +566,10 @@ async function listWorkspaces(args: string[]): Promise<void> {
   );
 }
 
-// Runs `byeol mount` in the foreground with a fresh token, revoked again once the mount stops. A
-// Ctrl-C stops byeol, not this process, which cleans up once byeol shipped what it held. A folder
-// it made goes too: a program would write on in it, and no file there reaches the workspace.
+// Runs `file-system mount` in the foreground with a fresh token, revoked again once the mount
+// stops. A Ctrl-C stops file-system, not this process, which cleans up once file-system shipped
+// what it held. A folder it made goes too: a program would write on in it, and no file there
+// reaches the workspace.
 async function mountWorkspace(
   args: string[],
   client: BroodsAccountClient,
@@ -600,7 +601,7 @@ async function mountWorkspace(
   try {
     process.exitCode = await new Promise<number>((done, fail): void => {
       mount = spawn(
-        optionValue(args, "--byeol") ?? "byeol",
+        optionValue(args, "--file-system") ?? "file-system",
         [
           "mount",
           "--server",
@@ -618,7 +619,7 @@ async function mountWorkspace(
         .on("error", (error): void =>
           fail(
             new Error(
-              `could not run byeol (${error.message}): install it and fusermount3, or pass --byeol <path>`,
+              `could not run file-system (${error.message}): install it and fusermount3, or pass --file-system <path>`,
             ),
           ),
         )
@@ -693,7 +694,7 @@ async function tokenCommand(args: string[]): Promise<void> {
         created,
         [
           created.token,
-          `Shown once. Mount it with: BYEOL_TOKEN=<token> byeol mount --server ${created.server}${created.tls ? " --tls" : ""}${created.readOnly ? " --read-only" : " --no-writeback-cache"} --cache-dir <dir>.cache <dir>`,
+          `Shown once. Mount it with: FILE_SYSTEM_TOKEN=<token> file-system mount --server ${created.server}${created.tls ? " --tls" : ""}${created.readOnly ? " --read-only" : " --no-writeback-cache"} --cache-dir <dir>.cache <dir>`,
         ].join("\n"),
       );
 

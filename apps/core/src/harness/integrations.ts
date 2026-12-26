@@ -168,7 +168,7 @@ import {
   type PublicDeploymentIngress,
 } from "./ingress.ts";
 import { toLifecycleValue } from "./lifecycle.ts";
-import { workspaceDisk } from "./sandbox/byeol-mount.ts";
+import { workspaceDisk } from "./sandbox/file-system-mount.ts";
 import { RUN_TOOLS } from "@broods/convex/model/cronRules";
 import {
   channelPolicyIdentity,
@@ -1822,7 +1822,7 @@ async function cleanupChannelPartitions(options: {
         deleted += await deleteLegacyFiles(namespace);
       } catch (error) {
         logError(
-          "Channel cleanup released a conversation's sandboxes but kept its disk: its files from before Byeol are not all deleted",
+          "Channel cleanup released a conversation's sandboxes but kept its disk: its files from before the file system are not all deleted",
           {
             accountId: options.accountId,
             workspaceId: ref.workspaceId,

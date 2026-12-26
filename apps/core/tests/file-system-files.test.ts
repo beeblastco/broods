@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeEach, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
-import { handleByeolFilesRequest } from "../src/byeol-files.ts";
+import { handleFileSystemFilesRequest } from "../src/file-system-files.ts";
 import {
-  mintByeolToken,
-  type ByeolTokenGrant,
-} from "../src/harness/sandbox/byeol-mount.ts";
+  mintFileSystemToken,
+  type FileSystemTokenGrant,
+} from "../src/harness/sandbox/file-system-mount.ts";
 import {
   resetStorageForTests,
   setStorageForTests,
@@ -13,26 +13,26 @@ import {
 const SECRET = "token-secret-0123456789abcdef0123456789";
 const ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
 const DISK = "fs-0123abcd";
-const FILES: ByeolTokenGrant = { aud: "files", account: "acct_live" };
+const FILES: FileSystemTokenGrant = { aud: "files", account: "acct_live" };
 
 let seen: { method: string; url: string; auth: string; body: string }[] = [];
 // What the disk's status says it refuses.
 let revoked: { before?: number; subs?: string[] } = {};
-const byeol = Bun.serve({
+const fileSystem = Bun.serve({
   port: 0,
   fetch: async (request): Promise<Response> => {
     if (/^\/v1\/disks\/[^/]+$/.test(new URL(request.url).pathname))
       return Response.json({ bytes: 0, writers: 0, revoked: revoked });
     seen.push({
       method: request.method,
-      url: request.url.slice(byeol.url.origin.length),
+      url: request.url.slice(fileSystem.url.origin.length),
       auth: request.headers.get("authorization") ?? "",
       body: await request.text(),
     });
 
-    return new Response("from byeol", {
+    return new Response("from file-system", {
       status: 207,
-      headers: { "x-byeol-version": "v7" },
+      headers: { "x-file-system-version": "v7" },
     });
   },
 });
@@ -40,9 +40,9 @@ const byeol = Bun.serve({
 beforeEach((): void => {
   seen = [];
   revoked = {};
-  process.env.BYEOL_URL = byeol.url.origin;
-  process.env.BYEOL_ADMIN_SECRET = ADMIN_SECRET;
-  process.env.BYEOL_TOKEN_SECRET = SECRET;
+  process.env.FILE_SYSTEM_URL = fileSystem.url.origin;
+  process.env.FILE_SYSTEM_ADMIN_SECRET = ADMIN_SECRET;
+  process.env.FILE_SYSTEM_TOKEN_SECRET = SECRET;
   setStorageForTests({
     accounts: {
       getById: async function (accountId: string) {
@@ -57,17 +57,18 @@ afterEach((): void => {
 });
 
 afterAll(async (): Promise<void> => {
-  await byeol.stop(true);
+  await fileSystem.stop(true);
 });
 
 it("takes a token signed with the previous secret while an operator rotates it, and no longer", async (): Promise<void> => {
   const old = token(DISK, false);
-  process.env.BYEOL_TOKEN_SECRET = "rotated-secret-0123456789abcdef01234567";
+  process.env.FILE_SYSTEM_TOKEN_SECRET =
+    "rotated-secret-0123456789abcdef01234567";
 
   const rotated = await call("GET", `${DISK}/file?path=a.txt`, old);
-  process.env.BYEOL_TOKEN_SECRET_PREVIOUS = SECRET;
+  process.env.FILE_SYSTEM_TOKEN_SECRET_PREVIOUS = SECRET;
   const during = await call("GET", `${DISK}/file?path=a.txt`, old);
-  delete process.env.BYEOL_TOKEN_SECRET_PREVIOUS;
+  delete process.env.FILE_SYSTEM_TOKEN_SECRET_PREVIOUS;
 
   expect(rotated.status).toBe(401);
   expect(during.status).toBe(207);
@@ -100,7 +101,7 @@ it("forwards a write on the token's disk with the admin secret and only path and
   );
 
   expect(response.status).toBe(207);
-  expect(await response.text()).toBe("from byeol");
+  expect(await response.text()).toBe("from file-system");
   expect(seen).toEqual([
     {
       method: "PUT",
@@ -119,13 +120,13 @@ it("forwards a conditional write's version and hands back the file's version", a
     "bytes",
   );
 
-  expect(response.headers.get("x-byeol-version")).toBe("v7");
+  expect(response.headers.get("x-file-system-version")).toBe("v7");
   expect(seen.map((call) => call.url)).toEqual([
     `/v1/disks/${DISK}/file?path=a.txt&if_version=v6`,
   ]);
 });
 
-it("refuses a token the disk revoked, by its cut or its sandbox, and a body over 64 MiB, before Byeol sees it", async (): Promise<void> => {
+it("refuses a token the disk revoked, by its cut or its sandbox, and a body over 64 MiB, before the file system sees it", async (): Promise<void> => {
   revoked = { subs: ["sbx_gone"] };
   const bySub = await call(
     "GET",
@@ -143,29 +144,35 @@ it("refuses a token the disk revoked, by its cut or its sandbox, and a body over
     token("fs-revoked-cut", true),
   );
   revoked = {};
-  const tooBig = await handleByeolFilesRequest(
-    new Request(`http://core/v1/byeol/v1/disks/fs-too-big/file?path=big`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${token("fs-too-big", true)}`,
-        "Content-Length": String(64 * 1024 * 1024 + 1),
+  const tooBig = await handleFileSystemFilesRequest(
+    new Request(
+      `http://core/v1/file-system/v1/disks/fs-too-big/file?path=big`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${token("fs-too-big", true)}`,
+          "Content-Length": String(64 * 1024 * 1024 + 1),
+        },
+        body: "x",
       },
-      body: "x",
-    }),
+    ),
   );
 
-  const streamed = await handleByeolFilesRequest(
-    new Request(`http://core/v1/byeol/v1/disks/fs-too-big/file?path=big`, {
-      method: "PUT",
-      headers: { Authorization: `Bearer ${token("fs-too-big", true)}` },
-      body: new ReadableStream({
-        start: function (controller): void {
-          for (let mib = 0; mib <= 64; mib++)
-            controller.enqueue(new Uint8Array(1024 * 1024));
-          controller.close();
-        },
-      }),
-    }),
+  const streamed = await handleFileSystemFilesRequest(
+    new Request(
+      `http://core/v1/file-system/v1/disks/fs-too-big/file?path=big`,
+      {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token("fs-too-big", true)}` },
+        body: new ReadableStream({
+          start: function (controller): void {
+            for (let mib = 0; mib <= 64; mib++)
+              controller.enqueue(new Uint8Array(1024 * 1024));
+            controller.close();
+          },
+        }),
+      },
+    ),
   );
 
   expect([bySub.status, byCut.status, tooBig.status]).toEqual([401, 401, 413]);
@@ -221,7 +228,7 @@ it("refuses a mount token, a token with no account, and one whose account is dis
     await call(
       "GET",
       `${DISK}/files?path=`,
-      mintByeolToken(SECRET, {
+      mintFileSystemToken(SECRET, {
         disk: DISK,
         iat: Math.floor(Date.now() / 1000),
         exp: Math.floor(Date.now() / 1000) + 60,
@@ -246,8 +253,8 @@ function call(
   bearer: string,
   body?: string,
 ): Promise<Response> {
-  return handleByeolFilesRequest(
-    new Request(`http://core/v1/byeol/v1/disks/${route}`, {
+  return handleFileSystemFilesRequest(
+    new Request(`http://core/v1/file-system/v1/disks/${route}`, {
       method: method,
       headers: { Authorization: `Bearer ${bearer}` },
       ...(body === undefined ? {} : { body: body }),
@@ -266,9 +273,9 @@ function token(
   disk: string,
   write: boolean,
   ttlSeconds = 60,
-  grant: ByeolTokenGrant = FILES,
+  grant: FileSystemTokenGrant = FILES,
 ): string {
-  return mintByeolToken(SECRET, {
+  return mintFileSystemToken(SECRET, {
     disk: disk,
     iat: Math.floor(Date.now() / 1000),
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,

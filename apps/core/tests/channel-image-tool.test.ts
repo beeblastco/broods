@@ -13,7 +13,10 @@ import type { ChannelFile, ChannelImage } from "../src/shared/channels.ts";
 import { channelAttachmentBytes } from "../src/shared/channels.ts";
 import { openMediaTicket } from "../src/shared/media-ticket.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
-import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
+import {
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "./helpers/file-system.ts";
 
 const s3ObjectExistsMock = mock(async (_bucket: string, _key: string) => true);
 
@@ -57,12 +60,12 @@ const WORKSPACE: ResolvedWorkspace = {
   config: { storage: { provider: "s3" } },
 };
 
-let byeol: FakeByeol;
+let fileSystem: FakeFileSystem;
 
 beforeEach(() => {
-  byeol = startFakeByeol();
+  fileSystem = startFakeFileSystem();
   const pdf = new TextEncoder().encode("pdf-bytes");
-  byeol.disks.set(
+  fileSystem.disks.set(
     NS,
     new Map(
       [
@@ -81,7 +84,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  byeol.stop();
+  fileSystem.stop();
   process.env = { ...ORIGINAL_ENV };
   s3ObjectExistsMock.mockImplementation(async () => true);
 });
@@ -104,7 +107,7 @@ describe("sendImagesTool", () => {
       caption: "here you go",
     });
 
-    expect(byeol.requests).toContain(`HEAD /v1/disks/${NS}/file`);
+    expect(fileSystem.requests).toContain(`HEAD /v1/disks/${NS}/file`);
     expect(sentCaption).toBe("[safe] here you go");
     expect(sent.map((image) => image.type)).toEqual(["image", "image"]);
     expect(sent.map((image) => image.mimeType)).toEqual([

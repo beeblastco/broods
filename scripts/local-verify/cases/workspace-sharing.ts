@@ -3,17 +3,17 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { mintByeolToken } from "../../../apps/core/src/harness/sandbox/byeol-mount.ts";
+import { mintFileSystemToken } from "../../../apps/core/src/harness/sandbox/file-system-mount.ts";
 import {
   endSessions,
   type SandboxSessions,
   type WorkspaceNotice,
-} from "../../../apps/core/src/harness/sandbox/byeol-session.ts";
+} from "../../../apps/core/src/harness/sandbox/file-system-session.ts";
 import { editScript } from "../../../apps/core/src/harness/tools/edit.tool.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
 import { signUserToken } from "../../../packages/broods/src/user-token.ts";
-import { ByeolDisk } from "../../../packages/convex/model/byeol.ts";
+import { FileSystemDisk } from "../../../packages/convex/model/file-system.ts";
 import { WORKSPACE_SANDBOX_HINT } from "../../../packages/convex/model/sandboxProviders.ts";
 import { USER_TOKEN_HEADER } from "../../../packages/convex/model/userToken.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
@@ -24,7 +24,7 @@ import {
   connectMachine,
   pollUntil,
   runToTerminal,
-  sandboxByeolEnv,
+  sandboxFileSystemEnv,
   unmountWorkspace,
   type VerifyContext,
 } from "../harness.ts";
@@ -39,13 +39,13 @@ const RACING_EDITS = 6;
 const API_RACE_EDITS = 40;
 const MOUNT_TIMEOUT_MS = 40_000;
 
-type Byeol = VerifyContext["byeol"];
+type FileSystem = VerifyContext["fileSystem"];
 
-// #64: a workspace is one Byeol disk, so every mount of it and the files API share one view.
-// Needs FUSE on this host; the stack's Byeol binary also serves as the client.
+// #64: a workspace is one file system disk, so every mount of it and the files API share one view.
+// Needs FUSE on this host; the stack's file server binary also serves as the client.
 export async function workspaceSharing(context: VerifyContext): Promise<void> {
   const name = `share-${context.runId}`;
-  const byeol = context.byeol;
+  const fileSystem = context.fileSystem;
   const sync = new BroodsSyncClient({
     baseUrl: context.edgeUrl,
     token: context.accountSecret,
@@ -105,7 +105,7 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
   const workspaceId = deployed.ids.workspaces.shared ?? "";
   const { accountId } = await context.account.getAccount();
   const disk = await workspaceNamespace(accountId, workspaceId);
-  const admin = adminClient(byeol);
+  const admin = adminClient(fileSystem);
   const download = async (path: string): Promise<string> => {
     const url = await context.account.getWorkspaceFileUrl(workspaceId, path);
 
@@ -128,7 +128,7 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
   );
   const onDisk = await admin.read(disk, "notes/hello.txt");
   assertStep(
-    `a workspace with no storage config is Byeol disk ${disk}: an upload lists, downloads and sits on it`,
+    `a workspace with no storage config is file system disk ${disk}: an upload lists, downloads and sits on it`,
     first.includes("notes/") &&
       first.includes("notes/hello.txt") &&
       read === UPLOADED &&
@@ -167,8 +167,8 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
   const mounts: string[] = [];
   let userDisk = "";
   const path = process.env.PATH;
-  // The daemon runs in this process, so its shell finds `byeol` where the stack's binary is.
-  process.env.PATH = `${dirname(byeol.bin)}:${path}`;
+  // The daemon runs in this process, so its shell finds `file-system` where the stack's binary is.
+  process.env.PATH = `${dirname(fileSystem.bin)}:${path}`;
   const machine = await connectMachine(context, {
     computer: false,
     name: name,
@@ -208,14 +208,14 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
       ) ?? "";
     const machineMount = join(MACHINE_MOUNTS, userDisk);
     mounts.push(machineMount);
-    // The mount sends its writes to Byeol a moment after the command ends.
+    // The mount sends its writes to the file server a moment after the command ends.
     const onServer = await pollUntil(
       { initialIntervalMs: 100, maxIntervalMs: 500, timeoutMs: 10_000 },
       async (): Promise<true | null> =>
         (await admin.read(userDisk, "src/main.ts")) === SEEDED ? true : null,
     );
     assertStep(
-      "core mounts a user's workspace disk on the machine sandbox, and the write reaches Byeol",
+      "core mounts a user's workspace disk on the machine sandbox, and the write reaches the file server",
       put.startsWith("200") &&
         back === `200 ${JSON.stringify(seed)}` &&
         mounted(machineMount) &&
@@ -232,7 +232,7 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
 
     const second = join(scratch, "second");
     mounts.push(second);
-    const secondMount = mountDisk(byeol, userDisk, second);
+    const secondMount = mountDisk(fileSystem, userDisk, second);
     writeFileSync(join(second, "from-second.txt"), FROM_MOUNT);
     const onMachineMs = await seenIn(
       async () =>
@@ -256,14 +256,14 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     );
 
     await concurrentEditsKeepEveryWrite(machineMount, second);
-    await editsKeepApiWrites(byeol, userDisk, machineMount);
-    await appendsFromTwoMountsAllLand(byeol, userDisk, scratch, mounts);
+    await editsKeepApiWrites(fileSystem, userDisk, machineMount);
+    await appendsFromTwoMountsAllLand(fileSystem, userDisk, scratch, mounts);
 
     const drained = join(scratch, "vm", "drained");
     mounts.push(drained);
-    const drainMount = mountDisk(byeol, userDisk, drained);
+    const drainMount = mountDisk(fileSystem, userDisk, drained);
     writeFileSync(join(drained, "saved.txt"), "saved\n");
-    const drain = await endSessions(hostSessions(byeol, dirname(drained)));
+    const drain = await endSessions(hostSessions(fileSystem, dirname(drained)));
     const savedOnServer = await admin.read(userDisk, "saved.txt");
     assertStep(
       "the drain an ephemeral sandbox runs ships a write made just before it and stops the mount",
@@ -281,7 +281,7 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     const shared = join(scratch, "shared");
     mounts.push(shared);
     await uploadsShowOnMount(context, {
-      byeol: byeol,
+      fileSystem: fileSystem,
       disk: disk,
       download: download,
       mountPath: shared,
@@ -320,7 +320,7 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     for (const mount of mounts) unmountWorkspace(mount);
     rmSync(scratch, { recursive: true, force: true });
   }
-  const left = byeolMountTable().filter((line) =>
+  const left = fileSystemMountTable().filter((line) =>
     mounts.some((mount) => line.includes(mount)),
   );
   assertStep(
@@ -342,9 +342,12 @@ async function sandboxDeleteRevokesMounts(
   disk: string,
   sandboxId: string,
 ): Promise<void> {
-  const server = { url: context.byeol.url, bearer: context.byeol.adminSecret };
+  const server = {
+    url: context.fileSystem.url,
+    bearer: context.fileSystem.adminSecret,
+  };
   const revoked = async (): Promise<number> =>
-    (await new ByeolDisk(server, disk).revocation())?.subs?.length ?? 0;
+    (await new FileSystemDisk(server, disk).revocation())?.subs?.length ?? 0;
   const afterDisconnect = await revoked();
   await context.account.deleteSandbox(sandboxId);
   const revokedMs = await seenIn(async () => (await revoked()) === 1);
@@ -414,12 +417,12 @@ async function concurrentEditsKeepEveryWrite(
 // The edit tool against the files API appending to the same file: an answered append is never
 // written over, and an edit that says it applied is there.
 async function editsKeepApiWrites(
-  byeol: Byeol,
+  fileSystem: FileSystem,
   disk: string,
   mount: string,
 ): Promise<void> {
-  const url = `${byeol.url}/v1/disks/${disk}/file?path=api-race.txt`;
-  const headers = { Authorization: `Bearer ${byeol.adminSecret}` };
+  const url = `${fileSystem.url}/v1/disks/${disk}/file?path=api-race.txt`;
+  const headers = { Authorization: `Bearer ${fileSystem.adminSecret}` };
   await fetch(url, { method: "PUT", headers: headers, body: "edit-0\n" });
   await seenIn(async () => readText(join(mount, "api-race.txt")) !== null);
   const appended: string[] = [];
@@ -451,7 +454,7 @@ async function editsKeepApiWrites(
   }
   editing = false;
   await appends;
-  const text = (await adminClient(byeol).read(disk, "api-race.txt")) ?? "";
+  const text = (await adminClient(fileSystem).read(disk, "api-race.txt")) ?? "";
   const lost = appended.filter((line) => !text.includes(`${line}\n`));
   assertStep(
     `${API_RACE_EDITS} edits against ${appended.length} files API appends lose neither: ${applied} applied, the rest say the file changed`,
@@ -465,19 +468,19 @@ async function editsKeepApiWrites(
 
 // A mount that began as the only writer and one that joined later append to one file, no fsync.
 async function appendsFromTwoMountsAllLand(
-  byeol: Byeol,
+  fileSystem: FileSystem,
   disk: string,
   scratch: string,
   mounts: string[],
 ): Promise<void> {
   const appendDisk = `${disk.slice(0, 43)}-append`;
-  const headers = { Authorization: `Bearer ${byeol.adminSecret}` };
-  const diskUrl = `${byeol.url}/v1/disks/${appendDisk}`;
+  const headers = { Authorization: `Bearer ${fileSystem.adminSecret}` };
+  const diskUrl = `${fileSystem.url}/v1/disks/${appendDisk}`;
   await fetch(`${diskUrl}?mode=511`, { method: "PUT", headers: headers });
   const early = join(scratch, "appends", "early");
   const late = join(scratch, "appends", "late");
   mounts.push(early, late);
-  const first = mountDisk(byeol, appendDisk, early);
+  const first = mountDisk(fileSystem, appendDisk, early);
   const lines = (tag: string, count: number, nap: string): string =>
     `exec 7>>log.txt; for i in $(seq ${count}); do echo ${tag}-$i- >&7; ${nap}; done`;
   const running = runIn(
@@ -485,10 +488,11 @@ async function appendsFromTwoMountsAllLand(
     lines("early", 1200, "[ $((i % 50)) = 0 ] && sleep 0.02"),
   );
   await Bun.sleep(150);
-  const second = mountDisk(byeol, appendDisk, late);
+  const second = mountDisk(fileSystem, appendDisk, late);
   await Promise.all([running, runIn(late, lines("late", 300, ":"))]);
-  await endSessions(hostSessions(byeol, dirname(early)));
-  const text = (await adminClient(byeol).read(appendDisk, "log.txt")) ?? "";
+  await endSessions(hostSessions(fileSystem, dirname(early)));
+  const text =
+    (await adminClient(fileSystem).read(appendDisk, "log.txt")) ?? "";
   const count = (tag: string): number => text.split(`${tag}-`).length - 1;
   await fetch(`${diskUrl}?purge=1`, { method: "DELETE", headers: headers });
   assertStep(
@@ -518,13 +522,13 @@ function runIn(
   });
 }
 
-export function adminClient(byeol: Byeol): {
+export function adminClient(fileSystem: FileSystem): {
   disks: () => Promise<string[]>;
   read: (disk: string, path: string) => Promise<string | null>;
 } {
   const call = (route: string): Promise<Response> =>
-    fetch(`${byeol.url}/v1/disks${route}`, {
-      headers: { Authorization: `Bearer ${byeol.adminSecret}` },
+    fetch(`${fileSystem.url}/v1/disks${route}`, {
+      headers: { Authorization: `Bearer ${fileSystem.adminSecret}` },
     });
 
   return {
@@ -540,15 +544,15 @@ export function adminClient(byeol: Byeol): {
   };
 }
 
-export function byeolMountTable(): string[] {
+export function fileSystemMountTable(): string[] {
   return spawnSync("mount", [], { encoding: "utf8" })
     .stdout.split("\n")
-    .filter((line) => line.includes("byeol"));
+    .filter((line) => line.includes("file-system"));
 }
 
 /** Runs core's session commands on this host, for the mounts under `root`. */
 export function hostSessions(
-  byeol: Byeol,
+  fileSystem: FileSystem,
   root: string,
   extraEnv: Record<string, string> = {},
 ): SandboxSessions {
@@ -559,7 +563,7 @@ export function hostSessions(
         const child = spawn("bash", ["-c", script], {
           env: {
             ...process.env,
-            ...sandboxByeolEnv(byeol.bin),
+            ...sandboxFileSystemEnv(fileSystem.bin),
             ...extraEnv,
             ...env,
           },
@@ -578,20 +582,20 @@ export function hostSessions(
 
 /** What core runs before a sandbox command, here with a token for `disk`. */
 export function mountDisk(
-  byeol: Byeol,
+  fileSystem: FileSystem,
   disk: string,
   mountPath: string,
   options: { ack?: number; issuedAt?: number; sub?: string } = {},
 ): { ok: boolean; detail: string; notice?: { id: number; text: string } } {
   const now = Math.floor(Date.now() / 1000);
   const result = spawnSync(
-    byeol.bin,
+    fileSystem.bin,
     [
       "session",
       "up",
       "--json",
       "--server",
-      byeol.mountAddress,
+      fileSystem.mountAddress,
       ...(options.ack ? ["--ack", String(options.ack)] : []),
       mountPath,
     ],
@@ -600,7 +604,7 @@ export function mountDisk(
       timeout: MOUNT_TIMEOUT_MS,
       env: {
         ...process.env,
-        BYEOL_TOKEN: mintByeolToken(byeol.tokenSecret, {
+        FILE_SYSTEM_TOKEN: mintFileSystemToken(fileSystem.tokenSecret, {
           aud: "mount",
           disk: disk,
           exp: now + 3600,
@@ -649,14 +653,14 @@ export async function seenIn(seen: () => Promise<boolean>): Promise<number> {
 async function uploadsShowOnMount(
   context: VerifyContext,
   input: {
-    byeol: Byeol;
+    fileSystem: FileSystem;
     disk: string;
     download: (path: string) => Promise<string>;
     mountPath: string;
     workspaceId: string;
   },
 ): Promise<void> {
-  const mount = mountDisk(input.byeol, input.disk, input.mountPath);
+  const mount = mountDisk(input.fileSystem, input.disk, input.mountPath);
   const onMount = (path: string): string | null =>
     readText(join(input.mountPath, path));
 

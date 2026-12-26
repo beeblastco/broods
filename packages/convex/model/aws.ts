@@ -4,7 +4,7 @@
 
 import { STSClient, AssumeRoleCommand } from "@aws-sdk/client-sts";
 import { S3Client } from "@aws-sdk/client-s3";
-import { staticPlatformKeys, type ByeolS3Keys } from "./byeol";
+import { staticPlatformKeys, type FileSystemS3Keys } from "./file-system";
 
 interface AssumedCredentials {
   accessKeyId: string;
@@ -93,8 +93,13 @@ export async function assumeScopedS3Credentials(params: {
   };
 }
 
-/** Keys that read and delete one prefix of the platform bucket, for Byeol's cutover import. */
-export async function platformBucketKeys(prefix: string): Promise<ByeolS3Keys> {
+/**
+ * Keys that read and delete one prefix of the platform bucket, for the file server's cutover
+ * import.
+ */
+export async function platformBucketKeys(
+  prefix: string,
+): Promise<FileSystemS3Keys> {
   const fixed = staticPlatformKeys();
   if (fixed) return fixed;
   const access = awsAccess();

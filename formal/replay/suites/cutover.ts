@@ -1,15 +1,17 @@
 import type { Suite } from "../suite.ts";
 
-const BYEOL = "packages/convex/model/byeol.ts";
+const FILE_SYSTEM = "packages/convex/model/file-system.ts";
 const RUNBOOK = "packages/convex/workspace/legacyImport.ts";
 const ACCOUNTS = "apps/core/src/accounts/cleanup.ts";
 const CORE = "apps/core/src/shared/legacy-import.ts";
 const INTEGRATIONS = "apps/core/src/harness/integrations.ts";
 const S3 = "apps/core/src/shared/s3.ts";
 const DRAIN = "apps/core/src/harness/sandbox/release-drain.ts";
-const SESSION = "apps/core/src/harness/sandbox/byeol-session.ts";
+const SESSION = "apps/core/src/harness/sandbox/file-system-session.ts";
 
-/** Workspace files: their move to Byeol, and the end of a sandbox that still holds some. */
+/**
+ * Workspace files: their move to the file server, and the end of a sandbox that still holds some.
+ */
 export const suite: Suite = {
   name: "cutover",
   tests: ["formal/replay/cutover.test.ts"],
@@ -17,31 +19,31 @@ export const suite: Suite = {
   mutations: [
     {
       name: "a first disk is made without a look for old files",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: "      await assertNoOldFiles(this);\n",
       replace: "",
     },
     {
       name: "a missing disk reads as empty without a look for old files",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: "return await assertNoOldFiles();",
       replace: "return;",
     },
     {
       name: "old files in the platform bucket are not refused",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: "if (folders.some((folder) => LEGACY_FOLDER.test(folder)))",
       replace: "if (false)",
     },
     {
       name: "a wrong old bucket's name passes for the right one",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: "if (noOldFiles || !bucket || named === bucket) return;",
       replace: "if (noOldFiles || !bucket || named) return;",
     },
     {
       name: "an import does not compare the old bucket's name",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: "    if (!status) await assertNoOldFiles();\n",
       replace: "",
     },
@@ -53,49 +55,49 @@ export const suite: Suite = {
     },
     {
       name: "no old files is remembered before the bucket is read",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: "  const folders = await platformFolders(",
       replace: "  noOldFiles = true;\n  const folders = await platformFolders(",
     },
     {
       name: "an opened disk is never looked at again",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: "openedDisks.has(this.id) && !process.env.LEGACY_WORKSPACE_BUCKET",
       replace: "openedDisks.has(this.id)",
     },
     {
       name: "a process without keys makes a first disk",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: 'if (!status) throw legacyBucketUnread("this process has no keys to it");',
       replace: "",
     },
     {
       name: "a listing that failed is not asked for again",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: 'status?.import?.state === "copying" &&',
       replace: "status?.import &&",
     },
     {
       name: "a complete import is sent keys again",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: '(!status.import || status.import.state === "complete")',
       replace: "!status.import",
     },
     {
       name: "a copy without keys gets none",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: 'status.import.credentials === "valid"',
       replace: "true",
     },
     {
       name: "a disk that was never listed is opened",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: 'if (from.state === "listing")',
       replace: "if (false)",
     },
     {
       name: "an import takes the private folders inside",
-      file: BYEOL,
+      file: FILE_SYSTEM,
       find: 'const PRIVATE_FOLDERS = "*/fs-[0-9a-f]{40}/";',
       replace: 'const PRIVATE_FOLDERS = "*/fs-[0-9a-f]{41}/";',
     },
@@ -166,7 +168,7 @@ export const suite: Suite = {
       file: ACCOUNTS,
       find: "  // Every old object before any disk",
       replace:
-        "  for (const { workspaceId } of workspaces)\n    await destroyByeolWorkspace(workspaceNamespace(accountId, workspaceId));\n  // Every old object before any disk",
+        "  for (const { workspaceId } of workspaces)\n    await destroyFileSystemWorkspace(workspaceNamespace(accountId, workspaceId));\n  // Every old object before any disk",
     },
     {
       name: "a cleanup without the setting passes old files over",

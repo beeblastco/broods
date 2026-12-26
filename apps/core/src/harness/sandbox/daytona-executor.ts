@@ -36,7 +36,10 @@ import {
   statusScript,
   stopScript,
 } from "./jobs.ts";
-import { byeolMountCidrs, revokeSandboxTokens } from "./byeol-mount.ts";
+import {
+  fileSystemMountCidrs,
+  revokeSandboxTokens,
+} from "./file-system-mount.ts";
 import {
   clearSessions,
   closeSandbox,
@@ -45,7 +48,7 @@ import {
   mountWorkspace,
   type SandboxSessions,
   workspacePoint,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import { deleteSaved, releaseTarget } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
@@ -772,7 +775,7 @@ async function daytonaCreateOptions(
   };
 }
 
-// Daytona enforces CIDRs only, so a workspace sandbox gets the Byeol host's addresses.
+// Daytona enforces CIDRs only, so a workspace sandbox gets the file server host's addresses.
 async function daytonaNetworkPolicy(
   config: SandboxExecutorConfig,
   mounts: boolean,
@@ -781,10 +784,10 @@ async function daytonaNetworkPolicy(
   if (network.mode === "allow-all") {
     return { blockAll: false };
   }
-  const byeolCidrs = mounts ? await byeolMountCidrs() : [];
+  const fileSystemCidrs = mounts ? await fileSystemMountCidrs() : [];
   if (network.mode === "deny-all") {
-    return byeolCidrs.length > 0
-      ? { blockAll: true, allowCidrs: byeolCidrs }
+    return fileSystemCidrs.length > 0
+      ? { blockAll: true, allowCidrs: fileSystemCidrs }
       : { blockAll: true };
   }
   if ((network.allowDomains?.length ?? 0) > 0) {
@@ -796,7 +799,7 @@ async function daytonaNetworkPolicy(
     );
   }
 
-  const allowCidrs = [...(network.allowCidrs ?? []), ...byeolCidrs];
+  const allowCidrs = [...(network.allowCidrs ?? []), ...fileSystemCidrs];
 
   return {
     blockAll: true,

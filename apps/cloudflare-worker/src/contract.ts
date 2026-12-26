@@ -1,5 +1,5 @@
 import type { SandboxExecAnswer } from "../../core/src/shared/domain/sandbox-config.ts";
-import type { ByeolDisk } from "../../../packages/convex/model/byeol.ts";
+import type { FileSystemDisk } from "../../../packages/convex/model/file-system.ts";
 
 export interface WorkerExecRequest {
   script: string;
@@ -13,10 +13,10 @@ export interface WorkerExecRequest {
   workspace?: WorkerWorkspace;
 }
 
-/** A workspace's Byeol disk, mounted at `path` for this one command. */
+/** A workspace's file system disk, mounted at `path` for this one command. */
 export interface WorkerWorkspace {
   path: string;
-  /** Where Byeol's file API answers for this disk: core's token-checked pass-through. */
+  /** Where the file server's API answers for this disk: core's token-checked pass-through. */
   url: string;
   disk: string;
   /** Short-lived and good for this one disk only; it never reaches the isolate. */
@@ -25,7 +25,7 @@ export interface WorkerWorkspace {
 
 /** What the isolate may do to the workspace disk; the host makes the calls. */
 export type WorkspaceFiles = Pick<
-  ByeolDisk,
+  FileSystemDisk,
   | "append"
   | "chmod"
   | "entries"

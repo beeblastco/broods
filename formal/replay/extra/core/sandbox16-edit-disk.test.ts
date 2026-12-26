@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import editTool from "../../../../apps/core/src/harness/tools/edit.tool.ts";
 import type { SandboxToolContext } from "../../../../apps/core/src/harness/tools/filesystem-utils.ts";
 import {
-  startFakeByeol,
-  type FakeByeol,
-} from "../../../../apps/core/tests/helpers/byeol.ts";
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "../../../../apps/core/tests/helpers/file-system.ts";
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -21,23 +21,26 @@ const CONTEXT = {
   ],
 } as unknown as SandboxToolContext;
 
-let byeol: FakeByeol;
+let fileSystem: FakeFileSystem;
 
 beforeEach((): void => {
-  byeol = startFakeByeol();
+  fileSystem = startFakeFileSystem();
 });
 
 afterEach((): void => {
-  byeol.stop();
+  fileSystem.stop();
   process.env = { ...ORIGINAL_ENV };
 });
 
 function holds(path: string, text: string): void {
-  byeol.disks.set("fs-test", new Map([[path, new TextEncoder().encode(text)]]));
+  fileSystem.disks.set(
+    "fs-test",
+    new Map([[path, new TextEncoder().encode(text)]]),
+  );
 }
 
 function stored(path: string): string {
-  return new TextDecoder().decode(byeol.disks.get("fs-test")?.get(path));
+  return new TextDecoder().decode(fileSystem.disks.get("fs-test")?.get(path));
 }
 
 async function edit(input: {
@@ -66,7 +69,7 @@ describe("editOnDisk", (): void => {
   });
 
   test("a missing file is reported", async (): Promise<void> => {
-    byeol.disks.set("fs-test", new Map());
+    fileSystem.disks.set("fs-test", new Map());
     await expect(edit({ old_string: "a", new_string: "b" })).rejects.toThrow(
       "Error: file not found: a.ts",
     );

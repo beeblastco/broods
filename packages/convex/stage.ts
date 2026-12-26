@@ -407,7 +407,7 @@ export async function deleteStageContents(
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
     .collect();
   for (const workspace of workspaces) {
-    // Drops its Byeol disks; an own bucket's files stay the customer's.
+    // Drops its file system disks; an own bucket's files stay the customer's.
     await ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.purgeDeleted, {
       accountId: workspace.accountId,
       workspaceId: workspace._id,

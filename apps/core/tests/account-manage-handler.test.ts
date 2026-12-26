@@ -318,8 +318,9 @@ describe("account management HTTP handler", () => {
 
   it("revokes the account's workspace tokens right after the disable, and a failed revoke does not stop the delete", async () => {
     stubAccountDeletionDependencies();
-    process.env.BYEOL_URL = "http://byeol.test";
-    process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+    process.env.FILE_SYSTEM_URL = "http://file-system.test";
+    process.env.FILE_SYSTEM_ADMIN_SECRET =
+      "admin-secret-0123456789abcdef0123456789";
     const accountSecret = "bask_revoke";
     const account = {
       ...fakeAccount(),
@@ -397,8 +398,8 @@ describe("account management HTTP handler", () => {
     expect(
       events.filter((event) => event === `POST /v1/disks/${namespace}/revoke`),
     ).toHaveLength(4);
-    delete process.env.BYEOL_URL;
-    delete process.env.BYEOL_ADMIN_SECRET;
+    delete process.env.FILE_SYSTEM_URL;
+    delete process.env.FILE_SYSTEM_ADMIN_SECRET;
   });
 
   it("keeps admin deletion available for an already-disabled account", async () => {

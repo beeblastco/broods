@@ -3,18 +3,18 @@ import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
 import workspaceCheckpointToolSet from "../src/harness/tools/workspace-checkpoint.tool.ts";
 import {
   AUTOMATIC_CHECKPOINTS_KEPT,
-  byeolDiskId,
-} from "@broods/convex/model/byeol";
+  fileSystemDiskId,
+} from "@broods/convex/model/file-system";
 import { takeTurnCheckpoints } from "../src/harness/workspace-checkpoints.ts";
 
 const seen: string[] = [];
-// The disk's checkpoints as Byeol lists them, and the ones deleted.
+// The disk's checkpoints as the file server lists them, and the ones deleted.
 let listed: { name: string; created: string }[] = [];
 const deleted: string[] = [];
 let server: ReturnType<typeof Bun.serve>;
 const saved = {
-  url: process.env.BYEOL_URL,
-  secret: process.env.BYEOL_ADMIN_SECRET,
+  url: process.env.FILE_SYSTEM_URL,
+  secret: process.env.FILE_SYSTEM_ADMIN_SECRET,
 };
 
 beforeAll((): void => {
@@ -34,16 +34,16 @@ beforeAll((): void => {
       return new Response(null, { status: 201 });
     },
   });
-  process.env.BYEOL_URL = server.url.href;
-  process.env.BYEOL_ADMIN_SECRET = "x".repeat(32);
+  process.env.FILE_SYSTEM_URL = server.url.href;
+  process.env.FILE_SYSTEM_ADMIN_SECRET = "x".repeat(32);
 });
 
 afterAll(async (): Promise<void> => {
   await server.stop(true);
-  if (saved.url === undefined) delete process.env.BYEOL_URL;
-  else process.env.BYEOL_URL = saved.url;
-  if (saved.secret === undefined) delete process.env.BYEOL_ADMIN_SECRET;
-  else process.env.BYEOL_ADMIN_SECRET = saved.secret;
+  if (saved.url === undefined) delete process.env.FILE_SYSTEM_URL;
+  else process.env.FILE_SYSTEM_URL = saved.url;
+  if (saved.secret === undefined) delete process.env.FILE_SYSTEM_ADMIN_SECRET;
+  else process.env.FILE_SYSTEM_ADMIN_SECRET = saved.secret;
 });
 
 function workspace(
@@ -70,7 +70,7 @@ it("the tool checkpoints the disk an isolated run writes and names its folder, a
   const tools = workspaceCheckpointToolSet([
     workspace("notes", isolated, { tool: true }),
   ]);
-  const disk = await byeolDiskId(isolated);
+  const disk = await fileSystemDiskId(isolated);
   const run = (input: { name?: string }): Promise<string> =>
     (
       tools.workspace_checkpoint as unknown as {

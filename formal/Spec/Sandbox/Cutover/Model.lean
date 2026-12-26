@@ -1,9 +1,9 @@
 import Spec.Statements
 
 /-!
-The switch of one managed workspace from objects in the platform bucket to Byeol disks: each request
-a process sends is one step, so two calls interleave in every order. Mirrors `ByeolDisk` in
-`packages/convex/model/byeol.ts`, `workspace/legacyImport.ts`, core's `shared/legacy-import.ts` and the
+The switch of one managed workspace from objects in the platform bucket to file system disks: each request
+a process sends is one step, so two calls interleave in every order. Mirrors `FileSystemDisk` in
+`packages/convex/model/file-system.ts`, `workspace/legacyImport.ts`, core's `shared/legacy-import.ts` and the
 two that delete files for good: `cleanupChannelPartitions` and `accounts/cleanup.ts`.
 -/
 
@@ -91,7 +91,7 @@ structure Object where
   version : Nat
   deriving DecidableEq, Repr
 
-/-- An object an import listed, and whether its bytes are in Byeol's store. -/
+/-- An object an import listed, and whether its bytes are in the file server's store. -/
 structure Item where
   key : Key
   version : Nat
@@ -104,7 +104,7 @@ inductive Phase where
   | complete
   deriving DecidableEq, Repr
 
-/-- A Byeol disk. `phase` is none for one made without an import; `source` is the bucket it asked for. -/
+/-- A file system disk. `phase` is none for one made without an import; `source` is the bucket it asked for. -/
 structure Disk where
   phase : Option Phase := none
   source : Setting := .unset
@@ -170,7 +170,7 @@ inductive Sweep where
   deriving DecidableEq, Repr
 
 /-- What core deletes for good: the folder of an ended conversation, whose disk is purged, or with
-`account` the whole workspace, whose disks go to Byeol's trash. `bucket` is the old one it began with, and
+`account` the whole workspace, whose disks go to the file server's trash. `bucket` is the old one it began with, and
 `tries` are those left after this one. -/
 structure Cleanup where
   folder : Folder
@@ -197,7 +197,7 @@ structure State where
   moved : Folder → List Key := fun _ => []
   ended : Folder → Bool := fun _ => false
 
-/-- How a request went: `late` landed but its answer did not, `away` is Byeol without the bucket, or S3
+/-- How a request went: `late` landed but its answer did not, `away` is the file server without the bucket, or S3
 that deletes only the first object of a page. -/
 inductive Net where
   | ok
@@ -213,11 +213,11 @@ inductive Input where
   | answer (id : Nat) (net : Net)
   /-- A mounted sandbox writes a file, or removes it. -/
   | edit (folder : Folder) (key : Key) (remove : Bool)
-  /-- Byeol copies what it can. -/
+  /-- The file server copies what it can. -/
   | copy (folder : Folder)
   | expire (folder : Folder)
   | refreshKeys
-  /-- An operator has Byeol delete a disk now, not to its trash. -/
+  /-- An operator has the file server delete a disk now, not to its trash. -/
   | purge (folder : Folder)
   /-- The old version still writes, or deletes. -/
   | oldPut (object : Object)
@@ -283,12 +283,12 @@ def Disk.imports (d : Disk) : Bool :=
 def holds (bucket : List Object) (item : Item) : Bool :=
   bucket.any fun o => o.key == item.key && o.version == item.version
 
-/-- Byeol's verify: complete, and each copied object is as it was listed, or already deleted. -/
+/-- The file server's verify: complete, and each copied object is as it was listed, or already deleted. -/
 def Disk.verified (bucket : List Object) (d : Disk) : Bool :=
   d.phase == some .complete && d.items.all fun item =>
     !item.copied || holds bucket item || (d.deleting && !bucket.any (·.key == item.key))
 
-/-- Byeol lists the bucket for a new import. -/
+/-- The file server lists the bucket for a new import. -/
 def listed (R : Rules) (s : State) (source : Setting) (folder : Folder) : Disk :=
   let mine := if source = .right then s.bucket.filter fun o =>
     takes folder o.key || (!R.hides && folder == [] && o.key != []) else []
@@ -299,7 +299,7 @@ def State.putDisk (s : State) (folder : Folder) (d : Disk) : State :=
   { s with disk := set s.disk folder (some d),
            made := if s.made.contains folder then s.made else s.made ++ [folder] }
 
-/-- Byeol deletes a disk now, or moves it to its trash. -/
+/-- The file server deletes a disk now, or moves it to its trash. -/
 def State.drop (s : State) (folder : Folder) (toTrash : Bool) : State :=
   { s with disk := set s.disk folder none, made := s.made.erase folder, moved := set s.moved folder [],
            trash := set s.trash folder (toTrash && (s.trash folder || (s.disk folder).isSome)) }
@@ -398,7 +398,7 @@ def makeStatus (R : Rules) (s : State) (id : Nat) (c : Call) : State × List Eff
     else if d.phase = some .copying && d.fresh then s.waitFor id c (.put none)
     else mintKeys s id c
 
-/-- Byeol's answer to a create: the disk as it is then, and whether the caller may use it. One in the
+/-- The file server's answer to a create: the disk as it is then, and whether the caller may use it. One in the
 trash is refused. -/
 def putAnswer (R : Rules) (s : State) (folder : Folder) (source : Option Setting) (away : Bool) :
     State × Bool :=
@@ -465,7 +465,7 @@ def start (R : Rules) (s : State) (id : Nat) (c : Call) : State × List Effect :
   | .mount => enterMake R s id { c with after := .file }
   | _ => enterFile R s id c
 
-/-- Whether Convex can send Byeol new keys (`refreshImport`). -/
+/-- Whether Convex can send the file server new keys (`refreshImport`). -/
 def State.refreshes (s : State) : Bool :=
   (s.settings .convex).legacy != .unset && (s.settings .convex).keys
 
@@ -493,14 +493,14 @@ def State.forVerify (s : State) : State :=
 def without (bucket : List Object) (d : Disk) : List Object :=
   bucket.filter fun o => !d.items.any fun item => item.copied && item.key == o.key
 
-/-- Byeol deletes one disk's old objects. -/
+/-- The file server deletes one disk's old objects. -/
 def dropSource (s : State) (folder : Folder) (d : Disk) : State :=
   { s with
     bucket := without s.bucket d
     moved := set s.moved folder (s.moved folder ++ (d.items.filter (·.copied)).map (·.key))
     disk := set s.disk folder (some { d with deleting := true }) }
 
-/-- The delete requests of `deleteSource`, disk by disk; Byeol verifies each one again. -/
+/-- The delete requests of `deleteSource`, disk by disk; the file server verifies each one again. -/
 def dropSources (R : Rules) (s : State) (count : Nat) : List (Folder × Disk) → Option Nat → State × List Effect
   | [], _ => (s, [.sourceDeleted count])
   | (folder, d) :: rest, failsAt =>
@@ -517,7 +517,7 @@ def State.sweeps (s : State) (id : Nat) (c : Cleanup) (next : Sweep) : State × 
 def State.close (s : State) (id : Nat) (e : Effect) : State × List Effect :=
   ({ s with cleanups := set s.cleanups id none }, [e])
 
-/-- The part of a cleanup that deletes disks: the conversation's own, or those Byeol lists. -/
+/-- The part of a cleanup that deletes disks: the conversation's own, or those the file server lists. -/
 def sweepDisks (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
   s.sweeps id c (if c.account then .disks else .drop [c.folder])
 

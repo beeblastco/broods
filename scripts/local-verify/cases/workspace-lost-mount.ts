@@ -20,7 +20,7 @@ import {
   inWorkspace,
   type SessionEnd,
   WRITES_LOST_EXIT,
-} from "../../../apps/core/src/harness/sandbox/byeol-session.ts";
+} from "../../../apps/core/src/harness/sandbox/file-system-session.ts";
 import { toErrorMessage } from "../../../apps/core/src/shared/errors.ts";
 import { shellQuote } from "../../../apps/core/src/harness/sandbox/utils.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
@@ -58,7 +58,7 @@ export async function workspaceLostMount(
   const mount: Mount = (name, disk) => {
     const path = join(scratch, name, "ws");
     mounts.push(path);
-    const { ok, detail } = mountDisk(context.byeol, disk, path);
+    const { ok, detail } = mountDisk(context.fileSystem, disk, path);
     assertStep(`${name} mounts`, ok, detail);
 
     return path;
@@ -82,18 +82,21 @@ async function cutOffMountsRecover(
 ): Promise<void> {
   // Each on a disk of its own: a mount holds writes back only while it is the disk's one writer.
   const second = `${disk.slice(0, 43)}-cut`;
-  const headers = { Authorization: `Bearer ${context.byeol.adminSecret}` };
-  const url = `${context.byeol.url}/v1/disks/${second}`;
+  const headers = { Authorization: `Bearer ${context.fileSystem.adminSecret}` };
+  const url = `${context.fileSystem.url}/v1/disks/${second}`;
   await fetch(`${url}?mode=511`, { method: "PUT", headers: headers });
   try {
     const again = await cutOff(context, disk, mount, "again");
     const released = await cutOff(context, second, mount, "released");
-    const first = mountDisk(context.byeol, disk, again);
+    const first = mountDisk(context.fileSystem, disk, again);
     writeFileSync(join(again, "again.txt"), "again");
-    await flushSessions(hostSessions(context.byeol, dirname(again)));
-    const onServer = await adminClient(context.byeol).read(disk, "again.txt");
-    const unread = mountDisk(context.byeol, disk, again);
-    const read = mountDisk(context.byeol, disk, again, {
+    await flushSessions(hostSessions(context.fileSystem, dirname(again)));
+    const onServer = await adminClient(context.fileSystem).read(
+      disk,
+      "again.txt",
+    );
+    const unread = mountDisk(context.fileSystem, disk, again);
+    const read = mountDisk(context.fileSystem, disk, again, {
       ack: first.notice?.id,
     });
     assertStep(
@@ -111,7 +114,7 @@ async function cutOffMountsRecover(
     const elsewhere = { TMPDIR: dirname(released), XDG_RUNTIME_DIR: "/none" };
     const started = Date.now();
     const end = await endSessions(
-      hostSessions(context.byeol, dirname(released), elsewhere),
+      hostSessions(context.fileSystem, dirname(released), elsewhere),
     );
     assertStep(
       "the drain of a cut off mount ends at once and says its writes are lost",
@@ -126,7 +129,8 @@ async function cutOffMountsRecover(
   }
 }
 
-// A mount whose process does not answer while another one writes: Byeol goes on without it.
+// A mount whose process does not answer while another one writes: the file server goes on without
+// it.
 async function cutOff(
   context: VerifyContext,
   disk: string,
@@ -151,14 +155,16 @@ async function killedMountSaysSo(
   mount: Mount,
 ): Promise<void> {
   const path = mount("killed", disk);
-  const sessions = hostSessions(context.byeol, dirname(path));
+  const sessions = hostSessions(context.fileSystem, dirname(path));
   const kill = (): void => {
     writeFileSync(join(path, "late.txt"), String(Date.now()));
     killMount(path);
   };
   kill();
-  const next = mountDisk(context.byeol, disk, path);
-  const read = mountDisk(context.byeol, disk, path, { ack: next.notice?.id });
+  const next = mountDisk(context.fileSystem, disk, path);
+  const read = mountDisk(context.fileSystem, disk, path, {
+    ack: next.notice?.id,
+  });
   kill();
   const end = await endSessions(sessions);
   assertStep(
@@ -174,7 +180,7 @@ async function killedMountSaysSo(
 
   // A sandbox its provider restarted: the process is gone and so is the mount itself.
   const restart = async (unsent: boolean): Promise<SessionEnd> => {
-    mountDisk(context.byeol, disk, path);
+    mountDisk(context.fileSystem, disk, path);
     await flushSessions(sessions);
     if (unsent) writeFileSync(join(path, "late.txt"), String(Date.now()));
     killMount(path);
@@ -198,7 +204,7 @@ async function releaseStopsWhatUsesTheMount(
   mount: Mount,
 ): Promise<void> {
   const path = mount("busy", disk);
-  const sessions = hostSessions(context.byeol, dirname(path));
+  const sessions = hostSessions(context.fileSystem, dirname(path));
   const job = spawn(
     "bash",
     ["-c", 'trap "" TERM; while :; do echo x >>job.txt; sleep 0.05; done'],
@@ -206,7 +212,7 @@ async function releaseStopsWhatUsesTheMount(
   );
   await Bun.sleep(300);
   const end = await endSessions(sessions);
-  const saved = await adminClient(context.byeol).read(disk, "job.txt");
+  const saved = await adminClient(context.fileSystem).read(disk, "job.txt");
   const beside = await sessions.shell(
     inWorkspace(shellQuote(path), "echo beside >beside.txt"),
   );
@@ -229,11 +235,11 @@ async function snapshotDiskHoldsNothing(
 ): Promise<void> {
   const live = mount("snapshot", disk);
   const root = dirname(live);
-  const sessions = hostSessions(context.byeol, root);
+  const sessions = hostSessions(context.fileSystem, root);
   writeFileSync(join(live, "live.txt"), SECRET_BYTES);
   const flushed = await flushSessions(sessions);
   const holdsBefore = diskHolds(root);
-  const state = join(root, ".ws.byeol");
+  const state = join(root, ".ws.file-system");
   const kept = join(dirname(root), "old-snapshot");
   cpSync(state, kept, {
     recursive: true,
@@ -246,7 +252,7 @@ async function snapshotDiskHoldsNothing(
   job.kill();
   await new Promise((resolve) => job.once("close", resolve));
   const cleared = await clearSessions(sessions).catch(toErrorMessage);
-  const saved = await adminClient(context.byeol).read(disk, "live.txt");
+  const saved = await adminClient(context.fileSystem).read(disk, "live.txt");
   assertStep(
     "a pause flushes every mount, and a snapshot is refused while a job uses one",
     flushed.exitCode === 0 &&
@@ -267,7 +273,7 @@ async function snapshotDiskHoldsNothing(
   cpSync(kept, state, { recursive: true });
   writeFileSync(join(state, "cache", "old"), SECRET_BYTES);
   const oldToken = readFileSync(join(state, "token"), "utf8");
-  const booted = mountDisk(context.byeol, disk, live, { sub: "another" });
+  const booted = mountDisk(context.fileSystem, disk, live, { sub: "another" });
   assertStep(
     "a mount beside an old snapshot's leftovers uses neither its token nor its cache",
     booted.ok &&
@@ -285,13 +291,13 @@ async function commandsAndSnapshotsTakeTurns(
 ): Promise<void> {
   const path = mount("turns", disk);
   const root = dirname(path);
-  const sessions = hostSessions(context.byeol, root);
+  const sessions = hostSessions(context.fileSystem, root);
   const ran = await Promise.all(
     Array.from({ length: 12 }, async (_, index): Promise<number | string> => {
       await Bun.sleep(index * 40);
 
       return await inSandbox(root, async () => {
-        const up = mountDisk(context.byeol, disk, path);
+        const up = mountDisk(context.fileSystem, disk, path);
         await Bun.sleep(20);
         const write = `echo ${index} >turn-${index}.txt`;
         const { exitCode } = await sessions.shell(
@@ -314,7 +320,7 @@ async function commandsAndSnapshotsTakeTurns(
     ),
   );
   await endSessions(sessions);
-  const files = adminClient(context.byeol);
+  const files = adminClient(context.fileSystem);
   const saved = await Promise.all(
     Array.from({ length: 12 }, (_, index) =>
       files.read(disk, `turn-${index}.txt`),
@@ -347,7 +353,7 @@ function killMount(path: string): void {
 
 function pidOf(path: string): number {
   return Number(
-    spawnSync("pgrep", ["-f", "--", `byeol mount .* ${path}$`], {
+    spawnSync("pgrep", ["-f", "--", `file-system mount .* ${path}$`], {
       encoding: "utf8",
     }).stdout.split("\n")[0],
   );

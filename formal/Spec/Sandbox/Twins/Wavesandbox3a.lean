@@ -124,7 +124,7 @@ private def replaceFirst (data old new_ : String) : String :=
   | [] => data
   | first :: rest => if rest.isEmpty then data else first ++ new_ ++ old.intercalate rest
 
-/-- `editOnDisk`: the edit script's rules, run in core on the file read from Byeol. -/
+/-- `editOnDisk`: the edit script's rules, run in core on the file read from the file server. -/
 private def editOnDisk (call : Json) : Prog Json := do
   let ws := Twin.callArg call 0
   let rel := str (Twin.callArg call 1)
@@ -150,7 +150,7 @@ private def editOnDisk (call : Json) : Prog Json := do
       obj [("mode", toJson "keep"), ("ifVersion", field read "version")]] with
   | .ok _ => pure ()
   | .threw error _ =>
-    -- `ByeolChangedError`: the only refusal with this message.
+    -- `FileSystemChangedError`: the only refusal with this message.
     if str (field (field error "$error") "message") ==
         "the file changed since it was read; read it again and retry" then
       let message ← Prog.effect "changedMessage" [toJson rel]

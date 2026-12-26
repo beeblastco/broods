@@ -71,11 +71,11 @@ export const FAULTS: readonly TwinFault[] = [
   },
   {
     name: "a read-only disk token can write",
-    twin: "apps/core/src/byeol-files.ts#handleByeolFilesRequest",
-    file: "apps/core/src/byeol-files.ts",
+    twin: "apps/core/src/file-system-files.ts#handleFileSystemFilesRequest",
+    file: "apps/core/src/file-system-files.ts",
     find: "(!reads && !claims.write)",
     replace: "(!reads && false)",
     cwd: "apps/core",
-    tests: ["tests/byeol-files.test.ts"],
+    tests: ["tests/file-system-files.test.ts"],
   },
 ];

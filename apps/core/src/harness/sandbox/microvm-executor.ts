@@ -56,11 +56,11 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  byeolMountTarget,
+  fileSystemMountTarget,
   MOUNT_TOKEN_REWRITE_SECONDS,
   revokeSandboxTokens,
-  type ByeolMountTarget,
-} from "./byeol-mount.ts";
+  type FileSystemMountTarget,
+} from "./file-system-mount.ts";
 import {
   closeSandbox,
   inSandbox,
@@ -70,7 +70,7 @@ import {
   type ShellResult,
   toldNotice,
   type WorkspaceNotice,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import { snapshotCapture } from "./microvm-snapshot.ts";
 import { deleteSaved, releaseTarget } from "./release-drain.ts";
 import { mountAttribution } from "./s3-mount.ts";
@@ -784,7 +784,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
           throw new Error(`failed to terminate MicroVM ${microvmId}`);
       },
     );
-    // Last: the image's /terminate hook may still ship for longer than Byeol then allows.
+    // Last: the image's /terminate hook may still ship for longer than the file server then allows.
     if (mountSub)
       await revokeSandboxTokens(
         request.namespace ?? keyNamespace(key),
@@ -1168,8 +1168,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  // Its mount keeps the `sub` made here for as long as the VM lives: Byeol takes a mount that
-  // comes back under another one for a new writer, and drops what it had not shipped.
+  // Its mount keeps the `sub` made here for as long as the VM lives: the file server takes a mount
+  // that comes back under another one for a new writer, and drops what it had not shipped.
   async #runMicrovm(
     request: SandboxRunRequest,
   ): Promise<MicrovmTarget & { logStream: string }> {
@@ -1276,7 +1276,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return `${name}/${mac}`;
   }
 
-  // The image's `/run` hook mounts the disk on this token; core's Byeol secrets never reach the VM.
+  // The image's `/run` hook mounts the disk on this token; core's file server secrets never reach
+  // the VM.
   async #runHookPayload(
     request: SandboxRunRequest,
     mountSub: string | undefined,
@@ -1287,7 +1288,11 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       workspace: {
         namespace: localNamespace(request),
         root: this.#workspaceRoot(),
-        byeol: await this.#mountTarget(request.namespace, request, mountSub),
+        fileSystem: await this.#mountTarget(
+          request.namespace,
+          request,
+          mountSub,
+        ),
       },
     });
   }
@@ -1296,8 +1301,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     namespace: string,
     request: SandboxRunRequest,
     sub: string,
-  ): Promise<ByeolMountTarget> {
-    return byeolMountTarget(
+  ): Promise<FileSystemMountTarget> {
+    return fileSystemMountTarget(
       this.#config.storage,
       namespace,
       mountAttribution(this.#config, request),
@@ -1342,7 +1347,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return { ...ingress, egressNetworkConnectors: [egress] };
   }
 
-  // The closed egress connector may have no route to Byeol, which the guest sees as a dead mount.
+  // The closed egress connector may have no route to the file server, which the guest sees as a
+  // dead mount.
   #closedNetworkHint(): string {
     const mode = this.#config.network?.mode ?? "deny-all";
 
@@ -1646,7 +1652,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     }
 
     throw new Error(
-      `MicroVM workspace mount is not live at ${workDir}; the sandbox would write to local disk instead of its Byeol disk${this.#closedNetworkHint()}`,
+      `MicroVM workspace mount is not live at ${workDir}; the sandbox would write to local disk instead of its file system disk${this.#closedNetworkHint()}`,
     );
   }
 

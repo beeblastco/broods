@@ -10,20 +10,20 @@ import {
 } from "bun:test";
 import { createHmac } from "node:crypto";
 import {
-  byeolMountCidrs,
-  byeolMountHost,
-  byeolMountTarget,
-  mintByeolToken,
+  fileSystemMountCidrs,
+  fileSystemMountHost,
+  fileSystemMountTarget,
+  mintFileSystemToken,
   refreshPlainDisks,
   revokeSandboxTokens,
-  verifyByeolToken,
+  verifyFileSystemToken,
   workspaceDisk,
-} from "../src/harness/sandbox/byeol-mount.ts";
+} from "../src/harness/sandbox/file-system-mount.ts";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
 
-// Printed by the real binary: `BYEOL_TOKEN_SECRET=fixture-secret-0123456789abcdef0123456789 byeol
-// token fs-0123abcd 1` and the same with `ro`; `exp` and `iat` are what it stamped.
+// Printed by the real binary: `FILE_SYSTEM_TOKEN_SECRET=fixture-secret-0123456789abcdef0123456789
+// file-system token fs-0123abcd 1` and the same with `ro`; `exp` and `iat` are what it stamped.
 const SECRET = "fixture-secret-0123456789abcdef0123456789";
 const CLAIMS = {
   aud: "mount" as const,
@@ -32,10 +32,10 @@ const CLAIMS = {
   iat: 1797135550,
 };
 const WRITE_TOKEN =
-  "v2.550255f8333b3279.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzEzNTU1MSwiaWF0IjoxNzk3MTM1NTUwLCJ3cml0ZSI6dHJ1ZX0.CYn90f8vQmGlvPQ5mPcN_N2O2P2A8J0mzXyOOwaiUlc";
+  "v2.e209ca7db8c3419a.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzEzNTU1MSwiaWF0IjoxNzk3MTM1NTUwLCJ3cml0ZSI6dHJ1ZX0.v-aqcLqRSw68aOF9mYxUPeRZ1nWVejpUc78yaf24Sqc";
 const READ_TOKEN =
-  "v2.550255f8333b3279.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzEzNTU1MSwiaWF0IjoxNzk3MTM1NTUwLCJ3cml0ZSI6ZmFsc2V9.Xa_MFwKz3bdWgV3vgr8mP9MbarFt6QYEKtjBIyour8s";
-const BYEOL_URL = "http://byeol.test:7002";
+  "v2.e209ca7db8c3419a.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzEzNTU1MSwiaWF0IjoxNzk3MTM1NTUwLCJ3cml0ZSI6ZmFsc2V9.IEDD4Sf7PDZoP3BHhpW4QUOhf9tuKqYGVYB_8DRI-88";
+const FILE_SYSTEM_URL = "http://file-system.test:7002";
 const R2_STORAGE = {
   provider: "s3" as const,
   bucket: "agent-files",
@@ -53,7 +53,7 @@ const realFetch = globalThis.fetch;
 
 let calls: { method: string; path: string; body: string }[] = [];
 let missing: Set<string> = new Set();
-// `METHOD path` answered once with this status, as a restarted Byeol answers a plain disk.
+// `METHOD path` answered once with this status, as a restarted file server answers a plain disk.
 let failOnce: Map<string, number> = new Map();
 let keysState = "valid";
 
@@ -62,15 +62,16 @@ beforeEach(() => {
   missing = new Set();
   failOnce = new Map();
   keysState = "valid";
-  process.env.BYEOL_URL = BYEOL_URL;
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
-  process.env.BYEOL_TOKEN_SECRET = SECRET;
-  process.env.BYEOL_MOUNT_ADDRESS = "127.0.0.1:7001";
+  process.env.FILE_SYSTEM_URL = FILE_SYSTEM_URL;
+  process.env.FILE_SYSTEM_ADMIN_SECRET =
+    "admin-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_TOKEN_SECRET = SECRET;
+  process.env.FILE_SYSTEM_MOUNT_ADDRESS = "127.0.0.1:7001";
   globalThis.fetch = (async (
     url: string,
     init?: RequestInit,
   ): Promise<Response> => {
-    const path = url.slice(BYEOL_URL.length);
+    const path = url.slice(FILE_SYSTEM_URL.length);
     calls.push({
       method: init?.method ?? "GET",
       path: path,
@@ -96,28 +97,31 @@ afterEach(() => {
   globalThis.fetch = realFetch;
 });
 
-describe("byeol mount", () => {
-  test("mints the token the byeol binary mints for the same claims", () => {
-    expect(mintByeolToken(SECRET, { ...CLAIMS, write: true })).toBe(
+describe("file-system mount", () => {
+  test("mints the token the file-system binary mints for the same claims", () => {
+    expect(mintFileSystemToken(SECRET, { ...CLAIMS, write: true })).toBe(
       WRITE_TOKEN,
     );
-    expect(mintByeolToken(SECRET, { ...CLAIMS, write: false })).toBe(
+    expect(mintFileSystemToken(SECRET, { ...CLAIMS, write: false })).toBe(
       READ_TOKEN,
     );
     expect(
-      mintByeolToken("another-secret", { ...CLAIMS, write: true }),
+      mintFileSystemToken("another-secret", { ...CLAIMS, write: true }),
     ).not.toBe(WRITE_TOKEN);
   });
 
   test("verifies a live token it minted and nothing else", () => {
     const live = { ...CLAIMS, exp: Math.floor(Date.now() / 1000) + 60 };
-    const token = mintByeolToken(SECRET, { ...live, write: false });
+    const token = mintFileSystemToken(SECRET, { ...live, write: false });
 
-    expect(verifyByeolToken(SECRET, token)).toEqual({ ...live, write: false });
-    expect(verifyByeolToken("another-secret", token)).toBeNull();
-    expect(verifyByeolToken(SECRET, `${token}x`)).toBeNull();
-    expect(verifyByeolToken(SECRET, "not-a-token")).toBeNull();
-    expect(verifyByeolToken(SECRET, WRITE_TOKEN)).toBeNull();
+    expect(verifyFileSystemToken(SECRET, token)).toEqual({
+      ...live,
+      write: false,
+    });
+    expect(verifyFileSystemToken("another-secret", token)).toBeNull();
+    expect(verifyFileSystemToken(SECRET, `${token}x`)).toBeNull();
+    expect(verifyFileSystemToken(SECRET, "not-a-token")).toBeNull();
+    expect(verifyFileSystemToken(SECRET, WRITE_TOKEN)).toBeNull();
   });
 
   test("a signed token whose claims are not base64url of a JSON object with an expiry verifies as nothing", () => {
@@ -137,19 +141,19 @@ describe("byeol mount", () => {
       "%%%not*base64%%%",
       "",
     ])
-      expect(verifyByeolToken(SECRET, signed(encoded))).toBeNull();
+      expect(verifyFileSystemToken(SECRET, signed(encoded))).toBeNull();
   });
 
   test("caps a managed disk at the operator's limits when no plan prices the account", async () => {
     process.env.WORKSPACE_MAX_BYTES = "1000000";
     process.env.WORKSPACE_MAX_INODES = "500";
     try {
-      await byeolMountTarget(undefined, "fs-capped");
+      await fileSystemMountTarget(undefined, "fs-capped");
     } finally {
       delete process.env.WORKSPACE_MAX_BYTES;
       delete process.env.WORKSPACE_MAX_INODES;
     }
-    await byeolMountTarget(undefined, "fs-open");
+    await fileSystemMountTarget(undefined, "fs-open");
 
     expect(calls.map((call) => call.body)).toEqual([
       JSON.stringify({ limits: { bytes: 1000000, inodes: 500 } }),
@@ -158,21 +162,21 @@ describe("byeol mount", () => {
   });
 
   test("hands a sandbox that mounts by itself the server, TLS and a token for the disk", async () => {
-    process.env.BYEOL_MOUNT_ADDRESS = "tls://byeol.example:7443";
-    const target = await byeolMountTarget(undefined, "fs-target");
+    process.env.FILE_SYSTEM_MOUNT_ADDRESS = "tls://file-system.example:7443";
+    const target = await fileSystemMountTarget(undefined, "fs-target");
     // Asked for on every mount, so a disk destroyed since comes back.
-    await byeolMountTarget(undefined, "fs-target");
+    await fileSystemMountTarget(undefined, "fs-target");
 
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
       "PUT /v1/disks/fs-target?mode=511",
       "PUT /v1/disks/fs-target?mode=511",
     ]);
     expect(target).toMatchObject({
-      server: "byeol.example:7443",
+      server: "file-system.example:7443",
       tls: true,
       disk: "fs-target",
     });
-    expect(verifyByeolToken(SECRET, target.token)).toMatchObject({
+    expect(verifyFileSystemToken(SECRET, target.token)).toMatchObject({
       disk: "fs-target",
       write: true,
       aud: "mount",
@@ -180,39 +184,41 @@ describe("byeol mount", () => {
   });
 
   test("names the sandbox a mount token is for, so revoking that sandbox ends it alone", async () => {
-    const target = await byeolMountTarget(
+    const target = await fileSystemMountTarget(
       undefined,
       "fs-target",
       undefined,
       "sbx_1",
     );
 
-    expect(verifyByeolToken(SECRET, target.token)).toMatchObject({
+    expect(verifyFileSystemToken(SECRET, target.token)).toMatchObject({
       aud: "mount",
       sub: "sbx_1",
     });
   });
 
   test("refuses to mount on a deployment without a mount address", async () => {
-    delete process.env.BYEOL_MOUNT_ADDRESS;
-    await expect(byeolMountTarget(undefined, "fs-managed")).rejects.toThrow(
-      "set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET",
+    delete process.env.FILE_SYSTEM_MOUNT_ADDRESS;
+    await expect(
+      fileSystemMountTarget(undefined, "fs-managed"),
+    ).rejects.toThrow(
+      "set FILE_SYSTEM_MOUNT_ADDRESS and FILE_SYSTEM_TOKEN_SECRET",
     );
   });
 
   test("names the host a sandbox allow-list needs", async () => {
-    expect(byeolMountHost()).toEqual({
+    expect(fileSystemMountHost()).toEqual({
       host: "127.0.0.1",
       port: 7001,
       ip: true,
     });
-    process.env.BYEOL_MOUNT_ADDRESS = "tls://localhost:7443";
-    expect(byeolMountHost()).toEqual({
+    process.env.FILE_SYSTEM_MOUNT_ADDRESS = "tls://localhost:7443";
+    expect(fileSystemMountHost()).toEqual({
       host: "localhost",
       port: 7443,
       ip: false,
     });
-    expect(await byeolMountCidrs()).toEqual(["127.0.0.1/32"]);
+    expect(await fileSystemMountCidrs()).toEqual(["127.0.0.1/32"]);
   });
 
   test("gives Daytona the host's IPv4 addresses, and refuses a host without one", async () => {
@@ -222,15 +228,15 @@ describe("byeol mount", () => {
     await mock.module("node:dns/promises", () => ({
       lookup: async (): Promise<typeof addresses> => addresses,
     }));
-    process.env.BYEOL_MOUNT_ADDRESS = "tls://byeol.test:7443";
-    expect(await byeolMountCidrs()).toEqual(["203.0.113.7/32"]);
+    process.env.FILE_SYSTEM_MOUNT_ADDRESS = "tls://file-system.test:7443";
+    expect(await fileSystemMountCidrs()).toEqual(["203.0.113.7/32"]);
 
     addresses = [v6];
     const refusal =
       "Daytona needs an IPv4 address for the workspace file server";
-    await expect(byeolMountCidrs()).rejects.toThrow(refusal);
-    process.env.BYEOL_MOUNT_ADDRESS = "[::1]:7001";
-    await expect(byeolMountCidrs()).rejects.toThrow(refusal);
+    await expect(fileSystemMountCidrs()).rejects.toThrow(refusal);
+    process.env.FILE_SYSTEM_MOUNT_ADDRESS = "[::1]:7001";
+    await expect(fileSystemMountCidrs()).rejects.toThrow(refusal);
   });
 });
 
@@ -288,7 +294,7 @@ describe("workspaceDisk on an own bucket", () => {
       region: "auto",
       endpoint: R2_STORAGE.endpoint,
     };
-    // A refresh names the store too, so Byeol refuses keys for another one.
+    // A refresh names the store too, so the file server refuses keys for another one.
     expect(JSON.parse(calls[0]!.body)).toEqual({ ...location, ...keys });
     // An isolated disk is labelled with its folder, so the file browser lists it there.
     expect(JSON.parse(calls[1]!.body)).toEqual({
@@ -381,7 +387,7 @@ test("static own-bucket keys are read again every hour, by a use or by the sweep
   }
 });
 
-test("a revoke Byeol does not answer is handed to Convex, which tries it again", async () => {
+test("a revoke the file server does not answer is handed to Convex, which tries it again", async () => {
   const namespace = `fs-${"a".repeat(40)}`;
   const answer = globalThis.fetch;
   const mutations: unknown[] = [];
@@ -415,7 +421,7 @@ test("a revoke Byeol does not answer is handed to Convex, which tries it again",
   }
 });
 
-describe("plain disk keys Byeol lost", () => {
+describe("plain disk keys the file server lost", () => {
   let mint: { mockRestore(): void } | undefined;
 
   beforeEach(() => {
@@ -448,7 +454,7 @@ describe("plain disk keys Byeol lost", () => {
     ]);
   });
 
-  test("a write to a plain disk Byeol lost hands it its keys again, never makes it a managed disk", async () => {
+  test("a write to a plain disk the file server lost hands it its keys again, never makes it a managed disk", async () => {
     const disk = await workspaceDisk(R2_STORAGE, "fs-vanished");
     calls = [];
     failOnce.set("PUT /v1/disks/fs-vanished/file?path=a.txt&mode=438", 404);
@@ -482,7 +488,7 @@ describe("plain disk keys Byeol lost", () => {
     ).toHaveLength(1);
   });
 
-  test("the sweep finds keys a restarted Byeol no longer holds and sends them again", async () => {
+  test("the sweep finds keys a restarted file server no longer holds and sends them again", async () => {
     await workspaceDisk(R2_STORAGE, "fs-swept");
     calls = [];
     keysState = "missing";

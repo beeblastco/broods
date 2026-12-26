@@ -5,10 +5,10 @@ import { randomToken, sha256Hex } from "../../model/accountSecrets";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import {
   NoIsolatedDiskError,
-  byeolDisk,
+  fileSystemDisk,
   isolatedFolderCandidates,
-  type ByeolDisk,
-} from "../../model/byeol";
+  type FileSystemDisk,
+} from "../../model/file-system";
 import {
   DOWNLOAD_ROUTE_PREFIX,
   UPLOAD_ROUTE_PREFIX,
@@ -394,7 +394,7 @@ async function attachedDisk(
     storage: WorkspaceStorageConfig;
   },
   path: string,
-): Promise<{ disk: ByeolDisk; path: string }> {
+): Promise<{ disk: FileSystemDisk; path: string }> {
   const attach = async (): Promise<void> => {
     await ctx.runAction(internal.aws.workspaceFiles.attach, {
       ...ref,
@@ -405,7 +405,7 @@ async function attachedDisk(
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   const reattach = ref.storage.bucket ? attach : undefined;
   for (const folder of isolatedFolderCandidates(path)) {
-    const disk = await byeolDisk(`${namespace}/${folder}`, reattach);
+    const disk = await fileSystemDisk(`${namespace}/${folder}`, reattach);
     if ((await disk.bytes()) !== null) {
       await disk.openImport(attach);
 
@@ -414,7 +414,7 @@ async function attachedDisk(
     if (process.env.LEGACY_WORKSPACE_BUCKET)
       throw new NoIsolatedDiskError(folder);
   }
-  const disk = await byeolDisk(namespace, reattach);
+  const disk = await fileSystemDisk(namespace, reattach);
   await disk.openImport(attach);
 
   return { disk: disk, path: path };

@@ -4,7 +4,10 @@
 import { z } from "zod/mini";
 
 import { sha256Hex } from "./accountSecrets";
-import type { ByeolPlainCredentials, ByeolPlainStore } from "./byeol";
+import type {
+  FileSystemPlainCredentials,
+  FileSystemPlainStore,
+} from "./file-system";
 import { assertPublicHttpsUrl, isPrivateHostname } from "./agentRules";
 import { mergeConfigObjects } from "./configValues";
 import {
@@ -42,7 +45,8 @@ const PLATFORM_ROLE_ARN_ENV_NAMES = [
 const ROLE_ARN_PATTERN = /^arn:[a-z-]+:iam::(\d+):role\/.+$/;
 const R2_HOSTNAME_PATTERN =
   /^([a-f0-9]{32})(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com$/;
-// A store's bucket and region end up in the URL Byeol calls, so neither may hold URL syntax.
+// A store's bucket and region end up in the URL the file server calls, so neither may hold URL
+// syntax.
 const BUCKET_PATTERNS = {
   s3: /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/,
   gcs: /^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$/,
@@ -53,7 +57,7 @@ const REGION_PATTERN = /^[a-z0-9-]{1,32}$/;
 // normalizes to another one, no policy wildcard.
 const UNSAFE_PREFIX = /[*?#\\\p{Cc}]|%[0-9a-f]{2}|(?:^|\/)\.{1,2}(?:\/|$)/iu;
 const AZURE_ACCOUNT_PATTERN = /^[a-z0-9]{3,24}$/;
-// A tenant is part of the token URL Byeol calls: an id or a domain name, never a path.
+// A tenant is part of the token URL the file server calls: an id or a domain name, never a path.
 const AZURE_TENANT_PATTERN = /^(?!.*\.\.)[A-Za-z0-9.-]{1,128}$/;
 const UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 // The auth types each provider takes; `anonymous` reads a public bucket of any of them.
@@ -66,7 +70,7 @@ const PROVIDER_AUTH_TYPES = {
 export const DOWNLOAD_ROUTE_PREFIX = "/v1/downloads/";
 export const UPLOAD_ROUTE_PREFIX = "/v1/uploads/";
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
-// Byeol's default `--trash-days`: a deleted workspace can come back for this long.
+// The file server's default `--trash-days`: a deleted workspace can come back for this long.
 export const WORKSPACE_TRASH_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long after a workspace's delete its disks are first looked for again. */
 export const PURGE_FIRST_RETRY_MS = 60_000;
@@ -248,13 +252,13 @@ export function workspaceStoreIdentity(
 
 /**
  * Where an own-bucket workspace's disk keeps the files of `prefix`, and with which keys. Core
- * and Convex build it the same way, or Byeol refuses the keys as for another store.
+ * and Convex build it the same way, or the file server refuses the keys as for another store.
  */
 export function ownBucketStore(
   storage: WorkspaceStorageConfig,
   prefix: string,
   keys: WorkspaceBucketKeys | undefined,
-): ByeolPlainStore {
+): FileSystemPlainStore {
   const auth = workspaceStorageOwnAuth(storage);
   if (!auth || !storage.bucket)
     throw new Error("Workspace storage is not a bucket of its own");
@@ -281,7 +285,7 @@ export function ownBucketStore(
     prefix: prefix,
     ...(region ? { region: region } : {}),
     ...(storage.endpoint ? { endpoint: storage.endpoint } : {}),
-    ...(keys ? { credentials: byeolKeys(keys) } : {}),
+    ...(keys ? { credentials: fileSystemKeys(keys) } : {}),
   };
 }
 
@@ -629,7 +633,7 @@ function assertProviderFields(storage: WorkspaceStorageConfig): void {
   }
 }
 
-function byeolKeys(keys: WorkspaceBucketKeys): ByeolPlainCredentials {
+function fileSystemKeys(keys: WorkspaceBucketKeys): FileSystemPlainCredentials {
   if (!("accessKeyId" in keys)) return keys;
   const { expiration, ...rest } = keys;
 

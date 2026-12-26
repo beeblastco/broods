@@ -1,15 +1,15 @@
-// Every workspace lives on the deployment's Byeol server: core reads it here over the admin
-// API, and a sandbox mounts it (`byeol-session.ts`) with a short-lived token.
+// Every workspace lives on the deployment's file server: core reads it here over the admin
+// API, and a sandbox mounts it (`file-system-session.ts`) with a short-lived token.
 
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import {
-  byeolDisk,
+  fileSystemDisk,
   isolatedFolder,
   workspaceDiskBase,
-  type ByeolDisk,
-} from "@broods/convex/model/byeol";
+  type FileSystemDisk,
+} from "@broods/convex/model/file-system";
 import { ClientError } from "@broods/convex/model/clientError";
 import { RETIRED_DISK_STORAGE } from "@broods/convex/model/sandboxProviders";
 import {
@@ -41,25 +41,26 @@ const TLS_SCHEME = "tls://";
 const KEYS_REFRESH_MARGIN_MS = 15 * 60 * 1000;
 // Static keys do not expire, but their account may rotate them: they are read again this often.
 const STATIC_KEYS_REREAD_MS = 60 * 60 * 1000;
-// Byeol holds a plain disk's keys in memory only, so the sweep also finds a restarted server.
+// The file server holds a plain disk's keys in memory only, so the sweep also finds a restarted
+// server.
 const KEYS_SWEEP_MS = 60 * 1000;
 const plainDisks = new Map<string, PlainDisk>();
 let keysSweep: ReturnType<typeof setInterval> | undefined;
 
-export interface ByeolDiskToken {
+export interface FileSystemDiskToken {
   disk: string;
   token: string;
 }
 
-export interface ByeolMountHost {
+export interface FileSystemMountHost {
   host: string;
   port: number;
-  /** An IP literal, which a CIDR allow-list takes as `byeolHostCidr`. */
+  /** An IP literal, which a CIDR allow-list takes as `fileSystemHostCidr`. */
   ip: boolean;
 }
 
 /** What a sandbox mounts the disk with. */
-export interface ByeolMountTarget {
+export interface FileSystemMountTarget {
   /** `host:port` to dial. */
   server: string;
   tls: boolean;
@@ -67,9 +68,12 @@ export interface ByeolMountTarget {
   token: string;
 }
 
-export interface ByeolTokenClaims {
-  /** Byeol's mount port takes only `mount`; core's `/v1/byeol` only `files`, with `account`. */
-  aud: ByeolTokenAudience;
+export interface FileSystemTokenClaims {
+  /**
+   * The file server's mount port takes only `mount`; core's `/v1/file-system` only `files`, with
+   * `account`.
+   */
+  aud: FileSystemTokenAudience;
   disk: string;
   /** Unix seconds. */
   exp: number;
@@ -78,19 +82,19 @@ export interface ByeolTokenClaims {
   /** The sandbox the token was minted for; revoking it refuses that sandbox's tokens alone. */
   sub?: string;
   write: boolean;
-  /** Byeol ignores it. */
+  /** The file server ignores it. */
   account?: string;
 }
 
 /** A mount token sits readable beside its mount for 24 h; a files token lives one command. */
-export type ByeolTokenGrant =
+export type FileSystemTokenGrant =
   | { aud: "mount"; sub?: string }
   | { aud: "files"; account: string; sub?: string };
 
-type ByeolTokenAudience = ByeolTokenGrant["aud"];
+type FileSystemTokenAudience = FileSystemTokenGrant["aud"];
 
 interface PlainDisk {
-  disk: ByeolDisk;
+  disk: FileSystemDisk;
   storage: WorkspaceStorageConfig;
   namespace: string;
   attribution?: S3MountAttribution;
@@ -99,17 +103,17 @@ interface PlainDisk {
 }
 
 /** Makes the namespace's disk ready and mints a token that reads and writes it alone. */
-export async function byeolDiskToken(
+export async function fileSystemDiskToken(
   storage: WorkspaceStorageConfig | undefined,
   namespace: string,
   ttlSeconds: number,
-  grant: ByeolTokenGrant,
+  grant: FileSystemTokenGrant,
   attribution?: S3MountAttribution,
-): Promise<ByeolDiskToken> {
-  const secret = optionalEnv("BYEOL_TOKEN_SECRET");
+): Promise<FileSystemDiskToken> {
+  const secret = optionalEnv("FILE_SYSTEM_TOKEN_SECRET");
   if (!secret)
     throw new Error(
-      "This deployment cannot hand out workspaces: set BYEOL_TOKEN_SECRET",
+      "This deployment cannot hand out workspaces: set FILE_SYSTEM_TOKEN_SECRET",
     );
   const disk = await workspaceDisk(storage, namespace, attribution);
   // Idempotent, and never cached: the disk may have been destroyed since the last command.
@@ -118,7 +122,7 @@ export async function byeolDiskToken(
 
   return {
     disk: disk.id,
-    token: mintByeolToken(secret, {
+    token: mintFileSystemToken(secret, {
       disk: disk.id,
       iat: now,
       exp: now + ttlSeconds,
@@ -128,9 +132,11 @@ export async function byeolDiskToken(
   };
 }
 
-/** The Byeol host's IPv4 addresses as CIDRs, for Daytona, whose allow-list takes nothing else. */
-export async function byeolMountCidrs(): Promise<string[]> {
-  const { host, ip } = byeolMountHost();
+/**
+ * The file server host's IPv4 addresses as CIDRs, for Daytona, whose allow-list takes nothing else.
+ */
+export async function fileSystemMountCidrs(): Promise<string[]> {
+  const { host, ip } = fileSystemMountHost();
   const addresses = ip
     ? [{ address: host, family: isIP(host) }]
     : await lookup(host, { all: true });
@@ -145,17 +151,17 @@ export async function byeolMountCidrs(): Promise<string[]> {
   return cidrs;
 }
 
-/** The Byeol host as an allow-list entry, when its address is an IP. */
-export function byeolHostCidr({ host }: ByeolMountHost): string {
+/** The file server host as an allow-list entry, when its address is an IP. */
+export function fileSystemHostCidr({ host }: FileSystemMountHost): string {
   return `${host}/${isIP(host) === 6 ? 128 : 32}`;
 }
 
 /** The host a sandbox dials to mount, for its network allow-list. */
-export function byeolMountHost(): ByeolMountHost {
-  const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
+export function fileSystemMountHost(): FileSystemMountHost {
+  const address = optionalEnv("FILE_SYSTEM_MOUNT_ADDRESS");
   if (!address)
     throw new Error(
-      "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS",
+      "This deployment cannot mount workspaces: set FILE_SYSTEM_MOUNT_ADDRESS",
     );
   const url = new URL(`tcp://${address.replace(TLS_SCHEME, "")}`);
   const host = url.hostname.replace(/^\[|\]$/g, "");
@@ -164,18 +170,18 @@ export function byeolMountHost(): ByeolMountHost {
 }
 
 /** Makes the namespace's disk ready and answers where and with what token a sandbox mounts it. */
-export async function byeolMountTarget(
+export async function fileSystemMountTarget(
   storage: WorkspaceStorageConfig | undefined,
   namespace: string,
   attribution?: S3MountAttribution,
   sub?: string,
-): Promise<ByeolMountTarget> {
-  const address = optionalEnv("BYEOL_MOUNT_ADDRESS");
+): Promise<FileSystemMountTarget> {
+  const address = optionalEnv("FILE_SYSTEM_MOUNT_ADDRESS");
   if (!address)
     throw new Error(
-      "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET",
+      "This deployment cannot mount workspaces: set FILE_SYSTEM_MOUNT_ADDRESS and FILE_SYSTEM_TOKEN_SECRET",
     );
-  const { disk, token } = await byeolDiskToken(
+  const { disk, token } = await fileSystemDiskToken(
     storage,
     namespace,
     TOKEN_TTL_SECONDS,
@@ -197,7 +203,7 @@ export async function mountCanShip(
   namespace: string,
   sub: string,
 ): Promise<boolean> {
-  const disk = await byeolDisk(namespace);
+  const disk = await fileSystemDisk(namespace);
   // A key that names no workspace says nothing about the disk.
   if (!workspaceDiskBase(disk.id)) return true;
   const revocation = await disk.revocation();
@@ -207,7 +213,7 @@ export async function mountCanShip(
 
 /**
  * Ends the tokens one sandbox was handed for a namespace's disk, so a copy taken out of a
- * sandbox stops working once it is gone. Convex tries again what Byeol does not answer.
+ * sandbox stops working once it is gone. Convex tries again what the file server does not answer.
  */
 export async function revokeSandboxTokens(
   namespace: string | undefined,
@@ -215,7 +221,7 @@ export async function revokeSandboxTokens(
 ): Promise<void> {
   if (!namespace) return;
   try {
-    const disk = await byeolDisk(namespace);
+    const disk = await fileSystemDisk(namespace);
     // A reservation key that names no workspace has no disk to revoke on.
     if (!workspaceDiskBase(disk.id)) return;
     await disk.revokeSub(sub).catch(async (): Promise<void> => {
@@ -233,12 +239,16 @@ export async function revokeSandboxTokens(
   }
 }
 
-/** `v2.<kid>.<claims>.<hmac-sha256 of "v2.<kid>.<claims>">`, base64url: Byeol's `verify_token`. */
-export function mintByeolToken(
+/**
+ * `v2.<kid>.<claims>.<hmac-sha256 of "v2.<kid>.<claims>">`, base64url: the file server's
+ * `verify_token`.
+ */
+export function mintFileSystemToken(
   secret: string,
-  claims: ByeolTokenClaims,
+  claims: FileSystemTokenClaims,
 ): string {
-  // Byeol's own field order, so a token is byte for byte the one `byeol token` prints.
+  // The file server's own field order, so a token is byte for byte the one `file-system token`
+  // prints.
   const json = JSON.stringify({
     aud: claims.aud,
     disk: claims.disk,
@@ -253,11 +263,13 @@ export function mintByeolToken(
   return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;
 }
 
-/** The claims of a token `mintByeolToken` signed with `secret`; null when forged or expired. */
-export function verifyByeolToken(
+/**
+ * The claims of a token `mintFileSystemToken` signed with `secret`; null when forged or expired.
+ */
+export function verifyFileSystemToken(
   secret: string,
   token: string,
-): ByeolTokenClaims | null {
+): FileSystemTokenClaims | null {
   const prefix = tokenPrefix(secret);
   const dot = token.lastIndexOf(".");
   const body = token.slice(0, dot);
@@ -280,15 +292,15 @@ export async function workspaceDisk(
   storage: WorkspaceStorageConfig | undefined,
   namespace: string,
   attribution?: S3MountAttribution,
-): Promise<ByeolDisk> {
+): Promise<FileSystemDisk> {
   const provider: string | undefined = storage?.provider;
   if (provider === "disk")
     throw new ClientError(`config.storage.provider ${RETIRED_DISK_STORAGE}`);
   if (!storage?.bucket)
-    return await byeolDisk(namespace, undefined, () =>
+    return await fileSystemDisk(namespace, undefined, () =>
       workspaceDiskLimits(attribution?.accountId ?? storage?.owner?.accountId),
     );
-  const disk = await byeolDisk(namespace, async (self): Promise<void> => {
+  const disk = await fileSystemDisk(namespace, async (self): Promise<void> => {
     const entry = plainDisks.get(plainDiskKey(self.id, storage));
     await renewKeys(entry, self, storage, namespace, attribution, true);
   });
@@ -321,8 +333,8 @@ export async function workspaceDisk(
   return disk;
 }
 
-// A mount reads and writes through Byeol, never core, so a disk mounted but idle in core still
-// needs its keys renewed for as long as such a mount may live. Runs every KEYS_SWEEP_MS.
+// A mount reads and writes through the file system, never core, so a disk mounted but idle in core
+// still needs its keys renewed for as long as such a mount may live. Runs every KEYS_SWEEP_MS.
 export function refreshPlainDisks(): void {
   const now = Date.now();
   for (const [key, entry] of plainDisks) {
@@ -337,7 +349,7 @@ export function refreshPlainDisks(): void {
 // Answers when the keys run out, or null when `create` is off and the disk is gone. An AWS role
 // is assumed here; every other key is read by Convex; a public bucket has none.
 async function attachKeys(
-  disk: ByeolDisk,
+  disk: FileSystemDisk,
   storage: WorkspaceStorageConfig,
   namespace: string,
   attribution: S3MountAttribution | undefined,
@@ -406,7 +418,7 @@ async function refreshPlainDisk(key: string, entry: PlainDisk): Promise<void> {
 
 function renewKeys(
   entry: PlainDisk | undefined,
-  disk: ByeolDisk,
+  disk: FileSystemDisk,
   storage: WorkspaceStorageConfig,
   namespace: string,
   attribution: S3MountAttribution | undefined,
@@ -419,7 +431,7 @@ function renewKeys(
 }
 
 // A body that is not a JSON object with a numeric `exp` is no token.
-function parseClaims(encoded: string): ByeolTokenClaims | null {
+function parseClaims(encoded: string): FileSystemTokenClaims | null {
   try {
     const claims: unknown = JSON.parse(
       Buffer.from(encoded, "base64url").toString("utf8"),
@@ -429,17 +441,17 @@ function parseClaims(encoded: string): ByeolTokenClaims | null {
       claims !== null &&
       "exp" in claims &&
       typeof claims.exp === "number"
-      ? (claims as ByeolTokenClaims)
+      ? (claims as FileSystemTokenClaims)
       : null;
   } catch {
     return null;
   }
 }
 
-// Byeol's `kid`: a server holding the current and previous secret picks one by it.
+// The file server's `kid`: a server holding the current and previous secret picks one by it.
 function tokenPrefix(secret: string): string {
   const kid = createHash("sha256")
-    .update("byeol-kid:")
+    .update("file-system-kid:")
     .update(secret)
     .digest("hex")
     .slice(0, 16);

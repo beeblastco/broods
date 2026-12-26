@@ -682,7 +682,7 @@ const workspaceConfigs: Storage["workspaceConfigs"] = {
       { skipQueue: true },
     );
   },
-  // The trash too: its disks are already in Byeol's, which empties itself.
+  // The trash too: its disks are already in the file server's, which empties itself.
   removeAllForAccount: async function (accountId) {
     const lists = await Promise.all(
       [false, true].map((deleted) =>

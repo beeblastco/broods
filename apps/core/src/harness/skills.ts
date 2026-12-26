@@ -26,7 +26,7 @@ import {
   type SkillMetadata,
 } from "../shared/skills.ts";
 import type { ResolvedWorkspace } from "../shared/workspaces.ts";
-import { workspaceDisk } from "./sandbox/byeol-mount.ts";
+import { workspaceDisk } from "./sandbox/file-system-mount.ts";
 
 // Every load_skill re-stages a clean copy from the skills bucket, the source of truth.
 const SKILL_CANONICAL_DIR = ".claude/skills";

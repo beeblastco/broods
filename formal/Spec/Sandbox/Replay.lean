@@ -41,7 +41,7 @@ def rules : IO Unit := do
           ("second", toJson second), ("row", toJson s3.row), ("mirror", toJson s3.mirror),
           ("physical", toJson s3.physical)]).compress
 
-/-- `cutover <count> <length> <seed>` prints the switch to Byeol, nothing the rules above. -/
+/-- `cutover <count> <length> <seed>` prints the switch to the file server, nothing the rules above. -/
 def run (args : List String) : IO Unit := do
   match args with
   | ["cutover", count, length, seed] => Cutover.Replay.run count.toNat! length.toNat! seed.toNat!

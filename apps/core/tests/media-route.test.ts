@@ -7,7 +7,10 @@ import {
   setStorageForTests,
   type Storage,
 } from "../src/shared/storage.ts";
-import { startFakeByeol, type FakeByeol } from "./helpers/byeol.ts";
+import {
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "./helpers/file-system.ts";
 
 const headS3ObjectMock = mock(async (_bucket: string, _key: string) => ({
   contentLength: 12,
@@ -40,12 +43,12 @@ const NS = "fs-0123456789abcdef0123456789abcdef01234567";
 const SECRET = "media-ticket-secret";
 
 let meterWrites: { accountId: string; usage: unknown; source?: unknown }[] = [];
-let byeol: FakeByeol;
+let fileSystem: FakeFileSystem;
 
 beforeEach(() => {
   meterWrites = [];
-  byeol = startFakeByeol();
-  byeol.disks.set(
+  fileSystem = startFakeFileSystem();
+  fileSystem.disks.set(
     NS,
     new Map([
       ["pics/shot.png", new Uint8Array([1, 2, 3])],
@@ -66,7 +69,7 @@ beforeEach(() => {
 });
 
 afterEach(async (): Promise<void> => {
-  byeol.stop();
+  fileSystem.stop();
   await flushUsage();
   process.env = { ...ORIGINAL_ENV };
   resetStorageForTests();
@@ -79,9 +82,9 @@ describe("handleMediaRequest", () => {
     const response = await handleMediaRequest(mediaRequest(ticket()));
 
     expect(response.status).toBe(200);
-    // Byeol stores no content type; the extension keeps it from downloading.
+    // The file server stores no content type; the extension keeps it from downloading.
     expect(response.headers.get("content-type")).toBe("image/png");
-    expect(byeol.requests).toContain(`HEAD /v1/disks/${NS}/file`);
+    expect(fileSystem.requests).toContain(`HEAD /v1/disks/${NS}/file`);
     expect(headS3ObjectMock).not.toHaveBeenCalled();
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(
       new Uint8Array([1, 2, 3]),
@@ -107,7 +110,7 @@ describe("handleMediaRequest", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("content-length")).toBe("3");
-    expect(byeol.requests).not.toContain(`GET /v1/disks/${NS}/file`);
+    expect(fileSystem.requests).not.toContain(`GET /v1/disks/${NS}/file`);
   });
 
   it("lets a cache hold the file only until the ticket expires", async (): Promise<void> => {
@@ -230,12 +233,12 @@ describe("handleMediaRequest", () => {
 
     expect(response.status).toBe(404);
     expect(headS3ObjectMock).not.toHaveBeenCalled();
-    expect(byeol.requests).toEqual([]);
+    expect(fileSystem.requests).toEqual([]);
   });
 
   it("404s once the file is gone", async (): Promise<void> => {
     const { handleMediaRequest } = await import("../src/media.ts");
-    byeol.disks.set(NS, new Map());
+    fileSystem.disks.set(NS, new Map());
 
     const response = await handleMediaRequest(mediaRequest(ticket()));
 

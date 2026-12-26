@@ -1,4 +1,4 @@
-import { tellNotice } from "../sandbox/byeol-session.ts";
+import { tellNotice } from "../sandbox/file-system-session.ts";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
   resolveWorkspace,

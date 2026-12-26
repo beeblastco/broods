@@ -9,7 +9,8 @@ const modules = import.meta.glob("../**/*.ts");
 const START = Date.now();
 const ACTOR = { kind: "apiAccountSecret" as const };
 
-// Only the session and terms are kept; a revoke answers the session Byeol must end, once audited.
+// Only the session and terms are kept; a revoke answers the session the file server must end, once
+// audited.
 test("mount tokens list as active, expired or revoked, and revoke is the workspace's own", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   const { accountId, workspaceId, otherWorkspaceId } = await t.run(
@@ -115,7 +116,8 @@ test("mount tokens list as active, expired or revoked, and revoke is the workspa
   ]);
   expect(JSON.stringify(listed)).not.toContain("mt-");
 
-  // A delete ends them at Byeol for good, so they no longer count; one that failed did not.
+  // A delete ends them at the file server for good, so they no longer count; one that failed did
+  // not.
   const statuses = async (): Promise<string[]> =>
     (
       await t.query(internal.workspace.mountTokens.list, {

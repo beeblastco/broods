@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  ByeolDisk,
+  FileSystemDisk,
   WORKSPACE_FULL,
-} from "../../../packages/convex/model/byeol.ts";
+} from "../../../packages/convex/model/file-system.ts";
 import {
   assertStep,
   unmountWorkspace,
@@ -13,31 +13,31 @@ import {
 } from "../harness.ts";
 import {
   adminClient,
-  byeolMountTable,
+  fileSystemMountTable,
   mountDisk,
   mounted,
   seenIn,
 } from "./workspace-sharing.ts";
 
-// Byeol ends a live connection whose token was revoked within its 5 s token grace.
+// The file server ends a live connection whose token was revoked within its 5 s token grace.
 const TOKEN_GRACE_MS = 5_000;
 
 // What an account disable does to each of its disks: a revoke ends the live mount holding an
 // older token, refuses that token after, and a token issued since still mounts.
 export async function workspaceRevoke(context: VerifyContext): Promise<void> {
   const disk = `verify-revoke-${context.runId}`;
-  const admin = new ByeolDisk(
-    { url: context.byeol.url, bearer: context.byeol.adminSecret },
+  const admin = new FileSystemDisk(
+    { url: context.fileSystem.url, bearer: context.fileSystem.adminSecret },
     disk,
   );
-  const files = adminClient(context.byeol);
+  const files = adminClient(context.fileSystem);
   await admin.create();
   const scratch = mkdtempSync(join(tmpdir(), "broods-revoke-"));
   const live = join(scratch, "live");
   const stale = join(scratch, "stale");
   const fresh = join(scratch, "fresh");
   try {
-    const mount = mountDisk(context.byeol, disk, live);
+    const mount = mountDisk(context.fileSystem, disk, live);
     writeFileSync(join(live, "before.txt"), "before\n");
     const shippedMs = await seenIn(
       async () => (await files.read(disk, "before.txt")) === "before\n",
@@ -49,10 +49,10 @@ export async function workspaceRevoke(context: VerifyContext): Promise<void> {
     const lateMs = await seenIn(
       async () => (await files.read(disk, "after.txt")) !== null,
     );
-    const old = mountDisk(context.byeol, disk, stale, {
+    const old = mountDisk(context.fileSystem, disk, stale, {
       issuedAt: before - 1,
     });
-    const renewed = mountDisk(context.byeol, disk, fresh, {
+    const renewed = mountDisk(context.fileSystem, disk, fresh, {
       issuedAt: before,
     });
     assertStep(
@@ -75,7 +75,7 @@ export async function workspaceRevoke(context: VerifyContext): Promise<void> {
     rmSync(scratch, { recursive: true, force: true });
     await admin.destroy();
   }
-  const left = byeolMountTable().filter((line) => line.includes(scratch));
+  const left = fileSystemMountTable().filter((line) => line.includes(scratch));
   assertStep(
     "no revoke mount is left behind",
     left.length === 0,
@@ -85,8 +85,8 @@ export async function workspaceRevoke(context: VerifyContext): Promise<void> {
 
 // A disk made with limits refuses a write past them, and Broods reads that as a full workspace.
 export async function workspaceFull(context: VerifyContext): Promise<void> {
-  const admin = new ByeolDisk(
-    { url: context.byeol.url, bearer: context.byeol.adminSecret },
+  const admin = new FileSystemDisk(
+    { url: context.fileSystem.url, bearer: context.fileSystem.adminSecret },
     `verify-full-${context.runId}`,
     undefined,
     undefined,

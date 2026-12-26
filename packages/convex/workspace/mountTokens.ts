@@ -102,7 +102,10 @@ export const list = internalQuery({
   },
 });
 
-/** The session Byeol must revoke before `revoke`; null when the token is not this workspace's. */
+/**
+ * The session the file server must revoke before `revoke`; null when the token is not this
+ * workspace's.
+ */
 export const session = internalQuery({
   args: {
     accountId: v.id("accounts"),
@@ -114,7 +117,7 @@ export const session = internalQuery({
     (await ownToken(ctx, args))?.sub ?? null,
 });
 
-// Called once Byeol refuses the session: the list must not say so any earlier.
+// Called once the file server refuses the session: the list must not say so any earlier.
 export const revoke = internalMutation({
   args: {
     accountId: v.id("accounts"),

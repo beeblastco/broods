@@ -3,7 +3,10 @@ import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { RolePrincipal } from "../../model/apiAuthorization";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
-import { byeolDisk, type ByeolDiskSummary } from "../../model/byeol";
+import {
+  fileSystemDisk,
+  type FileSystemDiskSummary,
+} from "../../model/file-system";
 import { reservedBy } from "../../model/cliSyncResources";
 import { ClientError } from "../../model/clientError";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
@@ -25,7 +28,7 @@ import {
   writeAudit,
 } from "./shared";
 
-// Long enough for a busy Byeol, short enough that a dead one does not hold up the record.
+// Long enough for a busy file server, short enough that a dead one does not hold up the record.
 const DISK_STATUS_MS = 5_000;
 
 /** `POST /v1/workspaces/{id}/<action>`. */
@@ -218,8 +221,8 @@ async function deleteWorkspace(
     });
   try {
     if (live) {
-      // Sandboxes first: Byeol refuses to delete a disk a mount still writes. One kept for
-      // unsaved writes stops a delete that can be undone; a purge deletes those writes too.
+      // Sandboxes first: the file server refuses to delete a disk a mount still writes. One kept
+      // for unsaved writes stops a delete that can be undone; a purge deletes those writes too.
       const namespace = await workspaceNamespace(accountId, existing._id);
       await terminateReservedInstances(ctx, accountId, (instance) =>
         reservedBy(instance, { namespace: namespace }),
@@ -266,7 +269,8 @@ async function deleteWorkspace(
     }),
   });
 
-  // A purge deletes Byeol's copy only: an operator deletes the bucket files lived in before it.
+  // A purge deletes the file server's copy only: an operator deletes the bucket files lived in
+  // before it.
   const oldFilesKept =
     purge && !!process.env.LEGACY_WORKSPACE_BUCKET && isManaged(existing);
 
@@ -280,12 +284,12 @@ function isManaged(workspace: Doc<"workspaceConfigs">): boolean {
   return !workspace.config?.storage?.bucket;
 }
 
-// Without `status` when Byeol does not answer: the record itself is still worth reading.
+// Without `status` when the file server does not answer: the record itself is still worth reading.
 async function diskStatus(
   accountId: Id<"accounts">,
   workspaceId: Id<"workspaceConfigs">,
-): Promise<{ status?: ByeolDiskSummary | null }> {
-  const disk = await byeolDisk(
+): Promise<{ status?: FileSystemDiskSummary | null }> {
+  const disk = await fileSystemDisk(
     await workspaceNamespace(accountId, workspaceId),
   );
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -324,7 +328,7 @@ async function putBack(
 }
 
 // The record first, which refuses a name taken meanwhile; then the disks, putting the record
-// back in the trash when Byeol fails.
+// back in the trash when the file server fails.
 async function undeleteWorkspace(
   ctx: ActionCtx,
   accountId: Id<"accounts">,

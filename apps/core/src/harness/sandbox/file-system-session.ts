@@ -1,10 +1,10 @@
 // A workspace's mount in a sandbox, from first command to delete: every executor builds its
-// `byeol session` commands, reads their answers and keeps commands and captures apart here.
+// `file-system session` commands, reads their answers and keeps commands and captures apart here.
 
-import { WORKSPACE_FULL } from "@broods/convex/model/byeol";
+import { WORKSPACE_FULL } from "@broods/convex/model/file-system";
 import { ClientError } from "@broods/convex/model/clientError";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { byeolMountTarget } from "./byeol-mount.ts";
+import { fileSystemMountTarget } from "./file-system-mount.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxExecutorConfig,
@@ -13,7 +13,7 @@ import type {
 } from "./types.ts";
 import { answerAfter, requestNamespace, shellQuote } from "./utils.ts";
 
-/** Exit code of a `byeol session` whose writes are gone: trying again saves nothing. */
+/** Exit code of a `file-system session` whose writes are gone: trying again saves nothing. */
 export const WRITES_LOST_EXIT = 3;
 /** A text that already says what to do about a full workspace. */
 export const SAYS_FULL = /the workspace is full[:,] delete files/i;
@@ -22,7 +22,7 @@ const BAD_CALL_EXIT = 7;
 // How long a snapshot, a pause or a release waits for the commands that already run.
 const LEAVE_WAIT_MS = 30_000;
 const STOP_USERS_SECONDS = 10;
-/** The `--timeout` of a session command, for each mount: Byeol's own default. */
+/** The `--timeout` of a session command, for each mount: the file server's own default. */
 export const SESSION_WAIT_SECONDS = 30;
 // What a sandbox may take past that to run the command and answer.
 const ANSWER_SLACK_SECONDS = 15;
@@ -59,7 +59,10 @@ export interface ShellResult {
   stderr: string;
 }
 
-/** What `byeol session flush` or `down` left: 0 saved, `WRITES_LOST_EXIT` gone, else try again. */
+/**
+ * What `file-system session flush` or `down` left: 0 saved, `WRITES_LOST_EXIT` gone, else try
+ * again.
+ */
 export interface SessionEnd {
   exitCode: number;
   output: string;
@@ -86,7 +89,7 @@ interface Gate {
   closed?: Promise<void>;
 }
 
-/** One mount in the `--json` answer of `byeol session`. */
+/** One mount in the `--json` answer of `file-system session`. */
 interface SessionAnswer {
   mount: string;
   notice: { id: number; text: string } | null;
@@ -147,7 +150,7 @@ export async function inSandbox<T>(
 /** `code` as a script that runs in the mounted workspace or, where none is mounted, not at all. */
 export function inWorkspace(path: string | undefined, code: string): string {
   return path
-    ? `exec byeol session exec ${path} -- bash -c ${shellQuote(code)}`
+    ? `exec file-system session exec ${path} -- bash -c ${shellQuote(code)}`
     : code;
 }
 
@@ -164,7 +167,7 @@ export async function mountWorkspace(
     shellQuote(`${root}/${request.namespace}`),
 ): Promise<WorkspaceMount | undefined> {
   if (!request.namespace) return undefined;
-  const { server, tls, disk, token } = await byeolMountTarget(
+  const { server, tls, disk, token } = await fileSystemMountTarget(
     config.storage,
     request.namespace,
     mountAttribution(config, request),
@@ -175,9 +178,9 @@ export async function mountWorkspace(
   const up = (): Promise<{ exitCode: number; mounts: SessionAnswer[] }> =>
     session(
       shell,
-      `exec byeol session up --json --server ${shellQuote(server)}${tls ? " --tls" : ""}${ackFlag(mount)} ${path}`,
+      `exec file-system session up --json --server ${shellQuote(server)}${tls ? " --tls" : ""}${ackFlag(mount)} ${path}`,
       1,
-      { BYEOL_TOKEN: token },
+      { FILE_SYSTEM_TOKEN: token },
     );
   let answer = await up();
   const needsRoot = answer.mounts[0]?.needs_root ?? [];
@@ -190,7 +193,7 @@ export async function mountWorkspace(
   }
   if (answer.exitCode !== 0 || !answer.mounts[0])
     throw new Error(
-      `The workspace could not be mounted, so nothing was run: ${sessionText(answer.mounts) || `byeol session up ended with ${answer.exitCode}`}`,
+      `The workspace could not be mounted, so nothing was run: ${sessionText(answer.mounts) || `file-system session up ended with ${answer.exitCode}`}`,
     );
   const { notice } = answer.mounts[0];
 
@@ -308,13 +311,13 @@ function gateOf(sandboxId: string): Gate {
   return gate;
 }
 
-// An image without byeol never mounted anything, unless a mount left its folder under `root`.
-function nothingWithoutByeol(root: string): string {
+// An image without file-system never mounted anything, unless a mount left its folder under `root`.
+function nothingWithoutFileSystem(root: string): string {
   const folders = ["", "/*", "/*/*", "/*/*/*"]
-    .map((depth): string => `${shellQuote(root)}${depth}/.*.byeol`)
+    .map((depth): string => `${shellQuote(root)}${depth}/.*.file-system`)
     .join(" ");
 
-  return `if ! command -v byeol >/dev/null; then for d in ${folders}; do [ -e "$d" ] && break; done; [ -e "$d" ] || { echo '{"mounts":[]}'; exit 0; }; fi; `;
+  return `if ! command -v file-system >/dev/null; then for d in ${folders}; do [ -e "$d" ] && break; done; [ -e "$d" ] || { echo '{"mounts":[]}'; exit 0; }; fi; `;
 }
 
 async function session(
@@ -348,7 +351,7 @@ async function session(
     throw new Error(`the workspace did not answer in time: ${why}`);
   if (exitCode === BAD_CALL_EXIT) throw new ClientError(why, "conflict");
   throw new Error(
-    `this sandbox has no byeol that knows "byeol session", so it cannot hold a workspace: put a current byeol and fusermount3 in its image (exit ${exitCode}: ${why})`,
+    `this sandbox has no file-system that knows "file-system session", so it cannot hold a workspace: put a current file-system and fusermount3 in its image (exit ${exitCode}: ${why})`,
   );
 }
 
@@ -358,7 +361,7 @@ async function sessionEnd(
 ): Promise<SessionEnd> {
   const { exitCode, mounts } = await session(
     shell,
-    `${nothingWithoutByeol(root)}exec byeol session ${command} --json --all ${shellQuote(root)}`,
+    `${nothingWithoutFileSystem(root)}exec file-system session ${command} --json --all ${shellQuote(root)}`,
     MOUNTS_MAX,
   );
 

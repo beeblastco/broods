@@ -2,16 +2,16 @@ import Spec.Sandbox.Cutover.Answers
 import Spec.Sandbox.Cutover.Drain
 
 /-!
-Claims about the move of workspaces to Byeol. Safety: no answer hides an old file, none shows another
+Claims about the move of workspaces to the file server. Safety: no answer hides an old file, none shows another
 folder's, and only named deletes take one. Progress: a first use shows the old files once the bucket
 answers, and once a conversation or an account ended its old files never come back. No leakage claim: `LIMITS.md` L407. `Fits` and `Legal` in `Model.lean` and `Drain.lean` state A7 to
-A10 of `Spec/Assumptions.lean`; A11, what Byeol does, is in the model's own steps.
+A10 of `Spec/Assumptions.lean`; A11, what the file server does, is in the model's own steps.
 -/
 
 namespace Spec.Sandbox.Cutover
 
 /-- An answer that comes with a workspace's files shows every old file of that folder, or the file was
-written or removed through Byeol since. It holds for calls of two cores and Convex in any order, two at
+written or removed through the file system since. It holds for calls of two cores and Convex in any order, two at
 once, restarts, failed listings, changed settings and purges. Otherwise the call is refused.
 Assumes A7, A8 and A9. -/
 theorem never_empty (settings : Proc → Settings) (old : List Object) (named : ∀ p, (settings p).Named)

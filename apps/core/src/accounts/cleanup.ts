@@ -1,7 +1,7 @@
 import {
-  destroyByeolWorkspace,
-  revokeByeolWorkspaces,
-} from "@broods/convex/model/byeol";
+  destroyFileSystemWorkspace,
+  revokeFileSystemWorkspaces,
+} from "@broods/convex/model/file-system";
 import { ClientError } from "@broods/convex/model/clientError";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";
@@ -84,7 +84,7 @@ export async function deleteAccountRuntimeData(
 }
 
 // Best effort, after the disable: a mount token sits in a sandbox for up to 24 h; this ends it
-// and its live mount now. Never throws, so a Byeol outage cannot stop the account's delete.
+// and its live mount now. Never throws, so a file server outage cannot stop the account's delete.
 export async function revokeAccountWorkspaceTokens(
   accountId: string,
   before: number,
@@ -93,7 +93,7 @@ export async function revokeAccountWorkspaceTokens(
     try {
       const workspaces = await getStorage().workspaceConfigs.list(accountId);
       if (workspaces.length === 0) return;
-      await revokeByeolWorkspaces(
+      await revokeFileSystemWorkspaces(
         workspaces.map((workspace): string =>
           workspaceNamespace(accountId, workspace.workspaceId),
         ),
@@ -162,7 +162,7 @@ async function deleteWorkspaceFilesystems(
 ): Promise<number> {
   let deleted = 0;
   // Every old object before any disk, or a disk that a late call makes would import them. Those of
-  // the trash too: their disks are in Byeol's already, their old objects are not.
+  // the trash too: their disks are in the file server's already, their old objects are not.
   for (const workspace of [
     ...workspaces,
     ...(await getStorage().workspaceConfigs.list(accountId, true)),
@@ -171,9 +171,10 @@ async function deleteWorkspaceFilesystems(
       deleted += await deleteLegacyFiles(
         workspaceNamespace(accountId, workspace.workspaceId),
       );
-  // Byeol forgets an own bucket's disk; its files stay the customer's, as on a workspace delete.
+  // The file server forgets an own bucket's disk; its files stay the customer's, as on a workspace
+  // delete.
   for (const workspace of workspaces)
-    deleted += await destroyByeolWorkspace(
+    deleted += await destroyFileSystemWorkspace(
       workspaceNamespace(accountId, workspace.workspaceId),
     );
 

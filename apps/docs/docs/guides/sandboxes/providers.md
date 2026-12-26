@@ -16,16 +16,16 @@ Every provider runs the same tools, but setup, storage and network support diffe
 
 Whether a program in the sandbox can run Docker, mount a FUSE filesystem, or start its own VM with KVM. The cells come from each provider's documentation and from how Broods starts the machine; they were not measured on every provider.
 
-| Provider            | Docker                                                             | FUSE                                                             | Nested virtualization                                                                             |
-| ------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `sandbox`           | Yes, with `options.docker: true`. `dockerd` runs in the guest      | Yes. Workspaces mount through it                                 | Not documented                                                                                    |
-| `lambda`            | Not documented                                                     | Yes. Workspaces mount through it                                 | Not documented                                                                                    |
-| `daytona`           | Yes, on an image that has Docker                                   | Yes, on an image with a FUSE tool. Workspaces mount through it   | Daytona offers KVM on Linux VM sandboxes for organizations it enabled. Broods does not ask for it |
-| `e2b`               | Yes, on a template that installs Docker                            | Yes, on a template that installs a FUSE tool. No workspace mount | Not documented                                                                                    |
-| `vercel`            | Yes, on an image that has Docker                                   | Yes. Workspaces mount through it once the image has `byeol`      | Not documented                                                                                    |
-| `cloudflare`        | No. The Broods image has no Docker and the provider takes no image | No. The Broods image has no FUSE tool, so no workspace mount     | Not documented                                                                                    |
-| `worker`            | No. It is a bash written in TypeScript, with no operating system   | No                                                               | No                                                                                                |
-| `machine`, `custom` | What your computer or server has                                   | What your computer or server has                                 | What your computer or server has                                                                  |
+| Provider            | Docker                                                             | FUSE                                                              | Nested virtualization                                                                             |
+| ------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `sandbox`           | Yes, with `options.docker: true`. `dockerd` runs in the guest      | Yes. Workspaces mount through it                                  | Not documented                                                                                    |
+| `lambda`            | Not documented                                                     | Yes. Workspaces mount through it                                  | Not documented                                                                                    |
+| `daytona`           | Yes, on an image that has Docker                                   | Yes, on an image with a FUSE tool. Workspaces mount through it    | Daytona offers KVM on Linux VM sandboxes for organizations it enabled. Broods does not ask for it |
+| `e2b`               | Yes, on a template that installs Docker                            | Yes, on a template that installs a FUSE tool. No workspace mount  | Not documented                                                                                    |
+| `vercel`            | Yes, on an image that has Docker                                   | Yes. Workspaces mount through it once the image has `file-system` | Not documented                                                                                    |
+| `cloudflare`        | No. The Broods image has no Docker and the provider takes no image | No. The Broods image has no FUSE tool, so no workspace mount      | Not documented                                                                                    |
+| `worker`            | No. It is a bash written in TypeScript, with no operating system   | No                                                                | No                                                                                                |
+| `machine`, `custom` | What your computer or server has                                   | What your computer or server has                                  | What your computer or server has                                                                  |
 
 ## `sandbox`
 
@@ -44,7 +44,7 @@ export const box = defineSandbox({
 
 - `options.docker: true` enables Docker inside the sandbox. It is accepted only on this provider.
 - `options.cpu`, `options.memoryMb` and `options.diskGb` override the size. vCPU is one of 0.5, 1, 2 or 4.
-- An attached workspace is mounted on every call. The image needs `byeol` and `fusermount3` on its `PATH`, plus `flock` (util-linux) and `node` for the `edit` tool.
+- An attached workspace is mounted on every call. The image needs `file-system` and `fusermount3` on its `PATH`, plus `flock` (util-linux) and `node` for the `edit` tool.
 - `snapshot` names an image to boot.
 
 Self-hosting this provider has guest image requirements, covered in [Sandbox internals](../../internals/sandboxes.md).
@@ -75,14 +75,14 @@ The first exec after a resume can take 1 to 10 seconds while the VM restores.
 
 ## `daytona`
 
-Runs on a [Daytona](https://daytona.io/docs) sandbox through Daytona's v2 API and mounts any workspace attached to it, on an image that has `byeol`.
+Runs on a [Daytona](https://daytona.io/docs) sandbox through Daytona's v2 API and mounts any workspace attached to it, on an image that has `file-system`.
 
 ```ts
 export const box = defineSandbox({
   name: "daytona",
   provider: "daytona",
   permissionMode: "ask",
-  snapshot: "fuse-byeol",
+  snapshot: "fuse-file-system",
   options: {
     region: "eu",
     workspaceRoot: "/mnt/workspaces",
@@ -92,7 +92,7 @@ export const box = defineSandbox({
 
 - Set your Daytona project API key in `options.apiKey` with `env("NAME")`, and `options.region` to pick a region. A self-hosted deployment can set fallbacks for every account, and `DAYTONA_V2_API_URL` to send every Daytona call to another v2 endpoint. See [Self-hosting](../../internals/self-hosting.md).
 - `options.apiUrl`, `organizationId` and `target` were removed with Daytona SDK 2.x, and a config that still sets them is refused. Sandboxes and snapshots made before the move are not reachable: Broods creates a new sandbox, and a snapshot has to be taken again.
-- An attached workspace is mounted on every call at `/mnt/workspaces/<namespace>`. The image needs `byeol` and `fusermount3` on its `PATH`, FUSE, `sudo` to make the mount folder, plus `flock` (util-linux) and `node` for the `edit` tool. `options.mountAwsS3Buckets` and `options.s3Endpoint` were removed and are refused.
+- An attached workspace is mounted on every call at `/mnt/workspaces/<namespace>`. The image needs `file-system` and `fusermount3` on its `PATH`, FUSE, `sudo` to make the mount folder, plus `flock` (util-linux) and `node` for the `edit` tool. `options.mountAwsS3Buckets` and `options.s3Endpoint` were removed and are refused.
 - `snapshot` names the Daytona image to boot, by name or `img_` id. `options.image` instead pulls a registry image when the sandbox is created. Set one or the other.
 - The Snapshot action captures a reserved sandbox's filesystem as a new Daytona image, see [Images](index.md#images).
 - `network.mode` maps to Daytona's network policy. `restricted` applies the CIDR allowlist only; domain lists are ignored with a warning. A workspace sandbox always reaches the deployment's file server: its addresses join the allowlist.
@@ -141,8 +141,8 @@ export const box = defineSandbox({
   permissionMode: "bypass",
   onCreate: ["npm install"],
   onResume: ["test -d node_modules"],
-  // A snapshot with byeol installed, so the sandbox can mount a workspace.
-  snapshot: "snap_with_byeol",
+  // A snapshot with file-system installed, so the sandbox can mount a workspace.
+  snapshot: "snap_with_file_system",
 });
 ```
 
@@ -161,7 +161,7 @@ export const box = defineSandbox({
 - `options.networkId` attaches the sandbox to a [Secure Compute](https://vercel.com/docs/sandbox/concepts/secure-compute) network, so its public traffic leaves from the network's static IPs and it reaches your AWS VPC over peering. Secure Compute needs a Vercel Enterprise team; the ID is under Settings, Networking. `network.mode` still applies, so a `restricted` sandbox lists the private hosts it calls. A reserved sandbox moves to a changed network once its current session ends.
 - `size` does nothing here. The dashboard shows the vCPU and memory once Vercel reports them, and `?` for disk, which Vercel does not report.
 - A workspace attached to the sandbox is mounted, with no option to set. Each call mounts it at `/mnt/workspaces/<namespace>` with a short-lived token that stays out of the sandbox env and the agent's commands. A resumed session that lost the mount gets it back on its next call.
-- The images ship without `byeol`. Install it and `fusermount3` once in a reserved sandbox, capture it with the Snapshot action, and boot that `snap_` id. The deployment's file server is always allowed, under any network mode.
+- The images ship without `file-system`. Install it and `fusermount3` once in a reserved sandbox, capture it with the Snapshot action, and boot that `snap_` id. The deployment's file server is always allowed, under any network mode.
 - `storage.provider: "vercel"` (Vercel Drives) is rejected.
 - `lifecycle.idleTimeoutSeconds` is at most 24 hours. Vercel holds one session to 24 hours on Pro and Enterprise and to 45 minutes on Hobby, so a longer idle window is refused. Each call extends the session to one idle window past its own end. A session that reaches the plan cap stops, and the next call resumes it.
 - A background job holds the session open only while it is polled. One left unpolled for longer than `idleTimeoutSeconds` stops with the session, so set the idle window above the job's run time.

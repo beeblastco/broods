@@ -7,7 +7,7 @@ import {
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { tellNotice } from "../sandbox/byeol-session.ts";
+import { tellNotice } from "../sandbox/file-system-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 

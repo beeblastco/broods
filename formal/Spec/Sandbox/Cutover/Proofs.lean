@@ -346,7 +346,7 @@ theorem listed_wrong {s : State} (h : Inv s) (f : Folder) (none_ : s.bucket = []
   · simp [due, e, none_moved] at hk
   · rw [alive] at e; cases e
 
-/-- What Byeol lists for a folder is all it owes. -/
+/-- What the file server lists for a folder is all it owes. -/
 theorem listed_fine {s : State} (h : Inv s) (f : Folder)
     (first : ∀ d, s.disk f = some d → d.phase = some .listing) : Fine s f (listed {} s .right f) := by
   have none_moved : s.moved f = [] := by

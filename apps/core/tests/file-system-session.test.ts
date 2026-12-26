@@ -14,12 +14,12 @@ import {
   tellNotice,
   withFullNote,
   workspacePoint,
-} from "../src/harness/sandbox/byeol-session.ts";
+} from "../src/harness/sandbox/file-system-session.ts";
 import {
   sessionStdout,
-  startFakeByeol,
-  type FakeByeol,
-} from "./helpers/byeol.ts";
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "./helpers/file-system.ts";
 
 const NS = "fs-0123456789abcdef0123456789abcdef01234567";
 
@@ -32,15 +32,15 @@ function answered(exitCode: number | null, stdout = "", stderr = "") {
 }
 
 describe("mounting", () => {
-  let byeol: FakeByeol;
+  let fileSystem: FakeFileSystem;
   const mount = (shell: SandboxShell): ReturnType<typeof mountWorkspace> =>
     mountWorkspace({ shell: shell, root: "/ws" }, {}, { namespace: NS }, "s");
 
   beforeEach(() => {
-    byeol = startFakeByeol();
+    fileSystem = startFakeFileSystem();
   });
   afterEach(() => {
-    byeol.stop();
+    fileSystem.stop();
   });
 
   test("has root make only the listed folders, then mounts again", async () => {
@@ -59,7 +59,7 @@ describe("mounting", () => {
       };
     });
 
-    const up = `exec byeol session up --json --server '127.0.0.1:7001' '/ws/${NS}'`;
+    const up = `exec file-system session up --json --server '127.0.0.1:7001' '/ws/${NS}'`;
     expect(scripts).toEqual([
       up,
       `sudo mkdir -p '/ws/${NS}' '/ws' && sudo chown "$(id -u):$(id -g)" '/ws/${NS}' '/ws'`,
@@ -68,18 +68,34 @@ describe("mounting", () => {
     expect(mounted).toEqual({ path: `'/ws/${NS}'` });
   });
 
-  const up = "exec byeol session up x";
+  const up = "exec file-system session up x";
   test.each([
-    ["no byeol", answered(127, "", "byeol: not found"), "put a current byeol"],
-    ["an old byeol", answered(1, "", "usage: byeol"), 'knows "byeol session"'],
-    ["a byeol that says nothing", answered(0, "ok"), "put a current byeol"],
+    [
+      "no file-system",
+      answered(127, "", "file-system: not found"),
+      "put a current file-system",
+    ],
+    [
+      "an old file-system",
+      answered(1, "", "usage: file-system"),
+      'knows "file-system session"',
+    ],
+    [
+      "a file-system that says nothing",
+      answered(0, "ok"),
+      "put a current file-system",
+    ],
     ["a killed exec", answered(null), "did not answer in time"],
     [
       "folders for root that it does not name",
       answered(6, `${sessionStdout(up)}{logout\n`),
-      "byeol session up ended with 6",
+      "file-system session up ended with 6",
     ],
-    ["a bad call", answered(7, "", "byeol: bad --ack"), "byeol: bad --ack"],
+    [
+      "a bad call",
+      answered(7, "", "file-system: bad --ack"),
+      "file-system: bad --ack",
+    ],
     [
       "a cut off mount",
       answered(5, sessionStdout(up, { error: "no answer" })),
@@ -105,18 +121,18 @@ test("a sandbox that never answers does not hold its caller", async () => {
   }
 });
 
-test("a snapshot byeol refuses is the caller's to solve, not a fault of the server", async () => {
+test("a snapshot the binary refuses is the caller's to solve, not a fault of the server", async () => {
   const refused = clearSessions({
-    shell: answered(7, "", "byeol: cannot read /ws/a"),
+    shell: answered(7, "", "file-system: cannot read /ws/a"),
     root: "/ws",
   });
   await expect(refused).rejects.toMatchObject({
-    data: { code: "conflict", message: "byeol: cannot read /ws/a" },
+    data: { code: "conflict", message: "file-system: cannot read /ws/a" },
   });
 });
 
 test("nothing is cleared for a snapshot while a mount is in use", async () => {
-  const script = "exec byeol session down x";
+  const script = "exec file-system session down x";
   await expect(
     clearSessions({
       shell: answered(4, sessionStdout(script, { error: "in use by node" })),
@@ -125,8 +141,8 @@ test("nothing is cleared for a snapshot while a mount is in use", async () => {
   ).rejects.toThrow("Nothing was captured: /ws: in use by node");
 });
 
-test("a sandbox without byeol has nothing to end, and a command runs only through byeol", async () => {
-  const bin = mkdtempSync(join(tmpdir(), "byeol-session-"));
+test("a sandbox without file-system has nothing to end, and a command runs only through file-system", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "file-system-session-"));
   const shell: SandboxShell = async (script) => {
     const ran = Bun.spawnSync(["/bin/bash", "-c", script], {
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: "/home/me" },
@@ -146,13 +162,13 @@ test("a sandbox without byeol has nothing to end, and a command runs only throug
       output: "",
     });
     const root = join(bin, "it's ws");
-    mkdirSync(join(root, "a/b/c/.d.byeol"), { recursive: true });
+    mkdirSync(join(root, "a/b/c/.d.file-system"), { recursive: true });
     await expect(endSessions({ shell: shell, root: root })).rejects.toThrow(
-      "put a current byeol",
+      "put a current file-system",
     );
 
     writeFileSync(
-      join(bin, "byeol"),
+      join(bin, "file-system"),
       '#!/bin/bash\necho "$1 $2 in $3"; shift 4; exec "$@"\n',
       { mode: 0o755 },
     );

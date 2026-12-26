@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
-import { importLegacyFilesWith } from "@broods/convex/model/byeol";
+import { importLegacyFilesWith } from "@broods/convex/model/file-system";
 import { handleWorkspaceFilesRequest } from "../src/workspace-files.ts";
 
 const CREATED = "2026-01-01T00:00:00.000Z";
@@ -17,8 +17,8 @@ beforeEach((): void => {
   diskStatus = { bytes: 1 };
   process.env.CONVEX_URL = "https://convex.example.com";
   process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
-  process.env.BYEOL_URL = "https://byeol.example.com";
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret";
+  process.env.FILE_SYSTEM_URL = "https://file-system.example.com";
+  process.env.FILE_SYSTEM_ADMIN_SECRET = "admin-secret";
   resetConvexClientForTests();
   spyOn(getStorage().accounts, "getById").mockResolvedValue({
     accountId: "acct_1",
@@ -47,7 +47,7 @@ afterEach((): void => {
   resetConvexClientForTests();
 });
 
-// Every status Byeol answers a file call with, and what the caller reads.
+// Every status the file server answers a file call with, and what the caller reads.
 it.each([
   [412, "changed", 409, "the file changed since it was read"],
   [507, "the disk is over its limit", 409, "The workspace is full"],
@@ -63,7 +63,7 @@ it.each([
   [401, "missing or wrong bearer token", 502, "File call failed"],
   [500, "input/output error", 502, "File call failed"],
 ])(
-  "Byeol's %d (%s) answers %d on the file route",
+  "The file server's %d (%s) answers %d on the file route",
   async (status, error, expected, message): Promise<void> => {
     refusal = { status: status, error: error };
 
@@ -203,7 +203,7 @@ async function answer(
   const request =
     input instanceof Request ? input : new Request(input.toString(), init);
   const url = new URL(request.url);
-  if (url.hostname === "byeol.example.com") {
+  if (url.hostname === "file-system.example.com") {
     if (request.method === "PUT" && url.pathname.endsWith("/file"))
       wrote = true;
     if (request.method === "PUT")

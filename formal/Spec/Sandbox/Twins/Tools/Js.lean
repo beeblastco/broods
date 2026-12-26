@@ -466,12 +466,12 @@ def mirrorUpsert (plane provider key id metadata : Json) (options : Option (List
        | some pairs => Json.mkObj (present pairs)
        | none => Spec.Twin.undefinedJson)])
 
-/-- byeol-mount.ts `byeolMountHost()` as an allow-list adds it: a host name, or an IP as a CIDR. -/
-def byeolAllow : Option Json → Prog (List Json × List Json)
+/-- file-system-mount.ts `fileSystemMountHost()` as an allow-list adds it: a host name, or an IP as a CIDR. -/
+def fileSystemAllow : Option Json → Prog (List Json × List Json)
   | none => return ([], [])
-  | some byeol =>
-    if field byeol "ip" == .bool true then
-      return ([], [← Prog.effect "byeolHostCidr" [byeol]])
-    else return ([field byeol "host"], [])
+  | some fileSystem =>
+    if field fileSystem "ip" == .bool true then
+      return ([], [← Prog.effect "fileSystemHostCidr" [fileSystem]])
+    else return ([field fileSystem "host"], [])
 
 end Spec.Sandbox.Tools

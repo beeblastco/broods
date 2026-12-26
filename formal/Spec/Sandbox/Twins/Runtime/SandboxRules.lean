@@ -28,7 +28,7 @@ def platformOptionKeys : List String := ["reservationKey", "workspaceRoot"]
 def bootHint : String := "set config.snapshot to pick what the sandbox boots from"
 
 /-- `MOUNT_HINT`. -/
-def mountHint : String := "workspaces mount through the deployment's Byeol server"
+def mountHint : String := "workspaces mount through the deployment's file server"
 
 /-- `RETIRED_MOUNT_OPTIONS` then `RETIRED_OPTIONS[provider]`, in `Object.entries` order. -/
 def retiredOptions (provider : String) : List (String × String) :=

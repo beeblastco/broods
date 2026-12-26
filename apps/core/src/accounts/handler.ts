@@ -12,7 +12,10 @@ import {
   BudgetExhaustedError,
   planRefusalResponse,
 } from "../harness/plan-limits.ts";
-import { tellNotice, withOwed } from "../harness/sandbox/byeol-session.ts";
+import {
+  tellNotice,
+  withOwed,
+} from "../harness/sandbox/file-system-session.ts";
 import { cloudflareConnection } from "../harness/sandbox/cloudflare-executor.ts";
 import { signTerminalToken } from "../../../cloudflare-sandbox/src/terminal-token.ts";
 import { createSandboxExecutor } from "../harness/sandbox/index.ts";
@@ -86,7 +89,7 @@ import {
   sandboxScope,
   type SandboxScope,
 } from "@broods/convex/model/sandboxRules";
-import { byeolDisk } from "@broods/convex/model/byeol";
+import { fileSystemDisk } from "@broods/convex/model/file-system";
 import {
   CLIENT_ERROR_STATUS,
   ClientError,
@@ -432,7 +435,7 @@ async function assertFileServerAnswers({
   const reserved = await getSandboxReservationRecord(provider, reservationKey);
   if (reserved?.mountRoot === undefined && reserved?.mountSub === undefined)
     return;
-  const disk = await byeolDisk(keyNamespace(reservationKey));
+  const disk = await fileSystemDisk(keyNamespace(reservationKey));
   await disk.summary();
 }
 
@@ -790,7 +793,7 @@ async function deleteAccountResponse(
       code: "account_not_found",
     });
   }
-  // Byeol refuses tokens issued before the cut, so one minted this second is cut too.
+  // The file server refuses tokens issued before the cut, so one minted this second is cut too.
   await revokeAccountWorkspaceTokens(
     account.accountId,
     Math.floor(Date.now() / 1000) + 1,

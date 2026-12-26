@@ -184,7 +184,7 @@ def regionNamed (region : String) : Bool :=
 
 /-- `RETIRED_DISK_STORAGE` in `sandboxProviders.ts`. -/
 def retiredDiskStorage : String :=
-  "\"disk\" was removed: every workspace is a Byeol disk now. Files it had stay in its old worker sandbox: have them copied out first, then set config.storage to null in a PATCH, or leave storage out of your broods/ code and deploy"
+  "\"disk\" was removed: every workspace is a file system disk now. Files it had stay in its old worker sandbox: have them copied out first, then set config.storage to null in a PATCH, or leave storage out of your broods/ code and deploy"
 
 /-- `workspaceStorageOwnAuth`. -/
 def workspaceStorageOwnAuth (call : Json) : Prog Json := do
@@ -282,7 +282,7 @@ def assertProviderFields (call : Json) : Prog Json := do
       s!"config.storage.region is only for provider \"s3\"; {str provider} buckets need none"
   return undef
 
-/-- `ownBucketStore`: the store Byeol keeps a plain disk in, with the bucket's keys when there are
+/-- `ownBucketStore`: the store the file server keeps a plain disk in, with the bucket's keys when there are
 any. An AWS role's region falls back to the platform's; R2 is always `auto`. -/
 def ownBucketStore (call : Json) : Prog Json := do
   let storage := Twin.callArg call 0
@@ -301,15 +301,15 @@ def ownBucketStore (call : Json) : Prog Json := do
   let named := if provider == toJson "azure" then
       toJson s!"{str (field storage "account")}/{str bucket}" else bucket
   let credentials ← if truthy keys then do
-      pure [("credentials", ← Prog.effect "byeolKeys" [keys])]
+      pure [("credentials", ← Prog.effect "fileSystemKeys" [keys])]
     else pure []
   return Json.mkObj ([("scheme", toJson scheme), ("bucket", named), ("prefix", Twin.callArg call 1)] ++
     (if truthy region then [("region", region)] else []) ++
     (if truthy (field storage "endpoint") then [("endpoint", field storage "endpoint")] else []) ++
     credentials)
 
-/-- `byeolKeys`: S3 keys carry their expiry as a `Date`; other kinds of key pass through. -/
-def byeolKeys (call : Json) : Prog Json := do
+/-- `fileSystemKeys`: S3 keys carry their expiry as a `Date`; other kinds of key pass through. -/
+def fileSystemKeys (call : Json) : Prog Json := do
   let keys := Twin.callArg call 0
   if (keys.getObjVal? "accessKeyId").toOption.isNone then return keys
   let rest := (Access.Js.entries keys).filter fun (key, _) => key != "expiration" && key != "$keys"
@@ -930,7 +930,7 @@ def filesInCore (call : Json) : Prog Json := do
   let sandbox := field (Twin.callArg call 0) "sandbox"
   return toJson (!truthy sandbox || field sandbox "provider" == toJson "worker")
 
-/-- `diskReadNumbered`: numbered lines of one file read from Byeol in core. -/
+/-- `diskReadNumbered`: numbered lines of one file read from the file server in core. -/
 def diskReadNumbered (call : Json) : Prog Json := do
   let ws := Twin.callArg call 0
   let rel := str (Twin.callArg call 1)
@@ -952,7 +952,7 @@ def diskReadNumbered (call : Json) : Prog Json := do
       padStart6 (toString (start + index)) ++ "\t" ++ line)
     pure (toJson (if numbered.isEmpty then "" else numbered ++ "\n"))
   | .threw cause _ =>
-    if field (field cause "$error") "$class" == toJson "ByeolFileTooLargeError" then
+    if field (field cause "$error") "$class" == toJson "FileSystemFileTooLargeError" then
       let cap := (field (field (field cause "$error") "fields") "maxBytes").getNat?.toOption.getD 0
       if cap % (1024 * 1024) != 0 then
         return ← Prog.unsupported "a read cap that is not whole MB"
@@ -962,11 +962,11 @@ def diskReadNumbered (call : Json) : Prog Json := do
       Prog.effect "toolError" [toJson (errorMessage cause)]
   | .pending => Prog.unsupported "read never settled"
 
-/-- Newest first, stable, as `sort` with `localeCompare` orders Byeol's ISO timestamps. -/
+/-- Newest first, stable, as `sort` with `localeCompare` orders the file server's ISO timestamps. -/
 private def sortNewestFirst (entries : List (String × String)) : List (String × String) :=
   entries.mergeSort fun a b => b.2 ≤ a.2
 
-/-- `diskGlob`: matches the folder's files on Byeol in core, newest first. -/
+/-- `diskGlob`: matches the folder's files on the file system in core, newest first. -/
 def diskGlob (call : Json) : Prog Json := do
   let ws := Twin.callArg call 0
   let pattern := Twin.callArg call 1
@@ -994,7 +994,7 @@ def diskGlob (call : Json) : Prog Json := do
   | .threw cause _ => Prog.effect "toolError" [toJson (errorMessage cause)]
   | .pending => Prog.unsupported "listing never settled"
 
-/-- `diskWrite`: a whole file on Byeol, keeping an existing file's executable bit. -/
+/-- `diskWrite`: a whole file on the file system, keeping an existing file's executable bit. -/
 def diskWrite (call : Json) : Prog Json := do
   let ws := Twin.callArg call 0
   let rel := str (Twin.callArg call 1)
@@ -1347,7 +1347,7 @@ def twins : List Spec.Twin :=
    Twin.traced (rules ++ "assertStorageEndpoint") assertStorageEndpoint,
    Twin.traced (rules ++ "workspaceStorageOwnAuth") workspaceStorageOwnAuth,
    Twin.traced (rules ++ "ownBucketStore") ownBucketStore,
-   Twin.traced (rules ++ "byeolKeys") byeolKeys,
+   Twin.traced (rules ++ "fileSystemKeys") fileSystemKeys,
    Twin.traced (rules ++ "assertCustomerRole") assertCustomerRole,
    Twin.traced (rules ++ "assertProviderFields") assertProviderFields,
    Twin.traced (sandboxDir ++ "s3-mount.ts#resolveS3MountIdentity") resolveS3MountIdentity,

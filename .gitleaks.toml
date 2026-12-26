@@ -61,10 +61,10 @@ paths = [
 regexes = ['''fs-0123456789abcdef''']
 
 [[allowlists]]
-description = "Made-up Byeol secrets the token tests sign with"
+description = "Made-up file server secrets the token tests sign with"
 targetRules = ["generic-api-key"]
 condition = "AND"
-paths = ['''(^|/)apps/core/tests/byeol-(files|mount)\.test\.ts$''']
+paths = ['''(^|/)apps/core/tests/file-system-(files|mount)\.test\.ts$''']
 regexes = ['''(fixture|rotated)-secret-0123456789abcdef''']
 
 [[allowlists]]

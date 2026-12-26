@@ -633,7 +633,7 @@ private def reconnect (cfg row key : Json) : M (Json × Json × Json) := do
 /-- `#mountTarget`: the server, disk and token the image mounts with. -/
 private def mountTarget (cfg request sub : Json) : M Json := do
   let attribution ← effect "mountAttribution" [cfg, request]
-  effect "byeolMountTarget" [field cfg "storage", field request "namespace", attribution, sub]
+  effect "fileSystemMountTarget" [field cfg "storage", field request "namespace", attribution, sub]
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg id endpoint mountRoot request : Json)
@@ -690,14 +690,14 @@ private def networkConnectors (cfg : Json) (persistent : Bool) : M (List (String
     return ← clientFail "MicroVM sandbox cannot enforce network.allowDomains or network.allowCidrs; use deny-all or allow-all"
   return ingress ++ [("egressNetworkConnectors", Json.arr #[egress])]
 
-/-- `#runHookPayload`: the Byeol mount the VM sets up itself, as the JSON string the hook reads. -/
+/-- `#runHookPayload`: the file system mount the VM sets up itself, as the JSON string the hook reads. -/
 private def runHookPayload (cfg request sub : Json) : M Json := do
   if !truthy (field request "namespace") || !truthy sub then return undef
   let localNs ← effect "localNamespace" [request]
   let root := toJson (← workspaceRoot cfg)
   let target ← mountTarget cfg request sub
   let payload := ordered
-    [("workspace", ordered [("namespace", localNs), ("root", root), ("byeol", target)])]
+    [("workspace", ordered [("namespace", localNs), ("root", root), ("fileSystem", target)])]
   return toJson (Twin.jsonStringify 64 payload)
 
 /-- `#logStream`: `<account>/<project>/<stage>/<uuid>`. -/
@@ -959,10 +959,10 @@ def inside(path):
 
 
 def is_skipped(path):
-    """Return whether a snapshot never carries the path: a skipped root, or what Byeol keeps beside a mount."""
+    """Return whether a snapshot never carries the path: a skipped root, or what FileSystem keeps beside a mount."""
     rel = inside(path)
     base = os.path.basename(path)
-    if base.startswith(".") and base.endswith((".byeol", ".byeol-gone")):
+    if base.startswith(".") and base.endswith((".fileSystem", ".fileSystem-gone")):
         return True
     return any(rel == root or rel.startswith(root + "/") for root in skipped)
 

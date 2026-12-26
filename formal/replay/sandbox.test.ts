@@ -261,14 +261,15 @@ test("job script checks count before marker creation", (): void => {
 test("grep checks a glob-derived search root like an explicit path", async (): Promise<void> => {
   const { default: grepTool } =
     await import("../../apps/core/src/harness/tools/grep.tool.ts");
-  // A worker sandbox reaches its workspace through core, so its disk and token come from Byeol.
+  // A worker sandbox reaches its workspace through core, so its disk and token come from the file
+  // server.
   const offlineEnv: Record<string, string> = {
     CLOUDFLARE_WORKER_URL: "https://worker.test",
     CLOUDFLARE_WORKER_API_KEY: "offline",
     PUBLIC_BASE_URL: "https://core.test",
-    BYEOL_URL: "https://byeol.test",
-    BYEOL_ADMIN_SECRET: "offline-admin-secret-0123456789abcdef",
-    BYEOL_TOKEN_SECRET: "offline-token-secret-0123456789abcdef",
+    FILE_SYSTEM_URL: "https://file-system.test",
+    FILE_SYSTEM_ADMIN_SECRET: "offline-admin-secret-0123456789abcdef",
+    FILE_SYSTEM_TOKEN_SECRET: "offline-token-secret-0123456789abcdef",
   };
   const oldEnv = Object.fromEntries(
     Object.keys(offlineEnv).map((name) => [name, process.env[name]]),
@@ -277,7 +278,7 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
   const scripts: string[] = [];
   globalThis.fetch = (async (url, options): Promise<Response> => {
     const target = String(url as string | URL);
-    if (target.startsWith("https://byeol.test/v1/disks/"))
+    if (target.startsWith("https://file-system.test/v1/disks/"))
       return Response.json({});
     if (!target.startsWith("https://worker.test/v1/sandboxes/"))
       throw new Error("unstubbed fetch");

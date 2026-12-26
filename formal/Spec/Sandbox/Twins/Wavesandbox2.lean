@@ -638,7 +638,7 @@ private def standInShape (names : List String) : Json :=
 
 /-- `editScript`: the file lock, then the node rewrite, which resolves a symlink, takes the version of
 the file it points to before reading it, writes a temp file beside it, checks its length, and has
-`byeol replace` put it over the file only while that still has the version. -/
+`file-system replace` put it over the file only while that still has the version. -/
 private def editScript (call : Json) : Prog Json := do
   let tempName := str (← Prog.effect "crypto.randomUUID")
   let pathB64 := str (← Prog.effect "toBase64" [Twin.callArg call 0])
@@ -650,7 +650,7 @@ private def editScript (call : Json) : Prog Json := do
   let lock := str (← Prog.effect "fileLockScript" [quoted])
   let changed := str (← Prog.effect "changedMessage" [toJson "${path}"])
   return toJson (String.intercalate "\n" [
-    "command -v byeol >/dev/null 2>&1 || { printf 'Error: this sandbox has no byeol command, so %s cannot be checked for changes by other writers: install byeol in its image\\n' " ++ str named ++ " >&2; exit 1; }",
+    "command -v file-system >/dev/null 2>&1 || { printf 'Error: this sandbox has no file-system command, so %s cannot be checked for changes by other writers: install file-system in its image\\n' " ++ str named ++ " >&2; exit 1; }",
     lock,
     "node <<'NODEEOF'",
     "const fs = require('node:fs');",
@@ -660,14 +660,14 @@ private def editScript (call : Json) : Prog Json := do
     "const newString = Buffer.from(\"" ++ b64 2 ++ "\", \"base64\").toString(\"utf8\");",
     "const replaceAll = " ++ (if truthy (Twin.callArg call 3) then "true" else "false") ++ ";",
     "function fail(message) { process.stderr.write(message + '\\n'); process.exit(1); }",
-    "function byeol(...args) { return spawnSync('byeol', args, { encoding: 'utf8' }); }",
+    "function fileSystem(...args) { return spawnSync('file-system', args, { encoding: 'utf8' }); }",
     "function reason(run) { return (run.error ? run.error.message : run.stderr).trim(); }",
     "if (oldString.length === 0) fail('Error: old_string must not be empty');",
     "if (oldString === newString) fail('Error: old_string and new_string are identical');",
     "let real, bytes, version;",
     "try {",
     "  real = fs.realpathSync(path);",
-    "  version = byeol('file-version', real);",
+    "  version = fileSystem('file-version', real);",
     "  bytes = fs.readFileSync(real);",
     "} catch (error) {",
     "  if (error && error.code === 'ENOENT') fail(`Error: file not found: ${path}`);",
@@ -684,7 +684,7 @@ private def editScript (call : Json) : Prog Json := do
     "  const fd = fs.openSync(temp, 'w');",
     "  try { fs.fchmodSync(fd, fs.statSync(real).mode & 0o7777); fs.writeFileSync(fd, updated, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }",
     "  if (fs.statSync(temp).size !== Buffer.byteLength(updated)) throw new Error(`Error: short write to ${path}`);",
-    "  const replaced = byeol('replace', '--if-version', version.stdout.trim(), temp, real);",
+    "  const replaced = fileSystem('replace', '--if-version', version.stdout.trim(), temp, real);",
     "  if (replaced.status === 3) throw new Error(`" ++ changed ++ "`);",
     "  if (replaced.status !== 0) throw new Error(`Error: cannot replace ${path}: ${reason(replaced)}`);",
     "} catch (error) {",
@@ -1114,7 +1114,7 @@ private def e2bCreateOptions (call : Json) : Prog Json := do
     else pure []
   return obj (optionalKey "apiKey" key ++ optionalKey "template" (field config "snapshot") ++ persistent)
 
-/-- `vercelNetworkPolicy`: a sandbox that mounts a workspace also reaches the Byeol host it mounts
+/-- `vercelNetworkPolicy`: a sandbox that mounts a workspace also reaches the file server host it mounts
 from. -/
 private def vercelNetworkPolicy (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
@@ -1122,10 +1122,10 @@ private def vercelNetworkPolicy (call : Json) : Prog Json := do
   let mode := field network "mode"
   if mode == toJson "allow-all" then return toJson "allow-all"
   let mounts ← Prog.effect "mountsWorkspace" [Twin.callArg call 1]
-  let byeol ← if truthy mounts then some <$> Prog.effect "byeolMountHost" [] else pure none
-  if mode == toJson "deny-all" && byeol.isNone then return toJson "deny-all"
+  let fileSystem ← if truthy mounts then some <$> Prog.effect "fileSystemMountHost" [] else pure none
+  if mode == toJson "deny-all" && fileSystem.isNone then return toJson "deny-all"
   let listed := if mode == toJson "deny-all" then obj [] else network
-  let (names, cidrs) ← Tools.byeolAllow byeol
+  let (names, cidrs) ← Tools.fileSystemAllow fileSystem
   let allow := items (field listed "allowDomains") ++ names
   let subnets := items (field listed "allowCidrs") ++ cidrs
   return obj ((if allow.isEmpty then [] else [("allow", toJson allow)]) ++
@@ -1187,7 +1187,7 @@ private def spokenContents (call : Json) : Prog Json := do
   if truthy native then return .null
   let bytes ← Prog.catchFail (Prog.effect "workspaceMediaBytes" [ws, rel]) fun cause => do
     let error := field cause "$error"
-    if field error "$class" == toJson "ByeolFileTooLargeError" then
+    if field error "$class" == toJson "FileSystemFileTooLargeError" then
       let cap := (field (field error "fields") "maxBytes").getNat?.toOption.getD 0
       if cap % (1024 * 1024) != 0 then return ← Prog.unsupported "a read cap that is not whole MB"
       let _ ← Prog.effect "toolError"

@@ -33,7 +33,7 @@ import {
   inWorkspace,
   mountWorkspace,
   SESSION_WAIT_SECONDS,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import type {
   SandboxExecutor,
   SandboxExecutorConfig,

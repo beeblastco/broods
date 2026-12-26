@@ -1,5 +1,5 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
-import { listByeolDisks } from "../../../packages/convex/model/byeol.ts";
+import { listFileSystemDisks } from "../../../packages/convex/model/file-system.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,21 +12,24 @@ import {
 import { adminClient, mountDisk, seenIn } from "./workspace-sharing.ts";
 
 const NOTE = "kept through the trash\n";
-// Byeol ends a live connection whose token was revoked within its 5 s token grace.
+// The file server ends a live connection whose token was revoked within its 5 s token grace.
 const TOKEN_GRACE_MS = 5_000;
 
-// A deleted workspace's disk sits in Byeol's trash, a restore brings the same workspace and its
-// files back, and a purge deletes the disk, from the trash too.
+// A deleted workspace's disk sits in the file server's trash, a restore brings the same workspace
+// and its files back, and a purge deletes the disk, from the trash too.
 export async function workspaceTrash(context: VerifyContext): Promise<void> {
   const key = `trash-${context.runId}`;
   const account = context.account;
-  const server = { url: context.byeol.url, bearer: context.byeol.adminSecret };
+  const server = {
+    url: context.fileSystem.url,
+    bearer: context.fileSystem.adminSecret,
+  };
   const { accountId } = await account.getAccount();
   const where = async (
     workspaceId: string,
   ): Promise<"live" | "trash" | "gone"> => {
     const disk = await workspaceNamespace(accountId, workspaceId);
-    const { disks, trash } = await listByeolDisks(server);
+    const { disks, trash } = await listFileSystemDisks(server);
     if (disks.includes(disk)) return "live";
 
     return disk in trash ? "trash" : "gone";
@@ -62,7 +65,7 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
     deletedAt: trashed?.deletedAt ?? null,
   };
   assertStep(
-    "a deleted workspace reads as gone and lists in the trash, and its disk is in Byeol's trash",
+    "a deleted workspace reads as gone and lists in the trash, and its disk is in the file server's trash",
     deleted.disk === "trash" &&
       deleted.get === null &&
       !deleted.listed &&
@@ -134,15 +137,15 @@ async function mountSurvivesUndelete(
   accountId: string,
 ): Promise<void> {
   const disk = await workspaceNamespace(accountId, workspaceId);
-  const files = adminClient(context.byeol);
+  const files = adminClient(context.fileSystem);
   const scratch = mkdtempSync(join(tmpdir(), "broods-undelete-"));
   const path = join(scratch, "live");
   try {
-    const first = mountDisk(context.byeol, disk, path);
+    const first = mountDisk(context.fileSystem, disk, path);
     await context.account.deleteWorkspace(workspaceId);
     await Bun.sleep(TOKEN_GRACE_MS + 1_000);
     await context.account.undeleteWorkspace(workspaceId);
-    const again = mountDisk(context.byeol, disk, path);
+    const again = mountDisk(context.fileSystem, disk, path);
     if (again.ok) writeFileSync(join(path, "after.txt"), "after\n");
     const shippedMs = await seenIn(
       async () => (await files.read(disk, "after.txt")) === "after\n",

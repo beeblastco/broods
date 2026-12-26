@@ -1,25 +1,30 @@
-// The in-memory Byeol on loopback, with the environment that points core at it.
+// The in-memory file server on loopback, with the environment that points core at it.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ShellResult } from "../../src/harness/sandbox/byeol-session.ts";
-import { fakeByeolServer, type FakeByeolServer } from "./fake-byeol.ts";
+import type { ShellResult } from "../../src/harness/sandbox/file-system-session.ts";
+import {
+  fakeFileSystemServer,
+  type FakeFileSystemServer,
+} from "./fake-file-system.ts";
 
-export type FakeByeol = FakeByeolServer & { stop: () => void };
+export type FakeFileSystem = FakeFileSystemServer & { stop: () => void };
 
-export function startFakeByeol(): FakeByeol {
-  const fake = fakeByeolServer();
+export function startFakeFileSystem(): FakeFileSystem {
+  const fake = fakeFileSystemServer();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch: (request: Request): Promise<Response> => fake.handle(request),
   });
-  process.env.BYEOL_URL = server.url.href.replace(/\/$/, "");
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
-  process.env.BYEOL_TOKEN_SECRET = "token-secret-0123456789abcdef0123456789";
-  process.env.BYEOL_MOUNT_ADDRESS = "127.0.0.1:7001";
+  process.env.FILE_SYSTEM_URL = server.url.href.replace(/\/$/, "");
+  process.env.FILE_SYSTEM_ADMIN_SECRET =
+    "admin-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_TOKEN_SECRET =
+    "token-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_MOUNT_ADDRESS = "127.0.0.1:7001";
 
   return Object.assign(fake, {
     stop: (): void => {
@@ -28,8 +33,8 @@ export function startFakeByeol(): FakeByeol {
   });
 }
 
-// What core needs of `byeol session`: a command runs only in a folder that `up` made.
-const SMALL_BYEOL = `#!/bin/bash
+// What core needs of `file-system session`: a command runs only in a folder that `up` made.
+const SMALL_FILE_SYSTEM = `#!/bin/bash
 point="\${!#}"
 case "$2" in
   up) mkdir -p "$point" && touch "$point.up"
@@ -52,12 +57,14 @@ export interface ScriptHost {
   stop: () => void;
 }
 
-/** A machine that runs a provider's scripts for real, beside a small stand-in for `byeol`. */
+/** A machine that runs a provider's scripts for real, beside a small stand-in for `file-system`. */
 export function startScriptHost(): ScriptHost {
   const dir = mkdtempSync(join(tmpdir(), "script-host-"));
   const root = join(dir, "ws");
   mkdirSync(join(dir, "bin"));
-  writeFileSync(join(dir, "bin", "byeol"), SMALL_BYEOL, { mode: 0o755 });
+  writeFileSync(join(dir, "bin", "file-system"), SMALL_FILE_SYSTEM, {
+    mode: 0o755,
+  });
 
   return {
     root: root,
@@ -81,8 +88,8 @@ export function startScriptHost(): ScriptHost {
   };
 }
 
-/** Runs a script for real on a machine whose image has no byeol. */
-export function runWithoutByeol(
+/** Runs a script for real on a machine whose image has no file-system. */
+export function runWithoutFileSystem(
   script: string,
 ): ShellResult & { exitCode: number } {
   const ran = Bun.spawnSync(["/bin/bash", "-c", script], {
@@ -96,7 +103,7 @@ export function runWithoutByeol(
   };
 }
 
-/** What `byeol session` prints for a script core sent; empty for any other script. */
+/** What `file-system session` prints for a script core sent; empty for any other script. */
 export function sessionStdout(
   script: string,
   answer: {
@@ -105,7 +112,7 @@ export function sessionStdout(
     notice?: { id: number; text: string };
   } = {},
 ): string {
-  const command = /exec byeol session (down|flush|up) /.exec(script)?.[1];
+  const command = /exec file-system session (down|flush|up) /.exec(script)?.[1];
   if (!command) return "";
   const mount = {
     mount: "/ws",
@@ -124,13 +131,14 @@ export function sessionStdout(
 
 /** The session command a POST to a MicroVM's guest asks for; empty for any other. */
 export function guestSession(url: string, body: string | undefined): string {
-  if (url.endsWith("/workspace/end")) return "exec byeol session down --all";
+  if (url.endsWith("/workspace/end"))
+    return "exec file-system session down --all";
   const { code } = JSON.parse(body ?? "{}") as { code?: string };
 
-  return code && /byeol session (down|flush) /.test(code) ? code : "";
+  return code && /file-system session (down|flush) /.test(code) ? code : "";
 }
 
 /** The script core sends to run `code` in the workspace mounted at `path`. */
 export function inMount(path: string, code: string): string {
-  return `exec byeol session exec '${path}' -- bash -c '${code.replaceAll("'", "'\\''")}'`;
+  return `exec file-system session exec '${path}' -- bash -c '${code.replaceAll("'", "'\\''")}'`;
 }

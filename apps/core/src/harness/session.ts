@@ -102,7 +102,7 @@ import {
   pruneSessionMessages,
   retainsReasoningParts,
 } from "./pruning.ts";
-import { workspaceDisk } from "./sandbox/byeol-mount.ts";
+import { workspaceDisk } from "./sandbox/file-system-mount.ts";
 import type { SandboxRunPrincipal } from "./sandbox/types.ts";
 import { truncateText } from "./sandbox/utils.ts";
 import {
@@ -1530,7 +1530,7 @@ export class Session {
   private async readMemoryIndex(
     workspace: ResolvedWorkspace,
   ): Promise<string | null> {
-    // The Byeol API, not the mount, so a workspace with no sandbox still serves its memory.
+    // The file server API, not the mount, so a workspace with no sandbox still serves its memory.
     const disk = await workspaceDisk(
       workspace.config.storage,
       workspace.namespace,

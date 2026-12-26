@@ -1,6 +1,6 @@
 import * as realMicrovms from "@aws-sdk/client-lambda-microvms";
 import { afterAll, beforeEach, expect, it, mock, spyOn } from "bun:test";
-import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
+import * as fileSystemMounts from "../src/harness/sandbox/file-system-mount.ts";
 import type {
   ReservedMounts,
   SandboxReleaseTarget,
@@ -209,7 +209,10 @@ it("keeps a machine reserved for the sweeper when a run took its key during a fa
 });
 
 it("a machine left to the sweeper loses its mount session, which its new key cannot name", async () => {
-  const revoke = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
+  const revoke = spyOn(
+    fileSystemMounts,
+    "revokeSandboxTokens",
+  ).mockResolvedValue();
   e2bKillMock.mockImplementation(async () => {
     throw new Error("connection reset");
   });
@@ -246,7 +249,10 @@ it("a machine kept for unsaved writes goes back with its session and the time", 
     E2BSandboxExecutor.prototype,
     "release",
   ).mockRejectedValue(new WorkspaceUnsavedError("the server is away", 1_000));
-  const revoke = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
+  const revoke = spyOn(
+    fileSystemMounts,
+    "revokeSandboxTokens",
+  ).mockResolvedValue();
   const reservation = {
     provider: "e2b" as const,
     reservationKey: "fs-a",

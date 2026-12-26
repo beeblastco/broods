@@ -185,7 +185,7 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       gid: 5678,
     });
     const mount = mountDisk(
-      context.byeol,
+      context.fileSystem,
       await workspaceNamespace(accountId, workspaceId),
       mountPath,
     );

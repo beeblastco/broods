@@ -1,17 +1,17 @@
 "use node";
 
-// A workspace bills the bytes its Byeol disks hold; one on its own bucket is not listed.
+// A workspace bills the bytes its file system disks hold; one on its own bucket is not listed.
 
 import { v, type Infer } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { internalAction, type ActionCtx } from "../_generated/server";
 import {
-  ByeolDisk,
-  byeolServer,
-  listByeolDisks,
+  FileSystemDisk,
+  fileSystemServer,
+  listFileSystemDisks,
   workspaceDiskBase,
-} from "../model/byeol";
+} from "../model/file-system";
 import { DAYS_PER_MONTH } from "../model/pricing";
 import { listS3Prefix } from "../model/s3";
 import { skillsBucketName } from "../model/skills";
@@ -30,14 +30,15 @@ const workspaceDisks = v.object({
   bytes: v.number(),
 });
 
-// Byeol answers what every disk holds once for the run; each account gets its workspaces' bytes.
+// The file server answers what every disk holds once for the run; each account gets its workspaces'
+// bytes.
 export const snapshotAll = internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx): Promise<null> => {
     // One timestamp for all: an action that runs after midnight bills the snapshot's month.
     const snapshotAt = Date.now();
-    // Only once a workspace needs it: a deployment with none may have no Byeol server.
+    // Only once a workspace needs it: a deployment with none may have no file server.
     let held: Map<string, number> | undefined;
     let cursor: string | null = null;
     let isDone = false;
@@ -165,16 +166,16 @@ async function billedWorkspaces(
   return workspaces;
 }
 
-// One listing for all; only a disk Byeol never measured is asked on its own.
+// One listing for all; only a disk the file server never measured is asked on its own.
 async function bytesByNamespace(): Promise<Map<string, number>> {
-  const server = byeolServer();
-  const { disks, usage } = await listByeolDisks(server, "", true);
+  const server = fileSystemServer();
+  const { disks, usage } = await listFileSystemDisks(server, "", true);
   const held = new Map<string, number>();
   for (const id of disks) {
     const base = workspaceDiskBase(id);
     if (!base) continue;
     const bytes =
-      usage[id]?.bytes ?? (await new ByeolDisk(server, id).bytes()) ?? 0;
+      usage[id]?.bytes ?? (await new FileSystemDisk(server, id).bytes()) ?? 0;
     held.set(base, (held.get(base) ?? 0) + bytes);
   }
 

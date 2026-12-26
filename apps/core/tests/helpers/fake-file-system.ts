@@ -1,4 +1,5 @@
-// Byeol's admin API in memory, for tests of any runtime: its routes, statuses and answers.
+// The file server's admin API in memory, for tests of any runtime: its routes, statuses and
+// answers.
 
 type Files = Map<string, Uint8Array>;
 
@@ -15,7 +16,7 @@ interface FakeDisk {
   revokedSubs: string[];
 }
 
-export interface FakeByeolServer {
+export interface FakeFileSystemServer {
   /** Live disks to their files, full path to bytes; folders are implied by the paths. */
   disks: Map<string, Files>;
   /** Deleted disks, until a purge or an undelete. */
@@ -26,9 +27,11 @@ export interface FakeByeolServer {
   settings: Map<string, Omit<FakeDisk, "files">>;
   /** Object key to bytes of the one bucket imports and plain disks read, whatever its name. */
   bucket: Files;
-  /** Set, a create with an import leaves its disk unlisted and answers 502, as Byeol does. */
+  /**
+   * Set, a create with an import leaves its disk unlisted and answers 502, as the file server does.
+   */
   unlistable?: boolean;
-  /** Set, it is a Byeol from before `exclude_patterns`, which it ignores. */
+  /** Set, it is a file server from before `exclude_patterns`, which it ignores. */
   old?: boolean;
   /** `METHOD /v1/disks/...` of every request in order, a ranged read ending in its range. */
   requests: string[];
@@ -54,8 +57,8 @@ const TRASHED = {
 const versions = new WeakMap<Uint8Array, number>();
 let lastVersion = 0;
 
-export function fakeByeolServer(): FakeByeolServer {
-  const fake: FakeByeolServer = {
+export function fakeFileSystemServer(): FakeFileSystemServer {
+  const fake: FakeFileSystemServer = {
     disks: new Map(),
     trash: new Map(),
     plain: new Map(),
@@ -114,7 +117,7 @@ export function listObjectsPage(
 }
 
 async function answer(
-  fake: FakeByeolServer,
+  fake: FakeFileSystemServer,
   request: Request,
   url: URL,
 ): Promise<Response> {
@@ -224,7 +227,7 @@ function change(path: string, kind: string): Record<string, unknown> {
 }
 
 async function diskRoute(
-  fake: FakeByeolServer,
+  fake: FakeFileSystemServer,
   id: string,
   request: Request,
   query: URLSearchParams,
@@ -365,7 +368,7 @@ async function fileRoute(
 }
 
 function importRoute(
-  fake: FakeByeolServer,
+  fake: FakeFileSystemServer,
   disk: FakeDisk,
   verb: string | undefined,
 ): Response {
@@ -389,7 +392,7 @@ function importRoute(
   });
 }
 
-function listDisks(fake: FakeByeolServer, url: URL): Response {
+function listDisks(fake: FakeFileSystemServer, url: URL): Response {
   const prefix = url.searchParams.get("prefix") ?? "";
   const under = (disks: Map<string, Files>): [string, Files][] =>
     [...disks].filter(([id]) => id.startsWith(prefix));
@@ -445,7 +448,10 @@ function listFiles(disk: FakeDisk, query: URLSearchParams): Response {
 }
 
 // A test may put a disk's files in `disks` itself: its settings are made here on first use.
-function liveDisk(fake: FakeByeolServer, id: string): FakeDisk | undefined {
+function liveDisk(
+  fake: FakeFileSystemServer,
+  id: string,
+): FakeDisk | undefined {
   const files = fake.disks.get(id);
   if (!files) return undefined;
   const settings = fake.settings.get(id) ?? {
@@ -473,7 +479,7 @@ function readFile(request: Request, bytes: Uint8Array | undefined): Response {
     status: range ? 206 : 200,
     headers: {
       "content-length": String(body.byteLength),
-      "x-byeol-version": versionOf(bytes),
+      "x-file-system-version": versionOf(bytes),
     },
   });
 }
@@ -539,7 +545,10 @@ async function snapshotRoute(
   return Response.json({});
 }
 
-function status(fake: FakeByeolServer, id: string): Record<string, unknown> {
+function status(
+  fake: FakeFileSystemServer,
+  id: string,
+): Record<string, unknown> {
   const disk = liveDisk(fake, id)!;
   const { patterns } = disk;
 
@@ -586,7 +595,7 @@ function status(fake: FakeByeolServer, id: string): Record<string, unknown> {
   };
 }
 
-function takeListing(fake: FakeByeolServer, id: string): void {
+function takeListing(fake: FakeFileSystemServer, id: string): void {
   const disk = liveDisk(fake, id)!;
   for (const [path, bytes] of bucketFiles(fake, id))
     if (!hides(disk.patterns!, path)) disk.files.set(path, bytes);
@@ -594,7 +603,7 @@ function takeListing(fake: FakeByeolServer, id: string): void {
 
 /** What a plain disk's prefix of the bucket holds, by path from there. */
 function bucketFiles(
-  fake: FakeByeolServer,
+  fake: FakeFileSystemServer,
   id: string,
 ): [string, Uint8Array][] {
   const { store } = (fake.plain.get(id) as { plain: { store: string } }).plain;
@@ -607,7 +616,7 @@ function bucketFiles(
 }
 
 function hiddenFolders(
-  fake: FakeByeolServer,
+  fake: FakeFileSystemServer,
   id: string,
   patterns: string[],
 ): string[] {

@@ -80,9 +80,10 @@ export async function vercelSandbox(context: VerifyContext): Promise<void> {
     `${JSON.stringify(wrote)}\n${JSON.stringify(read)}`,
   );
 
-  // A Vercel sandbox mounts a workspace from Byeol, and the stack's Byeol is on loopback.
+  // A Vercel sandbox mounts a workspace from the file server, and the stack's file server is on
+  // loopback.
   console.log(
-    "  skip the vercel workspace mount (the local stack's Byeol is not reachable from Vercel)",
+    "  skip the vercel workspace mount (the local stack's file server is not reachable from Vercel)",
   );
 }
 

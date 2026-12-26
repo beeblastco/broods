@@ -1,9 +1,9 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
 import {
-  ByeolDisk,
-  byeolDiskId,
-  type ByeolPlainStore,
-} from "../../../packages/convex/model/byeol.ts";
+  FileSystemDisk,
+  fileSystemDiskId,
+  type FileSystemPlainStore,
+} from "../../../packages/convex/model/file-system.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import { assertStep, pollUntil, type VerifyContext } from "../harness.ts";
 import { ensureBucket, listKeys, s3Request } from "../s3.ts";
@@ -189,8 +189,8 @@ async function nestedFolders(
   const base = await workspaceNamespace(accountId, workspaceId);
   const agentFolder = `agent/fs-${"a".repeat(40)}`;
   const userFolder = `${agentFolder}/users/fs-${"b".repeat(40)}`;
-  const attach = async (folder: string): Promise<ByeolDisk> => {
-    const store: ByeolPlainStore = {
+  const attach = async (folder: string): Promise<FileSystemDisk> => {
+    const store: FileSystemPlainStore = {
       bucket: bucket,
       prefix: `agents/${folder}/`,
       endpoint: context.s3.endpoint,
@@ -199,9 +199,9 @@ async function nestedFolders(
         secretAccessKey: context.s3.secretAccessKey,
       },
     };
-    const disk = new ByeolDisk(
-      { url: context.byeol.url, bearer: context.byeol.adminSecret },
-      await byeolDiskId(`${base}/${folder}`),
+    const disk = new FileSystemDisk(
+      { url: context.fileSystem.url, bearer: context.fileSystem.adminSecret },
+      await fileSystemDiskId(`${base}/${folder}`),
     );
     await disk.attachPlain(store, true, `${folder}/`);
 

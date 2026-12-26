@@ -67,7 +67,7 @@ async function durabilityLane(
   try {
     for (let trial = 0; trial < TRIALS_PER_LANE; trial += 1) {
       const mountPath = `${scratch}-m${trial}`;
-      const mounted = mountDisk(context.byeol, disk, mountPath);
+      const mounted = mountDisk(context.fileSystem, disk, mountPath);
       const bytes = randomBytes(4096);
       if (mounted.ok) {
         const fd = openSync(join(mountPath, `trial-${trial}.bin`), "w");

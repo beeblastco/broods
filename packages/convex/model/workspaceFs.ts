@@ -1,4 +1,4 @@
-// Every workspace file op goes through the deployment's Byeol server, own buckets included.
+// Every workspace file op goes through the deployment's file server, own buckets included.
 // Node runtime only: import from `"use node"` actions alone.
 
 import { internal } from "../_generated/api";
@@ -9,20 +9,20 @@ import { diskLimits } from "./diskLimits";
 import { assumeScopedS3Credentials, platformBucketKeys } from "./aws";
 import { listS3Folders } from "./s3";
 import {
-  ByeolFileTooLargeError,
+  FileSystemFileTooLargeError,
   NoIsolatedDiskError,
-  byeolDisk,
-  byeolServer,
-  destroyByeolWorkspace,
+  fileSystemDisk,
+  fileSystemServer,
+  destroyFileSystemWorkspace,
   importLegacyFilesWith,
   isolatedFolderCandidates,
   isolatedFolders,
-  undeleteByeolWorkspace,
-  type ByeolDisk,
-  type ByeolLimits,
-  type ByeolFile,
-  type ByeolPlainStore,
-} from "./byeol";
+  undeleteFileSystemWorkspace,
+  type FileSystemDisk,
+  type FileSystemLimits,
+  type FileSystemFile,
+  type FileSystemPlainStore,
+} from "./file-system";
 import {
   DOWNLOAD_ROUTE_PREFIX,
   MAX_WORKSPACE_FILE_BYTES,
@@ -57,9 +57,9 @@ export interface WorkspaceFsRef {
   workspaceId: string;
   storage?: WorkspaceStorageConfig;
   /** Set by withStorageAccess on an own-bucket workspace. */
-  plain?: ByeolPlainStore;
+  plain?: FileSystemPlainStore;
   /** What a managed disk made for it may hold (`diskLimits`). */
-  limits?: ByeolLimits;
+  limits?: FileSystemLimits;
 }
 
 export interface ListOptions {
@@ -102,7 +102,7 @@ export async function listWorkspaceFiles(
 ): Promise<WorkspaceFileEntry[]> {
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   const disk = await workspaceDisk(ref);
-  const labels = await isolatedFolders(byeolServer(), namespace);
+  const labels = await isolatedFolders(fileSystemServer(), namespace);
   const folders = labels.map((label): string => label.replace(/\/$/, ""));
   // The folder every wanted path is in: a prefix may end inside a name.
   const inPrefix = (options.prefix ?? "").replace(/\/?[^/]*$/, "");
@@ -152,13 +152,13 @@ export async function listWorkspaceFiles(
   return [...entries.values()];
 }
 
-// Byeol keeps the disks in its trash for 7 days unless `purge`; a plain disk's files stay in the
-// customer's bucket.
+// The file server keeps the disks in its trash for 7 days unless `purge`; a plain disk's files stay
+// in the customer's bucket.
 export async function purgeWorkspaceFilesystem(
   ref: WorkspaceFsRef,
-  options: Parameters<typeof destroyByeolWorkspace>[1] = {},
+  options: Parameters<typeof destroyFileSystemWorkspace>[1] = {},
 ): Promise<number> {
-  return await destroyByeolWorkspace(
+  return await destroyFileSystemWorkspace(
     await workspaceNamespace(ref.accountId, ref.workspaceId),
     options,
   );
@@ -168,7 +168,7 @@ export async function undeleteWorkspaceFilesystem(
   ref: WorkspaceFsRef,
   expected?: number,
 ): Promise<number> {
-  return await undeleteByeolWorkspace(
+  return await undeleteFileSystemWorkspace(
     await workspaceNamespace(ref.accountId, ref.workspaceId),
     expected,
   );
@@ -190,7 +190,7 @@ export async function readWorkspaceFile(
   const bytes = await disk
     .read(path, MAX_WORKSPACE_FILE_BYTES)
     .catch((error: unknown): never => {
-      throw error instanceof ByeolFileTooLargeError
+      throw error instanceof FileSystemFileTooLargeError
         ? tooLargeToPreview()
         : error;
     });
@@ -287,13 +287,13 @@ export async function withStorageAccess<Ref extends WorkspaceFsRef>(
 export async function workspaceDisk(
   ref: WorkspaceFsRef,
   relists = false,
-): Promise<ByeolDisk> {
-  // A stored row that breaks the storage rule fails closed before any Byeol call.
+): Promise<FileSystemDisk> {
+  // A stored row that breaks the storage rule fails closed before any file server call.
   if (ref.storage) workspaceStorageOwnAuth(ref.storage);
   const plain = ref.storage?.bucket ? ref.plain : undefined;
   if (ref.storage?.bucket && !plain)
     throw new Error("Workspace storage credentials were not minted");
-  const disk = await byeolDisk(
+  const disk = await fileSystemDisk(
     await workspaceNamespace(ref.accountId, ref.workspaceId),
     plain
       ? async (self): Promise<void> => {
@@ -316,7 +316,7 @@ export async function workspacePathDisk(
   ref: WorkspaceFsRef,
   path: string,
   write = false,
-): Promise<{ disk: ByeolDisk; path: string }> {
+): Promise<{ disk: FileSystemDisk; path: string }> {
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   for (const folder of isolatedFolderCandidates(path)) {
     const disk = await isolatedDisk(ref, namespace, folder);
@@ -328,7 +328,8 @@ export async function workspacePathDisk(
   return { disk: await workspaceDisk(ref), path: path };
 }
 
-// Byeol has no presigned URL: the link is a download token the config plane redeems itself.
+// The file server has no presigned URL: the link is a download token the config plane redeems
+// itself.
 export async function workspaceFileDownloadUrl(
   ctx: ActionCtx,
   ref: WorkspaceFsRef & {
@@ -371,7 +372,7 @@ export async function workspaceFileLink(
   return token;
 }
 
-function fileEntry(file: ByeolFile): WorkspaceFileEntry {
+function fileEntry(file: FileSystemFile): WorkspaceFileEntry {
   return {
     path: file.path,
     name: file.path.split("/").at(-1)!,
@@ -386,14 +387,14 @@ async function isolatedDisk(
   ref: WorkspaceFsRef,
   namespace: string,
   folder: string,
-): Promise<ByeolDisk | null> {
+): Promise<FileSystemDisk | null> {
   const plain =
     ref.storage?.bucket && ref.plain
       ? { ...ref.plain, prefix: `${ref.plain.prefix}${folder}/` }
       : undefined;
   if (ref.storage?.bucket && !plain)
     throw new Error("Workspace storage credentials were not minted");
-  const disk = await byeolDisk(
+  const disk = await fileSystemDisk(
     `${namespace}/${folder}`,
     plain
       ? async (self): Promise<void> => {
@@ -408,10 +409,10 @@ async function isolatedDisk(
 }
 
 async function listUnder(
-  disk: ByeolDisk | null,
+  disk: FileSystemDisk | null,
   folder: string,
   shallow: boolean | undefined,
-): Promise<ByeolFile[]> {
+): Promise<FileSystemFile[]> {
   if (!disk) return [];
 
   return shallow ? await disk.entries(folder) : await disk.list(folder);

@@ -147,7 +147,7 @@ function CheckpointHistory({
     }
   }, [listCheckpoints, projectId, workspaceId]);
 
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- loads the list from Byeol via Convex
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- loads the list from the file server via Convex
   useEffect(() => {
     void Promise.resolve().then(refresh);
   }, [refresh]);

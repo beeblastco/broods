@@ -30,10 +30,10 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  byeolHostCidr,
-  byeolMountHost,
+  fileSystemHostCidr,
+  fileSystemMountHost,
   revokeSandboxTokens,
-} from "./byeol-mount.ts";
+} from "./file-system-mount.ts";
 import {
   clearSessions,
   closeSandbox,
@@ -43,7 +43,7 @@ import {
   type SandboxSessions,
   workspacePoint,
   type WorkspaceNotice,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import { deleteSaved, releaseTarget } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
@@ -741,17 +741,19 @@ function vercelNetworkPolicy(
 ): NetworkPolicy {
   const network = config.network ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") return "allow-all";
-  const byeol = mountsWorkspace(request) ? byeolMountHost() : undefined;
-  if (network.mode === "deny-all" && !byeol) return "deny-all";
+  const fileSystem = mountsWorkspace(request)
+    ? fileSystemMountHost()
+    : undefined;
+  if (network.mode === "deny-all" && !fileSystem) return "deny-all";
   const listed: Omit<SandboxNetworkConfig, "mode"> =
     network.mode === "deny-all" ? {} : network;
   const allow = [
     ...(listed.allowDomains ?? []),
-    ...(byeol && !byeol.ip ? [byeol.host] : []),
+    ...(fileSystem && !fileSystem.ip ? [fileSystem.host] : []),
   ];
   const subnets = [
     ...(listed.allowCidrs ?? []),
-    ...(byeol?.ip ? [byeolHostCidr(byeol)] : []),
+    ...(fileSystem?.ip ? [fileSystemHostCidr(fileSystem)] : []),
   ];
 
   return {

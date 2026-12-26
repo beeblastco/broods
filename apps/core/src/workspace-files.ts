@@ -1,5 +1,5 @@
-// A workspace's file bytes streamed between a caller and Byeol: raw reads with Range, writes,
-// appends, and the download and upload links the config plane mints.
+// A workspace's file bytes streamed between a caller and the file server: raw reads with Range,
+// writes, appends, and the download and upload links the config plane mints.
 
 import {
   roleDenial,
@@ -10,23 +10,23 @@ import { auditDetailsJson } from "@broods/convex/model/auditEvents";
 import {
   FILE_MODE,
   NoIsolatedDiskError,
-  type ByeolDisk,
-  byeolDisk,
-  byeolServer,
+  type FileSystemDisk,
+  fileSystemDisk,
+  fileSystemServer,
   isolatedFolderCandidates,
   settled,
-} from "@broods/convex/model/byeol";
+} from "@broods/convex/model/file-system";
 import {
   ClientError,
   clientErrorResponse,
 } from "@broods/convex/model/clientError";
 import { normalizeFilePath } from "@broods/convex/model/workspaceRules";
 import {
-  BYEOL_BODY_LIMIT_BYTES,
+  FILE_SYSTEM_BODY_LIMIT_BYTES,
   BodyTooLargeError,
   byteCap,
-} from "./byeol-files.ts";
-import { workspaceDisk } from "./harness/sandbox/byeol-mount.ts";
+} from "./file-system-files.ts";
+import { workspaceDisk } from "./harness/sandbox/file-system-mount.ts";
 import { type AuthContext, resolveBearerAuth } from "./shared/auth.ts";
 import { resolveCliLoginAuth } from "./shared/cli-login.ts";
 import { adminMutation, adminQuery, internal } from "./shared/convex/client.ts";
@@ -61,7 +61,7 @@ const INLINE_CSP =
 const OWNER_FIELDS = ["mode", "uid", "gid"] as const;
 
 interface FileTarget {
-  disk: ByeolDisk;
+  disk: FileSystemDisk;
   path: string;
 }
 
@@ -130,7 +130,7 @@ async function fileRequest(
   const ifMatch = request.headers.get("if-match")?.replace(/^"|"$/g, "");
   if (ifMatch) query.set("if_version", ifMatch);
 
-  const response = await byeolFile(request, target, query);
+  const response = await fileSystemFile(request, target, query);
   if (response.ok && request.method !== "GET" && request.method !== "HEAD")
     waitUntil(
       adminMutation(internal.audit.ledger.record, {
@@ -181,7 +181,7 @@ async function linkRequest(
   ]);
   if (account?.status !== "active" || !workspace)
     return errorResponse(404, "Not found");
-  const response = await byeolFile(
+  const response = await fileSystemFile(
     request,
     await fileTarget(workspace, resolved.path, link === "upload"),
     new URLSearchParams(),
@@ -219,12 +219,13 @@ async function linkRequest(
   });
 }
 
-async function byeolFile(
+async function fileSystemFile(
   request: Request,
   target: FileTarget,
   query: URLSearchParams,
 ): Promise<Response> {
-  // Byeol's file API has no write that only makes a new file, so ignoring this would overwrite one.
+  // The file server's API has no write that only makes a new file, so ignoring this would overwrite
+  // one.
   if (
     (request.method === "PUT" || request.method === "POST") &&
     request.headers.has("if-none-match")
@@ -232,10 +233,13 @@ async function byeolFile(
     throw new ClientError(
       "If-None-Match is not supported on a write, so nothing was written. Send If-Match with the file's ETag to refuse a stale write",
     );
-  if (Number(request.headers.get("content-length")) > BYEOL_BODY_LIMIT_BYTES)
+  if (
+    Number(request.headers.get("content-length")) > FILE_SYSTEM_BODY_LIMIT_BYTES
+  )
     throw new BodyTooLargeError();
   await target.disk.openImport();
-  // Byeol makes a new file its API's own; the sandbox user is another uid and must edit it.
+  // The file server makes a new file its API's own; the sandbox user is another uid and must edit
+  // it.
   if (
     (request.method === "PUT" || request.method === "POST") &&
     !query.has("mode") &&
@@ -243,7 +247,7 @@ async function byeolFile(
   )
     query.set("mode", String(FILE_MODE));
   query.set("path", target.path);
-  const server = byeolServer();
+  const server = fileSystemServer();
   const range = request.headers.get("range");
   const upstream = await fetch(
     `${server.url}/v1/disks/${target.disk.id}/file?${query.toString()}`,
@@ -254,7 +258,11 @@ async function byeolFile(
         ...(range ? { Range: range } : {}),
       },
       ...(request.body
-        ? { body: request.body.pipeThrough(byteCap(BYEOL_BODY_LIMIT_BYTES)) }
+        ? {
+            body: request.body.pipeThrough(
+              byteCap(FILE_SYSTEM_BODY_LIMIT_BYTES),
+            ),
+          }
         : {}),
     },
   );
@@ -263,7 +271,7 @@ async function byeolFile(
     const value = upstream.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
-  const version = upstream.headers.get("x-byeol-version");
+  const version = upstream.headers.get("x-file-system-version");
   if (version) headers.set("ETag", `"${version}"`);
   if (upstream.status === 404) {
     await upstream.body?.cancel();
@@ -328,7 +336,7 @@ async function fileTarget(
   const storage = workspace.config.storage;
   for (const folder of isolatedFolderCandidates(path)) {
     const isolated = `${namespace}/${folder}`;
-    if ((await (await byeolDisk(isolated)).bytes()) !== null)
+    if ((await (await fileSystemDisk(isolated)).bytes()) !== null)
       return {
         disk: await workspaceDisk(storage, isolated),
         path: path.slice(folder.length + 1),

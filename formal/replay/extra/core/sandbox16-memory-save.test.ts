@@ -5,21 +5,21 @@ import memoryTool, {
 } from "../../../../apps/core/src/harness/tools/memory.tool.ts";
 import type { ResolvedWorkspace } from "../../../../apps/core/src/shared/workspaces.ts";
 import {
-  startFakeByeol,
-  type FakeByeol,
-} from "../../../../apps/core/tests/helpers/byeol.ts";
+  startFakeFileSystem,
+  type FakeFileSystem,
+} from "../../../../apps/core/tests/helpers/file-system.ts";
 
 const ORIGINAL_ENV = { ...process.env };
 const CONVERSATION = "acct:acct_1:agent:a1:slack:T1:C1:171.0";
 
-let byeol: FakeByeol;
+let fileSystem: FakeFileSystem;
 
 beforeEach((): void => {
-  byeol = startFakeByeol();
+  fileSystem = startFakeFileSystem();
 });
 
 afterEach((): void => {
-  byeol.stop();
+  fileSystem.stop();
   process.env = { ...ORIGINAL_ENV };
 });
 
@@ -37,7 +37,7 @@ function workspace(
 }
 
 function stored(path: string): string {
-  return new TextDecoder().decode(byeol.disks.get("fs-1")?.get(path));
+  return new TextDecoder().decode(fileSystem.disks.get("fs-1")?.get(path));
 }
 
 function save(
@@ -112,7 +112,7 @@ describe("memoryTool execute", (): void => {
   });
 
   test("a failed save reports the file server's words", async (): Promise<void> => {
-    byeol.before = (method, path): Response | undefined =>
+    fileSystem.before = (method, path): Response | undefined =>
       method === "PUT" && path.includes("team-lead.md")
         ? Response.json({ error: "the disk is locked" }, { status: 409 })
         : undefined;

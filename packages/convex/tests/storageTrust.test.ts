@@ -22,7 +22,8 @@ vi.mock("../model/aws", () => ({
   s3Client: vi.fn(),
   platformBucketKeys: vi.fn(),
 }));
-// The own bucket is a plain Byeol disk that hides private folders; every listing is empty.
+// The own bucket is a plain the file system disk that hides private folders; every listing is
+// empty.
 vi.stubGlobal(
   "fetch",
   vi.fn(async (): Promise<Response> =>
@@ -37,8 +38,11 @@ const modules = import.meta.glob("../**/*.ts");
 const ROLE_ARN = "arn:aws:iam::111122223333:role/broods-mount";
 
 beforeEach(() => {
-  vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
   vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
   vi.stubEnv("SERVICE_AUTH_SECRET", "test-service-secret");
 });

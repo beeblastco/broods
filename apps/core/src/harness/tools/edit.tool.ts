@@ -1,5 +1,5 @@
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
-import { ByeolChangedError } from "@broods/convex/model/byeol";
+import { FileSystemChangedError } from "@broods/convex/model/file-system";
 import {
   fileLockScript,
   filesInCore,
@@ -13,13 +13,13 @@ import {
 } from "./filesystem-utils.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
 import { MAX_ATTACHMENT_BYTES } from "../../shared/media-types.ts";
-import { workspaceDisk } from "../sandbox/byeol-mount.ts";
-import { tellNotice } from "../sandbox/byeol-session.ts";
+import { workspaceDisk } from "../sandbox/file-system-mount.ts";
+import { tellNotice } from "../sandbox/file-system-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
-// How `byeol replace` says the file no longer has the version it was given.
-const BYEOL_REPLACE_CHANGED = 3;
+// How `file-system replace` says the file no longer has the version it was given.
+const FILE_SYSTEM_REPLACE_CHANGED = 3;
 
 interface EditInput {
   file_path: string;
@@ -94,8 +94,8 @@ Usage notes:
   };
 }
 
-// The node script's rules, run in core on the Byeol disk. The write names the version read, so
-// an edit another writer made in between is never overwritten.
+// The node script's rules, run in core on the file system disk. The write names the version read,
+// so an edit another writer made in between is never overwritten.
 async function editOnDisk(
   ws: ResolvedWorkspace,
   rel: string,
@@ -123,7 +123,7 @@ async function editOnDisk(
   try {
     await disk.write(rel, updated, { mode: "keep", ifVersion: read.version });
   } catch (error) {
-    if (error instanceof ByeolChangedError) toolError(changedMessage(rel));
+    if (error instanceof FileSystemChangedError) toolError(changedMessage(rel));
     throw error;
   }
   const replacements = replaceAll ? count : 1;
@@ -131,9 +131,10 @@ async function editOnDisk(
   return `Edited ${rel} (${replacements} replacement${replacements === 1 ? "" : "s"})`;
 }
 
-// Run in the sandbox. A symlink is edited where it points. Byeol checks the version read in the
-// commit that replaces the file, so no writer in between is ever overwritten, API calls included.
-// The lock only makes edit tools on one file wait for each other instead of refusing all but one.
+// Run in the sandbox. A symlink is edited where it points. The file server checks the version read
+// in the commit that replaces the file, so no writer in between is ever overwritten, API calls
+// included. The lock only makes edit tools on one file wait for each other instead of refusing all
+// but one.
 export function editScript(
   path: string,
   oldString: string,
@@ -146,7 +147,7 @@ export function editScript(
   const newB64 = toBase64(newString);
 
   return [
-    `command -v byeol >/dev/null 2>&1 || { printf 'Error: this sandbox has no byeol command, so %s cannot be checked for changes by other writers: install byeol in its image\\n' ${shellQuote(path)} >&2; exit 1; }`,
+    `command -v file-system >/dev/null 2>&1 || { printf 'Error: this sandbox has no file-system command, so %s cannot be checked for changes by other writers: install file-system in its image\\n' ${shellQuote(path)} >&2; exit 1; }`,
     fileLockScript(shellQuote(path)),
     "node <<'NODEEOF'",
     "const fs = require('node:fs');",
@@ -156,7 +157,7 @@ export function editScript(
     `const newString = Buffer.from("${newB64}", "base64").toString("utf8");`,
     `const replaceAll = ${replaceAll ? "true" : "false"};`,
     "function fail(message) { process.stderr.write(message + '\\n'); process.exit(1); }",
-    "function byeol(...args) { return spawnSync('byeol', args, { encoding: 'utf8' }); }",
+    "function fileSystem(...args) { return spawnSync('file-system', args, { encoding: 'utf8' }); }",
     "function reason(run) { return (run.error ? run.error.message : run.stderr).trim(); }",
     "if (oldString.length === 0) fail('Error: old_string must not be empty');",
     "if (oldString === newString) fail('Error: old_string and new_string are identical');",
@@ -164,7 +165,7 @@ export function editScript(
     "try {",
     "  real = fs.realpathSync(path);",
     // Before the read: what is read is then this version or a later one.
-    "  version = byeol('file-version', real);",
+    "  version = fileSystem('file-version', real);",
     "  bytes = fs.readFileSync(real);",
     "} catch (error) {",
     "  if (error && error.code === 'ENOENT') fail(`Error: file not found: ${path}`);",
@@ -182,8 +183,8 @@ export function editScript(
     "  const fd = fs.openSync(temp, 'w');",
     "  try { fs.fchmodSync(fd, fs.statSync(real).mode & 0o7777); fs.writeFileSync(fd, updated, 'utf8'); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }",
     "  if (fs.statSync(temp).size !== Buffer.byteLength(updated)) throw new Error(`Error: short write to ${path}`);",
-    "  const replaced = byeol('replace', '--if-version', version.stdout.trim(), temp, real);",
-    `  if (replaced.status === ${BYEOL_REPLACE_CHANGED}) throw new Error(\`${changedMessage("${path}")}\`);`,
+    "  const replaced = fileSystem('replace', '--if-version', version.stdout.trim(), temp, real);",
+    `  if (replaced.status === ${FILE_SYSTEM_REPLACE_CHANGED}) throw new Error(\`${changedMessage("${path}")}\`);`,
     "  if (replaced.status !== 0) throw new Error(`Error: cannot replace ${path}: ${reason(replaced)}`);",
     "} catch (error) {",
     "  fs.rmSync(temp, { force: true });",

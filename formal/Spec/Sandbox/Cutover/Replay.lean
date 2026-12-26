@@ -327,7 +327,7 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
     ("no old file, then one", forgotten, [],
       call 0 .core [] .list ++ call 0 .core [] .mount ++ [.input (.oldPut ⟨[.name 5], 1⟩), .input (.purge [])] ++
         call 0 .core [] .mount ++ [.input (.restart .core), .input (.purge [])] ++ call 0 .core [] .mount),
-    ("Byeol without the bucket, then with it", both, all,
+    ("The file server without the bucket, then with it", both, all,
       [.input (.begin 0 .core [] .mount none)] ++ answers 0 2 ++ [.input (.answer 0 .away)] ++
         call 0 .convex [] .list ++ [.input (.purge [])] ++ [.input (.begin 0 .core [] .list none)] ++
         answers 0 3 ++ [.input (.answer 0 .away)] ++ call 0 .core [] .list (some .convex)),

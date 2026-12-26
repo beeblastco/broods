@@ -27,7 +27,7 @@ private def number (value : Json) : Nat :=
   | _ => 0
 
 /-- `cleanupChannelPartitions`: a conversation-partitioned channel drops each conversation-isolated
-workspace's reserved sandboxes, then its files: a managed one's from before Byeol, or the objects in
+workspace's reserved sandboxes, then its files: a managed one's from before the file system, or the objects in
 the customer's own bucket. The disk goes last, for good, and stays while an old file is left. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0

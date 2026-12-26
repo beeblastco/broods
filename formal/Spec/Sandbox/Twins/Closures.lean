@@ -176,7 +176,7 @@ private def bashExecute (call : Json) : Prog Json := do
 
 /-! ## memory.tool.ts -/
 
-/-- `memoryTool/execute`: writes one memory file on Byeol from core, then rewrites the index on the
+/-- `memoryTool/execute`: writes one memory file on the file system from core, then rewrites the index on the
 version it read. -/
 private def memoryExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
@@ -309,7 +309,7 @@ private def inCore (ws : Json) : Prog Bool := do
 
 /-! ## glob.tool.ts -/
 
-/-- `globTool/execute`: lists files on Byeol from core, or through the sandbox's shell. -/
+/-- `globTool/execute`: lists files on the file system from core, or through the sandbox's shell. -/
 private def globExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -559,7 +559,7 @@ private def grepExecute (call : Json) : Prog Json := do
     let notice := textOr (← Prog.effect "tellNotice" [result])
     pure (toJson (notice ++ if trimmed == "" then "No matches found" else trimmed)))
 
-/-- `writeTool/execute`: writes on Byeol from core, or base64 content through the sandbox. -/
+/-- `writeTool/execute`: writes on the file system from core, or base64 content through the sandbox. -/
 private def writeExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0
@@ -609,7 +609,7 @@ private def writeScript (call : Json) : Prog Json := do
      if createOnly then s!"printf 'Created %s\\n' {q}"
      else s!"printf 'Wrote %s (%s bytes)\\n' {q} {bytes}"])
 
-/-- `editTool/execute`: replaces text in one file, on Byeol from core or with an `editScript`. -/
+/-- `editTool/execute`: replaces text in one file, on the file system from core or with an `editScript`. -/
 private def editExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
   let input := Twin.callArg call 0

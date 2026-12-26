@@ -173,7 +173,7 @@ private def deleteAccountAttachments (call : Json) : Prog Json := do
   Prog.effect "deleteS3Prefix" [bucket, pre]
 private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
   let mut total : JsonNumber := natNum 0
-  -- The managed workspaces' objects from before Byeol go first, the trash's included.
+  -- The managed workspaces' objects from before the file system go first, the trash's included.
   let _ ← Prog.effect "getStorage"
   let trashed ← Prog.effect "getStorage().workspaceConfigs.list" [Twin.callArg call 0, .bool true]
   for workspace in items (Twin.callArg call 1) ++ items trashed do
@@ -184,7 +184,7 @@ private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
       | _ => return ← Prog.unsupported "non-numeric deletion count"
   for workspace in items (Twin.callArg call 1) do
     let ns ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
-    let deleted ← Prog.effect "destroyByeolWorkspace" [ns]
+    let deleted ← Prog.effect "destroyFileSystemWorkspace" [ns]
     match deleted with | .num n => total := numAdd total n | _ => return ← Prog.unsupported "non-numeric deletion count"
   return .num total
 private def handleMcpServiceRoute (call : Json) : Prog Json := do
@@ -710,7 +710,7 @@ private def routers : List Json :=
     [rule "/v1/sandboxes/terminal/ws", rule "/v1/machines/ws",
      rule s!"/v1/projects/{segment}/stages/{segment}/observability/ws",
      rule s!"/v1/(?:projects/{segment}/stages/{segment}/)?agents/{segment}/ws"],
-   router "byeol-files" "core" "none" [rule "/v1/byeol/.*[^/]"],
+   router "file-system-files" "core" "none" [rule "/v1/file-system/.*[^/]"],
    router "downloads" "core" "http"
     [rule s!"/v1/downloads/{segment}" ["GET", "HEAD"], rule s!"/v1/uploads/{segment}" ["PUT"]] true,
    router "config" "config" "http"
@@ -1104,7 +1104,7 @@ private def assertFileServerAnswers (call : Json) : Prog Json := do
     [field context "provider", key]
   if field reserved "mountRoot" == Twin.undefinedJson && field reserved "mountSub" == Twin.undefinedJson then
     return Twin.undefinedJson
-  let disk ← Prog.effect "byeolDisk" [← Prog.effect "keyNamespace" [key]]
+  let disk ← Prog.effect "fileSystemDisk" [← Prog.effect "keyNamespace" [key]]
   let _ ← Prog.effect "disk.summary"
   let _ := disk
   return Twin.undefinedJson

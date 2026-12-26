@@ -1,13 +1,16 @@
-// Checkpoints a run takes of the files it writes, the same Byeol snapshots the API lists: an
+// Checkpoints a run takes of the files it writes, the same file system snapshots the API lists: an
 // isolated run's own folder has a disk, and so checkpoints, of its own.
 
 import { workspaceCheckpointsEachTurn } from "../shared/domain/workspace-config.ts";
 import { logWarn } from "../shared/log.ts";
 import type { ResolvedWorkspace } from "../shared/workspaces.ts";
-import { isolatedFolder, type ByeolDisk } from "@broods/convex/model/byeol";
-import { workspaceDisk } from "./sandbox/byeol-mount.ts";
+import {
+  isolatedFolder,
+  type FileSystemDisk,
+} from "@broods/convex/model/file-system";
+import { workspaceDisk } from "./sandbox/file-system-mount.ts";
 
-// Byeol's snapshot names; the API refuses any other.
+// The file server's snapshot names; the API refuses any other.
 const CHECKPOINT_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/;
 const SUFFIX_LENGTH = 6;
 
@@ -79,6 +82,6 @@ export async function takeTurnCheckpoints(
   return taken;
 }
 
-function runDisk(workspace: ResolvedWorkspace): Promise<ByeolDisk> {
+function runDisk(workspace: ResolvedWorkspace): Promise<FileSystemDisk> {
   return workspaceDisk(workspace.config.storage, workspace.namespace);
 }

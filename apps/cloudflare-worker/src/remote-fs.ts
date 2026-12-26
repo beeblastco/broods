@@ -2,8 +2,8 @@ import {
   DIRECTORY_NOT_EMPTY,
   PERMISSION_DENIED,
   WORKSPACE_UNREACHABLE,
-  type ByeolFile,
-} from "../../../packages/convex/model/byeol.ts";
+  type FileSystemFile,
+} from "../../../packages/convex/model/file-system.ts";
 import {
   InMemoryFs,
   type CpOptions,
@@ -19,7 +19,7 @@ import { MAX_FS_BYTES } from "./limits.ts";
 const FILE_MODE = 0o644;
 const EXECUTABLE_MODE = 0o755;
 const DIR_MODE = 0o755;
-const ROOT_ENTRY: ByeolFile = {
+const ROOT_ENTRY: FileSystemFile = {
   path: "",
   isFolder: true,
   executable: false,
@@ -35,17 +35,17 @@ type WriteOptions = Parameters<IFileSystem["writeFile"]>[2];
 
 /**
  * A workspace disk as just-bash sees it for one command, which caches what it reads. A write
- * goes to Byeol before it returns and names the version read, so it never overwrites a change.
- * `lost` aborts on the first call Byeol did not answer, and every later call then fails: a shell
- * takes one for a missing file, and `cat x || echo default > x` would overwrite x.
+ * goes to the file server before it returns and names the version read, so it never overwrites a
+ * change. `lost` aborts on the first call the file server did not answer, and every later call then
+ * fails: a shell takes one for a missing file, and `cat x || echo default > x` would overwrite x.
  */
-export class ByeolFs implements IFileSystem {
+export class RemoteFs implements IFileSystem {
   readonly #files: WorkspaceFiles;
   readonly #lost = new AbortController();
   // Paths here are the mount's own ("/a/b"); it holds the bytes of files read or written.
   readonly #cache = new InMemoryFs();
-  readonly #listings = new Map<string, Promise<Map<string, ByeolFile>>>();
-  // The version of each file in `#cache` as Byeol served it, by key.
+  readonly #listings = new Map<string, Promise<Map<string, FileSystemFile>>>();
+  // The version of each file in `#cache` as the file server served it, by key.
   readonly #versions = new Map<string, string>();
 
   constructor(files: WorkspaceFiles) {
@@ -57,8 +57,8 @@ export class ByeolFs implements IFileSystem {
   }
 
   /** Lists the root first: a shell reads any failed call as a missing file, this fails loudly. */
-  static async open(files: WorkspaceFiles): Promise<ByeolFs> {
-    const fs = new ByeolFs(files);
+  static async open(files: WorkspaceFiles): Promise<RemoteFs> {
+    const fs = new RemoteFs(files);
     await fs.#listing("/");
 
     return fs;
@@ -97,7 +97,7 @@ export class ByeolFs implements IFileSystem {
   async cp(src: string, dest: string, options?: CpOptions): Promise<void> {
     const entry = await this.#existing(src, "cp");
     if (!entry.isFolder) {
-      // Copied as Byeol holds it now, not as this command first read it.
+      // Copied as the file server holds it now, not as this command first read it.
       await this.#cache.rm(src, { force: true });
       await this.writeFile(dest, await this.readFileBuffer(src));
 
@@ -132,8 +132,8 @@ export class ByeolFs implements IFileSystem {
       throw fsError("EEXIST", "mkdir", path);
     }
     if (!options?.recursive) await this.#needParent(path, "mkdir");
-    // Byeol's file API has no mkdir: a put makes the missing parents, the delete keeps them.
-    const marker = `${keyOf(path)}/.byeol-mkdir-${crypto.randomUUID()}`;
+    // The file server's API has no mkdir: a put makes the missing parents, the delete keeps them.
+    const marker = `${keyOf(path)}/.file-system-mkdir-${crypto.randomUUID()}`;
     await this.#allowed(
       path,
       "mkdir",
@@ -211,8 +211,8 @@ export class ByeolFs implements IFileSystem {
     return this.#cache.resolvePath(base, path);
   }
 
-  // Without `recursive`, one delete Byeol refuses on a folder with entries: a file another
-  // writer adds after this command listed the folder is never deleted with it.
+  // Without `recursive`, one delete the file server refuses on a folder with entries: a file
+  // another writer adds after this command listed the folder is never deleted with it.
   async rm(path: string, options?: RmOptions): Promise<void> {
     const entry = await this.#entry(path);
     if (!entry) {
@@ -252,7 +252,7 @@ export class ByeolFs implements IFileSystem {
     throw fsError("ENOTSUP", "symlink", linkPath);
   }
 
-  // Byeol's file API cannot set a time; a write is what moves it.
+  // The file server's API cannot set a time; a write is what moves it.
   async utimes(path: string): Promise<void> {
     await this.#existing(path, "utimes");
   }
@@ -270,8 +270,9 @@ export class ByeolFs implements IFileSystem {
     await this.#upload(path, entry !== undefined);
   }
 
-  // Byeol refuses a folder an isolated agent or user owns; the shell reads that as EACCES. A
-  // write past the disk's limit stays "The workspace is full", which fails the command whole.
+  // The file server refuses a folder an isolated agent or user owns; the shell reads that as
+  // EACCES. A write past the disk's limit stays "The workspace is full", which fails the command
+  // whole.
   async #allowed<T>(
     path: string,
     syscall: string,
@@ -299,7 +300,7 @@ export class ByeolFs implements IFileSystem {
     }
   }
 
-  async #cached(path: string, entry: ByeolFile): Promise<void> {
+  async #cached(path: string, entry: FileSystemFile): Promise<void> {
     if (entry.isFolder) throw fsError("EISDIR", "read", path);
     if (await this.#cache.exists(path)) return;
     const read = await this.#allowed(
@@ -313,7 +314,7 @@ export class ByeolFs implements IFileSystem {
     if (read.version) this.#versions.set(keyOf(path), read.version);
   }
 
-  async #entry(path: string): Promise<ByeolFile | undefined> {
+  async #entry(path: string): Promise<FileSystemFile | undefined> {
     const key = keyOf(path);
     if (key === "") return ROOT_ENTRY;
     const parent = await this.#entry(parentOf(path));
@@ -322,7 +323,7 @@ export class ByeolFs implements IFileSystem {
     return (await this.#listing(parentOf(path))).get(nameOf(key));
   }
 
-  async #existing(path: string, syscall: string): Promise<ByeolFile> {
+  async #existing(path: string, syscall: string): Promise<FileSystemFile> {
     const entry = await this.#entry(path);
     if (!entry) throw fsError("ENOENT", syscall, path);
 
@@ -340,12 +341,12 @@ export class ByeolFs implements IFileSystem {
     this.#listings.clear();
   }
 
-  #listing(path: string): Promise<Map<string, ByeolFile>> {
+  #listing(path: string): Promise<Map<string, FileSystemFile>> {
     const key = keyOf(path);
     let listing = this.#listings.get(key);
     if (!listing) {
       listing = this.#call((files) => files.entries(key)).then(
-        (entries): Map<string, ByeolFile> =>
+        (entries): Map<string, FileSystemFile> =>
           new Map(entries.map((entry) => [nameOf(entry.path), entry])),
       );
       this.#listings.set(key, listing);
@@ -375,7 +376,7 @@ export class ByeolFs implements IFileSystem {
   }
 
   // An existing file keeps its mode, whatever this command last listed for it. Its new version is
-  // unknown, so a later read in this command reads it from Byeol again.
+  // unknown, so a later read in this command reads it from the file server again.
   async #upload(path: string, exists: boolean): Promise<void> {
     const bytes = await this.#cache.readFileBuffer(path);
     const ifVersion = this.#versions.get(keyOf(path));
@@ -449,7 +450,7 @@ function parentOf(path: string): string {
   return `/${key.slice(0, Math.max(key.lastIndexOf("/"), 0))}`;
 }
 
-function stat(entry: ByeolFile): FsStat {
+function stat(entry: FileSystemFile): FsStat {
   return {
     isFile: !entry.isFolder,
     isDirectory: entry.isFolder,

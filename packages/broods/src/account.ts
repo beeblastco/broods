@@ -39,7 +39,7 @@ import type {
   ConnectionStartResult,
   ConnectionType,
 } from "../../convex/model/connections.ts";
-import type { ByeolDiskSummary } from "../../convex/model/byeol.ts";
+import type { FileSystemDiskSummary } from "../../convex/model/file-system.ts";
 
 export { BroodsApiError };
 
@@ -128,7 +128,7 @@ export interface AccountWorkspace {
   status?: WorkspaceStatus | null;
 }
 
-export type WorkspaceStatus = ByeolDiskSummary;
+export type WorkspaceStatus = FileSystemDiskSummary;
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -174,7 +174,7 @@ export interface WorkspaceMountToken {
   revokedAt?: number;
 }
 
-/** The token is shown once; `server` and `tls` are what `byeol mount` dials. */
+/** The token is shown once; `server` and `tls` are what `file-system mount` dials. */
 export interface CreatedWorkspaceMountToken extends WorkspaceMountToken {
   token: string;
   server: string;
@@ -1489,7 +1489,7 @@ export class BroodsAccountClient {
   }
 
   /**
-   * A token that mounts the workspace from any machine with `byeol mount`, read-write or
+   * A token that mounts the workspace from any machine with `file-system mount`, read-write or
    * read-only, for up to 24 hours (the default). Off unless the deployment opens its mount
    * address to outside clients. A role needs `workspaces:read`, and write too for read-write.
    */

@@ -76,7 +76,7 @@ Every mount of a workspace, the dashboard and the files API read and write the s
 - An upload, rename or delete made while a sandbox has the workspace mounted shows up in the mount within seconds, and what the agent writes shows up in the dashboard the same way. If a mount does not share the files within 45 seconds, the change answers 503: retry it.
 - `mv`, `sed -i` and `>>` work on workspace files. A file a program opened for append cannot be mapped as shared memory (`mmap` with `MAP_SHARED`); one opened to read and write can.
 - A folder made through the dashboard or the API takes the owner and mode of the folder it is made in, so the agent can add and remove files there too.
-- A sandbox image needs the `byeol` binary and `fusermount3` on its `PATH`, and FUSE. On a `machine` that is your computer (Linux); see the [sandbox providers](sandboxes/providers.md) for the others.
+- A sandbox image needs the `file-system` binary and `fusermount3` on its `PATH`, and FUSE. On a `machine` that is your computer (Linux); see the [sandbox providers](sandboxes/providers.md) for the others.
 
 ## Partitioning
 
@@ -395,7 +395,7 @@ A write that names an old version in `If-Match` answers 409, and so does one pas
 
 ## Mount a workspace anywhere
 
-A mount token mounts one workspace on any Linux machine with `byeol` and FUSE, such as a laptop or a CI runner, the same way a sandbox mounts it. The deployment must allow it: on the managed service, or when its operator sets `BYEOL_PUBLIC_MOUNT_ADDRESS` on a self-hosted one. Otherwise the call answers 409.
+A mount token mounts one workspace on any Linux machine with `file-system` and FUSE, such as a laptop or a CI runner, the same way a sandbox mounts it. The deployment must allow it: on the managed service, or when its operator sets `FILE_SYSTEM_PUBLIC_MOUNT_ADDRESS` on a self-hosted one. Otherwise the call answers 409.
 
 ```bash
 broods workspace mount notes ./notes            # until Ctrl-C or the token expires
@@ -415,7 +415,7 @@ broods workspace token revoke notes <token-id>
 - A token lives up to 24 hours, the default. It is shown once; Broods keeps only its session, so the list shows each token as active, expired or revoked.
 - A token outlives the login or role that made it: removing that person, role or key does not end it. It works until it expires, you revoke it, or the workspace is deleted.
 - A role or scoped key needs `workspaces:read` to mint a read-only token, and `workspaces:write` too for one that writes. To revoke one it needs `workspaces:write`.
-- A read-only token mounts read-only: Byeol answers `EROFS` to a write.
+- A read-only token mounts read-only: the file server answers `EROFS` to a write.
 - Revoking refuses the token from then on. Within seconds its mounts take no write and open no folder they had not listed, but they stay up: what that computer has already read, and files in folders it had listed, can stay readable there until it is unmounted. A CLI login lent to an agent can list tokens but not make or revoke one. `broods workspace mount` revokes its own token when the mount stops.
 - `broods workspace mount` makes the folder when it is not there, and takes it away again once the mount ended. It refuses a folder with files in it: the mount would hide them, and they are not in the workspace. A folder you made yourself stays, so stop what writes there before the mount ends.
 

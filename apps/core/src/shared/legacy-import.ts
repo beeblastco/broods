@@ -3,8 +3,8 @@ import {
   importLegacyFilesWith,
   legacyStore,
   staticPlatformKeys,
-  type ByeolS3Keys,
-} from "@broods/convex/model/byeol";
+  type FileSystemS3Keys,
+} from "@broods/convex/model/file-system";
 import { assumeScopedMountCredentials } from "../harness/sandbox/s3-mount.ts";
 import { optionalEnv } from "./env.ts";
 import { deleteS3Prefix, listS3Folders } from "./s3.ts";
@@ -17,9 +17,9 @@ const ASK_AGAIN_MS = 10_000;
 const DELETE_RETRY_DELAYS_MS = [1_000, 5_000];
 
 /**
- * Deletes what a managed namespace kept in the platform bucket before Byeol, with a few tries.
- * Call it before the disk is deleted and leave the disk if it throws: a new disk would import what
- * is left. 0 once the cutover is over. Answers the objects deleted.
+ * Deletes what a managed namespace kept in the platform bucket before the file system, with a few
+ * tries. Call it before the disk is deleted and leave the disk if it throws: a new disk would
+ * import what is left. 0 once the cutover is over. Answers the objects deleted.
  */
 export async function deleteLegacyFiles(namespace: string): Promise<number> {
   await assertNoOldFiles();
@@ -43,8 +43,9 @@ export async function deleteLegacyFiles(namespace: string): Promise<number> {
 }
 
 /**
- * Lets core make a managed workspace's disk over its pre-Byeol files (LEGACY_WORKSPACE_BUCKET).
- * Core starts after it: it waits, asking again, while there may be such files and that is not set.
+ * Lets core make a managed workspace's disk over its pre-file server files
+ * (LEGACY_WORKSPACE_BUCKET). Core starts after it: it waits, asking again, while there may be such
+ * files and that is not set.
  */
 export async function startLegacyImport(): Promise<void> {
   importLegacyFilesWith(platformBucketKeys, listS3Folders);
@@ -58,8 +59,9 @@ export async function startLegacyImport(): Promise<void> {
   }
 }
 
-// The mount role reached a managed workspace's prefix before Byeol, so it reaches its old files.
-async function platformBucketKeys(prefix: string): Promise<ByeolS3Keys> {
+// The mount role reached a managed workspace's prefix before the file system, so it reaches its old
+// files.
+async function platformBucketKeys(prefix: string): Promise<FileSystemS3Keys> {
   const fixed = staticPlatformKeys();
   if (fixed) return fixed;
   const roleArn = optionalEnv("SANDBOX_MOUNT_ROLE_ARN");

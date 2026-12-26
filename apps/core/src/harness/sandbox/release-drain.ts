@@ -1,10 +1,11 @@
-// What a sandbox's Byeol mounts still hold ships before the sandbox is deleted, or it is kept.
+// What a sandbox's file system mounts still hold ships before the sandbox is deleted, or it is
+// kept.
 
 import { recordSandboxAuditEvent } from "../../shared/convex/sandbox-audit-events.ts";
 import { runtime } from "../../shared/convex/runtime.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logWarn } from "../../shared/log.ts";
-import { mountCanShip } from "./byeol-mount.ts";
+import { mountCanShip } from "./file-system-mount.ts";
 import {
   closeSandbox,
   endSessions,
@@ -12,7 +13,7 @@ import {
   WRITES_LOST_EXIT,
   type SandboxSessions,
   type SessionEnd,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import { getSandboxReservationRecord } from "./instance-store.ts";
 import type {
   SandboxProvider,

@@ -351,8 +351,9 @@ export const isDeleted = internalQuery({
   },
 });
 
-// Into the trash for as long as Byeol keeps its disks; the row goes for good after that. Before
-// its disks: no run is admitted from here on, and later passes take the disks of those that were.
+// Into the trash for as long as the file server keeps its disks; the row goes for good after that.
+// Before its disks: no run is admitted from here on, and later passes take the disks of those that
+// were.
 export const trash = internalMutation({
   args: {
     accountId: v.id("accounts"),
@@ -411,8 +412,8 @@ export const countTrashedDisks = internalMutation({
   },
 });
 
-// `undo` is for a delete that failed: Byeol may still take the mount tokens the trash marked.
-// Back from the trash, unless a live workspace in its stage took the name meanwhile.
+// `undo` is for a delete that failed: the file server may still take the mount tokens the trash
+// marked. Back from the trash, unless a live workspace in its stage took the name meanwhile.
 export const untrash = internalMutation({
   args: {
     accountId: v.id("accounts"),

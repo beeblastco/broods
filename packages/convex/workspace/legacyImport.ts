@@ -1,5 +1,5 @@
 "use node";
-// Operator-only: managed workspaces' files from before Byeol, imported into their disks.
+// Operator-only: managed workspaces' files from before the file system, imported into their disks.
 // Runbook: apps/docs/docs/internals/storage.md, Cutover import. On no account route.
 
 import { v, type Infer } from "convex/values";
@@ -13,20 +13,20 @@ import { diskLimits } from "../model/diskLimits";
 import { platformBucketKeys } from "../model/aws";
 import {
   assertNoOldFiles,
-  ByeolDisk,
-  byeolDisk,
-  byeolDiskId,
-  byeolServer,
+  FileSystemDisk,
+  fileSystemDisk,
+  fileSystemDiskId,
+  fileSystemServer,
   importLegacyFilesWith,
   isolatedFolderCandidates,
   legacyStore,
-  listByeolDisks,
+  listFileSystemDisks,
   workspaceDiskBase,
   workspaceDiskIds,
-  type ByeolImportProgress,
-  type ByeolImportReport,
-  type ByeolImportSkips,
-} from "../model/byeol";
+  type FileSystemImportProgress,
+  type FileSystemImportReport,
+  type FileSystemImportSkips,
+} from "../model/file-system";
 import { partitionAlias } from "../model/channelRules";
 import { ClientError } from "../model/clientError";
 import { listS3Folders } from "../model/s3";
@@ -65,7 +65,7 @@ interface ImportStatus {
   disks: {
     disk: string;
     folder: string | null;
-    import: (ByeolImportProgress & ByeolImportSkips) | null;
+    import: (FileSystemImportProgress & FileSystemImportSkips) | null;
   }[];
   waiting: string[];
   unowned: string[];
@@ -147,7 +147,7 @@ export const start = internalAction({
  * Each of the workspace's disks, the isolated folder it holds (null for the shared one) and its
  * import, null for one that imports nothing. No disk holds the old files of the folders in
  * `waiting`, which `start` or its owner's first open makes, or in `unowned`, which nobody opens.
- * `unnamed` counts an own bucket's folders past the 1,000 Byeol names per disk.
+ * `unnamed` counts an own bucket's folders past the 1,000 the file server names per disk.
  */
 export const status = internalAction({
   args: workspaceArgs,
@@ -187,7 +187,7 @@ export const status = internalAction({
     const workspace = await workspaceRow(ctx, accountId, workspaceId);
     const disks = await workspaceDisks(accountId, workspaceId);
     const namespace = await workspaceNamespace(accountId, workspaceId);
-    const { labels } = await listByeolDisks(byeolServer(), namespace);
+    const { labels } = await listFileSystemDisks(fileSystemServer(), namespace);
     const made = new Set(disks.map((disk) => disk.id));
     const owned = await ownedFolders(ctx, accountId);
     const waiting: string[] = [];
@@ -206,7 +206,7 @@ export const status = internalAction({
       for (const folder of await oldPrivateFolders(namespace))
         folders.add(folder);
     for (const folder of folders)
-      if (!made.has(await byeolDiskId(`${namespace}/${folder}`)))
+      if (!made.has(await fileSystemDiskId(`${namespace}/${folder}`)))
         (owned(folder) ? waiting : unowned).push(folder);
 
     return {
@@ -235,7 +235,7 @@ export const verify = internalAction({
   handler: async (
     ctx,
     args,
-  ): Promise<(ByeolImportReport & { disk: string })[]> => {
+  ): Promise<(FileSystemImportReport & { disk: string })[]> => {
     return await verifyAll(ctx, args.accountId, args.workspaceId);
   },
 });
@@ -257,33 +257,37 @@ export const deleteSource = internalAction({
           : `The import does not verify on ${failed.map((report) => report.disk).join(", ")}`,
         "conflict",
       );
-    const server = byeolServer();
+    const server = fileSystemServer();
     const deleted: { disk: string; deleted: number }[] = [];
     for (const report of reports)
       deleted.push({
         disk: report.disk,
-        deleted: await new ByeolDisk(server, report.disk).deleteImportSource(),
+        deleted: await new FileSystemDisk(
+          server,
+          report.disk,
+        ).deleteImportSource(),
       });
 
     return deleted;
   },
 });
 
-// Byeol keeps import keys in memory and STS keys last an hour: every unfinished copy gets new ones.
+// The file server keeps import keys in memory and STS keys last an hour: every unfinished copy gets
+// new ones.
 export const refreshKeys = internalAction({
   args: {},
   returns: importRun,
   handler: async (): Promise<ImportRun> => {
     if (!process.env.LEGACY_WORKSPACE_BUCKET) return { done: 0, failed: [] };
-    const server = byeolServer();
-    const { disks } = await listByeolDisks(server);
+    const server = fileSystemServer();
+    const { disks } = await listFileSystemDisks(server);
 
     return await eachDisk(
       disks
         .filter((disk) => workspaceDiskBase(disk) !== null)
         .map((id) => ({
           name: id,
-          run: () => new ByeolDisk(server, id).refreshImport(),
+          run: () => new FileSystemDisk(server, id).refreshImport(),
         })),
     );
   },
@@ -296,7 +300,7 @@ async function createDisk(
   folder?: string,
 ): Promise<void> {
   const namespace = await workspaceNamespace(accountId, workspaceId);
-  const disk = await byeolDisk(
+  const disk = await fileSystemDisk(
     folder === undefined ? namespace : `${namespace}/${folder}`,
     undefined,
     diskLimits(ctx, accountId),
@@ -452,12 +456,13 @@ async function verifyAll(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   workspaceId: Id<"workspaceConfigs">,
-): Promise<(ByeolImportReport & { disk: string })[]> {
-  const reports: (ByeolImportReport & { disk: string })[] = [];
+): Promise<(FileSystemImportReport & { disk: string })[]> {
+  const reports: (FileSystemImportReport & { disk: string })[] = [];
   await managedWorkspace(ctx, accountId, workspaceId);
   for (const disk of await workspaceDisks(accountId, workspaceId)) {
     if (!(await disk.summary())?.import) continue;
-    // Its keys are gone an hour after the copy or a Byeol restart, and this reads the old objects.
+    // Its keys are gone an hour after the copy or a file server restart, and this reads the old
+    // objects.
     await disk.refreshImport(true);
     reports.push({ disk: disk.id, ...(await disk.verifyImport()) });
   }
@@ -468,13 +473,13 @@ async function verifyAll(
 async function workspaceDisks(
   accountId: Id<"accounts">,
   workspaceId: Id<"workspaceConfigs">,
-): Promise<ByeolDisk[]> {
-  const server = byeolServer();
+): Promise<FileSystemDisk[]> {
+  const server = fileSystemServer();
   const namespace = await workspaceNamespace(accountId, workspaceId);
-  const { disks } = await listByeolDisks(server, namespace);
+  const { disks } = await listFileSystemDisks(server, namespace);
 
   return workspaceDiskIds(namespace, disks).map(
-    (id) => new ByeolDisk(server, id),
+    (id) => new FileSystemDisk(server, id),
   );
 }
 

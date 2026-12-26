@@ -3,7 +3,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { sha256Hex } from "../model/accountSecrets";
-import { AUTOMATIC_CHECKPOINTS_KEPT } from "../model/byeol";
+import { AUTOMATIC_CHECKPOINTS_KEPT } from "../model/file-system";
 import {
   CHECKPOINTS_UNAVAILABLE,
   checkpointChanges,
@@ -29,7 +29,8 @@ const OWN_BUCKET = {
   },
 };
 
-// Byeol's snapshot routes in memory: disk id to its checkpoints, plus the writers it reports.
+// The file server's snapshot routes in memory: disk id to its checkpoints, plus the writers it
+// reports.
 let disks: Map<string, Map<string, string>>;
 let writers: number;
 let stuck: boolean;
@@ -42,8 +43,11 @@ beforeEach(() => {
   stuck = false;
   lostAnswer = false;
   requests = [];
-  vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
   vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const { pathname, searchParams } = new URL(url);
@@ -187,7 +191,7 @@ test("changes drop the leading slash, and a missing checkpoint is not found", as
   });
 });
 
-test("a name Byeol would refuse is refused in Broods' words, before any call", async () => {
+test("a name the file server would refuse is refused in Broods' words, before any call", async () => {
   for (const name of ["head", ".hidden", "a/b", "x".repeat(65), ""])
     await expect(createCheckpoint(REF, name)).rejects.toThrow(
       /^Checkpoint names are 1 to 64/,
@@ -311,7 +315,7 @@ test("a restore whose answer is lost keeps its safety checkpoint and says it may
   expect(requests.some((line) => line.startsWith("DELETE"))).toBe(false);
 });
 
-test("an own-bucket workspace answers 409 without reaching Byeol", async () => {
+test("an own-bucket workspace answers 409 without reaching the file server", async () => {
   await expect(
     listCheckpoints({ ...REF, storage: OWN_BUCKET }),
   ).rejects.toMatchObject({
@@ -395,7 +399,7 @@ test("the checkpoint routes map to the model and an own bucket answers 409", asy
   ).toBe(CHECKPOINTS_UNAVAILABLE);
 });
 
-test("a fork is a new workspace with the source's config on a Byeol branch at the checkpoint", async () => {
+test("a fork is a new workspace with the source's config on a file system branch at the checkpoint", async () => {
   const t = convexTest(schema, modules);
   await seedAccount(t);
   const send = async (

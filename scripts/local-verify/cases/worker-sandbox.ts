@@ -1,13 +1,13 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ByeolFs } from "../../../apps/cloudflare-worker/src/byeol-fs.ts";
-import { mintByeolToken } from "../../../apps/core/src/harness/sandbox/byeol-mount.ts";
+import { RemoteFs } from "../../../apps/cloudflare-worker/src/remote-fs.ts";
+import { mintFileSystemToken } from "../../../apps/core/src/harness/sandbox/file-system-mount.ts";
 import type { SandboxConfig } from "../../../packages/broods/src/contracts.ts";
 import {
-  ByeolChangedError,
-  ByeolDisk,
-} from "../../../packages/convex/model/byeol.ts";
+  FileSystemChangedError,
+  FileSystemDisk,
+} from "../../../packages/convex/model/file-system.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { signUserToken } from "../../../packages/broods/src/user-token.ts";
 import { USER_TOKEN_HEADER } from "../../../packages/convex/model/userToken.ts";
@@ -22,7 +22,7 @@ import {
 } from "../harness.ts";
 import {
   adminClient,
-  byeolMountTable,
+  fileSystemMountTable,
   mountDisk,
   readText,
   seenIn,
@@ -30,7 +30,7 @@ import {
 
 const SEEDED = "seeded by a just-bash command\n";
 const EDGE_CALLS = 400;
-const FROM_MOUNT = "written on a byeol mount\n";
+const FROM_MOUNT = "written on a file-system mount\n";
 
 // CLOUDFLARE_WORKER_URL on core: a deployed Worker, or `wrangler dev` in apps/cloudflare-worker
 // with WORKER_API_KEY = core's CLOUDFLARE_WORKER_API_KEY.
@@ -103,8 +103,8 @@ async function fileCallsPassTheEdgeLimits(
   context: VerifyContext,
 ): Promise<void> {
   const id = `verify-limits-${context.runId}`;
-  const admin = new ByeolDisk(
-    { url: context.byeol.url, bearer: context.byeol.adminSecret },
+  const admin = new FileSystemDisk(
+    { url: context.fileSystem.url, bearer: context.fileSystem.adminSecret },
     id,
   );
   await admin.create();
@@ -113,10 +113,10 @@ async function fileCallsPassTheEdgeLimits(
     await admin.write("a.txt", "a\n");
     const { accountId } = await context.account.getAccount();
     const now = Math.floor(Date.now() / 1000);
-    const files = new ByeolDisk(
+    const files = new FileSystemDisk(
       {
-        url: `${edge.url}/v1/byeol`,
-        bearer: mintByeolToken(context.byeol.tokenSecret, {
+        url: `${edge.url}/v1/file-system`,
+        bearer: mintFileSystemToken(context.fileSystem.tokenSecret, {
           disk: id,
           iat: now,
           exp: now + 60,
@@ -158,7 +158,8 @@ async function fileCallsPassTheEdgeLimits(
 }
 
 // The conversation files route runs its shell in the worker sandbox, so it drives just-bash on
-// the user's workspace disk with no model; a real byeol mount of that disk trades files with it.
+// the user's workspace disk with no model; a real file-system mount of that disk trades files with
+// it.
 async function workerWorkspace(context: VerifyContext): Promise<void> {
   const name = `worker-ws-${context.runId}`;
   const sync = new BroodsSyncClient({
@@ -197,7 +198,7 @@ async function workerWorkspace(context: VerifyContext): Promise<void> {
     true,
   );
   const { deployment } = deployed;
-  const admin = adminClient(context.byeol);
+  const admin = adminClient(context.fileSystem);
   const known = await admin.disks();
   const rotated = await sync.rotateUserTokenSecret(name, "development");
   const filesUrl = `${context.edgeUrl}/v1/projects/${deployment?.projectSlug}/stages/${deployment?.stageSlug}/agents/${deployment?.endpointId}/files?agentId=${deployed.ids.agents.coder}&conversationKey=chat`;
@@ -232,7 +233,7 @@ async function workerWorkspace(context: VerifyContext): Promise<void> {
     ) ?? "";
   const onServer = await admin.read(userDisk, "src/main.ts");
   assertStep(
-    "a just-bash command in a worker sandbox with no internet writes the workspace's Byeol disk",
+    "a just-bash command in a worker sandbox with no internet writes the workspace's file system disk",
     put.startsWith("200") && onServer === SEEDED,
     JSON.stringify({ put: put, userDisk: userDisk, onServer: onServer }),
   );
@@ -240,7 +241,7 @@ async function workerWorkspace(context: VerifyContext): Promise<void> {
   const scratch = mkdtempSync(join(tmpdir(), "broods-worker-ws-"));
   const mountPath = join(scratch, "mount");
   try {
-    const mount = mountDisk(context.byeol, userDisk, mountPath);
+    const mount = mountDisk(context.fileSystem, userDisk, mountPath);
     const seenOnMount = readText(join(mountPath, "src/main.ts"));
     writeFileSync(join(mountPath, "from-mount.txt"), FROM_MOUNT);
     let listed = "";
@@ -258,7 +259,7 @@ async function workerWorkspace(context: VerifyContext): Promise<void> {
         readText(join(mountPath, "from-mount.txt")) === null,
     );
     assertStep(
-      `a byeol mount and the worker see each other's files: ${workerSeesMs} ms to the worker, ${mountSeesMs} ms to the mount`,
+      `a file-system mount and the worker see each other's files: ${workerSeesMs} ms to the worker, ${mountSeesMs} ms to the mount`,
       mount.ok &&
         seenOnMount === SEEDED &&
         workerSeesMs >= 0 &&
@@ -273,7 +274,9 @@ async function workerWorkspace(context: VerifyContext): Promise<void> {
     unmountWorkspace(mountPath);
     rmSync(scratch, { recursive: true, force: true });
   }
-  const left = byeolMountTable().filter((line) => line.includes(mountPath));
+  const left = fileSystemMountTable().filter((line) =>
+    line.includes(mountPath),
+  );
   assertStep(
     "no worker workspace mount is left behind",
     left.length === 0,
@@ -281,12 +284,12 @@ async function workerWorkspace(context: VerifyContext): Promise<void> {
   );
 }
 
-// What the Worker's host does, run here: the Worker's disk over core's /v1/byeol with a files
-// token, against the stack's real Byeol. Two commands append to one file a beat apart.
+// What the Worker's host does, run here: the Worker's disk over core's /v1/file-system with a files
+// token, against the stack's real file server. Two commands append to one file a beat apart.
 async function appendsThroughCore(context: VerifyContext): Promise<void> {
   const id = `verify-append-${context.runId}`;
-  const admin = new ByeolDisk(
-    { url: context.byeol.url, bearer: context.byeol.adminSecret },
+  const admin = new FileSystemDisk(
+    { url: context.fileSystem.url, bearer: context.fileSystem.adminSecret },
     id,
   );
   await admin.create();
@@ -294,7 +297,7 @@ async function appendsThroughCore(context: VerifyContext): Promise<void> {
     await admin.write("log.txt", "base\n");
     const { accountId } = await context.account.getAccount();
     const token = (aud: "files" | "mount"): string =>
-      mintByeolToken(context.byeol.tokenSecret, {
+      mintFileSystemToken(context.fileSystem.tokenSecret, {
         disk: id,
         iat: Math.floor(Date.now() / 1000),
         exp: Math.floor(Date.now() / 1000) + 60,
@@ -302,10 +305,13 @@ async function appendsThroughCore(context: VerifyContext): Promise<void> {
         aud: aud,
         account: accountId,
       });
-    const throughCore = (bearer: string): ByeolDisk =>
-      new ByeolDisk({ url: `${context.edgeUrl}/v1/byeol`, bearer: bearer }, id);
-    const a = await ByeolFs.open(throughCore(token("files")));
-    const b = await ByeolFs.open(throughCore(token("files")));
+    const throughCore = (bearer: string): FileSystemDisk =>
+      new FileSystemDisk(
+        { url: `${context.edgeUrl}/v1/file-system`, bearer: bearer },
+        id,
+      );
+    const a = await RemoteFs.open(throughCore(token("files")));
+    const b = await RemoteFs.open(throughCore(token("files")));
     const readFirst = await a.readFile("/log.txt");
     await b.appendFile("/log.txt", "B\n");
     await a.appendFile("/log.txt", "A\n");
@@ -332,7 +338,7 @@ async function appendsThroughCore(context: VerifyContext): Promise<void> {
     // Another sandbox adds a file after this command listed the folder empty.
     await admin.write("d/.keep", "");
     await admin.unlink("d/.keep");
-    const c = await ByeolFs.open(throughCore(token("files")));
+    const c = await RemoteFs.open(throughCore(token("files")));
     const listedEmpty = (await c.readdir("/d")).length === 0;
     await admin.write("d/late.txt", "theirs\n");
     const rmdir = await c.rm("/d").then(
@@ -366,7 +372,7 @@ async function appendsThroughCore(context: VerifyContext): Promise<void> {
       .then(
         (): string => "written",
         (error: unknown): string =>
-          error instanceof ByeolChangedError ? "changed" : String(error),
+          error instanceof FileSystemChangedError ? "changed" : String(error),
       );
     const fresh = await files.readVersioned("log.txt");
     await files.write("log.txt", "mine\n", {

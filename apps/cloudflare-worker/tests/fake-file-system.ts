@@ -1,4 +1,5 @@
-// Byeol's file API for one bearer, in memory: the routes `ByeolDisk` calls, with their statuses.
+// The file server's API for one bearer, in memory: the routes `FileSystemDisk` calls, with their
+// statuses.
 
 interface Node {
   kind: "file" | "dir";
@@ -9,12 +10,15 @@ interface Node {
 
 const DISK_ROUTE = /^(?:.*)\/v1\/disks\/([a-z0-9-]+)\/(file|files|rename)$/;
 
-export interface FakeByeol {
+export interface FakeFileSystem {
   /** Every call as `METHOD route path`, in order. */
   calls: string[];
   /** Runs after each call is answered, as another writer acting between two calls would. */
   afterCall?: (call: string) => void;
-  /** A key prefix another disk owns: file calls under it answer 403, as Byeol's exclude does. */
+  /**
+   * A key prefix another disk owns: file calls under it answer 403, as the file server's exclude
+   * does.
+   */
   excluded?: string;
   /** Answers a call with this status instead of doing it, as a limiter or a broken server does. */
   failWith?: (call: string) => number | undefined;
@@ -26,7 +30,7 @@ export interface FakeByeol {
   write(path: string, text: string, mode?: number): void;
 }
 
-export function fakeByeol(disk: string, bearer: string): FakeByeol {
+export function fakeFileSystem(disk: string, bearer: string): FakeFileSystem {
   const nodes = new Map<string, Node>();
   const calls: string[] = [];
   let versions = 0;
@@ -54,7 +58,7 @@ export function fakeByeol(disk: string, bearer: string): FakeByeol {
         !key.slice(path ? path.length + 1 : 0).includes("/"),
     );
 
-  const fake: FakeByeol = {
+  const fake: FakeFileSystem = {
     calls: calls,
     read: (path: string): string | null => {
       const node = nodes.get(path);
@@ -206,7 +210,7 @@ export function fakeByeol(disk: string, bearer: string): FakeByeol {
     return new Response(request.method === "HEAD" ? null : node.bytes.slice(), {
       headers: {
         "content-length": String(node.bytes.byteLength),
-        "x-byeol-version": String(node.version),
+        "x-file-system-version": String(node.version),
       },
     });
   };

@@ -503,7 +503,8 @@ export default $config({
     }
 
     // Deliberately NAT-less: deny-all / restricted sandboxes reach only the managed bucket, over
-    // the free gateway endpoint, and not Byeol. A NAT costs per AZ and gives back the internet.
+    // the free gateway endpoint, and not the file server. A NAT costs per AZ and gives back the
+    // internet.
     const sandboxNetwork = enableMicrovmPrereqs
       ? new sst.aws.Vpc("SandboxNetwork", { az: 2 })
       : null;
@@ -1111,7 +1112,7 @@ export default $config({
               "bun.lock",
               "packages/convex/model/accountSecrets.ts",
               "packages/convex/model/apiError.ts",
-              "packages/convex/model/byeol.ts",
+              "packages/convex/model/file-system.ts",
               "packages/convex/model/clientError.ts",
               "packages/convex/model/httpJson.ts",
             ],

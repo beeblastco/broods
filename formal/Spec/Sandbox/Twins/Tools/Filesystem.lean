@@ -336,12 +336,12 @@ def isFatalSandboxSetupError (value : String) : Bool :=
   ["allocated memory limit", "resource limit", "invalid namespace: must match"].any (contains lower)
     || quotaNotDisk lower
 
-/-- `SAYS_FULL`, byeol-session.ts: a text that already says what to do about a full workspace. -/
+/-- `SAYS_FULL`, file-system-session.ts: a text that already says what to do about a full workspace. -/
 def saysFull (value : String) : Bool :=
   let lower := String.ofList (value.toList.map asciiLower)
   ["the workspace is full: delete files", "the workspace is full, delete files"].any (contains lower)
 
-/-- `withFullNote`, byeol-session.ts: a write past the disk's limit is told what to do about it. -/
+/-- `withFullNote`, file-system-session.ts: a write past the disk's limit is told what to do about it. -/
 def withFullNote (value : String) : String :=
   let lower := String.ofList (value.toList.map asciiLower)
   if ["disk quota exceeded", "the disk is over its limit"].any (contains lower)

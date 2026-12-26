@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ByeolDisk, importLegacyFilesWith } from "../model/byeol";
+import { FileSystemDisk, importLegacyFilesWith } from "../model/file-system";
 import { clientErrorData } from "../model/clientError";
 
-const SERVER = { url: "http://byeol.test", bearer: "admin-secret" };
+const SERVER = { url: "http://file-system.test", bearer: "admin-secret" };
 
 let calls: { method: string; route: string; body: unknown }[];
 // What GET /v1/disks/{id} answers; null is a 404.
@@ -75,7 +75,7 @@ afterEach(() => {
 });
 
 test("a managed disk's first create imports its namespace's old prefix with platform keys", async () => {
-  const disk = new ByeolDisk(
+  const disk = new FileSystemDisk(
     SERVER,
     "fs-new",
     undefined,
@@ -108,7 +108,7 @@ test("no disk is made while the old bucket gives no keys, and the refusal names 
   importLegacyFilesWith(async () => {
     throw new Error("connect ECONNREFUSED 10.1.2.3:9000");
   });
-  const disk = new ByeolDisk(SERVER, "fs-new", undefined, "fs-new");
+  const disk = new FileSystemDisk(SERVER, "fs-new", undefined, "fs-new");
 
   const refusal: unknown = await disk.create().catch((error) => error);
 
@@ -121,13 +121,13 @@ test("no disk is made while the old bucket gives no keys, and the refusal names 
   expect(calls.map((call) => call.method)).toEqual(["GET"]);
 });
 
-test("Byeol failing on the old bucket is the same refusal, and its own gateway's is not", async () => {
+test("The file server failing on the old bucket is the same refusal, and its own gateway's is not", async () => {
   const log = vi.spyOn(console, "error").mockImplementation(() => {});
   const refused = async (status: number, body: string): Promise<unknown> => {
     refusal = new Response(body, { status: status });
 
     return clientErrorData(
-      await new ByeolDisk(SERVER, "fs-new", undefined, "fs-new")
+      await new FileSystemDisk(SERVER, "fs-new", undefined, "fs-new")
         .create()
         .catch((error) => error),
     );
@@ -152,7 +152,7 @@ test("Byeol failing on the old bucket is the same refusal, and its own gateway's
   expect(await refused(502, "Bad Gateway")).not.toEqual(unread);
 });
 
-test("what Byeol tells an operator does not reach a caller as it is", async () => {
+test("what the file server tells an operator does not reach a caller as it is", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const message = async (use: Promise<unknown>): Promise<string> =>
     String(await use.catch((error: unknown) => error));
@@ -161,7 +161,7 @@ test("what Byeol tells an operator does not reach a caller as it is", async () =
       status: status,
     });
   };
-  const own = new ByeolDisk(SERVER, "fs-own");
+  const own = new FileSystemDisk(SERVER, "fs-own");
   const store = {
     bucket: "acme",
     prefix: "",
@@ -204,7 +204,12 @@ test("a disk whose old files were never listed is not opened as an empty one", a
   refusal = new Response('{"error":"bucket: no route to host"}', {
     status: 502,
   });
-  const disk = new ByeolDisk(SERVER, "fs-unlisted", undefined, "fs-unlisted");
+  const disk = new FileSystemDisk(
+    SERVER,
+    "fs-unlisted",
+    undefined,
+    "fs-unlisted",
+  );
   const opens = async (): Promise<unknown[]> =>
     await Promise.all(
       [disk.entries(), disk.read("a.txt"), disk.write("a.txt", "a")].map(
@@ -227,10 +232,10 @@ test("a disk whose old files were never listed is not opened as an empty one", a
   ]);
 });
 
-test("a Byeol that would import private folders into the shared disk is refused, its disk purged", async () => {
+test("a file server that would import private folders into the shared disk is refused, its disk purged", async () => {
   refusal = Response.json({ import: { state: "copying" } }, { status: 201 });
   await expect(
-    new ByeolDisk(SERVER, "fs-new", undefined, "fs-new").create(),
+    new FileSystemDisk(SERVER, "fs-new", undefined, "fs-new").create(),
   ).rejects.toThrow("a build that knows exclude_patterns");
 
   expect(calls.map((call) => call.method)).toEqual(["GET", "PUT", "DELETE"]);
@@ -254,7 +259,7 @@ test.each(["copying", "complete"])(
         secretAccessKey: "secret",
       }));
       const id = `fs-${state}-${cutover}`;
-      const disk = new ByeolDisk(SERVER, id, undefined, id);
+      const disk = new FileSystemDisk(SERVER, id, undefined, id);
       for (const use of [disk.create(), disk.list(), disk.read("a.txt")])
         await expect(use).rejects.toThrow(
           "a build that knows exclude_patterns",
@@ -276,7 +281,7 @@ test("an unlisted disk stays closed when the old bucket's setting went too early
   status = {
     import: { store: "s3://platform-files/fs-early", state: "listing" },
   };
-  const disk = new ByeolDisk(SERVER, "fs-early", undefined, "fs-early");
+  const disk = new FileSystemDisk(SERVER, "fs-early", undefined, "fs-early");
 
   for (const use of [disk.create(), disk.list(), disk.write("a.txt", "a")])
     await expect(use).rejects.toThrow("LEGACY_WORKSPACE_BUCKET");
@@ -292,7 +297,7 @@ test("the old bucket's setting works in a process that started without it", asyn
     async () => ({ accessKeyId: "key", secretAccessKey: "secret" }),
     async () => [`fs-${"a".repeat(40)}/`],
   );
-  const disk = new ByeolDisk(SERVER, "fs-later", undefined, "fs-later");
+  const disk = new FileSystemDisk(SERVER, "fs-later", undefined, "fs-later");
   await expect(disk.write("a.txt", "a")).rejects.toThrow(
     "LEGACY_WORKSPACE_BUCKET",
   );
@@ -308,8 +313,13 @@ test("the old bucket's setting works in a process that started without it", asyn
 test("a process without the old bucket's keys never makes an old workspace's first disk", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.resetModules();
-  const keyless = await import("../model/byeol");
-  const disk = new keyless.ByeolDisk(SERVER, "fs-first", undefined, "fs-first");
+  const keyless = await import("../model/file-system");
+  const disk = new keyless.FileSystemDisk(
+    SERVER,
+    "fs-first",
+    undefined,
+    "fs-first",
+  );
 
   for (const use of [
     disk.create(),
@@ -343,7 +353,7 @@ test.each<[string, (() => Promise<string[]>) | undefined]>([
     );
     // One of its own per row, as a process looks at a disk once.
     const id = `fs-${crypto.randomUUID()}`;
-    const disk = new ByeolDisk(SERVER, id, undefined, id);
+    const disk = new FileSystemDisk(SERVER, id, undefined, id);
 
     for (const use of [
       disk.create(),
@@ -370,7 +380,7 @@ test.each<[string, (() => Promise<string[]>) | undefined]>([
 
 test("a new installation asks for old files once, and then makes its disks as ever", async () => {
   vi.resetModules();
-  const fresh = await import("../model/byeol");
+  const fresh = await import("../model/file-system");
   vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "platform-files");
   const folders = vi.fn(async () => ["fs-notes/", `fs-${"a".repeat(41)}/`]);
@@ -379,7 +389,7 @@ test("a new installation asks for old files once, and then makes its disks as ev
   }, folders);
 
   for (const id of ["fs-one", "fs-two"])
-    await new fresh.ByeolDisk(SERVER, id, undefined, id).create();
+    await new fresh.FileSystemDisk(SERVER, id, undefined, id).create();
 
   expect(folders.mock.calls).toEqual([["platform-files", "fs-"]]);
   expect(calls.map((call) => call.method)).toEqual(["GET", "PUT", "PUT"]);
@@ -400,7 +410,12 @@ test("the old bucket's refusal reads the same in a process without its keys", as
       exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
     },
   };
-  const disk = new ByeolDisk(SERVER, "fs-keyless", undefined, "fs-keyless");
+  const disk = new FileSystemDisk(
+    SERVER,
+    "fs-keyless",
+    undefined,
+    "fs-keyless",
+  );
 
   for (const code of [413, 502]) {
     refusal = Response.json(
@@ -415,7 +430,7 @@ test("the old bucket's refusal reads the same in a process without its keys", as
   }
 });
 
-test("Byeol's own refusal of an unlisted disk is a clear 503, on an own bucket and a managed disk", async () => {
+test("The file server's own refusal of an unlisted disk is a clear 503, on an own bucket and a managed disk", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const refused = async (use: Promise<unknown>): Promise<unknown> =>
     clientErrorData(await use.catch((error: unknown) => error));
@@ -438,12 +453,12 @@ test("Byeol's own refusal of an unlisted disk is a clear 503, on an own bucket a
   };
   refusal = listing();
   expect(
-    await refused(new ByeolDisk(SERVER, "fs-own").write("a.txt", "a")),
+    await refused(new FileSystemDisk(SERVER, "fs-own").write("a.txt", "a")),
   ).toEqual(own);
   refusal = listing();
   expect(
     await refused(
-      new ByeolDisk(SERVER, "fs-m", undefined, "fs-m").write("a.txt", "a"),
+      new FileSystemDisk(SERVER, "fs-m", undefined, "fs-m").write("a.txt", "a"),
     ),
   ).toEqual({
     code: "service_unavailable",
@@ -457,7 +472,7 @@ test("Byeol's own refusal of an unlisted disk is a clear 503, on an own bucket a
     plain: { exclude_patterns: ["*/fs-[0-9a-f]{40}/"] },
   };
   expect(
-    await refused(new ByeolDisk(SERVER, "fs-own").attachPlain(store)),
+    await refused(new FileSystemDisk(SERVER, "fs-own").attachPlain(store)),
   ).toEqual(own);
 });
 
@@ -471,7 +486,7 @@ test.each([
   "a create on a disk that is %s asks how it stands, and sends no import",
   async (_what, stands) => {
     status = stands;
-    const disk = new ByeolDisk(SERVER, "fs-old", undefined, "fs-old");
+    const disk = new FileSystemDisk(SERVER, "fs-old", undefined, "fs-old");
     await disk.create();
     await disk.create();
 
@@ -493,7 +508,7 @@ test("a purged disk is made over its old files again by a process that saw its i
       exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
     },
   };
-  const disk = new ByeolDisk(SERVER, "fs-purged", undefined, "fs-purged");
+  const disk = new FileSystemDisk(SERVER, "fs-purged", undefined, "fs-purged");
   await disk.create();
   status = null;
   await disk.create();
@@ -510,7 +525,7 @@ test("a file call finds an opened disk's old files again after a purge, and asks
       exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
     },
   };
-  const disk = new ByeolDisk(SERVER, "fs-opened", undefined, "fs-opened");
+  const disk = new FileSystemDisk(SERVER, "fs-opened", undefined, "fs-opened");
   status = done;
   await disk.size("a.txt");
   status = null;
@@ -528,7 +543,7 @@ test("a file call finds an opened disk's old files again after a purge, and asks
   ]);
 });
 
-test("a listing that failed is asked for again, though Byeol still has its keys", async () => {
+test("a listing that failed is asked for again, though the file server still has its keys", async () => {
   status = {
     import: {
       store: "s3://platform-files/fs-retry",
@@ -536,14 +551,14 @@ test("a listing that failed is asked for again, though Byeol still has its keys"
       credentials: "valid",
     },
   };
-  await new ByeolDisk(SERVER, "fs-retry", undefined, "fs-retry").create();
+  await new FileSystemDisk(SERVER, "fs-retry", undefined, "fs-retry").create();
 
   expect(calls[1]!.body).toMatchObject({
     import: { store: "s3://platform-files/fs-retry" },
   });
 });
 
-test("an unfinished import gets keys again only when Byeol lacks valid ones", async () => {
+test("an unfinished import gets keys again only when the file server lacks valid ones", async () => {
   const copying = {
     store: "s3://platform-files/fs-copy",
     region: "eu-west-1",
@@ -564,7 +579,7 @@ test("an unfinished import gets keys again only when Byeol lacks valid ones", as
     in_store: true,
     import: { ...copying, credentials: "valid" },
   };
-  const disk = new ByeolDisk(SERVER, "fs-copy", undefined, "fs-copy");
+  const disk = new FileSystemDisk(SERVER, "fs-copy", undefined, "fs-copy");
   await disk.create();
   expect(calls[1]!.body).toBeUndefined();
   status = { ...status, import: { ...copying, credentials: "missing" } };
@@ -604,7 +619,7 @@ test("an own bucket's status lists what stays on one side, and a managed disk ca
     },
     import: { state: "complete", files: 0, bytes: 0 },
   };
-  const summary = await new ByeolDisk(SERVER, "fs-plain").summary();
+  const summary = await new FileSystemDisk(SERVER, "fs-plain").summary();
 
   expect(summary).toMatchObject({
     pendingUploads: 0,
@@ -614,13 +629,13 @@ test("an own bucket's status lists what stays on one side, and a managed disk ca
     notImportedCount: 0,
   });
   expect(summary).not.toHaveProperty("import");
-  await expect(new ByeolDisk(SERVER, "fs-plain").relist()).rejects.toThrow(
+  await expect(new FileSystemDisk(SERVER, "fs-plain").relist()).rejects.toThrow(
     "Only a workspace in your own bucket is listed again",
   );
 });
 
 test("a public bucket is made read-only with no keys, and its exclude is never reset", async () => {
-  const disk = new ByeolDisk(SERVER, "fs-public");
+  const disk = new FileSystemDisk(SERVER, "fs-public");
   const store = { scheme: "gs" as const, bucket: "open-data", prefix: "sets/" };
   await disk.attachPlain(store);
   status = {
@@ -648,9 +663,9 @@ test("a public bucket is made read-only with no keys, and its exclude is never r
   });
 });
 
-test("fresh keys go flat beside the store they are for, as Byeol reads them", async () => {
+test("fresh keys go flat beside the store they are for, as the file server reads them", async () => {
   status = { plain: { exclude_patterns: ["*/fs-[0-9a-f]{40}/"] } };
-  await new ByeolDisk(SERVER, "fs-az").attachPlain({
+  await new FileSystemDisk(SERVER, "fs-az").attachPlain({
     scheme: "az",
     bucket: "acme/files",
     prefix: "agents/",
@@ -669,11 +684,11 @@ test("fresh keys go flat beside the store they are for, as Byeol reads them", as
   });
 });
 
-test("a verify hands a complete import's keys to Byeol again, which drops them after an hour", async () => {
+test("a verify hands a complete import's keys to the file server again, which drops them after an hour", async () => {
   status = {
     import: { store: "s3://platform-files/fs-done", state: "complete" },
   };
-  const disk = new ByeolDisk(SERVER, "fs-done");
+  const disk = new FileSystemDisk(SERVER, "fs-done");
 
   expect(await disk.refreshImport()).toBe(false);
   expect(await disk.refreshImport(true)).toBe(true);
@@ -693,6 +708,6 @@ test("a verify hands a complete import's keys to Byeol again, which drops them a
 
 test("the old objects are never deleted while a copy does not verify", async () => {
   await expect(
-    new ByeolDisk(SERVER, "fs-x").deleteImportSource(),
+    new FileSystemDisk(SERVER, "fs-x").deleteImportSource(),
   ).rejects.toThrow("the import does not verify: 2 files differ");
 });

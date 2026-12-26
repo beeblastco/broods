@@ -10,11 +10,11 @@ import {
   withOwed,
   WRITES_LOST_EXIT,
   type SandboxSessions,
-} from "../../apps/core/src/harness/sandbox/byeol-session.ts";
+} from "../../apps/core/src/harness/sandbox/file-system-session.ts";
 import { deleteSaved } from "../../apps/core/src/harness/sandbox/release-drain.ts";
 import { WorkspaceUnsavedError } from "../../apps/core/src/harness/sandbox/utils.ts";
 import { ClientError } from "../../packages/convex/model/clientError.ts";
-import type * as Byeol from "../../packages/convex/model/byeol.ts";
+import type * as FileSystem from "../../packages/convex/model/file-system.ts";
 import {
   normalizeFilesystemNamespace,
   workspaceNamespace,
@@ -25,7 +25,7 @@ import type * as Accounts from "../../apps/core/src/accounts/cleanup.ts";
 import type * as Integrations from "../../apps/core/src/harness/integrations.ts";
 import { Cleanups, KEPT } from "./cutover-cleanup.ts";
 import {
-  BYEOL,
+  FILE_SYSTEM,
   bucketName,
   World,
   type Bucket,
@@ -103,7 +103,7 @@ interface DrainVector {
 
 interface Proc {
   settings: Settings;
-  byeol: typeof Byeol;
+  fileSystem: typeof FileSystem;
   core?: typeof CoreImport;
   convex?: typeof LegacyImport;
   integrations?: typeof Integrations;
@@ -129,7 +129,7 @@ const ACCOUNT = "account1";
 const WORKSPACE = "workspace1";
 const AGENT_OF_1 = "agent1";
 const SOURCE = {
-  byeol: require.resolve("../../packages/convex/model/byeol.ts"),
+  fileSystem: require.resolve("../../packages/convex/model/file-system.ts"),
   core: require.resolve("../../apps/core/src/shared/legacy-import.ts"),
   convex: require.resolve("../../packages/convex/workspace/legacyImport.ts"),
   integrations: require.resolve("../../apps/core/src/harness/integrations.ts"),
@@ -141,8 +141,8 @@ const env = {
   AWS_REGION: "eu-west-1",
   AWS_SECRET_ACCESS_KEY: "test",
   BROODS_AUTH_PROVIDER: "self-host",
-  BYEOL_ADMIN_SECRET: "test",
-  BYEOL_URL: BYEOL,
+  FILE_SYSTEM_ADMIN_SECRET: "test",
+  FILE_SYSTEM_URL: FILE_SYSTEM,
   CONVEX_AWS_ROLE_ARN: "arn:aws:iam::1:role/convex",
   CONVEX_DEPLOY_KEY: "test",
   CONVEX_URL: "http://convex.test",
@@ -339,7 +339,7 @@ async function apply(
       return [];
     case "deleteLate": {
       enter(convex);
-      const late = await convex.byeol.byeolDisk(namespaceOf(folder));
+      const late = await convex.fileSystem.fileSystemDisk(namespaceOf(folder));
       await late.deleteImportSource().catch(expectRefusal);
 
       return [];
@@ -435,12 +435,14 @@ async function begin(
   calls.set(step.id, call);
   enter(procs[step.proc]);
   const folder = step.folder ?? "";
-  const disk = await procs[step.proc].byeol.byeolDisk(namespaceOf(folder));
+  const disk = await procs[step.proc].fileSystem.fileSystemDisk(
+    namespaceOf(folder),
+  );
   const make = async (): Promise<void> => {
     call.runs = step.via!;
     enter(procs[call.runs]);
-    const maker = procs[call.runs].byeol;
-    await (await maker.byeolDisk(namespaceOf(folder))).create();
+    const maker = procs[call.runs].fileSystem;
+    await (await maker.fileSystemDisk(namespaceOf(folder))).create();
     call.runs = step.proc;
     enter(procs[call.runs]);
   };
@@ -532,9 +534,9 @@ async function drive(
   return [effect];
 }
 
-/** What a mounted sandbox reads, straight from Byeol. */
+/** What a mounted sandbox reads, straight from the file server. */
 async function sandboxFiles(id: string): Promise<string[]> {
-  const response = await fetch(`${BYEOL}/v1/disks/${id}/files?path=`);
+  const response = await fetch(`${FILE_SYSTEM}/v1/disks/${id}/files?path=`);
   if (!response.ok) throw new Error("injected: the mount fails");
   const { files } = (await response.json()) as { files: { name: string }[] };
 
@@ -546,7 +548,7 @@ async function startProc(name: ProcName, settings: Settings): Promise<Proc> {
   for (const path of Object.values(SOURCE)) delete require.cache[path];
   const proc: Proc = {
     settings: settings,
-    byeol: (await import(SOURCE.byeol)) as typeof Byeol,
+    fileSystem: (await import(SOURCE.fileSystem)) as typeof FileSystem,
   };
   if (!settings.keys) return proc;
   if (name === "convex")
@@ -613,17 +615,19 @@ function answered(
 }
 
 async function diskId(folder: string): Promise<string> {
-  const { byeolDiskId } = await import("../../packages/convex/model/byeol.ts");
+  const { fileSystemDiskId } =
+    await import("../../packages/convex/model/file-system.ts");
 
-  return await byeolDiskId(namespaceOf(folder));
+  return await fileSystemDiskId(namespaceOf(folder));
 }
 
-// A refusal is one the code words itself, an answer of Byeol or S3, or a fault injected here.
+// A refusal is one the code words itself, an answer of the file server or S3, or a fault injected
+// here.
 function expectRefusal(error: unknown): void {
   if (error instanceof ClientError) return;
   if (
     !(error instanceof Error) ||
-    !/^(?:injected|Byeol .* failed|S3 could not delete|LEGACY_WORKSPACE_BUCKET needs)/.test(
+    !/^(?:injected|File server .* failed|S3 could not delete|LEGACY_WORKSPACE_BUCKET needs)/.test(
       error.message,
     )
   )
@@ -738,7 +742,8 @@ async function replayDrain(vector: DrainVector): Promise<void> {
   const fetched = onFetch;
   // The disk is gone, or the sandbox's token is.
   onFetch = async (): Promise<Response> => {
-    if (release?.canShip === null) throw new Error("injected: Byeol is away");
+    if (release?.canShip === null)
+      throw new Error("injected: the file server is away");
     if (release?.canShip === false && !release.fresh)
       return Response.json({ error: "no such disk" }, { status: 404 });
 

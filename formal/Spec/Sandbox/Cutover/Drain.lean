@@ -10,7 +10,7 @@ namespace Spec.Sandbox.Cutover.Drain
 /-- `UNSAVED_GIVE_UP_MS`. -/
 def giveUpMs : Nat := 3600000
 
-/-- What `byeol session down` answers: 0, `WRITES_LOST_EXIT`, any other exit, or nothing. -/
+/-- What `file-system session down` answers: 0, `WRITES_LOST_EXIT`, any other exit, or nothing. -/
 inductive End where
   | saved
   | lost

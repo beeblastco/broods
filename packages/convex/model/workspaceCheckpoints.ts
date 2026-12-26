@@ -1,5 +1,5 @@
-// A checkpoint is a Byeol snapshot of the workspace's disk. An own-bucket workspace is a plain
-// disk, whose files live as plain objects in that bucket, so it has none.
+// A checkpoint is a file system snapshot of the workspace's disk. An own-bucket workspace is a
+// plain disk, whose files live as plain objects in that bucket, so it has none.
 
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -8,10 +8,10 @@ import {
   AUTOMATIC_CHECKPOINT_PREFIX,
   NoIsolatedDiskError,
   RESERVED_CHECKPOINT_NAME,
-  byeolDisk,
+  fileSystemDisk,
   isolatedFolderCandidates,
-  type ByeolDisk,
-} from "./byeol";
+  type FileSystemDisk,
+} from "./file-system";
 import { ClientError } from "./clientError";
 import { parseInput, resourceName } from "./inputSchema";
 import type { WorkspaceFsRef } from "./workspaceFs";
@@ -20,7 +20,7 @@ import { workspaceNamespace } from "./workspaceRules";
 export const CHECKPOINTS_UNAVAILABLE =
   "Checkpoints are not available on a workspace in your own bucket";
 
-// Byeol's snapshot names, which it would refuse in its own words.
+// The file server's snapshot names, which it would refuse in its own words.
 const CHECKPOINT_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$/;
 const RESTORE_SUFFIX_LENGTH = 6;
 
@@ -115,8 +115,9 @@ export function defaultCheckpointName(prefix: string, now: number): string {
 
 /**
  * Forks a workspace from one of its checkpoints into a new workspace in the same project and
- * stage, with the same config, whose disk is a Byeol branch at that checkpoint. A failed branch
- * takes the new row and its disk back. The caller must be allowed to create a workspace there.
+ * stage, with the same config, whose disk is a file system branch at that checkpoint. A failed
+ * branch takes the new row and its disk back. The caller must be allowed to create a workspace
+ * there.
  */
 export async function forkWorkspace(
   ctx: ActionCtx,
@@ -150,7 +151,7 @@ export async function forkWorkspace(
     const branch = await workspaceNamespace(ref.accountId, forkId);
     await disk.branch(name, branch);
     // A branch starts with no limits.
-    await (await byeolDisk(branch, undefined, ref.limits)).create();
+    await (await fileSystemDisk(branch, undefined, ref.limits)).create();
   } catch (error) {
     const fork = { accountId: ref.accountId, workspaceId: forkId };
     await ctx.runMutation(internal.workspace.configs.remove, fork);
@@ -198,8 +199,8 @@ export async function listCheckpoints(
   };
 }
 
-// Byeol saves live as `savedAs` and restores in one step, so a restore can itself be undone and
-// no write lands between the two. The suffix keeps two restores in one second apart.
+// The file server saves live as `savedAs` and restores in one step, so a restore can itself be
+// undone and no write lands between the two. The suffix keeps two restores in one second apart.
 export async function restoreCheckpoint(
   ref: CheckpointRef,
   name: string,
@@ -213,7 +214,8 @@ export async function restoreCheckpoint(
   try {
     await disk.restoreCheckpoint(restored, savedAs);
   } catch (error) {
-    // A ClientError is Byeol refusing, so nothing changed; anything else may have restored.
+    // A ClientError is the file server refusing, so nothing changed; anything else may have
+    // restored.
     if (error instanceof ClientError) throw error;
     throw new ClientError(
       `Restoring ${restored} failed without a clear answer, so it may have happened. If checkpoint ${savedAs} exists, it holds the workspace as it was just before (${error instanceof Error ? error.message : String(error)})`,
@@ -224,7 +226,7 @@ export async function restoreCheckpoint(
   return { restored: restored, savedAs: savedAs };
 }
 
-async function checkpointDisk(ref: CheckpointRef): Promise<ByeolDisk> {
+async function checkpointDisk(ref: CheckpointRef): Promise<FileSystemDisk> {
   if (ref.storage?.bucket)
     throw new ClientError(CHECKPOINTS_UNAVAILABLE, "conflict");
 
@@ -237,7 +239,7 @@ async function checkpointDisk(ref: CheckpointRef): Promise<ByeolDisk> {
       "folder must be an isolated agent's or user's folder, as the files list names it",
     );
 
-  const disk = await byeolDisk(
+  const disk = await fileSystemDisk(
     ref.folder === undefined ? namespace : `${namespace}/${ref.folder}`,
     undefined,
     ref.limits,

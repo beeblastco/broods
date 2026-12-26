@@ -17,8 +17,8 @@ import type {
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
 import {
   sessionStdout,
-  startFakeByeol,
-} from "../../../../apps/core/tests/helpers/byeol.ts";
+  startFakeFileSystem,
+} from "../../../../apps/core/tests/helpers/file-system.ts";
 
 interface Reply {
   exitCode: number;
@@ -230,12 +230,12 @@ afterEach((): void => {
   for (const spy of spies) spy.mockRestore();
 });
 
-function clearByeolEnv(): void {
+function clearFileSystemEnv(): void {
   for (const name of [
-    "BYEOL_URL",
-    "BYEOL_ADMIN_SECRET",
-    "BYEOL_TOKEN_SECRET",
-    "BYEOL_MOUNT_ADDRESS",
+    "FILE_SYSTEM_URL",
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "FILE_SYSTEM_TOKEN_SECRET",
+    "FILE_SYSTEM_MOUNT_ADDRESS",
   ])
     delete process.env[name];
 }
@@ -484,8 +484,8 @@ describe("daytona run", () => {
     });
   });
 
-  test("mounts the workspace over Byeol with the token on that command alone", async (): Promise<void> => {
-    const byeol = startFakeByeol();
+  test("mounts the workspace over the file system with the token on that command alone", async (): Promise<void> => {
+    const fileSystem = startFakeFileSystem();
     try {
       const result = await new DaytonaSandboxExecutor(
         config({ persistent: false }),
@@ -501,22 +501,24 @@ describe("daytona run", () => {
         networkPolicy: { blockAll: true, allowCidrs: ["127.0.0.1/32"] },
       });
       const [mount, command] = commands;
-      expect(String(mount?.[0])).toContain("byeol session up --json --server");
-      expect(JSON.stringify(mount?.[1])).toContain("BYEOL_TOKEN");
-      expect(JSON.stringify(command)).not.toContain("BYEOL_TOKEN");
-      expect(byeol.disks.has("ns-1")).toBe(true);
+      expect(String(mount?.[0])).toContain(
+        "file-system session up --json --server",
+      );
+      expect(JSON.stringify(mount?.[1])).toContain("FILE_SYSTEM_TOKEN");
+      expect(JSON.stringify(command)).not.toContain("FILE_SYSTEM_TOKEN");
+      expect(fileSystem.disks.has("ns-1")).toBe(true);
     } finally {
-      byeol.stop();
-      clearByeolEnv();
+      fileSystem.stop();
+      clearFileSystemEnv();
     }
   });
 
   test("a mount that fails says why", async (): Promise<void> => {
-    const byeol = startFakeByeol();
+    const fileSystem = startFakeFileSystem();
     replies = [
       {
         exitCode: 7,
-        output: sessionStdout("exec byeol session up x", {
+        output: sessionStdout("exec file-system session up x", {
           error: "no fusermount3",
         }),
       },
@@ -532,13 +534,13 @@ describe("daytona run", () => {
       ).rejects.toThrow("nothing was run: /ws: no fusermount3");
       expect(deletes).toHaveLength(1);
     } finally {
-      byeol.stop();
-      clearByeolEnv();
+      fileSystem.stop();
+      clearFileSystemEnv();
     }
   });
 
-  test("an image without byeol session says so", async (): Promise<void> => {
-    const byeol = startFakeByeol();
+  test("an image without file-system session says so", async (): Promise<void> => {
+    const fileSystem = startFakeFileSystem();
     replies = [{ exitCode: 1, output: "denied" }];
     try {
       await expect(
@@ -548,15 +550,15 @@ describe("daytona run", () => {
           timeoutSeconds: 30,
           outputLimitBytes: 1024,
         }),
-      ).rejects.toThrow("put a current byeol");
+      ).rejects.toThrow("put a current file-system");
       expect(deletes).toHaveLength(1);
     } finally {
-      byeol.stop();
-      clearByeolEnv();
+      fileSystem.stop();
+      clearFileSystemEnv();
     }
   });
 
-  test("a deployment with no Byeol mount address cannot hold a workspace", async (): Promise<void> => {
+  test("a deployment with no file system mount address cannot hold a workspace", async (): Promise<void> => {
     await expect(
       new DaytonaSandboxExecutor(config({ persistent: false })).run({
         code: "echo hi",

@@ -36,10 +36,10 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  byeolHostCidr,
-  byeolMountHost,
+  fileSystemHostCidr,
+  fileSystemMountHost,
   revokeSandboxTokens,
-} from "./byeol-mount.ts";
+} from "./file-system-mount.ts";
 import {
   clearSessions,
   closeSandbox,
@@ -50,7 +50,7 @@ import {
   type SandboxSessions,
   workspacePoint,
   WRITES_LOST_EXIT,
-} from "./byeol-session.ts";
+} from "./file-system-session.ts";
 import { deleteSaved, releaseTarget } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
@@ -867,7 +867,7 @@ function workdirClient(config: SandboxExecutorConfig): Client {
   return new Client(baseUrl, apiKey);
 }
 
-// A workspace sandbox always reaches the Byeol server it mounts from.
+// A workspace sandbox always reaches the file server it mounts from.
 function workdirNetwork(
   network: SandboxNetworkConfig | undefined,
   mounts: boolean,
@@ -876,15 +876,15 @@ function workdirNetwork(
   if (network.mode === "allow-all") return { egress: "default" };
   const listed: Omit<SandboxNetworkConfig, "mode"> =
     network.mode === "deny-all" ? {} : network;
-  const byeol = mounts ? byeolMountHost() : undefined;
+  const fileSystem = mounts ? fileSystemMountHost() : undefined;
   const domains = [
     ...(listed.allowDomains ?? []),
-    ...(byeol && !byeol.ip ? [byeol.host] : []),
+    ...(fileSystem && !fileSystem.ip ? [fileSystem.host] : []),
   ];
   const allow = [
     ...domains.map((value) => ({ type: "domain", value: value })),
     ...(listed.allowCidrs ?? []),
-    ...(byeol?.ip ? [byeolHostCidr(byeol)] : []),
+    ...(fileSystem?.ip ? [fileSystemHostCidr(fileSystem)] : []),
   ];
   if (allow.length === 0) return { egress: "none" };
 

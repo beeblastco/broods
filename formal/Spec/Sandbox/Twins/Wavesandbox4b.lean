@@ -467,7 +467,7 @@ private def workerMeter (cfg request duration : Json) : Prog Unit := do
 
 private def minNat (a b : Nat) : Nat := if a < b then a else b
 
-/-- `#workspace`: the Worker reaches the disk through core's `/v1/byeol` pass-through, with a token
+/-- `#workspace`: the Worker reaches the disk through core's `/v1/file-system` pass-through, with a token
 that lasts as long as the call can. -/
 private def workerWorkspace (id : String) (cfg request cwd : Json) (timeoutMs : Nat) :
     Prog (Option Json) := do
@@ -481,11 +481,11 @@ private def workerWorkspace (id : String) (cfg request cwd : Json) (timeoutMs : 
     Prog.throwError "Error" "A worker sandbox's workspace needs the run's account"
   let attribution ← Prog.effect "mountAttribution" [cfg, request]
   let ttl := (timeoutMs + 15000 + 999) / 1000
-  let minted ← Prog.effect "byeolDiskToken"
+  let minted ← Prog.effect "fileSystemDiskToken"
     [field cfg "storage", ns, toJson ttl,
      Json.mkObj [("aud", jsStr "files"), ("account", account), ("sub", jsStr id)], attribution]
   return some (Json.mkObj
-    [("path", cwd), ("url", jsStr s!"{str baseUrl}/v1/byeol"),
+    [("path", cwd), ("url", jsStr s!"{str baseUrl}/v1/file-system"),
      ("disk", field minted "disk"), ("token", field minted "token")])
 
 /-- `#exec`. A Worker answer of 409, 413 or 500 (`RAN_STATUSES`) means the isolate ran, so it is
@@ -716,7 +716,7 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxSource "e2b-executor" "E2BSandboxExecutor.snapshot") e2bSnapshot,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.resumeHarnessReservation") workdirResume,
    Twin.traced (sandboxSource "workdir-executor" "WorkdirSandboxExecutor.release") workdirRelease,
-   Twin.traced (sandboxSource "byeol-session" "withFullNote")
+   Twin.traced (sandboxSource "file-system-session" "withFullNote")
      (fun call => pure (jsStr (Tools.withFullNote (str (Twin.callArg call 0))))),
    Twin.traced (sandboxSource "workdir-harness-driver" "workdirError") workdirError,
    Twin.traced (sandboxSource "workdir-harness-driver" "WorkdirHarnessSession.stop")

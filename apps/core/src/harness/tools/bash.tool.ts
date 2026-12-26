@@ -13,7 +13,7 @@ import type {
   SandboxExecutorConfig,
   SandboxJobCallback,
 } from "../sandbox/types.ts";
-import { tellNotice } from "../sandbox/byeol-session.ts";
+import { tellNotice } from "../sandbox/file-system-session.ts";
 import { sandboxReservationKey, shellQuote } from "../sandbox/utils.ts";
 import {
   bashSandboxTarget,

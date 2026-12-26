@@ -85,7 +85,7 @@ const RETIRED_OPTIONS: Partial<
   e2b: { template: BOOT_HINT, templateId: BOOT_HINT },
   vercel: { image: BOOT_HINT, runtime: BOOT_HINT },
 };
-const MOUNT_HINT = "workspaces mount through the deployment's Byeol server";
+const MOUNT_HINT = "workspaces mount through the deployment's file server";
 const RETIRED_MOUNT_OPTIONS: Readonly<Record<string, string>> = {
   mountAwsS3Buckets: MOUNT_HINT,
   s3Endpoint: MOUNT_HINT,

@@ -1,6 +1,6 @@
-// The one client of a Byeol server's admin file API: core and the config plane both call it.
+// The one client of a file server's API: core and the config plane both call it.
 // A workspace namespace is one disk; a sandbox mounts that disk, everything else comes here.
-// An own-bucket workspace is a plain disk: Byeol keeps its files as plain objects there.
+// An own-bucket workspace is a plain disk: the file server keeps its files as plain objects there.
 
 import { sha256Hex } from "./accountSecrets";
 import { ClientError } from "./clientError";
@@ -8,10 +8,11 @@ import { ClientError } from "./clientError";
 const DISK_ROOT_MODE = 0o777;
 const EXECUTABLE_MODE = 0o777;
 const SUFFIX_HEX_LENGTH = 20;
-// After a revoke Byeol keeps a connection its 5 s token grace, then the writer's lease 5 s more.
+// After a revoke the file server keeps a connection its 5 s token grace, then the writer's lease 5
+// s more.
 const WRITER_GRACE_MS = 15_000;
 const DESTROY_RETRY_MS = 500;
-// Over Byeol's own 45 s wait for a mount to share its lease, with time to send 64 MiB.
+// Over the file server's own 45 s wait for a mount to share its lease, with time to send 64 MiB.
 const ANSWER_SECONDS = 90;
 // A listing, an import and a relist work before they answer; a file's bytes take long to come.
 const SLOW_SECONDS = 600;
@@ -19,15 +20,15 @@ const SLOW_ROUTE = /^\/(?:files|import\/|relist)/;
 // The most entries one page of a recursive listing takes.
 const LIST_PAGE = 10_000;
 const LEGACY_KEYS_SECONDS = 30;
-// A managed workspace's folder in the platform bucket before Byeol.
+// A managed workspace's folder in the platform bucket before the file system.
 const LEGACY_FOLDER = /^fs-[0-9a-f]{40}\/$/;
-// How Byeol words a failure of the bucket behind a disk, and not its own.
+// How the file server words a failure of the bucket behind a disk, and not its own.
 const BUCKET_FAILED = /"bucket: /;
 const UNLISTED = /"code": ?"listing"/;
 const FILE_ROUTE =
   /^\/(?:files?|rename|grep|snapshots|diff|changes|branches)\b/;
 const JSON_HEADERS = { "Content-Type": "application/json" };
-const VERSION_HEADER = "x-byeol-version";
+const VERSION_HEADER = "x-file-system-version";
 const WORKSPACE_DISK_ID = /^(fs-[0-9a-f]{40})(?:-[0-9a-f]{20})?$/;
 // An isolated namespace's suffix is pairs of `<folder>/fs-<hash>`: `agent/…`, `users/…`, an alias.
 const NAMESPACE_SEGMENT = /^fs-[0-9a-f]{40}$/;
@@ -54,28 +55,34 @@ export const AUTOMATIC_CHECKPOINTS_KEPT = 20;
 export const AUTOMATIC_CHECKPOINT_PREFIX = /^(?:turn|before-restore)-/;
 export const RESERVED_CHECKPOINT_NAME =
   "Checkpoint names starting with turn- or before-restore- are for the checkpoints Broods takes and deletes on its own";
-/** Byeol's refusal to delete a folder with entries, as `ByeolDisk.unlink` throws it. */
+/**
+ * The file server's refusal to delete a folder with entries, as `FileSystemDisk.unlink` throws it.
+ */
 export const DIRECTORY_NOT_EMPTY = "directory not empty";
 /** How every refused file call starts, so a shell can answer EACCES. */
 export const PERMISSION_DENIED = "Permission denied";
-/** How a file call Byeol did not answer fails, so no caller takes it for a missing file. */
+/**
+ * How a file call the file server did not answer fails, so no caller takes it for a missing file.
+ */
 export const WORKSPACE_UNREACHABLE = "The workspace could not be reached";
 /** How a write over the disk's limit is refused, so a shell can answer EDQUOT. */
 export const WORKSPACE_FULL = "The workspace is full";
 
-/** What one disk may hold; Byeol refuses a write past either with EDQUOT (507 over HTTP). */
-export interface ByeolDiskLimits {
+/**
+ * What one disk may hold; the file server refuses a write past either with EDQUOT (507 over HTTP).
+ */
+export interface FileSystemDiskLimits {
   bytes?: number;
   inodes?: number;
 }
 
-export interface ByeolCheckpoint {
+export interface FileSystemCheckpoint {
   name: string;
   /** RFC 3339. */
   created: string;
 }
 
-export interface ByeolChanges {
+export interface FileSystemChanges {
   /** `path` starts at the disk root with a slash, and so does `from`, a rename's old path. */
   changes: {
     path: string;
@@ -86,7 +93,7 @@ export interface ByeolChanges {
   truncated: boolean;
 }
 
-export interface ByeolFile {
+export interface FileSystemFile {
   path: string;
   isFolder: boolean;
   executable: boolean;
@@ -95,7 +102,7 @@ export interface ByeolFile {
 }
 
 /** A disk as an API caller sees it: what it holds, who writes it, what its bucket still lacks. */
-export interface ByeolDiskSummary {
+export interface FileSystemDiskSummary {
   bytes: number;
   inodes: number;
   writers: number;
@@ -106,23 +113,26 @@ export interface ByeolDiskSummary {
   /** An own-bucket disk only: changes its bucket does not hold yet. */
   pendingUploads?: number;
   /** An own-bucket disk only: names that cannot be object keys stay on the disk, at most 1,000. */
-  notMirrored?: ByeolSkipped[];
+  notMirrored?: FileSystemSkipped[];
   notMirroredCount?: number;
   /** An own-bucket disk only: keys the files cannot hold stay in the bucket, at most 1,000. */
-  notImported?: ByeolSkipped[];
+  notImported?: FileSystemSkipped[];
   notImportedCount?: number;
-  /** Files copying in from where the workspace kept them before Byeol; unset once none were. */
-  import?: ByeolImportProgress;
+  /**
+   * Files copying in from where the workspace kept them before the file system; unset once none
+   * were.
+   */
+  import?: FileSystemImportProgress;
 }
 
 /** A key that stays on one side of an own bucket, and why. */
-export interface ByeolSkipped {
+export interface FileSystemSkipped {
   key: string;
   reason: string;
 }
 
 /** A disk made over files that lived elsewhere: they show at once and copy in behind. */
-export interface ByeolImportProgress {
+export interface FileSystemImportProgress {
   state: "listing" | "copying" | "complete";
   files: number;
   bytes: number;
@@ -137,28 +147,31 @@ export interface ByeolImportProgress {
 }
 
 /** What a verify of a complete import found; `mismatched` lists at most 1,000. */
-export interface ByeolImportReport {
+export interface FileSystemImportReport {
   verified: boolean;
   files: number;
   bytes: number;
   matched: number;
-  mismatched: ByeolSkipped[];
+  mismatched: FileSystemSkipped[];
   mismatched_count: number;
   /** Never copied, so not among `files`: no file reads them any more. At most 1,000. */
-  left_out?: ByeolSkipped[];
+  left_out?: FileSystemSkipped[];
   left_out_count?: number;
 }
 
-/** The old objects an import did not copy, and why. Byeol names at most 1,000 of each count. */
-export interface ByeolImportSkips {
+/**
+ * The old objects an import did not copy, and why. The file server names at most 1,000 of each
+ * count.
+ */
+export interface FileSystemImportSkips {
   /** Changed or gone before the copy, and a file still reads them: the import cannot end. */
-  errors: ByeolSkipped[];
+  errors: FileSystemSkipped[];
   /** The same, but no file reads them any more. */
-  leftOut: ByeolSkipped[];
+  leftOut: FileSystemSkipped[];
   leftOutCount: number;
 }
 
-export interface ByeolDiskListing {
+export interface FileSystemDiskListing {
   disks: string[];
   /** Disk id to the folder an isolated disk holds. */
   labels: Record<string, string>;
@@ -168,35 +181,35 @@ export interface ByeolDiskListing {
   usage: Record<string, { bytes: number }>;
 }
 
-export interface ByeolServer {
+export interface FileSystemServer {
   url: string;
   /** The admin secret, or a disk token where `url` is core's token-checked pass-through. */
   bearer: string;
 }
 
-export type ByeolPlainKeysState = "valid" | "expired" | "missing";
+export type FileSystemPlainKeysState = "valid" | "expired" | "missing";
 
 /** What a disk refuses: tokens issued before `before` (Unix seconds), and any token of `subs`. */
-export interface ByeolRevocation {
+export interface FileSystemRevocation {
   before?: number;
   subs?: string[];
 }
 
 /** A file's bytes and the version a conditional write names. */
-export interface ByeolVersioned {
+export interface FileSystemVersioned {
   bytes: Uint8Array;
   version: string;
 }
 
-/** `keep` sends no mode: an existing file keeps its own, a new one gets Byeol's 0644. */
-export interface ByeolWriteOptions {
+/** `keep` sends no mode: an existing file keeps its own, a new one gets the file server's 0644. */
+export interface FileSystemWriteOptions {
   mode?: "file" | "executable" | "keep";
-  /** Write only if the file is still at this version, else `ByeolChangedError`. */
+  /** Write only if the file is still at this version, else `FileSystemChangedError`. */
   ifVersion?: string;
 }
 
-/** Where a plain disk keeps its files, and the keys Byeol reaches them with. */
-export interface ByeolPlainStore {
+/** Where a plain disk keeps its files, and the keys the file server reaches them with. */
+export interface FileSystemPlainStore {
   /** `s3` when unset. */
   scheme?: "s3" | "gs" | "az";
   /** On `az` the storage account and the container: `account/container`. */
@@ -206,48 +219,48 @@ export interface ByeolPlainStore {
   region?: string;
   endpoint?: string;
   /** Unset for a public bucket read with none: the disk is then read-only. */
-  credentials?: ByeolPlainCredentials;
+  credentials?: FileSystemPlainCredentials;
 }
 
-export type ByeolPlainCredentials =
-  | ByeolS3Keys
+export type FileSystemPlainCredentials =
+  | FileSystemS3Keys
   | { serviceAccountKey: string }
   | { accountKey: string }
   | { tenantId: string; clientId: string; clientSecret: string };
 
-export interface ByeolS3Keys {
+export interface FileSystemS3Keys {
   accessKeyId: string;
   secretAccessKey: string;
   sessionToken?: string;
   expiresAt?: Date;
 }
 
-interface ByeolAppended {
+interface FileSystemAppended {
   /** The file's size after the append. */
   size: number;
 }
 
-interface ByeolDiskStatus {
+interface FileSystemDiskStatus {
   bytes: number;
   inodes: number;
   in_store: boolean;
   lease_holder: string | null;
   label?: string;
-  revoked?: ByeolRevocation;
+  revoked?: FileSystemRevocation;
   /** Mounts holding a lease on the disk. */
   writers: number;
   /** Set for a disk over a bucket: false until that was listed once, whole. */
   listed?: boolean;
   plain?: {
-    credentials: ByeolPlainKeysState;
+    credentials: FileSystemPlainKeysState;
     exclude_patterns?: string[];
     /** Folders the patterns hide that hold objects, at most 1,000. */
     hidden?: string[];
     hidden_count?: number;
     pending: number;
-    not_mirrored?: ByeolSkipped[];
+    not_mirrored?: FileSystemSkipped[];
     not_mirrored_count?: number;
-    not_imported?: ByeolSkipped[];
+    not_imported?: FileSystemSkipped[];
     not_imported_count?: number;
   };
   import?: {
@@ -255,22 +268,22 @@ interface ByeolDiskStatus {
     region: string | null;
     endpoint: string | null;
     exclude_patterns?: string[];
-    credentials: ByeolPlainKeysState;
-    state: ByeolImportProgress["state"];
+    credentials: FileSystemPlainKeysState;
+    state: FileSystemImportProgress["state"];
     files: number;
     bytes: number;
     files_done: number;
     bytes_done: number;
     error_count: number;
-    errors?: ByeolSkipped[];
-    left_out?: ByeolSkipped[];
+    errors?: FileSystemSkipped[];
+    left_out?: FileSystemSkipped[];
     left_out_count?: number;
     verified_at?: number;
     source_deleted?: number;
   };
 }
 
-interface ByeolPlainKeys {
+interface FileSystemPlainKeys {
   access_key_id?: string;
   secret_access_key?: string;
   session_token?: string;
@@ -282,13 +295,13 @@ interface ByeolPlainKeys {
   client_secret?: string;
 }
 
-interface ByeolListing {
-  files: ByeolListed[];
+interface FileSystemListing {
+  files: FileSystemListed[];
   /** A recursive listing only; null on its last page. */
   next_cursor?: string | null;
 }
 
-interface ByeolListed {
+interface FileSystemListed {
   name: string;
   kind: "file" | "dir" | "symlink";
   mode: number;
@@ -298,31 +311,33 @@ interface ByeolListed {
   path?: string;
 }
 
-/** Platform keys that read and delete one prefix of the platform bucket, for Byeol alone. */
-export type LegacyKeys = (prefix: string) => Promise<ByeolS3Keys>;
+/**
+ * Platform keys that read and delete one prefix of the platform bucket, for the file server alone.
+ */
+export type LegacyKeys = (prefix: string) => Promise<FileSystemS3Keys>;
 
 /** What a disk made now may hold; asked only when one is made. */
-export type ByeolLimits = () => Promise<ByeolDiskLimits | undefined>;
+export type FileSystemLimits = () => Promise<FileSystemDiskLimits | undefined>;
 
 /** One disk, reached over the admin API. Paths are relative to its root, no leading slash. */
-export class ByeolDisk {
+export class FileSystemDisk {
   readonly id: string;
-  readonly #server: ByeolServer;
-  readonly #reattach: ((disk: ByeolDisk) => Promise<void>) | undefined;
+  readonly #server: FileSystemServer;
+  readonly #reattach: ((disk: FileSystemDisk) => Promise<void>) | undefined;
   readonly #namespace: string | undefined;
-  readonly #limits: ByeolLimits | undefined;
+  readonly #limits: FileSystemLimits | undefined;
 
   /**
-   * `reattach` hands a plain disk its keys again: Byeol holds them in memory only. A managed
-   * disk is made with the folder of its `namespace` as label, that namespace's pre-Byeol files
-   * and what `limits` answers.
+   * `reattach` hands a plain disk its keys again: the file server holds them in memory only. A
+   * managed disk is made with the folder of its `namespace` as label, that namespace's pre-file
+   * server files and what `limits` answers.
    */
   constructor(
-    server: ByeolServer,
+    server: FileSystemServer,
     id: string,
-    reattach?: (disk: ByeolDisk) => Promise<void>,
+    reattach?: (disk: FileSystemDisk) => Promise<void>,
     namespace?: string,
-    limits?: ByeolLimits,
+    limits?: FileSystemLimits,
   ) {
     this.id = id;
     this.#server = server;
@@ -331,7 +346,10 @@ export class ByeolDisk {
     this.#limits = limits;
   }
 
-  /** Adds bytes at the file's end under Byeol's commit lock; `create` makes a missing file. */
+  /**
+   * Adds bytes at the file's end under the file server's commit lock; `create` makes a missing
+   * file.
+   */
   async append(
     path: string,
     body: Uint8Array | string,
@@ -344,7 +362,7 @@ export class ByeolDisk {
     );
     await settled(response, "append");
 
-    return ((await response.json()) as ByeolAppended).size;
+    return ((await response.json()) as FileSystemAppended).size;
   }
 
   /** Sets a file's mode and nothing else. */
@@ -356,11 +374,13 @@ export class ByeolDisk {
     );
   }
 
-  // Its tokens go first, so a live mount stops writing; Byeol 409s until the mount's lease ends.
-  // A failed revoke costs only that wait: the delete below still says if a mount holds the disk.
+  // Its tokens go first, so a live mount stops writing; the file server 409s until the mount's
+  // lease ends. A failed revoke costs only that wait: the delete below still says if a mount holds
+  // the disk.
   /**
-   * Moves the disk to Byeol's trash, undoable for 7 days; `purge` deletes it now. No other disk
-   * shows an isolated own-bucket folder after either: what is left of it stays in the bucket.
+   * Moves the disk to the file server's trash, undoable for 7 days; `purge` deletes it now. No
+   * other disk shows an isolated own-bucket folder after either: what is left of it stays in the
+   * bucket.
    */
   async destroy(options: { purge?: boolean } = {}): Promise<void> {
     await this.revoke(Math.floor(Date.now() / 1000) + 1).catch((): void => {});
@@ -381,20 +401,20 @@ export class ByeolDisk {
   }
 
   /** The files and folders right inside `path`. A missing path or a file is empty. */
-  async entries(path = ""): Promise<ByeolFile[]> {
+  async entries(path = ""): Promise<FileSystemFile[]> {
     const response = await this.#call("GET", `/files?path=${encode(path)}`);
     if (response.status === 404 || response.status === 400) return [];
     await settled(response, "list");
-    const listing = (await response.json()) as ByeolListing;
+    const listing = (await response.json()) as FileSystemListing;
 
-    return listing.files.map((entry): ByeolFile =>
+    return listing.files.map((entry): FileSystemFile =>
       listedFile(entry, path ? `${path}/${entry.name}` : entry.name),
     );
   }
 
   /** Every file and folder under `path`, parents before children. A missing path is empty. */
-  async list(path = ""): Promise<ByeolFile[]> {
-    const found: ByeolFile[] = [];
+  async list(path = ""): Promise<FileSystemFile[]> {
+    const found: FileSystemFile[] = [];
     let cursor: string | null | undefined;
     do {
       const response = await this.#call(
@@ -407,7 +427,7 @@ export class ByeolDisk {
         return found;
       }
       await settled(response, "list");
-      const page = (await response.json()) as ByeolListing;
+      const page = (await response.json()) as FileSystemListing;
       for (const entry of page.files)
         found.push(listedFile(entry, (entry.path ?? "").replace(/^\//, "")));
       cursor = page.next_cursor;
@@ -440,17 +460,17 @@ export class ByeolDisk {
   async readVersioned(
     path: string,
     maxBytes?: number,
-  ): Promise<ByeolVersioned | null> {
+  ): Promise<FileSystemVersioned | null> {
     const response = await this.open(path);
     if (!response) return null;
     const size = Number(response.headers.get("content-length"));
     if (maxBytes !== undefined && size > maxBytes) {
       await response.body?.cancel();
-      throw new ByeolFileTooLargeError(path, size, maxBytes);
+      throw new FileSystemFileTooLargeError(path, size, maxBytes);
     }
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (maxBytes !== undefined && bytes.byteLength > maxBytes)
-      throw new ByeolFileTooLargeError(path, bytes.byteLength, maxBytes);
+      throw new FileSystemFileTooLargeError(path, bytes.byteLength, maxBytes);
 
     return {
       bytes: bytes,
@@ -513,12 +533,12 @@ export class ByeolDisk {
   async write(
     path: string,
     body: Uint8Array | string,
-    options: ByeolWriteOptions = {},
+    options: FileSystemWriteOptions = {},
   ): Promise<void> {
     const mode = options.mode ?? "file";
     if (options.ifVersion === "")
       throw new Error(
-        "this Byeol server reports no file versions, so a write cannot check the file first: update Byeol",
+        "this file server reports no file versions, so a write cannot check the file first: update the file server",
       );
     const query = [
       `path=${encode(path)}`,
@@ -573,22 +593,24 @@ export class ByeolDisk {
   }
 
   /** Checks every copy of a complete import against its old object; 409 until complete. */
-  async verifyImport(): Promise<ByeolImportReport> {
+  async verifyImport(): Promise<FileSystemImportReport> {
     await this.#ownImport();
     const response = await this.#call("POST", "/import/verify");
     await settled(response, "verify import");
 
-    return (await response.json()) as ByeolImportReport;
+    return (await response.json()) as FileSystemImportReport;
   }
 
-  /** Deletes an import's old objects once every copy verifies; Byeol refuses it otherwise. */
+  /**
+   * Deletes an import's old objects once every copy verifies; the file server refuses it otherwise.
+   */
   async deleteImportSource(): Promise<number> {
     await this.#ownImport();
     const response = await this.#call("POST", "/import/delete-source");
     if (response.status === 409) {
       const refusal = (await response.json()) as {
         error?: string;
-        report?: ByeolImportReport;
+        report?: FileSystemImportReport;
       };
       throw new ClientError(
         `${refusal.error ?? "the import does not verify"}: ${refusal.report?.mismatched_count ?? 0} files differ`,
@@ -631,12 +653,13 @@ export class ByeolDisk {
     return true;
   }
 
-  // A managed workspace kept its files under `<namespace>/` of the platform bucket before Byeol.
-  // Its disk is made over them once, less the isolated folders inside, each its own disk's to
-  // import. A listing that failed is asked for again; an unfinished copy gets keys Byeol lacks.
+  // A managed workspace kept its files under `<namespace>/` of the platform bucket before the file
+  // system. Its disk is made over them once, less the isolated folders inside, each its own disk's
+  // to import. A listing that failed is asked for again; an unfinished copy gets keys the file
+  // server lacks.
   async #legacyImport(): Promise<
     | (ReturnType<typeof plainLocation> & {
-        credentials: ByeolPlainKeys;
+        credentials: FileSystemPlainKeys;
         exclude_patterns: string[];
       })
     | null
@@ -667,7 +690,7 @@ export class ByeolDisk {
     return {
       ...plainLocation(store),
       credentials: plainCredentials(await legacyKeys(store.prefix)),
-      // Byeol ignores it on a listed disk, and one purged since is made here.
+      // The file server ignores it on a listed disk, and one purged since is made here.
       exclude_patterns: [PRIVATE_FOLDERS],
     };
   }
@@ -682,13 +705,13 @@ export class ByeolDisk {
   }
 
   /**
-   * Hands a plain disk fresh keys, naming the store they are for so Byeol refuses keys for
-   * another one. A missing disk is made only when `create`; otherwise this answers false.
+   * Hands a plain disk fresh keys, naming the store they are for so the file server refuses keys
+   * for another one. A missing disk is made only when `create`; otherwise this answers false.
    * An isolated disk is made with its folder as `label`. No plain disk shows a private folder.
    * One whose bucket was never listed is refused, unless the caller comes to `relists` it.
    */
   async attachPlain(
-    store: ByeolPlainStore,
+    store: FileSystemPlainStore,
     create = true,
     label?: string,
     relists = false,
@@ -762,8 +785,8 @@ export class ByeolDisk {
   }
 
   /**
-   * The private folders in a plain disk's bucket, with a disk of their own yet or not. Byeol names
-   * at most 1,000 of `count`.
+   * The private folders in a plain disk's bucket, with a disk of their own yet or not. The file
+   * server names at most 1,000 of `count`.
    */
   async privateFolders(): Promise<{ folders: string[]; count: number }> {
     const plain = (await this.#status())?.plain;
@@ -773,7 +796,7 @@ export class ByeolDisk {
   }
 
   /** What the disk's import did not copy; empty when it imports nothing. */
-  async importSkips(): Promise<ByeolImportSkips> {
+  async importSkips(): Promise<FileSystemImportSkips> {
     const copy = (await this.#status())?.import;
 
     return {
@@ -788,13 +811,16 @@ export class ByeolDisk {
     return (await this.#status())?.bytes ?? null;
   }
 
-  /** Whether Byeol holds live keys for this plain disk; null for a managed or missing disk. */
-  async plainKeys(): Promise<ByeolPlainKeysState | null> {
+  /**
+   * Whether the file server holds live keys for this plain disk; null for a managed or missing
+   * disk.
+   */
+  async plainKeys(): Promise<FileSystemPlainKeysState | null> {
     return (await this.#status())?.plain?.credentials ?? null;
   }
 
   /** What differs from checkpoint `from` to checkpoint `to`, or to live without one. */
-  async changes(from: string, to?: string): Promise<ByeolChanges> {
+  async changes(from: string, to?: string): Promise<FileSystemChanges> {
     const query = `from=${encode(from)}${to ? `&to=${encode(to)}` : ""}`;
     const response = await this.#call("GET", `/diff?${query}`);
     if (response.status === 404)
@@ -804,16 +830,16 @@ export class ByeolDisk {
       );
     await settled(response, "diff");
 
-    return (await response.json()) as ByeolChanges;
+    return (await response.json()) as FileSystemChanges;
   }
 
   /** Empty for a disk that was never made. */
-  async checkpoints(): Promise<ByeolCheckpoint[]> {
+  async checkpoints(): Promise<FileSystemCheckpoint[]> {
     const response = await this.#call("GET", "/snapshots");
     if (response.status === 404) return [];
     await settled(response, "list checkpoints");
 
-    return ((await response.json()) as { snapshots: ByeolCheckpoint[] })
+    return ((await response.json()) as { snapshots: FileSystemCheckpoint[] })
       .snapshots;
   }
 
@@ -898,21 +924,21 @@ export class ByeolDisk {
   }
 
   /** The tokens the disk refuses; null for a disk that was never made. */
-  async revocation(): Promise<ByeolRevocation | null> {
+  async revocation(): Promise<FileSystemRevocation | null> {
     const status = await this.#status();
 
     return status ? (status.revoked ?? {}) : null;
   }
 
   /** Null for a disk that was never made. */
-  async summary(): Promise<ByeolDiskSummary | null> {
+  async summary(): Promise<FileSystemDiskSummary | null> {
     const status = await this.#status();
 
     return status ? diskSummary(status) : null;
   }
 
   /** Lists an own bucket now and brings in what changed there; null for a missing disk. */
-  async relist(): Promise<ByeolDiskSummary | null> {
+  async relist(): Promise<FileSystemDiskSummary | null> {
     const response = await this.#call("POST", "/relist");
     if (response.status === 404) {
       await response.body?.cancel();
@@ -928,15 +954,15 @@ export class ByeolDisk {
     }
     await settled(response, "relist");
 
-    return diskSummary((await response.json()) as ByeolDiskStatus);
+    return diskSummary((await response.json()) as FileSystemDiskStatus);
   }
 
   async writers(): Promise<number> {
     return (await this.#status())?.writers ?? 0;
   }
 
-  // A 502 is Byeol failing to reach a plain disk's bucket, which a restart that lost its keys
-  // causes too: the keys go again once and the call is retried.
+  // A 502 is the file server failing to reach a plain disk's bucket, which a restart that lost its
+  // keys causes too: the keys go again once and the call is retried.
   async #call(
     method: string,
     route: string,
@@ -960,7 +986,7 @@ export class ByeolDisk {
   async #hidePrivate(relists: boolean): Promise<void> {
     const status = await this.#send("GET", "");
     await settled(status, "status");
-    const { plain, listed } = (await status.json()) as ByeolDiskStatus;
+    const { plain, listed } = (await status.json()) as FileSystemDiskStatus;
     if (listed === false && !relists) throw bucketUnlisted();
     if (hidesPrivate(plain)) return;
     const changed = await this.#send("POST", "/exclude", {
@@ -968,24 +994,27 @@ export class ByeolDisk {
       headers: JSON_HEADERS,
     });
     if (changed.status === 404 || changed.status === 405)
-      throw byeolTooOldToHide();
+      throw fileSystemTooOldToHide();
     if (changed.status === 409) {
       // It names a file of a private folder, so only the log has it.
-      console.error("Byeol cannot hide a folder", await changed.text());
+      console.error(
+        "The file server cannot hide a folder",
+        await changed.text(),
+      );
       throw new ClientError(
         "A private folder of this workspace holds a file its bucket cannot take, so it cannot be kept apart: the operator's log names the file to rename or remove",
         "conflict",
       );
     }
     await settled(changed, "hide private folders");
-    if (!hidesPrivate((await changed.json()) as ByeolDiskStatus["plain"]))
-      throw byeolTooOldToHide();
+    if (!hidesPrivate((await changed.json()) as FileSystemDiskStatus["plain"]))
+      throw fileSystemTooOldToHide();
   }
 
   /**
    * Refuses a managed disk whose old files were never listed, or may show private folders. A
    * missing one is made over its old files, by a process with the old bucket's keys or by `make`.
-   * Every file call here does this; so must a caller that asks Byeol for files itself.
+   * Every file call here does this; so must a caller that asks the file server for files itself.
    */
   async openImport(make?: () => Promise<void>): Promise<void> {
     if (!this.#namespace) return;
@@ -1001,17 +1030,17 @@ export class ByeolDisk {
     openedDisks.add(this.id);
   }
 
-  // A create's answer. A Byeol that does not know the pattern ignores it, so a disk it just made
-  // over a bucket goes again; one that was there stays, and nobody opens it.
+  // A create's answer. A file server that does not know the pattern ignores it, so a disk it just
+  // made over a bucket goes again; one that was there stays, and nobody opens it.
   async #hidden(
     made: Response,
     asked: "import" | "plain" | undefined,
-  ): Promise<ByeolDiskStatus> {
-    const status = (await made.json()) as ByeolDiskStatus;
+  ): Promise<FileSystemDiskStatus> {
+    const status = (await made.json()) as FileSystemDiskStatus;
     if (!asked || hidesPrivate(status[asked])) return status;
     if (made.status === 201)
       await settled(await this.#send("DELETE", "?purge=1"), "delete disk");
-    throw byeolTooOldToHide();
+    throw fileSystemTooOldToHide();
   }
 
   // One that took private folders in holds other disks' old files: nobody may delete them by it.
@@ -1039,17 +1068,17 @@ export class ByeolDisk {
     );
   }
 
-  async #status(): Promise<ByeolDiskStatus | null> {
+  async #status(): Promise<FileSystemDiskStatus | null> {
     const response = await this.#call("GET", "");
     if (response.status === 404) return null;
     await settled(response, "status");
 
-    return (await response.json()) as ByeolDiskStatus;
+    return (await response.json()) as FileSystemDiskStatus;
   }
 }
 
 /** A conditional write that lost: the file changed after the version it named was read. */
-export class ByeolChangedError extends ClientError {
+export class FileSystemChangedError extends ClientError {
   constructor() {
     super(
       "the file changed since it was read; read it again and retry",
@@ -1062,13 +1091,13 @@ export class ByeolChangedError extends ClientError {
 export class NoIsolatedDiskError extends ClientError {
   constructor(folder: string) {
     super(
-      `${folder} is an isolated agent's or user's folder that does not exist yet: its first run makes it${process.env.LEGACY_WORKSPACE_BUCKET ? ", with the files it had before Byeol" : ""}`,
+      `${folder} is an isolated agent's or user's folder that does not exist yet: its first run makes it${process.env.LEGACY_WORKSPACE_BUCKET ? ", with the files it had before the file system" : ""}`,
       "not_found",
     );
   }
 }
 
-export class ByeolFileTooLargeError extends Error {
+export class FileSystemFileTooLargeError extends Error {
   readonly maxBytes: number;
 
   constructor(path: string, bytes: number, maxBytes: number) {
@@ -1078,14 +1107,14 @@ export class ByeolFileTooLargeError extends Error {
 }
 
 /** The disk that holds one workspace namespace (the string that is its S3 prefix elsewhere). */
-export async function byeolDisk(
+export async function fileSystemDisk(
   namespace: string,
-  reattach?: (disk: ByeolDisk) => Promise<void>,
-  limits?: ByeolLimits,
-): Promise<ByeolDisk> {
-  return new ByeolDisk(
-    byeolServer(),
-    await byeolDiskId(namespace),
+  reattach?: (disk: FileSystemDisk) => Promise<void>,
+  limits?: FileSystemLimits,
+): Promise<FileSystemDisk> {
+  return new FileSystemDisk(
+    fileSystemServer(),
+    await fileSystemDiskId(namespace),
     reattach,
     reattach ? undefined : namespace,
     limits,
@@ -1093,11 +1122,11 @@ export async function byeolDisk(
 }
 
 /**
- * Refuses to go on while the platform bucket holds workspace files from before Byeol, or may, and
- * `LEGACY_WORKSPACE_BUCKET` does not name it: a first disk would hide them. A `disk` that exists
- * passes. That there are none is kept for the life of the process.
+ * Refuses to go on while the platform bucket holds workspace files from before the file system, or
+ * may, and `LEGACY_WORKSPACE_BUCKET` does not name it: a first disk would hide them. A `disk` that
+ * exists passes. That there are none is kept for the life of the process.
  */
-export async function assertNoOldFiles(disk?: ByeolDisk): Promise<void> {
+export async function assertNoOldFiles(disk?: FileSystemDisk): Promise<void> {
   const bucket = process.env.FILESYSTEM_BUCKET_NAME;
   const named = process.env.LEGACY_WORKSPACE_BUCKET;
   if (noOldFiles || !bucket || named === bucket) return;
@@ -1111,7 +1140,7 @@ export async function assertNoOldFiles(disk?: ByeolDisk): Promise<void> {
   );
   if (folders.some((folder) => LEGACY_FOLDER.test(folder)))
     throw legacyBucketUnread(
-      `FILESYSTEM_BUCKET_NAME holds workspace files from before Byeol, and LEGACY_WORKSPACE_BUCKET ${named ? "names another bucket" : "is not set to it"}`,
+      `FILESYSTEM_BUCKET_NAME holds workspace files from before the file system, and LEGACY_WORKSPACE_BUCKET ${named ? "names another bucket" : "is not set to it"}`,
     );
   noOldFiles = true;
 }
@@ -1126,11 +1155,12 @@ export function importLegacyFilesWith(
   folders?: typeof platformFolders,
 ): void {
   platformFolders = folders;
-  legacyKeys = (prefix): Promise<ByeolS3Keys> => fromLegacyBucket(keys(prefix));
+  legacyKeys = (prefix): Promise<FileSystemS3Keys> =>
+    fromLegacyBucket(keys(prefix));
 }
 
 /** The old bucket's static keys, which a self-hosted deployment gives instead of a role. */
-export function staticPlatformKeys(): ByeolS3Keys | undefined {
+export function staticPlatformKeys(): FileSystemS3Keys | undefined {
   const accessKeyId = process.env.LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID;
   const secretAccessKey = process.env.LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY;
 
@@ -1139,8 +1169,8 @@ export function staticPlatformKeys(): ByeolS3Keys | undefined {
     : undefined;
 }
 
-/** Where a managed namespace's files lived before Byeol, in the platform bucket. */
-export function legacyStore(namespace: string): ByeolPlainStore {
+/** Where a managed namespace's files lived before the file system, in the platform bucket. */
+export function legacyStore(namespace: string): FileSystemPlainStore {
   const region = process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
   const endpoint = process.env.LEGACY_WORKSPACE_BUCKET_ENDPOINT;
 
@@ -1153,7 +1183,7 @@ export function legacyStore(namespace: string): ByeolPlainStore {
 }
 
 // Disk ids are 1 to 64 of a-z, 0-9 and "-": the `fs-<hash>` base fits, a suffix is hashed.
-export async function byeolDiskId(namespace: string): Promise<string> {
+export async function fileSystemDiskId(namespace: string): Promise<string> {
   const separator = namespace.indexOf("/");
   if (separator < 0) return namespace;
   const suffix = await sha256Hex(namespace.slice(separator + 1));
@@ -1161,12 +1191,12 @@ export async function byeolDiskId(namespace: string): Promise<string> {
   return `${namespace.slice(0, separator)}-${suffix.slice(0, SUFFIX_HEX_LENGTH)}`;
 }
 
-export function byeolServer(): ByeolServer {
-  const url = process.env.BYEOL_URL;
-  const adminSecret = process.env.BYEOL_ADMIN_SECRET;
+export function fileSystemServer(): FileSystemServer {
+  const url = process.env.FILE_SYSTEM_URL;
+  const adminSecret = process.env.FILE_SYSTEM_ADMIN_SECRET;
   if (!url || !adminSecret)
     throw new ClientError(
-      "This deployment has no Byeol server, so workspaces cannot be used: set BYEOL_URL and BYEOL_ADMIN_SECRET",
+      "This deployment has no file server, so workspaces cannot be used: set FILE_SYSTEM_URL and FILE_SYSTEM_ADMIN_SECRET",
     );
 
   return { url: url.replace(/\/+$/, ""), bearer: adminSecret };
@@ -1177,36 +1207,36 @@ export function byeolServer(): ByeolServer {
  * `purge` deletes them now, those already in the trash too. `onlyIf` is told how many there are
  * before the first goes. Answers how many are deleted, those in the trash before included.
  */
-export async function destroyByeolWorkspace(
+export async function destroyFileSystemWorkspace(
   baseNamespace: string,
   options: {
     purge?: boolean;
     onlyIf?: (disks: number) => Promise<boolean>;
   } = {},
 ): Promise<number> {
-  const server = byeolServer();
-  const { disks, trash } = await listByeolDisks(server, baseNamespace);
+  const server = fileSystemServer();
+  const { disks, trash } = await listFileSystemDisks(server, baseNamespace);
   const live = workspaceDiskIds(baseNamespace, disks);
   const trashed = workspaceDiskIds(baseNamespace, Object.keys(trash));
   if (options.onlyIf && !(await options.onlyIf(live.length + trashed.length)))
     return 0;
   for (const id of options.purge ? [...live, ...trashed] : live)
-    await new ByeolDisk(server, id).destroy({ purge: options.purge });
+    await new FileSystemDisk(server, id).destroy({ purge: options.purge });
 
   return live.length + trashed.length;
 }
 
 /**
- * Takes a workspace's disks out of Byeol's trash; tokens issued before the delete stay dead.
- * Answers how many disks it has now, those an earlier try brought back included, and brings back
- * none when that is under `expected`.
+ * Takes a workspace's disks out of the file server's trash; tokens issued before the delete stay
+ * dead. Answers how many disks it has now, those an earlier try brought back included, and brings
+ * back none when that is under `expected`.
  */
-export async function undeleteByeolWorkspace(
+export async function undeleteFileSystemWorkspace(
   baseNamespace: string,
   expected = 0,
 ): Promise<number> {
-  const server = byeolServer();
-  const { disks, trash } = await listByeolDisks(server, baseNamespace);
+  const server = fileSystemServer();
+  const { disks, trash } = await listFileSystemDisks(server, baseNamespace);
   const owned = workspaceDiskIds(baseNamespace, Object.keys(trash));
   const found = owned.length + workspaceDiskIds(baseNamespace, disks).length;
   if (found < expected)
@@ -1227,16 +1257,16 @@ export async function undeleteByeolWorkspace(
 }
 
 /** Ends every token issued before `before` (Unix seconds) on these workspaces' disks. */
-export async function revokeByeolWorkspaces(
+export async function revokeFileSystemWorkspaces(
   baseNamespaces: readonly string[],
   before: number,
 ): Promise<number> {
-  const server = byeolServer();
+  const server = fileSystemServer();
   let revoked = 0;
   for (const namespace of baseNamespaces) {
-    const { disks } = await listByeolDisks(server, namespace);
+    const { disks } = await listFileSystemDisks(server, namespace);
     for (const id of workspaceDiskIds(namespace, disks)) {
-      await new ByeolDisk(server, id).revoke(before);
+      await new FileSystemDisk(server, id).revoke(before);
       revoked++;
     }
   }
@@ -1245,11 +1275,11 @@ export async function revokeByeolWorkspaces(
 }
 
 /** The disks whose id starts with `prefix`, or all; `usage` also asks for the bytes they hold. */
-export async function listByeolDisks(
-  server: ByeolServer,
+export async function listFileSystemDisks(
+  server: FileSystemServer,
   prefix = "",
   usage = false,
-): Promise<ByeolDiskListing> {
+): Promise<FileSystemDiskListing> {
   const query = [
     ...(prefix ? [`prefix=${encode(prefix)}`] : []),
     ...(usage ? ["usage=1"] : []),
@@ -1261,7 +1291,7 @@ export async function listByeolDisks(
     },
   );
   await settled(response, "list disks");
-  const listing = (await response.json()) as Partial<ByeolDiskListing>;
+  const listing = (await response.json()) as Partial<FileSystemDiskListing>;
 
   return {
     disks: listing.disks ?? [],
@@ -1297,10 +1327,10 @@ export function isolatedFolderCandidates(path: string): string[] {
 
 /** The folders of a workspace's labelled isolated disks. */
 export async function isolatedFolders(
-  server: ByeolServer,
+  server: FileSystemServer,
   baseNamespace: string,
 ): Promise<string[]> {
-  const { disks, labels } = await listByeolDisks(server, baseNamespace);
+  const { disks, labels } = await listFileSystemDisks(server, baseNamespace);
 
   return workspaceDiskIds(baseNamespace, disks)
     .filter((id): boolean => id !== baseNamespace && Boolean(labels[id]))
@@ -1334,7 +1364,7 @@ export function workspaceDiskIds(
   );
 }
 
-function diskSummary(status: ByeolDiskStatus): ByeolDiskSummary {
+function diskSummary(status: FileSystemDiskStatus): FileSystemDiskSummary {
   const plain = status.plain;
   const copy = status.import;
 
@@ -1376,8 +1406,8 @@ function diskSummary(status: ByeolDiskStatus): ByeolDiskSummary {
 }
 
 async function fromLegacyBucket(
-  keys: Promise<ByeolS3Keys>,
-): Promise<ByeolS3Keys> {
+  keys: Promise<FileSystemS3Keys>,
+): Promise<FileSystemS3Keys> {
   let timer!: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_resolve, reject): void => {
     timer = setTimeout(
@@ -1404,7 +1434,7 @@ function legacyBucketUnread(cause: unknown): ClientError {
   );
 }
 
-function listedFile(entry: ByeolListed, path: string): ByeolFile {
+function listedFile(entry: FileSystemListed, path: string): FileSystemFile {
   return {
     path: path,
     isFolder: entry.kind === "dir",
@@ -1414,7 +1444,9 @@ function listedFile(entry: ByeolListed, path: string): ByeolFile {
   };
 }
 
-function plainCredentials(credentials: ByeolPlainCredentials): ByeolPlainKeys {
+function plainCredentials(
+  credentials: FileSystemPlainCredentials,
+): FileSystemPlainKeys {
   if ("serviceAccountKey" in credentials)
     return { service_account_key: credentials.serviceAccountKey };
   if ("accountKey" in credentials)
@@ -1437,7 +1469,7 @@ function plainCredentials(credentials: ByeolPlainCredentials): ByeolPlainKeys {
   };
 }
 
-function plainLocation(store: ByeolPlainStore): {
+function plainLocation(store: FileSystemPlainStore): {
   store: string;
   region?: string;
   endpoint?: string;
@@ -1456,10 +1488,10 @@ function encode(path: string): string {
   return encodeURIComponent(path);
 }
 
-function assertOpen(from: NonNullable<ByeolDiskStatus["import"]>): void {
+function assertOpen(from: NonNullable<FileSystemDiskStatus["import"]>): void {
   if (from.state === "listing")
     throw legacyBucketUnread("its files were never listed");
-  if (!hidesPrivate(from)) throw byeolTooOldToHide();
+  if (!hidesPrivate(from)) throw fileSystemTooOldToHide();
 }
 
 function bucketUnlisted(): ClientError {
@@ -1469,9 +1501,9 @@ function bucketUnlisted(): ClientError {
   );
 }
 
-function byeolTooOldToHide(): ClientError {
+function fileSystemTooOldToHide(): ClientError {
   return new ClientError(
-    "This deployment's workspace file server cannot keep private folders apart, so this workspace cannot be opened. Its operator updates Byeol to a build that knows exclude_patterns: see Upgrading Byeol in the operations docs",
+    "This deployment's workspace file server cannot keep private folders apart, so this workspace cannot be opened. Its operator updates the file server to a build that knows exclude_patterns: see Upgrading the file system in the operations docs",
     "service_unavailable",
   );
 }
@@ -1539,7 +1571,7 @@ export async function settled(
   } | null;
   const message = body?.error;
   if (body?.code === "listing") throw bucketUnlisted();
-  if (response.status === 412) throw new ByeolChangedError();
+  if (response.status === 412) throw new FileSystemChangedError();
   if (response.status === 507)
     throw new ClientError(
       message?.includes("--max-snapshots")
@@ -1577,10 +1609,10 @@ export async function settled(
     throw new ClientError(
       message?.startsWith("bucket: ")
         ? message
-        : "Byeol takes files up to 64 MiB through its API",
+        : "The file server takes files up to 64 MiB through its API",
     );
 
   throw new Error(
-    `Byeol ${action} failed (${response.status}): ${message ?? response.statusText}`,
+    `File server ${action} failed (${response.status}): ${message ?? response.statusText}`,
   );
 }

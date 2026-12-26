@@ -3,16 +3,16 @@ import Spec.Access.Twins.Crypto
 import Spec.Sandbox.Twins.Wave11
 
 /-!
-Twins of `apps/core/src/harness/sandbox/byeol-mount.ts` and `byeol-session.ts`: where a sandbox dials
-Byeol, the `byeol session` commands core sends, the disk tokens core signs and checks, and the disk
+Twins of `apps/core/src/harness/sandbox/file-system-mount.ts` and `file-system-session.ts`: where a sandbox dials
+the file server, the `file-system session` commands core sends, the disk tokens core signs and checks, and the disk
 handle core reads through.
 -/
 
-namespace Spec.Sandbox.ByeolMount
+namespace Spec.Sandbox.FileSystemMount
 
 open Lean Spec
 
-private def source (name : String) : String := "apps/core/src/harness/sandbox/byeol-mount.ts#" ++ name
+private def source (name : String) : String := "apps/core/src/harness/sandbox/file-system-mount.ts#" ++ name
 private def undef : Json := Twin.undefinedJson
 
 private def field (value : Json) (name : String) : Json :=
@@ -71,19 +71,19 @@ def hostAndPort (address : String) : Option (String × Nat) :=
       if !host.isEmpty && host.all hostChar then (port digits).map (host, ·) else none
     | _ => none
 
-/-- `byeolMountHost`: the address with any `tls://` dropped, its host unbracketed. -/
-def byeolMountHost (_call : Json) : Prog Json := do
-  let address ← Prog.effect "optionalEnv" [.str "BYEOL_MOUNT_ADDRESS"]
+/-- `fileSystemMountHost`: the address with any `tls://` dropped, its host unbracketed. -/
+def fileSystemMountHost (_call : Json) : Prog Json := do
+  let address ← Prog.effect "optionalEnv" [.str "FILE_SYSTEM_MOUNT_ADDRESS"]
   if !truthy address then
-    return ← Prog.throwError "Error" "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS"
+    return ← Prog.throwError "Error" "This deployment cannot mount workspaces: set FILE_SYSTEM_MOUNT_ADDRESS"
   let some (host, port) := hostAndPort (replaceFirst (str address) tlsScheme)
     | Prog.unsupported "an address the URL parser would read differently"
   let family ← Prog.effect "isIP" [.str host]
   return Json.mkObj [("host", .str host), ("port", toJson port), ("ip", .bool (!same family (toJson (0 : Nat))))]
 
-/-- `byeolMountCidrs`: an IP host as itself, a name as every address it resolves to, IPv4 only. -/
-def byeolMountCidrs (_call : Json) : Prog Json := do
-  let mount ← Prog.effect "byeolMountHost"
+/-- `fileSystemMountCidrs`: an IP host as itself, a name as every address it resolves to, IPv4 only. -/
+def fileSystemMountCidrs (_call : Json) : Prog Json := do
+  let mount ← Prog.effect "fileSystemMountHost"
   let host := field mount "host"
   let addresses ← if same (field mount "ip") (.bool true) then do
       let family ← Prog.effect "isIP" [host]
@@ -99,14 +99,14 @@ def byeolMountCidrs (_call : Json) : Prog Json := do
 def writesLostExit : Nat := 3
 
 private def sessionSource (name : String) : String :=
-  "apps/core/src/harness/sandbox/byeol-session.ts#" ++ name
+  "apps/core/src/harness/sandbox/file-system-session.ts#" ++ name
 
-/-- `inWorkspace`: the code runs through `byeol session exec`, or as it is without a mount point. -/
+/-- `inWorkspace`: the code runs through `file-system session exec`, or as it is without a mount point. -/
 def inWorkspace (call : Json) : Prog Json := do
   let path := Twin.callArg call 0
   if !truthy path then return Twin.callArg call 1
   let quoted ← Prog.effect "shellQuote" [Twin.callArg call 1]
-  return .str s!"exec byeol session exec {str path} -- bash -c {str quoted}"
+  return .str s!"exec file-system session exec {str path} -- bash -c {str quoted}"
 
 /-- `workspacePoint`: the workspace a sandbox was made for, whatever its key looks like. -/
 def workspacePoint (call : Json) : Prog Json := do
@@ -159,33 +159,33 @@ def clearSessions (call : Json) : Prog Json := do
   Prog.fail (← Prog.effect "new ClientError"
     [.str s!"Nothing was captured: {str (field ended "output")}", .str "conflict"])
 
-/-- `nothingWithoutByeol`: an image without byeol has no mounts, unless one left its folder at a depth
+/-- `nothingWithoutFileSystem`: an image without file-system has no mounts, unless one left its folder at a depth
 core mounts at. -/
-def nothingWithoutByeol (call : Json) : Prog Json := do
+def nothingWithoutFileSystem (call : Json) : Prog Json := do
   let folders ← ["", "/*", "/*/*", "/*/*/*"].mapM fun depth => do
     let root ← Prog.effect "shellQuote" [Twin.callArg call 0]
-    pure s!"{str root}{depth}/.*.byeol"
-  return .str ("if ! command -v byeol >/dev/null; then for d in " ++ " ".intercalate folders ++
+    pure s!"{str root}{depth}/.*.file-system"
+  return .str ("if ! command -v file-system >/dev/null; then for d in " ++ " ".intercalate folders ++
     "; do [ -e \"$d\" ] && break; done; [ -e \"$d\" ] || { echo '{\"mounts\":[]}'; exit 0; }; fi; ")
 
 /-- `sessionEnd`: a command over every mount under the root. -/
 def sessionEnd (call : Json) : Prog Json := do
   let sessions := Twin.callArg call 0
-  let unlessNothing ← Prog.effect "nothingWithoutByeol" [field sessions "root"]
+  let unlessNothing ← Prog.effect "nothingWithoutFileSystem" [field sessions "root"]
   let root ← Prog.effect "shellQuote" [field sessions "root"]
   let ended ← Prog.effect "session" [field sessions "shell",
-    .str s!"{str unlessNothing}exec byeol session {str (Twin.callArg call 1)} --json --all {str root}",
+    .str s!"{str unlessNothing}exec file-system session {str (Twin.callArg call 1)} --json --all {str root}",
     toJson mountsMax]
   let text ← Prog.effect "sessionText" [field ended "mounts"]
   return Json.mkObj [("exitCode", field ended "exitCode"), ("output", text)]
 
-/-- `byeolHostCidr`: the Byeol host alone, as its family writes it. -/
-def byeolHostCidr (call : Json) : Prog Json := do
+/-- `fileSystemHostCidr`: the file server host alone, as its family writes it. -/
+def fileSystemHostCidr (call : Json) : Prog Json := do
   let host := field (Twin.callArg call 0) "host"
   let family ← Prog.effect "isIP" [host]
   return .str s!"{str host}/{if same family (toJson (6 : Nat)) then 128 else 32}"
 
-/-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, account? })` of a token's claims, Byeol's
+/-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, account? })` of a token's claims, the file server's
 own order, when the twin can spell it: each optional claim only when set. -/
 private def claimsJson (claims : Json) : Option String :=
   let optional (key : String) : Option String :=
@@ -208,8 +208,8 @@ private def hmacDigest (secret body : String) (encoding : List Json) : Prog Json
   let _ ← Prog.effect "createHmac(\"sha256\", secret).update" [.str body]
   Prog.effect "createHmac(\"sha256\", secret).update(body).digest" encoding
 
-/-- `mintByeolToken`: `v2.<kid>.<claims>.<HMAC-SHA256 of "v2.<kid>.<claims>">`, base64url. -/
-def mintByeolToken (call : Json) : Prog Json := do
+/-- `mintFileSystemToken`: `v2.<kid>.<claims>.<HMAC-SHA256 of "v2.<kid>.<claims>">`, base64url. -/
+def mintFileSystemToken (call : Json) : Prog Json := do
   let secret := str (Twin.callArg call 0)
   let prefix_ ← Prog.effect "tokenPrefix" [.str secret]
   let some json := claimsJson (Twin.callArg call 1)
@@ -228,8 +228,8 @@ private def lastDot (text : String) : Option Nat :=
   let chars := text.toList
   (List.range chars.length).reverse.find? fun i => chars[i]! == '.'
 
-/-- `verifyByeolToken`: the claims of a token this secret signed and that has not expired. -/
-def verifyByeolToken (call : Json) : Prog Json := do
+/-- `verifyFileSystemToken`: the claims of a token this secret signed and that has not expired. -/
+def verifyFileSystemToken (call : Json) : Prog Json := do
   let secret := str (Twin.callArg call 0)
   let token := str (Twin.callArg call 1)
   let prefix_ := str (← Prog.effect "tokenPrefix" [.str secret])
@@ -255,12 +255,12 @@ def verifyByeolToken (call : Json) : Prog Json := do
     return if exp.mantissa * 1000 > ms.mantissa then claims else .null
   | _, _ => Prog.unsupported "an expiry that is not a number"
 
-/-- `tokenPrefix`: `v2.<kid>.`, the kid the first 16 hex of SHA-256 over `byeol-kid:` and the secret. -/
+/-- `tokenPrefix`: `v2.<kid>.`, the kid the first 16 hex of SHA-256 over `file-system-kid:` and the secret. -/
 def tokenPrefix (call : Json) : Prog Json := do
   let _ ← Prog.effect "createHash" [.str "sha256"]
-  let _ ← Prog.effect "createHash(\"sha256\") .update" [.str "byeol-kid:"]
-  let _ ← Prog.effect "createHash(\"sha256\") .update(\"byeol-kid:\") .update" [Twin.callArg call 0]
-  let digest ← Prog.effect "createHash(\"sha256\") .update(\"byeol-kid:\") .update(secret) .digest"
+  let _ ← Prog.effect "createHash(\"sha256\") .update" [.str "file-system-kid:"]
+  let _ ← Prog.effect "createHash(\"sha256\") .update(\"file-system-kid:\") .update" [Twin.callArg call 0]
+  let digest ← Prog.effect "createHash(\"sha256\") .update(\"file-system-kid:\") .update(secret) .digest"
     [.str "hex"]
   return .str s!"v2.{String.ofList ((str digest).toList.take 16)}."
 
@@ -275,14 +275,14 @@ def parseClaims (call : Json) : Prog Json := do
       | _ => .null
     | _ => .null
 
-/-- `byeolDiskToken`: readies the disk (a managed one is made, idempotently, every time) and signs a
+/-- `fileSystemDiskToken`: readies the disk (a managed one is made, idempotently, every time) and signs a
 writable token for it alone. -/
-def byeolDiskToken (call : Json) : Prog Json := do
+def fileSystemDiskToken (call : Json) : Prog Json := do
   let storage := Twin.callArg call 0
   let ns := Twin.callArg call 1
-  let secret ← Prog.effect "optionalEnv" [.str "BYEOL_TOKEN_SECRET"]
+  let secret ← Prog.effect "optionalEnv" [.str "FILE_SYSTEM_TOKEN_SECRET"]
   if !truthy secret then
-    return ← Prog.throwError "Error" "This deployment cannot hand out workspaces: set BYEOL_TOKEN_SECRET"
+    return ← Prog.throwError "Error" "This deployment cannot hand out workspaces: set FILE_SYSTEM_TOKEN_SECRET"
   let disk ← Prog.effect "workspaceDisk" [storage, ns, Twin.callArg call 4]
   let id := Twin.field disk "id"
   if !truthy (field storage "bucket") then
@@ -293,18 +293,18 @@ def byeolDiskToken (call : Json) : Prog Json := do
   let grant := match Twin.callArg call 3 with
     | .obj fields => fields.toArray.toList.map fun ⟨key, value⟩ => (key, value)
     | _ => []
-  let token ← Prog.effect "mintByeolToken"
+  let token ← Prog.effect "mintFileSystemToken"
     [secret, Json.mkObj ([("disk", id), ("iat", toJson (ms / 1000)), ("exp", toJson (ms / 1000 + ttl)),
       ("write", .bool true)] ++ grant)]
   return Json.mkObj [("disk", id), ("token", token)]
 
-/-- `byeolMountTarget`: where a sandbox mounts the namespace's disk, and a token for it. -/
-def byeolMountTarget (call : Json) : Prog Json := do
-  let address ← Prog.effect "optionalEnv" [.str "BYEOL_MOUNT_ADDRESS"]
+/-- `fileSystemMountTarget`: where a sandbox mounts the namespace's disk, and a token for it. -/
+def fileSystemMountTarget (call : Json) : Prog Json := do
+  let address ← Prog.effect "optionalEnv" [.str "FILE_SYSTEM_MOUNT_ADDRESS"]
   if !truthy address then
     return ← Prog.throwError "Error"
-      "This deployment cannot mount workspaces: set BYEOL_MOUNT_ADDRESS and BYEOL_TOKEN_SECRET"
-  let minted ← Prog.effect "byeolDiskToken"
+      "This deployment cannot mount workspaces: set FILE_SYSTEM_MOUNT_ADDRESS and FILE_SYSTEM_TOKEN_SECRET"
+  let minted ← Prog.effect "fileSystemDiskToken"
     [Twin.callArg call 0, Twin.callArg call 1, toJson tokenTtlSeconds,
      Json.mkObj ([("aud", .str "mount")] ++
        (if truthy (Twin.callArg call 3) then [("sub", Twin.callArg call 3)] else [])),
@@ -352,8 +352,8 @@ def workspaceDisk (call : Json) : Prog Json := do
     return ← Prog.fail (← Prog.effect "new ClientError"
       [.str s!"config.storage.provider {Wavesandbox4a.retiredDiskStorage}"])
   if !truthy (field storage "bucket") then
-    return ← Prog.effect "byeolDisk" [ns, undef, Json.mkObj [("$fn", .str "")]]
-  let disk ← Prog.effect "byeolDisk" [ns, Json.mkObj [("$fn", .str "")]]
+    return ← Prog.effect "fileSystemDisk" [ns, undef, Json.mkObj [("$fn", .str "")]]
+  let disk ← Prog.effect "fileSystemDisk" [ns, Json.mkObj [("$fn", .str "")]]
   let id := Twin.field disk "id"
   let key ← Prog.effect "plainDiskKey" [id, storage]
   let plainDisks := Twin.moduleValue call "plainDisks"
@@ -452,14 +452,14 @@ def attachKeys (call : Json) : Prog Json := do
   | none => Prog.unsupported "an expiry Date.parse would read differently"
 
 /-- `revokeSandboxTokens`: ends the tokens a sandbox was given on its workspace's disk. Convex
-tries again what Byeol did not answer, a failure of that is logged, and a key that names no workspace
+tries again what the file server did not answer, a failure of that is logged, and a key that names no workspace
 has nothing to revoke. -/
 def revokeSandboxTokens (call : Json) : Prog Json := do
   let ns := Twin.callArg call 0
   if !truthy ns then return undef
   Prog.catchFail
     (do
-      let disk ← Prog.effect "byeolDisk" [ns]
+      let disk ← Prog.effect "fileSystemDisk" [ns]
       let base ← Prog.effect "workspaceDiskBase" [Twin.field disk "id"]
       if !truthy base then return undef
       Prog.catchFail (do
@@ -477,7 +477,7 @@ def revokeSandboxTokens (call : Json) : Prog Json := do
 /-- `mountCanShip`: a mount can still save while its disk is there and does not refuse its session. A
 key that names no workspace says nothing about the disk. -/
 def mountCanShip (call : Json) : Prog Json := do
-  let disk ← Prog.effect "byeolDisk" [Twin.callArg call 0]
+  let disk ← Prog.effect "fileSystemDisk" [Twin.callArg call 0]
   let base ← Prog.effect "workspaceDiskBase" [Twin.field disk "id"]
   if !truthy base then return .bool true
   let revocation ← Prog.effect "disk.revocation"
@@ -614,23 +614,23 @@ def deleteLegacyFiles (call : Json) : Prog Json := do
 
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
-  [Twin.traced (source "byeolMountHost") byeolMountHost,
-   Twin.traced (source "byeolMountCidrs") byeolMountCidrs,
+  [Twin.traced (source "fileSystemMountHost") fileSystemMountHost,
+   Twin.traced (source "fileSystemMountCidrs") fileSystemMountCidrs,
    Twin.traced (sessionSource "inWorkspace") inWorkspace,
    Twin.traced (sessionSource "workspacePoint") workspacePoint,
    Twin.traced (sessionSource "sessionText") sessionText,
    Twin.traced (sessionSource "flushSessions") flushSessions,
    Twin.traced (sessionSource "endSessions") endSessions,
    Twin.traced (sessionSource "clearSessions") clearSessions,
-   Twin.traced (sessionSource "nothingWithoutByeol") nothingWithoutByeol,
+   Twin.traced (sessionSource "nothingWithoutFileSystem") nothingWithoutFileSystem,
    Twin.traced (sessionSource "sessionEnd") sessionEnd,
-   Twin.traced (source "byeolHostCidr") byeolHostCidr,
-   Twin.traced (source "mintByeolToken") mintByeolToken,
-   Twin.traced (source "verifyByeolToken") verifyByeolToken,
+   Twin.traced (source "fileSystemHostCidr") fileSystemHostCidr,
+   Twin.traced (source "mintFileSystemToken") mintFileSystemToken,
+   Twin.traced (source "verifyFileSystemToken") verifyFileSystemToken,
    Twin.traced (source "parseClaims") parseClaims,
    Twin.traced (source "tokenPrefix") tokenPrefix,
-   Twin.traced (source "byeolDiskToken") byeolDiskToken,
-   Twin.traced (source "byeolMountTarget") byeolMountTarget,
+   Twin.traced (source "fileSystemDiskToken") fileSystemDiskToken,
+   Twin.traced (source "fileSystemMountTarget") fileSystemMountTarget,
    Twin.traced (source "workspaceDisk") workspaceDisk,
    Twin.traced (source "plainDiskKey") plainDiskKey,
    Twin.traced (source "attachKeys") attachKeys,
@@ -642,4 +642,4 @@ def twins : List Spec.Twin :=
    Twin.traced (drainSource "drain") drainBeforeDelete,
    Twin.traced "apps/core/src/shared/legacy-import.ts#deleteLegacyFiles" deleteLegacyFiles]
 
-end Spec.Sandbox.ByeolMount
+end Spec.Sandbox.FileSystemMount

@@ -59,14 +59,18 @@ const diskCalls = vi.hoisted(() => ({
   write: vi.fn().mockResolvedValue(undefined),
 }));
 
-// The Byeol server is the other boundary: a workspace's files live there.
-vi.mock("../model/byeol", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../model/byeol")>();
+// The file server is the other boundary: a workspace's files live there.
+vi.mock("../model/file-system", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../model/file-system")>();
 
   return {
     ...original,
-    byeolDisk: vi.fn(async (id: string) => ({ id: id, ...diskCalls })),
-    byeolServer: vi.fn(() => ({ url: "http://byeol.test", bearer: "admin" })),
+    fileSystemDisk: vi.fn(async (id: string) => ({ id: id, ...diskCalls })),
+    fileSystemServer: vi.fn(() => ({
+      url: "http://file-system.test",
+      bearer: "admin",
+    })),
     isolatedFolders: vi.fn().mockResolvedValue([]),
   };
 });

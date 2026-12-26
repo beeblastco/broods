@@ -14,9 +14,12 @@ afterEach(() => {
 });
 
 test("the sweep deletes a deleted workspace's disks only when it sees them orphaned again a day later", async () => {
-  vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
-  vi.stubEnv("BYEOL_SWEEP_ORPHAN_DISKS", "true");
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
+  vi.stubEnv("FILE_SYSTEM_SWEEP_ORPHAN_DISKS", "true");
   const t = convexTest(schema, modules);
   const { live, deleted } = await t.run(async (ctx) => {
     const now = Date.now();
@@ -94,7 +97,7 @@ test("the sweep deletes a deleted workspace's disks only when it sees them orpha
   expect(
     await t.action(sweep, { confirm: [`${deleted}-0123456789abcdef0123`] }),
   ).toBe(1);
-  // Plain deletes, which Byeol keeps in its trash for 7 days.
+  // Plain deletes, which the file server keeps in its trash for 7 days.
   expect(deletes).toEqual([deleted, `${deleted}-0123456789abcdef0123`]);
   expect([...disks]).toEqual([
     live,
@@ -105,9 +108,12 @@ test("the sweep deletes a deleted workspace's disks only when it sees them orpha
 
 test("the first sighting schedules the confirming sweep a day out", async () => {
   vi.useFakeTimers();
-  vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
-  vi.stubEnv("BYEOL_SWEEP_ORPHAN_DISKS", "true");
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
+  vi.stubEnv("FILE_SYSTEM_SWEEP_ORPHAN_DISKS", "true");
   const orphan = `fs-${"a".repeat(40)}`;
   const deletes: string[] = [];
   vi.stubGlobal(
@@ -131,9 +137,12 @@ test("the first sighting schedules the confirming sweep a day out", async () => 
   vi.useRealTimers();
 });
 
-test("the sweep touches no disk unless the operator says the Byeol server is this deployment's alone", async () => {
-  vi.stubEnv("BYEOL_URL", "http://byeol.test");
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+test("the sweep touches no disk unless the operator says the file server is this deployment's alone", async () => {
+  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
   const calls: string[] = [];
   vi.stubGlobal("fetch", async (url: string): Promise<Response> => {
     calls.push(url);

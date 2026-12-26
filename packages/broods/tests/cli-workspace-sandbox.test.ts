@@ -134,7 +134,7 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
         return Response.json({
           tokenId: "mt_1",
           token: "secret-token",
-          server: "byeol.example:7000",
+          server: "file-system.example:7000",
           tls: true,
           expiresAt: 0,
           ...(JSON.parse(body) as Record<string, unknown>),
@@ -439,12 +439,12 @@ test("--verbose traces requests without the download token, --quiet drops notice
   expect(quiet.stderr).toContain("Pass --yes");
 });
 
-test("Ctrl-C on workspace mount waits for byeol to stop, then drops the token file and revokes the token", async (): Promise<void> => {
+test("Ctrl-C on workspace mount waits for file-system to stop, then drops the token file and revokes the token", async (): Promise<void> => {
   const { baseUrl, calls } = serveBackend();
   const scratch = mkdtempSync(join(tmpdir(), "cli-mount-"));
-  const byeol = join(scratch, "byeol");
+  const fileSystem = join(scratch, "file-system");
   writeFileSync(
-    byeol,
+    fileSystem,
     `#!/bin/sh\necho "$@" > ${scratch}/args\ntrap 'sleep 0.3; echo shipped > ${scratch}/shipped; exit 0' TERM INT\nwhile :; do sleep 0.05; done\n`,
     { mode: 0o755 },
   );
@@ -458,8 +458,8 @@ test("Ctrl-C on workspace mount waits for byeol to stop, then drops the token fi
         "mount",
         "docs",
         dir,
-        "--byeol",
-        byeol,
+        "--file-system",
+        fileSystem,
       ],
       stdout: "ignore",
       stderr: "ignore",
@@ -505,11 +505,18 @@ test("workspace mount refuses a folder with files in it, before it makes a token
 test("workspace mount takes the folder it made away once the mount ended, and names what is left in it", async (): Promise<void> => {
   const { baseUrl } = serveBackend();
   const scratch = mkdtempSync(join(tmpdir(), "cli-mount-"));
-  const byeol = join(scratch, "byeol");
+  const fileSystem = join(scratch, "file-system");
   const endWith = (last: string): void =>
-    writeFileSync(byeol, `#!/bin/sh\n${last}\nexit 1\n`, { mode: 0o755 });
+    writeFileSync(fileSystem, `#!/bin/sh\n${last}\nexit 1\n`, { mode: 0o755 });
   const mount = async (dir: string): Promise<string> => {
-    const args = ["workspace", "mount", "docs", dir, "--byeol", byeol];
+    const args = [
+      "workspace",
+      "mount",
+      "docs",
+      dir,
+      "--file-system",
+      fileSystem,
+    ];
 
     return (await runCli(baseUrl, args)).stderr;
   };

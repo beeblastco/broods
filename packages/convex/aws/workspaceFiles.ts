@@ -5,12 +5,12 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { internalAction } from "../_generated/server";
 import {
-  ByeolDisk,
-  byeolServer,
-  listByeolDisks,
+  FileSystemDisk,
+  fileSystemServer,
+  listFileSystemDisks,
   orphanWorkspaceDisks,
-  type ByeolDiskSummary,
-} from "../model/byeol";
+  type FileSystemDiskSummary,
+} from "../model/file-system";
 import {
   PURGE_FIRST_RETRY_MS,
   workspaceNamespace,
@@ -176,7 +176,8 @@ export const removePaths = internalAction({
   },
 });
 
-// To Byeol's trash, undoable for 7 days; `purge` deletes the disks now, once their number is noted.
+// To the file server's trash, undoable for 7 days; `purge` deletes the disks now, once their number
+// is noted.
 export const purge = internalAction({
   args: { ...workspaceRef, purge: v.optional(v.boolean()) },
   returns: v.number(),
@@ -252,16 +253,16 @@ export const purgeDeleted = internalAction({
 });
 
 // Disks are listed before workspaces: a disk is made only for a workspace that exists, so one
-// made during the sweep has its record in the second list. A disk is deleted, to Byeol's trash,
-// only when the sweep `confirm` names it, scheduled a day after the sweep that first saw it.
+// made during the sweep has its record in the second list. A disk is deleted, to the file server's
+// trash, only when the sweep `confirm` names it, scheduled a day after the sweep that first saw it.
 // A disk names no deployment, so only an operator who knows the server is this one's turns it on.
 export const sweepOrphanDisks = internalAction({
   args: { confirm: v.optional(v.array(v.string())) },
   returns: v.number(),
   handler: async (ctx, { confirm }): Promise<number> => {
-    if (process.env.BYEOL_SWEEP_ORPHAN_DISKS !== "true") return 0;
-    const server = byeolServer();
-    const { disks: diskIds } = await listByeolDisks(server);
+    if (process.env.FILE_SYSTEM_SWEEP_ORPHAN_DISKS !== "true") return 0;
+    const server = fileSystemServer();
+    const { disks: diskIds } = await listFileSystemDisks(server);
     const live = new Set<string>();
     let cursor: string | null = null;
     let isDone = false;
@@ -296,7 +297,7 @@ export const sweepOrphanDisks = internalAction({
     let deleted = 0;
     for (const id of orphans.filter((orphan): boolean => seen.has(orphan))) {
       try {
-        await new ByeolDisk(server, id).destroy();
+        await new FileSystemDisk(server, id).destroy();
         deleted++;
       } catch (error) {
         console.warn(`orphan workspace disk ${id} was not deleted`, error);
@@ -311,7 +312,7 @@ export const sweepOrphanDisks = internalAction({
 export const relist = internalAction({
   args: workspaceRef,
   returns: v.union(v.null(), diskSummary),
-  handler: async (ctx, args): Promise<ByeolDiskSummary | null> => {
+  handler: async (ctx, args): Promise<FileSystemDiskSummary | null> => {
     return await (
       await workspaceDisk(await withStorageAccess(ctx, args), true)
     ).relist();

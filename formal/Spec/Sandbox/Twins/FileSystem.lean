@@ -3,16 +3,16 @@ import Spec.Access.Twins.Js
 import Spec.Sandbox.Twins.Closures
 
 /-!
-Twins of the Byeol admin API client, `packages/convex/model/byeol.ts`: one disk per workspace
+Twins of the file server admin API client, `packages/convex/model/file-system.ts`: one disk per workspace
 namespace, reached over HTTP with the deployment's admin secret. Also core's token-checked
-pass-through to it for worker sandboxes, `apps/core/src/byeol-files.ts`.
+pass-through to it for worker sandboxes, `apps/core/src/file-system-files.ts`.
 -/
 
-namespace Spec.Sandbox.Byeol
+namespace Spec.Sandbox.FileSystem
 
 open Lean Spec
 
-private def model (name : String) : String := "packages/convex/model/byeol.ts#" ++ name
+private def model (name : String) : String := "packages/convex/model/file-system.ts#" ++ name
 private def undef : Json := Twin.undefinedJson
 
 private def field (value : Json) (name : String) : Json :=
@@ -38,7 +38,7 @@ def executableMode : Nat := 0o777
 /-- `SUFFIX_HEX_LENGTH`: an isolated namespace's disk id keeps this much of its suffix's hash. -/
 def suffixHexLength : Nat := 20
 
-/-- `WRITER_GRACE_MS` and `DESTROY_RETRY_MS`: after a revoke Byeol keeps a connection 5 s, then
+/-- `WRITER_GRACE_MS` and `DESTROY_RETRY_MS`: after a revoke the file server keeps a connection 5 s, then
 its writer's lease 5 s more. -/
 def writerGraceMs : Nat := 15000
 def destroyRetryMs : Nat := 500
@@ -47,7 +47,7 @@ def destroyRetryMs : Nat := 500
 private def jsonHeaders : List (String × Json) := [("Content-Type", .str "application/json")]
 
 /-- `VERSION_HEADER` and `DIRECTORY_NOT_EMPTY`. -/
-def versionHeader : String := "x-byeol-version"
+def versionHeader : String := "x-file-system-version"
 def directoryNotEmpty : String := "directory not empty"
 
 /-- The status of a recorded `Response`, or of a stand-in that carries one. -/
@@ -115,8 +115,8 @@ private def callDisk (self : Json) (method route : String)
 /-- Whether a recorded text has `part` in it. -/
 private def has (text : Json) (part : String) : Bool := ((str text).splitOn part).length > 1
 
-/-- `ByeolDisk.refuseUnreadImport`: a refusal of a managed disk whose bucket was never listed is the
-old bucket's, and so is one in which Byeol blames the bucket behind it; its words go to the log
+/-- `FileSystemDisk.refuseUnreadImport`: a refusal of a managed disk whose bucket was never listed is the
+old bucket's, and so is one in which the file server blames the bucket behind it; its words go to the log
 alone. -/
 def refuseUnreadImport (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -156,18 +156,18 @@ def workspaceDiskIds (call : Json) : Prog Json :=
   return toJson ((items (Twin.callArg call 1)).filter fun id =>
     str id == base || (str id).startsWith s!"{base}-")
 
-/-- `byeolServer`: the deployment's Byeol URL, without trailing slashes, and its admin secret. -/
-def byeolServer (call : Json) : Prog Json := do
-  let url := Twin.env call "BYEOL_URL"
-  let secret := Twin.env call "BYEOL_ADMIN_SECRET"
+/-- `fileSystemServer`: the deployment's file server URL, without trailing slashes, and its admin secret. -/
+def fileSystemServer (call : Json) : Prog Json := do
+  let url := Twin.env call "FILE_SYSTEM_URL"
+  let secret := Twin.env call "FILE_SYSTEM_ADMIN_SECRET"
   if !truthy url || !truthy secret then
     let error ← Prog.effect "new ClientError"
-      [.str "This deployment has no Byeol server, so workspaces cannot be used: set BYEOL_URL and BYEOL_ADMIN_SECRET"]
+      [.str "This deployment has no file server, so workspaces cannot be used: set FILE_SYSTEM_URL and FILE_SYSTEM_ADMIN_SECRET"]
     return ← Prog.fail error
   return Json.mkObj [("url", .str (Access.Js.stripTrailingSlashes (str url))), ("bearer", secret)]
 
-/-- `byeolDiskId`: a namespace with no `/` is its own disk id; an isolated one hashes its suffix. -/
-def byeolDiskId (call : Json) : Prog Json := do
+/-- `fileSystemDiskId`: a namespace with no `/` is its own disk id; an isolated one hashes its suffix. -/
+def fileSystemDiskId (call : Json) : Prog Json := do
   let ns := str (Twin.callArg call 0)
   match ns.splitOn "/" with
   | [] | [_] => return .str ns
@@ -175,13 +175,13 @@ def byeolDiskId (call : Json) : Prog Json := do
     let hex ← Prog.effect "sha256Hex" [.str ("/".intercalate rest)]
     return .str s!"{head}-{String.ofList ((str hex).toList.take suffixHexLength)}"
 
-/-- `byeolDisk`: the namespace's disk on the deployment's server. -/
-def byeolDisk (call : Json) : Prog Json := do
-  let server ← Prog.effect "byeolServer"
-  let id ← Prog.effect "byeolDiskId" [Twin.callArg call 0]
+/-- `fileSystemDisk`: the namespace's disk on the deployment's server. -/
+def fileSystemDisk (call : Json) : Prog Json := do
+  let server ← Prog.effect "fileSystemServer"
+  let id ← Prog.effect "fileSystemDiskId" [Twin.callArg call 0]
   let reattach := Twin.callArg call 1
   -- A managed disk carries its namespace, for the cutover import at its first create.
-  Prog.effect "new ByeolDisk"
+  Prog.effect "new FileSystemDisk"
     [server, id, reattach, if truthy reattach then undef else Twin.callArg call 0, Twin.callArg call 2]
 
 /-- `ANSWER_SECONDS` and `SLOW_SECONDS`. -/
@@ -228,7 +228,7 @@ def settled (call : Json) : Prog Json := do
   let message := field body "error"
   if same (field body "code") (.str "listing") then
     return ← Prog.fail (← Prog.effect "bucketUnlisted")
-  if code == 412 then return ← Prog.fail (← Prog.effect "new ByeolChangedError" [])
+  if code == 412 then return ← Prog.fail (← Prog.effect "new FileSystemChangedError" [])
   if code == 507 && ((str message).splitOn "--max-snapshots").length > 1 then
     return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "conflict"])
   if code == 507 then
@@ -256,12 +256,12 @@ def settled (call : Json) : Prog Json := do
        .str "service_unavailable"])
   if code == 413 then
     let text := if (str message).startsWith "bucket: " then message
-      else Json.str "Byeol takes files up to 64 MiB through its API"
+      else Json.str "The file server takes files up to 64 MiB through its API"
     return ← Prog.fail (← Prog.effect "new ClientError" [text])
   let reason := if isUndef message then str (field (field response "$response") "statusText") else str message
-  Prog.throwError "Error" s!"Byeol {action} failed ({code}): {reason}"
+  Prog.throwError "Error" s!"File server {action} failed ({code}): {reason}"
 
-/-- `ByeolDisk.destroy`: its tokens are revoked first, best effort; a disk already gone is not an
+/-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort; a disk already gone is not an
 error. -/
 def destroy (call : Json) : Prog Json := do
   let some now := (← Prog.effect "Date.now").getInt?.toOption
@@ -291,7 +291,7 @@ private def isoOfNanos (nanos : Json) : Option String :=
   | .ok ns => some (Closures.isoFromMillis (Int.ofNat (ns / 1000000)))
   | .error _ => none
 
-/-- `ByeolDisk.entries`: what is right inside `path`; a missing path or a file lists nothing. -/
+/-- `FileSystemDisk.entries`: what is right inside `path`; a missing path or a file lists nothing. -/
 def entries (call : Json) : Prog Json := do
   let path := str (Twin.callArg call 0)
   let encoded ← encode (.str path)
@@ -322,7 +322,7 @@ def listedFile (call : Json) : Prog Json := do
 /-- `LIST_PAGE`: the most entries one page of a recursive listing takes. -/
 def listPage : Nat := 10000
 
-/-- `ByeolDisk.list`: every file and folder under `path`, page after page of one recursive listing. -/
+/-- `FileSystemDisk.list`: every file and folder under `path`, page after page of one recursive listing. -/
 def list (call : Json) : Prog Json := do
   let path := if isUndef (Twin.callArg call 0) then Json.str "" else Twin.callArg call 0
   let mut found : Array Json := #[]
@@ -346,7 +346,7 @@ def list (call : Json) : Prog Json := do
     if !truthy cursor then return .arr found
   Prog.unsupported "a listing of more pages than this bound allows"
 
-/-- `ByeolDisk.open`: the file's response, a range of its first bytes, or null when it is not there. -/
+/-- `FileSystemDisk.open`: the file's response, a range of its first bytes, or null when it is not there. -/
 def openFile (call : Json) : Prog Json := do
   let path := Twin.callArg call 0
   let firstBytes := Twin.callArg call 1
@@ -360,7 +360,7 @@ def openFile (call : Json) : Prog Json := do
   settledEffect response "read"
   return response
 
-/-- `ByeolDisk.readVersioned`: the whole file with the version Byeol answered, refused unread past
+/-- `FileSystemDisk.readVersioned`: the whole file with the version the file server answered, refused unread past
 `maxBytes`. -/
 def readVersioned (call : Json) : Prog Json := do
   let path := Twin.callArg call 0
@@ -372,7 +372,7 @@ def readVersioned (call : Json) : Prog Json := do
   | .ok cap, .ok bytes =>
     if bytes > cap then
       let _ ← Prog.effect "response.body?.cancel"
-      return ← Prog.fail (← Prog.effect "new ByeolFileTooLargeError" [path, size, maxBytes])
+      return ← Prog.fail (← Prog.effect "new FileSystemFileTooLargeError" [path, size, maxBytes])
   | _, _ => pure ()
   let bytes ← Prog.effect "response.arrayBuffer"
   -- A body with no length header is checked by what came.
@@ -382,17 +382,17 @@ def readVersioned (call : Json) : Prog Json := do
   let came := encoded.length / 4 * 3 - padding
   if let .ok cap := maxBytes.getNat? then
     if came > cap then
-      return ← Prog.fail (← Prog.effect "new ByeolFileTooLargeError" [path, toJson came, maxBytes])
+      return ← Prog.fail (← Prog.effect "new FileSystemFileTooLargeError" [path, toJson came, maxBytes])
   return Json.mkObj [("bytes", bytes), ("version", .str ((header response versionHeader).getD ""))]
 
-/-- `ByeolDisk.read`: `readVersioned`'s bytes. -/
+/-- `FileSystemDisk.read`: `readVersioned`'s bytes. -/
 def read (call : Json) : Prog Json := do
   let read ← Prog.effect "this.readVersioned" [Twin.callArg call 0, Twin.callArg call 1]
   if read == .null || isUndef read then return .null
   let bytes := field read "bytes"
   return if isUndef bytes || bytes == .null then .null else bytes
 
-/-- `ByeolDisk.unlink`: one file or empty folder in one call; false when it was not there, and a
+/-- `FileSystemDisk.unlink`: one file or empty folder in one call; false when it was not there, and a
 folder with entries refused in Broods' words. -/
 def unlink (call : Json) : Prog Json := do
   let encoded ← encode (Twin.callArg call 0)
@@ -404,7 +404,7 @@ def unlink (call : Json) : Prog Json := do
   settledEffect response "delete"
   return .bool true
 
-/-- `ByeolDisk.remove`: the path with everything in it, in one call. Answers Byeol's own count of
+/-- `FileSystemDisk.remove`: the path with everything in it, in one call. Answers the file server's own count of
 the files and folders that went, 0 when the path was not there. -/
 def remove (call : Json) : Prog Json := do
   let encoded ← encode (Twin.callArg call 0)
@@ -415,7 +415,7 @@ def remove (call : Json) : Prog Json := do
   settledEffect response "delete"
   return field (← Prog.effect "response.json") "deleted"
 
-/-- `ByeolDisk.append`: the bytes go to the file's end in one Byeol commit; answers the new size. -/
+/-- `FileSystemDisk.append`: the bytes go to the file's end in one file server commit; answers the new size. -/
 def append (call : Json) : Prog Json := do
   let content := Twin.callArg call 1
   let create := if same (Twin.callArg call 2) (.bool true) then "&create=1" else ""
@@ -427,7 +427,7 @@ def append (call : Json) : Prog Json := do
   settledEffect response "append"
   return field (← Prog.effect "response.json") "size"
 
-/-- `ByeolDisk.chmod`: only the mode, one of the two `write` sends. -/
+/-- `FileSystemDisk.chmod`: only the mode, one of the two `write` sends. -/
 def chmod (call : Json) : Prog Json := do
   let mode := if same (Twin.callArg call 1) (.bool true) then executableMode else fileMode
   let encoded ← encode (Twin.callArg call 0)
@@ -460,7 +460,7 @@ def orphanWorkspaceDisks (call : Json) : Prog Json := do
     if base != .null && !live.any (same · base) then orphans := orphans.push id
   return .arr orphans
 
-/-- `ByeolDisk.size`: a file's byte count; null for a folder or a missing path. -/
+/-- `FileSystemDisk.size`: a file's byte count; null for a folder or a missing path. -/
 def size (call : Json) : Prog Json := do
   let encoded ← encode (Twin.callArg call 0)
   let response ← callDisk (Twin.self call) "HEAD" s!"/file?path={encoded}"
@@ -468,7 +468,7 @@ def size (call : Json) : Prog Json := do
   settledEffect response "stat"
   return numberOf (header response "content-length")
 
-/-- `ByeolDisk.write`: a whole file, with the plain or executable mode or none (`keep`), and only
+/-- `FileSystemDisk.write`: a whole file, with the plain or executable mode or none (`keep`), and only
 while the file is at `ifVersion` when one is named; the disk is made on the first 404. Bytes go as
 a `Blob`, which the recorder carries without its content. -/
 def write (call : Json) : Prog Json := do
@@ -481,7 +481,7 @@ def write (call : Json) : Prog Json := do
   let ifVersion := field options "ifVersion"
   if same ifVersion (.str "") then
     return ← Prog.throwError "Error"
-      "this Byeol server reports no file versions, so a write cannot check the file first: update Byeol"
+      "this file server reports no file versions, so a write cannot check the file first: update the file server"
   let body := match content with
     | .str _ => content
     | _ => Json.mkObj [("$opaque", .str "Blob"), ("$fields", Json.mkObj [])]
@@ -497,7 +497,7 @@ def write (call : Json) : Prog Json := do
   let response ← if status first == 404 then do
       let _ ← Prog.effect "response.body?.cancel"
       if !noReattach (Twin.self call) then
-        return ← Prog.unsupported "a plain disk Byeol lost, handed its keys again"
+        return ← Prog.unsupported "a plain disk the file server lost, handed its keys again"
       let _ ← Prog.effect "this.create"
       put
     else pure first
@@ -511,7 +511,7 @@ def privateFolders : String := "*/fs-[0-9a-f]{40}/"
 def hidesPrivate (call : Json) : Prog Json :=
   return .bool ((items (field (Twin.callArg call 0) "exclude_patterns")).any (same · (.str privateFolders)))
 
-/-- `#hidden`: a create's answer. A Byeol that ignored the pattern it was asked for loses the disk it
+/-- `#hidden`: a create's answer. A file server that ignored the pattern it was asked for loses the disk it
 just made, and the call fails. -/
 private def hidden (self made : Json) (asked : Option String) : Prog Json := do
   let answer ← Prog.effect "made.json"
@@ -519,10 +519,10 @@ private def hidden (self made : Json) (asked : Option String) : Prog Json := do
   if truthy (← Prog.effect "hidesPrivate" [field answer source]) then return answer
   if status made == 201 then
     settledEffect (← send self "DELETE" "?purge=1" [] none) "delete disk"
-  Prog.fail (← Prog.effect "byeolTooOldToHide")
+  Prog.fail (← Prog.effect "fileSystemTooOldToHide")
 
 /-- `#legacyImport`: during the cutover, the old prefix a disk starts from, less the isolated
-folders inside it, left out by name. A disk that copies is asked again only when Byeol lacks
+folders inside it, left out by name. A disk that copies is asked again only when the file server lacks
 keys, and one that is done never. A process without the old bucket's keys refuses to make a first disk, and so does
 any while that bucket is not named and there may be old files. -/
 private def legacyImport (call : Json) : Prog Json := do
@@ -553,8 +553,8 @@ private def legacyImport (call : Json) : Prog Json := do
   let present := parts.filter fun (_, value) => !isUndef value
   return Json.mkObj (present ++ [("$keys", .arr (present.map (Json.str ·.1)).toArray)])
 
-/-- `ByeolDisk.create`: makes the disk with its root open to every sandbox user, the folder of its
-namespace as label, the limits its maker answers and its files from before Byeol. An answer whose
+/-- `FileSystemDisk.create`: makes the disk with its root open to every sandbox user, the folder of its
+namespace as label, the limits its maker answers and its files from before the file system. An answer whose
 import is not fit to open fails the call. -/
 def create (call : Json) : Prog Json := do
   let ns := Twin.field (Twin.self call) "#namespace"
@@ -599,11 +599,11 @@ def assertNoOldFiles (call : Json) : Prog Json := do
       ((folder.toList.drop 3).take 40).all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
   if (items folders).any (ours <| str ·) then
     let why := if truthy named then "names another bucket" else "is not set to it"
-    return ← refuse (.str s!"FILESYSTEM_BUCKET_NAME holds workspace files from before Byeol, and LEGACY_WORKSPACE_BUCKET {why}")
+    return ← refuse (.str s!"FILESYSTEM_BUCKET_NAME holds workspace files from before the file system, and LEGACY_WORKSPACE_BUCKET {why}")
   Prog.setState "module.noOldFiles" (.bool true)
   return undef
 
-/-- `ByeolDisk.openImport`: before a managed disk's first use in a process, and during the cutover before
+/-- `FileSystemDisk.openImport`: before a managed disk's first use in a process, and during the cutover before
 every use, one that is missing or never listed is made over its old files, by the caller's `make` when
 it has one, and one not fit to open is refused. -/
 def openImport (call : Json) : Prog Json := do
@@ -628,8 +628,8 @@ def openImport (call : Json) : Prog Json := do
     Prog.setState "module.openedDisks" (Json.mkObj [("$set", .arr (opened ++ [id]).toArray)])
   return undef
 
-/-- `listByeolDisks`: the disks on the server whose id starts with `prefix`, or all. -/
-def listByeolDisks (call : Json) : Prog Json := do
+/-- `listFileSystemDisks`: the disks on the server whose id starts with `prefix`, or all. -/
+def listFileSystemDisks (call : Json) : Prog Json := do
   let server := Twin.callArg call 0
   let prefix_ := Twin.callArg call 1
   let byPrefix ← if truthy prefix_ then do pure [s!"prefix={← encode prefix_}"] else pure []
@@ -666,7 +666,7 @@ def isolatedFolder (call : Json) : Prog Json :=
 /-- `isolatedFolders`: the labels of the workspace's isolated disks that have one. -/
 def isolatedFolders (call : Json) : Prog Json := do
   let base := Twin.callArg call 1
-  let listing ← Prog.effect "listByeolDisks" [Twin.callArg call 0, base]
+  let listing ← Prog.effect "listFileSystemDisks" [Twin.callArg call 0, base]
   let labels := field listing "labels"
   let owned ← Prog.effect "workspaceDiskIds" [base, field listing "disks"]
   return toJson ((items owned).filterMap fun id =>
@@ -675,12 +675,12 @@ def isolatedFolders (call : Json) : Prog Json := do
       | .ok (.str label) => if label.isEmpty then none else some (Json.str label)
       | _ => none)
 
-/-- `destroyByeolWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
+/-- `destroyFileSystemWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
 `purge` those already in the trash too, unless `onlyIf`, told how many there are, says no. Answers
 how many are deleted now, the ones in the trash before included. -/
-def destroyByeolWorkspace (call : Json) : Prog Json := do
-  let server ← Prog.effect "byeolServer"
-  let ids ← Prog.effect "listByeolDisks" [server, Twin.callArg call 0]
+def destroyFileSystemWorkspace (call : Json) : Prog Json := do
+  let server ← Prog.effect "fileSystemServer"
+  let ids ← Prog.effect "listFileSystemDisks" [server, Twin.callArg call 0]
   let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
   let live ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, field ids "disks"]
   let trashed ← Prog.effect "workspaceDiskIds"
@@ -689,18 +689,18 @@ def destroyByeolWorkspace (call : Json) : Prog Json := do
     let count := (items live).length + (items trashed).length
     if !truthy (← Prog.effect "options.onlyIf" [toJson count]) then return toJson (0 : Nat)
   for id in items live ++ (if truthy (field options "purge") then items trashed else []) do
-    let _ ← Prog.effect "new ByeolDisk" [server, id]
-    let _ ← Prog.effect "new ByeolDisk(server, id).destroy"
+    let _ ← Prog.effect "new FileSystemDisk" [server, id]
+    let _ ← Prog.effect "new FileSystemDisk(server, id).destroy"
       [Json.mkObj (if isUndef (field options "purge") then [] else [("purge", field options "purge")])]
   return toJson ((items live).length + (items trashed).length)
 
-/-- `ByeolDisk.plainKeys`: whether Byeol holds live keys for a plain disk. -/
+/-- `FileSystemDisk.plainKeys`: whether the file server holds live keys for a plain disk. -/
 def plainKeys (call : Json) : Prog Json := do
   let state ← diskStatus (Twin.self call)
   let keys := field (field state "plain") "credentials"
   return if isUndef keys || keys == .null then .null else keys
 
-/-- `plainCredentials`: one bucket's keys as Byeol's admin API spells them, whichever kind. -/
+/-- `plainCredentials`: one bucket's keys as the file server's admin API spells them, whichever kind. -/
 def plainCredentials (call : Json) : Prog Json := do
   let credentials := Twin.callArg call 0
   let spelled (pairs : List (String × Json)) : Json :=
@@ -722,7 +722,7 @@ def plainCredentials (call : Json) : Prog Json := do
     ("secret_access_key", field credentials "secretAccessKey")] ++
     (if truthy session then [("session_token", session)] else []) ++ expires)
 
-/-- `plainLocation`: the store a plain disk's keys are for, as Byeol's admin API spells it. -/
+/-- `plainLocation`: the store a plain disk's keys are for, as the file server's admin API spells it. -/
 def plainLocation (call : Json) : Prog Json := do
   let store := Twin.callArg call 0
   let scheme := if isUndef (field store "scheme") then "s3" else str (field store "scheme")
@@ -757,18 +757,18 @@ private def hidePrivate (self : Json) (relists : Bool) : Prog Unit := do
   if truthy (← Prog.effect "hidesPrivate" [field answer "plain"]) then return
   let changed ← send self "POST" "/exclude" jsonHeaders
     (some (.str (stringifyIn [("add_patterns", .arr #[.str privateFolders])])))
-  if Byeol.status changed == 404 || Byeol.status changed == 405 then
-    let _ ← Prog.fail (α := Json) (← Prog.effect "byeolTooOldToHide")
-  if Byeol.status changed == 409 then
+  if FileSystem.status changed == 404 || FileSystem.status changed == 405 then
+    let _ ← Prog.fail (α := Json) (← Prog.effect "fileSystemTooOldToHide")
+  if FileSystem.status changed == 409 then
     let _ ← Prog.effect "changed.text"
     let _ ← Prog.fail (α := Json) (← Prog.effect "new ClientError"
       [.str "A private folder of this workspace holds a file its bucket cannot take, so it cannot be kept apart: the operator's log names the file to rename or remove",
        .str "conflict"])
   settledEffect changed "hide private folders"
   if !truthy (← Prog.effect "hidesPrivate" [← Prog.effect "changed.json"]) then
-    let _ ← Prog.fail (α := Json) (← Prog.effect "byeolTooOldToHide")
+    let _ ← Prog.fail (α := Json) (← Prog.effect "fileSystemTooOldToHide")
 
-/-- `ByeolDisk.attachPlain`: fresh keys for a plain disk, named with the store they are for; a
+/-- `FileSystemDisk.attachPlain`: fresh keys for a plain disk, named with the store they are for; a
 missing disk is made with its store only when `create` is not false, and answers false otherwise.
 Before it answers true, the disk leaves every private folder out by name. -/
 def attachPlain (call : Json) : Prog Json := do
@@ -803,7 +803,7 @@ def attachPlain (call : Json) : Prog Json := do
   let _ ← hidden self made (some "plain")
   return .bool true
 
-/-- `ByeolDisk.revoke`: Byeol refuses the disk's tokens issued before `before`; a missing disk has
+/-- `FileSystemDisk.revoke`: the file server refuses the disk's tokens issued before `before`; a missing disk has
 none. -/
 def revoke (call : Json) : Prog Json := do
   let before := Twin.callArg call 0
@@ -815,7 +815,7 @@ def revoke (call : Json) : Prog Json := do
   settledEffect response "revoke tokens"
   return undef
 
-/-- `ByeolDisk.revokeSub`: Byeol refuses the disk's tokens issued to one sandbox; a missing disk has
+/-- `FileSystemDisk.revokeSub`: the file server refuses the disk's tokens issued to one sandbox; a missing disk has
 none. -/
 def revokeSub (call : Json) : Prog Json := do
   let response ← callDisk (Twin.self call) "POST" "/revoke" jsonHeaders
@@ -831,7 +831,7 @@ private def diskId (text : String) : Bool :=
   0 < text.length && text.length ≤ 64 &&
     text.all fun c => ('a' ≤ c && c ≤ 'z') || c.isDigit || c == '-'
 
-/-- `MAX_BODY_BYTES`: Byeol's own cap on one call's body. -/
+/-- `MAX_BODY_BYTES`: the file server's own cap on one call's body. -/
 def maxBodyBytes : Nat := 64 * 1024 * 1024
 
 /-- `METHODS`: what each pass-through route takes. -/
@@ -841,12 +841,12 @@ def passMethods : String → Option (List String)
   | "rename" => some ["POST"]
   | _ => none
 
-/-- `FILE_MODES`: the two modes `ByeolDisk.write` and `chmod` send. -/
+/-- `FILE_MODES`: the two modes `FileSystemDisk.write` and `chmod` send. -/
 def fileModes : List String := ["438", "511"]
 
 /-- `PASSED_HEADERS`, in the order they are copied. -/
 def passedHeaders : List String :=
-  ["accept-ranges", "content-length", "content-range", "content-type", "x-byeol-version"]
+  ["accept-ranges", "content-length", "content-range", "content-type", "x-file-system-version"]
 
 /-- A URL split into its path and its query, without the leading `?`. -/
 private def splitUrl (url : String) : String × String :=
@@ -876,24 +876,24 @@ private def formEncode (text : String) : String :=
 
 /-- `mintedClaims`: a files token signed with the secret now, or the previous one while it rotates. -/
 def mintedClaims (call : Json) : Prog Json := do
-  for name in ["BYEOL_TOKEN_SECRET", "BYEOL_TOKEN_SECRET_PREVIOUS"] do
+  for name in ["FILE_SYSTEM_TOKEN_SECRET", "FILE_SYSTEM_TOKEN_SECRET_PREVIOUS"] do
     let secret ← Prog.effect "optionalEnv" [.str name]
     if truthy secret then
-      let claims ← Prog.effect "verifyByeolToken" [secret, Twin.callArg call 0]
+      let claims ← Prog.effect "verifyFileSystemToken" [secret, Twin.callArg call 0]
       if truthy claims then return claims
   return .null
 
 /-- `BODY_TOO_LARGE`, what a body cut off by `byteCap` rejects its fetch with. -/
 def bodyTooLarge : String := "A file write takes up to 64 MiB per call"
 
-/-- `handleByeolFilesRequest`: a worker's file call reaches Byeol only with a live files token for
+/-- `handleFileSystemFilesRequest`: a worker's file call reaches the file server only with a live files token for
 that disk whose account is active, and a write only with a write token. -/
-def handleByeolFilesRequest (call : Json) : Prog Json := do
+def handleFileSystemFilesRequest (call : Json) : Prog Json := do
   let request := field (Twin.callArg call 0) "$request"
   let method := str (field request "method")
   let (pathname, query) := splitUrl (str (field request "url"))
   let route := match pathname.splitOn "/" with
-    | ["", "v1", "byeol", "v1", "disks", disk, leaf] =>
+    | ["", "v1", "file-system", "v1", "disks", disk, leaf] =>
       if diskId disk then (passMethods leaf).map (disk, leaf, ·) else none
     | _ => none
   let some (disk, leaf, methods) := route
@@ -948,7 +948,7 @@ def handleByeolFilesRequest (call : Json) : Prog Json := do
     flag "append" append ++ flag "create" create ++ flag "recursive" recursive ++
     (match limit with | some v => [s!"limit={formEncode v}"] | none => []) ++
     (match cursor with | some v => [s!"cursor={formEncode v}"] | none => [])
-  let server ← Prog.effect "byeolServer"
+  let server ← Prog.effect "fileSystemServer"
   if method == "HEAD" then return ← Prog.unsupported "a HEAD answer's body"
   let passed := [("Authorization", Json.str s!"Bearer {str (field server "bearer")}")] ++
     ((headerValue "range").map (fun v => [("Range", Json.str v)])).getD [] ++
@@ -979,42 +979,42 @@ def handleByeolFilesRequest (call : Json) : Prog Json := do
 def twins : List Spec.Twin :=
   [Twin.traced (model "encode") encodeTwin,
    Twin.traced (model "workspaceDiskIds") workspaceDiskIds,
-   Twin.traced (model "byeolServer") byeolServer,
-   Twin.traced (model "byeolDiskId") byeolDiskId,
-   Twin.traced (model "byeolDisk") byeolDisk,
+   Twin.traced (model "fileSystemServer") fileSystemServer,
+   Twin.traced (model "fileSystemDiskId") fileSystemDiskId,
+   Twin.traced (model "fileSystemDisk") fileSystemDisk,
    Twin.traced (model "reach") reach,
    Twin.traced (model "settled") settled,
-   Twin.traced (model "ByeolDisk.destroy") destroy,
-   Twin.traced (model "ByeolDisk.entries") entries,
-   Twin.traced (model "ByeolDisk.list") list,
+   Twin.traced (model "FileSystemDisk.destroy") destroy,
+   Twin.traced (model "FileSystemDisk.entries") entries,
+   Twin.traced (model "FileSystemDisk.list") list,
    Twin.traced (model "listedFile") listedFile,
-   Twin.traced (model "ByeolDisk.open") openFile,
-   Twin.traced (model "ByeolDisk.read") read,
-   Twin.traced (model "ByeolDisk.readVersioned") readVersioned,
-   Twin.traced (model "ByeolDisk.unlink") unlink,
-   Twin.traced (model "ByeolDisk.remove") remove,
-   Twin.traced (model "ByeolDisk.append") append,
-   Twin.traced (model "ByeolDisk.chmod") chmod,
+   Twin.traced (model "FileSystemDisk.open") openFile,
+   Twin.traced (model "FileSystemDisk.read") read,
+   Twin.traced (model "FileSystemDisk.readVersioned") readVersioned,
+   Twin.traced (model "FileSystemDisk.unlink") unlink,
+   Twin.traced (model "FileSystemDisk.remove") remove,
+   Twin.traced (model "FileSystemDisk.append") append,
+   Twin.traced (model "FileSystemDisk.chmod") chmod,
    Twin.traced (model "workspaceDiskBase") workspaceDiskBase,
    Twin.traced (model "orphanWorkspaceDisks") orphanWorkspaceDisks,
-   Twin.traced (model "ByeolDisk.size") size,
-   Twin.traced (model "ByeolDisk.write") write,
-   Twin.traced (model "ByeolDisk.create") create,
-   Twin.traced (model "ByeolDisk.refuseUnreadImport") refuseUnreadImport,
-   Twin.traced (model "listByeolDisks") listByeolDisks,
-   Twin.traced (model "destroyByeolWorkspace") destroyByeolWorkspace,
-   Twin.traced (model "ByeolDisk.plainKeys") plainKeys,
+   Twin.traced (model "FileSystemDisk.size") size,
+   Twin.traced (model "FileSystemDisk.write") write,
+   Twin.traced (model "FileSystemDisk.create") create,
+   Twin.traced (model "FileSystemDisk.refuseUnreadImport") refuseUnreadImport,
+   Twin.traced (model "listFileSystemDisks") listFileSystemDisks,
+   Twin.traced (model "destroyFileSystemWorkspace") destroyFileSystemWorkspace,
+   Twin.traced (model "FileSystemDisk.plainKeys") plainKeys,
    Twin.traced (model "plainCredentials") plainCredentials,
    Twin.traced (model "plainLocation") plainLocation,
-   Twin.traced (model "ByeolDisk.attachPlain") attachPlain,
-   Twin.traced (model "ByeolDisk.revoke") revoke,
-   Twin.traced (model "ByeolDisk.revokeSub") revokeSub,
+   Twin.traced (model "FileSystemDisk.attachPlain") attachPlain,
+   Twin.traced (model "FileSystemDisk.revoke") revoke,
+   Twin.traced (model "FileSystemDisk.revokeSub") revokeSub,
    Twin.traced (model "assertNoOldFiles") assertNoOldFiles,
-   Twin.traced (model "ByeolDisk.openImport") openImport,
+   Twin.traced (model "FileSystemDisk.openImport") openImport,
    Twin.traced (model "hidesPrivate") hidesPrivate,
    Twin.traced (model "isolatedFolder") isolatedFolder,
    Twin.traced (model "isolatedFolders") isolatedFolders,
-   Twin.traced "apps/core/src/byeol-files.ts#mintedClaims" mintedClaims,
-   Twin.traced "apps/core/src/byeol-files.ts#handleByeolFilesRequest" handleByeolFilesRequest]
+   Twin.traced "apps/core/src/file-system-files.ts#mintedClaims" mintedClaims,
+   Twin.traced "apps/core/src/file-system-files.ts#handleFileSystemFilesRequest" handleFileSystemFilesRequest]
 
-end Spec.Sandbox.Byeol
+end Spec.Sandbox.FileSystem

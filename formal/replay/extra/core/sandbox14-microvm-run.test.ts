@@ -1,4 +1,4 @@
-import { sessionStdout } from "../../../../apps/core/tests/helpers/byeol.ts";
+import { sessionStdout } from "../../../../apps/core/tests/helpers/file-system.ts";
 import {
   afterAll,
   afterEach,
@@ -17,7 +17,7 @@ import {
   RunMicrovmCommand,
   TerminateMicrovmCommand,
 } from "../../../../apps/core/node_modules/@aws-sdk/client-lambda-microvms";
-import * as byeolMount from "../../../../apps/core/src/harness/sandbox/byeol-mount.ts";
+import * as fileSystemMount from "../../../../apps/core/src/harness/sandbox/file-system-mount.ts";
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
 import { MicrovmSandboxExecutor } from "../../../../apps/core/src/harness/sandbox/microvm-executor.ts";
 import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
@@ -171,7 +171,7 @@ function stores(external: string | null): void {
   spyOn(sandboxInstances, "removeSandboxInstance").mockResolvedValue(
     undefined as never,
   );
-  spyOn(byeolMount, "byeolMountTarget").mockResolvedValue({
+  spyOn(fileSystemMount, "fileSystemMountTarget").mockResolvedValue({
     server: "127.0.0.1:7001",
     tls: false,
     disk: "fs-disk",

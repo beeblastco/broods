@@ -1,6 +1,6 @@
-import { sessionStdout } from "./helpers/byeol.ts";
+import { sessionStdout } from "./helpers/file-system.ts";
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { oweNotice } from "../src/harness/sandbox/byeol-session.ts";
+import { oweNotice } from "../src/harness/sandbox/file-system-session.ts";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
 import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
@@ -30,7 +30,7 @@ import { workspaceNamespace } from "../src/shared/workspaces.ts";
 import { verifyTerminalToken } from "../../cloudflare-sandbox/src/terminal-token.ts";
 
 const ACCOUNT_ID = "acct_test";
-const BYEOL_URL = "https://byeol.example.com";
+const FILE_SYSTEM_URL = "https://file-system.example.com";
 const AUTH = { authorization: "Bearer bask_test" };
 const ORIGINAL_SERVICE_AUTH_SECRET = process.env.SERVICE_AUTH_SECRET;
 const ORIGINAL_ADMIN_ACCOUNT_SECRET = process.env.ADMIN_ACCOUNT_SECRET;
@@ -52,12 +52,13 @@ let ptyTokenAuthorizations: string[] = [];
 let ptyTokenRedirects: RequestInit["redirect"][] = [];
 
 let fileServerDown = false;
-process.env.BYEOL_URL = BYEOL_URL;
-process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
+process.env.FILE_SYSTEM_URL = FILE_SYSTEM_URL;
+process.env.FILE_SYSTEM_ADMIN_SECRET =
+  "admin-secret-0123456789abcdef0123456789";
 let fetchCalls: FetchCall[] = [];
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
-    if (String(url).startsWith(BYEOL_URL)) {
+    if (String(url).startsWith(FILE_SYSTEM_URL)) {
       if (fileServerDown)
         throw new TypeError(`Unable to connect to ${String(url)}`);
 
@@ -551,7 +552,7 @@ describe("account-manage sandbox endpoints", () => {
         ?.body,
     ).toMatchObject({
       // Reserved for a workspace, so nothing runs beside it.
-      cmd: expect.stringMatching(/byeol session exec .*exit 7/),
+      cmd: expect.stringMatching(/file-system session exec .*exit 7/),
     });
   });
 
@@ -636,7 +637,7 @@ describe("account-manage sandbox endpoints", () => {
 
     expect(response.status).toBe(503);
     expect(body).toContain("the file server is down or cannot be reached");
-    expect(body).not.toContain("byeol.example.com");
+    expect(body).not.toContain("file-system.example.com");
     expect(fetchCalls.some((call) => call.path.endsWith("/exec"))).toBe(false);
 
     // A sandbox made for no workspace needs no file server.

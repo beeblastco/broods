@@ -162,10 +162,10 @@ describe("createRoute", () => {
 
           return new Response("account");
         },
-        handleByeolFilesRequest: async (request) => {
-          calls.push(`byeol ${await request.text()}`);
+        handleFileSystemFilesRequest: async (request) => {
+          calls.push(`file-system ${await request.text()}`);
 
-          return new Response("byeol");
+          return new Response("file-system");
         },
         handleMediaRequest: async () => {
           calls.push("media");
@@ -189,7 +189,7 @@ describe("createRoute", () => {
           return new Response("harness");
         },
         readiness: async () => ({ convex: "ok" }),
-        routesToByeolFiles: () => false,
+        routesToFileSystemFiles: () => false,
         routesToMedia: () => false,
         routesToMountTokens: () => false,
         routesToWorkspaceFiles: () => false,
@@ -225,18 +225,18 @@ describe("createRoute", () => {
     expect(calls).toEqual([]);
   });
 
-  it("hands a Byeol file call its unread body", async () => {
-    const { route, calls } = routeWith({ routesToByeolFiles: () => true });
+  it("hands a file server call its unread body", async () => {
+    const { route, calls } = routeWith({ routesToFileSystemFiles: () => true });
 
     await route(
-      new Request("http://core/v1/byeol/v1/disks/d/file?path=a", {
+      new Request("http://core/v1/file-system/v1/disks/d/file?path=a", {
         method: "PUT",
         body: "bytes",
       }),
       undefined,
     );
 
-    expect(calls).toEqual(["byeol bytes"]);
+    expect(calls).toEqual(["file-system bytes"]);
   });
 
   it("hands a workspace file call its unread body, and refuses a buffered body past 10 MiB", async () => {

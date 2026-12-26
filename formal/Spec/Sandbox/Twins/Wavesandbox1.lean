@@ -69,16 +69,16 @@ private def readHarnessStream (_call : Json) : Prog Json := do
   | .ok value => pure value
   | .error err => .fail err
 
-/-- `workdirNetwork`: a workspace sandbox also reaches the Byeol host it mounts from. -/
+/-- `workdirNetwork`: a workspace sandbox also reaches the file server host it mounts from. -/
 private def workdirNetwork (call : Json) : Prog Json := do
   let n := Twin.callArg call 0
   if nullish n then return Twin.undefinedJson
   let mode := text (get n "mode")
   if mode == "allow-all" then return Json.mkObj [("egress", toJson "default")]
   let listed := if mode == "deny-all" then Json.mkObj [] else n
-  let byeol ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "byeolMountHost" []
+  let fileSystem ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "fileSystemMountHost" []
     else pure none
-  let (names, cidrs) ← Tools.byeolAllow byeol
+  let (names, cidrs) ← Tools.fileSystemAllow fileSystem
   let allow := (items (get listed "allowDomains") ++ names).map (fun v =>
     Json.mkObj [("type", toJson "domain"), ("value", v)]) ++ items (get listed "allowCidrs") ++ cidrs
   return if allow.isEmpty then Json.mkObj [("egress", toJson "none")]
@@ -244,18 +244,18 @@ private def isExecResponse (args : Json) : Json :=
     | .bool _, "boolean" | .str _, "string" | .num _, "number" => true
     | _, _ => false)
 
-/-- `daytonaNetworkPolicy`: CIDRs only, so a workspace sandbox adds the Byeol host's addresses. -/
+/-- `daytonaNetworkPolicy`: CIDRs only, so a workspace sandbox adds the file server host's addresses. -/
 private def daytonaNetworkPolicy (call : Json) : Prog Json := do
   let network := get (Twin.callArg call 0) "network"
   let mode := if nullish network then toJson "deny-all" else get network "mode"
   if mode == toJson "allow-all" then return Json.mkObj [("blockAll", toJson false)]
-  let byeolCidrs ← if truthy (Twin.callArg call 1) then
-      items <$> Prog.effect "byeolMountCidrs" []
+  let fileSystemCidrs ← if truthy (Twin.callArg call 1) then
+      items <$> Prog.effect "fileSystemMountCidrs" []
     else pure []
   if mode == toJson "deny-all" then
     return Json.mkObj ([("blockAll", toJson true)] ++
-      if byeolCidrs.isEmpty then [] else [("allowCidrs", toJson byeolCidrs)])
-  let cidrs := items (get network "allowCidrs") ++ byeolCidrs
+      if fileSystemCidrs.isEmpty then [] else [("allowCidrs", toJson fileSystemCidrs)])
+  let cidrs := items (get network "allowCidrs") ++ fileSystemCidrs
   return Json.mkObj ([("blockAll", toJson true)] ++
     if cidrs.isEmpty then [] else [("allowCidrs", toJson cidrs)])
 

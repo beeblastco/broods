@@ -57,7 +57,7 @@ type BufferedBody =
 // Injected, not imported: a static harness import drags the whole runtime into this file.
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
-  handleByeolFilesRequest: (request: Request) => Promise<Response>;
+  handleFileSystemFilesRequest: (request: Request) => Promise<Response>;
   handleWorkspaceFilesRequest: (request: Request) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
   handleMountTokensRequest: (
@@ -69,7 +69,7 @@ export interface CoreRouteHandlers {
     ctx: RequestContext,
   ) => Promise<Response>;
   readiness: () => Promise<Checks>;
-  routesToByeolFiles: (pathname: string) => boolean;
+  routesToFileSystemFiles: (pathname: string) => boolean;
   routesToWorkspaceFiles: (pathname: string) => boolean;
   routesToMedia: (method: string, pathname: string) => boolean;
   routesToMountTokens: (pathname: string) => boolean;
@@ -95,16 +95,16 @@ export function createRoute(
     }
 
     // Before the body is read as text: a file upload is bytes, streamed through.
-    if (handlers.routesToByeolFiles(url.pathname)) {
+    if (handlers.routesToFileSystemFiles(url.pathname)) {
       const response = await handlers
-        .handleByeolFilesRequest(request)
+        .handleFileSystemFilesRequest(request)
         .catch((err: unknown): Response => {
-          logError("Byeol file call failed", {
+          logError("File server call failed", {
             path: url.pathname,
             error: toErrorMessage(err),
           });
 
-          return errorResponse(502, "Byeol file call failed");
+          return errorResponse(502, "File server call failed");
         });
 
       return withRequestId(
@@ -274,8 +274,8 @@ if (import.meta.main) {
   );
   const { handler: accountHandler } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
-  const { handleByeolFilesRequest, routesToByeolFiles } =
-    await import("./byeol-files.ts");
+  const { handleFileSystemFilesRequest, routesToFileSystemFiles } =
+    await import("./file-system-files.ts");
   const { handleWorkspaceFilesRequest, routesToWorkspaceFiles } =
     await import("./workspace-files.ts");
   const { handleMountTokensRequest, routesToMountTokens } =
@@ -315,13 +315,13 @@ if (import.meta.main) {
   const route = createRoute(
     {
       accountHandler: accountHandler,
-      handleByeolFilesRequest: handleByeolFilesRequest,
+      handleFileSystemFilesRequest: handleFileSystemFilesRequest,
       handleMediaRequest: handleMediaRequest,
       handleMountTokensRequest: handleMountTokensRequest,
       handleWorkspaceFilesRequest: handleWorkspaceFilesRequest,
       harnessHandler: harnessHandler,
       readiness: coreReadiness,
-      routesToByeolFiles: routesToByeolFiles,
+      routesToFileSystemFiles: routesToFileSystemFiles,
       routesToMedia: routesToMedia,
       routesToMountTokens: routesToMountTokens,
       routesToWorkspaceFiles: routesToWorkspaceFiles,
@@ -333,7 +333,8 @@ if (import.meta.main) {
     port: positiveIntegerEnv("PORT", 3000),
     hostname: optionalEnv("HOSTNAME") ?? "0.0.0.0",
     idleTimeout: 255,
-    // Byeol's cap for the streamed file routes; buffered routes stop at MAX_BUFFERED_BODY_BYTES.
+    // The file server's cap for the streamed file routes; buffered routes stop at
+    // MAX_BUFFERED_BODY_BYTES.
     maxRequestBodySize: 64 * 1024 * 1024 + 1024,
     fetch: (request, bunServer) =>
       isMachineUpgrade(request)

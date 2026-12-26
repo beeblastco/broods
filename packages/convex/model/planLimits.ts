@@ -2,7 +2,7 @@ import type { Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import type { planValidator } from "../schema";
-import type { ByeolDiskLimits } from "./byeol";
+import type { FileSystemDiskLimits } from "./file-system";
 
 export const BUDGET_EXHAUSTED = "budget_exhausted";
 
@@ -81,7 +81,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
  */
 export function workspaceDiskCaps(
   status: { enforced: boolean; plan: Plan } | null | undefined,
-): ByeolDiskLimits | undefined {
+): FileSystemDiskLimits | undefined {
   const bytes = status?.enforced
     ? PLAN_LIMITS[status.plan].caps.storageGb * 1_000_000_000
     : positiveInteger(process.env.WORKSPACE_MAX_BYTES);

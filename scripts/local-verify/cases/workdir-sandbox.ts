@@ -22,15 +22,18 @@ import { adminClient } from "./workspace-sharing.ts";
 type Verb = "exec" | "snapshot" | "suspend" | "resume" | "terminate";
 
 // A persistent sandbox from its first command to its release, with and without a workspace, through
-// every way in. The scripts and `byeol` run for real; only the machine and the model are stand-ins.
+// every way in. The scripts and `file-system` run for real; only the machine and the model are
+// stand-ins.
 export async function workdirSandbox(context: VerifyContext): Promise<void> {
-  const host = startFakeWorkdir(context.workdirPort, context.byeol.bin, () =>
-    mountsUnder(host.root),
+  const host = startFakeWorkdir(
+    context.workdirPort,
+    context.fileSystem.bin,
+    () => mountsUnder(host.root),
   );
   try {
     await withoutWorkspace(context, host);
     await withWorkspace(context, host);
-    await withoutByeol(context, host);
+    await withoutFileSystem(context, host);
   } finally {
     host.stop();
   }
@@ -109,7 +112,7 @@ async function withWorkspace(
     configScopedKey(folder, sandbox.sandboxId),
   );
   const saved = (path: string): Promise<string | null> =>
-    adminClient(context.byeol).read(folder, path);
+    adminClient(context.fileSystem).read(folder, path);
   await bash(context, agentId, { command: "echo from-the-agent > a.txt" });
   await bash(context, agentId, {
     command: "echo from-a-job > job.txt",
@@ -191,7 +194,7 @@ async function withWorkspace(
 }
 
 // The mount fails, so nothing of the workspace is in the sandbox: a release deletes it.
-async function withoutByeol(
+async function withoutFileSystem(
   context: VerifyContext,
   host: FakeWorkdir,
 ): Promise<void> {
@@ -221,14 +224,14 @@ async function withoutByeol(
       sandbox.sandboxId,
     ),
   );
-  host.withoutByeol = true;
+  host.withoutFileSystem = true;
   await bash(context, agentId, { command: "echo never > never.txt" });
   const before = states(host).at(-1);
   const captured = await act("snapshot", { name: `${name}-snap` });
   const ended = await act("terminate");
-  host.withoutByeol = false;
+  host.withoutFileSystem = false;
   assertStep(
-    "a workspace's sandbox whose image has no byeol is captured and really deleted, not forgotten",
+    "a workspace's sandbox whose image has no file-system is captured and really deleted, not forgotten",
     before === "running" &&
       captured.startsWith("200") &&
       ended.startsWith("200") &&

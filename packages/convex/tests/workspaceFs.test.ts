@@ -8,24 +8,27 @@ import {
   renameWorkspacePath,
   uploadWorkspaceFile,
 } from "../model/workspaceFs";
-import { byeolDiskId } from "../model/byeol";
+import { fileSystemDiskId } from "../model/file-system";
 import { workspaceNamespace } from "../model/workspaceRules";
 import {
-  fakeByeolServer,
-  type FakeByeolServer,
-} from "../../../apps/core/tests/helpers/fake-byeol";
+  fakeFileSystemServer,
+  type FakeFileSystemServer,
+} from "../../../apps/core/tests/helpers/fake-file-system";
 
-const BYEOL_URL = "http://byeol.test";
+const FILE_SYSTEM_URL = "http://file-system.test";
 const REF = { accountId: "account_a", workspaceId: "workspace_a" };
 
-let byeol: FakeByeolServer;
+let fileSystem: FakeFileSystemServer;
 
 beforeEach(() => {
-  byeol = fakeByeolServer();
-  vi.stubEnv("BYEOL_URL", BYEOL_URL);
-  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  fileSystem = fakeFileSystemServer();
+  vi.stubEnv("FILE_SYSTEM_URL", FILE_SYSTEM_URL);
+  vi.stubEnv(
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "admin-secret-0123456789abcdef0123456789",
+  );
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
-    byeol.handle(new Request(url, init)),
+    fileSystem.handle(new Request(url, init)),
   );
 });
 
@@ -42,7 +45,7 @@ test("an upload makes the workspace's disk and lists, reads and renames there", 
   });
   await renameWorkspacePath(REF, "notes.md", "moved.md");
 
-  expect([...(byeol.disks.get(disk)?.keys() ?? [])]).toEqual(["moved.md"]);
+  expect([...(fileSystem.disks.get(disk)?.keys() ?? [])]).toEqual(["moved.md"]);
   expect(await readWorkspaceFile(REF, "moved.md")).toBe("# Notes");
   expect(await listWorkspaceFiles(REF)).toMatchObject([
     { path: "moved.md", name: "moved.md", isFolder: false, sizeBytes: 7 },
@@ -51,7 +54,10 @@ test("an upload makes the workspace's disk and lists, reads and renames there", 
 
 test("a missing file is a client error, and one over the limit is refused unread", async () => {
   const disk = await workspaceNamespace("account_a", "workspace_a");
-  byeol.disks.set(disk, new Map([["big.log", new Uint8Array(512 * 1024 + 1)]]));
+  fileSystem.disks.set(
+    disk,
+    new Map([["big.log", new Uint8Array(512 * 1024 + 1)]]),
+  );
 
   await expect(readWorkspaceFile(REF, "gone.txt")).rejects.toThrow(
     "Workspace file not found",
@@ -59,18 +65,18 @@ test("a missing file is a client error, and one over the limit is refused unread
   await expect(readWorkspaceFile(REF, "big.log")).rejects.toThrow(
     "cannot be previewed",
   );
-  expect(byeol.requests).not.toContain(`GET /v1/disks/${disk}/file`);
+  expect(fileSystem.requests).not.toContain(`GET /v1/disks/${disk}/file`);
 });
 
 test("purge deletes the workspace's disk and its isolated disks, never a neighbour's", async () => {
   const disk = await workspaceNamespace("account_a", "workspace_a");
   const neighbour = await workspaceNamespace("account_a", "workspace_b");
   for (const id of [disk, `${disk}-0123456789abcdef0123`, neighbour])
-    byeol.disks.set(id, new Map());
+    fileSystem.disks.set(id, new Map());
 
   expect(await purgeWorkspaceFilesystem(REF)).toBe(2);
-  expect([...byeol.disks.keys()]).toEqual([neighbour]);
-  expect([...byeol.trash.keys()]).toEqual([
+  expect([...fileSystem.disks.keys()]).toEqual([neighbour]);
+  expect([...fileSystem.trash.keys()]).toEqual([
     disk,
     `${disk}-0123456789abcdef0123`,
   ]);
@@ -78,10 +84,10 @@ test("purge deletes the workspace's disk and its isolated disks, never a neighbo
 
 test("an explicit purge deletes the disks now", async () => {
   const disk = await workspaceNamespace("account_a", "workspace_a");
-  byeol.disks.set(disk, new Map());
+  fileSystem.disks.set(disk, new Map());
 
   expect(await purgeWorkspaceFilesystem(REF, { purge: true })).toBe(1);
-  expect(byeol.disks.size + byeol.trash.size).toBe(0);
+  expect(fileSystem.disks.size + fileSystem.trash.size).toBe(0);
 });
 
 test("an own-bucket workspace is a plain disk made with the keys minted for its prefix", async () => {
@@ -116,7 +122,7 @@ test("an own-bucket workspace is a plain disk made with the keys minted for its 
     },
   });
 
-  expect(byeol.plain.get(disk)).toEqual({
+  expect(fileSystem.plain.get(disk)).toEqual({
     plain: {
       store: "s3://customer-bucket/agents",
       region: "eu-west-1",
@@ -131,7 +137,7 @@ test("an own-bucket workspace is a plain disk made with the keys minted for its 
   });
 });
 
-test("a 502 on a plain disk sends its keys again once, as after a Byeol restart, and retries", async () => {
+test("a 502 on a plain disk sends its keys again once, as after a file server restart, and retries", async () => {
   const disk = await workspaceNamespace("account_a", "workspace_a");
   const ref = {
     ...REF,
@@ -151,9 +157,9 @@ test("a 502 on a plain disk sends its keys again once, as after a Byeol restart,
     },
   };
   await listWorkspaceFiles(ref);
-  byeol.requests.length = 0;
+  fileSystem.requests.length = 0;
   let failed = false;
-  byeol.before = (_method, path): Response | undefined => {
+  fileSystem.before = (_method, path): Response | undefined => {
     if (failed || !path.startsWith(`/v1/disks/${disk}/files`)) return undefined;
     failed = true;
 
@@ -162,7 +168,9 @@ test("a 502 on a plain disk sends its keys again once, as after a Byeol restart,
 
   expect(await listWorkspaceFiles(ref)).toEqual([]);
   // Next to it, the isolated folders the listing adds.
-  expect(byeol.requests.filter((call) => call !== "GET /v1/disks")).toEqual([
+  expect(
+    fileSystem.requests.filter((call) => call !== "GET /v1/disks"),
+  ).toEqual([
     `PUT /v1/disks/${disk}/credentials`,
     `GET /v1/disks/${disk}`,
     `GET /v1/disks/${disk}/files`,
@@ -175,16 +183,16 @@ test("a 502 on a plain disk sends its keys again once, as after a Byeol restart,
 test("an isolated agent's disk lists as a folder at its old path, and reads and writes there go to it", async () => {
   const base = await workspaceNamespace(REF.accountId, REF.workspaceId);
   const folder = `agent/fs-${"a".repeat(40)}`;
-  const isolated = await byeolDiskId(`${base}/${folder}`);
-  byeol.disks.set(
+  const isolated = await fileSystemDiskId(`${base}/${folder}`);
+  fileSystem.disks.set(
     base,
     new Map([["shared.txt", new TextEncoder().encode("s")]]),
   );
-  byeol.disks.set(
+  fileSystem.disks.set(
     isolated,
     new Map([["notes.txt", new TextEncoder().encode("mine")]]),
   );
-  byeol.settings.set(isolated, {
+  fileSystem.settings.set(isolated, {
     label: `${folder}/`,
     snapshots: new Map(),
     revokedSubs: [],
@@ -207,11 +215,11 @@ test("an isolated agent's disk lists as a folder at its old path, and reads and 
   ]);
   expect(read).toBe("mine");
   expect(
-    new TextDecoder().decode(byeol.disks.get(isolated)?.get("new.txt")),
+    new TextDecoder().decode(fileSystem.disks.get(isolated)?.get("new.txt")),
   ).toBe("added");
-  expect(byeol.disks.get(base)?.has(`${folder}/new.txt`)).toBe(false);
+  expect(fileSystem.disks.get(base)?.has(`${folder}/new.txt`)).toBe(false);
   // Named only, its files stay unlisted and its disk unasked, until a caller opens the folder.
-  byeol.requests.length = 0;
+  fileSystem.requests.length = 0;
   const closed = await listWorkspaceFiles(REF, { isolated: [] });
   expect(closed).toEqual([
     expect.objectContaining({ path: "shared.txt" }),
@@ -223,7 +231,9 @@ test("an isolated agent's disk lists as a folder at its old path, and reads and 
       isolated: true,
     },
   ]);
-  expect(byeol.requests.some((call) => call.includes(isolated))).toBe(false);
+  expect(fileSystem.requests.some((call) => call.includes(isolated))).toBe(
+    false,
+  );
   expect(await listWorkspaceFiles(REF, { isolated: [folder] })).toHaveLength(5);
   // A write before that disk exists would sit in the shared one and vanish behind it later.
   await expect(
@@ -232,20 +242,20 @@ test("an isolated agent's disk lists as a folder at its old path, and reads and 
       contentBase64: btoa("x"),
     }),
   ).rejects.toThrow("does not exist yet");
-  expect([...byeol.disks.get(base)!.keys()]).toEqual(["shared.txt"]);
+  expect([...fileSystem.disks.get(base)!.keys()]).toEqual(["shared.txt"]);
 });
 
 test("a listing opens only the isolated disks under its prefix, eight at a time", async () => {
   const base = await workspaceNamespace(REF.accountId, REF.workspaceId);
-  byeol.disks.set(base, new Map());
+  fileSystem.disks.set(base, new Map());
   const folders = Array.from(
     { length: 20 },
     (_, index) => `users/fs-${String(index).padStart(40, "0")}`,
   );
   for (const folder of folders) {
-    const id = await byeolDiskId(`${base}/${folder}`);
-    byeol.disks.set(id, new Map([["a.txt", new Uint8Array(1)]]));
-    byeol.settings.set(id, {
+    const id = await fileSystemDiskId(`${base}/${folder}`);
+    fileSystem.disks.set(id, new Map([["a.txt", new Uint8Array(1)]]));
+    fileSystem.settings.set(id, {
       label: `${folder}/`,
       snapshots: new Map(),
       revokedSubs: [],
@@ -253,7 +263,7 @@ test("a listing opens only the isolated disks under its prefix, eight at a time"
   }
   let open = 0;
   let most = 0;
-  byeol.before = async (_method, path): Promise<undefined> => {
+  fileSystem.before = async (_method, path): Promise<undefined> => {
     if (!path.includes("/files?") || path.includes(`${base}/`)) return;
     most = Math.max(most, ++open);
     // Long enough for a slow machine to start the other seven.
@@ -261,10 +271,10 @@ test("a listing opens only the isolated disks under its prefix, eight at a time"
     open--;
   };
   const opened = async (options: ListOptions): Promise<number> => {
-    byeol.requests.length = 0;
+    fileSystem.requests.length = 0;
     await listWorkspaceFiles(REF, options);
 
-    return byeol.requests.filter(
+    return fileSystem.requests.filter(
       (call) => call.endsWith("/files") && !call.includes(`${base}/`),
     ).length;
   };
@@ -277,23 +287,29 @@ test("a listing opens only the isolated disks under its prefix, eight at a time"
   expect(await opened({ prefix: "docs/" })).toBe(0);
 });
 
-test("a listing asks Byeol for its prefix only, and for one level when shallow", async () => {
+test("a listing asks the file server for its prefix only, and for one level when shallow", async () => {
   const base = await workspaceNamespace(REF.accountId, REF.workspaceId);
   const folder = `agent/fs-${"a".repeat(40)}`;
-  const isolated = await byeolDiskId(`${base}/${folder}`);
+  const isolated = await fileSystemDiskId(`${base}/${folder}`);
   const files = (paths: string[]): Map<string, Uint8Array<ArrayBuffer>> =>
     new Map(paths.map((path) => [path, new Uint8Array(1)]));
-  byeol.disks.set(base, files(["docs/a.txt", "docs/old/b.txt", "top.txt"]));
-  byeol.disks.set(isolated, files(["mine/c.txt", "mine/deep/d.txt", "e.txt"]));
-  byeol.settings.set(isolated, {
+  fileSystem.disks.set(
+    base,
+    files(["docs/a.txt", "docs/old/b.txt", "top.txt"]),
+  );
+  fileSystem.disks.set(
+    isolated,
+    files(["mine/c.txt", "mine/deep/d.txt", "e.txt"]),
+  );
+  fileSystem.settings.set(isolated, {
     label: `${folder}/`,
     snapshots: new Map(),
     revokedSubs: [],
   });
   const asked: string[] = [];
-  byeol.before = (_method, path): undefined => {
+  fileSystem.before = (_method, path): undefined => {
     if (!path.includes("/files?")) return;
-    const url = new URL(path, "http://byeol.test");
+    const url = new URL(path, "http://file-system.test");
     asked.push(
       `${url.pathname.includes(isolated) ? "isolated" : "shared"} ${url.searchParams.get("path")}${url.searchParams.has("recursive") ? " all" : ""}`,
     );
@@ -333,7 +349,7 @@ test("a listing asks Byeol for its prefix only, and for one level when shallow",
 
 test("a folder of many files lists and deletes in one call each", async () => {
   const disk = await workspaceNamespace(REF.accountId, REF.workspaceId);
-  byeol.disks.set(
+  fileSystem.disks.set(
     disk,
     new Map(
       ["a/1.txt", "a/b/2.txt", "a/b/c/3.txt", "keep.txt"].map((path) => [
@@ -352,9 +368,9 @@ test("a folder of many files lists and deletes in one call each", async () => {
     "a/b/c/3.txt",
     "keep.txt",
   ]);
-  byeol.requests.length = 0;
-  // Entries, as Byeol counts them: three files and three folders, with no listing first.
+  fileSystem.requests.length = 0;
+  // Entries, as the file server counts them: three files and three folders, with no listing first.
   expect(await deleteWorkspacePath(REF, "a")).toBe(6);
-  expect([...byeol.disks.get(disk)!.keys()]).toEqual(["keep.txt"]);
-  expect(byeol.requests).toHaveLength(1);
+  expect([...fileSystem.disks.get(disk)!.keys()]).toEqual(["keep.txt"]);
+  expect(fileSystem.requests).toHaveLength(1);
 });

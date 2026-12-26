@@ -20,8 +20,12 @@ import {
   tellNotice,
   withOwed,
   WRITES_LOST_EXIT,
-} from "../src/harness/sandbox/byeol-session.ts";
-import { inMount, runWithoutByeol, sessionStdout } from "./helpers/byeol.ts";
+} from "../src/harness/sandbox/file-system-session.ts";
+import {
+  inMount,
+  runWithoutFileSystem,
+  sessionStdout,
+} from "./helpers/file-system.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
 import type { SandboxSnapshotRecord } from "../src/shared/convex/sandbox-snapshots.ts";
 import type { SandboxRunResult } from "../src/harness/sandbox/types.ts";
@@ -36,8 +40,8 @@ interface FetchCall {
 }
 
 let fetchCalls: FetchCall[] = [];
-let byeolCalls: string[] = [];
-const BYEOL_URL = "http://byeol.test:7002";
+let fileSystemCalls: string[] = [];
+const FILE_SYSTEM_URL = "http://file-system.test:7002";
 let reconnectState = "running";
 let execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
 let createRefusal: number | null = null;
@@ -110,13 +114,13 @@ function jsonResponse(payload: unknown, status = 200): Response {
   } as unknown as Response;
 }
 
-let imageHasNoByeol = false;
+let imageHasNoFileSystem = false;
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
     const full = String(url);
-    if (full.startsWith(BYEOL_URL)) {
-      byeolCalls.push(
-        `${init?.method ?? "GET"} ${full.slice(BYEOL_URL.length)}`,
+    if (full.startsWith(FILE_SYSTEM_URL)) {
+      fileSystemCalls.push(
+        `${init?.method ?? "GET"} ${full.slice(FILE_SYSTEM_URL.length)}`,
       );
 
       return Response.json({});
@@ -157,18 +161,18 @@ const fetchMock = mock(
         );
       }
       const script = String(body?.cmd);
-      if (script.includes("byeol session up "))
+      if (script.includes("file-system session up "))
         return jsonResponse({
           exit_code: mountExitCode,
           stdout: sessionStdout(script, mountAnswer),
           stderr: "",
         });
-      if (imageHasNoByeol && script.includes("byeol session ")) {
-        const { exitCode, ...output } = runWithoutByeol(script);
+      if (imageHasNoFileSystem && script.includes("file-system session ")) {
+        const { exitCode, ...output } = runWithoutFileSystem(script);
 
         return jsonResponse({ exit_code: exitCode, ...output });
       }
-      if (/byeol session (down|flush) /.test(script))
+      if (/file-system session (down|flush) /.test(script))
         return jsonResponse({
           exit_code: drainExitCode,
           stdout: sessionStdout(script, { error: drainError }),
@@ -339,13 +343,15 @@ beforeEach(() => {
   mountExitCode = 0;
   drainExitCode = 0;
   drainError = "";
-  imageHasNoByeol = false;
+  imageHasNoFileSystem = false;
   mountAnswer = {};
-  byeolCalls = [];
-  process.env.BYEOL_URL = BYEOL_URL;
-  process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
-  process.env.BYEOL_TOKEN_SECRET = "token-secret-0123456789abcdef0123456789";
-  process.env.BYEOL_MOUNT_ADDRESS = "byeol.test:7001";
+  fileSystemCalls = [];
+  process.env.FILE_SYSTEM_URL = FILE_SYSTEM_URL;
+  process.env.FILE_SYSTEM_ADMIN_SECRET =
+    "admin-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_TOKEN_SECRET =
+    "token-secret-0123456789abcdef0123456789";
+  process.env.FILE_SYSTEM_MOUNT_ADDRESS = "file-system.test:7001";
   pendingDelete = null;
   execElapsedMs = 0;
   resumeInFlight = false;
@@ -433,15 +439,15 @@ describe("WorkdirSandboxExecutor.run", () => {
       fetchCalls.find((c) => c.method === "POST" && c.path === "/v1/sandboxes"),
     ).toBeTruthy();
     const [, command, drain] = execCalls();
-    expect(String(command!.body?.cmd)).toContain("byeol session exec ");
+    expect(String(command!.body?.cmd)).toContain("file-system session exec ");
     // The mount ships and stops before the sandbox is deleted.
     expect(String(drain!.body?.cmd)).toEndWith(
-      "exec byeol session down --stop-users 10 --json --all '/mnt/workspaces'",
+      "exec file-system session down --stop-users 10 --json --all '/mnt/workspaces'",
     );
     const deleted = fetchCalls.findIndex((c) => c.method === "DELETE");
     expect(deleted).toBeGreaterThan(fetchCalls.indexOf(drain!));
     await tick();
-    expect(byeolCalls).toContain(`POST /v1/disks/${NS}/revoke`);
+    expect(fileSystemCalls).toContain(`POST /v1/disks/${NS}/revoke`);
   });
 
   it("fails an ephemeral run whose mount could not ship its writes", async (): Promise<void> => {
@@ -488,7 +494,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(String(error)).toContain(
       "the workspace's last writes may not be saved: /ws: workspace changes were not saved",
     );
-    expect(execCommands().at(-1)).toContain("byeol session down ");
+    expect(execCommands().at(-1)).toContain("file-system session down ");
     await tick();
     expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(true);
   });
@@ -900,12 +906,12 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
   });
 
-  it("lets a workspace sandbox reach the Byeol host however its egress is set", async () => {
+  it("lets a workspace sandbox reach the file server host however its egress is set", async () => {
     for (const [network, allow] of [
-      [{ mode: "deny-all" }, [{ type: "domain", value: "byeol.test" }]],
+      [{ mode: "deny-all" }, [{ type: "domain", value: "file-system.test" }]],
       [
         { mode: "restricted", allowCidrs: ["10.0.0.0/8"] },
-        [{ type: "domain", value: "byeol.test" }, "10.0.0.0/8"],
+        [{ type: "domain", value: "file-system.test" }, "10.0.0.0/8"],
       ],
     ] as const) {
       fetchCalls = [];
@@ -930,7 +936,7 @@ describe("WorkdirSandboxExecutor.run", () => {
       ["tls://10.1.2.3:7001", "10.1.2.3/32"],
       ["[2001:db8::7]:7001", "2001:db8::7/128"],
     ] as const) {
-      process.env.BYEOL_MOUNT_ADDRESS = address;
+      process.env.FILE_SYSTEM_MOUNT_ADDRESS = address;
       fetchCalls = [];
       await (
         await newExecutor({
@@ -954,7 +960,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     }
   });
 
-  it("mounts the workspace's Byeol disk in its own exec, the token never in the command's env", async () => {
+  it("mounts the workspace's file system disk in its own exec, the token never in the command's env", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
       options: { workdirUrl: BASE },
@@ -970,18 +976,20 @@ describe("WorkdirSandboxExecutor.run", () => {
     });
 
     expect(createBody().mounts).toBeUndefined();
-    expect(byeolCalls).toEqual(["PUT /v1/disks/fs-mounted?mode=511"]);
+    expect(fileSystemCalls).toEqual(["PUT /v1/disks/fs-mounted?mode=511"]);
     const [mount, command] = execCalls();
     expect(mount?.body?.cmd).toBe(
-      "exec byeol session up --json --server 'byeol.test:7001' '/mnt/workspaces/fs-mounted'",
+      "exec file-system session up --json --server 'file-system.test:7001' '/mnt/workspaces/fs-mounted'",
     );
-    expect(Object.keys(mount?.body?.env as object)).toEqual(["BYEOL_TOKEN"]);
+    expect(Object.keys(mount?.body?.env as object)).toEqual([
+      "FILE_SYSTEM_TOKEN",
+    ]);
     const inWorkspace = inMount("/mnt/workspaces/fs-mounted", "ls");
     expect(command?.body?.cmd).toBe(
       `timeout -k 5 30 bash -c '${inWorkspace.replaceAll("'", "'\\''")}'`,
     );
     expect(JSON.stringify(command?.body?.env ?? {})).not.toContain(
-      "BYEOL_TOKEN",
+      "FILE_SYSTEM_TOKEN",
     );
   });
 
@@ -997,7 +1005,7 @@ describe("WorkdirSandboxExecutor.run", () => {
       outputLimitBytes: 4096,
     });
 
-    expect(byeolCalls).toEqual([]);
+    expect(fileSystemCalls).toEqual([]);
     expect(execCommands()).toEqual(["timeout -k 5 30 bash -c 'echo hi'"]);
   });
 
@@ -1134,8 +1142,8 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(commands).toHaveLength(3);
     const epoch = Number(/^date -u -s @(\d+) /.exec(commands[0] ?? "")?.[1]);
     expect(Math.abs(epoch - Date.now() / 1000)).toBeLessThan(5);
-    expect(commands[1]).toContain("byeol session up ");
-    expect(commands[2]).toContain("byeol session exec ");
+    expect(commands[1]).toContain("file-system session up ");
+    expect(commands[2]).toContain("file-system session exec ");
   });
 
   it("gives up on a host that does not resume the reservation within a minute", async (): Promise<void> => {
@@ -1359,7 +1367,7 @@ describe("WorkdirSandboxExecutor.run", () => {
       "its workspace's last writes could not be saved: /ws: the server is away",
     );
     expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
-    expect(byeolCalls).not.toContain(`POST /v1/disks/${NS}/revoke`);
+    expect(fileSystemCalls).not.toContain(`POST /v1/disks/${NS}/revoke`);
 
     await expect(
       executor.run({
@@ -1375,8 +1383,8 @@ describe("WorkdirSandboxExecutor.run", () => {
     ).toBe(false);
   });
 
-  it("has nothing to save in an image without byeol, unless a workspace was mounted there", async (): Promise<void> => {
-    const root = mkdtempSync(join(tmpdir(), "no-byeol-"));
+  it("has nothing to save in an image without file-system, unless a workspace was mounted there", async (): Promise<void> => {
+    const root = mkdtempSync(join(tmpdir(), "no-file-system-"));
     const executor = await newExecutor({
       provider: "sandbox",
       persistent: true,
@@ -1388,7 +1396,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     };
     const deletes = (): number =>
       fetchCalls.filter((c) => c.method === "DELETE").length;
-    imageHasNoByeol = true;
+    imageHasNoFileSystem = true;
     try {
       getSandboxReservationRecordMock.mockResolvedValueOnce({
         externalId: "sbx_stored",
@@ -1402,7 +1410,7 @@ describe("WorkdirSandboxExecutor.run", () => {
       expect(deletes()).toBe(1);
       expect(withOwed(NS, {})).toEqual({});
 
-      mkdirSync(join(root, `.${NS}.byeol`));
+      mkdirSync(join(root, `.${NS}.file-system`));
       await expect(release()).rejects.toThrow("The sandbox was kept");
       expect(deletes()).toBe(1);
       expect(deleteSandboxInstanceMock).toHaveBeenCalledTimes(1);
@@ -1540,9 +1548,9 @@ describe("WorkdirSandboxExecutor background jobs", () => {
 
     const commands = execCommands();
     expect(commands).toHaveLength(2);
-    expect(commands[0]).toContain("byeol session up ");
+    expect(commands[0]).toContain("file-system session up ");
     expect(commands[1]).toStartWith(
-      `exec byeol session exec '/mnt/workspaces/${NS}' -- bash -c `,
+      `exec file-system session exec '/mnt/workspaces/${NS}' -- bash -c `,
     );
     expect(commands[1]).toContain("setsid bash -c");
   });
@@ -1758,7 +1766,7 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
           .map((call) => call.path.split("/").pop())
           .filter((verb) => verb === "exec" || verb === "pause"),
       ).toEqual(paused ? ["exec", "pause"] : ["exec"]);
-      expect(execCommands()[0]).toContain("byeol session flush ");
+      expect(execCommands()[0]).toContain("file-system session flush ");
     },
   );
 
@@ -1844,7 +1852,9 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
       await Promise.all([command, ended]);
 
       expect(execCommands().at(-1)).toContain(
-        verb === "release" ? "byeol session down " : "byeol session flush ",
+        verb === "release"
+          ? "file-system session down "
+          : "file-system session flush ",
       );
     },
   );
@@ -1899,16 +1909,18 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     const deleted = fetchCalls.findIndex(
       (c) => c.method === "DELETE" && c.path === "/v1/sandboxes/sbx_stored",
     );
-    // Every Byeol mount it holds ships what it has before the sandbox goes.
+    // Every file system mount it holds ships what it has before the sandbox goes.
     const drained = fetchCalls.findIndex(
       (c) =>
         c.path.endsWith("/exec") &&
-        String(c.body?.cmd).includes("byeol session down --stop-users 10"),
+        String(c.body?.cmd).includes(
+          "file-system session down --stop-users 10",
+        ),
     );
     expect(drained).toBeGreaterThanOrEqual(0);
     expect(deleted).toBeGreaterThan(drained);
     // A token copied out of the sandbox stops working once it is released.
-    expect(byeolCalls).toContain(`POST /v1/disks/${NS}/revoke`);
+    expect(fileSystemCalls).toContain(`POST /v1/disks/${NS}/revoke`);
     expect(deleteSandboxInstanceMock).toHaveBeenCalledWith(
       "sandbox",
       NS,
