@@ -175,6 +175,15 @@ private def bashExecute (call : Json) : Prog Json := do
 
 /-! ## memory.tool.ts -/
 
+/-- `cleanMemoryDescription`. -/
+private def cleanMemoryDescription (call : Json) : Prog Json :=
+  pure (toJson (collapseSpaces (render (Twin.callArg call 0))))
+
+/-- `cleanMemoryTitle`: brackets would break the index line's link. -/
+private def cleanMemoryTitle (call : Json) : Prog Json :=
+  pure (toJson (collapseSpaces
+    (String.map (fun c => if c == '[' || c == ']' then ' ' else c) (render (Twin.callArg call 0)))))
+
 /-- `memoryFileText`: one memory file, stamped with the time it was written. -/
 private def memoryFileText (call : Json) : Prog Json := do
   let entry := Twin.callArg call 0
@@ -185,6 +194,10 @@ private def memoryFileText (call : Json) : Prog Json := do
      "metadata:", "  node_type: memory", s!"  type: {render (get entry "type")}",
      s!"  originSessionId: {render (get entry "originSessionId")}", s!"  modified: {isoFromMillis modified}", "---",
      "", render (get entry "content"), ""]))
+
+/-- `memoryIndexLine`. -/
+private def memoryIndexLine (call : Json) : Prog Json :=
+  pure (toJson s!"- [{render (Twin.callArg call 0)}]({render (Twin.callArg call 1)}.md) — {render (Twin.callArg call 2)}")
 
 /-- `memoryTool/execute`: writes one memory file and rebuilds the index line in one shell command. -/
 private def memoryExecute (call : Json) : Prog Json := do
@@ -198,9 +211,9 @@ private def memoryExecute (call : Json) : Prog Json := do
     let enabled ← Prog.effect "workspaceMemoryHarnessEnabled" [get ws "config"]
     if !truthy enabled then
       return ← toolError s!"Error: the memory harness is disabled for workspace {render (get ws "name")}"
-    let cleanTitle := collapseSpaces
-      (String.map (fun c => if c == '[' || c == ']' then ' ' else c) (textOr (get input "title")))
-    let cleanDescription := collapseSpaces (textOr (get input "description"))
+    let cleanTitle ← render <$> Prog.effect "cleanMemoryTitle" [toJson (textOr (get input "title"))]
+    let cleanDescription ← render <$>
+      Prog.effect "cleanMemoryDescription" [toJson (textOr (get input "description"))]
     if cleanTitle == "" then
       return ← toolError "Error: title must not be empty"
     if cleanDescription == "" then
@@ -215,7 +228,7 @@ private def memoryExecute (call : Json) : Prog Json := do
     let entry ← Prog.effect "memoryFileText"
       [literal [("slug", slug), ("description", toJson cleanDescription), ("type", toJson memoryType),
         ("originSessionId", origin), ("content", toJson (textOr (get input "content")))]]
-    let indexLine := s!"- [{cleanTitle}]({render slug}.md) — {cleanDescription}"
+    let indexLine ← Prog.effect "memoryIndexLine" [toJson cleanTitle, slug, toJson cleanDescription]
     let qFile ← Prog.effect "shellQuote" [toJson filePath]
     let qIndex ← Prog.effect "shellQuote" [toJson "memory/MEMORY.md"]
     let qHeader ← Prog.effect "shellQuote" [toJson "# Memory Index"]
@@ -223,7 +236,7 @@ private def memoryExecute (call : Json) : Prog Json := do
     let qDir ← Prog.effect "shellQuote" [toJson "memory"]
     let encoded ← Prog.effect "toBase64" [entry]
     let qEntry ← Prog.effect "shellQuote" [encoded]
-    let qLine ← Prog.effect "shellQuote" [toJson indexLine]
+    let qLine ← Prog.effect "shellQuote" [indexLine]
     let code :=
       s!"index_body='' && if [ -f {render qIndex} ]; then index_body=$(grep -v {render qPattern} {render qIndex}); [ \"$?\" -le 1 ] || exit 1; fi && " ++
       s!"if [ -z \"$index_body\" ]; then index_body={render qHeader}; fi && " ++
@@ -1017,7 +1030,10 @@ private def tools : String := "apps/core/src/harness/tools/"
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced (tools ++ "bash.tool.ts#bashTool/execute") bashExecute,
+   Twin.traced (tools ++ "memory.tool.ts#cleanMemoryDescription") cleanMemoryDescription,
+   Twin.traced (tools ++ "memory.tool.ts#cleanMemoryTitle") cleanMemoryTitle,
    Twin.traced (tools ++ "memory.tool.ts#memoryFileText") memoryFileText,
+   Twin.traced (tools ++ "memory.tool.ts#memoryIndexLine") memoryIndexLine,
    Twin.traced (tools ++ "memory.tool.ts#memoryTool/execute") memoryExecute,
    Twin.traced (tools ++ "schedule.tool.ts#cancelScheduleTool/execute") cancelScheduleExecute,
    Twin.traced (tools ++ "schedule.tool.ts#listSchedulesTool/execute") listSchedulesExecute,
