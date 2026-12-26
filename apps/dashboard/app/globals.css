@@ -298,6 +298,7 @@
   --px: 1px;
   container-type: inline-size;
   position: relative;
+  background: #000;
 
   @media (resolution >= 2dppx) {
     --px: 0.5px;

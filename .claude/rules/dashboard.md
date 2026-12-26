@@ -23,7 +23,7 @@ People keep this open all day and feel every dropped frame and every wait. If a 
 
 Give every text a role from the table below. `ui` primitives already carry theirs; set no size on them. No `uppercase`, no `tracking-*`. Body is 14px and nothing is below 12px, except canvas cards, whose saved layout fixes `text-2xs` and `text-3xs`.
 
-Exceptions: Input and Textarea are `text-base` below `md` so mobile browsers do not zoom, the CLI device code uses `tracking-widest`, and the `broods login` pages set their one title in `text-title` beside the painting, with the warning before Approve in the heading style.
+Exceptions: Input and Textarea are `text-base` below `md` so mobile browsers do not zoom, the CLI device code uses `tracking-widest`, and the `broods login` pages set their one title in `text-title` beside the painting, with the warning above Approve in `text-lg font-semibold`.
 
 | Role           | Classes                               | Where                                             |
 | -------------- | ------------------------------------- | ------------------------------------------------- |
