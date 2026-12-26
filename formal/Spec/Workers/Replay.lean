@@ -20,17 +20,18 @@ def inputJson : Input → Json
   | .openPlace p => Json.mkObj [("kind", "openPlace"), ("place", toJson p)]
   | .closePlace p => Json.mkObj [("kind", "closePlace"), ("place", toJson p)]
   | .dispatch r place =>
-    Json.mkObj [("kind", "dispatch"), ("run", toJson r), ("place", toJson place)]
-  | .settle r => Json.mkObj [("kind", "settle"), ("run", toJson r)]
-  | .overrun r => Json.mkObj [("kind", "overrun"), ("run", toJson r)]
-  | .yieldSlot r => Json.mkObj [("kind", "yieldSlot"), ("run", toJson r)]
+    Json.mkObj [("kind", "dispatch"), ("run", toJson r.id), ("place", toJson place),
+      ("account", toJson r.account)]
+  | .settle r => Json.mkObj [("kind", "settle"), ("run", toJson r.id)]
+  | .overrun r => Json.mkObj [("kind", "overrun"), ("run", toJson r.id)]
+  | .yieldSlot r => Json.mkObj [("kind", "yieldSlot"), ("run", toJson r.id)]
 
 /-- An effect as JSON. -/
 def effectJson : Effect → Json
-  | .started r slot => Json.mkObj [("kind", "started"), ("run", toJson r), ("slot", toJson slot)]
-  | .refused r => Json.mkObj [("kind", "refused"), ("run", toJson r)]
+  | .started r slot => Json.mkObj [("kind", "started"), ("run", toJson r.id), ("slot", toJson slot)]
+  | .refused r => Json.mkObj [("kind", "refused"), ("run", toJson r.id)]
   | .placeRefused p => Json.mkObj [("kind", "placeRefused"), ("place", toJson p)]
-  | .aborted r => Json.mkObj [("kind", "aborted"), ("run", toJson r)]
+  | .aborted r => Json.mkObj [("kind", "aborted"), ("run", toJson r.id)]
 
 /-- A small linear congruential generator: the same seed gives the same vectors everywhere. -/
 def nextSeed (seed : Nat) : Nat :=
@@ -40,21 +41,25 @@ def nextSeed (seed : Nat) : Nat :=
 def pick (seed bound : Nat) : Nat :=
   (seed / 4294967296) % bound
 
+/-- A random run: its account, one of three, follows from its id, so an id names one run. -/
+def someRun (id : Nat) : RunId :=
+  { id := id, account := pick (nextSeed (nextSeed id)) 3 }
+
 /-- One input, biased toward ones that change the state. Ids count up, so runs and places are
 fresh; a run named at random can be in any phase, so wrong-phase inputs are exercised too. -/
 def randomInput (seed fresh : Nat) (s : State) : Input :=
   let choice := pick seed 100
   let other := pick (nextSeed seed) (fresh + 1)
-  let someRunning := s.running[pick (nextSeed seed) (s.running.length + 1)]?.getD other
+  let someRunning := s.running[pick (nextSeed seed) (s.running.length + 1)]?.getD (someRun other)
   let somePlace := s.places[pick (nextSeed seed) (s.places.length + 1)]?.getD other
-  if choice < 40 then .dispatch fresh none
-  else if choice < 48 then .dispatch fresh (some somePlace)
+  if choice < 40 then .dispatch (someRun fresh) none
+  else if choice < 48 then .dispatch (someRun fresh) (some somePlace)
   else if choice < 56 then .openPlace fresh
   else if choice < 62 then .closePlace somePlace
   else if choice < 80 then .settle someRunning
   else if choice < 86 then .overrun someRunning
   else if choice < 96 then .yieldSlot someRunning
-  else .settle other
+  else .settle (someRun other)
 
 /-- Inputs that empty the queue, so the module's state is clean for the next vector. -/
 def drainInputs (L : Limits) (s : State) : List Input :=
@@ -82,7 +87,7 @@ def drained (L : Limits) (inputs : List Input) : List Input :=
 
 /-- `count` fresh runs, numbered from 0. -/
 def fill (count : Nat) : List Input :=
-  (List.range count).map fun r => Input.dispatch r none
+  (List.range count).map fun r => Input.dispatch { id := r } none
 
 /-- Runs past capacity are refused, and so is a place. -/
 def floodVector (L : Limits) : List Input :=
@@ -106,11 +111,17 @@ def yieldInSlack (L : Limits) : List Input :=
 def yieldAfterOverrun (L : Limits) : List Input :=
   drained L [.dispatch 0 none, .dispatch 1 none, .dispatch 2 none, .overrun 0, .yieldSlot 0]
 
+/-- One account fills the queue, then others arrive: each freed slot goes to them first. -/
+def busyAccount (L : Limits) : List Input :=
+  drained L (fill (L.maxWorkers + 4) ++
+    [.dispatch { id := 100, account := 1 } none,
+      .dispatch { id := 101, account := 1 } none, .dispatch { id := 102, account := 2 } none, .settle 0, .yieldSlot 1])
+
 /-- The directed vectors, each reaching a state random traces rarely reach. -/
 def directed (L : Limits) : List (String × List Input) :=
   [("flood", floodVector L), ("placed-at-capacity", placedAtCapacity L),
     ("places-at-capacity", placesAtCapacity L), ("yield-in-slack", yieldInSlack L),
-    ("yield-after-overrun", yieldAfterOverrun L)]
+    ("yield-after-overrun", yieldAfterOverrun L), ("busy-account", busyAccount L)]
 
 /-- A trace as one line of JSON, carrying the model's effects for each input. -/
 def vectorJson (L : Limits) (name : String) (inputs : List Input) : Json :=

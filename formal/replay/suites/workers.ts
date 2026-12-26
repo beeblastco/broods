@@ -14,14 +14,26 @@ const MUTATIONS: readonly Mutation[] = [
   {
     name: "release does not start the next run",
     file: WORKER_FILE,
-    find: "activeInProcessWorkers -= 1;\n      startNextWorker();",
-    replace: "activeInProcessWorkers -= 1;",
+    find: "else activeByAccount.delete(account);\n      startNextWorker();",
+    replace: "else activeByAccount.delete(account);",
   },
   {
-    name: "queue is last in, first out",
+    name: "a freed slot goes to the oldest run of any account",
     file: WORKER_FILE,
-    find: "const next = pendingWorkerRuns.shift();",
-    replace: "const next = pendingWorkerRuns.pop();",
+    find: "pendingWorkerRuns.splice(fairestPendingRun(), 1)",
+    replace: "pendingWorkerRuns.splice(0, 1)",
+  },
+  {
+    name: "a tie goes to the newest run",
+    file: WORKER_FILE,
+    find: "if (active >= fewest) continue;",
+    replace: "if (active > fewest) continue;",
+  },
+  {
+    name: "a freed slot still counts for its account",
+    file: WORKER_FILE,
+    find: "const active = (activeByAccount.get(account) ?? 1) - 1;",
+    replace: "const active = activeByAccount.get(account) ?? 1;",
   },
   {
     name: "run can yield past its slot limit",

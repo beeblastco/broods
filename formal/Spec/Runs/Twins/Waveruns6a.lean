@@ -1,5 +1,6 @@
 import Spec.Twin
 import Spec.Access.Twins.Js
+import Spec.Runs.Twins.Waveruns3a
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign6/runs6a.tsv`.
@@ -59,6 +60,9 @@ starts and nothing waits for it. -/
 def dispatchInProcessWorker (call : Json) : Prog Json := do
   let kind := Twin.callArg call 0
   let lease := Twin.callArg call 2
+  let key := field lease "conversationKey"
+  let scope ← Prog.effect "parseAccountAgentScopedKey" [if nullish key then .str "" else key]
+  let account := if nullish scope then .str "" else field scope "accountId"
   let requestId ← Prog.effect "crypto.randomUUID"
   let _ ← Prog.effect "Date.now"
   let place ← Prog.effect "queuePlace.getStore"
@@ -66,11 +70,13 @@ def dispatchInProcessWorker (call : Json) : Prog Json := do
   if placed then
     Prog.setState "module.heldQueuePlaces"
       (toJson (nat (Twin.moduleValue call "heldQueuePlaces") - 1))
-  let _ ← Prog.effect "enqueueWorker" [.arr #[kind, anon, lease], toJson !placed]
+  let _ ← Prog.effect "enqueueWorker" [.arr #[kind, anon, lease, account], toJson !placed]
   let active := nat (Twin.moduleValue call "activeInProcessWorkers")
   if active >= maxInProcessWorkers then
     return Twin.undefinedJson
   Prog.setState "module.activeInProcessWorkers" (toJson (active + 1))
+  Prog.setState "module.activeByAccount"
+    (Waveruns3a.slotTaken (Twin.moduleValue call "activeByAccount") account)
   let tracked := (field (Twin.moduleValue call "inProcessWorkers") "$set").getArr?.toOption.getD #[]
   Prog.setState "module.inProcessWorkers"
     (obj [("$set", .arr (tracked.push (obj [("$opaque", .str "Promise")])))])

@@ -229,7 +229,7 @@ def turnStatus (failed approvals questions : Bool) : String :=
   if failed then "failed" else if approvals then "awaiting_approval"
   else if questions then "awaiting_input" else "completed"
 
-/-- worker-queue.ts:157-197: exceptions retain the lease; stopped/stale relinquish it. -/
+/-- worker-queue.ts:169-209: exceptions retain the lease; stopped/stale relinquish it. -/
 def queuedLease (held : Bool) (result : Option String) : Bool :=
   held && match result with | none => true | some r => r == "renewed"
 

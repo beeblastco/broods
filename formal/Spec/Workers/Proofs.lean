@@ -26,6 +26,100 @@ structure Inv (L : Limits) (s : State) : Prop where
 theorem inv_empty (L : Limits) : Inv L State.empty := by
   constructor <;> simp [State.empty]
 
+/-- Some run is picked exactly when one waits. -/
+theorem fairest_none {s : State} {l : List RunId} : fairest s l = none ↔ l = [] := by
+  cases l with
+  | nil => simp [fairest]
+  | cons r rest =>
+    simp only [fairest]
+    split
+    · simp
+    · split <;> simp
+
+/-- The picked run waits. -/
+theorem fairest_mem {s : State} {l : List RunId} {n : RunId} (h : fairest s l = some n) : n ∈ l := by
+  induction l generalizing n with
+  | nil => simp [fairest] at h
+  | cons r rest ih =>
+    simp only [fairest] at h
+    split at h
+    · simp at h; simp [h]
+    · rename_i later found
+      split at h
+      · simp at h; subst h; exact List.mem_cons_of_mem _ (ih found)
+      · simp at h; simp [h]
+
+/-- No waiting run's account holds fewer slots than the picked run's. -/
+theorem fairest_least {s : State} {l : List RunId} {n : RunId} (h : fairest s l = some n) :
+    ∀ x ∈ l, s.slotsHeld n.account ≤ s.slotsHeld x.account := by
+  induction l generalizing n with
+  | nil => simp
+  | cons r rest ih =>
+    intro x hx
+    simp only [fairest] at h
+    split at h
+    · rename_i empty
+      rw [fairest_none] at empty
+      simp at h
+      subst h empty
+      simp at hx
+      subst hx
+      exact Nat.le_refl _
+    · rename_i later found
+      have least := ih found
+      split at h <;> simp at h <;> subst h <;> rcases List.mem_cons.1 hx with rfl | hx
+      · omega
+      · exact least x hx
+      · exact Nat.le_refl _
+      · have := least x hx; omega
+
+/-- Among accounts that hold equally few slots, the run waiting longest is picked. -/
+theorem fairest_first {s : State} {l : List RunId} {n x : RunId} (h : fairest s l = some n)
+    (hx : x ∈ l) (tie : s.slotsHeld x.account ≤ s.slotsHeld n.account) :
+    l.idxOf n ≤ l.idxOf x := by
+  induction l generalizing n with
+  | nil => simp at hx
+  | cons r rest ih =>
+    simp only [fairest] at h
+    split at h
+    · simp at h; subst h; simp
+    · rename_i later found
+      split at h
+      · rename_i fewer
+        simp at h
+        subst h
+        have xNe : r ≠ x := by rintro rfl; omega
+        have nNe : r ≠ later := by rintro rfl; omega
+        have inRest : x ∈ rest := by
+          rcases List.mem_cons.1 hx with heq | hm
+          · exact absurd heq.symm xNe
+          · exact hm
+        have := ih found inRest tie
+        simp [List.idxOf_cons, xNe, nNe, this]
+      · simp at h; subst h; simp
+
+/-- Taking one run out of the queue never moves another back, and moves it forward if it was behind. -/
+theorem idxOf_erase_le {l : List RunId} {n x : RunId} (hne : x ≠ n) :
+    (l.erase n).idxOf x ≤ l.idxOf x ∧
+      (n ∈ l → l.idxOf n ≤ l.idxOf x → (l.erase n).idxOf x + 1 ≤ l.idxOf x) := by
+  induction l with
+  | nil => simp
+  | cons r rest ih =>
+    by_cases hr : r = n
+    · subst hr
+      simp [List.idxOf_cons, Ne.symm hne]
+    · have kept : (r :: rest).erase n = r :: rest.erase n := by simp [hr]
+      rw [kept]
+      by_cases hrx : r = x
+      · subst hrx
+        simp [List.idxOf_cons, hr]
+      · have hnr : n ≠ r := Ne.symm hr
+        simp only [List.idxOf_cons, beq_eq_false_iff_ne.2 hr, beq_eq_false_iff_ne.2 hrx,
+          List.mem_cons, hnr, false_or, Bool.false_eq_true, ite_false]
+        refine ⟨by omega, fun hm hle => ?_⟩
+        have := ih.2 hm (by omega)
+        omega
+
 theorem setPhase_phase (s : State) (r x : RunId) (p : Phase) :
     (s.setPhase r p).phase x = if x = r then p else s.phase x := rfl
 
@@ -265,8 +359,9 @@ theorem inv_release {L : Limits} {s : State} {r : RunId} {n : Nat}
     · subst hx; simp
     · simp [hx]
   unfold release
-  cases hp : s.pending with
-  | nil =>
+  cases hf : fairest (s.free r) s.pending with
+  | none =>
+    have hp : s.pending = [] := fairest_none.1 hf
     simp only
     refine ⟨?_, by simp [State.free], ?_⟩
     · have heldEq := h.heldEq
@@ -302,36 +397,36 @@ theorem inv_release {L : Limits} {s : State} {r : RunId} {n : Nat}
         · subst hx; simp at hk
         · simp [hx] at hk; exact h.waitingSlots x k hk
     · simp only [State.free, hp, List.length_nil]; omega
-  | cons next rest =>
-    have nextIn : next ∈ s.pending := by simp [hp]
+  | some next =>
+    have nextIn : next ∈ s.pending := fairest_mem hf
+    generalize hRest : s.pending.erase next = rest
     obtain ⟨used, hUsed⟩ := (h.pendingIff next).1 nextIn
     have nextNeR : next ≠ r := by
       rintro rfl
       exact rNotPending nextIn
-    have atMax : s.active = L.maxWorkers := h.conserving (by simp [hp])
-    have nodupP : (next :: rest).Nodup := by rw [← hp]; exact h.pendingNodup
-    have nextNotRest : next ∉ rest := (List.nodup_cons.1 nodupP).1
-    have restNodup : rest.Nodup := (List.nodup_cons.1 nodupP).2
-    simp only [hUsed]
+    have atMax : s.active = L.maxWorkers := h.conserving (List.ne_nil_of_mem nextIn)
+    have restMem : ∀ x, x ≠ next → (x ∈ rest ↔ x ∈ s.pending) := by
+      intro x hx
+      rw [← hRest]
+      exact List.mem_erase_of_ne hx
+    have nextNotRest : next ∉ rest := by rw [← hRest]; exact h.pendingNodup.not_mem_erase
+    have restNodup : rest.Nodup := by rw [← hRest]; exact h.pendingNodup.erase next
+    have pendingPos : 0 < s.pending.length := List.length_pos_of_mem nextIn
+    have restLen : rest.length + 1 = s.pending.length := by
+      rw [← hRest, List.length_erase_of_mem nextIn]; omega
+    simp only [hUsed, hRest]
     have pendingFacts : ∀ x, x ∈ rest ↔
         x ≠ next ∧ ∃ m, (if x = r then Phase.finished else s.phase x) = .waiting m := by
       intro x
-      have base := h.pendingIff x
-      rw [hp] at base
-      simp only [List.mem_cons] at base
       by_cases hx : x = next
       · subst hx; simp [nextNotRest]
-      · by_cases hxr : x = r
+      · rw [restMem x hx]
+        by_cases hxr : x = r
         · subst hxr
-          have : x ∉ rest := fun hm => rNotPending (by simp [hp, hm])
-          simp [this]
+          simp [rNotPending]
         · simp only [hxr, ite_false]
-          constructor
-          · intro hm; exact ⟨hx, base.1 (Or.inr hm)⟩
-          · rintro ⟨_, hm⟩
-            rcases base.2 hm with heq | hm'
-            · exact absurd heq hx
-            · exact hm'
+          rw [h.pendingIff x]
+          simp [hx]
     have runningFacts : ∀ x, x ∈ s.running.erase r ↔
         x ≠ next ∧ ∃ m, (if x = r then Phase.finished else s.phase x) = .running m := by
       intro x
@@ -341,8 +436,6 @@ theorem inv_release {L : Limits} {s : State} {r : RunId} {n : Nat}
         simp [nextNeR, hUsed]
       · simp [hx]
     have totalLe := h.totalLe
-    rw [hp] at totalLe
-    simp only [List.length_cons] at totalLe
     refine ⟨?_, ?_, ?_⟩
     · refine inv_start (s := (s.free r).withPending rest) eraseLen.symm ?_ ?_ pendingFacts
         runningFacts restNodup eraseNodup h.heldEq h.placesNodup h.heldLe ?_ ?_ ?_
@@ -365,7 +458,7 @@ theorem inv_release {L : Limits} {s : State} {r : RunId} {n : Nat}
         · subst hxr; simp at hk
         · simp [hxr] at hk; exact h.waitingSlots x k hk
     · simp [start, State.setPhase, State.withPending, State.free, nextNeR.symm]
-    · simp only [start, State.setPhase, State.withPending, State.free, List.length_cons]
+    · simp only [start, State.setPhase, State.withPending, State.free]
       omega
 
 /-- Closing a held place keeps the invariant and frees one unit of the total. -/
@@ -429,8 +522,8 @@ theorem inv_step {L : Limits} (hSlots : 0 < L.maxSlots) (s : State) (i : Input) 
     simp only [step]
     split
     · rename_i absent
-      have notRunning : ∀ n, s.phase r ≠ .running n := by simp [absent]
-      have notWaiting : ∀ n, s.phase r ≠ .waiting n := by simp [absent]
+      have notRunning : ∀ n, s.phase r ≠ .running n := by rw [absent]; simp
+      have notWaiting : ∀ n, s.phase r ≠ .waiting n := by rw [absent]; simp
       split
       · rename_i p
         split

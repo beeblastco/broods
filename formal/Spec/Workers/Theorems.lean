@@ -45,9 +45,9 @@ theorem start_effects {s : State} {r : RunId} {used : Nat} {e : Effect}
 theorem release_effects {L : Limits} {s : State} {r x : RunId} {slot : Nat}
     (h : Inv L s) (he : Effect.started x slot ∈ (release s r).2) : 1 ≤ slot ∧ slot ≤ L.maxSlots := by
   unfold release at he
-  cases hp : s.pending with
-  | nil => simp [hp] at he
-  | cons next rest =>
+  cases hp : fairest (s.free r) s.pending with
+  | none => simp [hp] at he
+  | some next =>
     simp only [hp] at he
     cases hu : s.phase next with
     | waiting used =>
@@ -138,9 +138,9 @@ theorem enqueue_refuses {L : Limits} {t : State} {q x : RunId} {used : Nat} {she
 /-- `release` never refuses. -/
 theorem release_never_refuses (t : State) (r x : RunId) : Effect.refused x ∉ (release t r).2 := by
   unfold release
-  cases t.pending with
-  | nil => simp
-  | cons next rest =>
+  cases fairest (t.free r) t.pending with
+  | none => simp
+  | some next =>
     simp only
     cases t.phase next <;> simp [start]
 
@@ -203,10 +203,49 @@ def Frees (L : Limits) (s : State) : Input → Bool
   | .yieldSlot x => match s.phase x with | .running used => decide (used < L.maxSlots) | _ => false
   | _ => false
 
-/-- How many inputs of a schedule free a slot, each judged in the state it meets. -/
-def slotsFreed (L : Limits) : State → List Input → Nat
+/-- Whether an input frees a slot and leaves run `r`'s account holding none: `r`'s turn is near. -/
+def Serves (L : Limits) (r : RunId) (s : State) (i : Input) : Bool :=
+  Frees L s i && match i with
+    | .settle x | .overrun x | .yieldSlot x => (s.free x).slotsHeld r.account == 0
+    | _ => false
+
+/-- How many inputs of a schedule serve run `r`, each judged in the state it meets. -/
+def turnsServed (L : Limits) (r : RunId) : State → List Input → Nat
   | _, [] => 0
-  | s, i :: rest => (if Frees L s i then 1 else 0) + slotsFreed L (step L s i).1 rest
+  | s, i :: rest => (if Serves L r s i then 1 else 0) + turnsServed L r (step L s i).1 rest
+
+/-- The run a freed slot goes to: none waits of an account that holds fewer slots. -/
+theorem freed_slot_goes_to_fewest {s : State} {x n : RunId} {slot : Nat}
+    (he : Effect.started n slot ∈ (release s x).2) :
+    ∀ w ∈ s.pending,
+      (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account := by
+  unfold release at he
+  cases hp : fairest (s.free x) s.pending with
+  | none => simp [hp] at he
+  | some next =>
+    simp only [hp] at he
+    cases hu : s.phase next with
+    | waiting used =>
+      simp only [hu] at he
+      have heq := start_effects he
+      injection heq with hn _
+      subst hn
+      exact fairest_least hp
+    | _ => simp [hu] at he
+
+/-- While one account alone waits, its runs start in the order they came. -/
+theorem alone_is_first_come {s : State} {next : RunId} {rest : List RunId}
+    (alone : ∀ w ∈ next :: rest, w.account = next.account) :
+    fairest s (next :: rest) = some next := by
+  cases hf : fairest s (next :: rest) with
+  | none => simp [fairest_none] at hf
+  | some n =>
+    have same := alone n (fairest_mem hf)
+    have first := fairest_first (x := next) hf (by simp) (by rw [same]; exact Nat.le_refl _)
+    simp only [List.idxOf_cons_self, Nat.le_zero] at first
+    by_cases hn : next = n
+    · simp [hn]
+    · simp [List.idxOf_cons, hn] at first
 
 /-- A run that was waiting with `u` slots used has taken a slot since: it holds or has held more
 than `u`, or it is finished. -/
@@ -215,53 +254,54 @@ def started (u : Nat) : Phase → Bool
   | .finished | .refused => true
   | .absent => false
 
-/-- Ending a run moves every waiting run one place forward, and starts the one at the head. -/
-theorem release_moves_forward {L : Limits} {s : State} {x r : RunId} {n u : Nat} {k : Nat}
+/-- Ending a run starts a waiting run or keeps its place, and moves it forward whenever its account
+then holds no slot. -/
+theorem release_moves_forward {L : Limits} {s : State} {x r : RunId} {n u k : Nat}
     (h : Inv L s) (hx : s.phase x = .running n) (hr : s.phase r = .waiting u)
-    (member : r ∈ s.pending) (position : s.pending.idxOf r = k) :
+    (member : r ∈ s.pending) (position : s.pending.idxOf r ≤ k) :
     let after := (release s x).1
-    if k = 0 then after.phase r = .running (u + 1)
-    else r ∈ after.pending ∧ after.pending.idxOf r = k - 1 ∧ after.phase r = .waiting u := by
+    let served := (s.free x).slotsHeld r.account = 0
+    after.phase r = .running (u + 1) ∨
+      (r ∈ after.pending ∧ after.phase r = .waiting u ∧ after.pending.idxOf r ≤ k ∧
+        (served → after.pending.idxOf r + 1 ≤ k)) := by
   have rNeX : r ≠ x := by
     rintro rfl
     rw [hx] at hr
     cases hr
   unfold release
-  cases hp : s.pending with
-  | nil => simp [hp] at member
-  | cons next rest =>
-    have nextIn : next ∈ s.pending := by simp [hp]
-    obtain ⟨used, hUsed⟩ := (h.pendingIff next).1 nextIn
+  cases hf : fairest (s.free x) s.pending with
+  | none =>
+    rw [fairest_none] at hf
+    simp [hf] at member
+  | some next =>
+    obtain ⟨used, hUsed⟩ := (h.pendingIff next).1 (fairest_mem hf)
     simp only [hUsed]
-    rw [hp] at member position
-    by_cases hHead : next = r
-    · subst hHead
-      simp only [List.idxOf_cons_self] at position
-      subst position
+    by_cases hn : r = next
+    · subst hn
       rw [hr] at hUsed
       cases hUsed
+      left
       simp [start, State.setPhase, State.withPending, State.free]
-    · have nodup : (next :: rest).Nodup := by rw [← hp]; exact h.pendingNodup
-      have inRest : r ∈ rest := by
-        simp only [List.mem_cons] at member
-        rcases member with heq | hm
-        · exact absurd heq.symm hHead
-        · exact hm
-      have positionRest : rest.idxOf r + 1 = k := by
-        simpa [List.idxOf_cons, hHead] using position
-      have kPos : k ≠ 0 := by omega
-      simp only [kPos, ite_false]
-      refine ⟨inRest, ?_, ?_⟩
-      · simp only [start, State.setPhase, State.withPending, State.free]
-        omega
-      · simp [start, State.setPhase, State.withPending, State.free, rNeX, Ne.symm hHead, hr]
+    · right
+      have moved := idxOf_erase_le (l := s.pending) hn
+      refine ⟨?_, ?_, ?_, ?_⟩
+      · simpa [start, State.setPhase, State.withPending] using (List.mem_erase_of_ne hn).2 member
+      · simp [start, State.setPhase, State.withPending, State.free, rNeX, hn, hr]
+      · simp only [start, State.setPhase, State.withPending]
+        exact Nat.le_trans moved.1 position
+      · intro served
+        have ahead := fairest_first hf member (by
+          show (s.free x).slotsHeld r.account ≤ _
+          rw [served]; exact Nat.zero_le _)
+        simp only [start, State.setPhase, State.withPending]
+        exact Nat.le_trans (moved.2 (fairest_mem hf) ahead) position
 
 /-- `enqueue` of another run keeps a waiting run's place and phase. -/
 theorem enqueue_keeps_waiting {L : Limits} {t : State} {q r : RunId} {used u k : Nat} {shed : Bool}
-    (hq : q ≠ r) (member : r ∈ t.pending) (position : t.pending.idxOf r = k)
+    (hq : q ≠ r) (member : r ∈ t.pending) (position : t.pending.idxOf r ≤ k)
     (hr : t.phase r = .waiting u) :
     let after := (enqueue L t q used shed).1
-    r ∈ after.pending ∧ after.pending.idxOf r = k ∧ after.phase r = .waiting u := by
+    r ∈ after.pending ∧ after.pending.idxOf r ≤ k ∧ after.phase r = .waiting u := by
   have hrq : r ≠ q := Ne.symm hq
   unfold enqueue
   split
@@ -277,12 +317,12 @@ theorem started_step {L : Limits} (s : State) (i : Input) (r : RunId) (u : Nat)
       started u ((release t x).1.phase r) = true := by
     intro t x ht
     unfold release
-    cases t.pending with
-    | nil =>
+    cases fairest (t.free x) t.pending with
+    | none =>
       by_cases hx : r = x
       · simp [State.free, hx, started]
       · simpa [State.free, hx] using ht
-    | cons next rest =>
+    | some next =>
       simp only
       cases hn : t.phase next with
       | waiting used =>
@@ -378,115 +418,130 @@ theorem started_stays {L : Limits} (r : RunId) (u : Nat) :
   | nil => intro s h; exact h
   | cons i rest ih => intro s h; exact ih (step L s i).1 (started_step s i r u h)
 
-/-- One input, any kind: a slot-freeing input moves a waiting run forward or starts it; any other
-input keeps its place, whatever arrives, yields or holds a place behind it. -/
+/-- One input, any kind: a waiting run starts or keeps its place, whatever arrives, yields or holds
+a place behind it, and an input that serves it moves it forward or starts it. -/
 theorem waiting_step {L : Limits} {s : State} {r : RunId} {u k : Nat} (h : Inv L s) (i : Input)
-    (member : r ∈ s.pending) (position : s.pending.idxOf r = k) (hr : s.phase r = .waiting u) :
+    (member : r ∈ s.pending) (position : s.pending.idxOf r ≤ k) (hr : s.phase r = .waiting u) :
     let after := (step L s i).1
-    if Frees L s i then
-      (if k = 0 then started u (after.phase r) = true
-       else r ∈ after.pending ∧ after.pending.idxOf r = k - 1 ∧ after.phase r = .waiting u)
-    else r ∈ after.pending ∧ after.pending.idxOf r = k ∧ after.phase r = .waiting u := by
-  have fromRelease : ∀ x n, s.phase x = .running n →
-      (if k = 0 then started u ((release s x).1.phase r) = true
-       else r ∈ (release s x).1.pending ∧ (release s x).1.pending.idxOf r = k - 1 ∧
-        (release s x).1.phase r = .waiting u) := by
+    started u (after.phase r) = true ∨
+      (r ∈ after.pending ∧ after.phase r = .waiting u ∧ after.pending.idxOf r ≤ k ∧
+        (Serves L r s i = true → after.pending.idxOf r + 1 ≤ k)) := by
+  have stays : ∀ i, Serves L r s i = false → (step L s i).1 = s →
+      started u ((step L s i).1.phase r) = true ∨
+        (r ∈ (step L s i).1.pending ∧ (step L s i).1.phase r = .waiting u ∧
+          (step L s i).1.pending.idxOf r ≤ k ∧
+          (Serves L r s i = true → (step L s i).1.pending.idxOf r + 1 ≤ k)) := by
+    intro i idle same
+    rw [same]
+    exact Or.inr ⟨member, hr, position, by simp [idle]⟩
+  have ends : ∀ x n, s.phase x = .running n →
+      started u ((release s x).1.phase r) = true ∨
+        (r ∈ (release s x).1.pending ∧ (release s x).1.phase r = .waiting u ∧
+          (release s x).1.pending.idxOf r ≤ k ∧
+          ((s.free x).slotsHeld r.account = 0 →
+            (release s x).1.pending.idxOf r + 1 ≤ k)) := by
     intro x n hx
-    have moved := release_moves_forward h hx hr member position
-    simp only at moved
-    split
-    · rename_i k0; simp only [k0, ite_true] at moved; simp [moved, started]
-    · rename_i k0; simp only [k0, ite_false] at moved; exact moved
+    rcases release_moves_forward h hx hr member position with run | wait
+    · left; simp [run, started]
+    · exact Or.inr wait
   cases i with
   | openPlace p =>
-    simp only [step, Frees, Bool.false_eq_true, ite_false]
+    simp only [step]
     split
-    · exact ⟨member, position, hr⟩
-    · split <;> exact ⟨member, position, hr⟩
+    · exact Or.inr ⟨member, hr, position, by simp [Serves, Frees]⟩
+    · split <;> exact Or.inr ⟨member, hr, position, by simp [Serves, Frees]⟩
   | closePlace p =>
-    simp only [step, Frees, Bool.false_eq_true, ite_false]
-    split <;> exact ⟨member, position, hr⟩
+    simp only [step]
+    split <;> exact Or.inr ⟨member, hr, position, by simp [Serves, Frees]⟩
   | dispatch x place =>
-    simp only [step, Frees, Bool.false_eq_true, ite_false]
+    simp only [step]
     split
     · rename_i absent
       have hxr : x ≠ r := by rintro rfl; rw [absent] at hr; cases hr
+      have kept : ∀ (t : State) (shed : Bool), t.pending = s.pending → t.phase = s.phase →
+          r ∈ (enqueue L t x 0 shed).1.pending ∧
+            (enqueue L t x 0 shed).1.phase r = .waiting u ∧
+            (enqueue L t x 0 shed).1.pending.idxOf r ≤ k ∧
+            (Serves L r s (.dispatch x place) = true →
+              (enqueue L t x 0 shed).1.pending.idxOf r + 1 ≤ k) := by
+        intro t shed hp hph
+        have := enqueue_keeps_waiting (L := L) (t := t) (shed := shed) (used := 0) (u := u) hxr
+          (by rw [hp]; exact member) (by rw [hp]; exact position) (by rw [hph]; exact hr)
+        exact ⟨this.1, this.2.2, this.2.1, by simp [Serves, Frees]⟩
+      right
       cases place with
       | some p =>
         simp only
         split
-        · exact enqueue_keeps_waiting hxr member position hr
-        · exact enqueue_keeps_waiting hxr member position hr
-      | none => exact enqueue_keeps_waiting hxr member position hr
-    · exact ⟨member, position, hr⟩
+        · exact kept _ _ rfl rfl
+        · exact kept _ _ rfl rfl
+      | none => exact kept _ _ rfl rfl
+    · exact Or.inr ⟨member, hr, position, by simp [Serves, Frees]⟩
   | settle x =>
     cases hx : s.phase x with
-    | running n => simpa [step, Frees, hx] using fromRelease x n hx
-    | _ => simp [step, Frees, hx, member, position, hr]
+    | running n => simpa [step, Serves, Frees, hx] using ends x n hx
+    | _ => exact stays _ (by simp [Serves, Frees, hx]) (by simp [step, hx])
   | overrun x =>
     cases hx : s.phase x with
-    | running n => simpa [step, Frees, hx] using fromRelease x n hx
-    | _ => simp [step, Frees, hx, member, position, hr]
+    | running n => simpa [step, Serves, Frees, hx] using ends x n hx
+    | _ => exact stays _ (by simp [Serves, Frees, hx]) (by simp [step, hx])
   | yieldSlot x =>
     cases hx : s.phase x with
     | running used =>
       have hxr : x ≠ r := by rintro rfl; rw [hx] at hr; cases hr
       have hrx : r ≠ x := Ne.symm hxr
       by_cases usedLt : used < L.maxSlots
-      · simp only [step, Frees, hx, usedLt, decide_true, ite_true]
-        have moved := fromRelease x used hx
-        split
-        · rename_i k0
-          simp only [k0, ite_true] at moved
+      · simp only [step, Serves, Frees, hx, usedLt, decide_true, Bool.true_and, beq_iff_eq,
+          ite_true]
+        rcases ends x used hx with run | ⟨inQueue, waits, place, served⟩
+        · left
           unfold enqueue
           split
-          · simpa [start, State.setPhase, hrx] using moved
-          · split <;> simpa [State.setPhase, hrx] using moved
-        · rename_i k0
-          simp only [k0, ite_false] at moved
-          exact enqueue_keeps_waiting hxr moved.1 moved.2.1 moved.2.2
-      · simp [step, Frees, hx, usedLt, member, position, hr]
-    | _ => simp [step, Frees, hx, member, position, hr]
+          · simpa [start, State.setPhase, hrx] using run
+          · split <;> simpa [State.setPhase, hrx] using run
+        · right
+          have keeps := enqueue_keeps_waiting (L := L) (used := used) (shed := false) hxr inQueue
+            (Nat.le_refl _) waits
+          exact ⟨keeps.1, keeps.2.2, Nat.le_trans keeps.2.1 place,
+            fun hs => Nat.le_trans (Nat.succ_le_succ keeps.2.1) (served hs)⟩
+      · exact stays _ (by simp [Serves, Frees, hx, usedLt]) (by simp [step, hx, usedLt])
+    | _ => exact stays _ (by simp [Serves, Frees, hx]) (by simp [step, hx])
 
-/-- A run at position `k` of the queue, waiting with `u` slots used, has taken a slot once `k + 1`
-inputs have freed one, in any schedule: arrivals join behind it, a yielding run re-enters at the
-back, and places, refused dispatches and no-op inputs do not move it. The schedule must contain
-those `k + 1` endings or yields; in the code the slot timer (budget plus 5 s grace) forces them,
-and the model takes them as given. -/
+/-- A run at position `k` of the queue, waiting with `u` slots used, has taken a slot by the time
+`k + 1` slots were freed while its account held none, in any schedule and whatever other accounts
+send. The schedule must contain those endings. In the code the slot timer (budget plus 5 s grace)
+ends every slot the account holds, so its count keeps reaching zero until the run starts; the model
+takes that as given. -/
 theorem no_starvation (hSlots : 0 < L.maxSlots) (r : RunId) (u : Nat) :
     ∀ (k : Nat) (schedule : List Input) (s : State), Inv L s → r ∈ s.pending →
-      s.pending.idxOf r = k → s.phase r = .waiting u → k + 1 ≤ slotsFreed L s schedule →
+      s.pending.idxOf r ≤ k → s.phase r = .waiting u → k + 1 ≤ turnsServed L r s schedule →
       started u (((system L).runFrom s schedule).1.phase r) = true := by
   intro k schedule
   induction schedule generalizing k with
-  | nil => intro s _ _ _ _ enough; simp [slotsFreed] at enough
+  | nil => intro s _ _ _ _ enough; simp [turnsServed] at enough
   | cons i rest ih =>
     intro s h member position hr enough
-    have moved := waiting_step (L := L) h i member position hr
-    simp only at moved
     have next := inv_step hSlots s i h
-    simp only [slotsFreed] at enough
+    simp only [turnsServed] at enough
     change started u (((system L).runFrom (step L s i).1 rest).1.phase r) = true
-    split at moved
-    · rename_i frees
-      simp only [frees, ite_true] at enough
-      split at moved
-      · exact started_stays r u rest _ moved
-      · rename_i k0
-        exact ih (k - 1) _ next moved.1 moved.2.1 moved.2.2 (by omega)
-    · rename_i frees
-      simp only [frees, Bool.false_eq_true, ite_false] at enough
-      exact ih k _ next moved.1 moved.2.1 moved.2.2 (by omega)
+    rcases waiting_step (L := L) h i member position hr with run | ⟨inQueue, waits, place, served⟩
+    · exact started_stays r u rest _ run
+    · by_cases serves : Serves L r s i = true
+      · have := served serves
+        simp only [serves, ite_true] at enough
+        exact ih (k - 1) _ next inQueue (by omega) waits (by omega)
+      · simp only [serves, Bool.false_eq_true, ite_false] at enough
+        exact ih k _ next inQueue place waits (by omega)
 
 /-- `no_starvation` in the general shape of `Spec.Progress`. -/
 theorem progress (hSlots : 0 < L.maxSlots) (r : RunId) (u k : Nat) :
     Spec.Progress (system L) (fun _ => True)
-      (fun s schedule => k + 1 ≤ slotsFreed L s schedule)
+      (fun s schedule => k + 1 ≤ turnsServed L r s schedule)
       (fun s => r ∈ s.pending ∧ s.pending.idxOf r = k ∧ s.phase r = .waiting u)
       (fun s => started u (s.phase r) = true) := by
   intro trace _ pending schedule fair
   have h := (inductive_inv hSlots).always _ ⟨trace, rfl⟩
-  exact no_starvation hSlots r u k schedule _ h pending.1 pending.2.1 pending.2.2 fair
+  exact no_starvation hSlots r u k schedule _ h pending.1 (Nat.le_of_eq pending.2.1) pending.2.2 fair
 
 /-- Limits where a run can yield once. -/
 def yieldOnce : Limits := { maxWorkers := 1, maxPending := 2, maxSlots := 2 }

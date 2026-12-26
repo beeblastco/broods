@@ -120,13 +120,22 @@ theorem slotsBounded {L : Workers.Limits} (hSlots : 0 < L.maxSlots) :
     Spec.Always (Workers.system L) (fun s => s.active ≤ L.maxWorkers) :=
   Workers.slots_bounded hSlots
 
-/-- **No starvation.** A waiting run takes a slot once as many inputs free one as stand ahead of
-it, whatever else arrives, yields or holds places. The endings are assumed (the slot timer). -/
+/-- **No starvation.** A waiting run takes a slot once, with its account holding none, one more slot
+was freed than runs stand ahead of it, whatever else arrives, yields or holds places. The endings are
+assumed (the slot timer). -/
 theorem noStarvation {L : Workers.Limits} (hSlots : 0 < L.maxSlots) (r : Workers.RunId) (u k : Nat) :
     Spec.Progress (Workers.system L) (fun _ => True)
-      (fun s schedule => k + 1 ≤ Workers.slotsFreed L s schedule)
+      (fun s schedule => k + 1 ≤ Workers.turnsServed L r s schedule)
       (fun s => r ∈ s.pending ∧ s.pending.idxOf r = k ∧ s.phase r = .waiting u)
       (fun s => Workers.started u (s.phase r) = true) :=
   Workers.progress hSlots r u k
+
+/-- **Fair slots.** A freed slot never goes to a run whose account holds more slots than the account
+of another waiting run, so one account cannot keep every slot while others wait. -/
+theorem fairSlots {s : Workers.State} {x n : Workers.RunId} {slot : Nat}
+    (he : Workers.Effect.started n slot ∈ (Workers.release s x).2) :
+    ∀ w ∈ s.pending,
+      (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account :=
+  Workers.freed_slot_goes_to_fewest he
 
 end Spec.Top
