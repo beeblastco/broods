@@ -3052,6 +3052,46 @@ describe("createSandboxExecutor", () => {
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
   });
 
+  it("enforces a restricted domain list on Daytona, except beside an S3 mount", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const network = {
+      mode: "restricted",
+      allowDomains: ["api.example.com", "*.pypi.org"],
+      allowCidrs: ["1.1.1.1/32"],
+    };
+    const request = {
+      code: "echo hi",
+      namespace: NS,
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    };
+
+    await createSandboxExecutor({ provider: "daytona", network: network }).run(
+      request,
+    );
+    await createSandboxExecutor({
+      provider: "daytona",
+      network: network,
+      options: { mountAwsS3Buckets: true },
+    }).run(request);
+
+    expect(
+      daytonaCreateMock.mock.calls.map(
+        ([, options]): unknown =>
+          (options as { networkPolicy: unknown }).networkPolicy,
+      ),
+    ).toEqual([
+      {
+        blockAll: true,
+        allowCidrs: ["1.1.1.1/32"],
+        allowDomains: ["api.example.com", "*.pypi.org"],
+      },
+      { blockAll: true, allowCidrs: ["1.1.1.1/32"] },
+    ]);
+  });
+
   it("turns Daytona's idle stop back on at the first call with no live job", async () => {
     const {
       createSandboxExecutor,

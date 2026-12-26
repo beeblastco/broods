@@ -699,19 +699,20 @@ function daytonaNetworkPolicy(
   if (network.mode === "deny-all") {
     return { blockAll: true };
   }
-  if ((network.allowDomains?.length ?? 0) > 0) {
-    logWarn(
-      "daytona sandbox ignores restricted network domain allowlist; only CIDRs are enforced",
-      {
-        allowDomains: network.allowDomains?.length ?? 0,
-      },
-    );
+  const { allowCidrs = [], allowDomains = [] } = network;
+  // A domain list sends web traffic through Daytona's TLS proxy, unproven under an S3 mount.
+  const mounts = config.options?.mountAwsS3Buckets === true;
+  if (mounts && allowDomains.length > 0) {
+    logWarn("daytona sandbox with an S3 mount ignores network.allowDomains", {
+      allowDomains: allowDomains.length,
+    });
   }
 
   return {
     blockAll: true,
-    ...((network.allowCidrs?.length ?? 0) > 0
-      ? { allowCidrs: network.allowCidrs }
+    ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
+    ...(!mounts && allowDomains.length > 0
+      ? { allowDomains: allowDomains }
       : {}),
   };
 }
