@@ -1514,6 +1514,8 @@ paths:
                 $ref: "#/components/schemas/LoginContext"
         "401":
           $ref: "#/components/responses/LoginRequired"
+        "403":
+          $ref: "#/components/responses/AdminLoginRequired"
     post:
       tags:
         - Accounts
@@ -1545,7 +1547,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/LoginContext"
         "400":
-          description: Neither `orgId` nor `createOrgName`
+          description: Neither `orgId` nor `createOrgName`, or the organization has no active API account
           content:
             application/json:
               schema:
@@ -2661,13 +2663,18 @@ paths:
         "403":
           $ref: "#/components/responses/AdminLoginRequired"
         "404":
-          description: The project or stage does not exist, or `kind` is not one of the four
+          description: >-
+            The project or stage does not exist, or `kind` is not one of the
+            four. A `cron` in a stage that does not exist answers 200 instead.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: The sandbox still has a running instance that could not be terminated (`sandbox_instance_reserved`)
+          description: >-
+            The sandbox still has a running instance that could not be
+            terminated (`sandbox_instance_reserved`), or the agent, workspace or
+            sandbox is managed in the dashboard (`conflict`)
           content:
             application/json:
               schema:
@@ -7347,6 +7354,7 @@ components:
       schema:
         type: string
         pattern: "^[A-Z][A-Z0-9_]*$"
+        maxLength: 64
 
     AccountEnvVarName:
       name: name
@@ -7394,7 +7402,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     LoginRequired:
-      description: Not a `bcli_` login
+      description: Not a `bcli_` login, or one that is expired, revoked or lent to the dashboard agent
       content:
         application/json:
           schema:
@@ -7412,7 +7420,7 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
     ReservationForbidden:
-      description: Reservation does not belong to this account or sandbox config
+      description: Reservation does not belong to this account or sandbox config, or the role's policy denies this sandbox
       content:
         application/json:
           schema:
