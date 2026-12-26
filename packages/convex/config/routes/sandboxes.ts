@@ -164,7 +164,7 @@ export async function handleSandboxConfigRoute(
       sandboxId: sandboxId,
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(patch.description !== undefined
-        ? { description: patch.description ?? undefined }
+        ? { description: patch.description ?? "" }
         : {}),
       encryptedConfig: encrypted.ciphertext,
       encryptionIv: encrypted.iv,

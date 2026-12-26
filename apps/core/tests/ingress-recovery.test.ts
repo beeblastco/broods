@@ -15,6 +15,7 @@ import type {
 import * as workerQueue from "../src/harness/worker-queue.ts";
 import { WORKER_QUEUE_FULL } from "../src/harness/worker-queue.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
+import { getStorage } from "../src/shared/storage.ts";
 import {
   createSubagentTaskId,
   scopedDirectConversationKey,
@@ -146,6 +147,9 @@ describe("queued ingress recovery", () => {
         },
       ),
       spyOn(ingress, "loadAppliedIngressConfig").mockResolvedValue({}),
+      spyOn(getStorage().agentDeployments, "getByAgentId").mockResolvedValue(
+        null,
+      ),
       logged,
       spyOn(workerQueue, "dispatchInProcessWorker").mockImplementation(
         (): void => {

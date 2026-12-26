@@ -23,6 +23,7 @@ import { workdirSandbox } from "./workdir-sandbox.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
+import { manyAgentSync } from "./many-agent-sync.ts";
 import { stageSource } from "./stage-source.ts";
 import { applyTicket } from "./apply-ticket.ts";
 import { observabilityTicket } from "./observability-ticket.ts";
@@ -127,6 +128,7 @@ export const verifyCases: readonly VerifyCase[] = [
   credentialPrefixes,
   scopedAccountKey,
   manifestSync,
+  manyAgentSync,
   handChanges,
   deployHistory,
   largeSkillSync,

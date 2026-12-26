@@ -138,7 +138,7 @@ export async function handleWorkspaceConfigRoute(
       workspaceId: workspaceId,
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(patch.description !== undefined
-        ? { description: patch.description ?? undefined }
+        ? { description: patch.description ?? "" }
         : {}),
       config: patch.config,
     });

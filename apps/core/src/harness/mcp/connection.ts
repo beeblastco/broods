@@ -19,6 +19,7 @@ import { toErrorMessage } from "../../shared/errors.ts";
 import {
   errorResponse,
   jsonResponse,
+  methodNotAllowed,
   publicHostFetch,
   type CoreRequest,
 } from "../../shared/http.ts";
@@ -102,7 +103,7 @@ export async function handleMcpConnectionRequest(
     return jsonResponse(200, { deleted: deleted });
   }
 
-  return errorResponse(405, "Use POST, GET or DELETE");
+  return methodNotAllowed(["GET", "POST", "DELETE"]);
 }
 
 /** Sends a connected row's token, refreshing it ahead of expiry and once on a 401. */

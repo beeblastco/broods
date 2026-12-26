@@ -182,7 +182,8 @@ export async function readWorkspaceFile(
   const path = at.path;
   // Sized first, so a multi-gigabyte file is refused without pulling it into memory.
   const size = await disk.size(path);
-  if (size === null) throw new ClientError("Workspace file not found");
+  if (size === null)
+    throw new ClientError("Workspace file not found", "not_found");
   if (size > MAX_WORKSPACE_FILE_BYTES) throw tooLargeToPreview();
   // A writer can grow the file between the two calls.
   const bytes = await disk
@@ -192,7 +193,8 @@ export async function readWorkspaceFile(
         ? tooLargeToPreview()
         : error;
     });
-  if (bytes === null) throw new ClientError("Workspace file not found");
+  if (bytes === null)
+    throw new ClientError("Workspace file not found", "not_found");
 
   return new TextDecoder().decode(bytes);
 }
@@ -213,7 +215,8 @@ export async function renameWorkspacePath(
       "A file cannot move between an isolated agent's or user's folder and the shared files",
     );
   const renamed = await from.disk.rename(from.path, to.path);
-  if (renamed === 0) throw new ClientError("Workspace path not found");
+  if (renamed === 0)
+    throw new ClientError("Workspace path not found", "not_found");
 
   return renamed;
 }
@@ -343,7 +346,7 @@ export async function workspaceFileLink(
   const path = normalizeFilePath(rawPath);
   const at = await workspacePathDisk(ref, path);
   if ((await at.disk.size(at.path)) === null)
-    throw new ClientError("Workspace file not found");
+    throw new ClientError("Workspace file not found", "not_found");
   const token = randomToken("");
   const now = Date.now();
   await ctx.runMutation(internal.workspace.files.createDownloadToken, {

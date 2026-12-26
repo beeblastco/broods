@@ -18,6 +18,7 @@ import {
   type ExternalResourceKind,
 } from "../model/cliSync";
 import { reservedBy } from "../model/cliSyncResources";
+import { hexFromBytes } from "../model/accountSecrets";
 import {
   normalizeAccountHookUpload,
   type RequiredAccountHookUpload,
@@ -883,6 +884,7 @@ async function handleManifestSync(
       );
     }
     await syncSkillNodeFiles(ctx, {
+      accountId: accountId,
       secretHash: secretHash,
       project: route.project,
       stage: route.stage,
@@ -1526,10 +1528,32 @@ async function syncMcpResources(
 
 async function syncSkillNodeFiles(
   ctx: ActionCtx,
-  options: StageRef & { skills: PreparedExternal["skills"] },
+  options: StageRef & {
+    accountId: Id<"accounts">;
+    skills: PreparedExternal["skills"];
+  },
 ): Promise<void> {
   for (const skill of options.skills) {
     if ("held" in skill) continue;
+    if (
+      !("filesStorageId" in skill) &&
+      !(await ctx.runQuery(internal.cli.sync.staleSkillNode, {
+        accountId: options.accountId,
+        project: options.project,
+        stage: options.stage,
+        name: skill.name,
+        // Of the bytes sent: nothing checks the sha256 an inline file declares.
+        files: await Promise.all(
+          skill.files.map(async (entry) => {
+            const { path, bytes } = skillNodeFile(entry, skill.name);
+            const digest = await crypto.subtle.digest("SHA-256", bytes);
+
+            return { path: path, sha256: hexFromBytes(new Uint8Array(digest)) };
+          }),
+        ),
+      }))
+    )
+      continue;
     const storedFiles =
       "filesStorageId" in skill
         ? await ctx.runAction(internal.aws.skills.storeUploadedFiles, {

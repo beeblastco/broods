@@ -207,7 +207,7 @@ export function ApiAccessPanel({ org }: Props): React.JSX.Element {
   if (listed === null) {
     return (
       <div className="px-6 pt-6">
-        <NoPermission permission="keys.read" scope="this organization" />
+        <NoPermission permission="keys:read" scope="this organization" />
       </div>
     );
   }

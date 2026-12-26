@@ -1619,7 +1619,7 @@ export class BroodsAccountClient {
         "PATCH",
         filesPath,
         404,
-        "Workspace not found",
+        "Workspace or path not found",
       );
 
     return result.renamed;

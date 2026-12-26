@@ -140,7 +140,11 @@ export function AllowanceView({
                 if (value) onMonthChange(value);
               }}
             >
-              <SelectTrigger size="sm" className="cursor-pointer">
+              <SelectTrigger
+                aria-label="Month"
+                size="sm"
+                className="cursor-pointer"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -204,12 +208,14 @@ function ResourcesTable({
     [bars],
   );
   const notes = [
-    poolNote(budget) ??
-      (own
-        ? projectCount > 1
-          ? `Limits are shared by all ${projectCount} projects in this organization.`
-          : "Limits are shared by every project in this organization."
-        : null),
+    budget.enforced
+      ? (poolNote(budget) ??
+        (own
+          ? projectCount > 1
+            ? `Limits are shared by all ${projectCount} projects in this organization.`
+            : "Limits are shared by every project in this organization."
+          : null))
+      : null,
     own && projectCount > 1
       ? `The solid part of each bar is this project, the grey part the rest of the organization${pool ? ", the faded part the owner's other organizations" : ""}.`
       : null,
