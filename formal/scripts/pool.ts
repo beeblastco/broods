@@ -1,18 +1,45 @@
 import { spawn } from "node:child_process";
-import { availableParallelism } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism, homedir } from "node:os";
+import { join } from "node:path";
 
 // Test files run isolated from each other and each twin is checked alone, so both can run in
-// separate processes at once. `--jobs=N` or SPEC_JOBS sets how many.
+// separate processes at once: one per core on CI, half that on a machine with other work.
+// `--jobs=N` or SPEC_JOBS sets how many.
 const ASKED = Number(
   process.argv.find((arg) => arg.startsWith("--jobs="))?.slice(7) ??
     process.env["SPEC_JOBS"],
 );
 export const JOBS =
-  Number.isInteger(ASKED) && ASKED > 0 ? ASKED : availableParallelism();
+  Number.isInteger(ASKED) && ASKED > 0
+    ? ASKED
+    : process.env["CI"]
+      ? availableParallelism()
+      : Math.max(1, Math.floor(availableParallelism() / 2));
+const LOCK_ROOT = join(homedir(), ".broods-local");
+const LOCK_POLL_MS = 5_000;
 
 export interface Finished {
   status: number | null;
   stdout: string;
+}
+
+// Holds the machine's one replay slot while `work` runs, waiting for a replay in another checkout
+// to end first. A slot whose process is gone is free.
+export async function alone<T>(work: () => Promise<T>): Promise<T> {
+  const lock = join(LOCK_ROOT, "formal-replay.pid");
+  mkdirSync(LOCK_ROOT, { recursive: true, mode: 0o700 });
+  let told = false;
+  while (!claimed(lock)) {
+    if (!told) console.log(`another replay is running, waiting (${lock})`);
+    told = true;
+    await Bun.sleep(LOCK_POLL_MS);
+  }
+  try {
+    return await work();
+  } finally {
+    rmSync(lock, { force: true });
+  }
 }
 
 // One child process, without blocking the others that run beside it.
@@ -89,4 +116,28 @@ export async function pooled<T, R>(
       : new Error("pooled work failed", { cause: failure });
 
   return results;
+}
+
+function claimed(lock: string): boolean {
+  try {
+    writeFileSync(lock, String(process.pid), { flag: "wx" });
+
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  if (holderIsGone(lock)) rmSync(lock, { force: true });
+
+  return false;
+}
+
+// A slot released since the failed claim reads as ENOENT, which leaves it to the next claim.
+function holderIsGone(lock: string): boolean {
+  try {
+    process.kill(Number(readFileSync(lock, "utf8")), 0);
+
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
 }

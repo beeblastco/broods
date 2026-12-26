@@ -13,7 +13,7 @@ import {
 import { join, relative, resolve } from "node:path";
 import { analyzeFile, listFunctions, ROOT } from "./functions.ts";
 import { inputsHash, manifestSources, sourcesHash } from "./inputs.ts";
-import { JOBS, launch, pooled } from "./pool.ts";
+import { alone, JOBS, launch, pooled } from "./pool.ts";
 
 const FORMAL = join(ROOT, "formal");
 const subsystem = option("sub");
@@ -26,6 +26,15 @@ const OUT = join(FORMAL, ".lake/conform");
 const CORPUS = option("corpus") ?? join(OUT, "corpus");
 const TRACES = option("traces") ?? join(OUT, "traces");
 const ONLY = option("only");
+// Records every test itself, which fills the machine; the other modes do one part or no recording.
+const FULL =
+  process.argv.includes("--all") ||
+  !(
+    process.argv.includes("--reuse") ||
+    option("merge") ||
+    option("record-shard") ||
+    option("record-extra")
+  );
 const PRELOAD = join(FORMAL, "replay/record-preload.ts");
 const BASELINE = join(FORMAL, ".lake/conform-baseline");
 const RUN_LIMIT_MS = 1_500_000;
@@ -1205,4 +1214,4 @@ function canonical(value: unknown): string {
   });
 }
 
-await main();
+await (FULL ? alone(main) : main());
