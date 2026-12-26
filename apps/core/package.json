@@ -27,7 +27,7 @@
     "@ai-sdk/deepinfra": "^3.0.114",
     "@ai-sdk/deepseek": "^3.0.105",
     "@ai-sdk/fireworks": "^3.0.116",
-    "@ai-sdk/fish-audio": "3.0.77",
+    "@ai-sdk/fish-audio": "3.0.78",
     "@ai-sdk/gateway": "^4.0.180",
     "@ai-sdk/google": "^4.0.149",
     "@ai-sdk/google-vertex": "^5.0.172",
