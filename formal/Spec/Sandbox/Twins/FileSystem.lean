@@ -3,7 +3,7 @@ import Spec.Access.Twins.Js
 import Spec.Sandbox.Twins.Closures
 
 /-!
-Twins of the file server admin API client, `packages/convex/model/file-system.ts`: one disk per workspace
+Twins of the file server admin API client, `packages/convex/model/fileSystem.ts`: one disk per workspace
 namespace, reached over HTTP with the deployment's admin secret. Also core's token-checked
 pass-through to it for worker sandboxes, `apps/core/src/file-system-files.ts`.
 -/
@@ -12,7 +12,7 @@ namespace Spec.Sandbox.FileSystem
 
 open Lean Spec
 
-private def model (name : String) : String := "packages/convex/model/file-system.ts#" ++ name
+private def model (name : String) : String := "packages/convex/model/fileSystem.ts#" ++ name
 private def undef : Json := Twin.undefinedJson
 
 private def field (value : Json) (name : String) : Json :=

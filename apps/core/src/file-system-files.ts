@@ -5,7 +5,7 @@ import {
   FileSystemDisk,
   fileSystemServer,
   type FileSystemRevocation,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import {
   verifyFileSystemToken,
   type FileSystemTokenClaims,

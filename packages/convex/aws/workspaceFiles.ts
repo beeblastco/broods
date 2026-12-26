@@ -10,7 +10,7 @@ import {
   listFileSystemDisks,
   orphanWorkspaceDisks,
   type FileSystemDiskSummary,
-} from "../model/file-system";
+} from "../model/fileSystem";
 import {
   PURGE_FIRST_RETRY_MS,
   workspaceNamespace,

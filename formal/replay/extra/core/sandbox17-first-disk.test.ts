@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import {
   fileSystemDisk,
   importLegacyFilesWith,
-} from "../../../../packages/convex/model/file-system.ts";
+} from "../../../../packages/convex/model/fileSystem.ts";
 import {
   type FakeFileSystem,
   startFakeFileSystem,

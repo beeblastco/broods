@@ -89,7 +89,7 @@ import {
   sandboxScope,
   type SandboxScope,
 } from "@broods/convex/model/sandboxRules";
-import { fileSystemDisk } from "@broods/convex/model/file-system";
+import { fileSystemDisk } from "@broods/convex/model/fileSystem";
 import {
   CLIENT_ERROR_STATUS,
   ClientError,

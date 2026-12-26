@@ -10,8 +10,8 @@ const { destroyed } = vi.hoisted(() => ({
   destroyed: vi.fn(async (_namespace: string): Promise<number> => 1),
 }));
 
-vi.mock("../model/file-system", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../model/file-system")>()),
+vi.mock("../model/fileSystem", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../model/fileSystem")>()),
   destroyFileSystemWorkspace: destroyed,
 }));
 

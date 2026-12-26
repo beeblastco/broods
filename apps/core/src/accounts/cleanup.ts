@@ -1,7 +1,7 @@
 import {
   destroyFileSystemWorkspace,
   revokeFileSystemWorkspaces,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import { ClientError } from "@broods/convex/model/clientError";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";

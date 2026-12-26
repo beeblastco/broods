@@ -7,7 +7,7 @@ import { sha256Hex } from "./accountSecrets";
 import type {
   FileSystemPlainCredentials,
   FileSystemPlainStore,
-} from "./file-system";
+} from "./fileSystem";
 import { assertPublicHttpsUrl, isPrivateHostname } from "./agentRules";
 import { mergeConfigObjects } from "./configValues";
 import {

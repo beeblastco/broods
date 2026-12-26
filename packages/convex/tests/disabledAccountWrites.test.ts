@@ -60,9 +60,8 @@ const diskCalls = vi.hoisted(() => ({
 }));
 
 // The file server is the other boundary: a workspace's files live there.
-vi.mock("../model/file-system", async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import("../model/file-system")>();
+vi.mock("../model/fileSystem", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../model/fileSystem")>();
 
   return {
     ...original,

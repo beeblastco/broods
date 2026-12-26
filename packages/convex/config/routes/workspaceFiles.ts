@@ -8,7 +8,7 @@ import {
   fileSystemDisk,
   isolatedFolderCandidates,
   type FileSystemDisk,
-} from "../../model/file-system";
+} from "../../model/fileSystem";
 import {
   DOWNLOAD_ROUTE_PREFIX,
   UPLOAD_ROUTE_PREFIX,

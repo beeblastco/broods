@@ -3,7 +3,7 @@
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { sha256Hex } from "../model/accountSecrets";
-import { AUTOMATIC_CHECKPOINTS_KEPT } from "../model/file-system";
+import { AUTOMATIC_CHECKPOINTS_KEPT } from "../model/fileSystem";
 import {
   CHECKPOINTS_UNAVAILABLE,
   checkpointChanges,

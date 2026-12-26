@@ -4,7 +4,7 @@
 
 import { STSClient, AssumeRoleCommand } from "@aws-sdk/client-sts";
 import { S3Client } from "@aws-sdk/client-s3";
-import { staticPlatformKeys, type FileSystemS3Keys } from "./file-system";
+import { staticPlatformKeys, type FileSystemS3Keys } from "./fileSystem";
 
 interface AssumedCredentials {
   accessKeyId: string;

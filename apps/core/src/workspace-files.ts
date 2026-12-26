@@ -15,7 +15,7 @@ import {
   fileSystemServer,
   isolatedFolderCandidates,
   settled,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import {
   ClientError,
   clientErrorResponse,

@@ -11,7 +11,7 @@ import {
   fileSystemDisk,
   isolatedFolderCandidates,
   type FileSystemDisk,
-} from "./file-system";
+} from "./fileSystem";
 import { ClientError } from "./clientError";
 import { parseInput, resourceName } from "./inputSchema";
 import type { WorkspaceFsRef } from "./workspaceFs";

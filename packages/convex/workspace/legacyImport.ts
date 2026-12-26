@@ -26,7 +26,7 @@ import {
   type FileSystemImportProgress,
   type FileSystemImportReport,
   type FileSystemImportSkips,
-} from "../model/file-system";
+} from "../model/fileSystem";
 import { partitionAlias } from "../model/channelRules";
 import { ClientError } from "../model/clientError";
 import { listS3Folders } from "../model/s3";

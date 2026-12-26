@@ -11,7 +11,7 @@ import {
   listCheckpoints,
   restoreCheckpoint,
 } from "../../model/workspaceCheckpoints";
-import { fileSystemDisk } from "../../model/file-system";
+import { fileSystemDisk } from "../../model/fileSystem";
 import { diskLimits } from "../../model/diskLimits";
 import {
   normalizeWorkspaceConfig,

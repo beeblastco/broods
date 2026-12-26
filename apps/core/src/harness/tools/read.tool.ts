@@ -10,7 +10,7 @@ import {
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
-import { FileSystemFileTooLargeError } from "@broods/convex/model/file-system";
+import { FileSystemFileTooLargeError } from "@broods/convex/model/fileSystem";
 import { contentTypeForPath } from "../../shared/media-types.ts";
 import { acceptsNativeMedia } from "../channel-media.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";

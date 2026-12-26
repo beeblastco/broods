@@ -9,7 +9,7 @@ import {
   isolatedFolder,
   workspaceDiskBase,
   type FileSystemDisk,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import { ClientError } from "@broods/convex/model/clientError";
 import { RETIRED_DISK_STORAGE } from "@broods/convex/model/sandboxProviders";
 import {

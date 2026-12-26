@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, expect, it } from "bun:test";
 import { Bash, InMemoryFs, MountableFs } from "just-bash/browser";
-import { FileSystemDisk } from "../../../packages/convex/model/file-system.ts";
+import { FileSystemDisk } from "../../../packages/convex/model/fileSystem.ts";
 import { RemoteFs } from "../src/remote-fs.ts";
 import { fakeFileSystem, type FakeFileSystem } from "./fake-file-system.ts";
 

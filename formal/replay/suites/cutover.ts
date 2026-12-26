@@ -1,6 +1,6 @@
 import type { Suite } from "../suite.ts";
 
-const FILE_SYSTEM = "packages/convex/model/file-system.ts";
+const FILE_SYSTEM = "packages/convex/model/fileSystem.ts";
 const RUNBOOK = "packages/convex/workspace/legacyImport.ts";
 const ACCOUNTS = "apps/core/src/accounts/cleanup.ts";
 const CORE = "apps/core/src/shared/legacy-import.ts";

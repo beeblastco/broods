@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import {
   FileSystemChangedError,
   type FileSystemDisk,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import { workspaceMemoryHarnessEnabled } from "../../shared/domain/workspace-config.ts";
 import { channelScopeKeyFromConversation } from "../../shared/runtime-keys.ts";

@@ -1112,7 +1112,7 @@ export default $config({
               "bun.lock",
               "packages/convex/model/accountSecrets.ts",
               "packages/convex/model/apiError.ts",
-              "packages/convex/model/file-system.ts",
+              "packages/convex/model/fileSystem.ts",
               "packages/convex/model/clientError.ts",
               "packages/convex/model/httpJson.ts",
             ],

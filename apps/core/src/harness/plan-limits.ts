@@ -1,4 +1,4 @@
-import type { FileSystemDiskLimits } from "@broods/convex/model/file-system";
+import type { FileSystemDiskLimits } from "@broods/convex/model/fileSystem";
 import { rateLimitHeaders } from "@broods/convex/model/httpJson";
 import {
   BUDGET_EXHAUSTED,

@@ -2,7 +2,7 @@ import {
   FileSystemFileTooLargeError,
   WORKSPACE_FULL,
   type FileSystemFile,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import type { PrincipalLink } from "../../shared/domain/principal.ts";
 import type { JSONSchema7 } from "ai";

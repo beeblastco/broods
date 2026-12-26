@@ -1,5 +1,5 @@
 import type { SandboxExecAnswer } from "../../core/src/shared/domain/sandbox-config.ts";
-import type { FileSystemDisk } from "../../../packages/convex/model/file-system.ts";
+import type { FileSystemDisk } from "../../../packages/convex/model/fileSystem.ts";
 
 export interface WorkerExecRequest {
   script: string;

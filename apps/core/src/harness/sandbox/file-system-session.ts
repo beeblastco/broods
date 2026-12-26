@@ -1,7 +1,7 @@
 // A workspace's mount in a sandbox, from first command to delete: every executor builds its
 // `file-system session` commands, reads their answers and keeps commands and captures apart here.
 
-import { WORKSPACE_FULL } from "@broods/convex/model/file-system";
+import { WORKSPACE_FULL } from "@broods/convex/model/fileSystem";
 import { ClientError } from "@broods/convex/model/clientError";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { fileSystemMountTarget } from "./file-system-mount.ts";

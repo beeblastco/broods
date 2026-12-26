@@ -1,5 +1,5 @@
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
-import { FileSystemChangedError } from "@broods/convex/model/file-system";
+import { FileSystemChangedError } from "@broods/convex/model/fileSystem";
 import {
   fileLockScript,
   filesInCore,
