@@ -314,7 +314,7 @@ async function revealAsMembers(
 }
 
 // A member of the org, as an accepted invitation leaves one, with a custom role when given.
-function seedMember(
+export function seedMember(
   context: VerifyContext,
   dir: string,
   orgId: string,
