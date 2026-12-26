@@ -301,7 +301,11 @@ function declaredOpaque(): Set<string> {
 // which makes the recording untrustworthy. With a shard it records every nth group of test files.
 async function record(wanted: string[], shard?: string): Promise<boolean> {
   const [part = 1, total = 1] = (shard ?? "1/1").split("/").map(Number);
-  if (!(part >= 1 && part <= total))
+  if (
+    !(Number.isInteger(part) && Number.isInteger(total)) ||
+    part < 1 ||
+    part > total
+  )
     throw new Error(`no shard ${shard}: use 1/4 to 4/4`);
   rmSync(OUT, { recursive: true, force: true });
   mkdirSync(CORPUS, { recursive: true });
@@ -320,13 +324,16 @@ async function record(wanted: string[], shard?: string): Promise<boolean> {
   const runs = TEST_DIRS.filter((directory) =>
     existsSync(join(ROOT, directory)),
   )
-    .flatMap((directory) =>
-      inRuns(testFiles(directory)).map((files, index) => ({
+    .flatMap((directory) => {
+      const found = testFiles(directory);
+      if (found.length === 0) throw new Error(`no test files in ${directory}`);
+
+      return inRuns(found).map((files, index) => ({
         directory: directory,
         files: files,
         name: `${directory.replaceAll("/", "-")}.${index}.junit.xml`,
-      })),
-    )
+      }));
+    })
     .filter((_, position) => position % total === part - 1)
     .flatMap(({ directory, files, name }) => [
       {
@@ -576,6 +583,7 @@ function mergeShards(folder: string): void {
     mergeRecordings(join(part, "conform/corpus"), CORPUS);
     mergeRecordings(join(part, "conform/traces"), TRACES);
     cpSync(join(part, "conform-baseline"), BASELINE, { recursive: true });
+    cpSync(join(part, "conform/sources.txt"), join(OUT, "sources.txt"));
   }
   writeFileSync(
     join(OUT, "captured.json"),

@@ -58,7 +58,8 @@ async function runSuite(
 ): Promise<TestRun> {
   const { stdout: output } = await launch(
     "bun",
-    ["test", "--preload", PRELOAD, ...suite.tests],
+    // A test that times out because other faults load the machine must not count as a caught fault.
+    ["test", "--timeout=60000", "--preload", PRELOAD, ...suite.tests],
     {
       cwd: ROOT,
       timeout: 600_000,
