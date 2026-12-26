@@ -708,7 +708,8 @@ async function callTelegramBotApi(
         `Telegram ${method} answered a redirect (${response.status}); refusing to follow it with the bot token`,
       );
     }
-    const result = (await response.json()) as {
+    // A proxy error page is not JSON; its status still reaches the error.
+    const result = (await response.json().catch(() => ({}))) as {
       ok?: boolean;
       description?: string;
     };
