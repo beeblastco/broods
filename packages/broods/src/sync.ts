@@ -226,12 +226,12 @@ export interface CliHandChanges {
   unchecked: "busy" | "old" | null;
 }
 
-/** A stored environment variable as listed by the CLI (name only; value is write-only). */
 export interface CliAddedSandbox {
   sandboxId: string;
   name: string;
 }
 
+/** A stored environment variable as listed by the CLI (name only; value is write-only). */
 export interface CliEnvVar {
   name: string;
   updatedAt: number;
