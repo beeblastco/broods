@@ -4,11 +4,13 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   fileSystemDisk,
+  FileSystemDisk,
+  fileSystemServer,
   isolatedFolder,
   workspaceDiskBase,
-  type FileSystemDisk,
 } from "@broods/convex/model/file-system";
 import { ClientError } from "@broods/convex/model/clientError";
 import { RETIRED_DISK_STORAGE } from "@broods/convex/model/sandboxProviders";
@@ -37,6 +39,8 @@ import {
 export const MOUNT_TOKEN_REWRITE_SECONDS = 12 * 60 * 60;
 const TOKEN_TTL_SECONDS = 24 * 60 * 60;
 const TLS_SCHEME = "tls://";
+// How far the clocks of two core pods, which both stamp tokens during a deploy, may differ.
+const POD_CLOCK_SLACK_MS = 250;
 // Own-bucket keys last an hour; a disk used within a mount's life gets new ones this early.
 const KEYS_REFRESH_MARGIN_MS = 15 * 60 * 1000;
 // Static keys do not expire, but their account may rotate them: they are read again this often.
@@ -151,6 +155,21 @@ export async function fileSystemMountCidrs(): Promise<string[]> {
   return cidrs;
 }
 
+/**
+ * Ends the tokens one sandbox got up to now, and answers once a new one is past that cut. Throws
+ * when the file server does not end them.
+ */
+export async function endSandboxTokens(
+  namespace: string,
+  sub: string,
+): Promise<void> {
+  const disk = await fileSystemDisk(namespace);
+  // A reservation key that names no workspace has no disk.
+  if (!workspaceDiskBase(disk.id)) return;
+  await disk.endSubBefore(sub, Date.now() + POD_CLOCK_SLACK_MS);
+  await delay(POD_CLOCK_SLACK_MS);
+}
+
 /** The file server host as an allow-list entry, when its address is an IP. */
 export function fileSystemHostCidr({ host }: FileSystemMountHost): string {
   return `${host}/${isIP(host) === 6 ? 128 : 32}`;
@@ -196,6 +215,18 @@ export async function fileSystemMountTarget(
     disk: disk,
     token: token,
   };
+}
+
+/**
+ * The disk `id` for a caller that only holds its token. An own-bucket one this pod used lately, as
+ * when it made that token, can send its keys again.
+ */
+export function usedDisk(id: string): FileSystemDisk {
+  const used = [...plainDisks.values()]
+    .filter((entry): boolean => entry.disk.id === id)
+    .sort((a, b): number => b.usedAt - a.usedAt)[0];
+
+  return used?.disk ?? new FileSystemDisk(fileSystemServer(), id);
 }
 
 /** Whether a sandbox's mount could still save its writes: its disk and its session are there. */

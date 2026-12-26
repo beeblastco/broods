@@ -770,6 +770,20 @@ export class FileSystemDisk {
     await settled(response, "revoke a sandbox's tokens");
   }
 
+  /**
+   * Refuses the tokens of one sandbox (`sub`) issued before `before`, in Unix ms. Its mounts wait
+   * for a newer one with what they hold.
+   */
+  async endSubBefore(sub: string, before: number): Promise<void> {
+    const response = await this.#call("POST", "/revoke", {
+      body: JSON.stringify({ sub: sub, before: before }),
+      headers: JSON_HEADERS,
+    });
+    if (response.status !== 404)
+      await settled(response, "end a sandbox's old tokens");
+    await response.body?.cancel();
+  }
+
   /** Refuses every token issued before `before` (Unix seconds) and ends mounts holding one. */
   async revoke(before: number): Promise<void> {
     const response = await this.#call("POST", "/revoke", {
@@ -959,6 +973,44 @@ export class FileSystemDisk {
 
   async writers(): Promise<number> {
     return (await this.#status())?.writers ?? 0;
+  }
+
+  /**
+   * One call with a body streamed either way, its refusals left to the caller. Like every call here
+   * a 502 sends a plain disk's keys again: without a body it is repeated, with one, which is spent,
+   * it throws that nothing was written.
+   */
+  async forward(
+    method: string,
+    route: string,
+    init: {
+      body?: ReadableStream<Uint8Array>;
+      headers?: Record<string, string>;
+    } = {},
+  ): Promise<Response> {
+    const send = (): Promise<Response> =>
+      fetch(`${this.#server.url}/v1/disks/${this.id}${route}`, {
+        method: method,
+        headers: {
+          ...init.headers,
+          Authorization: `Bearer ${this.#server.bearer}`,
+        },
+        ...(init.body ? { body: init.body } : {}),
+      });
+    const response = await send();
+    if (response.status !== 502 || !this.#reattach) return response;
+    await this.#reattach(this);
+    if (!init.body) {
+      await response.body?.cancel();
+
+      return await send();
+    }
+    // Refused for the bucket, nothing was changed yet. A proxy's 502 does not say.
+    if (!BUCKET_FAILED.test(await response.clone().text())) return response;
+    throw new ClientError(
+      "The file server had lost its keys to this workspace's bucket and has them again. Nothing was written: send it again",
+      "service_unavailable",
+    );
   }
 
   // A 502 is the file server failing to reach a plain disk's bucket, which a restart that lost its

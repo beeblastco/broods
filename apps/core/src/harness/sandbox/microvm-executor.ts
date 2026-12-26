@@ -4,6 +4,7 @@ import {
   CreateMicrovmImageCommand,
   CreateMicrovmShellAuthTokenCommand,
   GetMicrovmCommand,
+  type GetMicrovmCommandOutput,
   GetMicrovmImageCommand,
   GetMicrovmImageVersionCommand,
   LambdaMicrovms,
@@ -778,7 +779,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       PROVIDER,
       microvmId,
       this.#config.controlPlane?.accountId,
-      () => this.#runningSessions(microvmId, mounts),
+      (start) => this.#runningSessions(microvmId, mounts, start),
       async (): Promise<void> => {
         if (!(await this.#terminate(microvmId)))
           throw new Error(`failed to terminate MicroVM ${microvmId}`);
@@ -1081,8 +1082,6 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return entry;
   }
 
-  // A resumed VM is not polled to RUNNING: its endpoint outlives suspend and #exec retries the
-  // proxy's 502/503 while it restores. Only a record with no endpoint waits.
   async #reconnect(
     reserved: SandboxReservationRecord,
     reservationKey: string,
@@ -1101,24 +1100,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         `MicroVM ${microvmId} runs ${info.imageArn}, not the sandbox's image`,
       );
     }
-    if (info.state === "SUSPENDED" || info.state === "SUSPENDING") {
-      await this.#client.send(
-        new ResumeMicrovmCommand({ microvmIdentifier: microvmId }),
-      );
-      const deadline = Date.now() + WARMUP_BUDGET_MS;
-      let wait = WARMUP_RETRY_MIN_DELAY_MS;
-      while (
-        !info.endpoint &&
-        !isTerminalMicrovmState(info.state) &&
-        Date.now() < deadline
-      ) {
-        await delay(wait);
-        wait = Math.min(wait * 2, WARMUP_RETRY_MAX_DELAY_MS);
-        info = await this.#client.send(
-          new GetMicrovmCommand({ microvmIdentifier: microvmId }),
-        );
-      }
-    }
+    if (isSuspendedMicrovmState(info.state))
+      info = await this.#resumed(microvmId, info);
     // GetMicrovm still answers for a terminal VM; re-checked as one can end while we wait.
     if (isTerminalMicrovmState(info.state)) {
       throw new MicrovmGoneError(`MicroVM ${microvmId} is ${info.state}`);
@@ -1873,27 +1856,60 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  // Nothing for a VM that is gone, or suspended: its /suspend hook shipped what the mount held.
+  // Nothing for a VM that is gone. A suspended one is resumed when `start`: Lambda does not say
+  // whether its /suspend hook saved what the mount held.
   async #runningSessions(
     microvmId: string,
     mounts: ReservedMounts,
+    start: boolean,
   ): Promise<SandboxSessions | undefined> {
     try {
-      const info = await this.#client.send(
+      let info = await this.#client.send(
         new GetMicrovmCommand({ microvmIdentifier: microvmId }),
       );
+      if (isSuspendedMicrovmState(info.state) && start)
+        info = await this.#resumed(microvmId, info);
+      else if (info.state !== "RUNNING") return undefined;
+      if (isTerminalMicrovmState(info.state)) return undefined;
+      if (!info.endpoint)
+        throw new Error(`MicroVM ${microvmId} has no endpoint`);
 
-      return info.state === "RUNNING" && info.endpoint
-        ? this.#sessions({
-            microvmId: microvmId,
-            endpoint: info.endpoint,
-            mountRoot: this.#mountRoot(mounts),
-          })
-        : undefined;
+      return this.#sessions({
+        microvmId: microvmId,
+        endpoint: info.endpoint,
+        mountRoot: this.#mountRoot(mounts),
+      });
     } catch (error) {
       if (isSandboxGoneError(error)) return undefined;
       throw error;
     }
+  }
+
+  // A resumed VM is not polled to RUNNING: its endpoint outlives suspend and #exec retries the
+  // proxy's 502/503 while it restores. Only a record with no endpoint waits.
+  async #resumed(
+    microvmId: string,
+    suspended: GetMicrovmCommandOutput,
+  ): Promise<GetMicrovmCommandOutput> {
+    await this.#client.send(
+      new ResumeMicrovmCommand({ microvmIdentifier: microvmId }),
+    );
+    let info = suspended;
+    const deadline = Date.now() + WARMUP_BUDGET_MS;
+    let wait = WARMUP_RETRY_MIN_DELAY_MS;
+    while (
+      !info.endpoint &&
+      !isTerminalMicrovmState(info.state) &&
+      Date.now() < deadline
+    ) {
+      await delay(wait);
+      wait = Math.min(wait * 2, WARMUP_RETRY_MAX_DELAY_MS);
+      info = await this.#client.send(
+        new GetMicrovmCommand({ microvmIdentifier: microvmId }),
+      );
+    }
+
+    return info;
   }
 
   // Ends a VM on another image. False for one that cannot save its writes, or whose command goes
@@ -1913,7 +1929,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         PROVIDER,
         microvmId,
         this.#config.controlPlane?.accountId,
-        () => this.#runningSessions(microvmId, mounts),
+        (start) => this.#runningSessions(microvmId, mounts, start),
         async (): Promise<void> => {
           await this.#terminate(microvmId);
         },
@@ -2034,6 +2050,10 @@ function evictToCap<T extends { expiresAt: number }>(
 // HOME and TMPDIR for an exec the guest would otherwise give a throwaway home.
 function homeEnv(home: string | undefined): Record<string, string> {
   return home ? { HOME: home, TMPDIR: "/tmp" } : {};
+}
+
+function isSuspendedMicrovmState(state: MicrovmState | undefined): boolean {
+  return state === "SUSPENDED" || state === "SUSPENDING";
 }
 
 function isTerminalMicrovmState(state: MicrovmState | undefined): boolean {

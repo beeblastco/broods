@@ -41,6 +41,7 @@ interface FetchCall {
 
 let fetchCalls: FetchCall[] = [];
 let fileSystemCalls: string[] = [];
+let fileSystemAway = false;
 const FILE_SYSTEM_URL = "http://file-system.test:7002";
 let reconnectState = "running";
 let execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
@@ -123,7 +124,7 @@ const fetchMock = mock(
         `${init?.method ?? "GET"} ${full.slice(FILE_SYSTEM_URL.length)}`,
       );
 
-      return Response.json({});
+      return Response.json({}, { status: fileSystemAway ? 503 : 200 });
     }
     const path = full.replace(/^https?:\/\/[^/]+/, "");
     const method = (init?.method ?? "GET").toUpperCase();
@@ -1383,6 +1384,38 @@ describe("WorkdirSandboxExecutor.run", () => {
     ).toBe(false);
   });
 
+  it.each([
+    ["stopped", ["resume", "down", "delete"]],
+    ["failed", ["delete"]],
+  ])(
+    "deletes a %s sandbox that had a workspace only with its loss told",
+    async (state, order): Promise<void> => {
+      tellNotice(withOwed(NS, {}));
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      storedSandboxExternalId = "sbx_stored";
+      reconnectState = state;
+      drainExitCode = WRITES_LOST_EXIT;
+      drainError = "the mount ended while it held changes";
+      await executor.release({ namespace: NS, mountRoot: "/mnt/workspaces" });
+
+      expect(
+        fetchCalls.flatMap(({ method, path, body }): string[] => {
+          if (method === "DELETE") return ["delete"];
+          if (path.endsWith("/resume")) return ["resume"];
+
+          return String(body?.cmd).includes("session down") ? ["down"] : [];
+        }),
+      ).toEqual(order);
+      expect(tellNotice(withOwed(NS, {}))).toContain(
+        "deleted before everything was saved",
+      );
+    },
+  );
+
   it("has nothing to save in an image without file-system, unless a workspace was mounted there", async (): Promise<void> => {
     const root = mkdtempSync(join(tmpdir(), "no-file-system-"));
     const executor = await newExecutor({
@@ -1877,6 +1910,47 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     expect(
       verbs.filter((verb) => ["resume", "clear", "snapshot"].includes(verb)),
     ).toEqual(["resume", "clear", "snapshot"]);
+  });
+
+  it("ends the tokens a copy could hold, and deletes the copy when that fails", async (): Promise<void> => {
+    storedSandboxExternalId = "sbx_stored";
+    for (let snapshots = 0; snapshots < 2; snapshots += 1)
+      getSandboxReservationRecordMock.mockResolvedValueOnce({
+        externalId: "sbx_stored",
+        claimedAt: Date.now(),
+        mountRoot: "/mnt/workspaces",
+      });
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const copied = (): string[] =>
+      fetchCalls
+        .filter(
+          ({ path }) => path.endsWith("/snapshot") || path.includes("img"),
+        )
+        .map(({ method, path }) => `${method} ${path}`);
+    try {
+      expect(await executor.snapshot({ namespace: NS })).toEqual({
+        snapshotId: "snap_1",
+        externalImageId: "img_1",
+      });
+      expect(fileSystemCalls.at(-1)).toBe(`POST /v1/disks/${NS}/revoke`);
+
+      fileSystemAway = true;
+      await expect(executor.snapshot({ namespace: NS })).rejects.toThrow(
+        "Nothing was captured",
+      );
+    } finally {
+      fileSystemAway = false;
+    }
+
+    expect(copied()).toEqual([
+      "POST /v1/sandboxes/sbx_stored/snapshot",
+      "POST /v1/sandboxes/sbx_stored/snapshot",
+      "DELETE /v1/images/img_1",
+    ]);
   });
 
   it("takes no snapshot while a workspace mount cannot save what it holds", async () => {

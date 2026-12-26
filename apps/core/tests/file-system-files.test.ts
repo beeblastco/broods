@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { handleFileSystemFilesRequest } from "../src/file-system-files.ts";
 import {
   mintFileSystemToken,
+  workspaceDisk,
   type FileSystemTokenGrant,
 } from "../src/harness/sandbox/file-system-mount.ts";
 import {
@@ -18,11 +19,28 @@ const FILES: FileSystemTokenGrant = { aud: "files", account: "acct_live" };
 let seen: { method: string; url: string; auth: string; body: string }[] = [];
 // What the disk's status says it refuses.
 let revoked: { before?: number; subs?: string[] } = {};
+// How many file calls it still refuses for want of the bucket's keys.
+let keysLost = 0;
 const fileSystem = Bun.serve({
   port: 0,
   fetch: async (request): Promise<Response> => {
-    if (/^\/v1\/disks\/[^/]+$/.test(new URL(request.url).pathname))
-      return Response.json({ bytes: 0, writers: 0, revoked: revoked });
+    const { pathname } = new URL(request.url);
+    if (/^\/v1\/disks\/[^/]+$/.test(pathname))
+      return Response.json({
+        bytes: 0,
+        writers: 0,
+        revoked: revoked,
+        plain: { exclude_patterns: ["*/fs-[0-9a-f]{40}/"] },
+      });
+    if (pathname.endsWith("/credentials")) return Response.json({});
+    if (keysLost > 0) {
+      keysLost -= 1;
+
+      return Response.json(
+        { error: "bucket: credentials are missing" },
+        { status: 502 },
+      );
+    }
     seen.push({
       method: request.method,
       url: request.url.slice(fileSystem.url.origin.length),
@@ -49,6 +67,11 @@ beforeEach((): void => {
         return { status: accountId === "acct_live" ? "active" : "disabled" };
       },
     },
+    workspaceConfigs: {
+      mintBucketCredentials: async function () {
+        return { accessKeyId: "key-id", secretAccessKey: "secret" };
+      },
+    },
   } as never);
 });
 
@@ -72,6 +95,38 @@ it("takes a token signed with the previous secret while an operator rotates it, 
 
   expect(rotated.status).toBe(401);
   expect(during.status).toBe(207);
+});
+
+it("sends an own bucket's keys again when a restarted file server lost them", async (): Promise<void> => {
+  const { id } = await workspaceDisk(
+    {
+      provider: "s3",
+      bucket: "agent-files",
+      prefix: "broods/",
+      endpoint: "https://s3.example.com",
+      auth: {
+        type: "keys",
+        accessKeyId: "${KEY_ID}",
+        secretAccessKey: "${KEY_SECRET}",
+      },
+      owner: { accountId: "acct_live", workspaceId: "ws_1" },
+    },
+    "fs-0123abcd",
+  );
+  keysLost = 1;
+  const read = await call("GET", `${id}/file?path=a.txt`, token(id, false));
+  keysLost = 1;
+  const write = await call(
+    "PUT",
+    `${id}/file?path=a.txt`,
+    token(id, true),
+    "bytes",
+  );
+
+  expect(read.status).toBe(207);
+  expect(write.status).toBe(503);
+  expect(write.headers.get("retry-after")).toBe("5");
+  expect(await write.text()).toContain("Nothing was written");
 });
 
 it("forwards a listing's paging and a recursive delete, and nothing else", async (): Promise<void> => {

@@ -35,8 +35,7 @@ import {
   revokeSandboxTokens,
 } from "./file-system-mount.ts";
 import {
-  clearSessions,
-  closeSandbox,
+  captureSandbox,
   inSandbox,
   inWorkspace,
   mountWorkspace,
@@ -69,6 +68,7 @@ import {
   meterEphemeralSandbox,
   sandboxNamePrefix,
   keyNamespace,
+  requestNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -269,24 +269,27 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     try {
       const Sandbox = await this.#Sandbox();
       // The SDK leaves `resume` to the API; booting a VM to delete it widens the acquire race.
-      const stored = (): Promise<VercelSandbox> =>
+      const stored = (resume: boolean): Promise<VercelSandbox> =>
         Sandbox.get({
           name: name,
-          resume: false,
+          resume: resume,
           ...vercelAuthOptions(this.#config),
         });
-      const sandbox = await stored();
+      const sandbox = await stored(false);
       await deleteSaved(
         { ...request, reservationKey: key, mountRoot: mountRoot },
         "vercel",
         name,
         this.#config.controlPlane?.accountId,
-        async (): Promise<SandboxSessions | undefined> => {
-          const now = await stored();
+        async (start) => {
+          const now = await stored(false);
+          if (now.status !== "running" && !start) return undefined;
 
-          return now.status === "running"
-            ? vercelSessions(now, this.#workspaceRoot(), mountRoot)
-            : undefined;
+          return vercelSessions(
+            now.status === "running" ? now : await stored(true),
+            this.#workspaceRoot(),
+            mountRoot,
+          );
         },
         async (): Promise<void> => {
           await sandbox.delete();
@@ -309,14 +312,14 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   ): Promise<SandboxSnapshotResult> {
     try {
       const { sandbox, mountRoot } = await this.#reserved(request);
-      const snapshot = await closeSandbox(sandbox.name, async () => {
-        await clearSessions(
-          vercelSessions(sandbox, this.#workspaceRoot(), mountRoot),
-        );
-
+      const snapshot = await captureSandbox(
+        sandbox.name,
+        mountRoot === undefined ? undefined : requestNamespace(request),
+        async () => vercelSessions(sandbox, this.#workspaceRoot(), mountRoot),
         // Vercel expires a snapshot after 30 days by default; a pinned one must not.
-        return await sandbox.snapshot({ expiration: 0 });
-      });
+        () => sandbox.snapshot({ expiration: 0 }),
+        (copy) => copy.delete(),
+      );
 
       if (snapshot.status !== "created") {
         throw new Error(

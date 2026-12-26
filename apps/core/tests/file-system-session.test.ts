@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  captureSandbox,
   clearSessions,
   closeSandbox,
   endSessions,
@@ -262,6 +263,81 @@ describe("commands and a capture of one sandbox", () => {
     await command;
 
     expect(order).toEqual(["command ended", "deleted"]);
+  });
+});
+
+describe("a copy of a sandbox's disk", () => {
+  let fileSystem: FakeFileSystem;
+  const steps: string[] = [];
+  const sessions = {
+    shell: async (script: string): Promise<ShellResult> => {
+      steps.push(script.includes("down --clear") ? "clear" : "up");
+
+      return { exitCode: 0, stdout: sessionStdout(script), stderr: "" };
+    },
+    root: "/ws",
+  };
+  const copy = (
+    workspace: string | undefined,
+    capture = async (): Promise<string> => {
+      steps.push("copy");
+
+      return "image-1";
+    },
+  ): Promise<string> =>
+    captureSandbox(
+      "sbx-copy",
+      workspace,
+      async () => sessions,
+      capture,
+      async (image) => {
+        steps.push(`drop ${image}`);
+      },
+    );
+  const endedBefore = (): number | undefined =>
+    fileSystem.settings.get(NS)?.subBefore?.["sbx-copy"];
+
+  beforeEach(() => {
+    steps.length = 0;
+    fileSystem = startFakeFileSystem();
+    fileSystem.disks.set(NS, new Map());
+  });
+  afterEach(() => {
+    fileSystem.stop();
+  });
+
+  test("ends a token another pod's command got while the disk was copied, and only that session's", async () => {
+    let issued = 0;
+    const image = await copy(NS, async () => {
+      await mountWorkspace(sessions, {}, { namespace: NS }, "sbx-copy");
+      issued = Date.now();
+
+      return "image-1";
+    });
+
+    expect(image).toBe("image-1");
+    expect(steps).toEqual(["clear", "up"]);
+    expect(endedBefore()).toBeGreaterThan(issued);
+    expect(fileSystem.settings.get(NS)?.revokedSubs).toEqual([]);
+    // Past the cut: the next command's token is a good one.
+    expect(Date.now()).toBeGreaterThanOrEqual(endedBefore()!);
+  });
+
+  test("is dropped when those tokens could not be ended", async () => {
+    fileSystem.before = (_method, path) =>
+      path.endsWith("/revoke")
+        ? new Response("away", { status: 503 })
+        : undefined;
+
+    await expect(copy(NS)).rejects.toThrow("Nothing was captured");
+    expect(steps).toEqual(["clear", "copy", "drop image-1"]);
+  });
+
+  test("of one without a workspace asks the file server nothing", async () => {
+    await copy(undefined);
+    await copy("reservation-1");
+
+    expect(fileSystem.requests).toEqual([]);
   });
 });
 

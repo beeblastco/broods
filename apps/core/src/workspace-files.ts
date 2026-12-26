@@ -12,7 +12,6 @@ import {
   NoIsolatedDiskError,
   type FileSystemDisk,
   fileSystemDisk,
-  fileSystemServer,
   isolatedFolderCandidates,
   settled,
 } from "@broods/convex/model/file-system";
@@ -22,6 +21,7 @@ import {
 } from "@broods/convex/model/clientError";
 import { normalizeFilePath } from "@broods/convex/model/workspaceRules";
 import {
+  FILE_RETRY_HEADERS,
   FILE_SYSTEM_BODY_LIMIT_BYTES,
   BodyTooLargeError,
   byteCap,
@@ -90,7 +90,12 @@ export async function handleWorkspaceFilesRequest(
     if (err instanceof BodyTooLargeError)
       return errorResponse(413, err.message);
 
-    return clientErrorResponse(err) ?? errorResponse(502, "File call failed");
+    const refusal = clientErrorResponse(err);
+    if (refusal?.status === 503)
+      for (const [name, value] of Object.entries(FILE_RETRY_HEADERS))
+        refusal.headers.set(name, value);
+
+    return refusal ?? errorResponse(502, "File call failed");
   }
 }
 
@@ -247,16 +252,12 @@ async function fileSystemFile(
   )
     query.set("mode", String(FILE_MODE));
   query.set("path", target.path);
-  const server = fileSystemServer();
   const range = request.headers.get("range");
-  const upstream = await fetch(
-    `${server.url}/v1/disks/${target.disk.id}/file?${query.toString()}`,
+  const upstream = await target.disk.forward(
+    request.method,
+    `/file?${query.toString()}`,
     {
-      method: request.method,
-      headers: {
-        Authorization: `Bearer ${server.bearer}`,
-        ...(range ? { Range: range } : {}),
-      },
+      ...(range ? { headers: { Range: range } } : {}),
       ...(request.body
         ? {
             body: request.body.pipeThrough(

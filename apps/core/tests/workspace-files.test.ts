@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
 import { importLegacyFilesWith } from "@broods/convex/model/file-system";
@@ -10,11 +18,14 @@ const savedEnv = { ...process.env };
 let refusal: { status: number; error?: string };
 let wrote: boolean;
 let diskStatus: Record<string, unknown>;
+// Given first, in order, to the calls for a file.
+let fileAnswers: { status: number; error?: string }[];
 
 beforeEach((): void => {
   refusal = { status: 200 };
   wrote = false;
   diskStatus = { bytes: 1 };
+  fileAnswers = [];
   process.env.CONVEX_URL = "https://convex.example.com";
   process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
   process.env.FILE_SYSTEM_URL = "https://file-system.example.com";
@@ -75,6 +86,66 @@ it.each([
     expect(body.error.message).not.toContain('{"error"');
   },
 );
+
+describe("on an own bucket whose keys the file server lost in a restart", () => {
+  const GONE = { status: 502, error: "bucket: credentials are missing" };
+
+  beforeEach((): void => {
+    spyOn(getStorage().workspaceConfigs, "getById").mockResolvedValue({
+      accountId: "acct_1",
+      workspaceId: "ws_1",
+      name: "notes",
+      config: {
+        storage: {
+          provider: "s3",
+          bucket: "agent-files",
+          prefix: "broods/",
+          endpoint: "https://s3.example.com",
+          auth: {
+            type: "keys",
+            accessKeyId: "${KEY_ID}",
+            secretAccessKey: "${KEY_SECRET}",
+          },
+          owner: { accountId: "acct_1", workspaceId: "ws_1" },
+        },
+      },
+      createdAt: CREATED,
+      updatedAt: CREATED,
+    });
+    spyOn(
+      getStorage().workspaceConfigs,
+      "mintBucketCredentials",
+    ).mockResolvedValue({
+      accessKeyId: "key-id",
+      secretAccessKey: "secret",
+    });
+    diskStatus = {
+      bytes: 1,
+      plain: {
+        credentials: "valid",
+        exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
+      },
+    };
+  });
+
+  it("a read is answered, as the keys go again", async (): Promise<void> => {
+    fileAnswers = [GONE, { status: 200 }];
+
+    const response = await call("GET", "/v1/workspaces/ws_1/file?path=a.txt");
+
+    expect(response.status).toBe(200);
+  });
+
+  it("a write says that nothing was written and when to send it again", async (): Promise<void> => {
+    fileAnswers = [{ status: 200 }, GONE];
+
+    const response = await put("/v1/workspaces/ws_1/file?path=a.txt");
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("5");
+    expect(await response.text()).toContain("Nothing was written");
+  });
+});
 
 it("a HEAD of a folder, whose refusal has no body, answers 400 as its GET does", async (): Promise<void> => {
   refusal = { status: 400 };
@@ -204,6 +275,10 @@ async function answer(
     input instanceof Request ? input : new Request(input.toString(), init);
   const url = new URL(request.url);
   if (url.hostname === "file-system.example.com") {
+    const next = url.pathname.endsWith("/file") && fileAnswers.shift();
+    if (next)
+      return Response.json({ error: next.error }, { status: next.status });
+    if (url.pathname.endsWith("/credentials")) return Response.json({});
     if (request.method === "PUT" && url.pathname.endsWith("/file"))
       wrote = true;
     if (request.method === "PUT")

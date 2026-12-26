@@ -9,6 +9,7 @@ import {
   type NetworkPolicyInput,
   type ProcessResult,
   type Sandbox,
+  type SandboxState,
   SandboxTerminalStateError,
 } from "@daytona/sdk/v2";
 import { optionalEnv } from "../../shared/env.ts";
@@ -41,15 +42,14 @@ import {
   revokeSandboxTokens,
 } from "./file-system-mount.ts";
 import {
-  clearSessions,
-  closeSandbox,
+  captureSandbox,
   inSandbox,
   inWorkspace,
   mountWorkspace,
   type SandboxSessions,
   workspacePoint,
 } from "./file-system-session.ts";
-import { deleteSaved, releaseTarget } from "./release-drain.ts";
+import { deleteSaved, releaseTarget, SANDBOX_FAILED } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -74,6 +74,7 @@ import {
   SandboxCapacityError,
   SandboxGoneError,
   keyNamespace,
+  requestNamespace,
   sandboxReservationKey,
   truncateText,
   workspacePath,
@@ -89,6 +90,10 @@ const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "OVERLOADED",
   "PLACEMENT_UNAVAILABLE",
   "REGION_UNAVAILABLE",
+]);
+const ENDING_STATES: ReadonlySet<SandboxState> = new Set([
+  "destroying",
+  "destroyed",
 ]);
 // Answers for a sandbox id from before SDK 2.x: the reservation is recreated on v2.
 const V0_GONE_CODES: ReadonlySet<string> = new Set([
@@ -313,13 +318,19 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           "daytona",
           externalId,
           this.#config.controlPlane?.accountId,
-          async (): Promise<SandboxSessions | undefined> => {
-            const sandbox = await client.get(externalId);
+          async (start) => {
+            let sandbox = await client.get(externalId);
+            if (sandbox.state !== "started") {
+              if (!start || ENDING_STATES.has(sandbox.state)) return undefined;
+              if (sandbox.state === "error") return SANDBOX_FAILED;
+              sandbox = await this.#reconnect(
+                client,
+                externalId,
+                this.#jobsDir(key, mountRoot),
+              );
+            }
 
-            // Only a started one runs a mount.
-            return sandbox.state === "started"
-              ? daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot)
-              : undefined;
+            return daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot);
           },
           async (): Promise<void> => {
             await client.delete(externalId);
@@ -348,13 +359,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     // Names are unique per Daytona org; the account's own name for it stays in the snapshot row.
     const name = `broods-${randomUUID()}`;
     const { sandbox, mountRoot } = await this.#reserved(request);
-    await closeSandbox(sandbox.id, async (): Promise<void> => {
-      await clearSessions(
-        daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot),
-      );
+    const client = daytonaClient(this.#config);
+    const capture = async (): Promise<string> => {
       const image = await sandbox.captureImage({ name: name });
       // Waits here: a poller holds no account key, so it could not read an own-key account's image.
-      const client = daytonaClient(this.#config);
       const failure = await client.images
         .get(image.id, {
           wait: "ready",
@@ -374,7 +382,16 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         await client.images.delete(image.id).catch(() => {});
         throw failure;
       }
-    });
+
+      return image.id;
+    };
+    await captureSandbox(
+      sandbox.id,
+      mountRoot === undefined ? undefined : requestNamespace(request),
+      async () => daytonaSessions(sandbox, this.#workspaceRoot(), mountRoot),
+      capture,
+      (imageId) => client.images.delete(imageId),
+    );
 
     return { snapshotId: name };
   }

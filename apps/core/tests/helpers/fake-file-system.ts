@@ -14,6 +14,8 @@ interface FakeDisk {
   /** The old objects a managed disk was made over; unset until its listing worked. */
   import?: { store: string; patterns: string[]; keys?: string[] };
   revokedSubs: string[];
+  /** Per session, the time in Unix ms before which its tokens are refused. */
+  subBefore?: Record<string, number>;
 }
 
 export interface FakeFileSystemServer {
@@ -169,8 +171,12 @@ async function answer(
 
       return Response.json(status(fake, id));
     case "POST revoke": {
-      const { sub } = (await request.json()) as { sub?: string };
-      if (sub) disk.revokedSubs.push(sub);
+      const { sub, before } = (await request.json()) as {
+        sub?: string;
+        before?: number;
+      };
+      if (sub && before) disk.subBefore = { ...disk.subBefore, [sub]: before };
+      else if (sub) disk.revokedSubs.push(sub);
 
       return Response.json({});
     }
@@ -558,7 +564,11 @@ function status(
     in_store: true,
     lease_holder: null,
     writers: 0,
-    revoked: { before: 0, subs: disk.revokedSubs },
+    revoked: {
+      before: 0,
+      subs: disk.revokedSubs,
+      sub_before: disk.subBefore ?? {},
+    },
     ...(disk.label ? { label: disk.label } : {}),
     ...(disk.limits ? { limits: disk.limits } : {}),
     ...(disk.import

@@ -1,5 +1,5 @@
-// Occupancy lives in memory: core runs one replica. These <environment> lines ride after the
-// cached prompt prefix, never in it.
+// Occupancy lives in memory, so for the time of a deploy each of two core pods tells its own runs
+// only. These <environment> lines ride after the cached prompt prefix, never in it.
 
 import type { BroodsSandboxDriverSession } from "@broods/ai-sdk-sandbox";
 import type { SandboxInstanceInfo } from "./types.ts";

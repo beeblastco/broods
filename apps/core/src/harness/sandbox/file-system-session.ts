@@ -4,7 +4,10 @@
 import { WORKSPACE_FULL } from "@broods/convex/model/file-system";
 import { ClientError } from "@broods/convex/model/clientError";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { fileSystemMountTarget } from "./file-system-mount.ts";
+import {
+  endSandboxTokens,
+  fileSystemMountTarget,
+} from "./file-system-mount.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import type {
   SandboxExecutorConfig,
@@ -30,12 +33,13 @@ const ANSWER_SLACK_SECONDS = 15;
 const MOUNTS_MAX = 4;
 const TOLD_MAX = 10_000;
 
-// The newest notice a reader got per sandbox: its next `up` acknowledges it. Lost with core or
-// past `TOLD_MAX`, the notice is only told again.
+// The newest notice a reader got per sandbox: its next `up` acknowledges it. Lost with core, past
+// `TOLD_MAX` or in another pod, the notice is only told again.
 const told = new Map<string, number>();
 // By workspace: writes lost with a sandbox that was deleted, for the next reader in the new one.
+// Another pod does not tell them; the audit event stays.
 const owed = new Map<string, string>();
-// By sandbox. Core runs one replica, so it sees every command.
+// By sandbox, the commands of this pod: during a deploy a second one runs its own beside them.
 const gates = new Map<string, Gate>();
 
 /** Runs a script in a sandbox as an exec of its own. */
@@ -95,6 +99,36 @@ interface SessionAnswer {
   notice: { id: number; text: string } | null;
   needs_root: string[];
   error: string | null;
+}
+
+/**
+ * Copies a sandbox's disk with its mounts down and no live token in the copy. A command of another
+ * core pod may mount again meanwhile, so the tokens the sandbox got up to the copy are ended after
+ * it. `drop` deletes a copy for which that failed.
+ */
+export async function captureSandbox<T>(
+  sandboxId: string,
+  workspace: string | undefined,
+  open: () => Promise<SandboxSessions>,
+  capture: () => Promise<T>,
+  drop: (copy: T) => Promise<unknown>,
+): Promise<T> {
+  return await closeSandbox(sandboxId, async () => {
+    await clearSessions(await open());
+    const copy = await capture();
+    if (workspace)
+      await endSandboxTokens(workspace, sandboxId).catch(
+        async (error: unknown): Promise<never> => {
+          await drop(copy).catch((): void => {});
+          throw new ClientError(
+            `Nothing was captured: the tokens the sandbox had could not be ended: ${toErrorMessage(error)}`,
+            "service_unavailable",
+          );
+        },
+      );
+
+    return copy;
+  });
 }
 
 /**

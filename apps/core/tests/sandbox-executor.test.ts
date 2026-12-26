@@ -160,9 +160,11 @@ const vercelStopMock = mock(async () => {});
 const vercelDeleteMock = mock(async () => {});
 const vercelExtendTimeoutMock = mock(async (_duration: number) => {});
 const vercelUpdateMock = mock(async (_params: Record<string, unknown>) => {});
+const vercelSnapshotDeleteMock = mock(async (): Promise<void> => {});
 const vercelSnapshotMock = mock(async (_options?: { expiration?: number }) => ({
   snapshotId: "snap_captured",
   status: "created",
+  delete: vercelSnapshotDeleteMock,
 }));
 let vercelSession: {
   createdAt: Date;
@@ -622,6 +624,7 @@ beforeEach(() => {
   daytonaGetError = undefined;
   daytonaUpdateLifecycleMock.mockClear();
   vercelSnapshotMock.mockClear();
+  vercelSnapshotDeleteMock.mockClear();
   daytonaCreateMock.mockClear();
   daytonaClientOptionsSeen = [];
   vercelRunCommandMock.mockClear();
@@ -4532,6 +4535,38 @@ describe("createSandboxExecutor", () => {
     expect(daytonaCaptureImageMock).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["daytona", "vercel"])(
+    "a %s copy leaves no token alive that could be in it",
+    async (provider) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      storedSandboxExternalId = "sbx-1";
+      fileSystem.disks.set(NS, new Map());
+      const executor = createSandboxExecutor({
+        ...persistentVercelConfig(),
+        provider: provider,
+        ...(provider === "vercel" ? {} : { options: {} }),
+      });
+
+      await executor.snapshot({ namespace: NS });
+      expect(fileSystem.settings.get(NS)?.subBefore?.["sbx-1"]).toBeGreaterThan(
+        0,
+      );
+
+      spyOn(fileSystemMounts, "endSandboxTokens").mockRejectedValueOnce(
+        new Error("away"),
+      );
+      await expect(executor.snapshot({ namespace: NS })).rejects.toThrow(
+        "Nothing was captured",
+      );
+      expect(
+        daytonaImageDeleteMock.mock.calls.length +
+          vercelSnapshotDeleteMock.mock.calls.length,
+      ).toBe(1);
+    },
+  );
+
   it("lists exactly the providers whose executor can capture a snapshot", async () => {
     const { providerExecutor } = require("../src/harness/sandbox/index.ts");
     const { SANDBOX_PROVIDERS, SNAPSHOT_SANDBOX_PROVIDERS } =
@@ -4560,6 +4595,7 @@ describe("createSandboxExecutor", () => {
     vercelSnapshotMock.mockImplementationOnce(async () => ({
       snapshotId: "snap_failed",
       status: "failed",
+      delete: vercelSnapshotDeleteMock,
     }));
 
     await expect(
@@ -4823,10 +4859,11 @@ describe("createSandboxExecutor", () => {
     ]);
   });
 
-  it("releases a reserved sandbox without resuming it", async () => {
+  it("releases a reserved sandbox without a workspace without resuming it", async () => {
     const { VercelSandboxExecutor } =
       await import("../src/harness/sandbox/vercel-executor.ts");
     const executor = new VercelSandboxExecutor(persistentVercelConfig());
+    storedMounts = {};
     storedSandboxExternalId = "fp-p-stored-abc123";
 
     await executor.release({ namespace: NS });
@@ -5638,6 +5675,96 @@ describe("a release whose workspace cannot be saved", () => {
       expect(withOwed(NS, {})).toEqual({});
     },
   );
+
+  describe("of a sandbox the provider stopped", () => {
+    const stop = (provider: string): void => {
+      daytonaState = "stopped";
+      vercelSession = { ...vercelSession, status: "stopped" };
+      if (provider === "lambda")
+        microvmGetResponses = [
+          {
+            state: "SUSPENDED",
+            endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+          },
+        ];
+    };
+    const starts = (): number =>
+      daytonaStartMock.mock.calls.length +
+      vercelGetMock.mock.calls.filter(([options]) => options.resume === true)
+        .length +
+      microvmSendMock.mock.calls.filter(
+        ([command]) => command._type === "ResumeMicrovm",
+      ).length;
+
+    it.each(["daytona", "vercel", "lambda"])(
+      "%s starts it to end its mounts, and says which writes were lost",
+      async (provider) => {
+        tellNotice(withOwed(NS, {}));
+        failDrain(provider, WRITES_LOST_EXIT);
+        stop(provider);
+        await release(provider);
+
+        expect(starts()).toBe(1);
+        expect(deletes()).toBe(1);
+        expect(auditSpy).toHaveBeenCalledTimes(1);
+        expect(tellNotice(withOwed(NS, {}))).toContain(
+          "deleted before everything was saved",
+        );
+      },
+    );
+
+    it.each(["daytona", "vercel", "lambda"])(
+      "%s is deleted unstarted when it had no workspace or its files go too",
+      async (provider) => {
+        for (const extra of [
+          { mountRoot: undefined, mountSub: undefined },
+          { discard: true },
+        ]) {
+          stop(provider);
+          await release(provider, extra);
+        }
+
+        expect(starts()).toBe(0);
+        expect(deletes()).toBe(2);
+        expect(auditSpy).not.toHaveBeenCalled();
+      },
+    );
+
+    it("is kept for an hour when it does not start, then deleted with the loss told", async () => {
+      tellNotice(withOwed(NS, {}));
+      stop("daytona");
+      daytonaStartMock.mockRejectedValue(new Error("no capacity"));
+      try {
+        await expect(release("daytona")).rejects.toThrow(
+          "could not be saved: no capacity",
+        );
+        expect(deletes()).toBe(0);
+
+        await release("daytona", {
+          unsavedSince: Date.now() - 60 * 60 * 1000 - 1,
+        });
+      } finally {
+        daytonaStartMock.mockImplementation(async () => {});
+      }
+
+      expect(deletes()).toBe(1);
+      expect(auditSpy).toHaveBeenCalledTimes(1);
+      expect(tellNotice(withOwed(NS, {}))).toContain("no capacity");
+    });
+
+    it("is deleted at once with the loss told when it failed for good", async () => {
+      tellNotice(withOwed(NS, {}));
+      daytonaState = "error";
+      await release("daytona");
+
+      expect(starts()).toBe(0);
+      expect(deletes()).toBe(1);
+      expect(auditSpy).toHaveBeenCalledTimes(1);
+      expect(tellNotice(withOwed(NS, {}))).toContain(
+        "it failed and cannot be started",
+      );
+    });
+  });
 
   it("writes an audit event for a failure no API caller sees", async () => {
     failDrain("daytona");

@@ -1,12 +1,10 @@
 // The file server's API for a worker sandbox, which cannot reach the file server: a files token
 // opens its disk.
 
+import { ClientError } from "@broods/convex/model/clientError";
+import type { FileSystemRevocation } from "@broods/convex/model/file-system";
 import {
-  FileSystemDisk,
-  fileSystemServer,
-  type FileSystemRevocation,
-} from "@broods/convex/model/file-system";
-import {
+  usedDisk,
   verifyFileSystemToken,
   type FileSystemTokenClaims,
 } from "./harness/sandbox/file-system-mount.ts";
@@ -39,12 +37,15 @@ const revocations = new Map<
   string,
   { revoked: Promise<FileSystemRevocation | null>; at: number }
 >();
+/** On every 503 of a file call: a bucket or a mount that is away is soon back. */
+export const FILE_RETRY_HEADERS = { "Retry-After": "5" };
 const BODY_TOO_LARGE = "A file write takes up to 64 MiB per call";
 const PASSED_HEADERS = [
   "accept-ranges",
   "content-length",
   "content-range",
   "content-type",
+  "retry-after",
   "x-file-system-version",
 ];
 
@@ -105,15 +106,11 @@ export async function handleFileSystemFilesRequest(
     const value = url.searchParams.get(name);
     if (value !== null) query.set(name, value);
   }
-  const server = fileSystemServer();
   const range = request.headers.get("range");
   const contentType = request.headers.get("content-type");
-  const upstream = await fetch(
-    `${server.url}/v1/disks/${disk}/${route}?${query.toString()}`,
-    {
-      method: request.method,
+  const upstream = await usedDisk(disk)
+    .forward(request.method, `/${route}?${query.toString()}`, {
       headers: {
-        Authorization: `Bearer ${server.bearer}`,
         ...(range ? { Range: range } : {}),
         ...(contentType ? { "Content-Type": contentType } : {}),
       },
@@ -124,12 +121,14 @@ export async function handleFileSystemFilesRequest(
             ),
           }
         : {}),
-    },
-  ).catch((error: unknown): Response => {
-    if (error instanceof BodyTooLargeError)
-      return errorResponse(413, error.message);
-    throw error;
-  });
+    })
+    .catch((error: unknown): Response => {
+      if (error instanceof BodyTooLargeError)
+        return errorResponse(413, error.message);
+      if (error instanceof ClientError)
+        return errorResponse(503, error.data.message, {}, FILE_RETRY_HEADERS);
+      throw error;
+    });
   const headers = new Headers();
   for (const name of PASSED_HEADERS) {
     const value = upstream.headers.get(name);
@@ -194,7 +193,7 @@ function diskRevocation(disk: string): Promise<FileSystemRevocation | null> {
     if (now - check.at > REVOCATION_CHECK_TTL_MS) revocations.delete(id);
   const known = revocations.get(disk);
   if (known) return known.revoked;
-  const revoked = new FileSystemDisk(fileSystemServer(), disk).revocation();
+  const revoked = usedDisk(disk).revocation();
   revocations.set(disk, { revoked: revoked, at: now });
   // A failed lookup is not kept: the next call asks again.
   revoked.catch((): void => {

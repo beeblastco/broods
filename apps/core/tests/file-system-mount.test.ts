@@ -16,6 +16,7 @@ import {
   mintFileSystemToken,
   refreshPlainDisks,
   revokeSandboxTokens,
+  usedDisk,
   verifyFileSystemToken,
   workspaceDisk,
 } from "../src/harness/sandbox/file-system-mount.ts";
@@ -55,12 +56,14 @@ let calls: { method: string; path: string; body: string }[] = [];
 let missing: Set<string> = new Set();
 // `METHOD path` answered once with this status, as a restarted file server answers a plain disk.
 let failOnce: Map<string, number> = new Map();
+let failBody = "";
 let keysState = "valid";
 
 beforeEach(() => {
   calls = [];
   missing = new Set();
   failOnce = new Map();
+  failBody = '{"error":"bucket: credentials are missing"}';
   keysState = "valid";
   process.env.FILE_SYSTEM_URL = FILE_SYSTEM_URL;
   process.env.FILE_SYSTEM_ADMIN_SECRET =
@@ -81,7 +84,7 @@ beforeEach(() => {
     const call = `${init?.method ?? "GET"} ${path}`;
     const failure = failOnce.get(call);
     failOnce.delete(call);
-    if (failure) return new Response("{}", { status: failure });
+    if (failure) return new Response(failBody, { status: failure });
 
     return Response.json(
       {
@@ -452,6 +455,51 @@ describe("plain disk keys the file server lost", () => {
       "GET /v1/disks/fs-restarted",
       "GET /v1/disks/fs-restarted/file?path=a.txt",
     ]);
+  });
+
+  test("a streamed read is repeated once its keys are back, and a write says that nothing was written", async () => {
+    const { id } = await workspaceDisk(R2_STORAGE, "fs-streamed");
+    const send = (method: string): Promise<Response> =>
+      usedDisk(id).forward(
+        method,
+        "/file?path=a.txt",
+        method === "PUT" ? { body: new Blob(["bytes"]).stream() } : {},
+      );
+    calls = [];
+    failOnce.set("GET /v1/disks/fs-streamed/file?path=a.txt", 502);
+    failOnce.set("PUT /v1/disks/fs-streamed/file?path=a.txt", 502);
+
+    expect((await send("GET")).status).toBe(200);
+    await expect(send("PUT")).rejects.toMatchObject({
+      data: {
+        code: "service_unavailable",
+        message: expect.stringContaining("Nothing was written"),
+      },
+    });
+
+    const attach = [
+      "PUT /v1/disks/fs-streamed/credentials",
+      "GET /v1/disks/fs-streamed",
+    ];
+    expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+      "GET /v1/disks/fs-streamed/file?path=a.txt",
+      ...attach,
+      "GET /v1/disks/fs-streamed/file?path=a.txt",
+      "PUT /v1/disks/fs-streamed/file?path=a.txt",
+      ...attach,
+    ]);
+  });
+
+  test("a streamed write whose 502 is not the bucket's makes no claim about it", async () => {
+    const { id } = await workspaceDisk(R2_STORAGE, "fs-proxied");
+    failOnce.set("PUT /v1/disks/fs-proxied/file?path=a.txt", 502);
+    failBody = "<html>bad gateway</html>";
+
+    const answer = await usedDisk(id).forward("PUT", "/file?path=a.txt", {
+      body: new Blob(["bytes"]).stream(),
+    });
+    expect(answer.status).toBe(502);
+    expect(await answer.text()).toBe(failBody);
   });
 
   test("a write to a plain disk the file server lost hands it its keys again, never makes it a managed disk", async () => {

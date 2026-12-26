@@ -41,7 +41,7 @@ import {
   revokeSandboxTokens,
 } from "./file-system-mount.ts";
 import {
-  clearSessions,
+  captureSandbox,
   closeSandbox,
   flushSessions,
   inSandbox,
@@ -51,7 +51,7 @@ import {
   workspacePoint,
   WRITES_LOST_EXIT,
 } from "./file-system-session.ts";
-import { deleteSaved, releaseTarget } from "./release-drain.ts";
+import { deleteSaved, releaseTarget, SANDBOX_FAILED } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -82,6 +82,7 @@ import {
   SandboxCapacityError,
   SandboxGoneError,
   keyNamespace,
+  requestNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -93,8 +94,8 @@ const DEFAULT_WORKSPACE_ROOT = "/mnt/workspaces";
 const AUTO_STOP_MIN_SECONDS = 30;
 const AUTO_STOP_MAX_SECONDS = 60 * 60;
 
-// workdir refuses a second resume while one runs (409), so parallel calls share it.
-// Core runs one replica, so an in-memory map sees every caller.
+// workdir refuses a second resume while one runs (409), so parallel calls of this pod share it. A
+// call of a second pod during a deploy fails with that 409 and can be repeated.
 const resumesInFlight = new Map<string, Promise<void>>();
 
 // The SDK sets no request timeout, so a hung host would hold a tool call until fetch gives up.
@@ -408,23 +409,22 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "no reserved workdir sandbox to snapshot for this workspace",
         "not_found",
       );
-    const data = await closeSandbox(reserved.externalId, async () => {
-      const sandbox = await this.#reconnect(reserved.externalId);
-      await clearSessions(
-        workdirSessions(sandbox, this.#workspaceRoot(), reserved.mountRoot),
-      );
+    const { externalId, mountRoot } = reserved;
+    const sandbox = await this.#client.sandboxes.get(externalId);
 
-      return (await sandbox.snapshot()) as Record<string, unknown>;
-    });
-    const snapshotId = configString(data.id) ?? configString(data.snapshot_id);
-    if (!snapshotId) throw new Error("workdir snapshot did not return an id");
-    const externalImageId =
-      configString(data.image_id) ?? configString(data.image);
-
-    return {
-      snapshotId: snapshotId,
-      ...(externalImageId ? { externalImageId: externalImageId } : {}),
-    };
+    return await captureSandbox(
+      externalId,
+      mountRoot === undefined ? undefined : requestNamespace(request),
+      async () =>
+        workdirSessions(
+          await this.#reconnect(externalId),
+          this.#workspaceRoot(),
+          mountRoot,
+        ),
+      async () => snapshotResult(await sandbox.snapshot()),
+      (copy) =>
+        this.#client.images.delete(copy.externalImageId ?? copy.snapshotId),
+    );
   }
 
   async getInstanceInfo(
@@ -462,12 +462,16 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "sandbox",
         externalId,
         this.#config.controlPlane?.accountId,
-        async (): Promise<SandboxSessions | undefined> => {
+        async (start) => {
           await sandbox.refresh();
+          const state = mapWorkdirState(sandbox.state);
+          if (state !== "running") {
+            if (!start || state === "terminating") return undefined;
+            if (state === "error") return SANDBOX_FAILED;
+            await this.#reconnect(externalId);
+          }
 
-          return mapWorkdirState(sandbox.state) === "running"
-            ? workdirSessions(sandbox, this.#workspaceRoot(), mountRoot)
-            : undefined;
+          return workdirSessions(sandbox, this.#workspaceRoot(), mountRoot);
         },
         async (): Promise<void> => {
           // workdir keeps the record of a deleted sandbox and refuses a second delete.
@@ -939,6 +943,18 @@ function resumeWithClock(sandbox: Sandbox): Promise<void> {
 
 function clockScript(): string {
   return `date -u -s @${Math.floor(Date.now() / 1000)} >/dev/null`;
+}
+
+function snapshotResult(data: Record<string, unknown>): SandboxSnapshotResult {
+  const snapshotId = configString(data.id) ?? configString(data.snapshot_id);
+  if (!snapshotId) throw new Error("workdir snapshot did not return an id");
+  const externalImageId =
+    configString(data.image_id) ?? configString(data.image);
+
+  return {
+    snapshotId: snapshotId,
+    ...(externalImageId ? { externalImageId: externalImageId } : {}),
+  };
 }
 
 // `mountRoot` is set for a sandbox made for a workspace, whatever root the config names now.
