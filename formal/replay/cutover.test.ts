@@ -618,12 +618,14 @@ async function diskId(folder: string): Promise<string> {
   return await byeolDiskId(namespaceOf(folder));
 }
 
-// A refusal is one the code words for its caller, an answer of Byeol, or a fault injected here.
+// A refusal is one the code words itself, an answer of Byeol or S3, or a fault injected here.
 function expectRefusal(error: unknown): void {
   if (error instanceof ClientError) return;
   if (
     !(error instanceof Error) ||
-    !/^(?:injected|Byeol .* failed)/.test(error.message)
+    !/^(?:injected|Byeol .* failed|S3 could not delete|LEGACY_WORKSPACE_BUCKET needs)/.test(
+      error.message,
+    )
   )
     throw error;
 }
