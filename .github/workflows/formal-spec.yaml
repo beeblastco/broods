@@ -131,8 +131,10 @@ jobs:
         run: bun formal/scripts/twin-controls.ts
 
       # Saved even when a twin fails, so the night a source change breaks one keeps its Lean build.
+      # From dev only: a pull request's copy serves no other branch, and those copies pushed dev's
+      # out of the repository's 10 GB of cache.
       - name: Save the Lean toolchain and build
-        if: always() && steps.lean-cache.outputs.cache-hit != 'true'
+        if: always() && github.ref == 'refs/heads/dev' && steps.lean-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
