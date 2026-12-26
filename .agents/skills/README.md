@@ -1,11 +1,13 @@
 # Agent skills for broods self-management
 
-The deliverable for [#58](https://github.com/beeblastco/broods/issues/58): two skill bundles that let an agent operate the broods platform itself. Both use the Agent Skills format the platform already parses, a `SKILL.md` with `name` and `description` frontmatter plus optional scripts staged executable in the sandbox.
+The deliverable for [#58](https://github.com/beeblastco/broods/issues/58): two skill bundles that let an agent operate the broods platform itself. `maintain/` lives here and `broods/` lives in [`packages/broods/skills/broods/`](../../packages/broods/skills/broods/SKILL.md). Both use the Agent Skills format the platform already parses, a `SKILL.md` with `name` and `description` frontmatter plus optional scripts staged executable in the sandbox.
 
 - `broods/` is account scope. Give it to Claude Code or a development agent working with a developer. It covers onboarding and sign-in, creating a broods project, defining and deploying agents with the CLI, and integrating deployed agents into application code with the SDK. It points at the docs for information instead of restating routes, and ships an onboard script that installs the CLI and walks the user through browser login.
 - `maintain/` is agent scope. Give it to a deployed agent running on broods infra. It covers self-check across health, current config, system prompt, skills, and schedules, plus self-scheduling, self-configuration, sandbox lifecycle, and the dreaming loop.
 
-To deploy one, copy the folder into a `broods/` project dir and register it with `defineSkill`. `resolveContainedResourcePath` needs the bundle inside the project dir, so this folder is the source of truth and the project copy is vendored. The `broods/` bundle is also vendored at `packages/broods/skills/broods/`, which the CLI inlines and installs into user repos on `broods dev`/`init` (agent-marker repos only, at `.agents/skills/broods/`). Nothing checks any of the copies for drift yet.
+To deploy one, copy the folder into a `broods/` project dir and register it with `defineSkill`. `resolveContainedResourcePath` needs the bundle inside the project dir, so the project copy is vendored and nothing checks it for drift.
+
+Keep one copy of the `broods/` bundle, in `packages/broods/`. The CLI inlines it and installs it into user repos on `broods dev`/`init` (agent-marker repos only, at `.agents/skills/broods/`). A second skill named `broods` here would win over it in `npx skills add beeblastco/broods --skill broods`.
 
 ## Credentials
 

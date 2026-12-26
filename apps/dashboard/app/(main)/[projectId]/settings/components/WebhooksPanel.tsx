@@ -375,7 +375,7 @@ export function WebhooksPanel({
       )}
       {deletingWebhook && (
         <DeleteConfirmDialog
-          open={deletingWebhook !== null}
+          open
           onOpenChange={(open) => {
             if (!open) setDeletingWebhook(null);
           }}
