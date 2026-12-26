@@ -26,7 +26,7 @@ export function StatusPage({
       : null;
 
   return (
-    <main className="flex h-full w-full flex-col items-center justify-center gap-2 bg-background text-center">
+    <main className="flex h-full w-full flex-col items-center justify-center-safe gap-2 bg-background p-4 text-center">
       <p
         className={cn(
           "font-mono text-mono",

@@ -100,8 +100,9 @@ export default async function CliAuthStartPage({
         {device && <input type="hidden" name="device" value={device} />}
         <div className="flex flex-col items-center gap-1">
           <Input
+            id="code"
             name="code"
-            aria-describedby="code-note"
+            aria-describedby={wrong ? "code-error" : undefined}
             aria-invalid={wrong || undefined}
             aria-label="Code from your terminal"
             autoCapitalize="characters"
@@ -111,19 +112,19 @@ export default async function CliAuthStartPage({
             spellCheck={false}
             className="w-48 text-center font-mono tracking-widest"
           />
-          <p
-            id="code-note"
-            role={wrong ? "alert" : undefined}
-            className={
-              wrong
-                ? "text-sm text-destructive"
-                : "text-sm text-muted-foreground"
-            }
-          >
-            {wrong
-              ? "Not the code in your terminal"
-              : "Code from your terminal"}
-          </p>
+          {wrong ? (
+            <p
+              id="code-error"
+              role="alert"
+              className="text-sm text-destructive"
+            >
+              Not the code in your terminal
+            </p>
+          ) : (
+            <label htmlFor="code" className="text-sm text-muted-foreground">
+              Code from your terminal
+            </label>
+          )}
         </div>
         <StatusFacts
           facts={[
