@@ -59,6 +59,7 @@ private def ignoring (fn : String) (args : List Json) : Prog Unit := do
 /-- The `try`/`catch` of a provider's release: only a gone sandbox is forgotten. -/
 private def goneOr (body : Prog Unit) : Prog Unit :=
   Prog.catchFail body fun error => do
+    if !undef (field error "$unsupported") then return ← Prog.fail error
     let gone ← Prog.effect "isSandboxGoneError" [error]
     if truthy gone then pure () else Prog.fail error
 

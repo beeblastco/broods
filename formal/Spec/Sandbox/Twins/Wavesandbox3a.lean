@@ -263,10 +263,11 @@ private def workdirSnapshot (call : Json) : Prog Json := do
         [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
   let mountRoot := field row "mountRoot"
   let id := field row "externalId"
-  let _ ← Prog.effect "this.#client.sandboxes.get" [id]
+  let sandbox ← Prog.effect "this.#client.sandboxes.get" [id]
   Wavesandbox4a.capturesSandbox id (← Wavesandbox4a.capturedWorkspace (Twin.callArg call 0) mountRoot)
     (do
-      let sandbox ← Wavesandbox8a.reconnect call id
+      if str (sandboxState sandbox) != "running" then
+        return ← Prog.unsupported "L33 hides how the private reconnect of a stopped sandbox ends"
       let _ ← Prog.effect "workdirSessions"
         [sandbox, toJson (Wavesandbox4a.rootInCallback (Twin.field (Twin.self call) "#config")), mountRoot])
     (do

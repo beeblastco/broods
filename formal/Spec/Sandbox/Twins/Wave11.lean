@@ -429,7 +429,7 @@ private def snapshot (call : Json) : Prog Json := do
         [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg), mountRoot])
     (capture sandbox name)
     (fun imageId => do
-      let _ ← Prog.effect "client.images.delete" [imageId])
+      let _ ← Prog.effect "client.images.delete" [imageId]) "capture"
   return Json.mkObj [("snapshotId", name)]
 
 /-- `#jobContext`. -/

@@ -399,13 +399,13 @@ def deletesSaved (args : List Json) (seen : Json) (open_ : Bool → Prog Json) (
 
 /-- `captureSandbox(id, workspace, open, capture, drop)`: a throw in one of the three stops the caller
 through what it answers. -/
-def capturesSandbox (id workspace : Json) (open_ capture : Prog Unit) (drop_ : Json → Prog Unit) :
-    Prog Json := do
+def capturesSandbox (id workspace : Json) (open_ capture : Prog Unit) (drop_ : Json → Prog Unit)
+    (captureName : String := "") : Prog Json := do
   Prog.drain (fun label args => Prog.catchFail
     (if label == "arg2" then open_ else if label == "arg3" || label == "capture" then capture else drop_ (Twin.arg args 0)) fun error =>
       if isUndef (field error "$unsupported") then pure () else Prog.fail error) 3
   let fn := Json.mkObj [("$fn", toJson "")]
-  Prog.effect "captureSandbox" [id, workspace, fn, fn, fn]
+  Prog.effect "captureSandbox" [id, workspace, fn, Json.mkObj [("$fn", toJson captureName)], fn]
 
 /-- `mountRoot === undefined ? undefined : requestNamespace(request)`. -/
 def capturedWorkspace (request mountRoot : Json) : Prog Json :=
