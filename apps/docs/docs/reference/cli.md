@@ -457,17 +457,17 @@ broods workspace cat notes docs/hello.txt
 curl "$(broods workspace link notes docs/hello.txt --output text)"
 ```
 
-| Verb          | What it does                                                                                                                                                                 |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now       |
-| `relist`      | Lists a workspace's own bucket now instead of at its next 5-minute listing, and prints its status with the names that stay on one side                                       |
-| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the local file's name; stdin needs a full path                      |
-| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                  |
-| `cat`         | Writes the file's bytes to stdout                                                                                                                                            |
-| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file |
-| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                |
-| `rm`          | Deletes each path given and says which were missing                                                                                                                          |
-| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                |
+| Verb          | What it does                                                                                                                                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now, and takes the id of one in the trash too |
+| `relist`      | Lists a workspace's own bucket now instead of at its next 5-minute listing, and prints its status with the names that stay on one side                                                                           |
+| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the local file's name; stdin needs a full path                                                          |
+| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                                                      |
+| `cat`         | Writes the file's bytes to stdout                                                                                                                                                                                |
+| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file                                     |
+| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                                                    |
+| `rm`          | Deletes each path given and says which were missing                                                                                                                                                              |
+| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                                                    |
 
 - `create` also takes a name that is in use. From then on the other verbs refuse that name and list the ids to pick from.
 - `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.

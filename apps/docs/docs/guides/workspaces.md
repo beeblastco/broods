@@ -471,7 +471,7 @@ Deleting a workspace moves it to the trash for 7 days. It reads as not found and
 
 | Where | How                                                                                                       |
 | ----- | --------------------------------------------------------------------------------------------------------- |
-| CLI   | `broods workspace trash`, `broods workspace undelete <id>`                                                |
+| CLI   | `broods workspace trash`, `broods workspace undelete <id>`, `broods workspace delete <id> --purge`        |
 | SDK   | `listDeletedWorkspaces`, `undeleteWorkspace`, `deleteWorkspace(id, { purge: true })`                      |
 | MCP   | the `workspace-trash` tool of `broods mcp` (list, restore)                                                |
 | HTTP  | `GET /v1/workspaces?deleted=1`, `POST /v1/workspaces/{id}/undelete`, `DELETE /v1/workspaces/{id}?purge=1` |

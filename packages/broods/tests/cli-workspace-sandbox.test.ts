@@ -35,6 +35,8 @@ function serveBackend(): { baseUrl: string; calls: string[] } {
             { workspaceId: "ws_old", name: "old", deletedAt: "2026-12-01" },
           ],
         });
+      if (route === "DELETE /v1/workspaces/ws_old")
+        return Response.json({ deleted: true });
       if (route === "POST /v1/workspaces/ws_old/undelete")
         return Response.json({ workspaceId: "ws_old", name: "old" });
       if (route === "POST /v1/workspaces/ws_docs/relist")
@@ -307,6 +309,24 @@ test("workspace trash lists deleted ones and undelete restores by id", async ():
   expect(JSON.parse(trash.stdout).workspaces[0].workspaceId).toBe("ws_old");
   expect(restored.stdout.trim()).toBe("Restored old (ws_old)");
   expect(calls).toContain("GET /v1/workspaces?deleted=1");
+});
+
+test("workspace delete --purge reaches one in the trash, by its id only", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+  const remove = (
+    needle: string,
+    ...flags: string[]
+  ): ReturnType<typeof runCli> =>
+    runCli(baseUrl, ["workspace", "delete", needle, "--yes", ...flags]);
+
+  const purged = await remove("ws_old", "--purge");
+  const refused = [await remove("old", "--purge"), await remove("ws_old")];
+
+  expect(purged.exitCode).toBe(0);
+  expect(refused.map(({ exitCode }): number => exitCode)).toEqual([1, 1]);
+  expect(calls.filter((call): boolean => call.startsWith("DELETE"))).toEqual([
+    "DELETE /v1/workspaces/ws_old?purge=1",
+  ]);
 });
 
 test("sandbox takes ls and rm like the other commands", async (): Promise<void> => {

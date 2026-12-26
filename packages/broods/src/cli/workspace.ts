@@ -109,7 +109,8 @@ Options:
   --to <name>           With checkpoint changes: up to this checkpoint instead of now
   --folder <path>       With checkpoint: an isolated agent's or user's folder (agent/fs-…), which has
                         checkpoints of its own, instead of the shared files
-  --purge               With delete: delete the files now instead of the 7-day trash
+  --purge               With delete: delete the files now instead of the 7-day trash; takes the id
+                        of a workspace in the trash too
   --read-only           With token create and mount: the mount refuses writes (EROFS)
   --name <name>         With token create: what the token is listed as
   --byeol <path>        With mount: the byeol binary to run (default byeol on PATH)
@@ -176,7 +177,11 @@ export async function workspaceCommand(args: string[]): Promise<void> {
     throw new Error(`Unknown workspace verb: ${verb}\n\n${WORKSPACE_HELP}`);
   if (!needle) throw new Error(`Missing workspace.\n\n${WORKSPACE_HELP}`);
   const client = await accountClient(args);
-  const workspaceId = await findWorkspaceId(client, needle);
+  const workspaceId = await findWorkspaceId(
+    client,
+    needle,
+    verb === "delete" && hasFlag(args, "--purge"),
+  );
   const [path, target] = rest;
   switch (verb) {
     case "get":
@@ -395,12 +400,19 @@ async function deleteWorkspace(
   );
 }
 
-// An id, or a name only one of the account's workspaces has.
+// An id, or a name only one of the account's workspaces has. One in the trash goes by its id.
 async function findWorkspaceId(
   client: BroodsAccountClient,
   needle: string,
+  inTrash = false,
 ): Promise<string> {
   const workspaces = await client.listWorkspaces();
+  if (inTrash)
+    workspaces.push(
+      ...(await client.listDeletedWorkspaces()).filter(
+        (workspace): boolean => workspace.workspaceId === needle,
+      ),
+    );
 
   return pickId(
     "workspace",
