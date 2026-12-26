@@ -132,6 +132,7 @@ import {
 import {
   attemptRecordingMiddleware,
   cacheBreakpointFromProviderOptions,
+  downloadPromptMedia,
   markedForCache,
   modelOutputFromModelConfig,
   modelSettingsFromModelConfig,
@@ -1052,6 +1053,7 @@ export async function runAgentLoop(
     maxOutputTokens: 16000,
     ...modelSettings,
     model: attemptTrackedModel,
+    experimental_download: downloadPromptMedia,
     instructions: turnContext.system,
     // The live environment goes last so everything before it stays a cached prefix.
     messages: withEnvironment(

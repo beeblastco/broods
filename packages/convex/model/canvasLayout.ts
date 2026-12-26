@@ -285,9 +285,7 @@ function cellLayout(
     );
     assign(ranked[Math.floor((ranked.length - 1) / 2)], node);
   }
-  const serviceTop = roundUpToGrid(
-    Math.max(NODE_HEIGHT, ...agents.map((): number => NODE_HEIGHT)) + STACK_GAP,
-  );
+  const serviceTop = SERVICE_TOP;
   const positions = new Map<string, LayoutPosition>();
   const stackIndex = new Map<string, number>();
   let cursorColumn = 0;

@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
-# Writes a Claude Code cloud environment's setup script and env file to
-# ~/.broods-cloud/ (0600, outside the repo). Root AGENTS.md, Cloud Sessions,
-# says how they are used and why there are no network secrets.
-#
-#   --login  sign the probe user in to dev (open the printed URL in
-#            a private window). Logins live in ~/.broods-cloud/test-account and
-#            last 90 days. Only the probe's login is ever written to env.txt.
-#
-# Values: broods tokens from that login only; E2E_EMAIL / E2E_PASSWORD from the
-# shell, else apps/dashboard/.env.local; ANTHROPIC_API_KEY and OPENAI_API_KEY
-# from the shell. Versions come from the checkout: rerun after a bump.
-#
-# Usage: bash scripts/cloud-setup.sh [--login]
+# Writes a Claude Code cloud environment's setup script and env.txt to ~/.broods-cloud/ (0600).
+# Usage: bash scripts/cloud-setup.sh [--login]; --login signs the probe user in to dev.
+# E2E_EMAIL / E2E_PASSWORD come from the shell, else apps/dashboard/.env.local.
 set -euo pipefail
 
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)

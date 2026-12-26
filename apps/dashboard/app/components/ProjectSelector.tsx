@@ -16,7 +16,6 @@ import {
 } from "@/app/components/ui/dropdown-menu";
 import { Skeleton } from "@/app/components/ui/skeleton";
 import { api } from "@broods/convex/_generated/api";
-import type { Doc } from "@broods/convex/_generated/dataModel";
 import { useQuery } from "convex/react";
 import { ChevronDown, Folder, Plus } from "lucide-react";
 import { useParams } from "next/navigation";
@@ -25,9 +24,7 @@ import { useState } from "react";
 export function ProjectSelector(): React.JSX.Element | null {
   const { canWrite } = useOrgRole();
   const queryArgs = useSignedIn() ? {} : "skip";
-  const projects = useQuery(api.dashboardReads.projects, queryArgs) as
-    | Doc<"projects">[]
-    | undefined;
+  const projects = useQuery(api.dashboardReads.projects, queryArgs);
   const { handlers } = useRouteIntent();
   const params = useParams<{ projectId?: string }>();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -38,9 +35,7 @@ export function ProjectSelector(): React.JSX.Element | null {
   }
 
   const currentProjectId = params.projectId;
-  const selectedProject = projects.find(
-    (p: Doc<"projects">) => p._id === currentProjectId,
-  );
+  const selectedProject = projects.find((p) => p._id === currentProjectId);
   const displayName = selectedProject?.name ?? "Select project";
 
   if (projects.length === 0) {
@@ -91,7 +86,7 @@ export function ProjectSelector(): React.JSX.Element | null {
             <DropdownMenuLabel variant="muted">Projects</DropdownMenuLabel>
 
             <div className="min-h-0 flex-1 fade-block overflow-y-auto">
-              {projects.map((project: Doc<"projects">) => (
+              {projects.map((project) => (
                 <DropdownMenuItem
                   key={project._id}
                   {...handlers(`/${project._id}`)}

@@ -9,8 +9,8 @@ import {
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
 
-// Past this, "3 of 41 failed" would cut a one-word status beside it on a card.
-const FAILED_COUNTS_MAX_CHARS = 8;
+// A card's status and its failed counts share one line: "Config missing" beside "3 of 41" fits.
+const STATUS_LINE_MAX_CHARS = 21;
 
 const IDLE_COLOR = "bg-muted-foreground";
 const WEEK_MS = 7 * 24 * 60 * 60_000;
@@ -96,7 +96,18 @@ export function enabledMemberStatus(enabled: boolean): MemberStatus {
     : { color: IDLE_COLOR, label: "Disabled", level: "idle" };
 }
 
-/** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
+/** A card's failed-runs line: the total goes when it would cut the status beside it. */
+export function failedRunsLabel(
+  failed: number,
+  total: number,
+  statusChars: number,
+): string {
+  const counts = `${failed} of ${total}`;
+  const fits = statusChars + counts.length <= STATUS_LINE_MAX_CHARS;
+
+  return `${fits ? counts : failed} failed`;
+}
+
 /** An agent card's second line; `at` is null when nothing finished in the last 24 hours. */
 export function lastRunLabel(at: number | null, now: number): string {
   if (at === null) return "No runs in 24h";
@@ -107,13 +118,7 @@ export function lastRunLabel(at: number | null, now: number): string {
   return now - at < WEEK_MS ? `Last run ${age} ago` : `Last run ${age}`;
 }
 
-/** A card's failed-runs line: the total goes when the counts run long. */
-export function failedRunsLabel(failed: number, total: number): string {
-  const counts = `${failed} of ${total}`;
-
-  return `${counts.length > FAILED_COUNTS_MAX_CHARS ? failed : counts} failed`;
-}
-
+/** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
 export function mcpMemberStatus(
   server: { disabled?: boolean; sandbox?: string | null } | null | undefined,
   machine: MachineState | undefined,

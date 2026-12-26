@@ -1,6 +1,5 @@
 import Spec.Twin
 import Spec.Runs.Twins.Waveruns8a
-import Spec.Access.Twins.Js
 
 /-!
 Twins of access functions that hold module state or ask another function for an answer.

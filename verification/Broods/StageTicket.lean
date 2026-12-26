@@ -12,10 +12,9 @@ request sends whatever ticket is stored once its own wait ends. The server stamp
 in `openStageSessionTicket` (`packages/convex/model/stageSessionTicket.ts`). Each
 request arrives within `MAXDELAY` of its check, its own mint included.
 
-Ported from `tla/StageTicket.tla` for any number of requests (indexed by `Nat`) and
-unbounded time. One change: the server stamps a mint at any time since the request's
-check, not only when the response lands, so overlapping mints need
-`2 * MAXDELAY < TTL`, where the TLA spec assumed `MAXDELAY < TTL`.
+It covers any number of requests (indexed by `Nat`) and unbounded time. The server
+stamps a mint at any time since the request's check, not only when the response
+lands, so overlapping mints need `2 * MAXDELAY < TTL`.
 -/
 
 namespace Broods.StageTicket

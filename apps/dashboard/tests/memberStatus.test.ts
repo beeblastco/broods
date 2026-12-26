@@ -261,10 +261,13 @@ describe("lastRunLabel", () => {
 });
 
 describe("failedRunsLabel", () => {
-  test("names the total while the counts are short, and drops it when they run long", () => {
-    expect(failedRunsLabel(3, 41)).toBe("3 of 41 failed");
-    expect(failedRunsLabel(12, 99)).toBe("12 of 99 failed");
-    expect(failedRunsLabel(12, 340)).toBe("12 failed");
-    expect(failedRunsLabel(120, 1300)).toBe("120 failed");
+  test("names the total while it fits beside the status, and drops it when it would not", () => {
+    const healthy = "Healthy".length;
+    const configMissing = "Config missing".length;
+
+    expect(failedRunsLabel(3, 41, healthy)).toBe("3 of 41 failed");
+    expect(failedRunsLabel(120, 1300, healthy)).toBe("120 of 1300 failed");
+    expect(failedRunsLabel(3, 41, configMissing)).toBe("3 of 41 failed");
+    expect(failedRunsLabel(12, 340, configMissing)).toBe("12 failed");
   });
 });

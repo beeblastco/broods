@@ -180,7 +180,7 @@ The runtime key is embeddable, so it carries no end-user identity. A `buat_` use
 
 ### Apply tickets
 
-The dashboard's Apply deploys approved files without handing a deploy key to anyone. `agentDock.apply` checks the member can write the stage, mints a `bdap_` ticket (`model/applyTicket.ts`: `{accountId, projectId, stageId, authId, expiresAt}`, 5 minutes, signed with `STAGE_TICKET_SECRET` under its own key context so it never opens as `bdts_`), and asks core's in-cluster `POST /v1/apply-runs` (service token; refused through the gateway) to run `bun install` and `broods deploy --prune` in the `APPLY_SANDBOX` sandbox with the ticket as `BROODS_TOKEN`.
+The dashboard's Apply deploys approved files without handing a deploy key to anyone. `agentDock.apply` checks the member can write the stage (`getStageForWrite`: a production stage takes an owner or admin, any other stage any member), mints a `bdap_` ticket (`model/applyTicket.ts`: `{accountId, projectId, stageId, authId, expiresAt}`, 5 minutes, signed with `STAGE_TICKET_SECRET` under its own key context so it never opens as `bdts_`), and asks core's in-cluster `POST /v1/apply-runs` (service token; refused through the gateway) to run `bun install` and `broods deploy --prune` in the `APPLY_SANDBOX` sandbox with the ticket as `BROODS_TOKEN`.
 
 - The config plane takes a `bdap_` only on its own stage's `manifest`, `mcp-bundle-uploads` and `skill-uploads` routes, and re-checks the member's write access at each use (`resolveApplyTicketAuth`). It syncs fenced like a project key, and the audit row names the member.
 - Core runs no user code: the files run only in that sandbox, reserved per stage and `bun.lock` hash so two stages never share one. The dock agent's own sandbox never sees the ticket.
@@ -241,7 +241,14 @@ More in [sandboxes](sandboxes.md#security-review-notes-2026-09).
 
 ## Outbound requests
 
-User-supplied URLs must be public `https` before core sends credentials to them: MCP `url` and OAuth `tokenUrl`, lifecycle webhook `url`, channel `apiUrl` overrides and storage `endpoint`. Private, loopback, link-local and metadata addresses are refused. MCP and webhook delivery do not follow redirects.
+User-supplied URLs must be public `https` before core sends credentials to them: MCP `url` and OAuth `tokenUrl`, lifecycle webhook `url`, channel `apiUrl` overrides, a `sandbox` provider's `workdirUrl`, the audit sink and storage `endpoint`.
+
+The name is checked when the config is saved and its addresses at every connection. `publicHostFetch` (`apps/core/src/shared/http.ts`) resolves the name, refuses it when any record is private, loopback, link-local, CGNAT, multicast or a metadata address, connects to the address it checked and follows no redirect. An SDK that takes no fetch gets the same check through its own hook: `publicHostLookup` for the S3 client, a request hook for the GitHub, Linear, Slack and Teams clients. Convex posts audit batches and calls a storage `endpoint` through its own copy of the lookup (`packages/convex/model/publicHost.ts`).
+
+- A file URL in a message that core must download for the model follows the same rule. Core's own media links do not.
+- The gateway's terminal socket to an account's own `workdirUrl` goes through a one-use loopback proxy that dials the checked address, because Bun's `WebSocket` cannot be given one.
+- A harness port on an account's own `workdirUrl` is checked when its URL is handed out, but the harness opens that socket itself, so only TLS ties the connection to the name.
+- URLs the operator sets in env, such as `WORKDIR_URL`, are not checked. `ALLOW_PRIVATE_STORAGE_ENDPOINTS=true` turns the check off for storage. Nothing turns it off for the other URLs, so a self-hosted agent reaches GitHub Enterprise or a model server only at a public address.
 
 ## Audit ledger
 

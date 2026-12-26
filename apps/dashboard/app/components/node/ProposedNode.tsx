@@ -39,11 +39,11 @@ export function ProposedNode({
         className={HANDLE_CLASS}
       />
       <div className="px-3 pt-2.5">
-        <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
+        <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
           {Icon && <Icon className="size-3.5 shrink-0 text-muted-foreground" />}
           <span className="min-w-0 truncate text-foreground">{label}</span>
         </div>
-        <div className="mt-1 truncate text-2xs text-muted-foreground">
+        <div className="mt-0.5 truncate text-xs leading-4 text-muted-foreground">
           {template?.label}
         </div>
       </div>
