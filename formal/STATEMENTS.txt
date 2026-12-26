@@ -619,6 +619,35 @@ Spec.Runtime.tool_call_gated
                   chosen ∈ run.sandboxes ∧
                     e = Spec.Runtime.Effect.toolExecuted a run.context.principal.agent id run.root t chosen
 
+Spec.Sandbox.Cutover.cleanup_leaves_others
+  ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object),
+  (∀ (p : Spec.Sandbox.Cutover.Proc), (settings p).Named) →
+    ∀ (trace : List Spec.Sandbox.Cutover.Input),
+      Spec.Sandbox.Cutover.Legal { } (Spec.Sandbox.Cutover.system { } settings old).init trace →
+        ∀ (id : Nat) (net : Spec.Sandbox.Cutover.Net) (c : Spec.Sandbox.Cutover.Cleanup)
+          (p : Spec.Sandbox.Cutover.Proc),
+          have s := (Spec.Sandbox.Cutover.system { } settings old).final trace;
+          have crashed := (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.restart p)).fst;
+          (s.cleanups id = some c →
+              ∀ (f : Spec.Sandbox.Cutover.Folder),
+                c.covers f = false →
+                  (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.sweep id net)).fst.disk f = s.disk f) ∧
+            crashed.disk = s.disk ∧ crashed.bucket = s.bucket
+
+Spec.Sandbox.Cutover.cleanup_takes_disk_last
+  ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object),
+  (∀ (p : Spec.Sandbox.Cutover.Proc), (settings p).Named) →
+    ∀ (trace : List Spec.Sandbox.Cutover.Input),
+      Spec.Sandbox.Cutover.Legal { } (Spec.Sandbox.Cutover.system { } settings old).init trace →
+        ∀ (id : Nat) (net : Spec.Sandbox.Cutover.Net) (c : Spec.Sandbox.Cutover.Cleanup)
+          (folder : Spec.Sandbox.Cutover.Folder),
+          have s := (Spec.Sandbox.Cutover.system { } settings old).final trace;
+          s.cleanups id = some c →
+            (s.disk folder).isSome = true →
+              (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.sweep id net)).fst.disk folder = none →
+                c.covers folder = true ∧
+                  ∀ (o : Spec.Sandbox.Cutover.Object), o ∈ s.bucket → Spec.Sandbox.Cutover.inside c.folder o.key = false
+
 Spec.Sandbox.Cutover.delete_source_verified
   ∀ (s : Spec.Sandbox.Cutover.State) (failsAt : Option Nat) (o : Spec.Sandbox.Cutover.Object),
   o ∈ s.bucket →
@@ -628,6 +657,28 @@ Spec.Sandbox.Cutover.delete_source_verified
             ∀ (d : Spec.Sandbox.Cutover.Disk),
               s.disk f = some d → d.imports = true → Spec.Sandbox.Cutover.Disk.verified s.bucket d = true) ∧
         ∃ f d, s.disk f = some d ∧ ∃ item, item ∈ d.items ∧ item.copied = true ∧ item.key = o.key
+
+Spec.Sandbox.Cutover.ended_files_stay_gone
+  ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object),
+  (∀ (p : Spec.Sandbox.Cutover.Proc), (settings p).Named) →
+    ∀ (trace later : List Spec.Sandbox.Cutover.Input) (id : Nat) (net : Spec.Sandbox.Cutover.Net)
+      (c : Spec.Sandbox.Cutover.Cleanup) (folder : Spec.Sandbox.Cutover.Folder) (i : Spec.Sandbox.Cutover.Input),
+      Spec.Sandbox.Cutover.Legal { } (Spec.Sandbox.Cutover.system { } settings old).init
+          (trace ++ Spec.Sandbox.Cutover.Input.sweep id net :: (later ++ [i])) →
+        ((Spec.Sandbox.Cutover.system { } settings old).final trace).cleanups id = some c →
+          c.covers folder = true →
+            (have s := (Spec.Sandbox.Cutover.system { } settings old).final trace;
+              Spec.Sandbox.Cutover.Effect.cleaned id ∈
+                  (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.sweep id net)).snd ∨
+                (s.disk folder).isSome = true ∧
+                  (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.sweep id net)).fst.disk folder = none) →
+              ∀ (call : Nat) (shown edited : List Spec.Sandbox.Cutover.Key),
+                Spec.Sandbox.Cutover.Effect.answered call folder shown edited ∈
+                    (Spec.Sandbox.Cutover.step { }
+                        ((Spec.Sandbox.Cutover.system { } settings old).final
+                          (trace ++ Spec.Sandbox.Cutover.Input.sweep id net :: later))
+                        i).snd →
+                  shown = []
 
 Spec.Sandbox.Cutover.every_object_accounted
   ∀ (s : Spec.Sandbox.Cutover.State) (owners : Spec.Sandbox.Cutover.Owners) (o : Spec.Sandbox.Cutover.Object),
@@ -643,12 +694,22 @@ Spec.Sandbox.Cutover.first_use_shows
   ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object)
   (p : Spec.Sandbox.Cutover.Proc) (folder : Spec.Sandbox.Cutover.Folder),
   (settings p).legacy = Spec.Sandbox.Cutover.Setting.right →
-    (settings p).keys = true →
-      (Spec.Sandbox.Cutover.system { } settings old).effects
-          ([Spec.Sandbox.Cutover.Input.begin 0 p folder Spec.Sandbox.Cutover.Op.mount none] ++
-            List.replicate 4 (Spec.Sandbox.Cutover.Input.answer 0 Spec.Sandbox.Cutover.Net.ok)) =
-        [Spec.Sandbox.Cutover.Effect.answered 0 folder
-            (List.map (fun x => x.key) (List.filter (fun x => Spec.Sandbox.Cutover.takes folder x.key) old)) []]
+    (settings p).platform ≠ Spec.Sandbox.Cutover.Setting.wrong →
+      (settings p).keys = true →
+        (Spec.Sandbox.Cutover.system { } settings old).effects
+            ([Spec.Sandbox.Cutover.Input.begin 0 p folder Spec.Sandbox.Cutover.Op.mount none] ++
+              List.replicate 4 (Spec.Sandbox.Cutover.Input.answer 0 Spec.Sandbox.Cutover.Net.ok)) =
+          [Spec.Sandbox.Cutover.Effect.answered 0 folder
+              (List.map (fun x => x.key) (List.filter (fun x => Spec.Sandbox.Cutover.takes folder x.key) old)) []]
+
+Spec.Sandbox.Cutover.late_delete_verified
+  ∀ (s : Spec.Sandbox.Cutover.State) (folder : Spec.Sandbox.Cutover.Folder) (o : Spec.Sandbox.Cutover.Object),
+  o ∈ s.bucket →
+    ¬o ∈ (Spec.Sandbox.Cutover.step { } s (Spec.Sandbox.Cutover.Input.deleteLate folder)).fst.bucket →
+      ∃ d,
+        s.disk folder = some d ∧
+          Spec.Sandbox.Cutover.Disk.verified s.bucket d = true ∧
+            ∃ item, item ∈ d.items ∧ item.copied = true ∧ item.key = o.key
 
 Spec.Sandbox.Cutover.left_out_stays
   ∀ (s : Spec.Sandbox.Cutover.State) (failsAt : Option Nat) (o : Spec.Sandbox.Cutover.Object),
@@ -690,13 +751,20 @@ Spec.Sandbox.Cutover.one_disk
     key ≠ [] → (Spec.Sandbox.Cutover.takes folder key = true ↔ folder = Spec.Sandbox.Cutover.owner key)
 
 Spec.Sandbox.Cutover.only_named_deletes
-  ∀ (s : Spec.Sandbox.Cutover.State) (i : Spec.Sandbox.Cutover.Input) (o : Spec.Sandbox.Cutover.Object),
-  o ∈ s.bucket →
-    ¬o ∈ (Spec.Sandbox.Cutover.step { } s i).fst.bucket →
-      (∃ failsAt, i = Spec.Sandbox.Cutover.Input.deleteSource failsAt) ∨
-        (∃ f, i = Spec.Sandbox.Cutover.Input.endConversation f ∧ (Spec.Sandbox.Cutover.below f o.key).isSome = true) ∨
-          i = Spec.Sandbox.Cutover.Input.deleteAccount ∨
-            (∃ p, i = Spec.Sandbox.Cutover.Input.oldPut p) ∨ ∃ key, i = Spec.Sandbox.Cutover.Input.oldDelete key
+  ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object),
+  (∀ (p : Spec.Sandbox.Cutover.Proc), (settings p).Named) →
+    ∀ (trace : List Spec.Sandbox.Cutover.Input),
+      Spec.Sandbox.Cutover.Legal { } (Spec.Sandbox.Cutover.system { } settings old).init trace →
+        ∀ (i : Spec.Sandbox.Cutover.Input) (o : Spec.Sandbox.Cutover.Object),
+          have s := (Spec.Sandbox.Cutover.system { } settings old).final trace;
+          o ∈ s.bucket →
+            ¬o ∈ (Spec.Sandbox.Cutover.step { } s i).fst.bucket →
+              (∃ failsAt, i = Spec.Sandbox.Cutover.Input.deleteSource failsAt) ∨
+                (∃ f, i = Spec.Sandbox.Cutover.Input.deleteLate f) ∨
+                  (∃ id net c,
+                      i = Spec.Sandbox.Cutover.Input.sweep id net ∧
+                        s.cleanups id = some c ∧ Spec.Sandbox.Cutover.inside c.folder o.key = true) ∨
+                    (∃ p, i = Spec.Sandbox.Cutover.Input.oldPut p) ∨ ∃ key, i = Spec.Sandbox.Cutover.Input.oldDelete key
 
 Spec.Sandbox.Cutover.shown_on_own_disk
   ∀ (settings : Spec.Sandbox.Cutover.Proc → Spec.Sandbox.Cutover.Settings) (old : List Spec.Sandbox.Cutover.Object),
