@@ -78,7 +78,7 @@ export default async function McpAuthStartPage({
   if (orgs.length === 0) return <NotAdmin />;
 
   return (
-    <PaintingPage label="Broods MCP sign-in" title="Connect your MCP client?">
+    <PaintingPage label="Broods MCP sign-in" title="Did you start this?">
       <OrgPicker
         email={user.email}
         externalAuthId={externalAuthId}
@@ -190,7 +190,7 @@ function OrgPicker({
         ))}
       </fieldset>
       <p className="text-lg font-semibold text-balance text-foreground">
-        Connect only if you started this yourself. Whoever did can act in the
+        If you didn&apos;t, press Cancel. Whoever did would get access to the
         organization you pick.
       </p>
       <div className="grid gap-2 md:grid-cols-2 md:gap-x-6">

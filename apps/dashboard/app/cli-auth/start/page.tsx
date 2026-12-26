@@ -90,7 +90,7 @@ export default async function CliAuthStartPage({
   const device = named && DEVICE_PATTERN.test(named) ? named : undefined;
 
   return (
-    <PaintingPage label="broods login" title="Sign in the broods CLI?">
+    <PaintingPage label="broods login" title="Did you just run broods login?">
       <form action={approveCliLogin} className="flex max-w-md flex-col gap-5">
         <input type="hidden" name="code_challenge" value={codeChallenge} />
         <input type="hidden" name="org" value={org.slug} />
@@ -108,8 +108,8 @@ export default async function CliAuthStartPage({
           ]}
         />
         <p className="text-lg font-semibold text-balance text-foreground">
-          Approve only if you ran broods login yourself. Whoever sent you this
-          link gets your access.
+          If you didn&apos;t, press Cancel. Whoever sent you this link would get
+          your access.
         </p>
         <div className="grid gap-2 md:grid-cols-2 md:gap-x-6">
           <Button
