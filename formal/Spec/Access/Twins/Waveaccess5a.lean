@@ -2,8 +2,6 @@ import Spec.Twin
 import Spec.Access.Twins.Js
 
 /-!
-Twins for the functions listed in `.lake/worklist/assign5/access5a.tsv`.
-
 `AbortSignal.aborted` is read from a closure and never recorded, so a path that branches on it is
 out of the model. Signals handed to effects are expected to be live, and replay checks that.
 -/
@@ -355,7 +353,7 @@ private def lambdaBaseImage (call : Json) : Prog Json := do
 
 private def agent (name : String) : String := "apps/gateway/src/agent.ts#" ++ name
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (agent "runCoreStream") runCoreStream,
    Twin.traced (agent "submitControl") submitControl,

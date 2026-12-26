@@ -14,17 +14,3 @@ A5. Tenant code cannot escape its isolate, MicroVM or sandbox provider. Isolatio
     boundaries is assumed, not proved.
 A6. Time only moves forward, and every timer the model treats as an input eventually can fire.
 -/
-
-namespace Spec
-
-/-- The assumptions theorems rest on, named for reference. Theorems cite them in prose, so nothing checks a citation. -/
-inductive Assumption where
-  | unforgeable
-  | serialisableConvex
-  | trustedOperators
-  | singleReplica
-  | sandboxIsolation
-  | monotonicTime
-  deriving DecidableEq, Repr
-
-end Spec

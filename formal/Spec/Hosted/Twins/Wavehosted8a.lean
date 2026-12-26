@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Access.Twins.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign8/hosted8a.tsv`.
--/
-
 namespace Spec.Hosted.Wavehosted8a
 
 open Lean Spec
@@ -141,7 +137,7 @@ def loadMcpServersByNode (_call : Json) : Prog Json := do
   return Json.mkObj
     [("$map", .arr (placements.map fun (key, value) => Json.arr #[toJson key, value]).toArray)]
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/mcp/hosted.ts#runBatch" runBatch,
    Twin.traced "packages/convex/model/mcp.ts#loadMcpServersByNode" loadMcpServersByNode]

@@ -1,10 +1,6 @@
 import Spec.Channels.Twins.Support
 import Spec.Sandbox.Twins.Tools.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign4/channels4a.tsv`.
--/
-
 namespace Spec.Channels.Wavechannels4a
 
 open Lean Spec Spec.Channels Spec.Sandbox.Tools.Re
@@ -697,7 +693,7 @@ private def processChannelMessage (c : Json) : Prog Json := do
       return undef)
     (if hasScope then restoreContext c else pure ())
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (source "shared/channels" "simplifyErrorText") simplifyErrorText,
    Twin.traced (source "harness/integrations" "badRequestResponse") badRequestResponse,
