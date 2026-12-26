@@ -30,6 +30,9 @@ test("approving broods login hands the waiting CLI its login @rollout", async ({
     page.getByText("This link is from an older broods CLI"),
   ).toBeVisible();
 
+  await page.goto(`/cli-auth/start?code_challenge=${challenge.slice(0, -1)}`);
+  await expect(page.getByText("This login link is incomplete")).toBeVisible();
+
   await page.goto(link({}));
   await expect(page.getByText(loginCode(challenge))).toHaveCount(0);
   await code.fill("BBBB-BBBB");

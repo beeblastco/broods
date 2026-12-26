@@ -16,6 +16,8 @@ import { api } from "@broods/convex/_generated/api";
 import { withAuth } from "@workos-inc/authkit-nextjs";
 import Link from "next/link";
 
+// What Convex accepts as a challenge: a link cut short in copying is caught before the form.
+const CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
 // A host name only: the link picks this text, and it sits beside the approve button.
 const DEVICE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const OUTCOMES = {
@@ -61,7 +63,7 @@ export default async function CliAuthStartPage({
       <Failure description="This link is from an older broods CLI. Update broods, then run broods login again." />
     );
   }
-  if (!codeChallenge) {
+  if (!codeChallenge || !CHALLENGE_PATTERN.test(codeChallenge)) {
     return (
       <Failure description="This login link is incomplete. Run broods login again." />
     );
