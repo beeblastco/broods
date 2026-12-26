@@ -55,11 +55,15 @@ def terminalPayload (value : Json) : Option (Json × JsonNumber) := do
     | none => some none
     | some (.str text) => some (some text)
     | some _ => none
+  let customHost ← match prop value "customHost" with
+    | none => some []
+    | some (.bool given) => some [("customHost", Json.bool given)]
+    | some _ => none
   let headerField := match header with
     | some text => if text != "" then [("authorizationHeader", Json.str text)] else []
     | none => []
   some (Json.mkObj ([("url", .str url), ("authorization", .str authorization),
-    ("accountId", .str accountId), ("expiresAt", .num expiresAt)] ++ headerField), expiresAt)
+    ("accountId", .str accountId), ("expiresAt", .num expiresAt)] ++ headerField ++ customHost), expiresAt)
 
 /-- The ticket up to its expiry check. Only the canonical base64url spelling opens. -/
 def terminalBeforeClock (token secret : String) : Option (Json × JsonNumber) := do

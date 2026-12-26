@@ -64,8 +64,6 @@ interface ViewProps {
   onRotate?: () => Promise<void>;
   projectId?: Id<"projects">;
   stageId?: Id<"stages">;
-  projectSlug?: string;
-  stageSlug?: string;
 }
 
 export function RuntimeKeyDialog({

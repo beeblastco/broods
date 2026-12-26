@@ -9,17 +9,15 @@ import {
 import { ConsoleLogger, type Message } from "chat";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type {
-  ChannelActions,
-  ChannelAdapter,
-  ChannelIdentity,
-  ChannelParseResult,
-  InboundMessage,
-} from "./channels.ts";
 import {
   chunkChannelText,
   isAllowedId,
   parseChannelWebhookBody,
+  type ChannelActions,
+  type ChannelAdapter,
+  type ChannelIdentity,
+  type ChannelParseResult,
+  type InboundMessage,
 } from "./channels.ts";
 import { logWarn } from "./log.ts";
 import { GCHAT_INTEGRATION_PREFIX } from "./runtime-keys.ts";

@@ -64,8 +64,6 @@ export function SettingsPage(): React.JSX.Element {
         return <PoliciesPanel projectId={projectId} stageId={loadedStageId} />;
       case "danger":
         return <DangerPanel projectId={projectId} stageId={activeStageId} />;
-      default:
-        return <ProjectGeneralPanel projectId={projectId} />;
     }
   };
 

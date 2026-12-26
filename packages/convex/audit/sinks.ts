@@ -9,11 +9,7 @@ import {
 } from "../_generated/server";
 import { assertSealedUnderCurrentKey } from "../model/accountKeys";
 import { auditChainHeadRow, publicAuditEvent } from "../model/auditEvents";
-import {
-  AUDIT_SIGNATURE_HEADER,
-  auditSinkRow,
-  signAuditExport,
-} from "../model/auditSinks";
+import { auditSinkRow, signAuditExport } from "../model/auditSinks";
 import { accountCipherForAction } from "../config/routes/shared";
 import { auditSinksFields } from "../schema";
 
@@ -21,7 +17,6 @@ const DUE_SINKS_PAGE_SIZE = 100;
 const ERROR_MAX_LENGTH = 500;
 const EXPORT_BATCH_SIZE = 200;
 const EXPORT_BATCHES_PER_TICK = 10;
-const EXPORT_TIMEOUT_MS = 10_000;
 
 const auditSinkDoc = v.object({
   ...auditSinksFields,
@@ -204,7 +199,7 @@ async function exportSink(
     );
     const last = rows[rows.length - 1];
     if (!last) return;
-    const failure = await postBatch(sink.url, secret, rows);
+    const failure = await postBatch(ctx, sink.url, secret, rows);
     if (failure !== null) {
       await ctx.runMutation(internal.audit.sinks.markError, {
         sinkId: sink._id,
@@ -223,25 +218,20 @@ async function exportSink(
 }
 
 async function postBatch(
+  ctx: ActionCtx,
   url: string,
   secret: string,
   rows: Doc<"auditEvents">[],
 ): Promise<string | null> {
   const body = JSON.stringify(rows.map(publicAuditEvent));
   try {
-    // No redirects: the signed body goes to the host the account named or nowhere.
-    const response = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        [AUDIT_SIGNATURE_HEADER]: await signAuditExport(secret, body),
-      },
+    const status: number = await ctx.runAction(internal.audit.sinkPost.post, {
+      url: url,
       body: body,
-      redirect: "manual",
-      signal: AbortSignal.timeout(EXPORT_TIMEOUT_MS),
+      signature: await signAuditExport(secret, body),
     });
 
-    return response.ok ? null : `HTTP ${response.status}`;
+    return status >= 200 && status < 300 ? null : `HTTP ${status}`;
   } catch (err) {
     return err instanceof Error ? err.message : String(err);
   }

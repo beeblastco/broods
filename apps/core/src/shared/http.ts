@@ -1,3 +1,4 @@
+import type { LookupFunction } from "node:net";
 import { dns } from "bun";
 import { apiErrorBody, type ApiErrorInit } from "@broods/convex/model/apiError";
 import { ClientError } from "@broods/convex/model/clientError";
@@ -11,9 +12,10 @@ const COMPRESSED_ENCODING = /\b(?:br|compress|deflate|gzip|zstd)\b/i;
 const PUBLIC_HOST_TTL_MS = 30_000;
 const PUBLIC_HOSTS_MAX = 1_024;
 
-const publicHosts = new Map<string, { address: string; expiresAt: number }>();
+const publicHosts = new Map<string, PublicHost & { expiresAt: number }>();
 
-const PUBLIC_HOST_FETCH: typeof fetch = Object.assign(
+/** `publicHostFetch` for an SDK option typed as the global `fetch`. */
+export const PUBLIC_HOST_FETCH: typeof fetch = Object.assign(
   (
     input: string | URL | Request,
     init?: BunFetchRequestInit,
@@ -58,6 +60,11 @@ export interface RequestContext {
         }
       | undefined,
   ): Promise<void>;
+}
+
+export interface PublicHost {
+  address: string;
+  family: 4 | 6;
 }
 
 /** Test seam: `guardedFetch`'s injectable options, never its switches. Production passes none. */
@@ -159,6 +166,42 @@ export function channelApiFetch(apiUrl: string | undefined): typeof fetch {
   return apiUrl ? PUBLIC_HOST_FETCH : GLOBAL_FETCH;
 }
 
+/** The checked address of a tenant-chosen host, kept 30 s. Throws when any record is private. */
+export async function publicHostAddress(
+  hostname: string,
+  signal?: AbortSignal | null,
+): Promise<PublicHost> {
+  if (isPrivateHostname(hostname)) {
+    throw new Error(`Refusing to reach private address ${hostname}`);
+  }
+  const known = publicHosts.get(hostname);
+  if (known && known.expiresAt > Date.now()) return known;
+  // The resolver knows an IPv6 literal only without its brackets.
+  const addresses = await lookupUntilAborted(
+    hostname.replace(/^\[|\]$/g, ""),
+    signal,
+  );
+  // One address is pinned, and a cluster often has no IPv6 route.
+  const pinned = addresses.find((entry) => entry.family === 4) ?? addresses[0];
+  if (!pinned) {
+    throw new Error(`${hostname} did not resolve`);
+  }
+  if (addresses.some((entry): boolean => isDeniedAddress(entry.address))) {
+    throw new Error(`${hostname} resolves to a private address`);
+  }
+  const validated = {
+    address: pinned.address,
+    family: pinned.family,
+    expiresAt: Date.now() + PUBLIC_HOST_TTL_MS,
+  };
+  if (publicHosts.size >= PUBLIC_HOSTS_MAX) {
+    publicHosts.clear();
+  }
+  publicHosts.set(hostname, validated);
+
+  return validated;
+}
+
 /**
  * For tenant-chosen hosts: refuses any private or metadata address, then connects to the validated
  * one with the name in SNI and `Host`, so nothing can rebind inward. Not `guardedFetch`: the AI
@@ -172,31 +215,12 @@ export async function publicHostFetch(
   const url = new URL(input instanceof Request ? input.url : String(input));
   const hostname = url.hostname;
   const host = url.host;
-  if (isPrivateHostname(hostname)) {
-    throw new Error(`Refusing to reach private address ${hostname}`);
-  }
   const request = input instanceof Request ? input : undefined;
-  const signal = init?.signal ?? request?.signal;
-  let validated = publicHosts.get(hostname);
-  if (!validated || validated.expiresAt <= Date.now()) {
-    const addresses = await lookupUntilAborted(hostname, signal);
-    const [pinned] = addresses;
-    if (!pinned) {
-      throw new Error(`${hostname} did not resolve`);
-    }
-    if (addresses.some((entry): boolean => isDeniedAddress(entry.address))) {
-      throw new Error(`${hostname} resolves to a private address`);
-    }
-    validated = {
-      address: pinned.family === 6 ? `[${pinned.address}]` : pinned.address,
-      expiresAt: Date.now() + PUBLIC_HOST_TTL_MS,
-    };
-    if (publicHosts.size >= PUBLIC_HOSTS_MAX) {
-      publicHosts.clear();
-    }
-    publicHosts.set(hostname, validated);
-  }
-  url.hostname = validated.address;
+  const { address, family } = await publicHostAddress(
+    hostname,
+    init?.signal ?? request?.signal,
+  );
+  url.hostname = family === 6 ? `[${address}]` : address;
   const headers = new Headers(init?.headers ?? request?.headers);
   headers.set("accept-encoding", "identity");
   headers.set("host", host);
@@ -207,7 +231,8 @@ export async function publicHostFetch(
     ...init,
     decompress: false,
     headers: headers,
-    redirect: "error",
+    // Manual hands the 3xx back unfollowed, for a caller that checks each hop itself.
+    redirect: init?.redirect === "manual" ? "manual" : "error",
     tls: { serverName: hostname },
   }).catch((error: unknown): never => {
     // Unpin an address that will not connect, so the next call can reach another record.
@@ -216,6 +241,33 @@ export async function publicHostFetch(
   });
 
   return uncompressed(response, hostname);
+}
+
+/** `publicHostAddress` as a node `lookup`. Node skips it for an IP literal: check those first. */
+export const publicHostLookup: LookupFunction = async (
+  hostname,
+  options,
+  callback,
+): Promise<void> => {
+  let host: PublicHost;
+  try {
+    host = await publicHostAddress(hostname);
+  } catch (error) {
+    callback(error as Error, []);
+
+    return;
+  }
+  if (options.all) callback(null, [host]);
+  else callback(null, host.address, host.family);
+};
+
+/** Sends an axios client's requests through `publicHostFetch`; use as a request interceptor. */
+export function withPublicHostFetch<T extends object>(config: T): T {
+  return Object.assign(config, {
+    adapter: "fetch",
+    // No `Request`, so axios passes the url and init instead of a streaming body.
+    env: { fetch: PUBLIC_HOST_FETCH, Request: null },
+  });
 }
 
 export function resetPublicHostsForTests(): void {
