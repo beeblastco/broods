@@ -1,8 +1,9 @@
 name: Formal spec
 
 # Records the runtime's calls under the repo's tests, compares every Lean twin in `formal/` with
-# them, runs the audit and replay, and shows the twins can fail. About an hour, so it runs nightly
-# on dev and on PRs that touch `formal/`: a source change that breaks a twin shows up the next night.
+# them, runs the audit and replay, and shows the twins can fail. Too slow for every PR, so it runs
+# nightly on dev and on PRs that touch `formal/`: a source change that breaks a twin shows up the
+# next night.
 on:
   pull_request:
     paths:
@@ -19,7 +20,47 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install dependencies
+        uses: ./.github/actions/bun-install
+
+      - name: Generate the core prompt
+        working-directory: apps/core
+        run: bun run scripts/compaction-prompt.ts
+
+      - name: Record calls
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: bun formal/scripts/conform.ts --record-shard="$SHARD"
+
+      # The names of recordings hold characters an artifact refuses, so they travel in one archive.
+      - name: Pack the recordings
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: tar --zstd -cf "recording-$SHARD.tar.zst" -C formal/.lake conform conform-baseline
+
+      - name: Upload the recordings
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: formal-recording-${{ matrix.shard }}
+          path: recording-${{ matrix.shard }}.tar.zst
+          compression-level: 0
+          retention-days: 1
+
   formal-spec:
+    needs: record
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -59,8 +100,21 @@ jobs:
           fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Record calls and compare every twin
-        run: bun formal/scripts/conform.ts --all
+      - name: Download the recordings
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: formal-recording-*
+          path: ${{ runner.temp }}/archives
+          merge-multiple: true
+
+      - name: Compare every twin with the recorded calls
+        run: |
+          for archive in "$RUNNER_TEMP"/archives/*.tar.zst; do
+            part="$RUNNER_TEMP/recordings/$(basename "$archive" .tar.zst)"
+            mkdir -p "$part"
+            tar --zstd -xf "$archive" -C "$part"
+          done
+          bun formal/scripts/conform.ts --merge="$RUNNER_TEMP/recordings"
 
       - name: Audit, replay and coverage
         run: |

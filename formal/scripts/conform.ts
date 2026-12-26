@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -43,6 +44,12 @@ const TEST_DIRS = [
   "packages/convex",
   "apps/cloudflare-sandbox",
 ];
+
+// What `captured.json` says about the recording beside it. `shard` is set when it is only a part.
+interface Captured {
+  sources: string;
+  shard?: string;
+}
 
 interface TwinRow {
   source: string;
@@ -126,9 +133,9 @@ interface TwinResult {
   firstMismatch?: { args: unknown; expected: unknown; actual: unknown };
 }
 
-// Records real calls under the repository's own tests, then checks each against its Lean twin.
-// `--reuse` skips recording, which makes editing a twin fast. A mismatch outside a twin's declared
-// gaps fails the command. Writes `.lake/conform/results.json`, bound to a hash of its inputs.
+// Records real calls under the repository's own tests, then checks each against its Lean twin; a
+// mismatch outside a twin's declared gaps fails. `--reuse` skips recording. `--record-shard=1/4`
+// records one part and needs no Lean, and `--merge=<folder>` joins the parts and compares them.
 async function main(): Promise<void> {
   const extra = option("record-extra");
   if (extra) {
@@ -136,6 +143,14 @@ async function main(): Promise<void> {
 
     return;
   }
+  const shard = option("record-shard");
+  if (shard) {
+    if (await record(allFunctions(), shard)) process.exit(1);
+
+    return;
+  }
+  const parts = option("merge");
+  if (parts) mergeShards(parts);
   const control = Boolean(option("traces") || option("corpus") || ONLY);
   if (!option("traces") && !option("corpus")) buildTwins();
   const twins = readTwins().filter((twin) => !ONLY || twin.source === ONLY);
@@ -144,7 +159,7 @@ async function main(): Promise<void> {
   const started = Date.now();
   if (process.argv.includes("--all"))
     brokenRecording = await record(allFunctions());
-  else if (!process.argv.includes("--reuse"))
+  else if (!parts && !process.argv.includes("--reuse"))
     brokenRecording = await record(twins.map((t) => t.source));
   const recorded = Date.now();
   if (!option("traces") && !option("corpus") && !recordingIsCurrent()) {
@@ -169,7 +184,7 @@ async function main(): Promise<void> {
   if (control || !brokenRecording)
     writeFileSync(
       resultsPath(),
-      `${JSON.stringify({ inputs: inputsHash(), twins: results }, null, 1)}\n`,
+      `${JSON.stringify({ inputs: control ? undefined : inputsHash(), twins: results }, null, 1)}\n`,
     );
   let failed = 0;
   for (const result of results) {
@@ -248,13 +263,17 @@ function readTwins(): TwinRow[] {
 }
 
 function recordingIsCurrent(): boolean {
-  const path = join(OUT, "captured.json");
-  if (!existsSync(path)) return false;
-  const captured = JSON.parse(readFileSync(path, "utf8")) as {
-    sources: string;
-  };
+  const captured = readCaptured(OUT);
 
-  return captured.sources === sourcesHash();
+  return captured?.shard === undefined && captured?.sources === sourcesHash();
+}
+
+function readCaptured(folder: string): Captured | undefined {
+  const path = join(folder, "captured.json");
+
+  return existsSync(path)
+    ? (JSON.parse(readFileSync(path, "utf8")) as Captured)
+    : undefined;
 }
 
 function allFunctions(): string[] {
@@ -279,8 +298,11 @@ function declaredOpaque(): Set<string> {
 }
 
 // Returns true when instrumentation changed a test's result or a run did not finish, either of
-// which makes the recording untrustworthy.
-async function record(wanted: string[]): Promise<boolean> {
+// which makes the recording untrustworthy. With a shard it records every nth group of test files.
+async function record(wanted: string[], shard?: string): Promise<boolean> {
+  const [part = 1, total = 1] = (shard ?? "1/1").split("/").map(Number);
+  if (!(part >= 1 && part <= total))
+    throw new Error(`no shard ${shard}: use 1/4 to 4/4`);
   rmSync(OUT, { recursive: true, force: true });
   mkdirSync(CORPUS, { recursive: true });
   mkdirSync(TRACES, { recursive: true });
@@ -288,9 +310,6 @@ async function record(wanted: string[]): Promise<boolean> {
   mkdirSync(BASELINE, { recursive: true });
   const sources = join(OUT, "sources.txt");
   writeFileSync(sources, wanted.join("\n"));
-  const directories = TEST_DIRS.filter((directory) =>
-    existsSync(join(ROOT, directory)),
-  );
   const recorder = {
     ...process.env,
     SPEC_CORPUS: CORPUS,
@@ -298,26 +317,32 @@ async function record(wanted: string[]): Promise<boolean> {
     SPEC_RECORD_SOURCES: sources,
   };
   // Every run goes once with the recorder and once without, and the two are compared file by file.
-  const runs = directories.flatMap((directory) =>
-    inRuns(testFiles(directory)).flatMap((files, index) => {
-      const name = `${directory.replaceAll("/", "-")}.${index}.junit.xml`;
-
-      return [
-        {
-          directory: directory,
-          files: files,
-          report: join(OUT, name),
-          env: recorder,
-        },
-        {
-          directory: directory,
-          files: files,
-          report: join(BASELINE, name),
-          env: process.env,
-        },
-      ];
-    }),
-  );
+  const runs = TEST_DIRS.filter((directory) =>
+    existsSync(join(ROOT, directory)),
+  )
+    .flatMap((directory) =>
+      inRuns(testFiles(directory)).map((files, index) => ({
+        directory: directory,
+        files: files,
+        name: `${directory.replaceAll("/", "-")}.${index}.junit.xml`,
+      })),
+    )
+    .filter((_, position) => position % total === part - 1)
+    .flatMap(({ directory, files, name }) => [
+      {
+        directory: directory,
+        files: files,
+        report: join(OUT, name),
+        env: recorder,
+      },
+      {
+        directory: directory,
+        files: files,
+        report: join(BASELINE, name),
+        env: process.env,
+      },
+    ]);
+  const directories = new Set(runs.map((run) => run.directory));
   const finished = await pooled(runs, JOBS, (run) =>
     testRun(run.directory, run.files, run.report, run.env),
   );
@@ -384,7 +409,7 @@ async function record(wanted: string[]): Promise<boolean> {
   if (!broken)
     writeFileSync(
       join(OUT, "captured.json"),
-      `${JSON.stringify({ sources: sourcesHash() })}\n`,
+      `${JSON.stringify({ sources: sourcesHash(), shard: shard })}\n`,
     );
 
   return broken;
@@ -485,7 +510,7 @@ function testFiles(directory: string): string[] {
         (file) => !file.includes("/node_modules/"),
       ),
     )
-    .map((file) => relative(root, file))
+    .map((file): string => relative(root, file))
     .map((file) => (file.startsWith(".") ? file : `./${file}`))
     .sort();
 }
@@ -523,6 +548,39 @@ function recordExtra(path: string): void {
   }
   rmSync(scratch, { recursive: true, force: true });
   if (run.status !== 0) process.exit(1);
+}
+
+// Joins the parts that `--record-shard` wrote. Each subfolder holds one part's `conform` and
+// `conform-baseline`. A missing part, or one of other sources, would hide calls, so it throws.
+function mergeShards(folder: string): void {
+  const parts = readdirSync(folder).map((name) => join(folder, name));
+  const sources = sourcesHash();
+  const sound = new Set(
+    parts
+      .map((part) => readCaptured(join(part, "conform")))
+      .filter((captured) => captured?.sources === sources)
+      .map((captured) => captured?.shard),
+  );
+  const missing = parts
+    .map((_, index) => `${index + 1}/${parts.length}`)
+    .filter((shard) => !sound.has(shard));
+  if (parts.length === 0 || missing.length > 0)
+    throw new Error(
+      `incomplete recording in ${folder}: missing ${missing.join(", ")}`,
+    );
+  rmSync(OUT, { recursive: true, force: true });
+  mkdirSync(CORPUS, { recursive: true });
+  mkdirSync(TRACES, { recursive: true });
+  rmSync(BASELINE, { recursive: true, force: true });
+  for (const part of parts) {
+    mergeRecordings(join(part, "conform/corpus"), CORPUS);
+    mergeRecordings(join(part, "conform/traces"), TRACES);
+    cpSync(join(part, "conform-baseline"), BASELINE, { recursive: true });
+  }
+  writeFileSync(
+    join(OUT, "captured.json"),
+    `${JSON.stringify({ sources: sources })}\n`,
+  );
 }
 
 function mergeRecordings(from: string, to: string): void {

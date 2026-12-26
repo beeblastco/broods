@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
 import { SUITES } from "../replay/suites/index.ts";
 import type { Suite } from "../replay/suite.ts";
+import { JOBS, launch, pooled } from "./pool.ts";
 
 const ROOT = `${import.meta.dir}/../..`;
 const PRELOAD = "./formal/replay/mutate-preload.ts";
@@ -13,47 +13,56 @@ interface TestRun {
 
 // Runs replay once per injected fault, after a no-fault baseline. A fault that replay misses is a
 // hole in the vectors, and a baseline that fails or runs no test makes every other result void.
-function main(): void {
-  const only = process.argv[2];
-  const survivors: string[] = [];
-  let caught = 0;
-  for (const suite of SUITES) {
-    if (suite.tests.length === 0 || (only && suite.name !== only)) continue;
-    const baseline = runSuite(suite, undefined);
+async function main(): Promise<void> {
+  const only = process.argv.slice(2).find((arg) => !arg.startsWith("--"));
+  const suites = SUITES.filter(
+    (suite) => suite.tests.length > 0 && (!only || suite.name === only),
+  );
+  await pooled(suites, JOBS, async (suite) => {
+    const baseline = await runSuite(suite, undefined);
     if (baseline.passed === 0 || baseline.failed > 0) {
       throw new Error(`${suite.name} baseline must pass:\n${baseline.output}`);
     }
-    for (const [index, mutation] of suite.mutations.entries()) {
-      const run = runSuite(suite, index);
-      if (run.output.includes("no longer matches")) {
-        throw new Error(
-          `fault "${mutation.name}" no longer matches its source`,
-        );
-      }
-      if (run.passed + run.failed === 0) {
-        throw new Error(`no test ran under "${mutation.name}":\n${run.output}`);
-      }
-      const hit = run.failed > 0;
-      console.log(
-        `${hit ? "caught  " : "SURVIVED"}  ${suite.name}: ${mutation.name}`,
-      );
-      if (hit) caught += 1;
-      else survivors.push(`${suite.name}: ${mutation.name}`);
+  });
+  const faults = suites.flatMap((suite) =>
+    suite.mutations.map((mutation, index) => ({
+      suite: suite,
+      index: index,
+      name: mutation.name,
+    })),
+  );
+  const hits = await pooled(faults, JOBS, async ({ suite, index, name }) => {
+    const run = await runSuite(suite, index);
+    if (run.output.includes("no longer matches")) {
+      throw new Error(`fault "${name}" no longer matches its source`);
     }
+    if (run.passed + run.failed === 0) {
+      throw new Error(`no test ran under "${name}":\n${run.output}`);
+    }
+
+    return run.failed > 0;
+  });
+  for (const [position, { suite, name }] of faults.entries()) {
+    console.log(
+      `${hits[position] ? "caught  " : "SURVIVED"}  ${suite.name}: ${name}`,
+    );
   }
-  console.log(`${caught} of ${caught + survivors.length} faults caught`);
-  if (survivors.length > 0) process.exit(1);
+  const caught = hits.filter(Boolean).length;
+  console.log(`${caught} of ${faults.length} faults caught`);
+  if (caught < faults.length) process.exit(1);
 }
 
-function runSuite(suite: Suite, mutation: number | undefined): TestRun {
-  const result = spawnSync(
+async function runSuite(
+  suite: Suite,
+  mutation: number | undefined,
+): Promise<TestRun> {
+  const { stdout: output } = await launch(
     "bun",
     ["test", "--preload", PRELOAD, ...suite.tests],
     {
       cwd: ROOT,
-      encoding: "utf8",
-      maxBuffer: 1 << 30,
       timeout: 600_000,
+      withStderr: true,
       env: {
         ...process.env,
         ...suite.env,
@@ -62,7 +71,6 @@ function runSuite(suite: Suite, mutation: number | undefined): TestRun {
       },
     },
   );
-  const output = `${result.stdout}${result.stderr}`;
 
   return {
     failed: Number(/(\d+) fail\b/.exec(output)?.[1] ?? 0),
@@ -71,4 +79,4 @@ function runSuite(suite: Suite, mutation: number | undefined): TestRun {
   };
 }
 
-main();
+await main();
