@@ -27,7 +27,7 @@ concurrency:
 permissions: {}
 
 env:
-  # The isolate runner's native addon, pinned like apps/core/Dockerfile.
+  # The isolate runner's native addon, pinned like apps/core/Dockerfile and validate.yaml.
   ISOLATED_VM_VERSION: 7.0.0
 
 jobs:
