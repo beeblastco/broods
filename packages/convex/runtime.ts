@@ -1,4 +1,4 @@
-import { getConvexSize, type Infer, v, type Value } from "convex/values";
+import { type Infer, v, type Value } from "convex/values";
 import {
   internalMutation,
   internalQuery,
@@ -6,7 +6,8 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Doc, Id } from "./_generated/dataModel";
+import type { OrderedQuery } from "convex/server";
+import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { sha256Hex } from "./model/accountSecrets";
 import {
   asyncToolDeliveryValidator,
@@ -33,8 +34,13 @@ import {
 
 const CONVERSATION_CLEAR_BATCH_SIZE = 100;
 // The per-query read limit counts bytes, and one tool result can outweigh 1000 text rows.
-const CONVERSATION_EVENT_PAGE_BYTES = 4 * 1_024 * 1_024;
-const CONVERSATION_EVENT_PAGE_SIZE = 512;
+const CONVERSATION_EVENT_PAGE = {
+  cursor: null,
+  maximumBytesRead: 4 * 1_024 * 1_024,
+  numItems: 2_048,
+};
+// Sorts after every cursor: each starts with an ISO timestamp.
+const CURSOR_END = "\uffff";
 const DAY_SECONDS = 24 * 60 * 60;
 // One recovery sweep's page of late subagent or async tool results.
 const OWED_RESULT_PAGE_SIZE = 100;
@@ -43,6 +49,9 @@ const REPLACED_SANDBOX_ERROR =
   "Background job ran on a sandbox that has since been replaced";
 
 const RUNTIME_DELETE_BATCH_SIZE = 100;
+
+// Room for other system rows newer than the summary; each can be 1 MiB of the 16 MiB read limit.
+const SYSTEM_ROWS_NEAR_END = 8;
 
 // Only core's sandbox sweeper may expire a reservation: the row is the sole copy of
 // `externalId`, so deleting it before the sandbox strands the machine.
@@ -282,84 +291,78 @@ export const listConversationEvents = internalQuery({
     continueCursor: v.union(v.string(), v.null()),
   }),
   handler: async (ctx, args) => {
-    if (args.fromSystemPrefix !== undefined) {
-      // Backward to the newest system row with the prefix (core's compaction summary);
-      // `continueCursor` is then the next `beforeCursor`.
-      const { beforeCursor, conversationKey, role } = args;
-      const prefix = args.fromSystemPrefix;
-      const newest: { cursor: string; event: Value }[] = [];
-      let newestBytes = 0;
-      let isDone = true;
-      const rows = role
-        ? ctx.db
-            .query("runtimeConversationEvents")
-            .withIndex("by_conversationKey_and_role_and_cursor", (q) => {
-              const ofRole = q
-                .eq("conversationKey", conversationKey)
-                .eq("event.message.role", role);
-
-              return beforeCursor ? ofRole.lt("cursor", beforeCursor) : ofRole;
-            })
-        : ctx.db
-            .query("runtimeConversationEvents")
-            .withIndex("by_conversationKey_and_cursor", (q) =>
-              beforeCursor
-                ? q
-                    .eq("conversationKey", conversationKey)
-                    .lt("cursor", beforeCursor)
-                : q.eq("conversationKey", conversationKey),
-            );
-      for await (const row of rows.order("desc")) {
-        if (
-          newest.length >= CONVERSATION_EVENT_PAGE_SIZE ||
-          newestBytes >= CONVERSATION_EVENT_PAGE_BYTES
-        ) {
-          isDone = false;
-          break;
-        }
-        newest.push({ cursor: row.cursor, event: row.event });
-        newestBytes += getConvexSize(row.event);
-        if (endsBackwardRead(row.event, prefix, args.stopAtRole)) break;
-      }
+    const { afterCursor, conversationKey, role, stopAtRole } = args;
+    const prefix = args.fromSystemPrefix;
+    if (prefix === undefined) {
+      const { isDone, page } = await ctx.db
+        .query("runtimeConversationEvents")
+        .withIndex("by_conversationKey_and_cursor", (q) =>
+          q
+            .eq("conversationKey", conversationKey)
+            .gt("cursor", afterCursor ?? ""),
+        )
+        .paginate(CONVERSATION_EVENT_PAGE);
 
       return {
-        page: newest.reverse(),
+        page: page.map(storedEvent),
         isDone: isDone,
-        continueCursor: isDone ? null : (newest[0]?.cursor ?? null),
+        continueCursor: isDone ? null : (page.at(-1)?.cursor ?? null),
       };
     }
-    const query = ctx.db
-      .query("runtimeConversationEvents")
-      .withIndex("by_conversationKey_and_cursor", (q) =>
-        args.afterCursor
-          ? q
-              .eq("conversationKey", args.conversationKey)
-              .gt("cursor", args.afterCursor)
-          : q.eq("conversationKey", args.conversationKey),
-      );
-    const page: { cursor: string; event: Value }[] = [];
-    let pageBytes = 0;
-    let isDone = true;
-    for await (const row of query) {
-      // Checked before the push, so a row over budget still lands and the cursor moves.
-      if (
-        page.length >= CONVERSATION_EVENT_PAGE_SIZE ||
-        pageBytes >= CONVERSATION_EVENT_PAGE_BYTES
-      ) {
-        isDone = false;
-        break;
-      }
-      page.push({ cursor: row.cursor, event: row.event });
-      pageBytes += getConvexSize(row.event);
-    }
+    // Backward to the newest system row with the prefix (core's compaction summary);
+    // `continueCursor` is then the next `beforeCursor`.
+    const beforeCursor = args.beforeCursor || CURSOR_END;
+    const ends = (row: Doc<"runtimeConversationEvents">): boolean =>
+      endsBackwardRead(row.event, prefix, stopAtRole);
+    const newest = (
+      ofRole: typeof role | typeof stopAtRole,
+      from: string,
+    ): OrderedQuery<DataModel["runtimeConversationEvents"]> => {
+      const rows = ctx.db.query("runtimeConversationEvents");
+      const range = ofRole
+        ? rows.withIndex("by_conversationKey_and_role_and_cursor", (q) =>
+            q
+              .eq("conversationKey", conversationKey)
+              .eq("event.message.role", ofRole)
+              .gte("cursor", from)
+              .lt("cursor", beforeCursor),
+          )
+        : rows.withIndex("by_conversationKey_and_cursor", (q) =>
+            q
+              .eq("conversationKey", conversationKey)
+              .gte("cursor", from)
+              .lt("cursor", beforeCursor),
+          );
+
+      return range.order("desc");
+    };
+    // Bounds the page to skip rows past the end. A miss costs reads only: the page is cut below.
+    const near = [
+      ...(await newest("system", "").take(SYSTEM_ROWS_NEAR_END)),
+      ...(stopAtRole && !role ? await newest(stopAtRole, "").take(1) : []),
+    ];
+    const from = near.filter(ends).map((row) => row.cursor);
+    const read = await newest(role, from.sort().at(-1) ?? "").paginate(
+      CONVERSATION_EVENT_PAGE,
+    );
+    const end = read.page.findIndex(ends);
+    const page = end < 0 ? read.page : read.page.slice(0, end + 1);
+    const isDone = read.isDone || end >= 0;
 
     return {
-      page: page,
+      page: page.map(storedEvent).reverse(),
       isDone: isDone,
       continueCursor: isDone ? null : (page.at(-1)?.cursor ?? null),
     };
   },
 });
+
+function storedEvent(row: Doc<"runtimeConversationEvents">): {
+  cursor: string;
+  event: Value;
+} {
+  return { cursor: row.cursor, event: row.event };
+}
 
 function endsBackwardRead(
   event: unknown,

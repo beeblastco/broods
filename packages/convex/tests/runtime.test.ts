@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest, type TestConvex } from "convex-test";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import {
@@ -112,13 +112,13 @@ describe("runtime persistence", () => {
     const accountId = await createActiveAccount(t);
     const conversationKey = conversationKeyFor(accountId);
     await t.run(async (ctx) => {
-      for (let index = 0; index < 513; index += 1) {
+      for (let index = 0; index < 2_049; index += 1) {
         await ctx.db.insert("runtimeConversationEvents", {
           accountId: accountId,
           conversationKey: conversationKey,
           cursor: String(index).padStart(4, "0"),
           event:
-            index === 512
+            index === 2_048
               ? { role: "system", content: "later compaction summary" }
               : { index: index },
         });
@@ -129,10 +129,10 @@ describe("runtime persistence", () => {
     const first = await t.query(internal.runtime.listConversationEvents, {
       conversationKey: conversationKey,
     });
-    expect(first.page).toHaveLength(512);
+    expect(first.page).toHaveLength(2_048);
     expect(first).toMatchObject({
       isDone: false,
-      continueCursor: "0511",
+      continueCursor: "2047",
     });
     const second = await t.query(internal.runtime.listConversationEvents, {
       conversationKey: conversationKey,
@@ -141,7 +141,7 @@ describe("runtime persistence", () => {
     expect(second).toEqual({
       page: [
         {
-          cursor: "0512",
+          cursor: "2048",
           event: { role: "system", content: "later compaction summary" },
         },
       ],
@@ -190,7 +190,7 @@ describe("runtime persistence", () => {
     const accountId = await createActiveAccount(t);
     const conversationKey = conversationKeyFor(accountId);
     await t.run(async (ctx) => {
-      for (let index = 0; index < 600; index += 1) {
+      for (let index = 0; index < 2_100; index += 1) {
         await ctx.db.insert("runtimeConversationEvents", {
           accountId: accountId,
           conversationKey: conversationKey,
@@ -204,19 +204,79 @@ describe("runtime persistence", () => {
       conversationKey: conversationKey,
       fromSystemPrefix: "<summary>",
     });
-    expect(newest.page).toHaveLength(512);
-    expect(newest.page.at(0)?.cursor).toBe("0088");
-    expect(newest.page.at(-1)?.cursor).toBe("0599");
-    expect(newest).toMatchObject({ isDone: false, continueCursor: "0088" });
+    expect(newest.page).toHaveLength(2_048);
+    expect(newest.page.at(0)?.cursor).toBe("0052");
+    expect(newest.page.at(-1)?.cursor).toBe("2099");
+    expect(newest).toMatchObject({ isDone: false, continueCursor: "0052" });
     const oldest = await t.query(internal.runtime.listConversationEvents, {
       conversationKey: conversationKey,
       beforeCursor: newest.continueCursor ?? undefined,
       fromSystemPrefix: "<summary>",
     });
     expect(oldest.page.map((row): string => row.cursor)).toEqual(
-      Array.from({ length: 88 }, (_, index) => String(index).padStart(4, "0")),
+      Array.from({ length: 52 }, (_, index) => String(index).padStart(4, "0")),
     );
     expect(oldest).toMatchObject({ isDone: true, continueCursor: null });
+  });
+
+  test("reads a page in a few database calls, not one a row", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 200; index += 1) {
+        await ctx.db.insert("runtimeConversationEvents", {
+          accountId: accountId,
+          conversationKey: conversationKey,
+          cursor: String(index).padStart(4, "0"),
+          event: { message: { role: "user", content: `turn ${index}` } },
+        });
+      }
+    });
+    const { Convex } = globalThis as unknown as {
+      Convex: { asyncSyscall: unknown };
+    };
+    const databaseCalls = vi.spyOn(Convex, "asyncSyscall", "get");
+
+    for (const args of [{}, { fromSystemPrefix: "<summary>" }]) {
+      databaseCalls.mockClear();
+      const { page } = await t.query(internal.runtime.listConversationEvents, {
+        conversationKey: conversationKey,
+        ...args,
+      });
+      expect(page).toHaveLength(200);
+      expect(databaseCalls.mock.calls.length).toBeLessThan(10);
+    }
+    databaseCalls.mockRestore();
+  });
+
+  test("stops at a summary older than many other system rows", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 30; index += 1) {
+        await ctx.db.insert("runtimeConversationEvents", {
+          accountId: accountId,
+          conversationKey: conversationKey,
+          cursor: String(index).padStart(4, "0"),
+          event: {
+            message: {
+              role: "system",
+              content: index === 5 ? "<summary>" : `note ${index}`,
+            },
+          },
+        });
+      }
+    });
+
+    const read = await t.query(internal.runtime.listConversationEvents, {
+      conversationKey: conversationKey,
+      fromSystemPrefix: "<summary>",
+    });
+    expect(read.page).toHaveLength(25);
+    expect(read.page.at(0)?.cursor).toBe("0005");
+    expect(read).toMatchObject({ isDone: true, continueCursor: null });
   });
 
   test("reads back to the newest row of a role, or only one role's rows", async () => {
@@ -265,6 +325,12 @@ describe("runtime persistence", () => {
     ]);
     // Only system rows, still none past the latest summary.
     expect(await read({ role: "system" })).toEqual(["01", "03", "06", "08"]);
+    expect(await read({ role: "system", stopAtRole: "assistant" })).toEqual([
+      "01",
+      "03",
+      "06",
+      "08",
+    ]);
   });
 
   test("splits fat rows by bytes without skipping or repeating one", async () => {
