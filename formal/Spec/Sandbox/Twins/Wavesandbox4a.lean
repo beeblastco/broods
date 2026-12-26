@@ -340,6 +340,13 @@ def vercelSnapshot (call : Json) : Prog Json := do
     let classified ← Prog.effect "classifyVercelError" [error]
     Prog.fail classified)
 
+/-- `publicEndpointOnly`: the client dials only checked public addresses, or as it likes. -/
+def publicEndpointOnly (call : Json) : Prog Json := do
+  if Twin.env call "ALLOW_PRIVATE_STORAGE_ENDPOINTS" == toJson "true" then return Json.mkObj []
+  let _ ← Prog.effect "assertPublicHttpsUrl" [Twin.callArg call 0, toJson "storage endpoint"]
+  return Json.mkObj [("requestHandler", Json.mkObj [("httpsAgent",
+    Json.mkObj [("lookup", Json.mkObj [("$fn", toJson "publicHostLookup")])])])]
+
 /-- `awsClient`: a client per access object, or the module's default one. -/
 def awsClient (call : Json) : Prog Json := do
   let access := Twin.callArg call 0
@@ -350,10 +357,14 @@ def awsClient (call : Json) : Prog Json := do
     let existing ← Prog.effect "accessClients.get" [access]
     if truthy existing then return existing
     let region := if isNullish (field access "region") then envRegion else field access "region"
+    let endpoint := field access "endpoint"
+    let guard ← if truthy endpoint then Prog.effect "publicEndpointOnly" [endpoint]
+      else pure (Json.mkObj [])
+    let handler := field guard "requestHandler"
     let client ← Prog.effect "new AwsS3Client"
       [options region
-        ((if truthy (field access "endpoint") then
-            [("endpoint", field access "endpoint"), ("forcePathStyle", toJson true)] else []) ++
+        ((if truthy endpoint then [("endpoint", endpoint), ("forcePathStyle", toJson true)] else []) ++
+          (if isUndef handler then [] else [("requestHandler", handler)]) ++
           (if truthy (field access "credentials") then
             [("credentials", field access "credentials")] else []))]
     let _ ← Prog.effect "accessClients.set" [access, client]
@@ -1105,6 +1116,7 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxDir ++ "utils.ts#isSandboxGoneError") isSandboxGoneError,
    Twin.traced (vercel ++ "release") vercelRelease,
    Twin.traced (vercel ++ "snapshot") vercelSnapshot,
+   Twin.traced "apps/core/src/shared/s3.ts#publicEndpointOnly" publicEndpointOnly,
    Twin.traced "apps/core/src/shared/s3.ts#awsClient" awsClient,
    Twin.traced (sandboxDir ++ "harness-shell-process.ts#HarnessShellProcess.kill") harnessKill,
    Twin.traced (session ++ "spawnCommand") spawnCommand,
