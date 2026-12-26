@@ -9922,6 +9922,12 @@ export declare const internal: {
           workspaceName?: string;
         }>
       >;
+      listRunningKeys: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<string>
+      >;
       recordBurst: FunctionReference<
         "mutation",
         "internal",
