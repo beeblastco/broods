@@ -11078,6 +11078,7 @@ export declare const internal: {
               bytes: number;
               bytesDone: number;
               errorCount: number;
+              errors: Array<{ key: string; reason: string }>;
               files: number;
               filesDone: number;
               sourceDeleted?: number;

@@ -24,6 +24,7 @@ import {
   workspaceDiskIds,
   type ByeolImportProgress,
   type ByeolImportReport,
+  type ByeolSkipped,
 } from "../model/byeol";
 import { partitionAlias } from "../model/channelRules";
 import { ClientError } from "../model/clientError";
@@ -63,7 +64,7 @@ interface ImportStatus {
   disks: {
     disk: string;
     folder: string | null;
-    import: ByeolImportProgress | null;
+    import: (ByeolImportProgress & { errors: ByeolSkipped[] }) | null;
   }[];
   waiting: string[];
   unowned: string[];
@@ -83,7 +84,8 @@ const reportValidator = v.object({
 /**
  * Makes one managed workspace's disks over its old files: its shared one, then each isolated
  * folder's own. With no workspace, every one's. `cursor` is where the call before stopped: a
- * page of workspaces, or with a workspace its last folder (empty: only the folders).
+ * page of workspaces, or with a workspace its last folder (empty: only the folders). Those run as
+ * calls of their own, so `failed` does not hold what fails there: `status` shows it.
  */
 export const start = internalAction({
   args: {
@@ -163,6 +165,7 @@ export const status = internalAction({
             filesDone: v.number(),
             bytesDone: v.number(),
             errorCount: v.number(),
+            errors: v.array(skipped),
             verifiedAt: v.optional(v.string()),
             sourceDeleted: v.optional(v.number()),
           }),
@@ -202,11 +205,17 @@ export const status = internalAction({
 
     return {
       disks: await Promise.all(
-        disks.map(async (disk) => ({
-          disk: disk.id,
-          folder: labels[disk.id]?.replace(/\/$/, "") ?? null,
-          import: (await disk.summary())?.import ?? null,
-        })),
+        disks.map(async (disk) => {
+          const copy = (await disk.summary())?.import;
+
+          return {
+            disk: disk.id,
+            folder: labels[disk.id]?.replace(/\/$/, "") ?? null,
+            import: copy
+              ? { ...copy, errors: await disk.importErrors() }
+              : null,
+          };
+        }),
       ),
       waiting: waiting,
       unowned: unowned,

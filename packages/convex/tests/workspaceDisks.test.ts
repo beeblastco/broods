@@ -556,6 +556,39 @@ test("the import gives each private folder's old files to its own disk alone, an
   );
 });
 
+test("the import's status names each old object it cannot copy, and why", async () => {
+  const t = convexTest(schema, modules);
+  const { ids, base } = await seedCutover(t);
+  await t.action(internal.workspace.legacyImport.start, ids);
+  const errors = [{ key: "plan.md", reason: "changed since the listing" }];
+  byeol.before = (method, path): Response | undefined =>
+    method === "GET" && path === `/v1/disks/${base}`
+      ? Response.json({
+          import: {
+            state: "copying",
+            files: 2,
+            bytes: 8,
+            files_done: 1,
+            bytes_done: 4,
+            error_count: 1,
+            errors: errors,
+          },
+        })
+      : undefined;
+
+  const status = await t.action(internal.workspace.legacyImport.status, ids);
+
+  expect(status.disks.find((disk) => disk.disk === base)?.import).toEqual({
+    state: "copying",
+    files: 2,
+    bytes: 8,
+    filesDone: 1,
+    bytesDone: 4,
+    errorCount: 1,
+    errors: errors,
+  });
+});
+
 test("an import run again finishes what failed and keeps what was written since", async () => {
   const t = convexTest(schema, modules);
   const { ids, base, agent } = await seedCutover(t);

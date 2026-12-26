@@ -103,31 +103,70 @@ A folder has an owner when its name is one core still gives: an agent the accoun
 
 Two deletes take the old objects with them, each only those under the namespace it purges and with keys scoped to it: the end of a partitioned conversation, whose disk would import them again when it reopens, and an account delete, workspaces in the trash included. Nothing else deletes them on its own. A workspace purge (`?purge=1`) while `LEGACY_WORKSPACE_BUCKET` is set does not either: it deletes Byeol's copy, answers `oldFilesKept: true`, and leaves the `<namespace>/` objects for the operator to delete by hand, as the workspace that step 6 needs is gone. The operator actions in `workspace/legacyImport.ts` are internal functions, on no account route:
 
-1. Before the deploy (see [Upgrading Byeol](operations.md#upgrading-byeol)), stop everything that writes to the old bucket. The import lists it once, so what an old core or a sandbox with the old mount writes there later stays hidden. Agents, channel messages and cron jobs do not run from the stop until the new core is up, about 10 minutes. Settings of step 2 that need a deploy of their own come before this step, as such a deploy starts the old core again.
-   1. Release every reserved sandbox but those of [retired `disk` workspaces](#retired-disk-workspaces) (`broods sandbox terminate <sandbox> --key <key>`, or terminate on the dashboard's Instances) and wait for background jobs to end. Core does the release, so this comes before its stop.
-   2. Stop core: `helm upgrade <release> <chart> -n <namespace> --reuse-values --set replicaCount=0`, then wait until no core pod is left, as an old one works on for up to its `terminationGracePeriodSeconds` (90 s on ours). Not `kubectl scale`: when the next deploy fails, Helm goes back to its last release, and that one would start the old core.
-   3. Look at Instances again. For a sandbox reserved since the first look, start core, release it and stop core again.
-   4. Note the time for step 5: `date -u +%Y-%m-%dT%H:%M:%SZ`.
-2. Set `LEGACY_WORKSPACE_BUCKET` (the old `FILESYSTEM_BUCKET_NAME`) on core and Convex, with `AWS_REGION`. `FILESYSTEM_BUCKET_NAME` stays set on both the whole time: Convex looks there for old files, and with neither set it makes empty disks over them. Deploy Convex first, then core with its replicas back: the old Convex writes to the bucket for the Files tab and the files API until it is replaced. A merge to `dev` does both in that order, and its Helm deploy takes the replicas from the values file, so stop core before the merge and merge nothing in the infra repo in between. Without `LEGACY_WORKSPACE_BUCKET` the new core does not start and Convex refuses the workspaces.
-3. Make every managed workspace's disks now, the shared one and each owned private folder's, so files show before anything else makes one: `npx convex run workspace/legacyImport:start '{}'`. Until then the files API lists no private folder, and answers a path in one with a 404 that says its first run brings the files it had before Byeol. It pages through itself, goes on past a disk that fails, and answers `failed` with each workspace and reason (the pages after the first and the private folders log theirs). Run it again for those, with `accountId` and `workspaceId` for one workspace: a disk that listed its files takes nothing in twice, so files written since stay, and one whose listing failed lists again. When Byeol says the import stopped while it took the listing in, that disk is of no use: delete it with `?purge=1` on Byeol's admin API and run it again. The cron answers the same.
-4. Watch one workspace: `npx convex run workspace/legacyImport:status '{"accountId": "…", "workspaceId": "…"}'` shows each of its `disks` with its private `folder` (null for the shared one), `state` (`listing`, `copying`, `complete`), files and bytes copied, and `errorCount`: an object changed or removed before its copy, whose file reads EIO. `waiting` lists owned folders with no disk yet (run step 3 for the workspace) and `unowned` the folders kept out because nobody opens them. The workspace's own status shows the same `import`.
-5. Verify: `workspace/legacyImport:verify` sends Byeol fresh keys and checks, per disk, that each copy hashes to the checksum taken while copying and that the bucket still holds the object with the etag and size listed. It changes nothing. Then compare counts before any delete: `aws s3 ls --recursive s3://<bucket>/<namespace>/<folder>/ | wc -l` against `files` of that folder's disk, and the whole `<namespace>/` against the sum of all disks plus the `unowned` folders. An agent's folder counts the `users/` folders inside it, which are disks of their own. Empty `dir/` objects are not counted as files, and Byeol's disk status lists keys it could not take under `import.not_imported`. No private folder may show in the shared disk's file list, except as the folder of its own disk. Last, list what was written to the old bucket after the time of step 1:
+1. Set `LEGACY_WORKSPACE_BUCKET` (the old `FILESYSTEM_BUCKET_NAME`) on Convex and core, beside `AWS_REGION`. `FILESYSTEM_BUCKET_NAME` stays set on both. The old code ignores the setting; the new core does not start without it.
+2. Release every sandbox that mounts the old bucket, while the old core runs, as core does the release. What a sandbox holds outside its workspace goes with it. `release` needs core's in-cluster address and `SERVICE_AUTH_SECRET`, and leaves the `worker` sandboxes of [retired `disk` workspaces](#retired-disk-workspaces) alone:
 
    ```bash
-   aws s3api list-objects-v2 --bucket <bucket> --prefix fs- --output text \
-     --query "Contents[?LastModified>='<time>'].[LastModified,Size,Key]"
+   release() { # release <time> [providers]: what was reserved before that time
+     npx convex data sandboxInstances --limit 8000 --format jsonl |
+       jq -r --arg before "$1" --arg providers "${2:-daytona lambda sandbox vercel}" '
+         select((._creationTime / 1000 | floor | todate) < $before and .ephemeral != true)
+         | select(.provider | IN($providers | split(" ")[]))
+         | [.accountId, .sandboxConfigId, .reservationKey] | @tsv' |
+       while read -r account sandbox key; do
+         curl -sS -X POST "$BROODS_ACCOUNT_MANAGE_URL/v1/sandboxes/$sandbox/terminate" \
+           -H "Authorization: Bearer $SERVICE_AUTH_SECRET" -H "X-Account-Id: $account" \
+           -H "Content-Type: application/json" -d "{\"reservationKey\": \"$key\"}"
+       done
+   }
+   release "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
    ```
 
-   Nothing listed means nothing is hidden. A hit is still in the bucket: when the workspace does not show it, or shows an older version, copy it in by hand. `<path>` is the key without its first `fs-<40 hex>/`: `aws s3 cp "s3://<bucket>/<key>" - | broods workspace put <workspace> <path> --key <key>`. To find the workspace, compare that hash with `printf 'filesystem-namespace\0%s' "<accountId>:<workspaceId>" | sha256sum | cut -c1-40`. A delete in the old bucket is not listed: `errorCount` counts it when the file was not copied yet.
+3. Stop core and wait until its last pod is gone, up to 90 seconds: `helm upgrade core-dev kubernetes/charts/app -n beeblast --skip-schema-validation --reuse-values --set replicaCount=0` for our dev release. Not `kubectl scale`: a deploy that fails goes back to Helm's last release, which would start the old core. No agent, channel message or cron job runs until step 4 is done, about 10 minutes. `npx convex data sandboxReservations` now shows whether a last run reserved one more.
+4. Note the time, `stopped=$(date -u +%Y-%m-%dT%H:%M:%SZ)`, then deploy Byeol, Convex and core, in that order. A merge to `dev` deploys Convex and then core, with the new image and the one replica of its values file.
+5. Release what a last run reserved between steps 2 and 3, through the new core and before step 6: `release "$stopped"`. A job left in such a sandbox still writes to the old bucket.
+6. Make the disks: `npx convex run workspace/legacyImport:start '{}'`. Run it again with `accountId` and `workspaceId` for each workspace in `failed`; what was imported or written since stays. After a purge of a disk run it at once: until then the workspace lists no files.
+7. Look at every workspace until each `state` is `complete`, or null where nothing was imported, and `waiting` is empty. `start` does not say what failed in private folders, this does:
 
-6. Only when asked for that workspace: `workspace/legacyImport:deleteSource` verifies again and deletes the listed objects (never `dir/` or symlink objects) only when every disk of the workspace verifies; Byeol refuses it otherwise. A write to one of those keys between the verify and the delete is lost with it, and nothing writes there once Byeol serves the workspace. `unowned` folders stay in the bucket: ask the account's owner what to do with them.
-7. Keep `LEGACY_WORKSPACE_BUCKET` and `FILESYSTEM_BUCKET_NAME` on core and Convex until no `fs-<40 hex>/` folder is left in the bucket, those of `unowned` folders and purged workspaces included: with one left, core does not start without it. Then unset `LEGACY_WORKSPACE_BUCKET` only: creates stop asking, and the cron stops.
+   ```bash
+   npx convex data workspaceConfigs --limit 8000 --format jsonl |
+     jq -r 'select(.deletedAt == null and .config.storage.bucket == null) | [.accountId, ._id] | @tsv' |
+     while read -r account workspace; do
+       npx convex run workspace/legacyImport:status \
+         "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null |
+         jq -c --arg workspace "$workspace" '{workspace: $workspace, waiting, unowned,
+           disks: [.disks[] | {folder, state: .import.state, errors: .import.errors}]}'
+     done
+   ```
+
+   `unowned` folders belong to nobody and stay in the bucket. `errors` names each old object that changed or went away before its copy; its file reads as an error and the disk stays at `copying`.
+
+8. List what was written to the old bucket after core stopped. The import does not know it:
+
+   ```bash
+   aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --output text \
+     --query "Contents[?LastModified>='$stopped'].[LastModified,Size,Key]"
+   ```
+
+   Copy each hit, and each object in `errors`, in by hand. The path is the key after its first `fs-<40 hex>/`: `aws s3 cp "s3://$BUCKET/$key" - | broods workspace put <workspace> <path>`. The first part is the workspace: `printf 'filesystem-namespace\0%s' "$account:$workspace" | sha256sum | cut -c1-40`.
+
+9. Check the copies: `npx convex run workspace/legacyImport:verify '{"accountId": "…", "workspaceId": "…"}'` compares each with its old object and changes nothing. Tell users to reload an open dashboard.
+10. Delete old objects only for a workspace whose owner asked: `workspace/legacyImport:deleteSource`, with the same arguments. It verifies again and refuses when a disk of the workspace does not match.
+11. Keep the setting while the bucket holds a `fs-<40 hex>/` folder, also of an `unowned` folder or a purged workspace: core does not start without it. Empty folder objects stay after step 10. The first command lists the files still there, also those you copied in by hand: deal with each. Once it prints nothing, the second removes the empty folders. Then unset `LEGACY_WORKSPACE_BUCKET`, and only that.
+
+    ```bash
+    aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[?!ends_with(Key, '/')].[Key]" --output text
+    aws s3 rm "s3://$BUCKET/" --recursive --exclude '*' --include 'fs-*/'
+    ```
 
 ### Going back
 
-Go forward if you can, as only core goes back. Convex refuses an older schema while a row has a field that schema does not know, such as `deletedAt` of a workspace in the trash or `mountRoot` of a reserved sandbox. So the Files tab and the files API keep showing the files in Byeol, while agents on the older core work on the old bucket. The import never writes there, so after step 3 they find the files as they were at the cutover, without what was written since, and nothing where step 6 deleted the old objects. What they write stays hidden once you go forward again, as each disk listed the bucket once.
+Go forward if you can. Going back deletes nothing, but hides files both ways: the old version shows the files as they were at the cutover, and what it writes stays hidden after the next deploy forward, until you copy it in with step 8. A workspace whose old objects were deleted has no files there. An own bucket shows both sides' files.
 
-If you must go back, first copy out what those agents need, while the new version runs: `broods workspace cat <workspace> <path> > <file>`, or a folder through `broods workspace mount <workspace> <dir>`. Then release the sandboxes, stop core and note the time as in step 1. Release and stop the same way before going forward again: the list of step 5 with the noted time shows what the older core wrote.
+1. Copy out what is needed from the new version: `broods workspace cat <workspace> <path> > <file>`.
+2. Release every sandbox: `release "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "cloudflare daytona e2b lambda sandbox vercel worker"`. Convex refuses the old schema while a reservation has a field it does not know, such as `mountRoot`.
+3. Bring back or purge the workspaces in the trash (`broods workspace undelete`, or `delete --purge`), and purge forks, for the same reason.
+4. Stop core as above and note the time. Deploy the old Convex, then the old core. When Convex still refuses, its error names the row.
 
 ### Retired disk workspaces
 

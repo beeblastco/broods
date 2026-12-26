@@ -252,6 +252,7 @@ interface ByeolDiskStatus {
     files_done: number;
     bytes_done: number;
     error_count: number;
+    errors?: ByeolSkipped[];
     verified_at?: number;
     source_deleted?: number;
   };
@@ -753,6 +754,11 @@ export class ByeolDisk {
     const folders = plain?.hidden ?? [];
 
     return { folders: folders, count: plain?.hidden_count ?? folders.length };
+  }
+
+  /** The old objects an import cannot copy, and why. Byeol names at most 1,000 of `errorCount`. */
+  async importErrors(): Promise<ByeolSkipped[]> {
+    return (await this.#status())?.import?.errors ?? [];
   }
 
   /** Bytes the disk holds; null when it was never made. */
