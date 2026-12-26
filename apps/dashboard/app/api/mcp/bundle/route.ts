@@ -11,6 +11,8 @@ const BUILD_TIMEOUT_MS = 10_000;
 const MAX_BUILDS = 5;
 const MAX_SOURCE_BYTES = 32 * 1024;
 const MAX_REPORTED_ERRORS = 10;
+// A server with every allowed package takes under 2 MiB. JSON can make a bundle six times larger.
+const MAX_ANSWER_LENGTH = 4 * 1024 * 1024;
 // JSON escapes one source byte into six at most.
 const MAX_BODY_BYTES = 6 * MAX_SOURCE_BYTES + 1024;
 const ALLOWED_PACKAGES = new Set(MCP_BUNDLE_PACKAGES);
@@ -174,7 +176,14 @@ async function bundle(sourceCode: string): Promise<Response> {
       );
     }
 
-    return Response.json({ bundle: result.outputFiles[0]!.text });
+    const answer = JSON.stringify({ bundle: result.outputFiles[0]!.text });
+    if (answer.length > MAX_ANSWER_LENGTH) {
+      return Response.json({ error: TOO_COMPLEX }, { status: 422 });
+    }
+
+    return new Response(answer, {
+      headers: { "content-type": "application/json" },
+    });
   } catch (error) {
     if (error === TIMED_OUT) {
       return Response.json({ error: TIMED_OUT.message }, { status: 504 });

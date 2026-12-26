@@ -1,3 +1,4 @@
+import { accessSync, constants } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -9,5 +10,8 @@ export function limitEsbuild(dashboardFolder: string): void {
   process.env.MCP_ESBUILD = createRequire(dashboard.resolve("esbuild")).resolve(
     `@esbuild/${process.platform}-${process.arch}/bin/esbuild`,
   );
-  process.env.ESBUILD_BINARY_PATH = join(dashboardFolder, "esbuild-limited.sh");
+  const script = join(dashboardFolder, "esbuild-limited.sh");
+  // esbuild ignores a path that does not exist and runs without limits.
+  accessSync(script, constants.X_OK);
+  process.env.ESBUILD_BINARY_PATH = script;
 }

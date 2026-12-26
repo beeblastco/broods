@@ -250,7 +250,7 @@ const x = process.argv[2];`;
     [
       "bundles one file many times",
       Array.from(
-        { length: 480 },
+        { length: 120 },
         (_, i) => `require("@modelcontextprotocol/server/ext/events?${i}");`,
       ).join(""),
     ],
@@ -267,6 +267,20 @@ const x = process.argv[2];`;
     },
     20_000,
   );
+
+  test("refuses a bundle that JSON makes many times larger", async () => {
+    // Each member is the one before it twice.
+    const members = Array.from(
+      { length: 14 },
+      (_, i) => `e${i + 1} = \`\${e${i}}\${e${i}}\``,
+    );
+    const answer = await post(
+      `enum E { e0 = "${"\\x01".repeat(64)}", ${members.join(", ")} }\nconsole.log(E);`,
+    );
+
+    expect(answer.status).toBe(422);
+    expect(await answer.json()).toEqual({ error: TOO_COMPLEX });
+  });
 
   test("reports ten errors at most", async () => {
     const response = await post("let a;".repeat(50));
