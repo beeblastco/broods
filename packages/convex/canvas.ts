@@ -1,4 +1,5 @@
 import { v } from "convex/values";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { internalMutation, mutation, query } from "./_generated/server";
@@ -15,6 +16,7 @@ import {
   type CanvasNode,
 } from "./model/canvasShapes";
 import {
+  applyTidyLayout,
   findFreePosition,
   GRID,
   NODE_HEIGHT,
@@ -38,6 +40,7 @@ import { hasReservation } from "./model/cliSyncResources";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
 import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
+import { loadMcpServersByNode } from "./model/mcp";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
 import {
   getProjectForRole,
@@ -47,6 +50,8 @@ import {
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
 } from "./model/workspaceRules";
+
+const RETIDY_PAGE_SIZE = 50;
 
 const saveLayoutResult = v.object({
   layoutId: v.id("canvasLayouts"),
@@ -407,6 +412,38 @@ export const addSandboxBySecretHash = internalMutation({
     });
 
     return added;
+  },
+});
+
+/** One-time move for the 224x120 card: lays every saved canvas out again, a page per call. */
+export const retidyLayouts = internalMutation({
+  args: { cursor: v.optional(v.string()) },
+  returns: v.object({ done: v.boolean(), moved: v.number() }),
+  handler: async (
+    ctx,
+    { cursor },
+  ): Promise<{ done: boolean; moved: number }> => {
+    const page = await ctx.db
+      .query("canvasLayouts")
+      .paginate({ cursor: cursor ?? null, numItems: RETIDY_PAGE_SIZE });
+    let moved = 0;
+    for (const layout of page.page) {
+      const nodes = applyTidyLayout(
+        layout.nodes,
+        layout.edges,
+        await loadMcpServersByNode(ctx, layout.stageId),
+      );
+      if (stableJson(layout.nodes) === stableJson(nodes)) continue;
+      await ctx.db.patch(layout._id, { nodes: nodes, updatedAt: Date.now() });
+      moved += 1;
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.canvas.retidyLayouts, {
+        cursor: page.continueCursor,
+      });
+    }
+
+    return { done: page.isDone, moved: moved };
   },
 });
 
