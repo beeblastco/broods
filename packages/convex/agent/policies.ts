@@ -215,10 +215,8 @@ export const removeInternal = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const normalized = ctx.db.normalizeId("agentPolicies", args.policyId);
-    if (!normalized)
-      throw new ClientError("Policy does not belong to the supplied accountId");
-    const policy = await ctx.db.get(normalized);
-    if (!policy || policy.accountId !== args.accountId) {
+    const policy = normalized ? await ctx.db.get(normalized) : null;
+    if (!normalized || !policy || policy.accountId !== args.accountId) {
       throw new ClientError("Policy does not belong to the supplied accountId");
     }
     await assertPolicyUnreferenced(ctx, policy);
@@ -280,10 +278,8 @@ export const updateInternal = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const normalized = ctx.db.normalizeId("agentPolicies", args.policyId);
-    if (!normalized)
-      throw new ClientError("Policy does not belong to the supplied accountId");
-    const policy = await ctx.db.get(normalized);
-    if (!policy || policy.accountId !== args.accountId) {
+    const policy = normalized ? await ctx.db.get(normalized) : null;
+    if (!normalized || !policy || policy.accountId !== args.accountId) {
       throw new ClientError("Policy does not belong to the supplied accountId");
     }
     const document =

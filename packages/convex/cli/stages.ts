@@ -31,8 +31,8 @@ import {
 import { getProjectForRole } from "../model/ownership/project";
 import { byDefaultThenName } from "../model/defaultStage";
 import { json, jsonError, methodNotAllowed } from "../model/httpJson";
+import { activeDeployment } from "../model/usageEndpoints";
 import {
-  activeDeployment,
   mintStageSessionTicket,
   stageSessionValidator,
   stageTicketSecret,

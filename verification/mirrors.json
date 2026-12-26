@@ -157,7 +157,7 @@
       "mintObservabilityByLogin": "3aef87fd2b7ee316"
     },
     "packages/convex/config/routes/shared.ts": {
-      "observedLoginRefusal": "6f42af687cf5a249"
+      "observedLoginRefusal": "ac8b5bfd1609da51"
     },
     "packages/convex/cli/auth.ts": {
       "conversationObserved": "df40dbc1c695f914",

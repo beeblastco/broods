@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# SessionStart hook (.claude/settings.json), Claude Code cloud sessions only:
-# names this session's dev project, installs broods-dev, then
-# starts dockerd, installs deps when bun.lock moved and fetches origin/dev.
-# Exits at once anywhere else. The toolchain comes from the setup script that
-# scripts/cloud-setup.sh writes.
+# SessionStart hook for Claude Code cloud sessions only; exits at once anywhere else.
+# The toolchain comes from the setup script that scripts/cloud-setup.sh writes.
 [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] || exit 0
 cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 
