@@ -239,7 +239,7 @@ private def isExecResponse (args : Json) : Json :=
     | .bool _, "boolean" | .str _, "string" | .num _, "number" => true
     | _, _ => false)
 
-/-- `daytonaNetworkPolicy`: a missing network denies all; restricted keeps only the CIDRs. -/
+/-- `daytonaNetworkPolicy`: a missing network denies all; an S3 mount drops the domain list. -/
 private def daytonaNetworkPolicy (args : Json) : Json :=
   let network := get (Twin.arg args 0) "network"
   let mode := if nullish network then toJson "deny-all" else get network "mode"
@@ -247,8 +247,11 @@ private def daytonaNetworkPolicy (args : Json) : Json :=
   else if mode == toJson "deny-all" then Json.mkObj [("blockAll", toJson true)]
   else
     let cidrs := get network "allowCidrs"
+    let domains := get network "allowDomains"
+    let mounts := get (get (Twin.arg args 0) "options") "mountAwsS3Buckets" == toJson true
     Json.mkObj ([("blockAll", toJson true)] ++
-      if (items cidrs).isEmpty then [] else [("allowCidrs", cidrs)])
+      (if (items cidrs).isEmpty then [] else [("allowCidrs", cidrs)]) ++
+      (if mounts || (items domains).isEmpty then [] else [("allowDomains", domains)]))
 
 /-- `exitedCleanly`: the process exited by itself with code 0. -/
 private def exitedCleanly (args : Json) : Json :=
