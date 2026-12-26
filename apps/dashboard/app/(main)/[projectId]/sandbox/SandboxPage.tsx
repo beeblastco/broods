@@ -1,5 +1,6 @@
 "use client";
 
+import { EmptyState } from "@/app/components/EmptyState";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
 import { pickTab, SANDBOX_TABS } from "@/app/lib/navigation";
@@ -57,7 +58,14 @@ export function SandboxPage(): React.JSX.Element {
       );
     }
   } else if (view === "logs") {
-    if (observability) {
+    if (observability === null) {
+      table = (
+        <EmptyState
+          title="Nothing deployed to this stage yet"
+          detail="Background jobs print here once an agent of this stage runs one."
+        />
+      );
+    } else if (observability && !observability.keyResolving) {
       table = (
         <SandboxLogsPanel
           key={activeStageId}
@@ -86,7 +94,7 @@ export function SandboxPage(): React.JSX.Element {
           agents={agents ?? []}
           snapshots={snapshots}
           projectId={projectId}
-          observability={observability}
+          observability={observability ?? null}
         />
       );
     }
@@ -136,10 +144,11 @@ function configuredSandboxes(nodes: CanvasNode[]): ConfiguredSandbox[] {
 }
 
 // A stage session any member can mint, so the permanent runtime key never reaches this page.
+// Undefined while loading, null for a stage with no deployment.
 function useObservabilityScope(
   projectId: Id<"projects">,
   stageId: Id<"stages"> | null,
-): SandboxObservabilityScope | null {
+): (SandboxObservabilityScope & { keyResolving: boolean }) | null | undefined {
   const deployment = useQuery(
     api.agent.deployments.getForStage,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
@@ -151,6 +160,7 @@ function useObservabilityScope(
         projectSlug: deployment.projectSlug,
         stageSlug: deployment.stageSlug,
         apiKey: session ?? undefined,
+        keyResolving: session === undefined,
       }
-    : null;
+    : deployment;
 }

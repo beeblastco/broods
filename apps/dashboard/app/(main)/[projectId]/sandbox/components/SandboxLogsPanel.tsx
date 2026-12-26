@@ -19,7 +19,7 @@ import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { fadeBelow } from "@/app/lib/fadeBelow";
 import { formatDateTimeMillis, formatTime } from "@/app/lib/formatTime";
-import { navHref } from "@/app/lib/navigation";
+import { navHref, tabHref } from "@/app/lib/navigation";
 import {
   agentIdsFor,
   effectiveWindow,
@@ -29,14 +29,16 @@ import {
   type Query,
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
-import { cn } from "@/app/lib/utils";
 import { ArrowRight } from "lucide-react";
 import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
 import {
   emptyStreamMessage,
   ObservabilityToolbar,
 } from "../../dashboard/components/ObservabilityToolbar";
-import type { SandboxObservabilityScope } from "./SandboxLogTail";
+import {
+  TerminalLines,
+  type SandboxObservabilityScope,
+} from "./SandboxLogTail";
 
 const LINES_AROUND = 100;
 const PAGE_SIZE = 100;
@@ -217,7 +219,12 @@ export function SandboxLogsPanel({
               onClose={() => setSelectedKey(null)}
               onViewTrace={(traceId) =>
                 navigate(
-                  `${navHref(projectId, "/dashboard", stageId)}${stageId ? "&" : "?"}tab=tracing&trace=${traceId}`,
+                  tabHref(
+                    navHref(projectId, "/dashboard", null),
+                    "tracing",
+                    stageId ? `stage=${stageId}` : "",
+                    { trace: traceId },
+                  ),
                 )
               }
             />
@@ -358,22 +365,7 @@ function JobDetail({
             sandbox: sandbox,
           })}
         />
-        <div className="overflow-auto rounded-lg border border-border bg-terminal-background p-3 font-mono text-mono text-terminal-foreground scheme-dark">
-          {around.map((entry) => (
-            <div
-              key={entryKey(entry)}
-              className={cn(
-                "flex gap-3 whitespace-pre-wrap wrap-anywhere render-lazy",
-                entry === selected && "font-semibold",
-              )}
-            >
-              <span className="shrink-0 text-terminal-subtle tabular-nums">
-                {formatTime(entry.ts)}
-              </span>
-              <span>{entry.message}</span>
-            </div>
-          ))}
-        </div>
+        <TerminalLines entries={around} selected={selected} />
       </div>
     </DetailPanel>
   );

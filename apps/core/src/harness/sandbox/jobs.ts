@@ -8,6 +8,25 @@ import type {
 import { shellQuote } from "./utils.ts";
 
 const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
+// Linux reports process times in 1/100 s to programs, whatever the kernel's own tick is.
+const CPU_TICKS_PER_SECOND = 100;
+// CPU of the job's session and of every descendant, so a child in a session of its own counts.
+const CPU_TICKS_SCRIPT = [
+  "declare -A up ses cpu own",
+  "for s in /proc/[0-9]*/stat; do",
+  '  IFS= read -rd "" l 2>/dev/null < "$s"; [ -n "$l" ] || continue',
+  "  p=${l%% *}; f=(${l##*) })",
+  "  up[$p]=${f[1]}; ses[$p]=${f[3]}; cpu[$p]=$((f[11] + f[12] + f[13] + f[14]))",
+  "done 2>/dev/null",
+  "own[$1]=1; n=0; more=1",
+  "while [ $more = 1 ]; do more=0",
+  '  for p in "${!cpu[@]}"; do',
+  '    if [ -z "${own[$p]}" ] && { [ "${ses[$p]}" = "$1" ] || [ -n "${own[${up[$p]}]}" ]; }; then own[$p]=1; more=1; fi',
+  "  done",
+  "done",
+  'for p in "${!own[@]}"; do n=$((n + ${cpu[$p]:-0})); done',
+  "echo $n",
+].join("\n");
 
 export interface LaunchOptions {
   maxConcurrentJobs: number;
@@ -145,17 +164,26 @@ export function logsScript(
 }
 
 export function parseJobRead(jobId: string, stdout: string): SandboxJobRead {
-  const [status = "", chunk = ""] = stdout.split("\n");
+  const [status = "", chunk = "", used = ""] = stdout.split("\n");
   // A cut-off reply is no news of the job; only the script's own words may settle it.
   if (!/^(running|unknown|done \d+)$/.test(status.trim())) {
     throw new Error("job read returned no status");
   }
   const { state, exitCode } = parseJobStatus(jobId, status);
+  const usage = /^(\d+) (\d+)$/.exec(used.trim());
 
   return {
     state: state,
     exitCode: exitCode,
     chunk: Buffer.from(chunk, "base64"),
+    ...(usage
+      ? {
+          usage: {
+            cpuSeconds: Number(usage[1]) / CPU_TICKS_PER_SECOND,
+            outputBytes: Number(usage[2]),
+          },
+        }
+      : {}),
   };
 }
 
@@ -184,10 +212,12 @@ export function readScript(
   request: SandboxJobReadRequest,
 ): string {
   const log = shellQuote(`${jobsDir}/${request.jobId}.log`);
+  const pid = shellQuote(`${jobsDir}/${request.jobId}.pid`);
 
   return [
     statusScript(jobsDir, request.jobId),
-    `tail -c ${request.offset < 0 ? -request.offset : `+${request.offset + 1}`} ${log} 2>/dev/null | head -c ${request.maxBytes} | base64 | tr -d '\\n'`,
+    `tail -c ${request.offset < 0 ? -request.offset : `+${request.offset + 1}`} ${log} 2>/dev/null | head -c ${request.maxBytes} | base64 | tr -d '\\n'; echo`,
+    `echo "$(bash -c ${shellQuote(CPU_TICKS_SCRIPT)} cpu "$(cat ${pid} 2>/dev/null)" 2>/dev/null) $(wc -c < ${log} 2>/dev/null | tr -d ' ')"`,
   ].join("\n");
 }
 

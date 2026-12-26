@@ -4,9 +4,12 @@ import {
   expect,
   mock,
   setDefaultTimeout,
+  setSystemTime,
   spyOn,
   test,
 } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AsyncToolResultRecord } from "../src/harness/async-tool-result.ts";
 import {
   completeLines,
@@ -55,9 +58,13 @@ const originalEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
 let lines: string[] = [];
 let ids: string[] = [];
 let settled: JobSettlement[] = [];
-let checkpoints: Record<string, unknown>[] = [];
+let checkpoints: {
+  handOver?: boolean;
+  watches: { resultId: string; resting?: boolean }[];
+}[] = [];
 let claimable: AsyncToolResultRecord[] = [];
 let pushStatuses: number[] = [];
+let reservedUntil = 1;
 
 // A refused push is sent again after 4 s, close to the default limit.
 setDefaultTimeout(20_000);
@@ -69,6 +76,7 @@ beforeEach((): void => {
   checkpoints = [];
   claimable = [];
   pushStatuses = [];
+  reservedUntil = 1;
   process.env.OTEL_EXPORTER_OTLP_ENDPOINT = ENDPOINT;
   process.env.STAGE_TICKET_SECRET ??= "test";
   globalThis.fetch = Object.assign(
@@ -103,13 +111,17 @@ beforeEach((): void => {
     args: Record<string, unknown>,
   ): Promise<unknown> => {
     if (name === "claimJobWatches") return claimable.splice(0);
-    checkpoints.push(args);
+    checkpoints.push(args as unknown as (typeof checkpoints)[number]);
 
-    return (args.watches as { resultId: string }[]).map((w) => w.resultId);
+    return (args.watches as { resultId: string }[]).map((w) => ({
+      resultId: w.resultId,
+      reservedUntil: reservedUntil,
+    }));
   }) as unknown as typeof runtime.mutate);
 });
 
 afterEach(async (): Promise<void> => {
+  setSystemTime();
   await stopJobWatcher();
   mock.restore();
   globalThis.fetch = originalFetch;
@@ -244,6 +256,84 @@ test("settles with the exit code when the machine pauses before the log tail is 
   });
 });
 
+test("counts the CPU of a job's children, one in its own session included", async () => {
+  const files = jobFiles("up\n");
+  const job = Bun.spawn(
+    [
+      "setsid",
+      "bash",
+      "-c",
+      "setsid timeout 10 bash -c 'while :; do :; done' & wait",
+    ],
+    { stdout: "ignore" },
+  );
+  writeFileSync(join(files, "job_1.pid"), String(job.pid));
+  const request = {
+    jobId: "job_1",
+    reservationKey: "ws_1",
+    externalId: "vm_1",
+    offset: 0,
+    maxBytes: 100,
+  };
+  const before = await readJobLocally(files, request);
+  await Bun.sleep(1_000);
+  const after = await readJobLocally(files, request);
+  await job.exited;
+
+  expect(before.chunk.toString()).toBe("up\n");
+  expect(before.usage?.outputBytes).toBe(3);
+  expect(after.usage!.cpuSeconds - before.usage!.cpuSeconds).toBeGreaterThan(
+    0.2,
+  );
+});
+
+test("lets the machine of an idle job pause and follows it again once it is used", async () => {
+  let reads = 0;
+  let output = "ready\n";
+  watch(async (request): Promise<SandboxJobRead> => {
+    reads += 1;
+
+    return runningRead(output, request, 0.1);
+  });
+  await until(() => lines.length === 1);
+  await skip(16 * 60_000);
+  await skip(20_000);
+  await until(() => checkpoints.at(-1)?.watches[0]?.resting === true);
+  // Longer than the 15 min idle timeout with no read in between: the provider pauses it.
+  const readsAtRest = reads;
+  await skip(14 * 60_000);
+  expect(reads).toBe(readsAtRest);
+
+  output += "GET /\n";
+  reservedUntil = 2;
+  await skip(20_000);
+  await until(() => lines.includes("GET /"));
+  await skip(20_000);
+  await until(() => checkpoints.at(-1)?.watches[0]?.resting === undefined);
+});
+
+test.each([
+  ["uses CPU", (read: number) => ({ cpu: read * 10, output: "" })],
+  ["prints", (read: number) => ({ cpu: 0, output: "x\n".repeat(read) })],
+  ["cannot be measured", () => ({ cpu: undefined, output: "" })],
+])("keeps following a job that %s", async (_name, act) => {
+  let reads = 0;
+  watch(async (request): Promise<SandboxJobRead> => {
+    reads += 1;
+    const { cpu, output } = act(reads);
+
+    return runningRead(output, request, cpu);
+  });
+  await until(() => reads > 0);
+  for (let step = 0; step < 3; step += 1) {
+    const before = reads;
+    await skip(16 * 60_000);
+    await until(() => reads > before);
+  }
+
+  expect(checkpoints.some((row) => row.watches[0]?.resting)).toBe(false);
+});
+
 test("hands its jobs over on shutdown with the bytes already shipped", async () => {
   const files = jobFiles("first\n");
   watch((request) => readJobLocally(files, request));
@@ -340,10 +430,32 @@ function start(
   });
 }
 
+function runningRead(
+  output: string,
+  request: SandboxJobReadRequest,
+  cpuSeconds: number | undefined,
+): SandboxJobRead {
+  const bytes = Buffer.from(output);
+
+  return {
+    state: "running",
+    chunk: bytes.subarray(request.offset, request.offset + request.maxBytes),
+    ...(cpuSeconds === undefined
+      ? {}
+      : { usage: { cpuSeconds: cpuSeconds, outputBytes: bytes.length } }),
+  };
+}
+
+// The watcher ticks on real time and reads the clock for everything else.
+async function skip(ms: number): Promise<void> {
+  setSystemTime(new Date(Date.now() + ms));
+  await Bun.sleep(1_100);
+}
+
 async function until(done: () => boolean): Promise<void> {
-  const deadline = Date.now() + 15_000;
+  const deadline = performance.now() + 15_000;
   while (!done()) {
-    if (Date.now() > deadline) {
+    if (performance.now() > deadline) {
       throw new Error(
         `never happened: ${JSON.stringify({ lines: lines, settled: settled }).slice(0, 2_000)}`,
       );

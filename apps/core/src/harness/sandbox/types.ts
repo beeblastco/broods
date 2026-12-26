@@ -150,6 +150,13 @@ export interface SandboxJobRead {
   state: SandboxJobState | "suspended";
   exitCode?: number | null;
   chunk: Buffer;
+  // What a running job has used and printed so far. Absent when the machine cannot tell.
+  usage?: SandboxJobUsage;
+}
+
+export interface SandboxJobUsage {
+  cpuSeconds: number;
+  outputBytes: number;
 }
 
 export interface SandboxReservationRef {

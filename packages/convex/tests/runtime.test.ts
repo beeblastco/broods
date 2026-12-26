@@ -1199,8 +1199,8 @@ describe("runtime persistence", () => {
     const checkpoint = (
       owner: string,
       shippedBytes: number,
-      flags: { ended?: boolean; handOver?: boolean } = {},
-    ): Promise<string[]> =>
+      flags: { ended?: boolean; handOver?: boolean; resting?: boolean } = {},
+    ): Promise<{ resultId: string; reservedUntil?: number }[]> =>
       t.mutation(internal.runtime.checkpointJobWatches, {
         owner: owner,
         watches: [
@@ -1208,6 +1208,7 @@ describe("runtime persistence", () => {
             resultId: "job-1",
             shippedBytes: shippedBytes,
             ...(flags.ended ? { ended: true } : {}),
+            ...(flags.resting ? { resting: true } : {}),
           },
         ],
         ...(flags.handOver ? { handOver: true } : {}),
@@ -1215,7 +1216,19 @@ describe("runtime persistence", () => {
 
     expect(await claim("pod-b")).toEqual([]);
     expect(await checkpoint("pod-b", 99)).toEqual([]);
-    expect(await checkpoint("pod-a", 10)).toEqual(["job-1"]);
+    const [renewed] = await checkpoint("pod-a", 10);
+    expect(renewed?.resultId).toBe("job-1");
+    // A resting job leaves the reservation alone, so only real use moves it. It counts in seconds.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(await checkpoint("pod-a", 10, { resting: true })).toEqual([
+      renewed!,
+    ]);
+    await t.mutation(internal.runtime.saveSandboxReservation, {
+      ...sandbox,
+      accountId: accountId,
+    });
+    const [used] = await checkpoint("pod-a", 10, { resting: true });
+    expect(used!.reservedUntil!).toBeGreaterThan(renewed!.reservedUntil!);
     await checkpoint("pod-a", 20, { handOver: true });
     expect(await claim("pod-b")).toEqual([20]);
     // The pod that lost it can neither move the position nor end the watch.

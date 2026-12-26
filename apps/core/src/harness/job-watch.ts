@@ -1,13 +1,14 @@
 // Follows every background job that can be read: ships its output to Loki as it is printed and
 // settles the job when it ends, so one whose network blocks the callback still reports back.
 
-import type { FunctionArgs } from "convex/server";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import type { internal } from "@broods/convex/_generated/api";
 import { stripVTControlCharacters } from "node:util";
 import { runtime } from "../shared/convex/runtime.ts";
 import { optionalEnv } from "../shared/env.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logInfo, logWarn, redactSensitiveText } from "../shared/log.ts";
+import { resolveSandboxLifecycle } from "../shared/sandbox.ts";
 import {
   getObservabilityContext,
   postOtlpLogs,
@@ -21,6 +22,7 @@ import type {
   SandboxExecutor,
   SandboxExecutorConfig,
   SandboxJobRead,
+  SandboxJobUsage,
 } from "./sandbox/types.ts";
 import { SandboxGoneError, sandboxReservationKey } from "./sandbox/utils.ts";
 import { sandboxJobRef } from "./tools/async-status.tool.ts";
@@ -35,14 +37,21 @@ const COMMAND_CHARS = 200;
 const EXIT_DRAIN_MS = 5 * 60_000;
 const MAX_READS_IN_FLIGHT = 16;
 const MIN_SECRET_LINE_CHARS = 8;
+// An idle web server uses about 0.3 s of CPU in this time, light steady work over 30 s.
+const QUIET_CPU_SECONDS = 9;
+const QUIET_MS = 15 * 60_000;
 const READ_MIN_MS = 2_000;
 const READ_MAX_MS = 10_000;
 // The workdir client has no timeout of its own, and a hung read holds one of the slots.
 const READ_TIMEOUT_MS = 45_000;
+// Past the provider's own idle timeout, so its reaper has run before the next look.
+const REST_MARGIN_MS = 2 * 60_000;
 const RETRY_MAX_MS = 30_000;
 const SETTLED_LOG_BYTES = 32 * 1024;
 const TICK_MS = 500;
-// Reading keeps a machine awake, so a forgotten server is let go after a day.
+// How long a resting job is followed again after something used its machine.
+const USED_FOLLOW_MS = 2 * 60_000;
+// Reading keeps a machine awake, so even a busy job is let go after a day.
 const WATCH_MAX_MS = 24 * 60 * 60_000;
 
 /** What `bindAsyncToolResultSandbox` stores, so another pod can take the job over. */
@@ -88,6 +97,14 @@ interface JobWatch {
   exitedAt?: number;
   ended?: boolean;
   isFailing?: boolean;
+  /** The machine's idle timeout. */
+  idleMs: number;
+  /** What the job had used when it last did something. */
+  quiet?: SandboxJobUsage & { since: number };
+  /** Did nothing for `QUIET_MS`: left unread, so the provider pauses its machine. */
+  resting: boolean;
+  /** Moves when anything but this watch uses the machine. */
+  reservedUntil?: number;
 }
 
 interface PrintedLine {
@@ -160,6 +177,7 @@ export function watchLaunchedJob(job: {
     agentId: context?.agentId,
     command: job.command,
     startedAt: Date.now(),
+    idleMs: idleMs(job.config),
     sandbox: job.sandbox,
     executor: executor,
     labels: labels,
@@ -217,6 +235,7 @@ function addWatch(
     | "agentId"
     | "command"
     | "startedAt"
+    | "idleMs"
     | "sandbox"
     | "executor"
     | "labels"
@@ -240,6 +259,7 @@ function addWatch(
     nextAt: now,
     waitMs: READ_MIN_MS,
     reading: false,
+    resting: false,
   });
 }
 
@@ -249,9 +269,13 @@ async function checkpoint(): Promise<void> {
   checkpointAt = Date.now() + CHECKPOINT_MS;
   try {
     const saved = [...watches.values()];
-    const held = new Set(await saveWatches(saved, false));
+    const held = new Map(
+      (await saveWatches(saved, false)).map((row) => [row.resultId, row]),
+    );
     for (const watch of saved) {
-      if (!held.has(watch.resultId)) watches.delete(watch.resultId);
+      const row = held.get(watch.resultId);
+      if (row) noteUse(watch, row.reservedUntil);
+      else watches.delete(watch.resultId);
     }
     if (!timer) return;
     const claimed = await runtime.mutate("claimJobWatches", {
@@ -286,6 +310,8 @@ async function follow(watch: JobWatch): Promise<void> {
   if (!watches.has(watch.resultId)) return;
   if (read.state === "suspended") {
     watch.waitMs = RETRY_MAX_MS;
+    // Time paused is not time the job did nothing.
+    if (!watch.resting) watch.quiet = undefined;
 
     return;
   }
@@ -300,10 +326,59 @@ async function follow(watch: JobWatch): Promise<void> {
   const bytes = await ship(watch, read, isLast, room);
   watch.lastReadAt = Date.now();
   watch.isFailing = false;
+  const rests = isResting(watch, read);
   if (isLast) watch.ended = true;
   else if (!isDrained) watch.waitMs = 0;
+  else if (rests) watch.waitMs = watch.idleMs + REST_MARGIN_MS;
   else if (bytes > 0) watch.waitMs = READ_MIN_MS;
   else watch.waitMs = Math.min(Math.max(watch.waitMs, 1_000) * 2, READ_MAX_MS);
+}
+
+function idleMs(config: SandboxExecutorConfig): number {
+  return resolveSandboxLifecycle(config.lifecycle).idleTimeoutSeconds * 1_000;
+}
+
+// A machine that cannot report usage is followed as if the job were busy.
+function isResting(watch: JobWatch, read: SandboxJobRead): boolean {
+  const { quiet } = watch;
+  const { usage } = read;
+  const now = Date.now();
+  if (
+    !usage ||
+    !quiet ||
+    usage.outputBytes !== quiet.outputBytes ||
+    // Either way: the time of a child nobody waited for leaves the total.
+    Math.abs(usage.cpuSeconds - quiet.cpuSeconds) >= QUIET_CPU_SECONDS
+  ) {
+    watch.quiet = usage && { ...usage, since: now };
+    watch.resting = false;
+
+    return false;
+  }
+  if (now - quiet.since < QUIET_MS) return false;
+  if (!watch.resting) {
+    logInfo("Background job is idle; its machine may pause", {
+      resultId: watch.resultId,
+      jobId: watch.jobId,
+    });
+  }
+  watch.resting = true;
+
+  return true;
+}
+
+function noteUse(watch: JobWatch, reservedUntil: number | undefined): void {
+  const isUsed =
+    watch.resting &&
+    watch.reservedUntil !== undefined &&
+    reservedUntil !== undefined &&
+    reservedUntil > watch.reservedUntil;
+  watch.reservedUntil = reservedUntil;
+  if (!isUsed || !watch.quiet) return;
+  const now = Date.now();
+  watch.quiet.since = now - QUIET_MS + USED_FOLLOW_MS;
+  watch.waitMs = READ_MIN_MS;
+  watch.nextAt = now;
 }
 
 async function readOnce(watch: JobWatch): Promise<void> {
@@ -331,7 +406,7 @@ async function readOnce(watch: JobWatch): Promise<void> {
     const isStuck =
       watch.exitedAt !== undefined && now - watch.exitedAt > EXIT_DRAIN_MS;
     if (isStuck || now - watch.startedAt > WATCH_MAX_MS) watch.ended = true;
-    watch.nextAt = now + watch.waitMs;
+    watch.nextAt = Math.min(now + watch.waitMs, watch.startedAt + WATCH_MAX_MS);
     watch.reading = false;
     readsInFlight -= 1;
   }
@@ -410,6 +485,7 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
     agentId: config.controlPlane?.agentId,
     command: job.command,
     startedAt: Date.parse(row.createdAt),
+    idleMs: idleMs(config),
     sandbox: row.sandbox,
     executor: executor,
     labels: row.jobWatch,
@@ -419,7 +495,10 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
   });
 }
 
-function saveWatches(saved: JobWatch[], handOver: boolean): Promise<string[]> {
+function saveWatches(
+  saved: JobWatch[],
+  handOver: boolean,
+): Promise<FunctionReturnType<typeof internal.runtime.checkpointJobWatches>> {
   if (saved.length === 0) return Promise.resolve([]);
 
   return runtime.mutate("checkpointJobWatches", {
@@ -429,6 +508,7 @@ function saveWatches(saved: JobWatch[], handOver: boolean): Promise<string[]> {
       resultId: watch.resultId,
       shippedBytes: watch.offset,
       ...(watch.ended ? { ended: true } : {}),
+      ...(watch.resting ? { resting: true } : {}),
     })),
   });
 }

@@ -836,6 +836,7 @@ export const claimJobWatches = internalMutation({
 /**
  * Renews the caller's watches, keeps their machines reserved and returns the ones it still holds.
  * `ended` watches are dropped; `handOver` lapses the lease so the next pod takes them at once.
+ * A `resting` watch does not renew the reservation, so `reservedUntil` moves only on real use.
  */
 export const checkpointJobWatches = internalMutation({
   args: {
@@ -845,13 +846,19 @@ export const checkpointJobWatches = internalMutation({
         resultId: v.string(),
         shippedBytes: v.number(),
         ended: v.optional(v.boolean()),
+        resting: v.optional(v.boolean()),
       }),
     ),
     handOver: v.optional(v.boolean()),
   },
-  returns: v.array(v.string()),
-  handler: async (ctx, args): Promise<string[]> => {
-    const held: string[] = [];
+  returns: v.array(
+    v.object({ resultId: v.string(), reservedUntil: v.optional(v.number()) }),
+  ),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{ resultId: string; reservedUntil?: number }[]> => {
+    const held: { resultId: string; reservedUntil?: number }[] = [];
     for (const watch of args.watches) {
       const row = await asyncToolResultRow(ctx, watch.resultId);
       if (!row?.jobWatch || row.jobWatch.owner !== args.owner) continue;
@@ -866,8 +873,12 @@ export const checkpointJobWatches = internalMutation({
           leaseExpiresAt: args.handOver ? 1 : Date.now() + JOB_WATCH_LEASE_MS,
         },
       });
-      if (row.sandbox) await renewReservation(ctx, row.sandbox);
-      held.push(watch.resultId);
+      held.push({
+        resultId: watch.resultId,
+        reservedUntil:
+          row.sandbox &&
+          (await reservedUntil(ctx, row.sandbox, watch.resting !== true)),
+      });
     }
 
     return held;
@@ -1746,16 +1757,19 @@ function hideCompletionTokenHash<T extends { completionTokenHash?: string }>(
   return publicRow;
 }
 
-// Reading a job keeps its machine up, so the sweeper must not release it as idle.
-async function renewReservation(
+// Reading a job keeps its machine up, so `renew` stops the sweeper from releasing it as idle.
+async function reservedUntil(
   ctx: MutationCtx,
   sandbox: Infer<typeof reservedSandboxValidator>,
-): Promise<void> {
+  renew: boolean,
+): Promise<number | undefined> {
   const row = await reservationRow(ctx, sandbox);
-  if (row?.externalId !== sandbox.externalId) return;
-  await ctx.db.patch(row._id, {
-    expiresAt: reservationExpiresAt(row.ttlSeconds),
-  });
+  if (row?.externalId !== sandbox.externalId) return undefined;
+  if (!renew) return row.expiresAt;
+  const expiresAt = reservationExpiresAt(row.ttlSeconds);
+  await ctx.db.patch(row._id, { expiresAt: expiresAt });
+
+  return expiresAt;
 }
 
 function reservationExpiresAt(ttlSeconds: number | undefined): number {
