@@ -599,27 +599,29 @@ def assertNoOldFiles (call : Json) : Prog Json := do
   Prog.setState "module.noOldFiles" (.bool true)
   return undef
 
-/-- `ByeolDisk.openImport`: before a managed disk's first use in a process, one that is missing during
-the cutover or never listed is made over its old files, by the caller's `make` when it has one, and
-one not fit to open is refused. -/
+/-- `ByeolDisk.openImport`: before a managed disk's first use in a process, and during the cutover before
+every use, one that is missing or never listed is made over its old files, by the caller's `make` when
+it has one, and one not fit to open is refused. -/
 def openImport (call : Json) : Prog Json := do
   let self := Twin.self call
   let id := Twin.field self "id"
   let opened := items (field (Twin.moduleValue call "openedDisks") "$set")
-  if !truthy (Twin.field self "#namespace") || opened.any (same · id) then return undef
+  let named := truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET")
+  let known := opened.any (same · id)
+  if !truthy (Twin.field self "#namespace") || (known && !named) then return undef
   let status ← diskStatus self
   let source := field status "import"
   let unlisted := str (field source "state") == "listing"
   if truthy (Twin.callArg call 0) && (!truthy status || unlisted) then
     return ← Prog.effect "make"
-  let named := truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET")
   if !truthy status && !named then
     return ← Prog.effect "assertNoOldFiles"
   if !truthy status || (unlisted && named && truthy (Twin.moduleValue call "legacyKeys")) then
     let _ ← Prog.effect "this.create"
   else if truthy source then
     let _ ← Prog.effect "assertOpen" [source]
-  Prog.setState "module.openedDisks" (Json.mkObj [("$set", .arr (opened ++ [id]).toArray)])
+  if !known then
+    Prog.setState "module.openedDisks" (Json.mkObj [("$set", .arr (opened ++ [id]).toArray)])
   return undef
 
 /-- `listByeolDisks`: the disks on the server whose id starts with `prefix`, or all. -/

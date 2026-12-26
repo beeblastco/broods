@@ -38,7 +38,7 @@ const PRIVATE_FOLDERS = "*/fs-[0-9a-f]{40}/";
 const AUTOMATIC_CHECKPOINT =
   /^(?:turn|before-restore)-\d{8}-\d{6}-[0-9a-f]{6}$/;
 
-// Managed disks this process found fit to open: see `openImport`.
+// Managed disks this process found fit to open, asked about again while the cutover import is on.
 const openedDisks = new Set<string>();
 let legacyKeys: LegacyKeys | undefined;
 let noOldFiles = false;
@@ -981,7 +981,9 @@ export class ByeolDisk {
    * Every file call here does this; so must a caller that asks Byeol for files itself.
    */
   async openImport(make?: () => Promise<void>): Promise<void> {
-    if (!this.#namespace || openedDisks.has(this.id)) return;
+    if (!this.#namespace) return;
+    if (openedDisks.has(this.id) && !process.env.LEGACY_WORKSPACE_BUCKET)
+      return;
     const status = await this.#status();
     const isListing = status?.import?.state === "listing";
     if (make && (!status || isListing)) return await make();

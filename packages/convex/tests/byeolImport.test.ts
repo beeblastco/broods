@@ -503,6 +503,31 @@ test("a purged disk is made over its old files again by a process that saw its i
   });
 });
 
+test("a file call finds an opened disk's old files again after a purge, and asks nothing once the cutover is over", async () => {
+  const done = {
+    import: {
+      state: "complete",
+      exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
+    },
+  };
+  const disk = new ByeolDisk(SERVER, "fs-opened", undefined, "fs-opened");
+  status = done;
+  await disk.size("a.txt");
+  status = null;
+  await disk.size("a.txt");
+
+  expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+    import: { store: "s3://platform-files/fs-opened" },
+  });
+
+  vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
+  calls = [];
+  await disk.size("a.txt");
+  expect(calls.map((call) => `${call.method} ${call.route}`)).toEqual([
+    "HEAD /file",
+  ]);
+});
+
 test("a listing that failed is asked for again, though Byeol still has its keys", async () => {
   status = {
     import: {
