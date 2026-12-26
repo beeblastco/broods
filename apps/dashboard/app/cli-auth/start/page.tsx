@@ -60,12 +60,12 @@ export default async function CliAuthStartPage({
   }
   if (firstParam(params.callback) || firstParam(params.code)) {
     return (
-      <Failure description="This link is from an older broods CLI. Update broods, then run broods login again." />
+      <Failure description="This link is from an older broods CLI. Press Ctrl+C in the terminal, update broods, then run broods login again." />
     );
   }
   if (!codeChallenge || !CHALLENGE_PATTERN.test(codeChallenge)) {
     return (
-      <Failure description="This login link is incomplete. Run broods login again." />
+      <Failure description="This login link is incomplete. Press Ctrl+C in the terminal, then run broods login again." />
     );
   }
 
