@@ -312,7 +312,7 @@ private def acquire (cfg request : Json) : Prog Json := do
       catching
         (do
           let sandbox ← reconnect cfg externalId (← jobsDir cfg (str ns))
-          ignoring "saveSandboxInstance" [daytona, ns, externalId, account]
+          Prog.spawn "saveSandboxInstance" [daytona, ns, externalId, account]
           specsUpsert cfg request sandbox ns externalId
           pure (some sandbox))
         fun error => do

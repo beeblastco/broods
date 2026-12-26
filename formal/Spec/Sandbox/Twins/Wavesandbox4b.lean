@@ -510,7 +510,7 @@ private def e2bAcquire (cfg request : Json) : Prog Json := do
         (do
           let options ← Prog.effect "e2bApiOptions" [cfg]
           let sandbox ← Prog.effect "Sandbox.connect" [externalId, options]
-          ignoring "saveSandboxInstance" [jsStr "e2b", ns, externalId, accountOf cfg]
+          Prog.spawn "saveSandboxInstance" [jsStr "e2b", ns, externalId, accountOf cfg]
           Prog.spawn "queueMirrorUpsert"
             [Tools.mirrorUpsert plane (jsStr "e2b") ns externalId (field request "metadata") none]
           pure (some sandbox))
