@@ -347,6 +347,39 @@ export default $config({
         })
       : null;
 
+    // Deletes without a VersionId only add a delete marker, so old versions need an expiry.
+    const versionCleanupRule = {
+      id: "expire-noncurrent-versions",
+      status: "Enabled",
+      filter: {},
+      noncurrentVersionExpiration: { noncurrentDays: 30 },
+      expiration: { expiredObjectDeleteMarker: true },
+      abortIncompleteMultipartUpload: { daysAfterInitiation: 7 },
+    };
+    const snapshotStagingRule = {
+      id: "expire-snapshot-staging",
+      status: "Enabled",
+      filter: { prefix: "sandbox-snapshots/" },
+      expiration: { days: 1 },
+      noncurrentVersionExpiration: { noncurrentDays: 1 },
+    };
+    for (const [name, bucket, rules] of [
+      [
+        "Filesystem",
+        filesystemBucket,
+        [versionCleanupRule, snapshotStagingRule],
+      ],
+      ["Skills", skillsBucket, [versionCleanupRule]],
+      ["ToolBundles", toolBundlesBucket, [versionCleanupRule]],
+      ["MicrovmArtifacts", microvmArtifactsBucket, [versionCleanupRule]],
+    ] as const) {
+      if (!bucket) continue;
+      new aws.s3.BucketLifecycleConfiguration(`${name}Lifecycle`, {
+        bucket: bucket.name,
+        rules: [...rules],
+      });
+    }
+
     const microvmRoleTrustPolicy = JSON.stringify({
       Version: "2012-10-17",
       Statement: [
