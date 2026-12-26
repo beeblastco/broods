@@ -9,11 +9,7 @@ export default function NotFound(): React.JSX.Element {
       title="Page not found"
       description="Check the address, or start from your projects."
     >
-      <Button
-        nativeButton={false}
-        render={<Link href="/projects" />}
-        className="cursor-pointer"
-      >
+      <Button nativeButton={false} render={<Link href="/projects" />}>
         Back to projects
       </Button>
     </StatusPage>
