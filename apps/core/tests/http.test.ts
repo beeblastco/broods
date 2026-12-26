@@ -130,6 +130,7 @@ describe("publicHostFetch", () => {
     expect(url).toBe("https://93.184.216.34/v1/chat");
     expect(init.method).toBe("POST");
     expect(init.redirect).toBe("error");
+    expect(init.decompress).toBe(false);
     expect(init.tls?.serverName).toBe("api.example.com");
     expect(new Headers(init.headers).get("host")).toBe("api.example.com");
     expect(new Headers(init.headers).get("authorization")).toBe("Bearer k");
@@ -221,6 +222,61 @@ describe("publicHostFetch", () => {
       "https://93.184.216.34/v1/chat",
       "https://93.184.216.35/v1/chat",
     ]);
+  });
+
+  it("asks for an uncompressed reply and refuses a compressed one", async () => {
+    const lookup = spyOn(dns, "lookup").mockResolvedValue([
+      { address: "93.184.216.34", family: 4, ttl: 30 },
+    ]);
+    using server = Bun.serve({
+      port: 0,
+      fetch: (request): Response => {
+        const path = new URL(request.url).pathname;
+        if (path === "/plain") {
+          return new Response(request.headers.get("accept-encoding"));
+        }
+
+        return new Response(path === "/204" ? null : Bun.gzipSync("hello"), {
+          headers: {
+            "content-encoding": "gzip",
+            "retry-after": "7",
+            "www-authenticate": "Bearer",
+          },
+          status: Number(path.slice(1)),
+        });
+      },
+    });
+    globalThis.fetch = ((input, init) =>
+      originalFetch(new URL(new URL(requestUrl(input)).pathname, server.url), {
+        ...init,
+        tls: undefined,
+      })) as typeof fetch;
+    try {
+      const plain = await publicHostFetch("https://api.example.com/plain", {
+        headers: { "accept-encoding": "gzip" },
+      });
+
+      expect(await plain.text()).toBe("identity");
+      await expect(
+        publicHostFetch("https://api.example.com/200"),
+      ).rejects.toThrow("api.example.com sent a compressed reply");
+      const empty = await publicHostFetch("https://api.example.com/204");
+      expect(empty.status).toBe(204);
+      for (const status of [401, 429]) {
+        const reply = await publicHostFetch(
+          `https://api.example.com/${status}`,
+        );
+
+        expect(reply.status).toBe(status);
+        expect(reply.headers.get("content-encoding")).toBeNull();
+        expect(reply.headers.get("content-length")).toBeNull();
+        expect(reply.headers.get("retry-after")).toBe("7");
+        expect(reply.headers.get("www-authenticate")).toBe("Bearer");
+        expect(await reply.text()).toBe("");
+      }
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   it("ends a lookup that never returns when the request's signal aborts", async () => {
