@@ -660,10 +660,11 @@ private def thirdTwins : List Twin := [
   pureTwin (core "discord-channel" "gatewayAck") (fun _ => Json.mkObj [
     ("kind", .str "response"), ("response", Json.mkObj [("statusCode", toJson (200 : Nat)),
       ("headers", Json.mkObj [("Content-Type", .str "application/json")]), ("body", .str "{\"ok\":true}")])]),
-  pureTwin (core "discord-channel" "unsupportedInteractionResponse") (fun _ => Json.mkObj [
+  pureTwin (core "discord-channel" "ephemeralReply") (fun c => Json.mkObj [
     ("kind", .str "response"), ("response", Json.mkObj [("statusCode", toJson (200 : Nat)),
       ("headers", Json.mkObj [("Content-Type", .str "application/json")]),
-      ("body", .str "{\"type\":4,\"data\":{\"content\":\"Unsupported interaction.\",\"flags\":64}}")])])
+      ("body", .str ("{\"type\":4,\"data\":{\"content\":" ++ (a c 0).compress ++
+        ",\"flags\":64}}"))])])
 ]
 
 

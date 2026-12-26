@@ -524,10 +524,6 @@ private def jsonResponse (status : Nat) (body : Option String) : Json :=
          ("headers", Json.mkObj [("Content-Type", .str "application/json")])] ++
         optEntry "body" (body.map Json.str)))]
 
-/-- The `type: 4` ephemeral reply an interaction gets when it is refused. -/
-private def ephemeralReply (content : String) : Json :=
-  jsonResponse 200 (some s!"\{\"type\":4,\"data\":\{\"content\":\"{content}\",\"flags\":64}}")
-
 private def stripSlash (command : String) : String :=
   (stripPrefix? command "/").getD command
 
@@ -541,7 +537,8 @@ private def discordParse (call : Json) : Prog Json := do
     [mod call "discord", payload, mod call "allowedChannelIds", mod call "allowedUserIds",
      mod call "options"]
   if isTruthy gatewayEvent then return gatewayEvent
-  let unsupported := fun (_ : Unit) => Prog.effect "unsupportedInteractionResponse"
+  let reply := fun (content : String) => Prog.effect "ephemeralReply" [.str content]
+  let unsupported := fun (_ : Unit) => reply "Unsupported interaction."
   if hasHeader req discordGatewayHeader then return ← unsupported ()
   if get payload "type" == toJson (1 : Nat) then
     return jsonResponse 200 (some "{\"type\":1}")
@@ -550,14 +547,14 @@ private def discordParse (call : Json) : Prog Json := do
       !isTruthy (get payload "token") || !isTruthy (get payload "application_id") ||
       !isTruthy (get payload "channel_id") || !isTruthy (get (get payload "data") "name") then
     return ← unsupported ()
-  if !isTruthy (get payload "guild_id") then return ephemeralReply "Discord DMs are disabled."
+  if !isTruthy (get payload "guild_id") then return ← reply "Discord DMs are disabled."
   let interactionUser := orElse (get (get (get payload "member") "user") "id")
     (get (get payload "user") "id")
   let userOk ← Prog.effect "isAllowedId" [mod call "allowedUserIds", interactionUser]
-  if !isTruthy userOk then return ephemeralReply "You are not allowed here."
+  if !isTruthy userOk then return ← reply "You are not allowed here."
   let thread ← Prog.effect "toDiscordInteractionThread" [payload]
   let channelOk ← Prog.effect "isAllowedId" [mod call "allowedChannelIds", get thread "channelId"]
-  if !isTruthy channelOk then return ephemeralReply "This channel is not allowed."
+  if !isTruthy channelOk then return ← reply "This channel is not allowed."
   let data := get payload "data"
   let command ← Prog.effect "discord.parseCommand" [get data "name", get data "options"]
   let resolved ← Prog.effect "resolveDiscordCommand"
