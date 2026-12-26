@@ -119,10 +119,6 @@ export function BaseNode({
   const borderClass = data.proposal
     ? REMOVED_BORDER[data.proposal]
     : "border-border hover:border-foreground/25";
-  const hasFooter =
-    status !== null ||
-    lastDeploy !== undefined ||
-    (runs !== undefined && runTotals(runs.hours).failed > 0);
   const stateText = stateLine(workspaceState);
   const details: Array<{ key: string; part: React.ReactNode }> = [
     { key: "subtitle", part: subtitle },
@@ -265,10 +261,7 @@ export function BaseNode({
 
       <div
         data-slot="card-status"
-        className={cn(
-          "flex h-8 shrink-0 items-center gap-2 overflow-hidden border-t px-3",
-          !hasFooter && "border-transparent",
-        )}
+        className="flex h-8 shrink-0 items-center gap-2 overflow-hidden px-3"
       >
         {/* One line tall: an age with no room wraps out of sight, whole, until a key focuses it. */}
         <div className="relative flex h-4 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 overflow-clip">
