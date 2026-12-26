@@ -7387,11 +7387,12 @@ export declare const internal: {
         owner: string;
         watches: Array<{
           ended?: boolean;
+          resting?: boolean;
           resultId: string;
           shippedBytes: number;
         }>;
       },
-      Array<string>
+      Array<{ reservedUntil?: number; resultId: string }>
     >;
     claimEvent: FunctionReference<
       "mutation",
