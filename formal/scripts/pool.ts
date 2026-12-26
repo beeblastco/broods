@@ -31,7 +31,8 @@ export async function alone<T>(work: () => Promise<T>): Promise<T> {
   mkdirSync(LOCK_ROOT, { recursive: true, mode: 0o700 });
   let told = false;
   while (!claimed(lock)) {
-    if (!told) console.log(`another replay is running, waiting (${lock})`);
+    if (!told)
+      console.log(`waiting for another replay; if none runs, delete ${lock}`);
     told = true;
     await Bun.sleep(LOCK_POLL_MS);
   }
