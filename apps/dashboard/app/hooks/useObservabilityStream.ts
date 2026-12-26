@@ -96,12 +96,18 @@ export interface ResumeCursor {
   seq: string;
   at: number;
   historyLoaded: boolean;
+  /** Every live row up to `seq` was kept: false once the range or the row cap dropped one. */
+  whole: boolean;
 }
 
-const STREAM_CACHE = new Map<
-  string,
-  (ObservabilityLogEntry | ObservabilitySpanRow)[]
->();
+interface CachedStream {
+  entries: (ObservabilityLogEntry | ObservabilitySpanRow)[];
+  pending: (ObservabilityLogEntry | ObservabilitySpanRow)[];
+  /** Never ahead of the rows cached with it. */
+  cursor: ResumeCursor | null;
+}
+
+const STREAM_CACHE = new Map<string, CachedStream>();
 const STREAM_CACHE_MAX_KEYS = 8;
 
 /** How a history list ends: loaded rows show without the socket, an older page needs it live. */
@@ -164,7 +170,7 @@ export function useObservabilityStream(
 
   const [entries, setEntries] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >(() => STREAM_CACHE.get(connKey) ?? []);
+  >(() => cachedRows(connKey));
   const [status, setStatus] = useState<ObservabilityStreamStatus>("idle");
   const [history, setHistory] = useState<ObservabilityHistoryStatus>("none");
   const [error, setError] = useState<string | null>(null);
@@ -173,6 +179,10 @@ export function useObservabilityStream(
   const [pending, setPending] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
   >([]);
+  // Set with the rows it covers, so one commit caches both.
+  const [heldCursor, setHeldCursor] = useState<ResumeCursor | null>(
+    () => STREAM_CACHE.get(connKey)?.cursor ?? null,
+  );
   const entriesRef = useRef(entries);
   const pendingRef = useRef<(ObservabilityLogEntry | ObservabilitySpanRow)[]>(
     [],
@@ -195,9 +205,10 @@ export function useObservabilityStream(
     setPreviousConnection({ key: connKey, scope: streamScopeKey });
     setEntries(
       previousConnection.scope === streamScopeKey
-        ? mergeBackfill(STREAM_CACHE.get(connKey) ?? [], entries)
-        : (STREAM_CACHE.get(connKey) ?? []),
+        ? mergeBackfill(cachedRows(connKey), entries)
+        : cachedRows(connKey),
     );
+    setHeldCursor(STREAM_CACHE.get(connKey)?.cursor ?? null);
     setNextTo(undefined);
     setPending([]);
     setError(null);
@@ -209,8 +220,10 @@ export function useObservabilityStream(
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- commit timer, cut before paint
   useLayoutEffect(() => {
     scopeRef.current = connKey;
-    entriesRef.current = STREAM_CACHE.get(connKey) ?? [];
+    entriesRef.current = cachedRows(connKey);
     pendingRef.current = [];
+    const cached = STREAM_CACHE.get(connKey)?.cursor;
+    cursorRef.current = cached ? { ...cached } : null;
 
     return () => {
       if (commitTimerRef.current !== null) clearTimeout(commitTimerRef.current);
@@ -221,9 +234,13 @@ export function useObservabilityStream(
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- module-level STREAM_CACHE
   useEffect(() => {
-    cacheEntries(connKey, entries);
+    cacheStream(connKey, {
+      entries: entries,
+      pending: pending,
+      cursor: heldCursor,
+    });
     entriesRef.current = entries;
-  }, [connKey, entries]);
+  }, [connKey, entries, pending, heldCursor]);
 
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -280,6 +297,8 @@ export function useObservabilityStream(
           (!Number.isFinite(timeWindow?.to) || entryTime(entry) < range.to))
       );
     });
+    const cursor = cursorRef.current;
+    if (cursor && batch.length < liveRef.current.length) cursor.whole = false;
     liveRef.current = [];
     if (batch.length === 0) return;
     if (rangeMs === undefined) setEntries((prev) => mergeLive(prev, batch));
@@ -293,8 +312,11 @@ export function useObservabilityStream(
       );
       setEntries((prev) => mergeBackfill(prev, updates));
       pendingRef.current = mergeLive(pendingRef.current, fresh);
+      if (cursor && pendingRef.current.length >= MAX_ENTRIES)
+        cursor.whole = false;
       setPending(pendingRef.current);
     }
+    setHeldCursor(cursor && { ...cursor, historyLoaded: false });
   }, [rangeMs, timeWindow]);
 
   const connect = useCallback(() => {
@@ -316,12 +338,14 @@ export function useObservabilityStream(
       minLevel,
       Date.now(),
     );
-    if (resumeSeq === undefined) setHistory(backfill > 0 ? "loading" : "none");
+    const keepsHistory =
+      resumeSeq !== undefined && cursorRef.current?.historyLoaded === true;
+    if (!keepsHistory) setHistory(backfill > 0 ? "loading" : "none");
     setError(null);
     setLookup(null);
-    historyBusyRef.current = resumeSeq === undefined && backfill > 0;
+    historyBusyRef.current = !keepsHistory && backfill > 0;
     const to = Number.isFinite(timeWindow?.to) ? timeWindow!.to : Date.now();
-    if (resumeSeq === undefined)
+    if (!keepsHistory)
       historyRangeRef.current =
         rangeMs === undefined
           ? undefined
@@ -333,10 +357,11 @@ export function useObservabilityStream(
               ),
               to: to,
             };
-    pendingRangeRef.current =
-      resumeSeq === undefined ? historyRangeRef.current : undefined;
+    pendingRangeRef.current = keepsHistory
+      ? undefined
+      : historyRangeRef.current;
     historyErrorRef.current = undefined;
-    if (resumeSeq === undefined) setNextTo(undefined);
+    if (!keepsHistory) setNextTo(undefined);
 
     const wsUrl =
       `${wsBaseUrl}/v1/projects/${encodeURIComponent(projectSlug)}` +
@@ -361,11 +386,8 @@ export function useObservabilityStream(
         type: "subscribe",
         stream: stream,
         ...(historyRangeRef.current ? { range: historyRangeRef.current } : {}),
-        ...(resumeSeq !== undefined
-          ? { afterSeq: resumeSeq }
-          : backfill > 0
-            ? { backfill: backfill }
-            : {}),
+        ...(resumeSeq !== undefined ? { afterSeq: resumeSeq } : {}),
+        ...(!keepsHistory && backfill > 0 ? { backfill: backfill } : {}),
         ...(minLevel ? { minLevel: minLevel } : {}),
         ...(sandboxId ? { sandboxId: sandboxId } : {}),
         ...(agentId ? { agentId: agentId } : {}),
@@ -400,7 +422,9 @@ export function useObservabilityStream(
                 key: connKey,
                 seq: msg.seq,
                 at: Date.now(),
-                historyLoaded: resumeSeq !== undefined,
+                historyLoaded: keepsHistory,
+                whole:
+                  resumeSeq === undefined || cursorRef.current?.whole === true,
               };
 
         return;
@@ -690,7 +714,7 @@ export function reconnectDelay(code: number, attempt: number): number | null {
   return Math.min(RECONNECT_DELAY_MS * 2 ** attempt, RECONNECT_MAX_DELAY_MS);
 }
 
-/** The cursor a reconnect resumes after, or undefined when it must load history again. */
+/** The cursor a connect resumes after, or undefined when it needs the whole replay again. */
 export function resumeSeqFor(
   cursor: ResumeCursor | null,
   key: string,
@@ -699,19 +723,25 @@ export function resumeSeqFor(
 ): string | undefined {
   // DEBUG lines never ride the live relay, so only a backfill brings the new ones.
   return cursor?.key === key &&
-    cursor.historyLoaded &&
+    (cursor.historyLoaded || cursor.whole) &&
     minLevel !== "DEBUG" &&
     now - cursor.at < RESUME_WINDOW_MS
     ? cursor.seq
     : undefined;
 }
 
-function cacheEntries(
+// A reopened list shows the rows its last view still held back.
+function cachedRows(
   key: string,
-  entries: (ObservabilityLogEntry | ObservabilitySpanRow)[],
-): void {
+): (ObservabilityLogEntry | ObservabilitySpanRow)[] {
+  const cached = STREAM_CACHE.get(key);
+
+  return cached ? mergeBackfill(cached.entries, cached.pending) : [];
+}
+
+function cacheStream(key: string, cached: CachedStream): void {
   STREAM_CACHE.delete(key);
-  STREAM_CACHE.set(key, entries);
+  STREAM_CACHE.set(key, cached);
   while (STREAM_CACHE.size > STREAM_CACHE_MAX_KEYS) {
     const oldest = STREAM_CACHE.keys().next().value;
     if (oldest === undefined) break;
