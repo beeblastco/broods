@@ -13,6 +13,19 @@ A4. Core runs as a single replica. The worker queue and machine registry live in
 A5. Tenant code cannot escape its isolate, MicroVM or sandbox provider. Isolation inside those
     boundaries is assumed, not proved.
 A6. Time only moves forward, and every timer the model treats as an input eventually can fire.
+A7. Workspace cutover: a setting that names the old bucket names the right one, and core and Convex
+    each have `LEGACY_WORKSPACE_BUCKET` or `FILESYSTEM_BUCKET_NAME` from their start. A process that
+    read a wrong bucket is restarted after the correction.
+A8. Workspace cutover: the version before Byeol has stopped writing to the old bucket, with every job
+    it left in an old sandbox, before the first disk is made.
+A9. Workspace cutover: a disk is purged by hand only while no call runs on it, and
+    `LEGACY_WORKSPACE_BUCKET` is set in every process that opened it until the disk is made again.
+A10. Release of a sandbox with a workspace: it is not a `discard`, the sandbox runs, its mount is on
+    record, and its account or owner is known.
+A11. Byeol keeps its word. A create with an import is answered only after one whole listing; a disk
+    still listing serves no file; a second create keeps what is there; a verify answers yes only when
+    each copy is as its object; `delete-source` verifies again and takes only what was copied; and
+    `byeol session down` answers 0 only when every write is in Byeol.
 -/
 
 namespace Spec
@@ -25,6 +38,11 @@ inductive Assumption where
   | singleReplica
   | sandboxIsolation
   | monotonicTime
+  | oldBucketNamed
+  | oldVersionStopped
+  | purgeAlone
+  | sandboxOnRecord
+  | byeolContract
   deriving DecidableEq, Repr
 
 end Spec

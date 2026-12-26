@@ -1,11 +1,12 @@
 import Lean.Data.Json
 import Spec.Sandbox.Model
+import Spec.Sandbox.Cutover.Replay
 
 namespace Spec.Sandbox.Replay
 open Lean
 
 /-- Exhaustive capability flags and directed lexical vectors, independent of TypeScript. -/
-def run (_args : List String) : IO Unit := do
+def rules : IO Unit := do
   for p in providers do
     IO.println (Json.mkObj [("kind", "provider"), ("provider", toJson (providerName p)),
       ("holds", toJson (mountsWorkspace p)), ("capabilities", toJson (capabilities p))]).compress
@@ -39,5 +40,11 @@ def run (_args : List String) : IO Unit := do
           ("kept", toJson kept), ("take", toJson take), ("first", toJson first),
           ("second", toJson second), ("row", toJson s3.row), ("mirror", toJson s3.mirror),
           ("physical", toJson s3.physical)]).compress
+
+/-- `cutover <count> <length> <seed>` prints the switch to Byeol, nothing the rules above. -/
+def run (args : List String) : IO Unit := do
+  match args with
+  | ["cutover", count, length, seed] => Cutover.Replay.run count.toNat! length.toNat! seed.toNat!
+  | _ => rules
 
 end Spec.Sandbox.Replay
