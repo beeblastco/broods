@@ -202,13 +202,13 @@ export function TokensUsagePanel({
     void setView({ bin: bin });
   const [metric, setMetric] = useState<PerTaskMetric | null>(null);
 
-  // Convex records usage only at task finalize: a run in flight shows through the traces.
+  // Convex records usage only at task finalize: a run in flight shows through the live replay.
+  // No backfill: stored traces hold only spans that ended.
   const { entries: liveSpans } = useObservabilityStream({
     stream: "traces",
     projectSlug: projectSlug,
     stageSlug: stageSlug,
     apiKey: apiKey,
-    backfill: 30,
   });
   const liveOverlay = useMemo(
     () => liveOverlayFromTraces(liveSpans),

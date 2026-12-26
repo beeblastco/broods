@@ -400,7 +400,7 @@ export function useObservabilityStream(
                 key: connKey,
                 seq: msg.seq,
                 at: Date.now(),
-                historyLoaded: resumeSeq !== undefined,
+                historyLoaded: resumeSeq !== undefined || backfill === 0,
               };
 
         return;
