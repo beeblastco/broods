@@ -173,10 +173,12 @@ export function pickTab<T extends readonly NavTab[]>(
 
 /** `href` as a path on `base`'s origin, resolved as a browser would; null when it leaves. */
 export function sameOriginPath(href: string, base: string): string | null {
+  if (!URL.canParse(href, base)) return null;
   const url = new URL(href, base);
+  const path = `${url.pathname}${url.search}${url.hash}`;
 
-  return url.origin === new URL(base).origin
-    ? `${url.pathname}${url.search}${url.hash}`
+  return url.origin === new URL(base).origin && /^\/(?!\/)/.test(path)
+    ? path
     : null;
 }
 
