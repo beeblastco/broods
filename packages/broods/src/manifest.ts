@@ -206,7 +206,7 @@ export async function compileProject(
     );
   }
   const files = await listTypeScriptFiles(root);
-  const exports = await loadExports(files);
+  const exports = await loadExports(files, cwd);
   const config = await findConfig(exports, cwd, options.project);
   const resourceExports = exports
     .filter((entry): entry is ExportedValue & { value: AnyResource } =>
@@ -369,12 +369,20 @@ function loadEsbuild(): typeof import("esbuild") {
   return module.createRequire(import.meta.url)("esbuild");
 }
 
-async function loadExports(files: string[]): Promise<ExportedValue[]> {
+async function loadExports(
+  files: string[],
+  cwd: string,
+): Promise<ExportedValue[]> {
   registerTypeScriptLoader();
   const values: ExportedValue[] = [];
   for (const file of files) {
     const href = `${pathToFileURL(file).href}?t=${Date.now()}`;
-    const mod = (await import(href)) as Record<string, unknown>;
+    const mod = (await import(href).catch((error: unknown): never => {
+      throw new Error(
+        `${relative(cwd, file)} failed to load: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    })) as Record<string, unknown>;
     values.push(
       ...Object.entries(mod).map(([exportName, value]): ExportedValue => ({
         exportName: exportName,
@@ -1349,9 +1357,13 @@ function validateHarnessConfig(agentName: string, harness: unknown): void {
       `Agent "${agentName}" config.harness.webSearch is only supported by codex`,
     );
   }
-  if (config.type === "pi" && config.startupTimeoutMs !== undefined) {
+  if (
+    config.type !== "deepagents" &&
+    config.type !== "opencode" &&
+    config.startupTimeoutMs !== undefined
+  ) {
     throw new Error(
-      `Agent "${agentName}" config.harness.startupTimeoutMs is not supported by pi`,
+      `Agent "${agentName}" config.harness.startupTimeoutMs is only supported by deepagents and opencode`,
     );
   }
   validateHarnessStringArray(agentName, config.activeTools, "activeTools");

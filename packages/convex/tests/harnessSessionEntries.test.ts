@@ -3,21 +3,11 @@ import { convexTest, type TestConvex } from "convex-test";
 import { describe, expect, test, vi } from "vitest";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import {
-  harnessEntryBatches,
-  MAX_HARNESS_SESSION_ENTRY_BYTES,
-} from "../model/harnessSessionEntries";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
 const BIG_ENTRY = "x".repeat(500 * 1_024);
 const OWNER = { ownerEventId: "owner", ownerGeneration: 1 };
-
-interface EntryLink {
-  entryId: string;
-  parentEntryId?: string;
-  firstKeptEntryId?: string;
-}
 
 interface Conversation {
   t: TestConvex<typeof schema>;
@@ -25,6 +15,7 @@ interface Conversation {
   conversationKey: string;
 }
 
+// Nothing writes these rows any more; the ones older Pi sessions left must still go.
 describe("harness session entries inside Convex transaction limits", () => {
   test("the owner's clear deletes 20 MB of entries in bounded batches", async (): Promise<void> => {
     const { t, conversationKey } = await conversation();
@@ -103,166 +94,26 @@ describe("harness session entries inside Convex transaction limits", () => {
     expect(await entryCount(t, conversationKey)).toBe(0);
   });
 
-  test("a read page holds at most 512 rows and every row once", async (): Promise<void> => {
-    const { t, conversationKey } = await conversation();
-    await seed(t, conversationKey, "s1", 600, "{}");
-
-    const pages = await readAllPages(t, conversationKey, "s1");
-    expect(pages[0]!.length).toBeLessThanOrEqual(512);
-    const ids = pages.flat();
-    expect(ids).toHaveLength(600);
-    expect(new Set(ids).size).toBe(600);
-  });
-
-  test("a read page counts UTF-8 bytes, not characters", async (): Promise<void> => {
-    const { t, conversationKey } = await conversation();
-    const cjk = "字".repeat(170_000);
-    await seed(t, conversationKey, "s1", 30, cjk);
-
-    const page = await t.query(internal.runtime.readHarnessSessionEntries, {
-      conversationKey: conversationKey,
-      sessionId: "s1",
-    });
-    const bytes = page.entries.reduce(
-      (total, row) => total + new TextEncoder().encode(row.entry).byteLength,
-      0,
-    );
-    expect(bytes).toBeLessThanOrEqual(
-      4 * 1_024 * 1_024 + MAX_HARNESS_SESSION_ENTRY_BYTES,
-    );
-  });
-
-  test("a turn's 17 MB of entries lands through staged batches, then the checkpoint", async (): Promise<void> => {
-    const { t, conversationKey } = await conversation();
-    const entries = Array.from({ length: 34 }, (_, index) => ({
-      entryId: `e${index}`,
-      ...(index > 0 ? { parentEntryId: `e${index - 1}` } : {}),
-      version: 3,
-      entry: BIG_ENTRY,
-    }));
-    const batches = harnessEntryBatches(entries);
-    let afterSequence: number | undefined;
-    for (const batch of batches.slice(0, -1)) {
-      afterSequence = await t.mutation(
-        internal.runtimeIngress.appendHarnessSessionEntries,
-        {
-          conversationKey: conversationKey,
-          ...OWNER,
-          sessionId: "s1",
-          entries: batch,
-          ...(afterSequence === undefined
-            ? {}
-            : { afterSequence: afterSequence }),
-        },
-      );
-    }
-    await t.mutation(internal.runtimeIngress.saveHarnessSession, {
-      conversationKey: conversationKey,
-      ...OWNER,
-      harnessType: "pi",
-      sessionId: "s1",
-      resumeState: { data: { leafId: "e33" } },
-      entries: batches.at(-1)!,
-      ...(afterSequence === undefined ? {} : { afterSequence: afterSequence }),
-    });
-
-    expect(batches.length).toBeGreaterThan(1);
-    expect((await readAllPages(t, conversationKey, "s1")).flat()).toEqual(
-      entries.map((entry) => entry.entryId),
-    );
-  });
-
-  test("a save after a partial clear prunes the cleared session's entries", async (): Promise<void> => {
+  test("the next save prunes the entries its chat still has", async (): Promise<void> => {
     vi.useFakeTimers();
     try {
       const { t, conversationKey } = await conversation();
-      await t.mutation(internal.runtimeIngress.saveHarnessSession, {
-        conversationKey: conversationKey,
-        ...OWNER,
-        harnessType: "pi",
-        sessionId: "s1",
-        resumeState: { data: { leafId: "e0" } },
-        entries: [{ entryId: "e0", version: 3, entry: "{}" }],
-      });
-      await seed(t, conversationKey, "s1", 300, "{}");
-      expect(
-        (
-          await t.mutation(internal.runtimeIngress.clearConversation, {
-            conversationKey: conversationKey,
-            ...OWNER,
-          })
-        ).hasMore,
-      ).toBe(true);
-
-      await t.mutation(internal.runtimeIngress.saveHarnessSession, {
-        conversationKey: conversationKey,
-        ...OWNER,
-        harnessType: "pi",
-        sessionId: "s2",
-        resumeState: { data: { leafId: "f0" } },
-        entries: [{ entryId: "f0", version: 3, entry: "{}" }],
-      });
+      for (const sessionId of ["s1", "s2"]) {
+        await t.mutation(internal.runtimeIngress.saveHarnessSession, {
+          conversationKey: conversationKey,
+          ...OWNER,
+          harnessType: "pi",
+          sessionId: sessionId,
+          resumeState: null,
+        });
+        if (sessionId === "s1") await seed(t, conversationKey, "s1", 300, "{}");
+      }
       await t.finishAllScheduledFunctions(vi.runAllTimers);
-      expect((await readAllPages(t, conversationKey, "s1")).flat()).toEqual([]);
-      expect((await readAllPages(t, conversationKey, "s2")).flat()).toEqual([
-        "f0",
-      ]);
+
+      expect(await entryCount(t, conversationKey)).toBe(0);
     } finally {
       vi.useRealTimers();
     }
-  });
-});
-
-describe("harness session context window", () => {
-  test("a read spans the leaf's latest compaction to the leaf, and each branch keeps its own", async (): Promise<void> => {
-    const { t, conversationKey } = await conversation();
-    await save(t, conversationKey, [
-      ...chain(["e1", "e2", "e3", "e4", "e5", "e6"]),
-      { entryId: "e7", parentEntryId: "e6", firstKeptEntryId: "e4" },
-      { entryId: "e8", parentEntryId: "e7" },
-    ]);
-    await save(t, conversationKey, [
-      { entryId: "e9", parentEntryId: "e8" },
-      { entryId: "f4", parentEntryId: "e3" },
-    ]);
-
-    expect((await readAllPages(t, conversationKey, "s1", "e9")).flat()).toEqual(
-      ["e4", "e5", "e6", "e7", "e8", "e9"],
-    );
-    expect((await readAllPages(t, conversationKey, "s1", "f4")).flat()).toEqual(
-      ["e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9", "f4"],
-    );
-  });
-
-  test("a retried staging before the first checkpoint never reuses a sequence", async (): Promise<void> => {
-    const { t, conversationKey } = await conversation();
-    const staged = chain(["e1", "e2", "e3"]).map((link) => ({
-      ...link,
-      version: 3,
-      entry: "{}",
-    }));
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      await t.mutation(internal.runtimeIngress.appendHarnessSessionEntries, {
-        conversationKey: conversationKey,
-        ...OWNER,
-        sessionId: "s1",
-        entries: staged,
-      });
-    }
-    await save(t, conversationKey, [{ entryId: "e4", parentEntryId: "e3" }]);
-
-    expect((await readAllPages(t, conversationKey, "s1", "e4")).flat()).toEqual(
-      ["e1", "e2", "e3", "e4"],
-    );
-  });
-
-  test("a leaf saved before context starts existed reads from the first row", async (): Promise<void> => {
-    const { t, conversationKey } = await conversation();
-    await seed(t, conversationKey, "s1", 3, "{}");
-
-    expect(
-      (await readAllPages(t, conversationKey, "s1", "seed-2")).flat(),
-    ).toEqual(["seed-0", "seed-1", "seed-2"]);
   });
 });
 
@@ -316,53 +167,28 @@ async function entryCount(
   t: TestConvex<typeof schema>,
   conversationKey: string,
 ): Promise<number> {
-  return (await readAllPages(t, conversationKey, "s1")).flat().length;
-}
-
-function chain(ids: string[]): EntryLink[] {
-  return ids.map((entryId, index): EntryLink => ({
-    entryId: entryId,
-    ...(index > 0 ? { parentEntryId: ids[index - 1] } : {}),
-  }));
-}
-
-async function readAllPages(
-  t: TestConvex<typeof schema>,
-  conversationKey: string,
-  sessionId: string,
-  leafEntryId?: string,
-): Promise<string[][]> {
-  const pages: string[][] = [];
-  let afterSequence: number | undefined;
+  let count = 0;
+  let cursor: string | null = null;
   for (;;) {
-    const page = await t.query(internal.runtime.readHarnessSessionEntries, {
-      conversationKey: conversationKey,
-      sessionId: sessionId,
-      ...(leafEntryId === undefined ? {} : { leafEntryId: leafEntryId }),
-      ...(afterSequence === undefined ? {} : { afterSequence: afterSequence }),
-    });
-    pages.push(page.entries.map((row) => row.entryId));
-    if (page.nextSequence === null) {
-      return pages;
-    }
-    afterSequence = page.nextSequence;
-  }
-}
+    const page: { count: number; next: string | null } = await t.run(
+      async (ctx) => {
+        const rows = await ctx.db
+          .query("runtimeHarnessSessionEntries")
+          .withIndex("by_conversationKey_and_sessionId_and_sequence", (q) =>
+            q.eq("conversationKey", conversationKey),
+          )
+          .paginate({ cursor: cursor, numItems: 10 });
 
-// One checkpoint of session s1 carrying these entries, leaf last.
-async function save(
-  t: TestConvex<typeof schema>,
-  conversationKey: string,
-  links: EntryLink[],
-): Promise<void> {
-  await t.mutation(internal.runtimeIngress.saveHarnessSession, {
-    conversationKey: conversationKey,
-    ...OWNER,
-    harnessType: "pi",
-    sessionId: "s1",
-    resumeState: { data: { leafId: links.at(-1)!.entryId } },
-    entries: links.map((link) => ({ ...link, version: 3, entry: "{}" })),
-  });
+        return {
+          count: rows.page.length,
+          next: rows.isDone ? null : rows.continueCursor,
+        };
+      },
+    );
+    count += page.count;
+    if (page.next === null) return count;
+    cursor = page.next;
+  }
 }
 
 // Written straight to the table, a few rows per transaction, as many turns would.

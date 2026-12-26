@@ -5,6 +5,13 @@ import {
   type CoreRequest,
 } from "../../src/shared/http.ts";
 
+type FetchInput = string | URL | Request;
+
+interface FetchCall {
+  input: FetchInput;
+  init?: RequestInit;
+}
+
 export function coreRequest(
   method: string,
   path: string,
@@ -44,6 +51,49 @@ export function formDataText(formData: FormData, key: string): string {
   }
 
   return value;
+}
+
+export function installFetchMock(): {
+  calls: FetchCall[];
+  responses: Response[];
+} {
+  const calls: FetchCall[] = [];
+  const responses: Response[] = [];
+
+  globalThis.fetch = (async (input: FetchInput, init?: RequestInit) => {
+    calls.push({ input: input, init: init });
+    const response = responses.shift();
+    if (!response) {
+      throw new Error(`Unexpected fetch: ${requestUrl(input)}`);
+    }
+
+    return response;
+  }) as unknown as typeof fetch;
+
+  return { calls: calls, responses: responses };
+}
+
+export function normalizeHeaders(
+  headers: RequestInit["headers"] | undefined,
+): Record<string, string> {
+  if (!headers) {
+    return {};
+  }
+
+  if (headers instanceof Headers) {
+    return Object.fromEntries(headers.entries());
+  }
+
+  if (Array.isArray(headers)) {
+    return Object.fromEntries(headers);
+  }
+
+  return Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [
+      key.toLowerCase(),
+      String(value),
+    ]),
+  );
 }
 
 export function requestBodyText(body: RequestInit["body"] | undefined): string {

@@ -5084,19 +5084,6 @@ export declare const internal: {
       >;
     };
     deployments: {
-      getByAgentId: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; agentId: string },
-        {
-          accountId: Id<"accounts">;
-          endpointId: string;
-          projectId: Id<"projects">;
-          projectSlug: string;
-          stageId: Id<"stages">;
-          stageSlug: string;
-        } | null
-      >;
       touchLastUsed: FunctionReference<
         "mutation",
         "internal",
@@ -5948,30 +5935,6 @@ export declare const internal: {
           workspaceRef?: string;
         },
         Id<"channelRecords">
-      >;
-      getByExternalId: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; externalId: string; platform: string },
-        {
-          _creationTime: number;
-          _id: Id<"channelRecords">;
-          accountId: Id<"accounts">;
-          config: any;
-          createdAt: number;
-          createdBy?: Id<"users">;
-          deletedAt?: number;
-          description?: string;
-          externalId: string;
-          managedBy?: "cli" | "dashboard" | "api";
-          name: string;
-          platform: string;
-          projectId?: Id<"projects">;
-          stageId?: Id<"stages">;
-          status: "active" | "deleted";
-          updatedAt: number;
-          workspaceRef?: string;
-        } | null
       >;
       getById: FunctionReference<
         "query",
@@ -7131,6 +7094,28 @@ export declare const internal: {
       null
     >;
   };
+  harnessCheckpoints: {
+    load: FunctionReference<
+      "action",
+      "internal",
+      { checkpointId: Id<"_storage"> },
+      ArrayBuffer | null
+    >;
+    save: FunctionReference<
+      "action",
+      "internal",
+      {
+        conversationKey: string;
+        harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
+        ownerEventId: string;
+        ownerGeneration: number;
+        reservationKey?: string;
+        sealed: ArrayBuffer;
+        sessionId: string;
+      },
+      null
+    >;
+  };
   logs: {
     usageForAccountStage: FunctionReference<
       "query",
@@ -7725,9 +7710,10 @@ export declare const internal: {
       "internal",
       { conversationKey: string },
       {
+        checkpointId?: Id<"_storage">;
         harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
         reservationKey?: string;
-        resumeState: any;
+        resumeState?: any;
         sessionId: string;
       } | null
     >;
@@ -8151,26 +8137,6 @@ export declare const internal: {
       { conversationKey: string },
       null
     >;
-    readHarnessSessionEntries: FunctionReference<
-      "query",
-      "internal",
-      {
-        afterSequence?: number;
-        conversationKey: string;
-        leafEntryId?: string;
-        sessionId: string;
-      },
-      {
-        entries: Array<{
-          entry: string;
-          entryId: string;
-          firstKeptEntryId?: string;
-          parentEntryId?: string;
-          version: number;
-        }>;
-        nextSequence: number | null;
-      }
-    >;
     releaseClaim: FunctionReference<
       "mutation",
       "internal",
@@ -8552,25 +8518,6 @@ export declare const internal: {
         ownerGeneration: number;
       },
       null
-    >;
-    appendHarnessSessionEntries: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        afterSequence?: number;
-        conversationKey: string;
-        entries: Array<{
-          entry: string;
-          entryId: string;
-          firstKeptEntryId?: string;
-          parentEntryId?: string;
-          version: number;
-        }>;
-        ownerEventId: string;
-        ownerGeneration: number;
-        sessionId: string;
-      },
-      number
     >;
     appendIdleCompactionEvent: FunctionReference<
       "mutation",
@@ -8969,19 +8916,14 @@ export declare const internal: {
       "internal",
       {
         afterSequence?: number;
+        checkpointId?: Id<"_storage">;
         conversationKey: string;
-        entries?: Array<{
-          entry: string;
-          entryId: string;
-          firstKeptEntryId?: string;
-          parentEntryId?: string;
-          version: number;
-        }>;
+        entries?: any;
         harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
         ownerEventId: string;
         ownerGeneration: number;
         reservationKey?: string;
-        resumeState: any;
+        resumeState?: any;
         sessionId: string;
       },
       null
@@ -9486,6 +9428,14 @@ export declare const internal: {
           sourceEncryptionIv?: string;
           sourceEncryptionTag?: string;
           updatedAt: number;
+        } | null;
+        agentDeployment: {
+          accountId: Id<"accounts">;
+          endpointId: string;
+          projectId: Id<"projects">;
+          projectSlug: string;
+          stageId: Id<"stages">;
+          stageSlug: string;
         } | null;
       } | null
     >;
@@ -10294,47 +10244,6 @@ export declare const internal: {
       "internal",
       {},
       number
-    >;
-    recordTaskUsage: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        accountId: Id<"accounts">;
-        agentId: string;
-        cacheWriteTokens: number;
-        cachedInputTokens: number;
-        conversationKey: string;
-        durationMs: number;
-        endpointId: string;
-        finishedAt: number;
-        inputPreview?: string;
-        inputTokens: number;
-        modelId: string;
-        modelProvider: string;
-        outputTokens: number;
-        principalChain?: Array<
-          | { channel?: string; id: string; kind: "user"; name?: string }
-          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
-          | { agentId: string; kind: "agent" }
-        >;
-        reasoningTokens: number;
-        runtimeKind: string;
-        runtimeMemoryMb: number;
-        runtimeWallMs: number;
-        sandboxUsage: Array<{
-          cpuUsec: number;
-          role: "agent" | "tool";
-          toolName?: string;
-          type: string;
-        }>;
-        status: "completed" | "failed";
-        stepCount: number;
-        taskId: string;
-        toolCallCount: number;
-        totalTokens: number;
-        waiting?: boolean;
-      },
-      null
     >;
     recordTaskUsageBatch: FunctionReference<
       "mutation",

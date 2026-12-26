@@ -13,7 +13,7 @@ const { createDeadlinePolicy } =
   await import("../../apps/core/src/harness/deadline-policy.ts");
 const { createTaskTotals } =
   await import("../../apps/core/src/harness/usage-metering.ts");
-const { harnessEntryBatches, takeHarnessEntryBatch } =
+const { takeHarnessEntryBatch } =
   await import("../../packages/convex/model/harnessSessionEntries.ts");
 const { budgetLevel } =
   await import("../../packages/convex/model/planLimits.ts");
@@ -56,10 +56,7 @@ describe("agent decisions match Lean", (): void => {
     let actual: number[];
     switch (vector.kind) {
       case "take-batch": {
-        const result = await takeHarnessEntryBatch(entries(a), {
-          rows: b,
-          bytes: c,
-        });
+        const result = await takeHarnessEntryBatch(entries(a, b));
         actual = [result.batch.length, Number(result.full)];
         break;
       }
@@ -76,13 +73,6 @@ describe("agent decisions match Lean", (): void => {
         actual = [Number(policy.isWindingDown()), Number(policy.hasYielded())];
         break;
       }
-      case "batches":
-        actual = harnessEntryBatches(
-          Array.from({ length: a }, (): { entry: string } => ({
-            entry: "a",
-          })),
-        ).map((batch): number => batch.length);
-        break;
       case "level":
         actual = [["ok", "warning", "exhausted"].indexOf(budgetLevel(a))];
         break;
@@ -108,13 +98,6 @@ describe("agent decisions match Lean", (): void => {
         actual = [Number(parsed !== undefined)];
         break;
       }
-      case "batch-sizes":
-        actual = harnessEntryBatches(
-          vector.input.map((length): { entry: string } => ({
-            entry: "a".repeat(length),
-          })),
-        ).map((batch): number => batch.length);
-        break;
       case "hook": {
         const fields = [
           "system",
@@ -298,6 +281,8 @@ describe("agent decisions match Lean", (): void => {
 
 async function* entries(
   count: number,
+  length: number,
 ): AsyncGenerator<{ entry: string }, void, void> {
-  for (let index = 0; index < count; index += 1) yield { entry: "a" };
+  const entry = "a".repeat(length);
+  for (let index = 0; index < count; index += 1) yield { entry: entry };
 }

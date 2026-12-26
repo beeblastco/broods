@@ -14,12 +14,13 @@ import {
   requireHarnessProviderSettings,
   resolveAnthropicOrVercelAuthEnv,
 } from "../provider.ts";
+import type { ConfiguredHarness } from "./index.ts";
 
 export const DEEPAGENTS_HARNESS_VERSION = VERSION;
 
-export function createConfiguredDeepAgentsAdapter(
+export function createConfiguredDeepAgents(
   agentConfig: AgentConfig,
-): HarnessAgentAdapter {
+): ConfiguredHarness {
   const harness = agentConfig.harness!;
   const providerName = requireHarnessProviderName(agentConfig);
   if (providerName !== "anthropic" && providerName !== "vercel") {
@@ -29,12 +30,14 @@ export function createConfiguredDeepAgentsAdapter(
   }
   const provider = requireHarnessProviderSettings(agentConfig, providerName);
 
-  return createDeepAgents({
-    ...anthropicHarnessReasoning(agentConfig),
-    auth: resolveAnthropicOrVercelAuthEnv(providerName, provider),
-    recursionLimit: configuredMaxTurn(agentConfig),
-    startupTimeoutMs: harness.startupTimeoutMs,
-  });
+  return {
+    adapter: createDeepAgents({
+      ...anthropicHarnessReasoning(agentConfig),
+      auth: resolveAnthropicOrVercelAuthEnv(providerName, provider),
+      recursionLimit: configuredMaxTurn(agentConfig),
+      startupTimeoutMs: harness.startupTimeoutMs,
+    }),
+  };
 }
 
 export function createDeepAgentsAdapter(

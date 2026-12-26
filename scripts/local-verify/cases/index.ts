@@ -13,13 +13,16 @@ import { connections } from "./connections.ts";
 import { conversationFiles } from "./conversation-files.ts";
 import { credentialPrefixes } from "./credential-prefixes.ts";
 import { devWatch } from "./dev-watch.ts";
+import { directRunStage } from "./direct-run-stage.ts";
 import { edgeHeaders } from "./edge-headers.ts";
 import { githubRepo } from "./github-repo.ts";
 import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
+import { harnessCheckpoint } from "./harness-checkpoint.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
+import { manyAgentSync } from "./many-agent-sync.ts";
 import { stageSource } from "./stage-source.ts";
 import { applyTicket } from "./apply-ticket.ts";
 import { observabilityTicket } from "./observability-ticket.ts";
@@ -67,6 +70,7 @@ import { websocketAttachAbort } from "./websocket-attach-abort.ts";
 import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
 import { workspaceIsolation } from "./workspace-isolation.ts";
+import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
@@ -75,6 +79,7 @@ export const verifyCases: readonly VerifyCase[] = [
   websocketAttachAbort,
   websocketRuntimeKey,
   traceFetch,
+  directRunStage,
   userToken,
   queuedFollowup,
   queuedCompact,
@@ -107,6 +112,7 @@ export const verifyCases: readonly VerifyCase[] = [
   credentialPrefixes,
   scopedAccountKey,
   manifestSync,
+  manyAgentSync,
   handChanges,
   deployHistory,
   largeSkillSync,
@@ -124,6 +130,7 @@ export const verifyCases: readonly VerifyCase[] = [
   modelPrices,
   modelTimeout,
   refusedKeys,
+  harnessCheckpoint,
   mcpHeaderEnv,
   sensitiveMcp,
   traceReveal,
@@ -137,4 +144,5 @@ export const verifyCases: readonly VerifyCase[] = [
   orgSeatBilling,
   // Last: it blocks a source address on the config plane for 15 minutes.
   authFailures,
+  cliWorkspaceSandbox,
 ];

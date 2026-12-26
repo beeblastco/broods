@@ -37,6 +37,7 @@ import { coreRequest } from "./helpers/http.ts";
 
 const {
   continueAfterAsyncToolSettlement,
+  dispatchAppliedIngress,
   handleChannelRequest,
   handler,
   loadReentryTarget,
@@ -321,6 +322,7 @@ describe("streamed runs", (): void => {
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
     });
+    spyOn(storage.agentDeployments, "getByAgentId").mockResolvedValue(null);
     spyOn(storage.agents, "getById").mockResolvedValue({
       accountId: "acct_1",
       agentId: "agent_1",
@@ -535,6 +537,60 @@ describe("streamed runs", (): void => {
       { kind: "user", id: "U1", channel: "slack" },
     ]);
     expect(session.startedBy).toBeUndefined();
+  });
+
+  it("runs an envelope recovered without a stage on its agent's stage, or fails it", async (): Promise<void> => {
+    const stage = {
+      endpointId: "stage-1",
+      projectSlug: "shop",
+      stageSlug: "production",
+    };
+    const lookup = spyOn(
+      getStorage().agentDeployments,
+      "getByAgentId",
+    ).mockResolvedValue({
+      ...stage,
+      accountId: "acct_1",
+      projectId: "project_1",
+      stageId: "stage_1",
+    });
+    const recover = (): Promise<void> =>
+      dispatchAppliedIngress(
+        {
+          accountId: "acct_1",
+          agentId: "agent_1",
+          conversationKey: "acct:acct_1:agent:agent_1:api:c1",
+          publicConversationKey: "c1",
+        },
+        {
+          eventId: "acct:acct_1:agent:agent_1:queued",
+          events: [{ role: "user", content: "queued before a restart" }],
+          delivery: {
+            kind: "async",
+            publicEventId: "queued",
+            publicConversationKey: "c1",
+            statusUrl: "/v1/runs/run_queued",
+          },
+          requestedMode: "followup",
+          appliedMode: "followup",
+          appliedToEventId: "acct:acct_1:agent:agent_1:queued",
+          contributingEventIds: ["acct:acct_1:agent:agent_1:queued"],
+          ownerGeneration: 2,
+          configRef: {},
+        },
+      );
+
+    await recover();
+    await drainWorkerQueue();
+    expect(agentLoop.mock.calls[0]?.[0]).toMatchObject(stage);
+
+    settle.mockClear();
+    lookup.mockRejectedValue(new Error("no answer from storage"));
+    await expect(recover()).rejects.toThrow("no answer from storage");
+    expect(settles()).toMatchObject([
+      { status: "failed", error: "no answer from storage" },
+    ]);
+    expect(agentLoop).toHaveBeenCalledTimes(1);
   });
 
   it("starts a session message's run in the sending run's project and stage", async (): Promise<void> => {
@@ -1576,6 +1632,27 @@ describe("streamed runs", (): void => {
         );
       }
 
+      function stubCaptionedPhoto(): ConversationIngressEvent[] {
+        const caption: ConversationIngressEvent[] = [
+          { role: "user", content: "/compact" },
+        ];
+        spyOn(sessions, "ingestChannelAttachments").mockResolvedValue({
+          inbound: { accountId: "acct_1", agentId: "agent_1", bytes: 1e9 },
+          events: caption,
+          turnEvents: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "/compact" },
+                { type: "image", image: "aGk=", mediaType: "image/png" },
+              ],
+            },
+          ],
+        });
+
+        return caption;
+      }
+
       it("links an upload's bytes to the run its message starts", async (): Promise<void> => {
         const runTraceIds: (string | undefined)[] = [];
         spyOn(
@@ -1607,6 +1684,56 @@ describe("streamed runs", (): void => {
             },
             [],
           ],
+        ]);
+      });
+
+      it("links a photo captioned with a command, since the photo makes it a run", async (): Promise<void> => {
+        const caption = stubCaptionedPhoto();
+        const run = spyOn(
+          continuation,
+          "runAgentLoopUntilSubagentsIdle",
+        ).mockResolvedValue({
+          didFail: false,
+          failureText: null,
+          questions: [],
+        });
+
+        await receive({
+          ...channelMessage(1),
+          endpointId: intake.endpointId,
+          content: "/compact",
+          events: caption,
+        });
+        await drainWorkerQueue();
+        await flushUsage();
+
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(record.mock.calls[0]?.[2]).toMatchObject({
+          contributions: [{ traces: [{ traceId: intake.traceId }] }],
+        });
+      });
+
+      it("does not say a queued photo captioned with a command will run as one", async (): Promise<void> => {
+        spyOn(ingress, "acceptIngress").mockResolvedValue({
+          outcome: "queued",
+        });
+        const caption = stubCaptionedPhoto();
+        const message = {
+          ...channelMessage(1),
+          content: "/compact",
+          events: caption,
+        };
+
+        await receive(message);
+        expect(sent).toEqual([]);
+
+        spyOn(sessions, "ingestChannelAttachments").mockResolvedValue({
+          events: caption,
+          turnEvents: caption,
+        });
+        await receive(message);
+        expect(sent).toEqual([
+          "/compact queued. It runs when the current turn finishes.",
         ]);
       });
 

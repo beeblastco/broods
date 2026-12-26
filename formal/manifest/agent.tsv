@@ -6,6 +6,7 @@ apps/core/src/harness/ai-sdk-harness/adapters/index.ts	adapter	contract	Spec.Age
 apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts	adapter	contract	Spec.Agent.Contracts		External harness/provider/sandbox effects supplied through HarnessAdapter or ProviderAdapter; implementations and service internals not proved.
 apps/core/src/harness/ai-sdk-harness/adapters/pi.ts	adapter	contract	Spec.Agent.Contracts		External harness/provider/sandbox effects supplied through HarnessAdapter or ProviderAdapter; implementations and service internals not proved.
 apps/core/src/harness/ai-sdk-harness/index.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.
+apps/core/src/harness/ai-sdk-harness/prompt-images.ts	adapter	contract	Spec.Agent.Contracts		Hands each big prompt image to the Photon resizer; the resizer itself is not proved.
 apps/core/src/harness/ai-sdk-harness/provider.ts	decision	open	Spec.Agent.Model		Single-wrapper retry bound and item stripping boundary modelled; remaining: recovery predicates/transforms, provider composition/settings, stream normalization, cache behavior and exported middleware replay.
 apps/core/src/harness/ai-sdk-harness/runtime.ts	adapter	contract	Spec.Agent.Contracts		External harness/provider/sandbox effects supplied through HarnessAdapter or ProviderAdapter; implementations and service internals not proved.
 apps/core/src/harness/ai-sdk-harness/sandbox.ts	adapter	contract	Spec.Agent.Contracts		External harness/provider/sandbox effects supplied through HarnessAdapter or ProviderAdapter; implementations and service internals not proved.
@@ -14,6 +15,7 @@ apps/core/src/harness/chatgpt.ts	adapter	contract	Spec.Agent.Contracts		External
 apps/core/src/harness/compaction.ts	decision	open	Spec.Agent.Model	formal/replay/agent.test.ts	Trigger replayed; splitting kernel modelled; remaining: actual summarizeConversation split/merge/failure usage/persistence replay and prompt construction.
 apps/core/src/harness/conversation-files.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.
 apps/core/src/harness/deadline-policy.ts	decision	replayed	Spec.Agent.Model.deadline	formal/replay/agent.test.ts	deadline and withdrawYield cover the exported state machine.
+apps/core/src/harness/harness-checkpoint.ts	protocol	open			Remaining: a twin of the base64 packing and its reverse. The zstd and AES-GCM steps are external.
 apps/core/src/harness/harness.ts	decision	open	Spec.Agent.Model		Stop predicates and finite fuel modelled; remaining: full run orchestration, stream terminal/error paths, approval persistence, hook application, finalization and adapter branch.
 apps/core/src/harness/hook-dispatcher.ts	decision	open	Spec.Agent.Model		Remaining: dispatcher queue, event index, shallow merge, state propagation, sending hooks and execution wrappers.
 apps/core/src/harness/hook-runner.ts	decision	open	Spec.Agent.Model	formal/replay/agent.test.ts	Mutable-field whitelist replayed; remaining: state size/error fallback, bundle digest/cache and runner outcome model/replay.
@@ -55,7 +57,7 @@ apps/core/src/shared/sandbox.ts	adapter	contract	Spec.Agent.Contracts		External 
 apps/core/src/shared/skills.ts	decision	open			Remaining: complete function-level model and exported replay; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/shared/webhook.ts	glue	excluded			Manifest-classified wiring, formatting, constants or type declarations; no decision model claimed.
 packages/convex/model/accountHooks.ts	decision	open			Remaining: complete function-level model and exported replay; no file-level model claimed; twins are credited separately in coverage.json.
-packages/convex/model/harnessSessionEntries.ts	decision	replayed	Spec.Agent.Model	formal/replay/agent.test.ts	Pure byte/row batch decisions replayed; indexed lookup is EntryStore.find under trusted Convex contract.
+packages/convex/model/harnessSessionEntries.ts	decision	replayed	Spec.Agent.Model	formal/replay/agent.test.ts	The byte and row limits of one batch read are replayed.
 packages/convex/model/modelPricing.ts	decision	open	Spec.Agent.Model	formal/replay/agent.test.ts	Cost numerator and canonical provider modelled; remaining: model-id/date-alias lookup and absent-rates/canonical-provider replay.
 packages/convex/model/modelProviders.ts	decision	open			Remaining: complete function-level model and exported replay; no file-level model claimed; twins are credited separately in coverage.json.
 packages/convex/model/planLimits.ts	decision	open	Spec.Agent.Model	formal/replay/agent.test.ts	Budget levels replayed and caps modelled; remaining: plan constants, accountOrg contract, managed-service flag and cap replay.

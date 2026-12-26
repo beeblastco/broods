@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { createGitHubChannel } from "../src/shared/github-channel.ts";
-import { requestUrl } from "./helpers/http.ts";
+import { normalizeHeaders, requestUrl } from "./helpers/http.ts";
 
 describe("github channel adapter", () => {
   const originalFetch = globalThis.fetch;
@@ -1094,29 +1094,6 @@ function jsonResponse(status: number, body: unknown): Response {
     status: status,
     headers: { "Content-Type": "application/json" },
   });
-}
-
-function normalizeHeaders(
-  headers: RequestInit["headers"] | undefined,
-): Record<string, string> {
-  if (!headers) {
-    return {};
-  }
-
-  if (headers instanceof Headers) {
-    return Object.fromEntries(headers.entries());
-  }
-
-  if (Array.isArray(headers)) {
-    return Object.fromEntries(headers);
-  }
-
-  return Object.fromEntries(
-    Object.entries(headers).map(([key, value]) => [
-      key.toLowerCase(),
-      String(value),
-    ]),
-  );
 }
 
 function testPrivateKey(): string {

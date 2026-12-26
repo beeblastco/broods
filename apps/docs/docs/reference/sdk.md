@@ -12,6 +12,8 @@ The `broods` package ships three clients:
 | `WebSocketClient`     | `broods`         | Runtime key                 | Run and steer agents over one socket         |
 | `BroodsAccountClient` | `broods/account` | Account key or role session | Create and change config while your app runs |
 
+`broods/mcp` exports one more function, [`registerBroodsTools`](#mcp-tools-on-your-own-server). Deploying, deploy history and hand changes have no SDK client: use the [CLI](cli.md), or read deploys and hand changes over the [HTTP API](/api-reference).
+
 There is no Python SDK yet. Call the [HTTP API](http-api.md) directly.
 
 ## Install
@@ -93,7 +95,9 @@ Never call `signUserToken` in a browser: the signing secret speaks for every use
 | `accountWebhookUrl(accountId, type)`           | `string`                          | Production webhook URL for a channel type                                    |
 | `stageWebhookUrl(accountId, endpointId, type)` | `string`                          | Webhook URL pinned to one non-production stage                               |
 
-`AsyncAgentRun` has `runId`, `eventId`, `statusUrl`, `conversationKey`, `poll()` and `wait(options)`. `wait` and `waitForAsyncStatus` take `intervalMs`, default 2000, `timeoutMs`, default 180000, and `signal`, and return on `completed`, `failed`, `expired`, `awaiting_approval`, `awaiting_input` or `not_found`.
+Without generated references, `run`, `stream`, `runAsync`, `continue` and `answer` also take one object with an `agentId` in it, and `agent(name, agentId)` binds an id.
+
+`AsyncAgentRun` has `runId`, `eventId`, `statusUrl`, `conversationKey`, `poll()` and `wait(options)`. `wait` and `waitForAsyncStatus` take `intervalMs`, default 2000, `timeoutMs`, default 180000, and `signal`, and return on `completed`, `failed`, `expired`, `awaiting_approval`, `awaiting_input` or `not_found`. The API key only goes to the origin of the client's `baseUrl`: a run is polled there by its run id, and a status URL on another origin throws. When core's public URL differs from your `baseUrl`, pass the run id.
 
 ```ts
 const result = await client.run(api.agents.myAgent, { input: "Hello" });
@@ -124,6 +128,7 @@ Pass exactly one of `input` or `events`.
 | `mode`            | What to do when the conversation is busy. `steer` is the default, then `followup`, `collect`, `reject`                                                                                                                                                                                           |
 | `system`          | One-turn system message or messages, not persisted                                                                                                                                                                                                                                               |
 | `model`           | Per-run call settings such as `temperature`, `maxOutputTokens`, `reasoning`, `providerOptions`                                                                                                                                                                                                   |
+| `tools`           | Per-run tool limits: `activeTools`, `denyTools`, `needsApproval` and `requireHook`, each a list of tool names                                                                                                                                                                                    |
 | `signal`          | `AbortSignal`. On `run` and `stream`, aborting closes the stream and core fails the run when it next writes a frame, so a running tool call finishes first. On `runAsync` it cancels only the request: a run core already accepted keeps going, so pass an `eventId` and retry with the same one |
 
 Runs and `defineCron` accept `model` and `tools`. When the agent has an enforcing policy, a provider or model ID change, tool limits or any scheduled override need an `agent.invoke` allow rule that matches; a plain run is refused only by a matching deny. Keep credentials and output contracts on the agent. With a runtime or scoped key, `system`, `tools` and `model` need `allowRunOverrides: true` on the agent, or the run fails with `403 run_overrides_disabled`.
@@ -301,7 +306,8 @@ const sub = ws.subscribe(
       });
     },
     onMessage(message) {
-      if (message.type === "text-delta") process.stdout.write(message.text);
+      if (message.type === "text-delta")
+        process.stdout.write(`${message.text}`);
     },
   },
 );
@@ -330,29 +336,32 @@ const account = new BroodsAccountClient({
 
 The entry point has no dependencies and uses plain `fetch`, so it runs in Convex actions, Cloudflare Workers and other edge runtimes where the main `broods` entry cannot load.
 
-| Resource   | Methods                                                                                                                                                                           |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Account    | `getAccount`, `updateAccount`, `rotateSecret`, `deleteAccount`, `assumeRole`, `getStorageTrust`, `webhookUrl`                                                                     |
-| Agents     | `listAgents`, `createAgent`, `getAgent`, `updateAgent`, `deleteAgent`                                                                                                             |
-| Env        | `listEnvVars`, `setEnvVar`, `deleteEnvVar`                                                                                                                                        |
-| Crons      | `listCrons`, `createCron`, `getCron`, `updateCron`, `deleteCron`, `listCronRuns`                                                                                                  |
-| Workspaces | `listWorkspaces`, `createWorkspace`, `getWorkspace`, `updateWorkspace`, `deleteWorkspace`                                                                                         |
-| Files      | `listWorkspaceFiles`, `getWorkspaceFileUrl`, `uploadWorkspaceFile`, `renameWorkspaceFile`, `deleteWorkspaceFile`                                                                  |
-| Sandboxes  | `listSandboxes`, `createSandbox`, `getSandbox`, `updateSandbox`, `deleteSandbox`, `suspendSandbox`, `resumeSandbox`, `terminateSandbox`, `snapshotSandbox`, `openSandboxTerminal` |
-| MCP        | `listMcp(scope)`, `createMcp`, `uploadMcpBundle`, `getMcp`, `updateMcp`, `deleteMcp`                                                                                              |
-| Policies   | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                       |
-| Machines   | `listMachines`, `registerMachine`, `setMachineAgents`, `revokeMachine`                                                                                                            |
-| Roles      | `listRoles`, `createRole`, `getRole`, `updateRole`, `deleteRole`                                                                                                                  |
-| Audit      | `audit.list`, `audit.verify`, `audit.getSink`, `audit.setSink`, `audit.deleteSink`                                                                                                |
-| Channels   | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                   |
-| Skills     | `listSkills`, `createSkill`, `getSkill`, `uploadSkill`, `deleteSkill`                                                                                                             |
+| Resource      | Methods                                                                                                                                                                           |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Account       | `getAccount`, `updateAccount`, `rotateSecret`, `deleteAccount`, `assumeRole`, `createStageKey`, `getStorageTrust`, `webhookUrl`                                                   |
+| Agents        | `listAgents`, `createAgent`, `getAgent`, `updateAgent`, `deleteAgent`                                                                                                             |
+| Env           | `listEnvVars`, `setEnvVar`, `deleteEnvVar`                                                                                                                                        |
+| Connections   | `listConnections`, `getConnection`, `startConnection`, `connect`, `disconnect`                                                                                                    |
+| Crons         | `listCrons`, `createCron`, `getCron`, `updateCron`, `deleteCron`, `runCron`, `listCronRuns`                                                                                       |
+| Workspaces    | `listWorkspaces`, `createWorkspace`, `getWorkspace`, `updateWorkspace`, `deleteWorkspace`                                                                                         |
+| Files         | `listWorkspaceFiles`, `getWorkspaceFileUrl`, `createWorkspaceDownloadLink`, `uploadWorkspaceFile`, `renameWorkspaceFile`, `deleteWorkspaceFile`                                   |
+| Sandboxes     | `listSandboxes`, `createSandbox`, `getSandbox`, `updateSandbox`, `deleteSandbox`, `suspendSandbox`, `resumeSandbox`, `terminateSandbox`, `snapshotSandbox`, `openSandboxTerminal` |
+| MCP           | `listMcp(scope)`, `createMcp`, `uploadMcpBundle`, `getMcp`, `updateMcp`, `deleteMcp`                                                                                              |
+| Policies      | `listPolicies`, `createPolicy`, `getPolicy`, `updatePolicy`, `deletePolicy`                                                                                                       |
+| Machines      | `listMachines`, `registerMachine`, `setMachineAgents`, `revokeMachine`                                                                                                            |
+| Roles         | `listRoles`, `createRole`, `getRole`, `updateRole`, `deleteRole`                                                                                                                  |
+| Logs and runs | `readLogPage`, `readLogs`, `listRuns`, `readTrace`, `openObservabilitySession`. See [Logs and runs](#logs-and-runs)                                                               |
+| Usage         | `readUsage`, `readResourceUsage`, `readBill`. See [Usage, cost and audit](#usage-cost-and-audit)                                                                                  |
+| Audit         | `readAudit`, `audit.list`, `audit.verify`, `audit.getSink`, `audit.setSink`, `audit.deleteSink`                                                                                   |
+| Channels      | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                   |
+| Skills        | `listSkills`, `createSkill`, `getSkill`, `uploadSkill`, `deleteSkill`                                                                                                             |
 
 Behavior shared by every method:
 
-- `get*` returns `null` on 404 and `delete*` returns `false`, so upserts need no try/catch.
+- On a 404, `get*` and `update*` return `null` and `delete*` returns `false`, so upserts need no try/catch. `getAccount` and `getStorageTrust` throw instead, `deleteAccount` returns `{ deleted: false }`, and `deleteWorkspaceFile` returns how many files it deleted.
 - Other failures throw `BroodsAccountApiError`, a `BroodsApiError` (see [Errors](#errors)).
-- Updates deep-merge `config` into the stored config. A `null` value deletes a key.
-- Secrets inside configs are encrypted at rest and come back as `********`. Sending `********` back keeps the stored value.
+- Updates deep-merge `config` into the stored config. A `null` value deletes a key. A channel's `config`, a policy's `document` and a role's `policy` are replaced whole.
+- Secrets inside configs are encrypted at rest and come back as `********`. Sending `********` back keeps the stored value. `envPlaceholder("NAME")`, also exported from `broods/account`, returns the reference to an account env var.
 
 ```ts
 const existing = await account.getAgent(savedAgentId);
@@ -371,11 +380,37 @@ const session = await account.assumeRole(role.roleId, { ttlSeconds: 900 });
 const scoped = new BroodsAccountClient({ sessionToken: session.token });
 ```
 
+`createStageKey(scope, { expiresInSeconds, name })` returns a scoped key in `token`. It may start and read its own runs on one stage, for a script or MCP client that runs without you, and lasts at most a year. It needs the account key, or the login of an owner or admin. `runCron(cronId)` dispatches a saved job once, also when its timer is paused, and takes no input overrides; check the outcome with `listCronRuns`.
+
+The connection methods need the account key, or the login of an owner or admin. [`broods connect`](../guides/connections.md) runs the whole sign-in for you. `startConnection` and `connect` are its two halves, and their redirect must be a loopback address such as `http://127.0.0.1:1455/auth/callback`.
+
 See [Security](../guides/security.md) for roles and sessions, and the [API reference](/api-reference) for request and response schemas.
 
-## Log and run history pages
+## Logs and runs
 
-With a logged-in `BroodsAccountClient`, use `readLogPage(scope, { range, limit })` or `listRuns(scope, { range, limit })`. The range uses epoch milliseconds: `from` is inclusive, `to` exclusive, and the maximum width is 30 days. Each page searches at most the newest hour of that range. `listRuns` can search a shorter window in a busy stage.
+These methods only accept a `broods login` token whose user may read the stage's runs. Pass it as `sessionToken`; the CLI stores it in `~/.broods/config.json`. An account key or role session gets a `403`. They read over a WebSocket and need Node or Bun, not an edge runtime. `scope` is `{ project, stage }`.
+
+| Method                                     | Returns                                 | What it does                                                                                                   |
+| ------------------------------------------ | --------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `readLogPage(scope, options)`              | `{ logs, range, nextTo?, incomplete? }` | One page of log lines. `range` is required; also `level`, `limit` and `sandboxId`                              |
+| `readLogs(scope, options)`                 | `LogLine[]`                             | The newest lines, with the same options and `range` optional. Throws when the read fails                       |
+| `listRuns(scope, options)`                 | `{ runs, nextTo?, incomplete? }`        | Runs, newest first, with status, duration, tokens and trace id. Takes `range`, `limit`, `agentId` and `status` |
+| `readTrace(scope, traceId, { reveal })`    | `TraceStep[]`                           | One run's model steps and tool calls in order                                                                  |
+| `openObservabilitySession(project, stage)` | Base URL, credential and scope          | The short-lived read-only ticket the methods above open for themselves                                         |
+
+`level` defaults to `INFO`. `limit` defaults to 50 log lines or 20 runs. `reveal: true` opens the content of [sensitive tools](../guides/observability.md#sensitive-tools) when the login may see it, and writes an audit row per step.
+
+```ts
+const { runs } = await account.listRuns(scope, { status: "error", limit: 5 });
+for (const run of runs) {
+  const steps = await account.readTrace(scope, run.traceId);
+  console.log(run.error, steps.at(-1)?.name);
+}
+```
+
+### Paging through history
+
+Pass a `range` to `readLogPage` or `listRuns` to read history in pages. The range uses epoch milliseconds: `from` is inclusive, `to` exclusive, and the maximum width is 30 days. Each page searches at most the newest hour of that range. `listRuns` can search a shorter window in a busy stage.
 
 ```ts
 const to = Date.now();
@@ -392,8 +427,54 @@ if (page.nextTo !== undefined) {
 }
 ```
 
-`nextTo` means more of the requested range remains to be searched, even when the page has no matching rows. Keep the original `from` and pass `nextTo` as the next `to`. Do not advance after `incomplete`; retry the same range. `readLogPage` accepts `level` and `sandboxId`; `listRuns` accepts `agentId` and `status`. Status filters apply to the fetched page, so a filtered page can contain fewer than `limit` runs.
+`nextTo` means more of the requested range remains to be searched, even when the page has no matching rows. Keep the original `from` and pass `nextTo` as the next `to`. Do not advance after `incomplete`; retry the same range. Status filters apply to the fetched page, so a filtered page can contain fewer than `limit` runs.
 
-The MCP tools `read-logs` and `list-runs` use these bounded pages, default to the last hour, and return the requested `range` plus `nextTo` when available. Pass `from` and `to` to query older history. The array-returning `readLogs` and unbounded `listRuns` remain available for existing SDK callers.
+The MCP tools `read-logs` and `list-runs` use these bounded pages, default to the last hour, and return the requested `range` plus `nextTo` when available. Pass `from` and `to` to query older history.
 
-Use `account.runCron(cronId)` to dispatch a saved recurring job once, including a paused timer. It takes no input overrides. Use `listCronRuns` to check completion.
+## Usage, cost and audit
+
+These take the account key, a `broods login` token, or a role session whose role is not pinned to a stage and allows `account:read`, or `audit:read` for `readAudit`.
+
+| Method                                | Returns                        | What it does                                                                                                           |
+| ------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `readUsage(scope, range)`             | `StageUsage \| null`           | Tokens, invocations, model calls, run time and sandbox CPU. `range` is `1h`, `3h`, `1d`, `7d` (default), `30d` or `1y` |
+| `readResourceUsage(project, options)` | `ResourceUsage \| null`        | Sandbox and hosted MCP hours, storage and traffic per UTC day, one row per agent and service                           |
+| `readBill(scope)`                     | `StageBill \| null`            | This month's plan price, model cost so far and forecast, and how close each plan limit is                              |
+| `readAudit(options)`                  | `{ scanned, matched, events }` | The newest 500 audit events, newest first, filtered by `action` and `agentId`. `limit` defaults to 30                  |
+
+- The first three return `null` when the project or deployed stage does not exist.
+- `readResourceUsage` covers the last 30 days. Set `from` and `to` to UTC days such as `2026-01-31` for another range, at most 366 days long. `resource`, `agent` and `service` filter the rows.
+- `readAudit` leaves out the hash chain. To export or check the whole log, page with `audit.list` and `audit.verify`.
+
+```ts
+const usage = await account.readUsage(scope, "30d");
+const bill = await account.readBill(scope);
+console.log(usage?.totals.totalTokens, bill?.modelCost.forecastUsd);
+
+const resources = await account.readResourceUsage(scope.project, {
+  from: "2026-01-01",
+  to: "2026-01-31",
+  resource: "sandbox",
+});
+for (const row of resources?.rows ?? []) {
+  console.log(row.agent?.name, row.service?.name, row.totals.sandboxHours);
+}
+```
+
+## MCP tools on your own server
+
+`registerBroodsTools(server, client, scope, login)` from `broods/mcp` adds the config, usage, log and run tools of [`broods mcp`](cli.md) to an MCP server you run. It needs `@modelcontextprotocol/server` in your project. The tools act with the client's credential, so give it a role session with only the rights they need.
+
+```ts
+import { McpServer } from "@modelcontextprotocol/server";
+import { BroodsAccountClient } from "broods/account";
+import { registerBroodsTools } from "broods/mcp";
+
+const server = new McpServer({ name: "my-tools", version: "1.0.0" });
+registerBroodsTools(server, new BroodsAccountClient(), {
+  project: "my-app",
+  stage: "development",
+});
+```
+
+`scope` is the project and stage a tool uses when a call names none. `login` is a second client, on a `broods login` token, for the log, run and trace tools; it defaults to `client`.

@@ -18,6 +18,7 @@ import { CanvasDropPreview } from "@/app/components/canvas/CanvasDropPreview";
 import { CanvasNoticeStrip } from "@/app/components/canvas/CanvasNotice";
 import {
   CanvasFramesProvider,
+  type AgentRuns,
   type CanvasFramesValue,
 } from "@/app/components/canvas/CanvasFramesContext";
 import {
@@ -85,6 +86,7 @@ import {
   analyzeCanvasInfra,
   type CanvasInfraAnalysis,
 } from "@/app/lib/canvasRuntimeRefs";
+import type { StageDeploy } from "@/app/lib/deploys";
 import type { MachineConnection } from "@/app/lib/machineConnection";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import {
@@ -215,10 +217,32 @@ const FRAME_EDGES: Edge[] = [
   },
 ];
 
+const FRAME_DEPLOY: StageDeploy = {
+  id: "deploy" as Id<"stageDeploys">,
+  by: "GitHub Actions",
+  changes: [],
+  createdAt: FIXTURE_NOW,
+  number: 1,
+  origin: "github",
+  status: "live",
+};
+
+// Runs that failed, and runs that all worked.
+const FRAME_RUNS: Record<string, AgentRuns> = {
+  reviewer: {
+    hours: [{ start: 0, completed: 5, failed: 0 }],
+    lastFinishedAt: FIXTURE_NOW,
+  },
+  support: {
+    hours: [{ start: 0, completed: 38, failed: 3 }],
+    lastFinishedAt: FIXTURE_NOW,
+  },
+};
+
 const FRAME_NODE_TYPES = {
   ...CANVAS_NODE_TYPES,
   agent: (props: NodeProps): React.JSX.Element =>
-    props.id === "support" ? (
+    props.id in FRAME_RUNS ? (
       <BaseNode
         id={props.id}
         nodeType="agent"
@@ -226,7 +250,8 @@ const FRAME_NODE_TYPES = {
         icon={null}
         agentReadiness="ready"
         subtitle="claude-haiku-5-5"
-        runs={{ hours: [], since: 0, lastFinishedAt: null }}
+        featureRows={[{ key: "voice", label: "OpenAI" }]}
+        runs={FRAME_RUNS[props.id]}
         showSideHandles
       />
     ) : (
@@ -803,6 +828,7 @@ export function UiGallery(): React.JSX.Element {
         {onboardingOpen && (
           <OnboardingDialog
             secret="fixture-account-secret-not-a-real-credential"
+            selfHosted
             onDone={() => setOnboardingOpen(false)}
           />
         )}
@@ -1125,6 +1151,12 @@ function CanvasFramesFixture({
       agentBadges: {},
       canWrite: true,
       expandedMemberId: expandedMemberId,
+      lastDeployOf: (kind, name) =>
+        ["agent support", "agent coder", "mcp search"].includes(
+          `${kind} ${name}`,
+        )
+          ? FRAME_DEPLOY
+          : undefined,
       machineConnections: [
         fixtureConnection("laptop-mac", Date.now(), undefined),
         fixtureConnection("office-mac", Date.now() - 3_600_000, Date.now()),

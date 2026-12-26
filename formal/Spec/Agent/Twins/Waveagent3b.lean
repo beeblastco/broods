@@ -136,10 +136,6 @@ def safeStringify (call : Json) : Prog Json := do
   if isUndef value then return undef
   return toJson (Twin.jsonStringify 128 value)
 
-/-- `harnessEntryBytes` -/
-def harnessEntryBytes (call : Json) : Prog Json :=
-  Prog.effect "getConvexSize" [Twin.callArg call 0]
-
 private def latestCompactionThen (call : Json) (offset : Nat) : Prog Json := do
   let entries := Twin.callArg call 0
   let index ← Prog.effect "findLatestCompactionSummaryIndex" [entries]
@@ -1310,7 +1306,6 @@ def twins : List Spec.Twin :=
   , plain (stored "Session.toolResultIdsOf") toolResultIdsOf
   , plain (stored "sanitizeAssistantMessage") sanitizeAssistantMessage
   , plain "apps/core/src/harness/hook-runner.ts#safeStringify" safeStringify
-  , plain "packages/convex/model/harnessSessionEntries.ts#harnessEntryBytes" harnessEntryBytes
   , plain (stored "entriesSinceLatestCompactionSummary") (latestCompactionThen · 0)
   , plain (stored "projectActiveConversationEntries") (latestCompactionThen · 1)
   , plain (stored "toStoredConversationEvent") toStoredConversationEvent
@@ -1323,7 +1318,6 @@ def twins : List Spec.Twin :=
       (fun call => pure (toJson (!(items (resolvedList call "workspaces")).isEmpty)))
   , plain (stored "Session.writeFenced") writeFenced
   , plain (stored "Session.flushPendingStoredEvents") flushPendingStoredEvents
-  , voidTwin (stored "Session.appendHarnessSessionEntries")
   , plain (stored "Session.recordToolResultRead") recordToolResultRead
   , plain (stored "Session.confirmOwner") confirmOwner
   , plain (coord "attachHooks") attachHooks

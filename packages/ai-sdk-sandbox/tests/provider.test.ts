@@ -18,6 +18,7 @@ import {
   createBroodsSandbox,
   type BroodsSandboxDriver,
   type BroodsSandboxDriverSession,
+  type BroodsSandboxSpawnOptions,
   type BroodsSandboxWriteFileOptions,
 } from "../src/index.ts";
 
@@ -501,29 +502,67 @@ describe("BroodsSandboxProvider", () => {
     }
   });
 
-  test("refuses a writable stdin before starting the command", async () => {
-    let spawned = 0;
-    const provider = createBroodsSandbox({
+  test("gives a harness-v2 process its stdin, stable id and real credential", async () => {
+    const spawned: BroodsSandboxSpawnOptions[] = [];
+    const sandbox = await createBroodsSandbox({
       driver: {
         createSession: async () => ({
           session: fakeSession({
-            spawnCommand: async function () {
-              spawned += 1;
+            spawnCommand: async function (options) {
+              spawned.push(options);
 
-              return fakeProcess();
+              return { ...fakeProcess(), stdin: new WritableStream() };
             },
           }),
           isFirstCreate: true,
         }),
       },
-    });
-    const sandbox = await provider.createSession();
+      harnessV2: { sandboxId: "reservation-1" },
+    }).createSession();
 
-    await expect(
-      sandbox.spawn({ command: "cat", stdin: true }),
-    ).rejects.toBeInstanceOf(HarnessCapabilityUnsupportedError);
-    await sandbox.spawn({ command: "cat", stdin: false });
-    expect(spawned).toBe(1);
+    await sandbox.addRequestTransformations!([
+      {
+        match: {
+          host: "api.example.test",
+          headers: [
+            {
+              key: { exact: "Authorization" },
+              value: { exact: "Bearer placeholder" },
+            },
+          ],
+        },
+        transform: { headers: { Authorization: "Bearer real-key" } },
+      },
+    ]);
+    const process = await sandbox.restricted().spawn({
+      command: "agent",
+      env: { API_KEY: "placeholder", MODE: "chat" },
+      stdin: true,
+    });
+
+    expect(sandbox.id).toBe("reservation-1");
+    expect(process.stdin).toBeInstanceOf(WritableStream);
+    expect(spawned).toEqual([
+      {
+        command: "agent",
+        env: { API_KEY: "real-key", MODE: "chat" },
+        stdin: true,
+      },
+    ]);
+  });
+
+  test("offers a harness-v1 adapter no credential brokering", async () => {
+    const sandbox = await createBroodsSandbox({
+      driver: {
+        createSession: async () => ({
+          session: fakeSession(),
+          isFirstCreate: true,
+        }),
+      },
+    }).createSession();
+
+    expect(sandbox.addRequestTransformations).toBeUndefined();
+    expect(sandbox.id).toBe("sandbox-1");
   });
 });
 

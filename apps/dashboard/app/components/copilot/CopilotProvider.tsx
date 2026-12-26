@@ -2,6 +2,7 @@
 
 import { useShortcutRegistry } from "@/app/components/ShortcutProvider";
 import { useDashboardIndex } from "@/app/hooks/useDashboardIndex";
+import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
 import { useStage } from "@/app/hooks/useStage";
 import type { DockFacts, DockSession } from "@/app/lib/agentDock";
@@ -10,6 +11,7 @@ import type { DockAnswer, DockTracePart } from "@/app/lib/dockTrace";
 import {
   actionTier,
   changeKey,
+  changesCanvas,
   dockProposals,
   openProposal,
   proposedNodes,
@@ -25,7 +27,7 @@ import {
 } from "@/app/lib/copilotActions";
 import type { CopilotContext } from "@/app/lib/copilotIntent";
 import { navHref } from "@/app/lib/navigation";
-import { requestCanvasAction } from "@/app/lib/canvasActions";
+import { canvasRefusal, requestCanvasAction } from "@/app/lib/canvasActions";
 import { toErrorMessage } from "@/app/lib/errors";
 import type { SearchItem } from "@/app/lib/paletteSearch";
 import { STREAM_COMMIT_MS } from "@/app/lib/perfReport";
@@ -130,12 +132,13 @@ export function CopilotProvider({
   const { stageArgs, stageId } = useStage();
   const router = useRouter();
   const registry = useShortcutRegistry();
+  const { role } = useOrgRole();
 
   // Most visits open neither the palette nor the dock, so the index subscribes once wanted.
   const [indexAwake, wakeIndex] = useReducer(() => true, false);
   const indexedProject = indexAwake ? projectId : null;
 
-  const items = useDashboardIndex(indexedProject);
+  const items = useDashboardIndex(projectId, indexAwake);
   const crons = useQuery(
     api.agent.crons.listForProject,
     indexedProject ? { projectId: indexedProject } : "skip",
@@ -282,6 +285,8 @@ export function CopilotProvider({
   // Answers whether the step took effect; throws the reason a write was refused.
   const perform = useCallback(
     async (action: CopilotAction): Promise<boolean> => {
+      const refusal = changesCanvas(action) ? canvasRefusal(role, false) : null;
+      if (refusal) throw new Error(refusal);
       switch (action.type) {
         case "navigate":
           router.push(action.href);
@@ -295,6 +300,9 @@ export function CopilotProvider({
 
           return true;
         case "command":
+          if (changesCanvas(action)) {
+            await requestCanvasAction({ kind: "checkWrite" });
+          }
           if (!registry.activeIds.has(action.commandId)) {
             note("Open the Architecture canvas first.");
 
@@ -348,7 +356,7 @@ export function CopilotProvider({
           return false;
       }
     },
-    [note, projectId, registry, router, setEnvVar, stageId, updateCron],
+    [note, projectId, registry, role, router, setEnvVar, stageId, updateCron],
   );
 
   // A refusal of a step that runs on its own is noted in the thread.

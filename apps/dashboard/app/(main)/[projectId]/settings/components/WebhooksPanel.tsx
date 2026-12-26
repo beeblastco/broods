@@ -12,11 +12,11 @@ import {
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
 import { EmptyState, PageLink } from "@/app/components/EmptyState";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SecretInput } from "@/app/components/SecretInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
-import { DocsLink } from "@/app/components/DocsLink";
 import { ListTitle } from "@/app/components/ListTitle";
 import { Toolbar } from "@/app/components/Toolbar";
 import { Badge } from "@/app/components/ui/badge";
@@ -198,9 +198,9 @@ export function WebhooksPanel({
       <ListTitle
         title="Webhooks"
         description={
-          <DocsLink href="https://docs.broods.app/guides/webhooks">
+          <ExternalLink href="https://docs.broods.app/guides/webhooks">
             Docs
-          </DocsLink>
+          </ExternalLink>
         }
       />
       <div className="overflow-x-auto">

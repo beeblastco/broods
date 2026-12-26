@@ -1,4 +1,5 @@
 import type { HarnessV1AuthenticationEnvironment } from "@ai-sdk/harness";
+import type { HarnessAgentAuthenticationConfig } from "@ai-sdk/harness/agent";
 import type {
   AgentConfig,
   AgentProviderSettings,
@@ -87,6 +88,16 @@ export function requireHarnessProviderSettings(
   }
 
   return settings;
+}
+
+/** A harness-v2 `auth` setting. Without its `env` the harness would read core's own keys. */
+export function harnessAuth(
+  provider: string,
+  env: HarnessV1AuthenticationEnvironment,
+): HarnessAgentAuthenticationConfig {
+  return provider === "vercel"
+    ? { mode: "ai-gateway", env: env }
+    : { mode: "direct", provider: provider, env: env };
 }
 
 // Adapters pass an isolated env that replaces the host env, so no core credential leaks in.

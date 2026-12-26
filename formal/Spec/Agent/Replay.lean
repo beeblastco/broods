@@ -45,8 +45,6 @@ def vectors : List Json := Id.run do
     out := out ++ [row "usage" [n] [s.usage.input,s.usage.total,s.writes,s.steps]]
   let z := meter (meter {} (.step 0 { input := 5, total := 5 } 3)) (.finish {} 1)
   out := out ++ [row "usage-zero" [] [z.usage.input,z.usage.total,z.writes,z.steps]]
-  for n in [0,1,99,100,101,201] do
-    out := out ++ [row "batches" [n] ((entryBatches (List.replicate n 3)).map List.length)]
   for pct in [0,79,80,99,100,101] do
     out := out ++ [row "level" [pct] [budgetLevel pct]]
   let keys := ["subagent:x:completed", "async-tool:x:y:failed", "subagent:x:awaiting_input",
@@ -62,17 +60,15 @@ def vectors : List Json := Id.run do
     let kept := hookResult event (fields.map (fun f => (f,1)))
     out := out ++ [Json.mkObj [("kind", toJson "hook"), ("input", toJson ([] : List Nat)),
       ("key", toJson event), ("output", toJson (fields.map (fun f => if kept.any (fun p => p.1 == f) then 1 else 0)))]]
-  for n in List.range 7 do
-    for rows in List.range 4 do
-      for bytes in [0,2,3,5,6] do
-        let batch := takeEntryBatch (List.replicate n 3) rows bytes
-        out := out ++ [row "take-batch" [n,rows,bytes] [batch.1.length, if batch.2 then 1 else 0]]
+  -- Convex counts a string as its length plus two bytes.
+  for (n, length) in [(0,1), (1,1), (99,1), (100,1), (101,1), (2,2097149), (2,2097150),
+      (3,2097150), (1,4194301), (1,4194302), (2,4194302), (4,1398099), (5,1048574)] do
+    let batch := takeEntryBatch (List.replicate n (length + 2))
+    out := out ++ [row "take-batch" [n,length] [batch.1.length, if batch.2 then 1 else 0]]
   for flags in [0,1,2] do
     let state : Deadline := ⟨flags%2 == 1, flags/2 == 1⟩
     let withdrawn := withdrawYield state
     out := out ++ [row "withdraw" [flags] [if withdrawn.winding then 1 else 0, if withdrawn.yielded then 1 else 0]]
-  for lengths in [[4194302,1], [4194300,0], [4194301,0], [4194305], [0,0]] do
-    out := out ++ [row "batch-sizes" lengths ((entryBatches (lengths.map (fun n => n+2))).map List.length)]
   return out
 
 def run (_args : List String) : IO Unit := do

@@ -542,37 +542,6 @@ private def harnessDispose (call : Json) : Prog Json := do
   let _ ← Prog.effect "destroyHarnessSession" [Twin.moduleValue call "harnessSession"]
   return Twin.undefinedJson
 
-/-- `appendMany` of `createPiSessionStorage`: each entry is fitted, then all are appended at once. -/
-private def piAppendMany (call : Json) : Prog Json := do
-  let entries := array (field (Twin.callArg call 0) "entries")
-  let mut rows : List Json := []
-  for entry in entries do
-    let data := field entry "data"
-    let fitted ← Prog.effect "fitPiEntry" [data]
-    rows := rows ++ [obj
-      [("entryId", field entry "entryId"), ("parentEntryId", field entry "parentEntryId"),
-       ("version", field entry "version"), ("entry", fitted),
-       ("firstKeptEntryId",
-         if field data "type" == toJson "compaction" then field data "firstKeptEntryId"
-         else Twin.undefinedJson)]]
-  let _ ← Prog.effect "session.appendHarnessSessionEntries" [Json.arr rows.toArray]
-  return Twin.undefinedJson
-
-/-- `read` of `createPiSessionStorage`: each stored row's entry is parsed back. -/
-private def piRead (call : Json) : Prog Json := do
-  let input := Twin.callArg call 0
-  let rows ← Prog.effect "session.readHarnessSessionEntries"
-    [field input "sessionId", field input "leafId"]
-  let mut entries : List Json := []
-  for row in array rows do
-    match Json.parse (text (field row "entry")) with
-    | .ok data =>
-      entries := entries ++ [obj
-        [("entryId", field row "entryId"), ("parentEntryId", field row "parentEntryId"),
-         ("version", field row "version"), ("data", data)]]
-    | .error _ => return ← Prog.throwError "SyntaxError" "stored entry is not JSON"
-  return Json.arr entries.toArray
-
 /-! ### harness.ts: `runAgentLoop` -/
 
 private def harnessLoopFile : String := "apps/core/src/harness/harness.ts"
@@ -663,8 +632,10 @@ private def harnessStepStart (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   Prog.drain (fun _ _ => pure ()) 8
   let _ ← Prog.effect "streamOptions.onStepStart" [event]
+  let turn := Twin.moduleValue call "harnessTurn"
   match ← Prog.attempt "steerHarnessTurn"
-      [Twin.moduleValue call "session", Twin.moduleValue call "activeHarnessSession",
+      [Twin.moduleValue call "session", field (field turn "runtime") "agent",
+       field turn "nativeSession",
        field (field (Twin.moduleValue call "agentConfig") "harness") "type",
        Twin.moduleValue call "hooks"] with
   | .threw error _ =>
@@ -794,8 +765,6 @@ def twins : List Spec.Twin :=
   , Twin.traced s!"{providerFile}#modelProviderFactories/ollama" ollamaFactory
   , Twin.traced s!"{harnessFile}/session.ts#startHarnessLeaseMonitor/stop" leaseMonitorStop
   , Twin.traced s!"{harnessFile}/session.ts#prepareHarnessTurn/dispose" harnessDispose
-  , Twin.traced s!"{harnessFile}/adapters/pi.ts#createPiSessionStorage/appendMany" piAppendMany
-  , Twin.traced s!"{harnessFile}/adapters/pi.ts#createPiSessionStorage/read" piRead
   , Twin.traced s!"{harnessLoopFile}#runAgentLoop/traceAttribute" traceAttribute
   , Twin.traced s!"{harnessLoopFile}#runAgentLoop/onChunk" onChunk
   , Twin.traced s!"{harnessLoopFile}#runAgentLoop/arg2" watchModelStreamError

@@ -20,7 +20,7 @@ export interface ForwardTarget {
   webhookUrl: string;
 }
 
-/** Never throws. Posts the event to every agent webhook this bot token serves. */
+/** Never throws. Posts the event once to every webhook this bot token serves. */
 export async function forwardMessageCreate(
   data: MessageCreate,
   thread: ForwardedThread | null,
@@ -31,18 +31,23 @@ export async function forwardMessageCreate(
     type: "GATEWAY_MESSAGE_CREATE",
     data: thread ? { ...data, thread: thread } : data,
   });
-  const token = discordForwarderToken(botToken);
+  // Core picks the agent, never the URL, so a second POST to one URL is only a duplicate.
+  const urls = targets.map((target): string => target.webhookUrl);
+  const unique = targets.filter(
+    (target, index): boolean => urls.indexOf(target.webhookUrl) === index,
+  );
 
   await Promise.all(
-    targets.map((target): Promise<void> => post(target, body, token)),
+    unique.map((target): Promise<void> => post(target, body, botToken)),
   );
 }
 
 async function post(
   target: ForwardTarget,
   body: string,
-  token: string,
+  botToken: string,
 ): Promise<void> {
+  const token = discordForwarderToken(botToken);
   let retryAfterMs = Number.NaN;
   for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
     if (attempt > 1) {
@@ -77,7 +82,7 @@ async function post(
           agentName: target.agentName,
           attempts: attempt,
           status: response.status,
-          tokenHint: tokenHint(token),
+          tokenHint: tokenHint(botToken),
         });
 
         return;
@@ -92,7 +97,7 @@ async function post(
           agentName: target.agentName,
           attempts: attempt,
           error: error instanceof Error ? error.message : String(error),
-          tokenHint: tokenHint(token),
+          tokenHint: tokenHint(botToken),
         });
       }
     }

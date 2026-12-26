@@ -1743,8 +1743,10 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
   if (!event.accountId || !event.agentId) {
     throw new Error("Channel ingress requires account and agent scope");
   }
-  const command = queuedCommand(event.events, event.channelName);
-  if (!command && (await settleChannelQuestion(event, event.accountId))) {
+  if (
+    !queuedCommand(event.events, event.channelName) &&
+    (await settleChannelQuestion(event, event.accountId))
+  ) {
     return;
   }
   const requestedMode =
@@ -1795,6 +1797,8 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       eventId: event.eventId,
     },
   );
+  // Read with its files: a photo captioned `/compact` runs as an ordinary message.
+  const command = queuedCommand(ingested.turnEvents, event.channelName);
   // Without a deployment the scope is the webhook receiver's, shared by its whole batch.
   const intakeTraceId = event.endpointId
     ? getObservabilityContext()?.traceId
@@ -1826,7 +1830,7 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
     // Only an owner's turn takes this trace id; a queued or steered message must link to none.
     recordInboundBytes(
       ingested.inbound,
-      admission?.outcome === "owner" && !command && intakeTraceId !== undefined,
+      admission?.outcome === "owner" && intakeTraceId !== undefined && !command,
     );
   }
   const scope: IngressDispatchScope = {
@@ -2667,12 +2671,27 @@ export async function dispatchAppliedIngress(
   };
   let pendingResultCreated = false;
   try {
-    event.agentConfig = await loadAppliedIngressConfig({
-      accountId: base.accountId,
-      agentId: base.agentId,
-      conversationKey: event.conversationKey,
-      configRef: next.configRef,
-    });
+    // A run recovered after a restart brings no stage, so its agent's deployment names it.
+    const [deployment, agentConfig] = await Promise.all([
+      base.endpointId
+        ? undefined
+        : getStorage().agentDeployments.getByAgentId?.(
+            base.accountId,
+            base.agentId,
+          ),
+      loadAppliedIngressConfig({
+        accountId: base.accountId,
+        agentId: base.agentId,
+        conversationKey: event.conversationKey,
+        configRef: next.configRef,
+      }),
+    ]);
+    event.agentConfig = agentConfig;
+    if (deployment) {
+      event.endpointId = deployment.endpointId;
+      event.projectSlug = deployment.projectSlug;
+      event.stageSlug = deployment.stageSlug;
+    }
     if (delivery.kind === "websocket") {
       await invokeNatsWorker(event);
     } else {

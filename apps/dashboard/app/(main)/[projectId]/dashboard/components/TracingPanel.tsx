@@ -59,7 +59,7 @@ import { cn } from "@/app/lib/utils";
 import { CopyTextButton } from "@/app/components/CopyButton";
 import { agentDebugPrompt } from "@/app/lib/agentDebugPrompt";
 import {
-  ArrowUpRight,
+  ArrowRight,
   Brain,
   ChevronRight,
   ChevronsLeft,
@@ -111,12 +111,14 @@ import { LoadMore } from "@/app/components/LoadMore";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { useRemembered } from "@/app/hooks/useRemembered";
+import { useStreamerMode } from "@/app/hooks/useStreamerMode";
 import { toErrorMessage } from "@/app/lib/errors";
 import { observeResize } from "@/app/lib/observeResize";
 import { fadeBelow } from "@/app/lib/fadeBelow";
 import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
 import { RevealValue } from "@/app/components/RevealValue";
 import {
+  SEALED_EMPTY_CHARS,
   SEALED_ERROR,
   SEALED_SUFFIX,
   type TraceRevealResponse,
@@ -147,6 +149,8 @@ const PAGE_SIZE = 50;
 const WIDE_PANE_PX = 768;
 // Core answers a continue with a 202 at once; past this the request is treated as lost.
 const CONTINUE_TIMEOUT_MS = 30_000;
+// A reveal left unanswered this long counts as failed, so opening the step again retries it.
+const REVEAL_TIMEOUT_MS = 30_000;
 // Core exports spans in 5 s batches, so Tempo may not hold a run that just ended.
 const TASK_RETRY_MS = 10_000;
 
@@ -183,6 +187,7 @@ const STATUS_TONE: Record<SpanStatus, StatusTone> = {
 
 // Not a core span: the dashboard adds it for the gap between a paused run and the next one.
 const WAIT_SPAN_NAME = "task.wait";
+const WAIT_SPAN_SUFFIX = ":wait";
 
 const WAITING_ON_LABEL: Record<TaskWaitingOn, string> = {
   question: "needs input · question",
@@ -323,17 +328,24 @@ const SHOWN_KEYS: ReadonlySet<string> = new Set([
   "wait.open",
 ]);
 
+// The opened copy of a span, kept so an unchanged span stays the same object.
+const OPENED_SPAN = new WeakMap<
+  ObservabilitySpanRow,
+  { opened: ReadonlyMap<string, string>; shown: ObservabilitySpanRow }
+>();
+const NOTHING_OPENED: ReadonlyMap<string, string> = new Map();
+const SEALED_SPAN = new WeakMap<ObservabilitySpanRow, ObservabilitySpanRow>();
 const SPAN_SEARCH_TEXT = new WeakMap<ObservabilitySpanRow, string>();
 
 // Hues checked for protan/deutan separation on both themes, error red included;
 // the shades per theme live in the --span-* tokens in globals.css.
 const KIND_BAR: Record<ObservabilitySpanRow["kind"], string> = {
-  task: "bg-span-task/70",
-  cron: "bg-span-cron/70",
-  subtask: "bg-span-subtask/70",
-  "model.step": "bg-span-model/70",
-  "tool.call": "bg-span-tool/70",
-  phase: "bg-span-phase/70",
+  task: "bg-span-task/70 dark:bg-span-task",
+  cron: "bg-span-cron/70 dark:bg-span-cron",
+  subtask: "bg-span-subtask/70 dark:bg-span-subtask",
+  "model.step": "bg-span-model/70 dark:bg-span-model",
+  "tool.call": "bg-span-tool/70 dark:bg-span-tool",
+  phase: "bg-span-phase/70 dark:bg-span-phase",
 };
 
 const TOOL_ICONS: ReadonlyArray<{ icon: LucideIcon; test: RegExp }> = [
@@ -450,13 +462,15 @@ const QUERY_MATCHERS: Record<
         (span.conversationKey ?? "").toLowerCase().includes(value),
     ),
   error: (group, value) =>
-    allSpans(group).some(
-      (span) =>
-        span.error !== undefined &&
-        (RATE_LIMIT.test(value)
-          ? RATE_LIMIT.test(span.error)
-          : span.error.toLowerCase().includes(value)),
-    ),
+    allSpans(group)
+      .flatMap((span) => [span.error, recordedSpan(span).error])
+      .some(
+        (error) =>
+          error !== undefined &&
+          (RATE_LIMIT.test(value)
+            ? RATE_LIMIT.test(error)
+            : error.toLowerCase().includes(value)),
+      ),
   // A run that lost its end span is drawn as ended, so it is under no status.
   status: (group, value, now) =>
     STATUS_ALIASES[value] === group.status && groupTone(group, now) !== "ended",
@@ -552,6 +566,7 @@ interface WaterfallView {
   live: boolean;
   onFocusTrace: (traceId: string) => void;
   onSelect: (key: string) => void;
+  reveal: (span: ObservabilitySpanRow) => void;
   selectedKey: string | null;
   toggle: (key: string) => void;
   toggled: Set<string>;
@@ -580,6 +595,13 @@ interface TaskListPaneProps {
   emptyMessage: string;
   end: ReturnType<typeof historyEnd>;
   onLoadMore: () => void;
+}
+
+interface SealedField {
+  // Names the content by its hash: core seals the same text to a new value each time.
+  id: string;
+  key: string;
+  sealed: string;
 }
 
 export interface TaskCost {
@@ -710,16 +732,59 @@ export function TracingPanel({
   );
   // A task: link names one run, often one that ended after the list loaded.
   const taskSearch = query.fields.some(({ field }) => field === "task");
-  const listed = useMemo(
-    () => (taskSearch ? mergeBackfill(entries, pending) : entries),
-    [taskSearch, entries, pending],
+  const [streaming] = useStreamerMode();
+  // Text by SealedField id.
+  const [opened, setOpened] = useState(NOTHING_OPENED);
+  const listed = useMemo(() => {
+    const spans = taskSearch ? mergeBackfill(entries, pending) : entries;
+
+    const texts = streaming || !canReveal ? NOTHING_OPENED : opened;
+
+    return spans.map((span) => withOpenedText(span, texts));
+  }, [taskSearch, entries, pending, streaming, canReveal, opened]);
+  const askedRef = useRef(new Map<string, "asked" | "failed">());
+  // Each call is one audit row, so only what the viewer opens is asked for, once. A failed call
+  // is asked again only when the viewer opens the span again (`retry`), never by a live update.
+  const reveal = useCallback(
+    (span: ObservabilitySpanRow, retry = true): void => {
+      if (streaming || !canReveal || !revealKey) return;
+      const asked = askedRef.current;
+      const fields = sealedFields(span).filter(({ id }) =>
+        retry ? asked.get(id) !== "asked" : !asked.has(id),
+      );
+      if (fields.length === 0) return;
+      for (const { id } of fields) asked.set(id, "asked");
+      void revealTexts(
+        span,
+        Object.fromEntries(fields.map(({ key, sealed }) => [key, sealed])),
+        revealKey,
+      )
+        .catch(() => null)
+        .then((texts) => {
+          if (!texts) {
+            for (const { id } of fields) asked.set(id, "failed");
+
+            return;
+          }
+          setOpened((current) => {
+            const next = new Map(current);
+            for (const { id, key } of fields) {
+              const text = texts[key];
+              if (typeof text === "string") next.set(id, text);
+            }
+
+            return next;
+          });
+        });
+    },
+    [streaming, canReveal, revealKey],
   );
   const allGroups = useMemo(() => groupSpans(listed), [listed]);
   const groupByTrace = useMemo(() => {
     const byTrace = new Map<string, SpanGroup>();
     for (const group of allGroups) {
       for (const run of [group, ...group.subagents]) {
-        for (const traceId of runTraceIds(run)) byTrace.set(traceId, run);
+        for (const { traceId } of taskRuns(run)) byTrace.set(traceId, run);
       }
     }
 
@@ -816,6 +881,22 @@ export function TracingPanel({
 
     return visibleGroups[0] ?? null;
   }, [visibleGroups, anyStatusGroups, selectedTaskKey]);
+  // Counts each time the viewer opens a run, so opening one again retries its failed calls.
+  const [openings, setOpenings] = useState(0);
+  const seenOpeningRef = useRef(openings);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- asks core for what is open
+  useEffect(() => {
+    if (!selectedGroup) return;
+    // A request that was resumed holds several runs, each sealed on its own.
+    if (spanKey(selectedGroup.root) === selectedTaskKey) {
+      const retry = seenOpeningRef.current !== openings;
+      seenOpeningRef.current = openings;
+      for (const run of taskRuns(selectedGroup)) reveal(run, retry);
+    }
+    for (const span of openSpans(selectedGroup, selectedKey, toggled)) {
+      reveal(span, false);
+    }
+  }, [selectedGroup, selectedTaskKey, openings, selectedKey, toggled, reveal]);
   const listRows = useMemo<ListRow[]>(
     () =>
       visibleGroups.flatMap((group): ListRow[] => [
@@ -911,7 +992,7 @@ export function TracingPanel({
       setMissingTrace({
         traceId: focusTraceId,
         error: unfinished
-          ? "Its run has not finished. The link works once it does."
+          ? "Its run is still going, or it stopped before it could finish."
           : lookup.error,
       });
       void setFocusTraceId(null);
@@ -931,6 +1012,7 @@ export function TracingPanel({
     const element = document.getElementById(`task-${target.root.traceId}`);
     if (!element) return;
     focusedRef.current = focusKey;
+    setOpenings((count) => count + 1);
     element.scrollIntoView(SCROLL_NEAREST);
   }, [
     focusTraceId,
@@ -967,6 +1049,7 @@ export function TracingPanel({
 
   const pickTask = useCallback(
     (root: ObservabilitySpanRow): void => {
+      setOpenings((count) => count + 1);
       setSelectedTaskKey(spanKey(root));
       setSelectedKey(null);
       setPickedTraceId(root.traceId);
@@ -1228,6 +1311,7 @@ export function TracingPanel({
                 onFocusTrace: focusTrace,
                 onSelect: (key) =>
                   setSelectedKey((current) => (current === key ? null : key)),
+                reveal: reveal,
                 selectedKey: selectedKey,
                 toggle: toggle,
                 toggled: toggled,
@@ -1286,7 +1370,7 @@ export function groupSpans(spans: ObservabilitySpanRow[]): SpanGroup[] {
 
   const taskByTrace = new Map(
     tasks.flatMap((task) =>
-      runTraceIds(task).map((traceId): [string, SpanGroup] => [traceId, task]),
+      taskRuns(task).map(({ traceId }): [string, SpanGroup] => [traceId, task]),
     ),
   );
   const subagentByTrace = new Map(
@@ -1455,7 +1539,9 @@ export function runIssues(group: SpanGroup): RunIssues {
     const passedUp =
       found?.level === "error" &&
       under.some(
-        ({ issue }) => issue.level === "error" && issue.text === found.text,
+        (inner) =>
+          inner.issue.level === "error" &&
+          recordedSpan(inner.span).error === recordedSpan(span).error,
       );
     const issue =
       passedUp || (isTaskRow && group.status !== "error") ? null : found;
@@ -1668,6 +1754,38 @@ function hasTrace(group: SpanGroup, traceId: string): boolean {
   return allSpans(group).some(
     (span) => isRootSpanKind(span.kind) && span.traceId === traceId,
   );
+}
+
+// The spans whose text is on screen: the detail pane's, and every row drawn expanded.
+function openSpans(
+  group: SpanGroup,
+  selectedKey: string | null,
+  toggled: Set<string>,
+): ObservabilitySpanRow[] {
+  const expanded = (span: ObservabilitySpanRow): ObservabilitySpanRow[] => {
+    const isTaskRow = span === group.root;
+    if (!isTaskRow && !isRowOpen(span, toggled)) return [];
+    const key = spanKey(span);
+    const showsText =
+      showsPayload(span) ||
+      toggled.has(`reasoning:${key}`) ||
+      toggled.has(`response:${key}`);
+
+    return [
+      ...(showsText ? [span] : []),
+      ...rowChildren(span, isTaskRow, group).flatMap(expanded),
+    ];
+  };
+
+  return [
+    ...group.spans.filter((span) => spanKey(span) === selectedKey),
+    ...expanded(group.root),
+  ];
+}
+
+// A row whose expanded part is its own payload, not only its children.
+function showsPayload(span: ObservabilitySpanRow): boolean {
+  return span.kind === "tool.call" || span.name === WAIT_SPAN_NAME;
 }
 
 function isRowOpen(span: ObservabilitySpanRow, toggled: Set<string>): boolean {
@@ -1908,16 +2026,6 @@ function spanTokens(span: ObservabilitySpanRow): number | undefined {
   );
 }
 
-function runTraceIds(group: SpanGroup): string[] {
-  return group.spans
-    .filter(
-      (span) =>
-        span === group.root ||
-        (isRootSpanKind(span.kind) && span.kind !== "subtask"),
-    )
-    .map((span) => span.traceId);
-}
-
 // Null with no `status:` token (the All tab); undefined when tokens disagree or name an
 // unknown status.
 function statusOf(filter: string): SpanStatus | null | undefined {
@@ -2027,6 +2135,14 @@ function taskError(group: SpanGroup): string | null {
   );
 }
 
+function taskRuns(group: SpanGroup): ObservabilitySpanRow[] {
+  return group.spans.filter(
+    (span) =>
+      span === group.root ||
+      (isRootSpanKind(span.kind) && span.kind !== "subtask"),
+  );
+}
+
 function taskKey(root: ObservabilitySpanRow): string {
   const taskId =
     root.attributes?.["task.root_id"] ?? root.attributes?.["task.id"];
@@ -2082,11 +2198,12 @@ function waitSpan(
 ): ObservabilitySpanRow {
   const waitingOn = run.attributes?.["task.waiting_on"];
   const questions = run.attributes?.["task.questions"];
+  const sealedQuestions = run.attributes?.[`task.questions${SEALED_SUFFIX}`];
   const endTimeMs = next ? next.startTimeMs : Date.now();
 
   return {
     traceId: run.traceId,
-    spanId: `${run.spanId}:wait`,
+    spanId: `${run.spanId}${WAIT_SPAN_SUFFIX}`,
     parentSpanId: parentSpanId,
     name: WAIT_SPAN_NAME,
     kind: "phase",
@@ -2106,6 +2223,9 @@ function waitSpan(
         ? { "task.waiting_on": waitingOn }
         : {}),
       ...(typeof questions === "string" ? { "task.questions": questions } : {}),
+      ...(typeof sealedQuestions === "string"
+        ? { [`task.questions${SEALED_SUFFIX}`]: sealedQuestions }
+        : {}),
       ...(next ? {} : { "wait.open": true }),
     },
   };
@@ -2494,30 +2614,94 @@ function TraceValue({
       label={label}
       audited
       multiline
-      load={async (): Promise<string | null> => {
-        const endpoint = resolveCoreEndpoint();
-        if (!endpoint.ok || !access.apiKey) return null;
-        const response = await fetch(
-          `${endpoint.httpBaseUrl}/v1/traces/${span.traceId}/reveal`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${access.apiKey}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              spanId: span.spanId,
-              sealed: { [field]: sealed },
-            }),
-          },
-        );
-        if (!response.ok) return null;
-        const body: TraceRevealResponse = await response.json();
-
-        return body.revealed[field] ?? null;
-      }}
+      load={async (): Promise<string | null> =>
+        (await revealTexts(span, { [field]: sealed }, access.apiKey))?.[
+          field
+        ] ?? null
+      }
     />
   );
+}
+
+async function revealTexts(
+  span: ObservabilitySpanRow,
+  sealed: Record<string, string>,
+  apiKey: string | undefined,
+): Promise<TraceRevealResponse["revealed"] | null> {
+  const endpoint = resolveCoreEndpoint();
+  if (!endpoint.ok || !apiKey) return null;
+  const response = await fetch(
+    `${endpoint.httpBaseUrl}/v1/traces/${span.traceId}/reveal`,
+    {
+      method: "POST",
+      signal: AbortSignal.timeout(REVEAL_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ spanId: sealedSpanId(span), sealed: sealed }),
+    },
+  );
+  if (!response.ok) return null;
+  const body: TraceRevealResponse = await response.json();
+
+  return body.revealed;
+}
+
+// The span as core recorded it, before the viewer opened any of its text.
+function recordedSpan(span: ObservabilitySpanRow): ObservabilitySpanRow {
+  return SEALED_SPAN.get(span) ?? span;
+}
+
+function sealedFields(span: ObservabilitySpanRow): SealedField[] {
+  return Object.entries(span.attributes ?? {}).flatMap(
+    ([name, value]): SealedField[] => {
+      if (!name.endsWith(SEALED_SUFFIX) || typeof value !== "string") return [];
+      const key = name.slice(0, -SEALED_SUFFIX.length);
+      const hash = key === SEALED_ERROR ? span.error : span.attributes?.[key];
+
+      return [
+        {
+          id: JSON.stringify([span.traceId, sealedSpanId(span), key, hash]),
+          key: key,
+          sealed: value,
+        },
+      ];
+    },
+  );
+}
+
+// A wait row is drawn from its run, which sealed the questions it shows.
+function sealedSpanId(span: ObservabilitySpanRow): string {
+  return span.name === WAIT_SPAN_NAME
+    ? span.spanId.slice(0, -WAIT_SPAN_SUFFIX.length)
+    : span.spanId;
+}
+
+// The span as an ordinary run records it. A value that did not open stays sealed, but an empty
+// one needs no opening: left sealed, a step with no answer looks like it has one.
+function withOpenedText(
+  span: ObservabilitySpanRow,
+  opened: ReadonlyMap<string, string>,
+): ObservabilitySpanRow {
+  const cached = OPENED_SPAN.get(span);
+  if (cached?.opened === opened) return cached.shown;
+  const attributes = { ...span.attributes };
+  let error = span.error;
+  let shown = span;
+  for (const { id, key, sealed } of sealedFields(span)) {
+    const text = sealed.length === SEALED_EMPTY_CHARS ? "" : opened.get(id);
+    if (text === undefined) continue;
+    delete attributes[`${key}${SEALED_SUFFIX}`];
+    if (key === SEALED_ERROR) error = text || error;
+    else attributes[key] = text;
+    shown = { ...span, error: error, attributes: attributes };
+  }
+  OPENED_SPAN.set(span, { opened: opened, shown: shown });
+  // The prompt a viewer copies out for an agent quotes the span as it was recorded.
+  if (shown !== span) SEALED_SPAN.set(shown, span);
+
+  return shown;
 }
 
 function PhaseLine({
@@ -2686,7 +2870,7 @@ function SubagentLine({
         <TraceTitle>{name}</TraceTitle>
         <TraceDescription>{formatDuration(span.durationMs)}</TraceDescription>
         <TraceIcon>
-          <ArrowUpRight />
+          <ArrowRight />
         </TraceIcon>
       </TraceLine>
     </button>
@@ -3124,7 +3308,7 @@ const TaskListRow = memo(function TaskListRow({
           .filter(Boolean)
           .join("\n")}
         className={cn(
-          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left",
+          "flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left -outline-offset-2",
           isSubagent ? "pl-7" : "pl-3",
           subagents.length === 0 && (rail ? "pr-3" : "pr-6"),
         )}
@@ -3159,7 +3343,7 @@ const TaskListRow = memo(function TaskListRow({
                 {waiting ?? cause}
               </span>
             )}
-            <span className="w-8 shrink-0 text-right text-muted-foreground tabular-nums">
+            <span className="min-w-8 shrink-0 text-right whitespace-nowrap text-muted-foreground tabular-nums">
               {age}
             </span>
             <span className="w-13 shrink-0 text-right text-muted-foreground tabular-nums">
@@ -3220,9 +3404,12 @@ function TaskWaterfall({
   const retries = issues.all.filter(({ issue }) => issue.level === "warn");
   const showSpan = ({ path, span }: RunIssue): void => {
     const key = spanKey(span);
+    view.reveal(span);
     if (key !== view.selectedKey) view.onSelect(key);
     for (const row of path) {
-      if (!isRowOpen(row, view.toggled)) view.toggle(spanKey(row));
+      if (isRowOpen(row, view.toggled)) continue;
+      if (showsPayload(row)) view.reveal(row);
+      view.toggle(spanKey(row));
     }
     requestAnimationFrame(() =>
       document
@@ -3241,7 +3428,7 @@ function TaskWaterfall({
           dashboardUrl: window.location.origin,
           projectSlug: projectSlug,
           stageSlug: stageSlug,
-          run: run,
+          run: recordedSpan(run),
           status: view.group.status,
           otherTraceIds: [
             ...new Set(
@@ -3422,7 +3609,7 @@ function TimelineBar({
   const stale = isStale(span, taskRunning);
   const live = span.status === "running" && taskRunning;
   const barColor = failed
-    ? "bg-destructive/70"
+    ? "bg-destructive/70 dark:bg-destructive"
     : ((span.name === WAIT_SPAN_NAME ? WAIT_BAR[span.status] : undefined) ??
       kindBar(span.kind));
   const end = runsToNow
@@ -3487,6 +3674,7 @@ function TimelineBar({
             className={cn(
               "absolute inset-y-0 left-(--mark-left) w-0.5",
               STATUS_TONE_BG[issue.level],
+              failed && issue.level === "error" && "bg-background",
             )}
             style={{
               "--mark-left": `${Math.min(100, Math.max(0, ((issue.atMs - span.startTimeMs) / shownMs) * 100))}%`,
@@ -3647,7 +3835,10 @@ function renderSpanRows(
   const isSelected =
     key === view.selectedKey ||
     (parentStepSelected && span.kind === "tool.call");
-  const select = (): void => view.onSelect(key);
+  const select = (): void => {
+    if (key !== view.selectedKey) view.reveal(span);
+    view.onSelect(key);
+  };
   const children = rowChildren(span, isTaskRow, view.group);
   const { reasoning, response } = stepNotes(span);
   const hasNotes = reasoning !== undefined || response !== undefined;
@@ -3664,7 +3855,10 @@ function renderSpanRows(
       depth={depth}
       isOpen={isOpen}
       hasChildren={!isTaskRow && (children.length > 0 || hasNotes)}
-      onToggle={() => view.toggle(key)}
+      onToggle={() => {
+        if (showsPayload(span) && !isOpen) view.reveal(span);
+        view.toggle(key);
+      }}
       isSelected={isSelected}
       onClick={select}
       group={view.group}
@@ -3702,6 +3896,7 @@ function renderSpanRows(
         depth: depth + 1,
         isSelected: isSelected,
         onClick: select,
+        span: span,
         view: view,
       }),
     );
@@ -3728,6 +3923,7 @@ function renderSpanRows(
           depth: depth + 1,
           isSelected: isSelected,
           onClick: select,
+          span: span,
           view: view,
         },
       ),
@@ -3745,6 +3941,7 @@ function noteRows(
     depth: number;
     isSelected: boolean;
     onClick: () => void;
+    span: ObservabilitySpanRow;
     view: WaterfallView;
   },
 ): ReactNode[] {
@@ -3757,7 +3954,10 @@ function noteRows(
       isOpen={isOpen}
       isSelected={row.isSelected}
       onClick={row.onClick}
-      onToggle={() => row.view.toggle(key)}
+      onToggle={() => {
+        if (!isOpen) row.view.reveal(row.span);
+        row.view.toggle(key);
+      }}
       title={kind}
     />,
   ];

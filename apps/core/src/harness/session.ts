@@ -4,7 +4,10 @@ import {
   channelPolicyIdentity,
   directPolicyIdentity,
 } from "./policy.ts";
-import type { HarnessAgentSkill } from "@ai-sdk/harness/agent";
+import type {
+  HarnessAgentResumeSessionState,
+  HarnessAgentSkill,
+} from "@ai-sdk/harness/agent";
 import {
   systemModelMessageSchema,
   type AssistantModelMessage,
@@ -19,7 +22,6 @@ import {
 } from "ai";
 import type { Attachment } from "chat";
 import type { ChannelActions } from "../shared/channels.ts";
-import { harnessEntryBatches } from "@broods/convex/model/harnessSessionEntries";
 import { getConvexSize, type Value } from "convex/values";
 import {
   escapedKeys,
@@ -27,7 +29,7 @@ import {
   holdsRefusedKey,
   restoredKeys,
 } from "../shared/convex/keys.ts";
-import { runtime, type HarnessSessionEntry } from "../shared/convex/runtime.ts";
+import { runtime } from "../shared/convex/runtime.ts";
 import {
   channelPartitionOf,
   type AgentConfig,
@@ -44,7 +46,13 @@ import {
   workspaceGuidanceEnabled,
   workspaceMemoryHarnessEnabled,
 } from "../shared/domain/workspace-config.ts";
-import { collectSecretValues, logDebug, logError } from "../shared/log.ts";
+import {
+  collectSecretValues,
+  logDebug,
+  logError,
+  logInfo,
+  logWarn,
+} from "../shared/log.ts";
 import { sealRunToken } from "../shared/run-token.ts";
 import {
   channelScopeKeyFromConversation,
@@ -110,6 +118,12 @@ import {
 } from "./skills.ts";
 import { bashTargetLines } from "./tools/filesystem-utils.ts";
 import { MEMORY_INDEX_PATH } from "./tools/memory.tool.ts";
+import {
+  type HarnessCheckpoint,
+  openHarnessCheckpoint,
+  sealHarnessCheckpoint,
+  type HarnessCheckpointScope,
+} from "./harness-checkpoint.ts";
 import { strictestSensitive, type SensitiveContent } from "./trace-content.ts";
 
 // Half of Convex's per-mutation caps (16 MiB of arguments, 16,000 written documents).
@@ -234,16 +248,12 @@ interface SubagentMetadata {
   description?: string;
 }
 
-// What Pi's session storage needs from a Broods session.
-export type HarnessEntryLog = Pick<
-  Session,
-  "appendHarnessSessionEntries" | "readHarnessSessionEntries"
->;
-
 export interface StoredHarnessSession {
   harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
   sessionId: string;
-  resumeState: unknown;
+  // What a harness-v2 adapter resumes from; a harness-v1 one has `resumeState`.
+  checkpoint?: HarnessCheckpoint;
+  resumeState?: HarnessAgentResumeSessionState | null;
   // The base key, before the adapter version is appended.
   reservationKey?: string;
 }
@@ -375,8 +385,6 @@ export class Session {
   // Staged final assistant messages must persist before a turn may settle completed.
   private requiredPendingStoredEvents = false;
   private knownEmptyHistory: boolean;
-  // Pi's entries for the next checkpoint save, which carries them.
-  private pendingHarnessEntries: HarnessSessionEntry[] = [];
   // This turn's `async_status` reads: tool call id to the async tool result it
   // returned. A read stores nothing; the saved row of its tool result does.
   private readonly toolResultReads = new Map<string, string>();
@@ -778,74 +786,75 @@ export class Session {
   }
 
   async loadHarnessSession(): Promise<StoredHarnessSession | null> {
-    return runtime.query("getHarnessSession", {
+    const row = await runtime.query("getHarnessSession", {
       conversationKey: this.conversationKey,
     });
-  }
-
-  appendHarnessSessionEntries(entries: HarnessSessionEntry[]): void {
-    this.pendingHarnessEntries.push(...entries);
-  }
-
-  // The leaf's model context only: entries before its compaction or after it are not read.
-  async readHarnessSessionEntries(
-    sessionId: string,
-    leafEntryId: string,
-  ): Promise<HarnessSessionEntry[]> {
-    const entries: HarnessSessionEntry[] = [];
-    let afterSequence: number | undefined;
-    for (;;) {
-      const page = await runtime.query("readHarnessSessionEntries", {
+    if (!row?.checkpointId) return row;
+    const { checkpointId, ...stored } = row;
+    const sealed = await runtime.action("loadHarnessCheckpoint", {
+      checkpointId: checkpointId,
+    });
+    const checkpoint = sealed
+      ? await openHarnessCheckpoint(
+          this.checkpointScope(),
+          new Uint8Array(sealed),
+        )
+      : null;
+    if (!checkpoint) {
+      logWarn("Harness checkpoint does not open; starting a fresh session", {
         conversationKey: this.conversationKey,
-        sessionId: sessionId,
-        leafEntryId: leafEntryId,
-        ...(afterSequence === undefined
-          ? {}
-          : { afterSequence: afterSequence }),
+        sessionId: row.sessionId,
       });
-      entries.push(...page.entries);
-      if (page.nextSequence === null) {
-        return entries;
-      }
-      afterSequence = page.nextSequence;
+
+      return stored;
     }
+
+    return { ...stored, checkpoint: checkpoint };
   }
 
-  // Entries past one transaction's budget are staged first; the last mutation commits.
   async saveHarnessSession(state: StoredHarnessSession): Promise<void> {
-    const batches = harnessEntryBatches(this.pendingHarnessEntries);
-    this.pendingHarnessEntries = [];
     if (!this.persist) return;
     if (this.ownerGeneration === undefined) {
       throw new Error("Harness checkpoint needs a conversation owner");
     }
-    const serialized = JSON.stringify(state.resumeState);
-    if (serialized === undefined) {
+    const { checkpoint, resumeState, ...bound } = state;
+    if (!checkpoint && JSON.stringify(resumeState) === undefined) {
       throw new Error("Harness resume state must be JSON serializable");
     }
-    const owner = {
+    const save = {
+      ...bound,
       conversationKey: this.conversationKey,
       ownerEventId: this.eventId,
       ownerGeneration: this.ownerGeneration,
     };
+    const packed = checkpoint
+      ? await sealHarnessCheckpoint(this.checkpointScope(), checkpoint)
+      : undefined;
     const startedAt = performance.now();
-    let afterSequence: number | undefined;
-    for (const entries of batches.slice(0, -1)) {
-      afterSequence = await runtime.mutate("appendHarnessSessionEntries", {
-        ...owner,
-        sessionId: state.sessionId,
-        entries: entries,
-        ...(afterSequence === undefined
-          ? {}
-          : { afterSequence: afterSequence }),
+    if (packed?.sealed) {
+      logInfo("Harness checkpoint sealed", {
+        bytes: packed.sealed.byteLength,
+        rawBytes: packed.rawBytes,
+        conversationKey: this.conversationKey,
+        eventId: this.eventId,
+        harnessType: bound.harnessType,
+      });
+      await runtime.action("saveHarnessCheckpoint", {
+        ...save,
+        sealed: packed.sealed.buffer,
+      });
+    } else {
+      if (packed) {
+        logWarn("Harness checkpoint is too big; the next turn starts fresh", {
+          rawBytes: packed.rawBytes,
+          conversationKey: this.conversationKey,
+        });
+      }
+      await runtime.mutate("saveHarnessSession", {
+        ...save,
+        resumeState: resumeState ?? null,
       });
     }
-    await runtime.mutate("saveHarnessSession", {
-      ...owner,
-      ...state,
-      entries: batches.at(-1)!,
-      ...(afterSequence === undefined ? {} : { afterSequence: afterSequence }),
-    });
     this.confirmOwner(startedAt);
   }
 
@@ -1335,6 +1344,13 @@ export class Session {
 
   private defaultWorkspaceHasSandbox(): boolean {
     return Boolean(this.resolvedWorkspaces()[0]?.sandbox);
+  }
+
+  private checkpointScope(): HarnessCheckpointScope {
+    return {
+      accountId: this.accountId ?? "",
+      conversationKey: this.conversationKey,
+    };
   }
 
   // An AI SDK harness brings its own workspace guidance and takes over these tools.

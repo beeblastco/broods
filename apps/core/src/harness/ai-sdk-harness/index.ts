@@ -11,7 +11,11 @@ export {
   harnessAdapterVersion,
   harnessSteersMidTurn,
 } from "./adapters/index.ts";
-export { openAiSdkHarnessSession, parkAiSdkHarnessSession } from "./session.ts";
+export {
+  openAiSdkHarnessSession,
+  parkAiSdkHarnessSession,
+  streamHarnessTurn,
+} from "./session.ts";
 export type {
   AiSdkHarnessSettings,
   AiSdkHarnessSessionParking,

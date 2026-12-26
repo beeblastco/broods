@@ -10,6 +10,12 @@ const TRANSLATE_Y = 3;
 const MARKUP_CACHE = new Map<string, string>();
 const MARKUP_CACHE_MAX = 256;
 
+// A name picks one of each: the website's dark inks, and its light ones.
+const FILLS = [4, 5, 6, 7, 8].map((n) => `var(--color-avatar-${n})`);
+const STROKES = ["amber", "cream", "mist", "rose", "sky", "teal"].map(
+  (ink) => `var(--color-ink-${ink})`,
+);
+
 const BAYER_4X4: readonly (readonly number[])[] = [
   [0, 8, 2, 10],
   [12, 4, 14, 6],
@@ -95,7 +101,9 @@ function dither(density: number[][]): number[][] {
 function ditherAvatarMarkup(seed: string): string {
   const cached = MARKUP_CACHE.get(seed);
   if (cached !== undefined) return cached;
-  const { fill, stroke } = generateColors(seed);
+  const hash = hashString(seed);
+  const fill = FILLS[hash % FILLS.length];
+  const stroke = STROKES[Math.floor(hash / FILLS.length) % STROKES.length];
   const path = bitmapToPath(dither(generateDensityGrid(seed)));
   const markup =
     `<rect width="${SIZE}" height="${SIZE}" fill="${fill}"/>` +
@@ -107,16 +115,6 @@ function ditherAvatarMarkup(seed: string): string {
   MARKUP_CACHE.set(seed, markup);
 
   return markup;
-}
-
-function generateColors(seed: string): { fill: string; stroke: string } {
-  const [hueHash] = hashMultiple(seed, 1);
-  const hue = hueHash % 360;
-
-  return {
-    fill: hslToHex(hue, 85, 30),
-    stroke: hslToHex(hue, 90, 65),
-  };
 }
 
 function generateDensityGrid(seed: string): number[][] {
@@ -158,19 +156,4 @@ function hashString(str: string): number {
   }
 
   return Math.abs(h);
-}
-
-function hslToHex(h: number, s: number, l: number): string {
-  s /= 100;
-  l /= 100;
-  const k = (n: number): number => (n + h / 30) % 12;
-  const a = s * Math.min(l, 1 - l);
-  const f = (n: number): number =>
-    l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-  const toHex = (v: number): string =>
-    Math.round(v * 255)
-      .toString(16)
-      .padStart(2, "0");
-
-  return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
 }

@@ -1,7 +1,9 @@
 import {
   HarnessAgent,
+  type BuiltinToolApprovalPolicy,
   type HarnessAgentAdapter,
   type HarnessAgentPermissionMode,
+  type HarnessAgentSettings,
   type HarnessAgentSkill,
   type HarnessAgentToolApprovalConfiguration,
   type HarnessDiagnostic,
@@ -12,15 +14,15 @@ import type {
   AgentHarnessDebugConfig,
 } from "../../shared/domain/agent-config.ts";
 import { logDebug, logError, logInfo, logWarn } from "../../shared/log.ts";
-import type { HarnessEntryLog } from "../session.ts";
 import type { SandboxUsage } from "../sandbox/live-status.ts";
 import type { SandboxExecutorConfig } from "../sandbox/types.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
 import {
   createAiSdkHarnessAdapter,
-  createConfiguredAiSdkHarnessAdapter,
+  createConfiguredAiSdkHarness,
   type AiSdkHarnessSettings,
   type AiSdkHarnessType,
+  type ConfiguredHarness,
 } from "./adapters/index.ts";
 import { requireHarnessModelId } from "./provider.ts";
 import {
@@ -34,10 +36,18 @@ import {
 // core asks through its own `ask_questions` tool instead.
 const HARNESS_QUESTION_TOOL_NAME = "askUserQuestions";
 
-interface HarnessAgentCommonOptions {
+const WORKDIR_FILES = "$WORKDIR/**" as const;
+
+/** The callbacks a run hangs on its agent: a harness-v2 `stream()` call takes none. */
+export type HarnessStepCallbacks = Pick<
+  HarnessAgentSettings,
+  "onStepEnd" | "onStepStart" | "onToolExecutionEnd" | "onToolExecutionStart"
+>;
+
+interface HarnessAgentCommonOptions extends ConfiguredHarness {
   activeTools?: string[];
-  adapter: HarnessAgentAdapter;
   bridgePort?: number;
+  callbacks?: HarnessStepCallbacks;
   debug?: AgentHarnessDebugConfig;
   id?: string;
   inactiveTools?: string[];
@@ -53,6 +63,9 @@ interface HarnessAgentCommonOptions {
   tools?: ToolSet;
   type: AiSdkHarnessType;
 }
+
+type HarnessV2Settings = NonNullable<ConfiguredHarness["agentSettings"]> &
+  Pick<HarnessAgentSettings, "builtinToolApprovalPolicy" | "getSandboxSession">;
 
 type HarnessToolFiltering =
   | { activeTools: string[]; inactiveTools?: never }
@@ -90,13 +103,13 @@ export interface AiSdkHarnessRuntime {
 
 export interface ConfiguredHarnessAgentOptions {
   agentConfig: AgentConfig;
+  callbacks?: HarnessStepCallbacks;
   compute: SandboxExecutorConfig;
   id?: string;
   instructions: string;
   metadata?: SandboxRunMetadata;
   onUsage?: (usage: SandboxUsage) => void;
   reservationKey: string;
-  session?: HarnessEntryLog;
   /** Other conversations reserve the same machine, so a session ending leaves it running. */
   shared?: boolean;
   skills?: ReadonlyArray<HarnessAgentSkill>;
@@ -113,12 +126,14 @@ export function createConfiguredHarnessAgent(
   }
   const compute = requireAiSdkHarnessCompute(options.compute);
   const model = requireHarnessModelId(options.agentConfig);
+  const { adapter, agentSettings } = createConfiguredAiSdkHarness(
+    options.agentConfig,
+  );
   const common = {
     ...resolveHarnessToolFiltering(options.agentConfig),
-    adapter: createConfiguredAiSdkHarnessAdapter(
-      options.agentConfig,
-      options.session,
-    ),
+    adapter: adapter,
+    agentSettings: agentSettings,
+    callbacks: options.callbacks,
     debug: harness.debug,
     id: options.id,
     instructions: options.instructions,
@@ -172,18 +187,25 @@ function createHarnessAgent(options: HarnessAgentCommonOptions): HarnessAgent {
   );
   const filtering = withoutHarnessQuestionPrompt(options);
 
+  const isV2 = options.adapter.specificationVersion === "harness-v2";
   const settings = {
     harness: options.adapter,
+    ...options.callbacks,
     ...(options.debug !== undefined ? { debug: options.debug } : {}),
     ...(options.id !== undefined ? { id: options.id } : {}),
     ...(options.instructions !== undefined
       ? { instructions: options.instructions }
       : {}),
     ...(options.model !== undefined ? { model: options.model } : {}),
-    onLog: logHarnessDiagnostic,
-    ...(options.permissionMode !== undefined
-      ? { permissionMode: options.permissionMode }
-      : {}),
+    // Harness-v2 warns on every use of it, so there only an agent with `debug` pays for that.
+    ...(isV2 && options.debug === undefined
+      ? {}
+      : { onLog: logHarnessDiagnostic }),
+    ...(isV2
+      ? harnessV2Settings(options)
+      : options.permissionMode !== undefined
+        ? { permissionMode: options.permissionMode }
+        : {}),
     ...(options.skills !== undefined ? { skills: options.skills } : {}),
     ...(options.toolApproval !== undefined
       ? { toolApproval: options.toolApproval }
@@ -219,6 +241,7 @@ function createHarnessRuntime(
   const provisioned = createAiSdkHarnessSandbox({
     bridgePort: options.bridgePort,
     compute: options.compute,
+    harnessV2: options.adapter.specificationVersion === "harness-v2",
     metadata: options.metadata,
     onUsage: options.onUsage,
     reservationKey: options.reservationKey,
@@ -232,6 +255,53 @@ function createHarnessRuntime(
     bridgePort: provisioned.bridgePort,
     reservationKey: provisioned.reservationKey,
     sandbox: provisioned.sandbox,
+  };
+}
+
+// Harness-v2 names what each permission mode lets a builtin do without asking.
+function builtinToolApprovalPolicy(
+  permissionMode: HarnessAgentPermissionMode | undefined,
+): BuiltinToolApprovalPolicy {
+  if (permissionMode === undefined || permissionMode === "allow-all") {
+    return { status: "approved" };
+  }
+  const reads = {
+    status: "user-approval" as const,
+    rules: [{ path: WORKDIR_FILES, status: "approved" as const }],
+  };
+  if (permissionMode === "allow-reads") {
+    return { status: "user-approval", overrides: { fileReads: reads } };
+  }
+
+  return {
+    status: "user-approval",
+    overrides: {
+      fileReads: reads,
+      // The last match decides, so an agent never edits its own instructions unasked.
+      fileEdits: {
+        status: "user-approval",
+        rules: [
+          ...reads.rules,
+          { path: "/**/AGENTS.md", status: "user-approval" },
+          { path: "/**/.agents/**", status: "user-approval" },
+        ],
+      },
+    },
+  };
+}
+
+function harnessV2Settings(
+  options: HarnessAgentCommonOptions,
+): HarnessV2Settings {
+  return {
+    ...options.agentSettings,
+    builtinToolApprovalPolicy: builtinToolApprovalPolicy(
+      options.permissionMode,
+    ),
+    // Core opens every session on a sandbox it already holds, so nothing is left to resolve.
+    getSandboxSession: async ({ sandboxId }): Promise<never> => {
+      throw new Error(`Harness sandbox ${sandboxId} is not open`);
+    },
   };
 }
 

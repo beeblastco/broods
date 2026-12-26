@@ -68,7 +68,7 @@ import { clientErrorData } from "@broods/convex/model/clientError";
 import { proQuantity } from "@broods/convex/model/orgBilling";
 import type { FunctionReturnType } from "convex/server";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { ArrowUpRight, ChevronDown, Plus } from "lucide-react";
+import { ArrowRight, ArrowUpRight, ChevronDown, Plus } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQueryState } from "nuqs";
@@ -597,7 +597,7 @@ function RolePicker({
           render={<Link href={tabHref(pathname, "roles", search)} />}
         >
           Manage roles
-          <ArrowUpRight className="ml-auto" />
+          <ArrowRight className="ml-auto" />
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -779,12 +779,12 @@ function InviteDialog({
                 onClick={openStripe}
                 disabled={pending}
               >
-                <ArrowUpRight />
                 {pending
                   ? "Loading…"
                   : step === "billing"
                     ? "Manage billing"
                     : `Upgrade · ${perMonth(proQuantity(seats?.developers ?? 0))}`}
+                <ArrowUpRight />
               </Button>
             ) : (
               <Button

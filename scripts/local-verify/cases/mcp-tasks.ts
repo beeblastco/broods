@@ -221,7 +221,8 @@ async function assertMetadataRoute(context: VerifyContext): Promise<void> {
   );
 }
 
-async function callTool(
+/** Starts a run through `/mcp` and returns the task that names it. */
+export async function callTool(
   context: VerifyContext,
   agentId: string,
   prompt: string,

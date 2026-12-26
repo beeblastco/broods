@@ -128,17 +128,23 @@ export function ShortcutProvider({
   );
 }
 
-export function useShortcut(id: ShortcutId, handler: ShortcutHandler): void {
+/** Claims `id` while mounted; a null `handler` leaves the key to the claim below it. */
+export function useShortcut(
+  id: ShortcutId,
+  handler: ShortcutHandler | null,
+): void {
   // Depend on `register` alone: the registry value changes on every registration.
   const { register } = useShortcutRegistry();
   const latest = useRef(handler);
   latest.current = handler;
+  const claimed = handler !== null;
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- window keydown dispatcher
-  useEffect(
-    () => register(id, (event) => latest.current(event)),
-    [id, register],
-  );
+  useEffect(() => {
+    if (!claimed) return;
+
+    return register(id, (event) => latest.current?.(event));
+  }, [claimed, id, register]);
 }
 
 export function useShortcutRegistry(): ShortcutRegistry {

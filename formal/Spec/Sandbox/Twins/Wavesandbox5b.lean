@@ -382,9 +382,10 @@ private def resolveMcpServer (tools accountId context : Json) (serverId : String
      field session "principal", field session "userCredential"]
   let target ← Prog.effect "sandboxMcpTarget" [record, context]
   let connection := if isUndef target then connection else spread connection [("sandbox", target)]
-  let onCpu := if truthy (field context "onSandboxCpu") then
-    Json.mkObj [("$fn", toJson "")] else undef
-  let listing ← Prog.attempt "listMcpTools" [connection, onCpu]
+  let options := Json.mkObj ([("staleWhileRefreshing", toJson true)] ++
+    if truthy (field context "onSandboxCpu") then
+      [("onCpuUsec", Json.mkObj [("$fn", toJson "onCpuUsec")])] else [])
+  let listing ← Prog.attempt "listMcpTools" [connection, options]
   match listing with
   | .ok tools =>
     let allowed := field record "allowedTools"
