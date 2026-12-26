@@ -27,7 +27,7 @@ const HANDLE_OFFSET = 6;
 const PATH_STEP = 4;
 
 // Mirror NODE_WIDTH/HEIGHT, FRAME_CHIP_HEIGHT and FRAME_HEADER_HEIGHT/GAP/PADDING.
-const CARD_SIZE = { height: 96, width: 176 };
+const CARD_SIZE = { height: 120, width: 224 };
 const CHIP_HEIGHT = 44;
 const FRAME_HEADER = 28;
 const FRAME_GAP = 8;
@@ -89,6 +89,12 @@ test("a card names failed runs beside its status, and says nothing when every ru
   const fixture = page.locator('[data-fixture="canvas-frames"]');
   const card = fixture.locator('[data-id="support"] [data-slot="card"]');
   await expect(card).toContainText("3 of 41 failed");
+  await expect(card.locator('[data-slot="card-header"]')).toContainText(
+    "Last run",
+  );
+  await expect(fixture.locator('[data-id="coder"]')).not.toContainText(
+    "Last run",
+  );
   await expect(fixture.locator('[data-id="reviewer"]')).toContainText(
     "Healthy",
   );
@@ -131,7 +137,7 @@ test("card text keeps one size however many rows the card has and however far it
   expect(await cardTitleSizes(fixture)).toEqual([14]);
 });
 
-test("the deploy age shows whole beside a short status and gives way to a long one or to failed runs", async ({
+test("the deploy age shows whole beside a status and gives way to failed runs", async ({
   page,
 }) => {
   await openGallery(page);
@@ -154,11 +160,11 @@ test("the deploy age shows whole beside a short status and gives way to a long o
   await expect(fixture.locator('[data-id="coder"]')).toContainText(
     "Config missing",
   );
-  expect(await shown("coder")).toBe(false);
+  expect(await shown("coder")).toBe(true);
 
   await page.keyboard.press("Tab");
-  await fixture.locator('[data-id="coder"] [title^="Deployed "]').focus();
-  expect(await shown("coder")).toBe(true);
+  await fixture.locator('[data-id="support"] [title^="Deployed "]').focus();
+  expect(await shown("support")).toBe(true);
 });
 
 test("every card is one size, every group row another, whatever the card says", async ({

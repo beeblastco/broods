@@ -51,6 +51,8 @@ const REMOVED_BORDER: Record<NonNullable<BaseNodeData["proposal"]>, string> = {
   remove: "border-dashed border-muted-foreground opacity-50",
 };
 
+const WEEK_MS = 7 * 24 * 60 * 60_000;
+
 const STATE_TEXT_TONE: Record<WorkspaceSandboxState["kind"], string> = {
   inherited: "text-muted-foreground",
   override: "text-canvas-mount/90",
@@ -155,7 +157,7 @@ export function BaseNode({
     <div
       data-slot="card"
       data-min-height={NODE_HEIGHT}
-      className={`relative w-44 h-(--card-height) flex flex-col rounded-lg border bg-card shadow-xs transition duration-200 hover:shadow-md ${borderClass}`}
+      className={`relative w-56 h-(--card-height) flex flex-col rounded-lg border bg-card shadow-xs transition duration-200 hover:shadow-md ${borderClass}`}
       style={{ "--card-height": `${NODE_HEIGHT}px` }}
     >
       {/* Keeps its id: xyflow previews an id-less handle's snap at the first one, a side. */}
@@ -179,14 +181,14 @@ export function BaseNode({
 
       {showSideHandles && (
         <>
-          {/* top-12 is SIDE_HANDLE_TOP (canvasEdgeRoutes.ts); MCP sides only anchor runs-on. */}
+          {/* top-15 is SIDE_HANDLE_TOP (canvasEdgeRoutes.ts); MCP sides only anchor runs-on. */}
           <Handle
             id="left"
             type="source"
             position={Position.Left}
             isConnectable={nodeType !== "mcp"}
             isConnectableEnd={sideHandlesConnectable}
-            className="top-12! bg-transparent! w-2.5! h-2.5! border-transparent!"
+            className="top-15! bg-transparent! w-2.5! h-2.5! border-transparent!"
           />
           <Handle
             id="right"
@@ -194,12 +196,12 @@ export function BaseNode({
             position={Position.Right}
             isConnectable={nodeType !== "mcp"}
             isConnectableEnd={sideHandlesConnectable}
-            className="top-12! bg-transparent! w-2.5! h-2.5! border-transparent!"
+            className="top-15! bg-transparent! w-2.5! h-2.5! border-transparent!"
           />
         </>
       )}
 
-      <div data-slot="card-header" className="min-h-0 flex-1 px-3 pt-2.5">
+      <div data-slot="card-header" className="min-h-0 flex-1 px-3.5 pt-3.5">
         <div
           className={cn(
             "flex items-center gap-1.5 min-w-0 text-sm font-medium",
@@ -257,11 +259,14 @@ export function BaseNode({
             ))}
           </div>
         )}
+        {runs && runs.lastFinishedAt !== null && (
+          <LastRun at={runs.lastFinishedAt} />
+        )}
       </div>
 
       <div
         data-slot="card-status"
-        className="flex h-8 shrink-0 items-center gap-2 overflow-hidden px-3"
+        className="flex h-9 shrink-0 items-center gap-2 overflow-hidden px-3.5"
       >
         {/* One line tall: an age with no room wraps out of sight, whole, until a key focuses it. */}
         <div className="relative flex h-4 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 overflow-clip">
@@ -380,6 +385,19 @@ function FailedRuns({ runs }: { runs: AgentRuns }): React.JSX.Element | null {
 }
 
 // Its own component, so the clock tick redraws this line and not every card.
+function LastRun({ at }: { at: number }): React.JSX.Element {
+  const now = useNow();
+  const age = formatAge(at, now);
+  // `formatAge` names the day past a week, and "now" takes no "ago".
+  const ago = age !== "now" && now - at < WEEK_MS;
+
+  return (
+    <div className="mt-0.5 truncate text-xs leading-4 text-muted-foreground">
+      Last run {ago ? `${age} ago` : age}
+    </div>
+  );
+}
+
 function LastDeploy({
   deploy,
   onOpen,

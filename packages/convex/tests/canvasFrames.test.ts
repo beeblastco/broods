@@ -233,15 +233,15 @@ describe("frame geometry", () => {
 
     expect(slots.get("s2")).toEqual({ x: 440, y: 368 });
     expect(frameOriginOf([...slots.values()])).toEqual(origin);
-    expect(frameSize(frame)).toEqual({ height: 184, width: 192 });
+    expect(frameSize(frame)).toEqual({ height: 184, width: 240 });
   });
 
   it("gives the open chip a card's slot and pushes the ones under it down", () => {
     const frame = { kind: "sandbox" as const, memberIds: ["s1", "s2", "s3"] };
     const slots = frameMemberPositions({ x: 0, y: 0 }, frame, "s1");
 
-    expect([...slots.values()].map((slot) => slot.y)).toEqual([28, 132, 184]);
-    expect(frameSize(frame, "s1").height).toEqual(236);
+    expect([...slots.values()].map((slot) => slot.y)).toEqual([28, 156, 208]);
+    expect(frameSize(frame, "s1").height).toEqual(260);
     expect(frameSize(frame, "missing")).toEqual(frameSize(frame));
   });
 });

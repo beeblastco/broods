@@ -217,7 +217,7 @@ const AddServiceDialog = dynamic(
   { loading: (): null => null },
 );
 
-// React Flow's 20px misses a drop on a card's body; 100 reaches a 176x96 card's middle.
+// React Flow's 20px misses a drop on a card's body; 100 reaches a 224x120 card's middle.
 export const CONNECTION_RADIUS = 100;
 
 export const CANVAS_NODE_TYPES = {

@@ -10,6 +10,7 @@ import {
 import { ResourceChip } from "@/app/components/node/ResourceChip";
 import { useNow } from "@/app/hooks/useNow";
 import { MACHINE_LABEL, machineStateByName } from "@/app/lib/machineConnection";
+import { SANDBOX_PROVIDER_OPTIONS } from "@/app/lib/sandboxProviderOptions";
 import { sandboxMemberStatus, type MemberStatus } from "@/app/lib/memberStatus";
 import type { NodeProps } from "@xyflow/react";
 import { Box, Monitor } from "lucide-react";
@@ -58,7 +59,7 @@ export function SandboxNode({
       data={nodeData}
       icon={<Box className="size-3.5" />}
       subtitle={orderSubtitle(
-        null,
+        cloudWhere(nodeData),
         sandboxOrderNumbers.get(id),
         workspaceOnlySandboxIds.has(id),
       )}
@@ -133,6 +134,17 @@ function chipNote(
   if (sharedCount > 1) return `shared ×${sharedCount}`;
 
   return workspaceOnly ? WORKSPACE_ONLY_NOTE : undefined;
+}
+
+// A cloud sandbox's card says where it runs and whether it reaches the internet.
+function cloudWhere(data: BaseNodeData): string {
+  const provider = data.config?.provider;
+  const label =
+    SANDBOX_PROVIDER_OPTIONS.find((option) => option.value === provider)
+      ?.label ?? (typeof provider === "string" ? provider : null);
+  const internet = `internet ${isNetworkOn("sandbox", data) ? "on" : "off"}`;
+
+  return label === null ? internet : `${label} · ${internet}`;
 }
 
 function orderSubtitle(

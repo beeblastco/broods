@@ -31,9 +31,9 @@ import {
   type WorkspaceSandboxIds,
 } from "./canvasFrames";
 
-// Matches `w-44 min-h-24` on the node shell in `BaseNode.tsx`.
-export const NODE_WIDTH = 176;
-export const NODE_HEIGHT = 96;
+// Matches `w-56` on the node shell in `BaseNode.tsx`, which reads the height from here.
+export const NODE_WIDTH = 224;
+export const NODE_HEIGHT = 120;
 
 export const GRID = 24;
 // Columns step by card or frame width plus one gap, so x lands on 8s, not on the 24 dots.
@@ -46,8 +46,8 @@ export const SERVICE_TOP = NODE_HEIGHT + STACK_GAP;
 // Cell space x is `column * COLUMN_UNIT` (plus a chip's inset) until columns get real widths.
 const COLUMN_UNIT = 1000;
 
-// Not rounded to the dot grid: a card (176) is no grid multiple, so rounding left it a
-// narrower gap than a frame (192). Rows stay on the grid.
+// Not rounded to the dot grid: a card (224) is no grid multiple, so rounding left it a
+// narrower gap than a frame (240). Rows stay on the grid.
 const COLUMN_GAP = 48;
 
 const NODE_MARGIN = 16;

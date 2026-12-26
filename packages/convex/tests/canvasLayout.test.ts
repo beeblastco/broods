@@ -555,10 +555,10 @@ describe("findFreePosition", () => {
   it("steps down the dot grid to the first row that clears a taken spot", () => {
     const occupied = [card({ x: 240, y: 96 })];
 
-    // Five 24px steps: the first offset past the card height plus margin.
+    // Six 24px steps: the first offset past the card height plus margin.
     expect(findFreePosition({ x: 242, y: 98 }, occupied)).toEqual({
       x: 240,
-      y: 216,
+      y: 240,
     });
   });
 
