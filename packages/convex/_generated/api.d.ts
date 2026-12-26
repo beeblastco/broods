@@ -5512,6 +5512,14 @@ export declare const internal: {
         }
       >;
     };
+    sinkPost: {
+      post: FunctionReference<
+        "action",
+        "internal",
+        { body: string; signature: string; url: string },
+        number
+      >;
+    };
     sinks: {
       exportDue: FunctionReference<"action", "internal", {}, null>;
       get: FunctionReference<
@@ -5669,6 +5677,12 @@ export declare const internal: {
         "internal",
         { accountId: Id<"accounts"> },
         Array<{ description: string; name: string; path: string }>
+      >;
+      missing: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; skillNames: Array<string> },
+        Array<string>
       >;
       remove: FunctionReference<
         "action",

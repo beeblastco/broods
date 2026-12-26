@@ -67,7 +67,6 @@ export function AccountPanel(): React.JSX.Element {
 
   const savedName = currentUser?.name ?? claimName;
   const savedHandle = currentUser?.accountHandle ?? "";
-  const name = savedName;
   const avatarUrl = currentUser?.avatarUrl ?? claimAvatar;
   const accountId = currentUser?._id ?? authUser?.id ?? "";
   const email = currentUser?.email ?? claimEmail;
@@ -120,10 +119,10 @@ export function AccountPanel(): React.JSX.Element {
           <SettingRow label="Photo">
             <Avatar className="size-10" data-private="">
               {avatarUrl && (
-                <AvatarImage src={avatarUrl} alt={name || "User"} />
+                <AvatarImage src={avatarUrl} alt={savedName || "User"} />
               )}
               <AvatarFallback className="text-sm font-semibold">
-                {(name || "U")
+                {(savedName || "U")
                   .split(" ")
                   .map((part) => part[0])
                   .slice(0, 2)
