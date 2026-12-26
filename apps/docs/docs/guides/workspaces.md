@@ -467,7 +467,7 @@ Gotchas:
 
 ## Deleted workspaces
 
-Deleting a workspace moves it to the trash for 7 days. It reads as not found and no sandbox mounts it, but its files are kept, and restoring it brings back the same workspace id, config and files, so agents that list it mount it again. After 7 days the workspace and its files are gone for good. Delete with purge to skip the trash.
+Deleting a workspace, also by taking it off the canvas or with `broods deploy --prune`, moves it to the trash for 7 days. It reads as not found and no sandbox mounts it, but its files are kept, and restoring it brings back the same workspace id, config and files, so agents that list it mount it again. After 7 days the workspace and its files are gone for good. Delete with purge to skip the trash: nothing brings a purged workspace back.
 
 | Where | How                                                                                                       |
 | ----- | --------------------------------------------------------------------------------------------------------- |
@@ -481,7 +481,8 @@ Gotchas:
 - A restore answers 409 when a live workspace in the same stage, or in the account when it belongs to no stage, took the name meanwhile: rename that one first.
 - Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
 - A restore answers 409 when any of the files are gone from the trash already, says how many disks are missing, and the workspace stays there.
-- A delete that fails puts the workspace back. A run that was already working on it may write a little longer; what it still makes is deleted within two hours.
+- A delete is done for you as soon as it answers. With `filesPending: true` the file server did not answer yet, and Broods deletes the files as soon as it does. A run that was already working on the workspace may write a little longer; what it still makes is deleted within two hours.
+- A workspace that was taken off the canvas comes back without its card, as one made with the API. Add it to an agent there to see it again.
 - A delete answers 409 `workspace_unsaved` and changes nothing while one of its sandboxes holds writes it cannot save. Try again, or purge: a purge does not wait for them.
 - A purge works on a workspace in the trash too. Files in your own bucket are never deleted: Broods forgets the disk, the objects stay yours.
 

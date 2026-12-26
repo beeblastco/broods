@@ -4,14 +4,12 @@ import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
-  fakeFileSystemServer,
   listObjectsPage,
   type FakeFileSystemServer,
 } from "../../../apps/core/tests/helpers/fake-file-system";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { accountCipherForWrite } from "../model/accountKeys";
-import { sha256Hex } from "../model/accountSecrets";
 import {
   FileSystemDisk,
   fileSystemDiskId,
@@ -26,40 +24,30 @@ import {
   workspaceNamespace,
 } from "../model/workspaceRules";
 import schema from "../schema";
+import {
+  bytes,
+  call,
+  fork,
+  seedWorkspace,
+  stubFileSystem,
+  type Seeded,
+  type T,
+} from "./workspaces.helper";
 
 const modules = import.meta.glob("../**/*.ts");
-const SECRET = "bask_workspace-disks";
 const FOLDER = `agent/fs-${"a".repeat(40)}`;
-
-type T = ReturnType<typeof convexTest>;
-
-interface Seeded {
-  accountId: Id<"accounts">;
-  projectId: Id<"projects">;
-  stageId: Id<"stages">;
-  otherStageId: Id<"stages">;
-  workspaceId: Id<"workspaceConfigs">;
-  disk: string;
-}
 
 let fileSystem: FakeFileSystemServer;
 let cutovers = 0;
 
 beforeEach(() => {
-  fileSystem = fakeFileSystemServer();
-  vi.stubEnv("FILE_SYSTEM_URL", "http://file-system.test");
-  vi.stubEnv(
-    "FILE_SYSTEM_ADMIN_SECRET",
-    "admin-secret-0123456789abcdef0123456789",
-  );
-  vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
-  vi.stubEnv("SERVICE_AUTH_SECRET", "test-service-secret");
-  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
-    fileSystem.handle(new Request(url, init)),
-  );
+  // Or a pass one test scheduled runs in the next, whose workspace has the same id.
+  vi.useFakeTimers();
+  fileSystem = stubFileSystem();
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -244,7 +232,7 @@ test("a delete hides the workspace before its disks go, and later passes take a 
     const seenDuring: unknown[] = [];
     // The API's lookup, and the one core admits a run with.
     fileSystem.before = async (method, url): Promise<undefined> => {
-      if (method === "DELETE" && url === `/v1/disks/${seeded.disk}`)
+      if (method === "DELETE" && url.startsWith(`/v1/disks/${seeded.disk}?`))
         seenDuring.push(
           (await call(t, "GET", path)).status,
           await t.query(internal.runtimeLookups.workspaceConfigById, {
@@ -271,43 +259,27 @@ test("a delete hides the workspace before its disks go, and later passes take a 
   }
 });
 
-test("a delete whose disks do not go puts the workspace back, and a restored one is left alone", async () => {
+test("a restored workspace is left alone by the passes of the deletes before it", async () => {
   vi.useFakeTimers();
   try {
     const t = convexTest(schema, modules);
     const seeded = await seed(t);
     const path = `/v1/workspaces/${seeded.workspaceId}`;
-    // A purge fails here before it deletes a disk, a plain delete at the disk itself.
-    for (const [query, failing] of [
-      ["", "DELETE"],
-      ["?purge=1", "GET"],
-    ]) {
-      fileSystem.before = (method): Response | undefined =>
-        method === failing ? new Response(null, { status: 500 }) : undefined;
-      expect((await call(t, "DELETE", path + query)).status).toBe(500);
-      fileSystem.before = undefined;
-      expect((await call(t, "GET", path)).status).toBe(200);
+    for (const _delete of ["first", "second"]) {
+      await call(t, "DELETE", path);
+      expect(fileSystem.trash.has(seeded.disk)).toBe(true);
+      expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
     }
-
-    vi.advanceTimersByTime(1);
-    await call(t, "DELETE", path);
-    expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
-    vi.advanceTimersByTime(1);
-    await call(t, "DELETE", path);
-    // The failed purge's passes must not purge what this plain delete put in the trash.
-    vi.advanceTimersByTime(60_000);
-    await t.finishInProgressScheduledFunctions();
-    expect(fileSystem.trash.has(seeded.disk)).toBe(true);
-    expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
-    vi.advanceTimersByTime(120_000);
-    await t.finishInProgressScheduledFunctions();
+    await t.finishAllScheduledFunctions(() =>
+      vi.advanceTimersByTime(2 * 60 * 60 * 1000),
+    );
     expect(fileSystem.disks.has(seeded.disk)).toBe(true);
   } finally {
     vi.useRealTimers();
   }
 });
 
-test("a purge that fails half way keeps the workspace in the trash, unrestorable, until it is repeated", async () => {
+test("a purge that fails half way is done for the user, and a repeat finishes it", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);
   startCutover();
@@ -322,38 +294,40 @@ test("a purge that fails half way keeps the workspace in the trash, unrestorable
 
   const failed = await call(t, "DELETE", `${path}?purge=1`);
 
-  expect(failed.status).toBe(503);
-  expect(JSON.stringify(failed.body)).toContain(
-    `Repeat the purge: broods workspace delete ${seeded.workspaceId} --purge`,
-  );
-  // The disks left are fewer now: another failure must not make them look like all there were.
-  expect((await call(t, "DELETE", `${path}?purge=1`)).status).toBe(503);
+  expect(failed).toEqual({
+    status: 200,
+    body: { deleted: true, filesPending: true, oldFilesKept: true },
+  });
   fileSystem.before = undefined;
   expect((await call(t, "GET", `${path}/files`)).status).toBe(404);
   expect((await call(t, "POST", `${path}/undelete`)).status).toBe(409);
   expect([...fileSystem.disks.keys()]).toEqual([isolated]);
 
-  expect((await call(t, "DELETE", `${path}?purge=1`)).status).toBe(200);
+  expect((await call(t, "DELETE", `${path}?purge=1`)).body).toEqual({
+    deleted: true,
+    oldFilesKept: true,
+  });
   expect(fileSystem.disks.size).toBe(0);
   expect((await call(t, "DELETE", `${path}?purge=1`)).status).toBe(404);
 });
 
-test("a restore brings back nothing and says how many disks are missing, also after a retried delete", async () => {
+test("a restore brings back nothing and says how many disks are missing, also after a delete that failed half way", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);
   const path = `/v1/workspaces/${seeded.workspaceId}`;
   const isolated = await fileSystemDiskId(`${seeded.disk}/${FOLDER}`);
   fileSystem.disks.set(isolated, new Map());
-  // The first try trashes one disk, fails on the other and cannot bring the first back.
+  // The delete trashes one disk and fails on the other.
   fileSystem.before = (method, url): Response | undefined =>
-    (method === "DELETE" && url.includes(isolated)) || url.endsWith("/undelete")
+    method === "DELETE" && url.includes(isolated)
       ? new Response(null, { status: 500 })
       : undefined;
-  expect((await call(t, "DELETE", path)).status).toBe(500);
+  expect((await call(t, "DELETE", path)).body).toMatchObject({
+    filesPending: true,
+  });
   expect(fileSystem.trash.size).toBe(1);
   fileSystem.before = undefined;
-  expect((await call(t, "DELETE", path)).status).toBe(200);
-  fileSystem.trash.delete(isolated);
+  fileSystem.disks.delete(isolated);
 
   const partial = await call(t, "POST", `${path}/undelete`);
 
@@ -389,7 +363,7 @@ test("a workspace with forks is not purged and names them, a failed fork leaves 
         ? new Response(null, { status: 500 })
         : undefined;
     expect((await call(t, "POST", fork(seeded), {})).status).toBe(500);
-    vi.advanceTimersByTime(0);
+    await vi.advanceTimersByTimeAsync(1_000);
     await t.finishInProgressScheduledFunctions();
     expect(fileSystem.disks.size).toBe(held);
     expect((await purge(seeded.workspaceId)).status).toBe(200);
@@ -477,13 +451,13 @@ test("a restore outside a stage looks for its name in its own account alone", as
   const taken = await make(seeded.accountId);
 
   await expect(
-    t.mutation(internal.workspace.configs.untrash, deleted),
+    t.mutation(internal.workspace.configs.beginRestore, deleted),
   ).rejects.toThrow("A workspace named notes exists");
   await t.mutation(internal.workspace.configs.remove, {
     accountId: seeded.accountId,
     workspaceId: taken,
   });
-  await t.mutation(internal.workspace.configs.untrash, deleted);
+  await t.mutation(internal.workspace.configs.beginRestore, deleted);
 });
 
 test("a purge during the cutover says the files' old objects stay", async () => {
@@ -910,37 +884,10 @@ test("a run over every workspace reaches the private folders too", async () => {
   }
 });
 
-function bytes(text: string): Uint8Array {
-  return new TextEncoder().encode(text);
-}
-
-async function call(
-  t: T,
-  method: string,
-  path: string,
-  body?: unknown,
-  bearer: string = SECRET,
-): Promise<{ status: number; body: unknown }> {
-  const response = await t.fetch(path, {
-    method: method,
-    headers: {
-      Authorization: `Bearer ${bearer}`,
-      "Content-Type": "application/json",
-    },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-
-  return { status: response.status, body: await response.json() };
-}
-
 async function contents(namespace: string): Promise<string[]> {
   const files = fileSystem.disks.get(await fileSystemDiskId(namespace));
 
   return [...(files?.keys() ?? [])].sort();
-}
-
-function fork(seeded: Seeded): string {
-  return `/v1/workspaces/${seeded.workspaceId}/checkpoints/v1/fork`;
 }
 
 async function roleSession(
@@ -962,7 +909,6 @@ async function roleSession(
   return (body as { token: string }).token;
 }
 
-// One workspace in a stage, with checkpoint `v1` of the one file it holds.
 /** A managed workspace with no disk yet, over an old bucket with a folder of every kind. */
 async function seedCutover(t: T): Promise<{
   ids: { accountId: Id<"accounts">; workspaceId: Id<"workspaceConfigs"> };
@@ -1072,62 +1018,6 @@ function startCutover(): void {
   );
 }
 
-async function seed(t: T): Promise<Seeded> {
-  const ids = await t.run(async (ctx) => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "disks",
-      slug: "disks",
-      ownerAuthId: "auth_owner",
-      plan: "free",
-      createdAt: now,
-    });
-    const accountId = await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "disks",
-      secretHash: await sha256Hex(SECRET),
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-    });
-    const projectId = await ctx.db.insert("projects", {
-      authId: "auth_owner",
-      orgId: orgId,
-      name: "app",
-      slug: "app",
-      updatedAt: now,
-    });
-    const stage = (name: string, kind: "development" | "production") =>
-      ctx.db.insert("stages", {
-        authId: "auth_owner",
-        projectId: projectId,
-        name: name,
-        kind: kind,
-        isDefault: kind === "development",
-        updatedAt: now,
-      });
-
-    return {
-      accountId: accountId,
-      projectId: projectId,
-      stageId: await stage("Development", "development"),
-      otherStageId: await stage("Production", "production"),
-    };
-  });
-  const workspaceId = await t.mutation(internal.workspace.configs.create, {
-    accountId: ids.accountId,
-    name: "docs",
-    config: {},
-    projectId: ids.projectId,
-    stageId: ids.stageId,
-  });
-  const disk = await workspaceNamespace(ids.accountId, workspaceId);
-  const kept = new Map([["kept.txt", bytes("kept")]]);
-  fileSystem.disks.set(disk, kept);
-  fileSystem.settings.set(disk, {
-    snapshots: new Map([["v1", new Map(kept)]]),
-    revokedSubs: [],
-  });
-
-  return { ...ids, workspaceId: workspaceId, disk: disk };
+function seed(t: T): Promise<Seeded> {
+  return seedWorkspace(t, fileSystem);
 }

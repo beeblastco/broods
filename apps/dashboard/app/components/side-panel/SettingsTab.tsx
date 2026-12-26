@@ -21,7 +21,7 @@ const DELETE_DESCRIPTIONS: Record<
   workspace: {
     summary: "Delete this workspace from the stage.",
     detail:
-      "The canvas node and its underlying workspaceConfig record are deleted from this stage. Other stages are unaffected, and the persistent files for this workspace become unreachable.",
+      "The workspace and its files go to the trash. For 7 days `broods workspace undelete` brings them back; after that they are deleted. Files in your own bucket stay there. Other stages are unaffected.",
   },
   sandbox: {
     summary: "Delete this sandbox from the stage.",

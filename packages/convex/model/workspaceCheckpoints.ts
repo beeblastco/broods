@@ -115,9 +115,9 @@ export function defaultCheckpointName(prefix: string, now: number): string {
 
 /**
  * Forks a workspace from one of its checkpoints into a new workspace in the same project and
- * stage, with the same config, whose disk is a file system branch at that checkpoint. A failed
- * branch takes the new row and its disk back. The caller must be allowed to create a workspace
- * there.
+ * stage, with the same config, whose disk is a file system branch at that checkpoint. Nobody sees
+ * the new one before its disk is there, and a failed fork leaves none. The caller must be allowed
+ * to create a workspace there.
  */
 export async function forkWorkspace(
   ctx: ActionCtx,
@@ -147,27 +147,18 @@ export async function forkWorkspace(
         : {}),
     },
   );
+  const fork = { accountId: ref.accountId, workspaceId: forkId, fence: 0 };
   try {
     const branch = await workspaceNamespace(ref.accountId, forkId);
     await disk.branch(name, branch);
     // A branch starts with no limits.
     await (await fileSystemDisk(branch, undefined, ref.limits)).create();
+
+    return await ctx.runMutation(internal.workspace.configs.publish, fork);
   } catch (error) {
-    const fork = { accountId: ref.accountId, workspaceId: forkId };
-    await ctx.runMutation(internal.workspace.configs.remove, fork);
-    await ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.purgeDeleted, {
-      ...fork,
-      purge: true,
-    });
+    await ctx.runMutation(internal.workspace.configs.giveUp, fork);
     throw error;
   }
-  const fork = await ctx.runQuery(internal.workspace.configs.getById, {
-    accountId: ref.accountId,
-    workspaceId: forkId,
-  });
-  if (!fork) throw new Error("Failed to fetch the forked workspace");
-
-  return fork;
 }
 
 export async function deleteCheckpoint(

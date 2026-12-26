@@ -83,11 +83,7 @@ export async function handleFileSystemFilesRequest(
   if (!claims.account || !(await accountActive(claims.account)))
     return errorResponse(401, "the token's account is not active");
   const revoked = await diskRevocation(disk);
-  if (
-    !revoked ||
-    claims.iat < (revoked.before ?? 0) ||
-    (claims.sub !== undefined && (revoked.subs ?? []).includes(claims.sub))
-  )
+  if (!revoked || isRevoked(claims, revoked))
     return errorResponse(401, "the disk token was revoked");
   if (
     Number(request.headers.get("content-length")) > FILE_SYSTEM_BODY_LIMIT_BYTES
@@ -139,6 +135,17 @@ export async function handleFileSystemFilesRequest(
     status: upstream.status,
     headers: headers,
   });
+}
+
+function isRevoked(
+  { iat_ms: issuedAt, sub = "" }: FileSystemTokenClaims,
+  revoked: FileSystemRevocation,
+): boolean {
+  return (
+    issuedAt < (revoked.before ?? 0) ||
+    issuedAt < (revoked.sub_before?.[sub] ?? 0) ||
+    (revoked.subs ?? []).includes(sub)
+  );
 }
 
 // While an operator rotates the secret, a running command's token is signed with the previous one.

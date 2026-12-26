@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
+import type { FileSystemRevocation } from "@broods/convex/model/fileSystem";
 import { handleFileSystemFilesRequest } from "../src/file-system-files.ts";
 import {
   mintFileSystemToken,
@@ -14,11 +15,12 @@ import {
 const SECRET = "token-secret-0123456789abcdef0123456789";
 const ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
 const DISK = "fs-0123abcd";
+const LATER = Date.now() + 60 * 60 * 1000;
 const FILES: FileSystemTokenGrant = { aud: "files", account: "acct_live" };
 
 let seen: { method: string; url: string; auth: string; body: string }[] = [];
 // What the disk's status says it refuses.
-let revoked: { before?: number; subs?: string[] } = {};
+let revoked: FileSystemRevocation & { tokensFrom?: number } = {};
 // How many file calls it still refuses for want of the bucket's keys.
 let keysLost = 0;
 const fileSystem = Bun.serve({
@@ -30,6 +32,7 @@ const fileSystem = Bun.serve({
         bytes: 0,
         writers: 0,
         revoked: revoked,
+        tokens_from: revoked.tokensFrom,
         plain: { exclude_patterns: ["*/fs-[0-9a-f]{40}/"] },
       });
     if (pathname.endsWith("/credentials")) return Response.json({});
@@ -181,6 +184,31 @@ it("forwards a conditional write's version and hands back the file's version", a
   ]);
 });
 
+it.each([
+  ["from before the disk", { tokensFrom: LATER }, [401, 401]],
+  [
+    "from before its session's cut",
+    { sub_before: { sbx_1: LATER } },
+    [401, 207],
+  ],
+  ["from after every cut", { before: 1, sub_before: { sbx_1: 1 } }, [207, 207]],
+])("a token %s", async (name, cut, statuses): Promise<void> => {
+  revoked = cut;
+  const disk = `fs-${name.replace(/\W/g, "-")}`;
+
+  const answers = ["sbx_1", "sbx_2"].map((sub) =>
+    call(
+      "GET",
+      `${disk}/files?path=`,
+      token(disk, true, 60, { ...FILES, sub: sub }),
+    ),
+  );
+
+  expect((await Promise.all(answers)).map((answer) => answer.status)).toEqual(
+    statuses,
+  );
+});
+
 it("refuses a token the disk revoked, by its cut or its sandbox, and a body over 64 MiB, before the file system sees it", async (): Promise<void> => {
   revoked = { subs: ["sbx_gone"] };
   const bySub = await call(
@@ -192,7 +220,7 @@ it("refuses a token the disk revoked, by its cut or its sandbox, and a body over
       sub: "sbx_gone",
     }),
   );
-  revoked = { before: Math.floor(Date.now() / 1000) + 1 };
+  revoked = { before: Date.now() + 1 };
   const byCut = await call(
     "GET",
     "fs-revoked-cut/files?path=",
@@ -285,7 +313,7 @@ it("refuses a mount token, a token with no account, and one whose account is dis
       `${DISK}/files?path=`,
       mintFileSystemToken(SECRET, {
         disk: DISK,
-        iat: Math.floor(Date.now() / 1000),
+        iat_ms: Date.now(),
         exp: Math.floor(Date.now() / 1000) + 60,
         write: true,
         aud: "files",
@@ -332,7 +360,7 @@ function token(
 ): string {
   return mintFileSystemToken(SECRET, {
     disk: disk,
-    iat: Math.floor(Date.now() / 1000),
+    iat_ms: Date.now(),
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
     write: write,
     ...grant,

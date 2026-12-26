@@ -261,23 +261,35 @@ def settled (call : Json) : Prog Json := do
   let reason := if isUndef message then str (field (field response "$response") "statusText") else str message
   Prog.throwError "Error" s!"File server {action} failed ({code}): {reason}"
 
-/-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort; a disk already gone is not an
-error. -/
+/-- `isFenced`: whether a refusal says that a later delete or restore overtook the call. -/
+def isFenced (_call : Json) : Prog Json := do
+  match ← Prog.attempt "refusal.json" with
+  | .ok body => return .bool (same (field body "code") (.str "fenced"))
+  | .threw _ _ => return .bool false
+  | .pending => Prog.unsupported "a refusal whose body never came"
+
+/-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort; a disk already gone, or one a
+restore gave a higher fence, is not an error. -/
 def destroy (call : Json) : Prog Json := do
-  let some now := (← Prog.effect "Date.now").getInt?.toOption
-    | Prog.unsupported "a clock that is not an integer"
-  let _ ← Prog.attempt "this.revoke" [toJson (now / 1000 + 1)]
-  let some started := (← Prog.effect "Date.now").getInt?.toOption
-    | Prog.unsupported "a clock that is not an integer"
+  let options := Twin.callArg call 0
+  let clock : Prog Int := do
+    let some now := (← Prog.effect "Date.now").getInt?.toOption
+      | Prog.unsupported "a clock that is not an integer"
+    return now
+  let given := field options "before"
+  let before ← if isUndef given || given == .null then (fun now => toJson (now + 1)) <$> clock
+    else pure given
+  let _ ← Prog.attempt "this.revoke" [before]
+  let query := "&".intercalate ((if truthy (field options "purge") then ["purge=1"] else []) ++
+    (if isUndef (field options "fence") then [] else [s!"fence={(field options "fence").compress}"]))
+  let started ← clock
   -- At least one try every `DESTROY_RETRY_MS` inside `WRITER_GRACE_MS`, so this bound is loose.
   for _ in List.range (writerGraceMs / destroyRetryMs + 2) do
-    let response ← callDisk (Twin.self call) "DELETE"
-      (if truthy (field (Twin.callArg call 0) "purge") then "?purge=1" else "")
+    let response ← callDisk (Twin.self call) "DELETE" (if query.isEmpty then "" else "?" ++ query)
     if status response == 404 then return undef
     let expired ← if status response != 409 then pure true else do
-      let some now := (← Prog.effect "Date.now").getInt?.toOption
-        | Prog.unsupported "a clock that is not an integer"
-      pure (decide (now ≥ started + writerGraceMs))
+      if truthy (← Prog.effect "isFenced" [← Prog.effect "response.clone"]) then return undef
+      pure (decide ((← clock) ≥ started + writerGraceMs))
     if expired then
       settledEffect response "delete disk"
       return undef
@@ -555,7 +567,7 @@ private def legacyImport (call : Json) : Prog Json := do
 
 /-- `FileSystemDisk.create`: makes the disk with its root open to every sandbox user, the folder of its
 namespace as label, the limits its maker answers and its files from before the file system. An answer whose
-import is not fit to open fails the call. -/
+import is not fit to open fails the call. Answers the first token time the disk takes. -/
 def create (call : Json) : Prog Json := do
   let ns := Twin.field (Twin.self call) "#namespace"
   let label ← if truthy ns then Prog.effect "isolatedFolder" [ns] else pure undef
@@ -575,7 +587,23 @@ def create (call : Json) : Prog Json := do
     (if truthy legacy then some "import" else none)
   if truthy (field answer "import") then
     let _ ← Prog.effect "assertOpen" [field answer "import"]
-  return undef
+  let first := field answer "tokens_from"
+  return if isUndef first || first == .null then toJson (0 : Nat) else first
+
+/-- `FileSystemDisk.tokensFrom`: the first token time the disk takes; 0 for one that was never made. -/
+def tokensFrom (call : Json) : Prog Json := do
+  let first := field (← diskStatus (Twin.self call)) "tokens_from"
+  return if isUndef first || first == .null then toJson (0 : Nat) else first
+
+/-- `FileSystemDisk.revocation`: what the disk refuses, its first token time counted in `before`; null for
+a disk that was never made. -/
+def revocation (call : Json) : Prog Json := do
+  let status ← diskStatus (Twin.self call)
+  if !truthy status then return .null
+  let revoked := field status "revoked"
+  let time (value : Json) : Int := value.getInt?.toOption.getD 0
+  let before := max (time (field status "tokens_from")) (time (field revoked "before"))
+  return revoked.mergeObj (Json.mkObj [("before", toJson before)])
 
 /-- `assertNoOldFiles`: unless the old bucket's setting names the platform bucket, a first disk is
 refused while that one holds a folder of a managed workspace, or cannot be listed. None is
@@ -617,7 +645,8 @@ def openImport (call : Json) : Prog Json := do
   let source := field status "import"
   let unlisted := str (field source "state") == "listing"
   if truthy (Twin.callArg call 0) && (!truthy status || unlisted) then
-    return ← Prog.effect "make"
+    let _ ← Prog.effect "make"
+    return undef
   if !truthy status && !named then
     return ← Prog.effect "assertNoOldFiles"
   if !truthy status || (unlisted && named && truthy (Twin.moduleValue call "legacyKeys")) then
@@ -676,10 +705,13 @@ def isolatedFolders (call : Json) : Prog Json := do
       | _ => none)
 
 /-- `destroyFileSystemWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
-`purge` those already in the trash too, unless `onlyIf`, told how many there are, says no. Answers
-how many are deleted now, the ones in the trash before included. -/
+`purge` those already in the trash too, unless `onlyIf`, told how many there are, says no. The time up to
+which tokens end is of before that question. Answers how many are deleted now, the ones in the trash before
+included. -/
 def destroyFileSystemWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "fileSystemServer"
+  let some now := (← Prog.effect "Date.now").getInt?.toOption
+    | Prog.unsupported "a clock that is not an integer"
   let ids ← Prog.effect "listFileSystemDisks" [server, Twin.callArg call 0]
   let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
   let live ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, field ids "disks"]
@@ -691,8 +723,37 @@ def destroyFileSystemWorkspace (call : Json) : Prog Json := do
   for id in items live ++ (if truthy (field options "purge") then items trashed else []) do
     let _ ← Prog.effect "new FileSystemDisk" [server, id]
     let _ ← Prog.effect "new FileSystemDisk(server, id).destroy"
-      [Json.mkObj (if isUndef (field options "purge") then [] else [("purge", field options "purge")])]
+      [Json.mkObj (((["purge", "fence"].map fun name => (name, field options name)).filter
+        fun (_, value) => !isUndef value) ++ [("before", toJson (now + 1))])]
   return toJson ((items live).length + (items trashed).length)
+
+/-- `undeleteFileSystemWorkspace`: gives each of the workspace's disks, in the trash or not, the restore's
+fence, and ends its tokens up to `before`. Refuses before the first call when there are fewer than
+`expected`, and at the first disk that is gone or that a later delete or restore overtook. -/
+def undeleteFileSystemWorkspace (call : Json) : Prog Json := do
+  let ns := Twin.callArg call 0
+  let options := Twin.callArg call 1
+  let expected := (field options "expected").getNat?.toOption.getD 0
+  let refuse (text : String) : Prog Unit := do
+    Prog.fail (← Prog.effect "new ClientError" [.str text, .str "conflict"])
+  let server ← Prog.effect "fileSystemServer"
+  let ids ← Prog.effect "listFileSystemDisks" [server, ns]
+  let owned := items (← Prog.effect "workspaceDiskIds"
+    [ns, .arr (items (field ids "disks") ++ objectKeys (field ids "trash")).toArray])
+  if owned.length < expected then
+    refuse s!"{expected - owned.length} of the workspace's {expected} disks are gone from the trash, so it cannot be restored: create a new workspace"
+  for id in owned do
+    let response ← Prog.effect "reach"
+      [.str s!"{str (field server "url")}/v1/disks/{str id}/undelete?fence={(field options "fence").compress}&before={(field options "before").compress}",
+       Json.mkObj [("method", .str "POST"),
+         ("headers", Json.mkObj [("Authorization", .str s!"Bearer {str (field server "bearer")}")])]]
+    if status response == 404 then
+      refuse "Files of the workspace are gone from the trash, so it cannot be restored: create a new workspace"
+    if status response == 409 then
+      if truthy (← Prog.effect "isFenced" [← Prog.effect "response.clone"]) then
+        refuse "The workspace was deleted or restored again meanwhile"
+    settledEffect response "undelete disk"
+  return undef
 
 /-- `FileSystemDisk.plainKeys`: whether the file server holds live keys for a plain disk. -/
 def plainKeys (call : Json) : Prog Json := do
@@ -914,6 +975,19 @@ def mintedClaims (call : Json) : Prog Json := do
 /-- `BODY_TOO_LARGE`, what a body cut off by `byteCap` rejects its fetch with. -/
 def bodyTooLarge : String := "A file write takes up to 64 MiB per call"
 
+/-- `isRevoked`: whether a disk refuses these claims: they are older than all it takes, or than all it takes
+of their session, or that session ended. -/
+def isRevoked (call : Json) : Prog Json := do
+  let claims := Twin.callArg call 0
+  let revoked := Twin.callArg call 1
+  let time (value : Json) : Int := value.getInt?.toOption.getD 0
+  let some issued := (field claims "iat_ms").getInt?.toOption
+    | Prog.unsupported "a token time that is not an integer"
+  let session := if isUndef (field claims "sub") then "" else str (field claims "sub")
+  return .bool (issued < time (field revoked "before") ||
+    issued < time (field (field revoked "sub_before") session) ||
+    (items (field revoked "subs")).any (same · (.str session)))
+
 /-- `handleFileSystemFilesRequest`: a worker's file call reaches the file server only with a live files token for
 that disk whose account is active, and a write only with a write token. -/
 def handleFileSystemFilesRequest (call : Json) : Prog Json := do
@@ -947,12 +1021,9 @@ def handleFileSystemFilesRequest (call : Json) : Prog Json := do
   if !truthy active then
     return ← Prog.effect "errorResponse" [toJson (401 : Nat), .str "the token's account is not active"]
   let revoked ← Prog.effect "diskRevocation" [.str disk]
-  let before := match (field revoked "before").getInt? with | .ok n => n | .error _ => 0
-  let iat := match (field claims "iat").getInt? with | .ok n => n | .error _ => 0
-  let subRevoked := match field claims "sub" with
-    | .str sub => (items (field revoked "subs")).any (same · (.str sub))
-    | _ => false
-  if revoked == .null || iat < before || subRevoked then
+  let refused ← if revoked == .null then pure (.bool true)
+    else Prog.effect "isRevoked" [claims, revoked]
+  if truthy refused then
     return ← Prog.effect "errorResponse" [toJson (401 : Nat), .str "the disk token was revoked"]
   if ((headerValue "content-length").bind String.toNat?).any (· > maxBodyBytes) then
     return ← Prog.effect "errorResponse"
@@ -1016,6 +1087,9 @@ def twins : List Spec.Twin :=
    Twin.traced (model "reach") reach,
    Twin.traced (model "settled") settled,
    Twin.traced (model "FileSystemDisk.destroy") destroy,
+   Twin.traced (model "isFenced") isFenced,
+   Twin.traced (model "FileSystemDisk.tokensFrom") tokensFrom,
+   Twin.traced (model "FileSystemDisk.revocation") revocation,
    Twin.traced (model "FileSystemDisk.entries") entries,
    Twin.traced (model "FileSystemDisk.list") list,
    Twin.traced (model "listedFile") listedFile,
@@ -1034,6 +1108,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "FileSystemDisk.refuseUnreadImport") refuseUnreadImport,
    Twin.traced (model "listFileSystemDisks") listFileSystemDisks,
    Twin.traced (model "destroyFileSystemWorkspace") destroyFileSystemWorkspace,
+   Twin.traced (model "undeleteFileSystemWorkspace") undeleteFileSystemWorkspace,
    Twin.traced (model "FileSystemDisk.plainKeys") plainKeys,
    Twin.traced (model "plainCredentials") plainCredentials,
    Twin.traced (model "plainLocation") plainLocation,
@@ -1048,6 +1123,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "isolatedFolder") isolatedFolder,
    Twin.traced (model "isolatedFolders") isolatedFolders,
    Twin.traced "apps/core/src/file-system-files.ts#mintedClaims" mintedClaims,
+   Twin.traced "apps/core/src/file-system-files.ts#isRevoked" isRevoked,
    Twin.traced "apps/core/src/file-system-files.ts#handleFileSystemFilesRequest" handleFileSystemFilesRequest]
 
 end Spec.Sandbox.FileSystem

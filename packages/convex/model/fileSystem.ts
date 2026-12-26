@@ -189,10 +189,23 @@ export interface FileSystemServer {
 
 export type FileSystemPlainKeysState = "valid" | "expired" | "missing";
 
-/** What a disk refuses: tokens issued before `before` (Unix seconds), and any token of `subs`. */
+/**
+ * What a disk refuses, in Unix milliseconds of a token's `iat_ms`: any issued before `before`, any
+ * of `subs`, and one of a session in `sub_before` issued before its time there.
+ */
 export interface FileSystemRevocation {
   before?: number;
   subs?: string[];
+  sub_before?: Record<string, number>;
+}
+
+export interface FileSystemDestroyOptions {
+  /** Deletes the disk now instead of moving it to the file server's trash. */
+  purge?: boolean;
+  /** Of the workspace's delete: the disk does nothing once it took a higher one. */
+  fence?: number;
+  /** Ends the disk's tokens issued before this (Unix ms) first, so a mount frees it. */
+  before?: number;
 }
 
 /** A file's bytes and the version a conditional write names. */
@@ -247,6 +260,8 @@ interface FileSystemDiskStatus {
   lease_holder: string | null;
   label?: string;
   revoked?: FileSystemRevocation;
+  /** The lowest `iat_ms` the disk takes, in Unix milliseconds. */
+  tokens_from?: number;
   /** Mounts holding a lease on the disk. */
   writers: number;
   /** Set for a disk over a bucket: false until that was listed once, whole. */
@@ -380,17 +395,19 @@ export class FileSystemDisk {
   /**
    * Moves the disk to the file server's trash, undoable for 7 days; `purge` deletes it now. No
    * other disk shows an isolated own-bucket folder after either: what is left of it stays in the
-   * bucket.
+   * bucket. Does nothing once a restore came after it.
    */
-  async destroy(options: { purge?: boolean } = {}): Promise<void> {
-    await this.revoke(Math.floor(Date.now() / 1000) + 1).catch((): void => {});
+  async destroy(options: FileSystemDestroyOptions = {}): Promise<void> {
+    await this.revoke(options.before ?? Date.now() + 1).catch((): void => {});
+    const query = [
+      ...(options.purge ? ["purge=1"] : []),
+      ...(options.fence === undefined ? [] : [`fence=${options.fence}`]),
+    ].join("&");
     const deadline = Date.now() + WRITER_GRACE_MS;
     for (;;) {
-      const response = await this.#call(
-        "DELETE",
-        options.purge ? "?purge=1" : "",
-      );
+      const response = await this.#call("DELETE", query && `?${query}`);
       if (response.status === 404) return;
+      if (response.status === 409 && (await isFenced(response.clone()))) return;
       if (response.status !== 409 || Date.now() >= deadline)
         return await settled(response, "delete disk");
       await response.body?.cancel();
@@ -565,9 +582,9 @@ export class FileSystemDisk {
 
   /**
    * Makes the disk, or answers the one there is, with its folder as label and its limits. Sent
-   * again, both replace what the disk had.
+   * again, both replace what the disk had. Answers the lowest `iat_ms` a token of it may have.
    */
-  async create(): Promise<void> {
+  async create(): Promise<number> {
     const label = this.#namespace && isolatedFolder(this.#namespace);
     const askLimits = this.#limits;
     const limits = askLimits ? await askLimits() : undefined;
@@ -585,11 +602,13 @@ export class FileSystemDisk {
         : {},
     );
     await settled(made, "create disk");
-    const { import: from } = await this.#hidden(
+    const { import: from, tokens_from: tokensFrom } = await this.#hidden(
       made,
       legacy ? "import" : undefined,
     );
     if (from) assertOpen(from);
+
+    return tokensFrom ?? 0;
   }
 
   /** Checks every copy of a complete import against its old object; 409 until complete. */
@@ -784,7 +803,7 @@ export class FileSystemDisk {
     await response.body?.cancel();
   }
 
-  /** Refuses every token issued before `before` (Unix seconds) and ends mounts holding one. */
+  /** Refuses every token issued before `before` (Unix ms) and ends mounts holding one. */
   async revoke(before: number): Promise<void> {
     const response = await this.#call("POST", "/revoke", {
       body: JSON.stringify({ before: before }),
@@ -940,8 +959,15 @@ export class FileSystemDisk {
   /** The tokens the disk refuses; null for a disk that was never made. */
   async revocation(): Promise<FileSystemRevocation | null> {
     const status = await this.#status();
+    if (!status) return null;
+    const { revoked, tokens_from: from = 0 } = status;
 
-    return status ? (status.revoked ?? {}) : null;
+    return { ...revoked, before: Math.max(from, revoked?.before ?? 0) };
+  }
+
+  /** The lowest `iat_ms` a token of the disk may have; 0 for a disk that was never made. */
+  async tokensFrom(): Promise<number> {
+    return (await this.#status())?.tokens_from ?? 0;
   }
 
   /** Null for a disk that was never made. */
@@ -1068,13 +1094,17 @@ export class FileSystemDisk {
    * missing one is made over its old files, by a process with the old bucket's keys or by `make`.
    * Every file call here does this; so must a caller that asks the file server for files itself.
    */
-  async openImport(make?: () => Promise<void>): Promise<void> {
+  async openImport(make?: () => Promise<unknown>): Promise<void> {
     if (!this.#namespace) return;
     if (openedDisks.has(this.id) && !process.env.LEGACY_WORKSPACE_BUCKET)
       return;
     const status = await this.#status();
     const isListing = status?.import?.state === "listing";
-    if (make && (!status || isListing)) return await make();
+    if (make && (!status || isListing)) {
+      await make();
+
+      return;
+    }
     const oldBucket = process.env.LEGACY_WORKSPACE_BUCKET;
     if (!status && !oldBucket) return await assertNoOldFiles();
     if (!status || (isListing && oldBucket && legacyKeys)) await this.create();
@@ -1261,54 +1291,74 @@ export function fileSystemServer(): FileSystemServer {
  */
 export async function destroyFileSystemWorkspace(
   baseNamespace: string,
-  options: {
-    purge?: boolean;
+  options: Pick<FileSystemDestroyOptions, "purge" | "fence"> & {
     onlyIf?: (disks: number) => Promise<boolean>;
   } = {},
 ): Promise<number> {
   const server = fileSystemServer();
+  // Of before `onlyIf`, so it ends no token of a workspace that is restored after that.
+  const before = Date.now() + 1;
   const { disks, trash } = await listFileSystemDisks(server, baseNamespace);
   const live = workspaceDiskIds(baseNamespace, disks);
   const trashed = workspaceDiskIds(baseNamespace, Object.keys(trash));
   if (options.onlyIf && !(await options.onlyIf(live.length + trashed.length)))
     return 0;
   for (const id of options.purge ? [...live, ...trashed] : live)
-    await new FileSystemDisk(server, id).destroy({ purge: options.purge });
+    await new FileSystemDisk(server, id).destroy({
+      purge: options.purge,
+      fence: options.fence,
+      before: before,
+    });
 
   return live.length + trashed.length;
 }
 
 /**
- * Takes a workspace's disks out of the file server's trash; tokens issued before the delete stay
- * dead. Answers how many disks it has now, those an earlier try brought back included, and brings
- * back none when that is under `expected`.
+ * Gives every disk of a workspace this restore's `fence`, those in the file server's trash and
+ * those a delete never reached, and ends its tokens issued up to `before`. Brings back none when
+ * there are fewer than `expected`.
  */
 export async function undeleteFileSystemWorkspace(
   baseNamespace: string,
-  expected = 0,
-): Promise<number> {
+  options: { fence: number; before: number; expected?: number },
+): Promise<void> {
+  const { expected = 0 } = options;
   const server = fileSystemServer();
   const { disks, trash } = await listFileSystemDisks(server, baseNamespace);
-  const owned = workspaceDiskIds(baseNamespace, Object.keys(trash));
-  const found = owned.length + workspaceDiskIds(baseNamespace, disks).length;
+  const owned = workspaceDiskIds(baseNamespace, [
+    ...disks,
+    ...Object.keys(trash),
+  ]);
+  const found = owned.length;
   if (found < expected)
     throw new ClientError(
       `${expected - found} of the workspace's ${expected} disks are gone from the trash, so it cannot be restored: create a new workspace`,
       "conflict",
     );
-  for (const id of owned)
-    await settled(
-      await reach(`${server.url}/v1/disks/${id}/undelete`, {
+  const query = `fence=${options.fence}&before=${options.before}`;
+  for (const id of owned) {
+    const response = await reach(
+      `${server.url}/v1/disks/${id}/undelete?${query}`,
+      {
         method: "POST",
         headers: { Authorization: `Bearer ${server.bearer}` },
-      }),
-      "undelete disk",
+      },
     );
-
-  return found;
+    if (response.status === 404)
+      throw new ClientError(
+        "Files of the workspace are gone from the trash, so it cannot be restored: create a new workspace",
+        "conflict",
+      );
+    if (response.status === 409 && (await isFenced(response.clone())))
+      throw new ClientError(
+        "The workspace was deleted or restored again meanwhile",
+        "conflict",
+      );
+    await settled(response, "undelete disk");
+  }
 }
 
-/** Ends every token issued before `before` (Unix seconds) on these workspaces' disks. */
+/** Ends every token issued before `before` (Unix ms) on these workspaces' disks. */
 export async function revokeFileSystemWorkspaces(
   baseNamespaces: readonly string[],
   before: number,
@@ -1564,6 +1614,15 @@ function hidesPrivate(
   source: { exclude_patterns?: string[] } | undefined,
 ): boolean {
   return source?.exclude_patterns?.includes(PRIVATE_FOLDERS) === true;
+}
+
+// The file server's refusal of a delete or a restore that a later one overtook.
+async function isFenced(refusal: Response): Promise<boolean> {
+  const body = (await refusal.json().catch(() => null)) as {
+    code?: string;
+  } | null;
+
+  return body?.code === "fenced";
 }
 
 // `fetch` with a deadline on the answer, so a server that takes a call and hangs holds no turn.

@@ -116,8 +116,7 @@ test("mount tokens list as active, expired or revoked, and revoke is the workspa
   ]);
   expect(JSON.stringify(listed)).not.toContain("mt-");
 
-  // A delete ends them at the file server for good, so they no longer count; one that failed did
-  // not.
+  // A delete ends them at the file server for good, so they no longer count.
   const statuses = async (): Promise<string[]> =>
     (
       await t.query(internal.workspace.mountTokens.list, {
@@ -126,11 +125,6 @@ test("mount tokens list as active, expired or revoked, and revoke is the workspa
       })
     ).map((token) => token.status);
   await t.mutation(internal.workspace.configs.trash, keys);
-  expect(await statuses()).toEqual(["expired", "revoked", "revoked"]);
-  await t.mutation(internal.workspace.configs.untrash, { ...keys, undo: true });
-  expect(await statuses()).toEqual(["expired", "active", "revoked"]);
-  await t.mutation(internal.workspace.configs.trash, keys);
-  await t.mutation(internal.workspace.configs.untrash, keys);
   expect(await statuses()).toEqual(["expired", "revoked", "revoked"]);
 });
 
@@ -210,13 +204,4 @@ test("a live token stays listed, counted and revocable behind many newer ones", 
     ),
   );
   expect(await active()).toBe(0);
-  await t.run((ctx) =>
-    markMountTokensRevoked(
-      ctx,
-      { accountId: accountId, workspaceId: workspaceId },
-      undefined,
-      now + 1,
-    ),
-  );
-  expect(await active()).toBe(100);
 });

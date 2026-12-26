@@ -65,6 +65,7 @@ import {
   isRetiredDisk,
 } from "./workspaceRules";
 import { RETIRED_DISK_FILES } from "./sandboxProviders";
+import { trashWorkspace } from "../workspace/configs";
 import { ClientError } from "./clientError";
 
 export type ReservationHolder =
@@ -133,7 +134,7 @@ export async function deleteWorkspaceResource(
   }
   if (isRetiredDisk(workspace.config))
     throw new ClientError(RETIRED_DISK_FILES, "conflict");
-  await ctx.db.delete(workspace._id);
+  await trashWorkspace(ctx, workspace, 0);
 }
 
 export async function pruneAgents(
@@ -241,7 +242,7 @@ export async function pruneWorkspaceResources(
     resources,
     pruneOnly,
   )) {
-    await ctx.db.delete(workspace._id);
+    await trashWorkspace(ctx, workspace, 0);
   }
 }
 

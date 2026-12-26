@@ -49,6 +49,12 @@ export const create = internalMutation({
   returns: mountTokenView,
   handler: async (ctx, args): Promise<MountTokenView> => {
     const { actor, now, ...fields } = args;
+    const workspace = await ctx.db.get(args.workspaceId);
+    if (
+      workspace?.accountId !== args.accountId ||
+      workspace.deletedAt !== undefined
+    )
+      throw new ClientError("Workspace not found", "not_found");
     const live = await unexpiredRows(ctx, args, undefined, now);
     if (live.length >= MAX_LIVE_TOKENS)
       throw new ClientError(
@@ -146,15 +152,28 @@ export const revoke = internalMutation({
   },
 });
 
-/** Sets `revokedAt` on the live tokens that have `from` there: a workspace delete ends them all. */
+/** Lists every live token as revoked at `now`. Only for a delete, whose disks refuse them all. */
 export async function markMountTokensRevoked(
   ctx: MutationCtx,
   workspace: Pick<Doc<"workspaceMountTokens">, "accountId" | "workspaceId">,
-  revokedAt: number | undefined,
-  from?: number,
+  now: number,
 ): Promise<void> {
-  for (const row of await unexpiredRows(ctx, workspace, from, revokedAt ?? 0))
-    await ctx.db.patch(row._id, { revokedAt: revokedAt });
+  for (const row of await unexpiredRows(ctx, workspace, undefined, now))
+    await ctx.db.patch(row._id, { revokedAt: now });
+}
+
+/**
+ * The latest issue time a restore must end tokens up to, for all the delete at `deletedAt` listed
+ * as revoked: core stamps them, and its clock may be ahead of Convex's.
+ */
+export async function endedTokensUpTo(
+  ctx: Pick<QueryCtx, "db">,
+  workspace: Pick<Doc<"workspaceMountTokens">, "accountId" | "workspaceId">,
+  deletedAt: number,
+): Promise<number> {
+  const rows = await unexpiredRows(ctx, workspace, deletedAt, deletedAt);
+
+  return Math.max(deletedAt, ...rows.map((row) => row.createdAt));
 }
 
 async function ownToken(

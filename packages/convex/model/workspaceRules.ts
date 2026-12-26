@@ -74,6 +74,8 @@ export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
 export const WORKSPACE_TRASH_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long after a workspace's delete its disks are first looked for again. */
 export const PURGE_FIRST_RETRY_MS = 60_000;
+/** A restore or a fork not over by then is dead: longer than any Convex action lives. */
+export const ATTEMPT_MS = 15 * 60 * 1000;
 export const WORKSPACE_STORAGE_PROVIDERS = ["s3", "gcs", "azure"] as const;
 
 const optionalString = z.optional(z.string());

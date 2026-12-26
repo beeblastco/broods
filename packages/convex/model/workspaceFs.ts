@@ -13,11 +13,9 @@ import {
   NoIsolatedDiskError,
   fileSystemDisk,
   fileSystemServer,
-  destroyFileSystemWorkspace,
   importLegacyFilesWith,
   isolatedFolderCandidates,
   isolatedFolders,
-  undeleteFileSystemWorkspace,
   type FileSystemDisk,
   type FileSystemLimits,
   type FileSystemFile,
@@ -150,28 +148,6 @@ export async function listWorkspaceFiles(
   for (const entry of listed.flat()) entries.set(entry.path, entry);
 
   return [...entries.values()];
-}
-
-// The file server keeps the disks in its trash for 7 days unless `purge`; a plain disk's files stay
-// in the customer's bucket.
-export async function purgeWorkspaceFilesystem(
-  ref: WorkspaceFsRef,
-  options: Parameters<typeof destroyFileSystemWorkspace>[1] = {},
-): Promise<number> {
-  return await destroyFileSystemWorkspace(
-    await workspaceNamespace(ref.accountId, ref.workspaceId),
-    options,
-  );
-}
-
-export async function undeleteWorkspaceFilesystem(
-  ref: WorkspaceFsRef,
-  expected?: number,
-): Promise<number> {
-  return await undeleteFileSystemWorkspace(
-    await workspaceNamespace(ref.accountId, ref.workspaceId),
-    expected,
-  );
 }
 
 export async function readWorkspaceFile(

@@ -81,8 +81,8 @@ export interface FileSystemTokenClaims {
   disk: string;
   /** Unix seconds. */
   exp: number;
-  /** Unix seconds; a revoke on the disk refuses every token issued before it. */
-  iat: number;
+  /** Unix milliseconds: the disk refuses any before its `tokens_from`. Signed as `iat` too. */
+  iat_ms: number;
   /** The sandbox the token was minted for; revoking it refuses that sandbox's tokens alone. */
   sub?: string;
   write: boolean;
@@ -120,16 +120,14 @@ export async function fileSystemDiskToken(
       "This deployment cannot hand out workspaces: set FILE_SYSTEM_TOKEN_SECRET",
     );
   const disk = await workspaceDisk(storage, namespace, attribution);
-  // Idempotent, and never cached: the disk may have been destroyed since the last command.
-  if (!storage?.bucket) await disk.create();
-  const now = Math.floor(Date.now() / 1000);
+  const issuedAt = await tokenIssueTime(storage, disk);
 
   return {
     disk: disk.id,
     token: mintFileSystemToken(secret, {
       disk: disk.id,
-      iat: now,
-      exp: now + ttlSeconds,
+      iat_ms: issuedAt,
+      exp: Math.floor(issuedAt / 1000) + ttlSeconds,
       write: true,
       ...grant,
     }),
@@ -166,8 +164,11 @@ export async function endSandboxTokens(
   const disk = await fileSystemDisk(namespace);
   // A reservation key that names no workspace has no disk.
   if (!workspaceDiskBase(disk.id)) return;
-  await disk.endSubBefore(sub, Date.now() + POD_CLOCK_SLACK_MS);
-  await delay(POD_CLOCK_SLACK_MS);
+  const now = Date.now();
+  // A token is stamped with the file server's time where that is ahead (`tokenIssueTime`).
+  const cut = Math.max(now, await disk.tokensFrom()) + POD_CLOCK_SLACK_MS;
+  await disk.endSubBefore(sub, cut);
+  await delay(cut - now);
 }
 
 /** The file server host as an allow-list entry, when its address is an IP. */
@@ -233,6 +234,20 @@ export function usedDisk(id: string): FileSystemDisk {
   return used?.disk ?? new FileSystemDisk(fileSystemServer(), id);
 }
 
+/**
+ * Makes sure the disk is there and answers the Unix ms to stamp a token of it with: now, or where
+ * this clock is behind the file server's, the first one the disk takes.
+ */
+export async function tokenIssueTime(
+  storage: WorkspaceStorageConfig | undefined,
+  disk: FileSystemDisk,
+): Promise<number> {
+  // Idempotent, and never cached: the disk may have been destroyed since the last command.
+  const from = await (storage?.bucket ? disk.tokensFrom() : disk.create());
+
+  return Math.max(Date.now(), from);
+}
+
 /** Whether a sandbox's mount could still save its writes: its disk and its session are there. */
 export async function mountCanShip(
   namespace: string,
@@ -282,16 +297,17 @@ export function mintFileSystemToken(
   secret: string,
   claims: FileSystemTokenClaims,
 ): string {
-  // The file server's own field order, so a token is byte for byte the one `file-system token`
-  // prints.
+  // By name, as the file server writes them, so a token is byte for byte the one
+  // `file-system token` prints.
   const json = JSON.stringify({
+    ...(claims.account ? { account: claims.account } : {}),
     aud: claims.aud,
     disk: claims.disk,
     exp: claims.exp,
-    iat: claims.iat,
-    write: claims.write,
+    iat: Math.floor(claims.iat_ms / 1000),
+    iat_ms: claims.iat_ms,
     ...(claims.sub ? { sub: claims.sub } : {}),
-    ...(claims.account ? { account: claims.account } : {}),
+    write: claims.write,
   });
   const body = `${tokenPrefix(secret)}${Buffer.from(json).toString("base64url")}`;
 
@@ -465,7 +481,7 @@ function renewKeys(
   return keys;
 }
 
-// A body that is not a JSON object with a numeric `exp` is no token.
+// A body that is not a JSON object with a numeric `exp` and `iat_ms` is no token.
 function parseClaims(encoded: string): FileSystemTokenClaims | null {
   try {
     const claims: unknown = JSON.parse(
@@ -475,7 +491,9 @@ function parseClaims(encoded: string): FileSystemTokenClaims | null {
     return typeof claims === "object" &&
       claims !== null &&
       "exp" in claims &&
-      typeof claims.exp === "number"
+      typeof claims.exp === "number" &&
+      "iat_ms" in claims &&
+      typeof claims.iat_ms === "number"
       ? (claims as FileSystemTokenClaims)
       : null;
   } catch {

@@ -587,7 +587,7 @@ export function mountDisk(
   mountPath: string,
   options: { ack?: number; issuedAt?: number; sub?: string } = {},
 ): { ok: boolean; detail: string; notice?: { id: number; text: string } } {
-  const now = Math.floor(Date.now() / 1000);
+  const now = Date.now();
   const result = spawnSync(
     fileSystem.bin,
     [
@@ -607,8 +607,8 @@ export function mountDisk(
         FILE_SYSTEM_TOKEN: mintFileSystemToken(fileSystem.tokenSecret, {
           aud: "mount",
           disk: disk,
-          exp: now + 3600,
-          iat: options.issuedAt ?? now,
+          exp: Math.floor(now / 1000) + 3600,
+          iat_ms: options.issuedAt ?? now,
           write: true,
           ...(options.sub ? { sub: options.sub } : {}),
         }),

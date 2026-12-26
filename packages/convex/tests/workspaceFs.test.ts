@@ -3,12 +3,14 @@ import {
   deleteWorkspacePath,
   listWorkspaceFiles,
   type ListOptions,
-  purgeWorkspaceFilesystem,
   readWorkspaceFile,
   renameWorkspacePath,
   uploadWorkspaceFile,
 } from "../model/workspaceFs";
-import { fileSystemDiskId } from "../model/fileSystem";
+import {
+  destroyFileSystemWorkspace,
+  fileSystemDiskId,
+} from "../model/fileSystem";
 import { workspaceNamespace } from "../model/workspaceRules";
 import {
   fakeFileSystemServer,
@@ -74,7 +76,7 @@ test("purge deletes the workspace's disk and its isolated disks, never a neighbo
   for (const id of [disk, `${disk}-0123456789abcdef0123`, neighbour])
     fileSystem.disks.set(id, new Map());
 
-  expect(await purgeWorkspaceFilesystem(REF)).toBe(2);
+  expect(await destroyFileSystemWorkspace(disk)).toBe(2);
   expect([...fileSystem.disks.keys()]).toEqual([neighbour]);
   expect([...fileSystem.trash.keys()]).toEqual([
     disk,
@@ -86,7 +88,7 @@ test("an explicit purge deletes the disks now", async () => {
   const disk = await workspaceNamespace("account_a", "workspace_a");
   fileSystem.disks.set(disk, new Map());
 
-  expect(await purgeWorkspaceFilesystem(REF, { purge: true })).toBe(1);
+  expect(await destroyFileSystemWorkspace(disk, { purge: true })).toBe(1);
   expect(fileSystem.disks.size + fileSystem.trash.size).toBe(0);
 });
 

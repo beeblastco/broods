@@ -7,6 +7,7 @@ import { fileSystemDisk } from "@broods/convex/model/fileSystem";
 import { z } from "zod/mini";
 import {
   mintFileSystemToken,
+  tokenIssueTime,
   workspaceDisk,
 } from "./harness/sandbox/file-system-mount.ts";
 import type { AuthContext } from "./shared/auth.ts";
@@ -113,23 +114,24 @@ async function mint(
     workspaceNamespace(keys.accountId, keys.workspaceId),
     { accountId: keys.accountId },
   );
-  if (!storage?.bucket) await disk.create();
   const sub = `mt-${crypto.randomUUID()}`;
-  const issuedAt = Math.floor(keys.now / 1000);
+  const issuedAt = await tokenIssueTime(storage, disk);
+  const expiresAt = Math.floor(issuedAt / 1000) + ttlSeconds;
   const token = mintFileSystemToken(secret, {
     aud: "mount",
     disk: disk.id,
-    iat: issuedAt,
-    exp: issuedAt + ttlSeconds,
+    iat_ms: issuedAt,
+    exp: expiresAt,
     write: !readOnly,
     sub: sub,
   });
   const row = await adminMutation(internal.workspace.mountTokens.create, {
     ...keys,
+    now: issuedAt,
     name: input.name ?? sub,
     sub: sub,
     readOnly: readOnly,
-    expiresAt: (issuedAt + ttlSeconds) * 1000,
+    expiresAt: expiresAt * 1000,
     actor: auditActorOf(auth),
   });
   const tls = address.startsWith(TLS_SCHEME);
