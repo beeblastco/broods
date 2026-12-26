@@ -404,8 +404,13 @@ async function attachedDisk(
   if (ref.storage.bucket) await attach();
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   const reattach = ref.storage.bucket ? attach : undefined;
+  const settings = { saves: ref.storage.saves };
   for (const folder of isolatedFolderCandidates(path)) {
-    const disk = await fileSystemDisk(`${namespace}/${folder}`, reattach);
+    const disk = await fileSystemDisk(
+      `${namespace}/${folder}`,
+      reattach,
+      settings,
+    );
     if ((await disk.bytes()) !== null) {
       await disk.openImport(attach);
 
@@ -414,7 +419,7 @@ async function attachedDisk(
     if (process.env.LEGACY_WORKSPACE_BUCKET)
       throw new NoIsolatedDiskError(folder);
   }
-  const disk = await fileSystemDisk(namespace, reattach);
+  const disk = await fileSystemDisk(namespace, reattach, settings);
   await disk.openImport(attach);
 
   return { disk: disk, path: path };

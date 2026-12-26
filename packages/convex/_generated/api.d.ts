@@ -5812,6 +5812,16 @@ export declare const internal: {
       snapshotAll: FunctionReference<"action", "internal", {}, null>;
     };
     workspaceFiles: {
+      applySaves: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          attempt?: number;
+          workspaceId: Id<"workspaceConfigs">;
+        },
+        null
+      >;
       attach: FunctionReference<
         "action",
         "internal",
@@ -5842,6 +5852,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -5888,6 +5899,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -5924,6 +5936,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -5977,6 +5990,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -6033,6 +6047,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -6068,6 +6083,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -6104,6 +6120,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -6172,6 +6189,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         },
@@ -11068,6 +11086,7 @@ export declare const internal: {
             prefix?: string;
             provider: "s3" | "gcs" | "azure";
             region?: string;
+            saves?: "safe" | "fast";
           };
           workspaceId: Id<"workspaceConfigs">;
         } | null

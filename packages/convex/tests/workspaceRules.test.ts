@@ -243,6 +243,27 @@ describe("workspace config", () => {
     });
   });
 
+  it("keeps only a wish for fast saves, and refuses safe ones on your own bucket", () => {
+    const storage = (value: object): unknown =>
+      normalizeWorkspaceConfig({ storage: value }).storage;
+
+    expect(storage({ saves: "fast" })).toEqual({
+      provider: "s3",
+      saves: "fast",
+    });
+    expect(storage({ saves: "safe" })).toEqual({ provider: "s3" });
+    expect(storage({ ...OWN_BUCKET, saves: "fast" })).toEqual({
+      ...OWN_BUCKET,
+      saves: "fast",
+    });
+    expect(() => storage({ ...OWN_BUCKET, saves: "safe" })).toThrow(
+      'config.storage.saves "safe" is not available on your own bucket',
+    );
+    expect(() => storage({ saves: "sometimes" })).toThrow(
+      "config.storage.saves",
+    );
+  });
+
   it("refuses a region or a bucket that could change the URL a disk is reached at", () => {
     const own = (storage: Record<string, unknown>): unknown =>
       normalizeWorkspaceConfig({

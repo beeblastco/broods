@@ -793,6 +793,62 @@ Spec.Sandbox.Cutover.unsaved_work_waits
                     since + Spec.Sandbox.Cutover.Drain.giveUpMs ≤
                       ((Spec.Sandbox.Cutover.Drain.system { }).final trace).now)
 
+Spec.Sandbox.Lifecycle.confirmed_upload_shown
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (d : Spec.Sandbox.Lifecycle.DiskId)
+  (f : Spec.Sandbox.Lifecycle.File),
+  Spec.Sandbox.Lifecycle.Effect.confirmed d f ∈ (Spec.Sandbox.Lifecycle.system { } w).effects trace →
+    Spec.Sandbox.Lifecycle.State.phase ((Spec.Sandbox.Lifecycle.system { } w).final trace) =
+        some Spec.Sandbox.Lifecycle.Phase.live →
+      ∃ slot,
+        ((Spec.Sandbox.Lifecycle.system { } w).final trace).slots d = some slot ∧ slot.trashed = false ∧ f ∈ slot.files
+
+Spec.Sandbox.Lifecycle.fork_is_whole
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input)
+  (files shown : List Spec.Sandbox.Lifecycle.File) (d : Spec.Sandbox.Lifecycle.DiskId),
+  w.checkpoint = some files →
+    Spec.Sandbox.Lifecycle.Effect.shown 0 shown ∈
+        (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final trace)
+            (Spec.Sandbox.Lifecycle.Input.read d)).snd →
+      ∀ (f : Spec.Sandbox.Lifecycle.File), f ∈ files → f ∈ shown
+
+Spec.Sandbox.Lifecycle.late_delete_does_nothing
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (d : Spec.Sandbox.Lifecycle.DiskId)
+  (n : Nat) (purge : Bool),
+  Spec.Sandbox.Lifecycle.Msg.delete d n purge ∈ ((Spec.Sandbox.Lifecycle.system { } w).final trace).net →
+    Spec.Sandbox.Lifecycle.State.phase ((Spec.Sandbox.Lifecycle.system { } w).final trace) =
+        some Spec.Sandbox.Lifecycle.Phase.live →
+      (Spec.Sandbox.Lifecycle.arrive { } w ((Spec.Sandbox.Lifecycle.system { } w).final trace)
+            (Spec.Sandbox.Lifecycle.Msg.delete d n purge)).fst =
+        (Spec.Sandbox.Lifecycle.system { } w).final trace
+
+Spec.Sandbox.Lifecycle.purge_is_final
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace later : List Spec.Sandbox.Lifecycle.Input),
+  ((Spec.Sandbox.Lifecycle.system { } w).final trace).asked = true →
+    ∀ (i : Spec.Sandbox.Lifecycle.Input),
+      Spec.Sandbox.Lifecycle.State.phase ((Spec.Sandbox.Lifecycle.system { } w).final (trace ++ later)) ≠
+          some Spec.Sandbox.Lifecycle.Phase.live ∧
+        ∀ (e : Spec.Sandbox.Lifecycle.Effect),
+          e ∈ (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final (trace ++ later)) i).snd →
+            ∃ t, e = Spec.Sandbox.Lifecycle.Effect.opened t
+
+Spec.Sandbox.Lifecycle.revoked_token_is_dead
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (t : Spec.Sandbox.Lifecycle.Token),
+  t ∈ ((Spec.Sandbox.Lifecycle.system { } w).final trace).revoked →
+    Spec.Sandbox.Lifecycle.State.phase ((Spec.Sandbox.Lifecycle.system { } w).final trace) =
+        some Spec.Sandbox.Lifecycle.Phase.live →
+      (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final trace)
+            (Spec.Sandbox.Lifecycle.Input.connect t)).snd =
+        []
+
+Spec.Sandbox.Lifecycle.upload_lost_by_later_purge
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (before later : List Spec.Sandbox.Lifecycle.Input)
+  (i : Spec.Sandbox.Lifecycle.Input) (d : Spec.Sandbox.Lifecycle.DiskId) (f : Spec.Sandbox.Lifecycle.File),
+  Spec.Sandbox.Lifecycle.Effect.confirmed d f ∈
+      (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final before) i).snd →
+    (∀ (slot : Spec.Sandbox.Lifecycle.Slot),
+        ((Spec.Sandbox.Lifecycle.system { } w).final (before ++ i :: later)).slots d = some slot → ¬f ∈ slot.files) →
+      Spec.Sandbox.Lifecycle.Input.purge ∈ later ∨ Spec.Sandbox.Lifecycle.Input.expire ∈ later
+
 Spec.Sandbox.background_no_uniform_cap
   ∀ (n : Nat), (Spec.Sandbox.launchBurst 1 n (Spec.Sandbox.checkBurst 1 n { })).running = n
 

@@ -77,6 +77,7 @@ export const PURGE_FIRST_RETRY_MS = 60_000;
 /** A restore or a fork not over by then is dead: longer than any Convex action lives. */
 export const ATTEMPT_MS = 15 * 60 * 1000;
 export const WORKSPACE_STORAGE_PROVIDERS = ["s3", "gcs", "azure"] as const;
+export const WORKSPACE_SAVES = ["safe", "fast"] as const;
 
 const optionalString = z.optional(z.string());
 const HARNESS_FEATURE = z.optional(
@@ -149,6 +150,7 @@ const WORKSPACE_CONFIG = z.looseObject({
       endpoint: optionalString,
       prefix: optionalString,
       auth: z.optional(STORAGE_AUTH),
+      saves: z.optional(z.enum(WORKSPACE_SAVES)),
     }),
   ),
   isolation: z.optional(z.enum(WORKSPACE_ISOLATION_LEVELS)),
@@ -165,6 +167,8 @@ const WORKSPACE_CONFIG = z.looseObject({
 
 export type WorkspaceStorageProvider =
   (typeof WORKSPACE_STORAGE_PROVIDERS)[number];
+
+export type WorkspaceSaves = (typeof WORKSPACE_SAVES)[number];
 
 // Every secret is one `${NAME}` env reference: `keys` is any S3-compatible store's static keys
 // (GCS HMAC keys too), `anonymous` reads a public bucket and writes nothing.
@@ -193,6 +197,11 @@ export interface WorkspaceStorageConfig {
   endpoint?: string;
   prefix?: string;
   auth?: WorkspaceStorageAuth;
+  /**
+   * When a save is answered: `safe`, the default, once it is in the bucket; `fast` once it is on
+   * the file server's own disk. Your own bucket has only `fast`.
+   */
+  saves?: WorkspaceSaves;
 }
 
 /** An own bucket's keys as Convex hands them out: R2's expire, the others are the stored ones. */
@@ -673,6 +682,10 @@ function normalizeWorkspaceStorage(
     throw new ClientError(
       "config.storage.prefix must not hold *, ?, #, \\, control characters, percent-encoding or . and .. segments",
     );
+  if (bucket && value.saves === "safe")
+    throw new ClientError(
+      'config.storage.saves "safe" is not available on your own bucket: a save there is answered from the file server\'s own disk and reaches your bucket after that',
+    );
   const auth = normalizeWorkspaceStorageAuth(value.auth);
   const literals = {
     "config.storage.bucket": bucket,
@@ -705,6 +718,7 @@ function normalizeWorkspaceStorage(
     ...(endpoint ? { endpoint: endpoint } : {}),
     ...(prefix ? { prefix: prefix } : {}),
     ...(auth ? { auth: auth } : {}),
+    ...(value.saves === "fast" ? { saves: value.saves } : {}),
   };
   workspaceStorageOwnAuth(storage);
 

@@ -322,6 +322,8 @@ export const update = internalMutation({
       }),
       updatedAt: Date.now(),
     });
+    if (patch.config !== undefined)
+      await applyChangedSaves(ctx, doc, patch.config);
 
     return null;
   },
@@ -618,6 +620,25 @@ export const bucketCredentials = internalMutation({
     }
   },
 });
+
+/**
+ * Tells the disks a workspace has when a save counts, where its new config says otherwise. Every
+ * use of a disk says so too, so a file server that does not answer now is told then.
+ */
+export async function applyChangedSaves(
+  ctx: MutationCtx,
+  doc: Doc<"workspaceConfigs">,
+  next: WorkspaceConfig,
+): Promise<void> {
+  const before = doc.config as Partial<WorkspaceConfig> | undefined;
+  if (next.storage.bucket || before?.storage?.saves === next.storage.saves)
+    return;
+  await ctx.scheduler.runAfter(
+    0,
+    internal.aws.workspaceFiles.applySaves,
+    ownerOf(doc),
+  );
+}
 
 /**
  * The one way out of every workspace that may come back: to the trash, its mount tokens ended and

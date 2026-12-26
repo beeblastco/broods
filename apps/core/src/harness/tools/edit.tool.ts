@@ -5,6 +5,7 @@ import {
   filesInCore,
   resolveWorkspace,
   runSandbox,
+  saveFailure,
   sandboxRunMetadata,
   toBase64,
   toWorkspaceRelative,
@@ -78,10 +79,7 @@ Usage notes:
             options,
           );
           if (!result.ok) {
-            return toolError(
-              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
-                "Error: edit failed",
-            );
+            return toolError(saveFailure(result, "edit"));
           }
 
           return `${tellNotice(result)}${result.stdout.trim()}`;

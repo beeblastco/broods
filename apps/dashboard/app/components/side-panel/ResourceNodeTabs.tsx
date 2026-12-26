@@ -554,6 +554,18 @@ export function WorkspaceResourceDetailsTab({
             )}
           </ExpandBlock>
         )}
+        {!ownBucket && (
+          <ToggleRow
+            label="Fast saves"
+            description="Answer a save before it is in the bucket: quicker, but losing the file server's disk loses the last ones."
+            disabled={provider === "disk"}
+            locked={managedByCode}
+            checked={storage.saves === "fast"}
+            onCheckedChange={(fast) =>
+              setStorage({ saves: fast ? "fast" : undefined })
+            }
+          />
+        )}
         <ToggleRow
           label="Isolation"
           description="Split the filesystem per conversation instead of sharing one root."

@@ -162,6 +162,39 @@ Nothing locks a shared folder. When two runs save the same file at the same time
 | Several runs must write to one folder        | Tell each in its instructions to write its own file, such as `reports/<topic>.md`, and let one agent combine them afterwards     |
 | A file must be created only once             | Tell the agent to call `write` with `createOnly: true`, which fails when the file exists. It does not work on a `worker` sandbox |
 
+## When a save counts
+
+The `write` and `edit` tools, an upload over the API and any program that calls `fsync` (git and SQLite do) wait until their save counts. By default that is once it is in the deployment's bucket, so the loss of the file server and its disk takes nothing that was answered. A program that never asks, such as `echo x > file`, is not told either way.
+
+`saves: "fast"` answers once the save is on the file server's own disk, and the bucket gets it right after. Losing that disk then loses the last saves:
+
+```ts
+export const scratch = defineWorkspace({
+  name: "scratch",
+  storage: { provider: "s3", saves: "fast" }, // default: "safe"
+});
+```
+
+A safe save costs one PUT and one GET in the bucket, about $5 per million at the prices of AWS S3; saves that wait at the same time share them. How long it takes depends on how far the bucket is:
+
+| Median time                                  | safe, bucket beside it | fast, bucket beside it | safe, bucket 44 ms away | fast, bucket 44 ms away |
+| -------------------------------------------- | ---------------------- | ---------------------- | ----------------------- | ----------------------- |
+| One `fsync` in a sandbox, or one 2 KB upload | 8 ms                   | 2 ms                   | 108 ms                  | 1 ms                    |
+| The `write` tool                             | 37 ms                  | 23 ms                  | 235 ms                  | 23 ms                   |
+| The `edit` tool                              | 68 ms                  | 50 ms                  | 367 ms                  | 50 ms                   |
+| `git clone`, 2,593 files                     | 0.9 s                  | 0.8 s                  | 1.2 s                   | 0.9 s                   |
+| `npm ci`, npm cache already full             | 2.1 s                  | 2.4 s                  | 1.9 s                   | 2.1 s                   |
+| SQLite, 100 commits                          | 3.5 s                  | 0.8 s                  | 52 s                    | 0.6 s                   |
+| SQLite in WAL mode, 100 commits              | 1.4 s                  | 0.4 s                  | 19 s                    | 0.4 s                   |
+
+Measured on 2026-12-26 on one 4-core machine with MinIO, the 44 ms added by a proxy, both ways in turns (5 rounds beside it, 3 rounds away). Against S3 in Ireland from the Netherlands one save took 94 ms. `write`, `edit` and a SQLite commit each wait for several saves. Work that writes many files and waits for few of them, such as an install, costs about the same both ways. A database that commits often is what `fast` is for, or put many changes in one transaction.
+
+On a slow line a safe save can take minutes. When the bucket takes nothing at all for 30 seconds, `fsync` fails with an I/O error and the API answers 503 `service_unavailable`; it answers the same after 4 minutes without a word from the file server. The change may still arrive, as the file server goes on sending what it has, so look at the file before you send it again.
+
+Change it at any time, in code, over the API or in the workspace's settings in the dashboard: the files stay as they are, and going back to `safe` also puts everything saved before in the bucket. Private folders of a `partitioned` workspace, forks and files imported from the old storage follow the workspace.
+
+A workspace in [your own bucket](#bring-your-own-bucket) has only the fast way: a save is answered from the file server's disk and your bucket gets it after that. `saves: "safe"` is refused there with 400. `GET /v1/workspaces/{id}` tells whether every change has reached the bucket.
+
 ## Bring your own bucket
 
 A workspace can keep its files in an S3 bucket you own, as plain objects your other tools can read. Sandboxes still mount it through the file server, which reaches your bucket with your credentials, so sharing works the same. Your bucket needs your credentials:
@@ -336,6 +369,10 @@ export const noaa = defineWorkspace({
   },
 });
 ```
+
+### When another tool changes the same file
+
+A change made in the bucket and one made in the workspace at about the same time can cost you one of the two. Before it writes, the file server asks the store to check that the object is still the one it saw, and not every store can: AWS S3 and Azure check every write, R2 all but deletes, Google Cloud Storage all but large uploads, and other S3-compatible stores such as MinIO none. Turn on versioning in the bucket to keep both.
 
 ### What stays on one side
 

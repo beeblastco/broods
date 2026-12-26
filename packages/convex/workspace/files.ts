@@ -65,6 +65,7 @@ export const workspaceStorageValidator = v.object({
   region: v.optional(v.string()),
   endpoint: v.optional(v.string()),
   prefix: v.optional(v.string()),
+  saves: v.optional(v.union(v.literal("safe"), v.literal("fast"))),
   auth: v.optional(
     v.union(
       v.object({ type: v.literal("managed") }),

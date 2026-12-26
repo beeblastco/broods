@@ -3134,6 +3134,11 @@ paths:
                         prefix:
                           type: string
                           description: "Key prefix the workspace is scoped to. Required with `bucket`. No `*`, `?`, `#`, backslash, control character, percent-encoding, or `.` and `..` segment."
+                        saves:
+                          type: string
+                          enum: [safe, fast]
+                          default: safe
+                          description: "When a save is answered: `safe` once it is in the bucket, `fast` once it is on the file server's own disk, which is quicker but loses the last saves with that disk. Changes on a live workspace, for its files as they are. Only a stored `fast` is shown. With `bucket` there is only `fast`, and `safe` answers 400."
                         auth:
                           oneOf:
                             - type: object

@@ -13,11 +13,14 @@ import {
   listFileSystemDisks,
   orphanWorkspaceDisks,
   undeleteFileSystemWorkspace,
+  workspaceDiskIds,
   type FileSystemDiskSummary,
 } from "../model/fileSystem";
 import {
+  normalizeWorkspaceConfig,
   PURGE_FIRST_RETRY_MS,
   workspaceNamespace,
+  type WorkspaceSaves,
 } from "../model/workspaceRules";
 import { ownWorkspace, workspaceConfigDoc } from "../workspace/configs";
 import { workspaceStorageValidator } from "../workspace/files";
@@ -190,6 +193,51 @@ export const removePaths = internalAction({
     }
 
     return results;
+  },
+});
+
+/**
+ * Puts the workspace's `storage.saves`, as it is now, in force on every disk it has. The next try
+ * is scheduled first, and called off only once every disk took what the workspace still asks for.
+ */
+export const applySaves = internalAction({
+  args: { ...ownWorkspace, attempt: v.optional(v.number()) },
+  returns: v.null(),
+  handler: async (ctx, { attempt = 1, ...ref }): Promise<null> => {
+    const next =
+      attempt < PURGE_PASSES
+        ? await ctx.scheduler.runAfter(
+            PURGE_FIRST_RETRY_MS * 2 ** (attempt - 1),
+            internal.aws.workspaceFiles.applySaves,
+            { ...ref, attempt: attempt + 1 },
+          )
+        : undefined;
+    const asked = async (): Promise<WorkspaceSaves | null> => {
+      const workspace: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
+        internal.workspace.configs.getById,
+        ref,
+      );
+
+      return (
+        workspace &&
+        (normalizeWorkspaceConfig(workspace.config).storage.saves ?? "safe")
+      );
+    };
+    const saves = await asked();
+    if (saves) {
+      const namespace = await workspaceNamespace(
+        ref.accountId,
+        ref.workspaceId,
+      );
+      const server = fileSystemServer();
+      const { disks } = await listFileSystemDisks(server, namespace);
+      for (const id of workspaceDiskIds(namespace, disks))
+        await new FileSystemDisk(server, id).setSaves(saves);
+    }
+    // A change made meanwhile has a call of its own, which this one may have undone.
+    if (next && (await asked()) === saves) await ctx.scheduler.cancel(next);
+
+    return null;
   },
 });
 

@@ -166,9 +166,19 @@ describe("file-system mount", () => {
     }
     await fileSystemMountTarget(undefined, "fs-open");
 
-    expect(calls.map((call) => call.body)).toEqual([
-      JSON.stringify({ limits: { bytes: 1000000, inodes: 500 } }),
-      "",
+    expect(calls.map((call) => JSON.parse(call.body))).toEqual([
+      { limits: { bytes: 1000000, inodes: 500 }, ack: "store" },
+      { ack: "store" },
+    ]);
+  });
+
+  test("tells the disk before each mount that saves may count early, once the workspace says fast", async () => {
+    await fileSystemMountTarget({ provider: "s3", saves: "fast" }, "fs-fast");
+    await fileSystemMountTarget({ provider: "s3" }, "fs-fast");
+
+    expect(calls.map((call) => JSON.parse(call.body))).toEqual([
+      { ack: "local" },
+      { ack: "store" },
     ]);
   });
 

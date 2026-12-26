@@ -1,4 +1,4 @@
-import { spyOn } from "bun:test";
+import { mock, spyOn } from "bun:test";
 import { createHmac } from "node:crypto";
 import type * as Accounts from "../../apps/core/src/accounts/cleanup.ts";
 import type * as Integrations from "../../apps/core/src/harness/integrations.ts";
@@ -52,6 +52,12 @@ export class Cleanups {
       call[0] === "deleteAccountRuntimeData"
         ? { totalDeleted: 0 }
         : await mutate(...call)) as never);
+  }
+
+  /** Gives core its own storage back, for the next test file of the process. */
+  end(): void {
+    mock.restore();
+    setStorageForTests(null);
   }
 
   /** The folder of the one issue that closes here, below its workspace. */

@@ -36,7 +36,7 @@ import { appendAuditEvent, auditDetailsJson } from "./model/auditEvents";
 import { resolveProjectStage } from "./model/projectScope";
 import { hasReservation } from "./model/cliSyncResources";
 import { endMachineMounts } from "./sandbox/machineMounts";
-import { trashWorkspace } from "./workspace/configs";
+import { applyChangedSaves, trashWorkspace } from "./workspace/configs";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
 import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
@@ -926,6 +926,7 @@ async function materializeWorkspaceNode(
         managedBy: "dashboard",
         updatedAt: now,
       });
+      await applyChangedSaves(ctx, existing, config);
     }
 
     return {

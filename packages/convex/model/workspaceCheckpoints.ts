@@ -151,8 +151,13 @@ export async function forkWorkspace(
   try {
     const branch = await workspaceNamespace(ref.accountId, forkId);
     await disk.branch(name, branch);
-    // A branch starts with no limits.
-    await (await fileSystemDisk(branch, undefined, ref.limits)).create();
+    // A branch starts with the settings of a disk nobody asked anything of.
+    await (
+      await fileSystemDisk(branch, undefined, {
+        limits: ref.limits,
+        saves: ref.storage?.saves,
+      })
+    ).create();
 
     return await ctx.runMutation(internal.workspace.configs.publish, fork);
   } catch (error) {
@@ -233,7 +238,7 @@ async function checkpointDisk(ref: CheckpointRef): Promise<FileSystemDisk> {
   const disk = await fileSystemDisk(
     ref.folder === undefined ? namespace : `${namespace}/${ref.folder}`,
     undefined,
-    ref.limits,
+    { limits: ref.limits, saves: ref.storage?.saves },
   );
   if (ref.folder !== undefined && (await disk.bytes()) === null)
     throw new NoIsolatedDiskError(ref.folder);

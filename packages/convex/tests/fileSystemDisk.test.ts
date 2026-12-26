@@ -51,26 +51,46 @@ test("a read past the limit throws even when the server sends no length", async 
   expect(await disk().read("grew.log", 11)).toHaveLength(11);
 });
 
-test("a server that takes a call and never answers is given up on, a listing later than a write", async () => {
+test("a server that takes a call and never answers is given up on, and a save may still arrive", async () => {
   vi.useFakeTimers();
-  vi.stubGlobal("fetch", () => new Promise(() => {}));
+  vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
+    if (init?.body instanceof ReadableStream)
+      void new Response(init.body).text();
+
+    return new Promise(() => {});
+  });
   const late = (call: Promise<unknown>): Promise<string> =>
     call.then(
       () => "answered",
       (error: Error) => error.message,
     );
-  const write = late(disk().write("a.txt", "a"));
+  const read = late(disk().bytes());
+  const saves = [
+    late(disk().write("a.txt", "a")),
+    late(disk().setSaves("safe")),
+    late(disk().forward("DELETE", "/file?path=a.txt")),
+    late(
+      disk().forward("PUT", "/file?path=a.txt", {
+        body: new Blob(["a"]).stream() as ReadableStream<Uint8Array>,
+      }),
+    ),
+  ];
   const list = late(disk().list());
 
   await vi.advanceTimersByTimeAsync(91_000);
-  expect(await Promise.race([write, "waiting"])).toContain(
-    "The workspace could not be reached",
+  expect(await Promise.race([read, "waiting"])).toBe(
+    "The workspace could not be reached: the file server did not answer within 90 s. Retry in a few minutes",
   );
+  for (const save of saves)
+    expect(await Promise.race([save, "waiting"])).toBe("waiting");
+  await vi.advanceTimersByTimeAsync(150_000);
+  for (const save of saves)
+    expect(await Promise.race([save, "waiting"])).toBe(
+      "The workspace could not be reached: the file server did not answer within 240 s. The change may still arrive: look before you send it again",
+    );
   expect(await Promise.race([list, "waiting"])).toBe("waiting");
-  await vi.advanceTimersByTimeAsync(510_000);
-  expect(await Promise.race([list, "waiting"])).toContain(
-    "The workspace could not be reached",
-  );
+  await vi.advanceTimersByTimeAsync(360_000);
+  expect(await Promise.race([list, "waiting"])).toContain("within 600 s");
 });
 
 test("a file server that is down is named as such, without its address", async () => {
@@ -89,6 +109,26 @@ test("a file server that is down is named as such, without its address", async (
     code: "service_unavailable",
     message:
       "The workspace could not be reached: the file server is down or cannot be reached. Retry in a few minutes",
+  });
+});
+
+test("a save the bucket does not take yet is not told as one that failed", async () => {
+  fileSystem.before = (): Response =>
+    Response.json(
+      {
+        error:
+          "the store has taken nothing for 30 s: the commit is in the data dir alone",
+      },
+      { status: 500 },
+    );
+  const failure = await disk()
+    .write("a.txt", "a")
+    .catch((error: unknown) => error);
+
+  expect(clientErrorData(failure)).toEqual({
+    code: "service_unavailable",
+    message:
+      "The bucket takes nothing right now, so this change is on the file server's disk alone. It goes to the bucket by itself: look before you send it again",
   });
 });
 

@@ -825,6 +825,9 @@ def normalizeWorkspaceStorage (call : Json) : Prog Json := do
   if truthy keyPrefix && unsafePrefix (str keyPrefix) then
     return ← clientError
       "config.storage.prefix must not hold *, ?, #, \\, control characters, percent-encoding or . and .. segments"
+  if truthy bucket && field value "saves" == toJson "safe" then
+    return ← clientError
+      "config.storage.saves \"safe\" is not available on your own bucket: a save there is answered from the file server's own disk and reaches your bucket after that"
   let auth ← Prog.effect "normalizeWorkspaceStorageAuth" [field value "auth"]
   let literals : List (String × Json) :=
     [("config.storage.bucket", bucket), ("config.storage.account", account),
@@ -843,7 +846,8 @@ def normalizeWorkspaceStorage (call : Json) : Prog Json := do
       if truthy item then [(key, item)] else []
     let storage := Json.mkObj ([("provider", provider)] ++ optional "bucket" bucket ++
       optional "account" account ++ optional "region" region ++ optional "endpoint" endpoint ++ optional "prefix" keyPrefix ++
-      optional "auth" auth)
+      optional "auth" auth ++
+      if field value "saves" == toJson "fast" then [("saves", toJson "fast")] else [])
     let _ ← Prog.effect "workspaceStorageOwnAuth" [storage]
     return storage
 
