@@ -57,7 +57,7 @@ export async function handleWorkspaceConfigRoute(
         },
       );
       const created: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-        internal.workspace.configs.getById,
+        internal.runtimeLookups.workspaceConfigById,
         {
           accountId: accountId,
           workspaceId: createdId,
@@ -83,7 +83,7 @@ export async function handleWorkspaceConfigRoute(
 
   if (req.method === "GET") {
     const record: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -96,7 +96,7 @@ export async function handleWorkspaceConfigRoute(
   }
   if (req.method === "PATCH") {
     const existing: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -118,7 +118,7 @@ export async function handleWorkspaceConfigRoute(
       config: patch.config,
     });
     const updated: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -143,7 +143,7 @@ export async function handleWorkspaceConfigRoute(
   }
   if (req.method === "DELETE") {
     const existing: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,

@@ -5952,30 +5952,6 @@ export declare const internal: {
         },
         Id<"channelRecords">
       >;
-      getById: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; channelRecordId: string },
-        {
-          _creationTime: number;
-          _id: Id<"channelRecords">;
-          accountId: Id<"accounts">;
-          config: any;
-          createdAt: number;
-          createdBy?: Id<"users">;
-          deletedAt?: number;
-          description?: string;
-          externalId: string;
-          managedBy?: "cli" | "dashboard" | "api";
-          name: string;
-          platform: string;
-          projectId?: Id<"projects">;
-          stageId?: Id<"stages">;
-          status: "active" | "deleted";
-          updatedAt: number;
-          workspaceRef?: string;
-        } | null
-      >;
       list: FunctionReference<
         "query",
         "internal",
@@ -10331,26 +10307,6 @@ export declare const internal: {
           name: string;
         },
         Id<"workspaceConfigs">
-      >;
-      getById: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; workspaceId: string },
-        {
-          _creationTime: number;
-          _id: Id<"workspaceConfigs">;
-          accountId: Id<"accounts">;
-          config: any;
-          createdAt: number;
-          description?: string;
-          managedBy?: "cli" | "dashboard" | "api";
-          name: string;
-          projectId?: Id<"projects">;
-          r2AccessKeyEnv?: string;
-          r2SecretAccessKeyEnv?: string;
-          stageId?: Id<"stages">;
-          updatedAt: number;
-        } | null
       >;
       list: FunctionReference<
         "query",
