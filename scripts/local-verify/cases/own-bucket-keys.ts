@@ -102,6 +102,7 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
       JSON.stringify({ files: files, status: relisted.status }),
     );
 
+    await lostKeysComeBack(context, keys.workspaceId, bucket);
     await nestedFolders(context, keys.workspaceId, bucket);
 
     // A control character cannot be an object key: the file stays on the disk alone.
@@ -176,6 +177,45 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
     "deleting the workspace leaves its files in the bucket",
     left.includes("agents/from-bucket.txt"),
     JSON.stringify(left),
+  );
+}
+
+// A restarted file server has no keys for the bucket. Wrong ones fail a read in the same way.
+async function lostKeysComeBack(
+  context: VerifyContext,
+  workspaceId: string,
+  bucket: string,
+): Promise<void> {
+  const { accountId } = await context.account.getAccount();
+  const disk = new FileSystemDisk(
+    { url: context.fileSystem.url, bearer: context.fileSystem.adminSecret },
+    await fileSystemDiskId(await workspaceNamespace(accountId, workspaceId)),
+  );
+  const attached = await disk.attachPlain(
+    {
+      bucket: bucket,
+      prefix: "agents/",
+      endpoint: context.s3.endpoint,
+      credentials: { accessKeyId: "lost", secretAccessKey: "lost-in-restart" },
+    },
+    false,
+  );
+  const direct = await disk.read("from-bucket.txt").then(
+    (): string => "read",
+    (error: unknown): string => String(error),
+  );
+  const read = await context.account.readWorkspaceFile(
+    workspaceId,
+    "from-bucket.txt",
+  );
+  const text = await read?.text();
+  assertStep(
+    "a raw read works at once after the file server lost its keys to the bucket",
+    attached &&
+      direct !== "read" &&
+      read?.status === 200 &&
+      text === "made in the bucket",
+    JSON.stringify({ direct: direct, status: read?.status, text: text }),
   );
 }
 

@@ -551,27 +551,52 @@ private def shell (cfg id endpoint : Json) (script : String) (timeoutSeconds : I
 
 /-- `deleteSaved(..., open, remove)`: each callback is entered once the caller has its turn, and
 `deleteSaved` decides what its throw means. -/
-private def deleteSaved (cfg request id : Json) (open_ remove : M Unit) (rest : List Json := []) :
+private def deleteSaved (cfg request id : Json) (open_ : Bool → M Unit) (remove : M Unit) (rest : List Json := []) :
     M Json := do
   for _ in List.range 3 do
     match ← liftP (Prog.input Prog.done) with
     | none => break
-    | some (label, _) =>
-      if let .error error ← attemptM (if label == "arg4" then open_ else remove) then
+    | some (label, args) =>
+      if let .error error ← attemptM
+          (if label == "arg4" then open_ (truthy (Twin.arg args 0)) else remove) then
         if !isUndef (field error "$unsupported") then raise error
   effect "deleteSaved" ([request, provider, id, accountOf cfg, fnRef, fnRef] ++ rest)
 
-/-- `#runningSessions`: the VM is read again, and only a running one has mounts to end. -/
-private def runningSessions (cfg id mounts : Json) : M Unit := do
-  let get ← effect "new GetMicrovmCommand" [commandInput id]
-  match ← outcomeOf "this.#client.send" [get] with
-  | .ok info =>
-    if str (field info "state") == "RUNNING" && truthy (field info "endpoint") then
-      if !truthy (← mountRootOf cfg mounts) then
-        let _ ← workspaceRoot cfg
-  | .threw error _ =>
+/-- `#resumed`: a suspended VM is resumed, and read again until it has an endpoint. -/
+private def resumed (id suspended : Json) : M Json := do
+  let resume ← effect "new ResumeMicrovmCommand" [commandInput id]
+  let _ ← effect "this.#client.send" [resume]
+  let mut info := suspended
+  let start ← nowMs
+  let deadline := start + warmupBudgetMs
+  let mut wait := retryMinDelayMs
+  for _ in List.range 64 do
+    if truthy (field info "endpoint") then break
+    if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then break
+    if (← nowMs) ≥ deadline then break
+    delayMs wait
+    wait := minInt (wait * 2) retryMaxDelayMs
+    let again ← effect "new GetMicrovmCommand" [commandInput id]
+    info ← effect "this.#client.send" [again]
+  return info
+
+/-- `#runningSessions`: the VM is read again, and a suspended one is resumed when `start` says so. One
+that is gone, or neither, has no mounts to end. -/
+private def runningSessions (cfg id mounts : Json) (start : Bool) : M Unit := do
+  let read : M Unit := do
+    let get ← effect "new GetMicrovmCommand" [commandInput id]
+    let info ← effect "this.#client.send" [get]
+    let suspended := truthy (← effect "isSuspendedMicrovmState" [field info "state"])
+    if !(suspended && start) && str (field info "state") != "RUNNING" then return
+    let info ← if suspended && start then resumed id info else pure info
+    if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then return
+    if !truthy (field info "endpoint") then
+      let _ ← fail (α := Json) s!"MicroVM {jsText id} has no endpoint"
+    if !truthy (← mountRootOf cfg mounts) then
+      let _ ← workspaceRoot cfg
+  if let .error error ← attemptM read then
+    if !isUndef (field error "$unsupported") then raise error
     if !truthy (← effect "isSandboxGoneError" [error]) then raise error
-  | .pending => unsupported "a VM read that never settled"
 
 /-- What a row or a target says of a VM's mounts, unset ones left out. -/
 private def mountsOf (row : Json) : List (String × Json) :=
@@ -605,21 +630,8 @@ private def reconnect (cfg row key : Json) : M (Json × Json × Json) := do
       let error ← effect "new MicrovmGoneError"
         [toJson s!"MicroVM {jsText id} runs {jsText (field info "imageArn")}, not the sandbox's image"]
       return ← raise error
-  let state := str (field info "state")
-  if state == "SUSPENDED" || state == "SUSPENDING" then
-    let resume ← effect "new ResumeMicrovmCommand" [commandInput id]
-    let _ ← effect "this.#client.send" [resume]
-    let start ← nowMs
-    let deadline := start + warmupBudgetMs
-    let mut wait := retryMinDelayMs
-    for _ in List.range 64 do
-      if truthy (field info "endpoint") then break
-      if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then break
-      if (← nowMs) ≥ deadline then break
-      delayMs wait
-      wait := minInt (wait * 2) retryMaxDelayMs
-      let again ← effect "new GetMicrovmCommand" [commandInput id]
-      info ← effect "this.#client.send" [again]
+  if truthy (← effect "isSuspendedMicrovmState" [field info "state"]) then
+    info ← resumed id info
   if truthy (← effect "isTerminalMicrovmState" [field info "state"]) then
     let error ← effect "new MicrovmGoneError"
       [toJson s!"MicroVM {jsText id} is {jsText (field info "state")}"]

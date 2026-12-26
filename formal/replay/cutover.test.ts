@@ -86,6 +86,7 @@ interface DrainStep {
   works: boolean;
   discard: boolean;
   running: boolean;
+  leaving: boolean;
   root: boolean;
   sub: boolean;
   canShip: boolean | null;
@@ -714,7 +715,7 @@ async function replayDrain(vector: DrainVector): Promise<void> {
   let since: number | null = null;
   let effects: string[][] = [];
   let release: DrainStep | undefined;
-  let opened: ((sessions: SandboxSessions | undefined) => void) | undefined;
+  let opened: (() => void) | undefined;
   let removed: ((works: boolean) => void) | undefined;
   let ended: DrainStep["end"] = "saved";
   const realNow = Date.now;
@@ -779,9 +780,12 @@ async function replayDrain(vector: DrainVector): Promise<void> {
         "daytona",
         sandbox,
         step.owner ? "owner" : undefined,
-        () =>
+        (start) =>
           new Promise((resolve): void => {
-            opened = resolve;
+            opened = (): void =>
+              resolve(
+                !step.leaving && (step.running || start) ? sessions : undefined,
+              );
           }),
         () =>
           new Promise((resolve, reject): void => {
@@ -830,7 +834,7 @@ async function replayDrain(vector: DrainVector): Promise<void> {
           break;
         case "ended":
           ended = step.end;
-          opened?.(release?.running ? sessions : undefined);
+          opened?.();
           opened = undefined;
           break;
         case "delete":

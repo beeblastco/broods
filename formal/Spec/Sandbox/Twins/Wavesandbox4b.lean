@@ -133,7 +133,7 @@ private def workdirResume (call : Json) : Prog Json := do
   return sandbox
 
 /-- `WorkdirSandboxExecutor.release`: the state is read again once no command can start the sandbox, and
-a running one's mounts are saved before the delete. -/
+its mounts are saved before the delete, a stopped one started for it. -/
 private def workdirRelease (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
@@ -147,11 +147,14 @@ private def workdirRelease (call : Json) : Prog Json := do
     let _ ← Wavesandbox4a.deletesSaved
       [Wavesandbox4a.withKeyAndRoot request key (field target "mountRoot"), jsStr "sandbox", externalId,
         accountOf cfg] sandbox
-      (do
+      (fun start => do
         let fresh ← Prog.effect "sandbox.refresh"
-        if (← Prog.effect "mapWorkdirState" [workdirState fresh]) == jsStr "running" then
-          let _ ← Prog.effect "workdirSessions"
-            [fresh, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
+        let state ← Prog.effect "mapWorkdirState" [workdirState fresh]
+        if state != jsStr "running" then
+          if !start || state == jsStr "terminating" || state == jsStr "error" then return fresh
+          let _ ← Wavesandbox8a.reconnect call externalId
+        let _ ← Prog.effect "workdirSessions"
+          [fresh, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
         return fresh)
       fun last => do
         if (← Prog.effect "mapWorkdirState" [workdirState last]) != jsStr "terminating" then

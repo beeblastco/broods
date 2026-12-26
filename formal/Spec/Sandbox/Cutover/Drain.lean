@@ -18,12 +18,13 @@ inductive End where
   | silent
   deriving DecidableEq, Repr
 
-/-- One release and the world it meets. `running` is whether `open` answers sessions, `root` and `sub`
-whether the mount is known, `canShip` what `mountCanShip` says, none when it fails. `fresh` is a caller
+/-- One release and the world it meets. `running` is whether the sandbox runs, `leaving` whether its
+provider is already deleting it, `root` and `sub` whether the mount is known, `canShip` what `mountCanShip` says, none when it fails. `fresh` is a caller
 that passes now as `unsavedSince`; `marks` is whether Convex takes `markSandboxUnsaved`. -/
 structure Release where
   discard : Bool := false
   running : Bool := true
+  leaving : Bool := false
   root : Bool := true
   sub : Bool := false
   canShip : Option Bool := some true
@@ -77,10 +78,12 @@ inductive Effect where
   | deleteFailed
   deriving DecidableEq, Repr
 
-/-- `gated` is `closeSandbox`; without it a command enters while the sandbox goes. `drains` is the drain. -/
+/-- `gated` is `closeSandbox`; without it a command enters while the sandbox goes. `drains` is the drain,
+and `starts` whether a stopped sandbox with a mount is started for it. -/
 structure Rules where
   gated : Bool := true
   drains : Bool := true
+  starts : Bool := true
 
 /-- `drain`: the reason the delete may go on, or since when the sandbox is kept. -/
 def verdict (r : Release) (asked : Nat) (s : State) : End → Why ⊕ Nat
@@ -92,6 +95,10 @@ def verdict (r : Release) (asked : Nat) (s : State) : End → Why ⊕ Nat
     else
       let since := if r.fresh then asked else if r.marks then s.since.getD s.now else s.now
       if s.now - since < giveUpMs then .inr since else .inl (.gaveUp since)
+
+/-- Whether `open` answers nothing to drain. -/
+def idle (R : Rules) (r : Release) : Bool :=
+  r.leaving || (!r.running && !(R.starts && (r.root || r.sub)))
 
 /-- Whether a delete for this reason loses writes, so an audit event and a notice say so. -/
 def Why.loses : Why → Bool
@@ -113,7 +120,7 @@ def step (R : Rules) (s : State) : Input → State × List Effect
   | .ended e =>
     match s.gate with
     | some (.closing r asked) =>
-      if !r.running then ({ s with gate := some (.deleting .stopped false) }, [])
+      if idle R r then ({ s with gate := some (.deleting .stopped false) }, [])
       else if !R.drains then ({ s with gate := some (.deleting .saved false) }, [])
       else
         let marked := if !r.fresh && r.marks then some (s.since.getD s.now) else s.since
@@ -141,10 +148,10 @@ def system (R : Rules) : System where
   init := {}
   step := step R
 
-/-- A10: the caller does not throw the work away, the sandbox runs, a sandbox with a workspace has its
-mount on record, and the release knows whose sandbox it is. -/
+/-- A10: the caller does not throw the work away, the provider is not already deleting the sandbox, one
+with a workspace has its mount on record, and the release knows whose sandbox it is. -/
 def Fits : Input → Prop
-  | .release r => r.discard = false ∧ r.running = true ∧ (r.root = true ∨ r.sub = true) ∧
+  | .release r => r.discard = false ∧ r.leaving = false ∧ (r.root = true ∨ r.sub = true) ∧
       (r.account = true ∨ r.owner = true)
   | _ => True
 
@@ -190,7 +197,9 @@ theorem step_inv {s : State} (h : Inv s) (i : Input) (fits : Fits i) : Inv (step
       have known : (r.account || r.owner) = true := by simpa using ok.2.2.2
       have mount : ¬ (r.root = false ∧ r.sub = false) := by
         rcases ok.2.2.1 with m | m <;> simp [m]
-      simp only [step, g, ok.2.1, Bool.not_true, Bool.false_eq_true, ite_false]
+      have opens : idle {} r = false := by
+        rcases ok.2.2.1 with m | m <;> simp [idle, ok.2.1, m]
+      simp only [step, g, opens, Bool.not_true, Bool.false_eq_true, ite_false]
       have lose : ∀ why, verdict r asked s e = .inl why → why = .saved ∨ why = .lost ∨ why = .cannotShip ∨
           ∃ since, why = .gaveUp since ∧ since + giveUpMs ≤ s.now := by
         intro why hv

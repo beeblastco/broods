@@ -2,7 +2,7 @@
 // opens its disk.
 
 import { ClientError } from "@broods/convex/model/clientError";
-import type { FileSystemRevocation } from "@broods/convex/model/file-system";
+import type { FileSystemRevocation } from "@broods/convex/model/fileSystem";
 import {
   usedDisk,
   verifyFileSystemToken,

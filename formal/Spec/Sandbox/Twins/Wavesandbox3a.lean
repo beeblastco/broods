@@ -1,4 +1,5 @@
 import Spec.Sandbox.Twins.Wavesandbox4a
+import Spec.Sandbox.Twins.Wavesandbox8a
 import Spec.Twin
 
 /-!
@@ -257,11 +258,23 @@ private def workdirResume (call : Json) : Prog Json := do
 
 /-- `WorkdirSandboxExecutor.snapshot`. -/
 private def workdirSnapshot (call : Json) : Prog Json := do
-  let some _ ← reserved call
+  let some row ← reserved call
     | Prog.fail (← Prog.effect "new ClientError"
         [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
-  -- `#drain` decides inside it whether the capture runs, and the recording does not show that.
-  Prog.unsupported "the capture runs inside withoutMounts"
+  let mountRoot := field row "mountRoot"
+  let id := field row "externalId"
+  let _ ← Prog.effect "this.#client.sandboxes.get" [id]
+  Wavesandbox4a.capturesSandbox id (← Wavesandbox4a.capturedWorkspace (Twin.callArg call 0) mountRoot)
+    (do
+      let sandbox ← Wavesandbox8a.reconnect call id
+      let _ ← Prog.effect "workdirSessions"
+        [sandbox, toJson (Wavesandbox4a.rootInCallback (Twin.field (Twin.self call) "#config")), mountRoot])
+    (do
+      let _ ← Prog.effect "snapshotResult" [← Prog.effect "sandbox.snapshot"])
+    (fun copy => do
+      let image := field copy "externalImageId"
+      let _ ← Prog.effect "this.#client.images.delete"
+        [if isUndef image then field copy "snapshotId" else image])
 
 /-- `WorkdirSandboxExecutor.getInstanceInfo`. -/
 private def workdirInstanceInfo (call : Json) : Prog Json := do

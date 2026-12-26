@@ -474,6 +474,34 @@ def revokeSandboxTokens (call : Json) : Prog Json := do
       let _ ← Prog.effect "toErrorMessage" [error]
       return undef
 
+/-- `POD_CLOCK_SLACK_MS`. -/
+def podClockSlackMs : Int := 250
+
+/-- `endSandboxTokens`: the tokens a sandbox has now are refused, and it is answered once a new one is
+past that cut. A failure is the caller's, and a key that names no workspace has nothing to end. -/
+def endSandboxTokens (call : Json) : Prog Json := do
+  let disk ← Prog.effect "fileSystemDisk" [Twin.callArg call 0]
+  if !truthy (← Prog.effect "workspaceDiskBase" [Twin.field disk "id"]) then return undef
+  let some now := (← Prog.effect "Date.now").getInt?.toOption
+    | Prog.unsupported "a clock that is not an integer"
+  let _ ← Prog.effect "disk.endSubBefore" [Twin.callArg call 1, toJson (now + podClockSlackMs)]
+  let _ ← Prog.effect "delay" [toJson podClockSlackMs]
+  return undef
+
+/-- `usedDisk`: the plain disk of that id this pod used last, which can send its keys again, or one that
+only has the id. -/
+def usedDisk (call : Json) : Prog Json := do
+  let id := Twin.callArg call 0
+  let used := ((mapEntries (Twin.moduleValue call "plainDisks")).map (·.2)).filter fun entry =>
+    same (Twin.field (field entry "disk") "id") id
+  let at_ (entry : Json) : Int := (field entry "usedAt").getInt?.toOption.getD 0
+  let last := used.foldl (init := none) fun best entry => match best with
+    | some known => if at_ known < at_ entry then some entry else best
+    | none => some entry
+  match last with
+  | some entry => return field entry "disk"
+  | none => Prog.effect "new FileSystemDisk" [← Prog.effect "fileSystemServer", id]
+
 /-- `mountCanShip`: a mount can still save while its disk is there and does not refuse its session. A
 key that names no workspace says nothing about the disk. -/
 def mountCanShip (call : Json) : Prog Json := do
@@ -498,6 +526,18 @@ def markSandboxUnsaved (call : Json) : Prog Json :=
         ("externalId", Twin.callArg call 2)]])
     fun _ => Prog.effect "Date.now"
 
+/-- `endOpened`: a sandbox with nothing to end counts as saved, and one that failed says so itself. -/
+def endOpened (call : Json) : Prog Json := do
+  let opened := Twin.callArg call 0
+  if !truthy opened then return Json.mkObj [("exitCode", toJson (0 : Nat)), ("output", .str "")]
+  if isUndef (field opened "shell") then return opened
+  Prog.effect "endSessions" [opened]
+
+/-- `hadWorkspace`: whether a release knows of a mount. -/
+def hadWorkspace (call : Json) : Prog Json :=
+  let mounts := Twin.callArg call 0
+  return .bool (!isUndef (field mounts "mountRoot") || !isUndef (field mounts "mountSub"))
+
 /-- `drain`: what a sandbox's mounts hold ships before its delete. A failed drain stops
 the delete while the disk and the session live, for an hour; after that, or once nothing can ship or the
 writes are already lost, it
@@ -514,7 +554,7 @@ def drainBeforeDelete (call : Json) : Prog Json := do
       pure (field value "output", same (field value "exitCode") (toJson writesLostExit))
     | .threw error _ => do
       let reason ← Prog.effect "toErrorMessage" [error]
-      if isUndef (field request "mountRoot") && isUndef (field request "mountSub") then return undef
+      if !truthy (← Prog.effect "hadWorkspace" [request]) then return undef
       pure (reason, false)
     | .pending => Prog.unsupported "a drain that never settled"
   let orElse (value fallback : Json) : Json :=
@@ -622,6 +662,7 @@ def twins : List Spec.Twin :=
    Twin.traced (sessionSource "flushSessions") flushSessions,
    Twin.traced (sessionSource "endSessions") endSessions,
    Twin.traced (sessionSource "clearSessions") clearSessions,
+   Twin.traced (sessionSource "captureSandbox") Wavesandbox4a.captureSandbox,
    Twin.traced (sessionSource "nothingWithoutFileSystem") nothingWithoutFileSystem,
    Twin.traced (sessionSource "sessionEnd") sessionEnd,
    Twin.traced (source "fileSystemHostCidr") fileSystemHostCidr,
@@ -635,9 +676,13 @@ def twins : List Spec.Twin :=
    Twin.traced (source "plainDiskKey") plainDiskKey,
    Twin.traced (source "attachKeys") attachKeys,
    Twin.traced (source "revokeSandboxTokens") revokeSandboxTokens,
+   Twin.traced (source "endSandboxTokens") endSandboxTokens,
+   Twin.traced (source "usedDisk") usedDisk,
    Twin.traced (source "mountCanShip") mountCanShip,
    Twin.traced (sessionSource "withOwed") withOwed,
    Twin.traced (drainSource "releaseTarget") releaseTarget,
+   Twin.traced (drainSource "endOpened") endOpened,
+   Twin.traced (drainSource "hadWorkspace") hadWorkspace,
    Twin.traced (drainSource "markSandboxUnsaved") markSandboxUnsaved,
    Twin.traced (drainSource "drain") drainBeforeDelete,
    Twin.traced "apps/core/src/shared/legacy-import.ts#deleteLegacyFiles" deleteLegacyFiles]

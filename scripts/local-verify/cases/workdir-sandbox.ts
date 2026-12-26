@@ -173,9 +173,12 @@ async function withWorkspace(
   const unmounted = await act("exec", { code: "touch beside.txt" });
   await bash(context, agentId, { command: "echo last > last.txt" });
   const [mount = ""] = mountsUnder(host.root);
+  // Its host pauses an idle one by itself, which saves nothing first.
+  for (const machine of host.sandboxes.values())
+    if (machine.state === "running") machine.state = "stopped";
   const ended = await act("terminate");
   assertStep(
-    "after its config's workspaceRoot changed, a snapshot and a release still save and take down the mount it has",
+    "after its config's workspaceRoot changed, a snapshot and the release of the paused sandbox still save and take down the mount it has",
     captured.startsWith("200") &&
       unmounted.startsWith("500") &&
       mount === `${root}/${folder}` &&

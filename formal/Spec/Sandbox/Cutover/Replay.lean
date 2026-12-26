@@ -392,6 +392,7 @@ def drainStep : Drain.Input → List (String × Json)
   | .ended e => [("op", "ended"), ("end", toJson (endText e))]
   | .delete works => [("op", "delete"), ("works", toJson works)]
   | .release r => [("op", "release"), ("discard", toJson r.discard), ("running", toJson r.running),
+      ("leaving", toJson r.leaving),
       ("root", toJson r.root), ("sub", toJson r.sub), ("canShip", toJson r.canShip), ("fresh", toJson r.fresh),
       ("marks", toJson r.marks), ("account", toJson r.account), ("owner", toJson r.owner)]
 
@@ -409,7 +410,7 @@ def randomDrain (seed : Nat) (s : Drain.State) : Drain.Input :=
   let b := next a
   let bit := fun (n odds : Nat) => pick (Nat.repeat next n b) odds != 0
   let release := Drain.Input.release {
-    discard := !bit 0 12, running := bit 1 10, root := bit 2 4, sub := bit 3 2,
+    discard := !bit 0 12, running := bit 1 4, leaving := !bit 9 12, root := bit 2 4, sub := bit 3 2,
     canShip := from_ (Nat.repeat next 4 b) [some true, some true, some true, some false, none],
     fresh := !bit 5 6, marks := bit 6 8, account := bit 7 2, owner := bit 8 4 }
   let ended := Drain.Input.ended (from_ a [.saved, .lost, .failed, .failed, .failed, .silent, .silent])

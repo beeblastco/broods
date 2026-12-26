@@ -371,11 +371,15 @@ private def release (call : Json) : Prog Json := do
         let _ ← Wavesandbox4a.deletesSaved
           [Wavesandbox4a.withKeyAndRoot request key (field target "mountRoot"), daytona, externalId,
             accountOf cfg] sandbox
-          (do
+          (fun start => do
             let now ← Prog.effect "client.get" [externalId]
-            if field now "state" == jsStr "started" then
-              let _ ← Prog.effect "daytonaSessions"
-                [now, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
+            let state := field now "state"
+            if state != jsStr "started" && (!start ||
+                [jsStr "destroying", jsStr "destroyed", jsStr "error"].contains state) then return now
+            let now ← if state == jsStr "started" then pure now else do
+              reconnect cfg externalId (← jobsDir cfg (field target "mountRoot") key)
+            let _ ← Prog.effect "daytonaSessions"
+              [now, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
             return now)
           fun _ => do
             let _ ← Prog.effect "client.delete" [externalId])
@@ -390,13 +394,9 @@ private def release (call : Json) : Prog Json := do
 /-- `SNAPSHOT_TIMEOUT_SECONDS`. -/
 private def snapshotTimeoutSeconds : Nat := 300
 
-/-- `snapshot`'s capture: every mount is saved and cleared from the disk, then the image is taken. -/
-private def capture (cfg sandbox mountRoot name : Json) : Prog Unit := do
-  let sessions ← Prog.effect "daytonaSessions"
-    [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg), mountRoot]
-  let _ ← Prog.effect "clearSessions" [sessions]
+/-- `snapshot`'s capture: the image is taken, and deleted when it does not become ready. -/
+private def capture (sandbox name : Json) : Prog Unit := do
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
-  let _ ← Prog.effect "daytonaClient" [cfg]
   let read ← Prog.attempt "client.images .get"
     [field image "id",
      Json.mkObj [("wait", jsStr "ready"), ("timeoutSeconds", toJson snapshotTimeoutSeconds)]]
@@ -421,7 +421,15 @@ private def snapshot (call : Json) : Prog Json := do
   let uuid ← Prog.effect "randomUUID"
   let name := jsStr ("broods-" ++ str uuid)
   let (sandbox, _, mountRoot) ← reserved cfg (Twin.callArg call 0)
-  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field sandbox "id"] (capture cfg sandbox mountRoot name)
+  let _ ← Prog.effect "daytonaClient" [cfg]
+  let _ ← Wavesandbox4a.capturesSandbox (field sandbox "id")
+    (← Wavesandbox4a.capturedWorkspace (Twin.callArg call 0) mountRoot)
+    (do
+      let _ ← Prog.effect "daytonaSessions"
+        [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg), mountRoot])
+    (capture sandbox name)
+    (fun imageId => do
+      let _ ← Prog.effect "client.images.delete" [imageId])
   return Json.mkObj [("snapshotId", name)]
 
 /-- `#jobContext`. -/

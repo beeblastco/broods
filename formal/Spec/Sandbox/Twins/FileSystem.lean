@@ -826,6 +826,34 @@ def revokeSub (call : Json) : Prog Json := do
   settledEffect response "revoke a sandbox's tokens"
   return undef
 
+/-- `FileSystemDisk.endSubBefore`: the file server refuses one sandbox's tokens issued before a moment; a
+missing disk has none. -/
+def endSubBefore (call : Json) : Prog Json := do
+  let response ← callDisk (Twin.self call) "POST" "/revoke" jsonHeaders
+    (some (.str (stringifyIn [("sub", Twin.callArg call 0), ("before", Twin.callArg call 1)])))
+  if status response != 404 then settledEffect response "end a sandbox's old tokens"
+  let _ ← Prog.effect "response.body?.cancel"
+  return undef
+
+/-- `FileSystemDisk.forward`: one streamed call with the admin bearer after any given header, its refusal
+left to the caller. The 502 that sends a plain disk's keys again is left out, as in `callDisk`. -/
+def forward (call : Json) : Prog Json := do
+  let self := Twin.self call
+  let init := Twin.callArg call 2
+  let server := Twin.field self "#server"
+  let given := match field init "headers" with
+    | .obj kvs => if isUndef (field init "headers") then [] else kvs.toList.filter (!·.1.startsWith "$")
+    | _ => []
+  let body := field init "body"
+  let response ← Prog.effect "fetch"
+    [.str s!"{str (field server "url")}/v1/disks/{str (Twin.field self "id")}{str (Twin.callArg call 1)}",
+     Json.mkObj ([("method", Twin.callArg call 0),
+       ("headers", Json.mkObj (given ++ [("Authorization", .str s!"Bearer {str (field server "bearer")}")]))] ++
+       (if truthy body then [("body", body)] else []))]
+  if status response == 502 && !noReattach self then
+    return ← Prog.unsupported "a 502 that hands a plain disk its keys again"
+  return response
+
 /-- `ROUTE`'s disk id: 1 to 64 of `a-z`, `0-9` and `-`. -/
 private def diskId (text : String) : Bool :=
   0 < text.length && text.length ≤ 64 &&
@@ -846,7 +874,7 @@ def fileModes : List String := ["438", "511"]
 
 /-- `PASSED_HEADERS`, in the order they are copied. -/
 def passedHeaders : List String :=
-  ["accept-ranges", "content-length", "content-range", "content-type", "x-file-system-version"]
+  ["accept-ranges", "content-length", "content-range", "content-type", "retry-after", "x-file-system-version"]
 
 /-- A URL split into its path and its query, without the leading `?`. -/
 private def splitUrl (url : String) : String × String :=
@@ -948,10 +976,9 @@ def handleFileSystemFilesRequest (call : Json) : Prog Json := do
     flag "append" append ++ flag "create" create ++ flag "recursive" recursive ++
     (match limit with | some v => [s!"limit={formEncode v}"] | none => []) ++
     (match cursor with | some v => [s!"cursor={formEncode v}"] | none => [])
-  let server ← Prog.effect "fileSystemServer"
   if method == "HEAD" then return ← Prog.unsupported "a HEAD answer's body"
-  let passed := [("Authorization", Json.str s!"Bearer {str (field server "bearer")}")] ++
-    ((headerValue "range").map (fun v => [("Range", Json.str v)])).getD [] ++
+  let _ ← Prog.effect "usedDisk" [.str disk]
+  let passed := ((headerValue "range").map (fun v => [("Range", Json.str v)])).getD [] ++
     ((headerValue "content-type").map (fun v => [("Content-Type", Json.str v)])).getD []
   let capped ← if method == "PUT" || method == "POST" then do
       let cap ← Prog.effect "byteCap" [toJson maxBodyBytes]
@@ -960,13 +987,17 @@ def handleFileSystemFilesRequest (call : Json) : Prog Json := do
   let body := match capped with
     | some stream => [("body", stream)]
     | none => []
-  let upstream ← match ← Prog.attempt "fetch"
-      [.str s!"{str (field server "url")}/v1/disks/{disk}/{leaf}?{"&".intercalate pairs}",
-       Json.mkObj ([("method", Json.str method), ("headers", Json.mkObj passed)] ++ body)] with
+  let upstream ← match ← Prog.attempt "usedDisk(disk) .forward"
+      [.str method, .str s!"/{leaf}?{"&".intercalate pairs}",
+       Json.mkObj ([("headers", Json.mkObj passed)] ++ body)] with
     | .ok response => pure response
     | .threw error _ =>
       if str (field (field error "$error") "message") == bodyTooLarge then
         Prog.effect "errorResponse" [toJson (413 : Nat), .str bodyTooLarge]
+      else if str (field (field error "$error") "$class") == "ClientError" then
+        return ← Prog.effect "errorResponse"
+          [toJson (503 : Nat), field (field (field (field error "$error") "fields") "data") "message",
+           Json.mkObj [], Json.mkObj [("Retry-After", .str "5")]]
       else Prog.fail error
     | .pending => Prog.unsupported "a fetch the recording never saw settle"
   let copied := passedHeaders.filterMap fun name =>
@@ -1008,6 +1039,8 @@ def twins : List Spec.Twin :=
    Twin.traced (model "plainLocation") plainLocation,
    Twin.traced (model "FileSystemDisk.attachPlain") attachPlain,
    Twin.traced (model "FileSystemDisk.revoke") revoke,
+   Twin.traced (model "FileSystemDisk.endSubBefore") endSubBefore,
+   Twin.traced (model "FileSystemDisk.forward") forward,
    Twin.traced (model "FileSystemDisk.revokeSub") revokeSub,
    Twin.traced (model "assertNoOldFiles") assertNoOldFiles,
    Twin.traced (model "FileSystemDisk.openImport") openImport,

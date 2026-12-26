@@ -377,24 +377,58 @@ def runsLast (name : String) (args : List Json) (body : Prog Unit) (rest : List 
     if isUndef (field error "$unsupported") then pure () else Prog.fail error) 1
   Prog.effect name (args ++ [Json.mkObj [("$fn", toJson "")]] ++ rest)
 
-/-- What a `deleteSaved` runs: `open_` reads the sandbox again, `remove` deletes what it read. -/
-private def savedThenRemoved (open_ : Prog Json) (remove : Json → Prog Unit) : Nat → Json → Prog Unit
+/-- What a `deleteSaved` runs: `open_` reads the sandbox again, told whether to start a stopped one, and
+`remove` deletes what it read. -/
+private def savedThenRemoved (open_ : Bool → Prog Json) (remove : Json → Prog Unit) : Nat → Json → Prog Unit
   | 0, _ => pure ()
   | limit + 1, seen => .input fun
     | none => pure ()
-    | some (label, _) => do
+    | some (label, args) => do
       let read ← Prog.catchFail
-        (if label == "arg4" then open_ else do remove seen; return seen) fun error =>
+        (if label == "arg4" then open_ (truthy (Twin.arg args 0)) else do remove seen; return seen) fun error =>
           if isUndef (field error "$unsupported") then pure seen else Prog.fail error
       savedThenRemoved open_ remove limit read
 
 /-- `deleteSaved(...args, open, remove)`. `open_` runs once the caller has its turn; `remove` is given
 what it answered, or `seen` when it never ran. -/
-def deletesSaved (args : List Json) (seen : Json) (open_ : Prog Json) (remove : Json → Prog Unit) :
+def deletesSaved (args : List Json) (seen : Json) (open_ : Bool → Prog Json) (remove : Json → Prog Unit) :
     Prog Json := do
   savedThenRemoved open_ remove 3 seen
   let fn := Json.mkObj [("$fn", toJson "")]
   Prog.effect "deleteSaved" (args ++ [fn, fn])
+
+/-- `captureSandbox(id, workspace, open, capture, drop)`: a throw in one of the three stops the caller
+through what it answers. -/
+def capturesSandbox (id workspace : Json) (open_ capture : Prog Unit) (drop_ : Json → Prog Unit) :
+    Prog Json := do
+  Prog.drain (fun label args => Prog.catchFail
+    (if label == "arg2" then open_ else if label == "arg3" then capture else drop_ (Twin.arg args 0)) fun error =>
+      if isUndef (field error "$unsupported") then pure () else Prog.fail error) 3
+  let fn := Json.mkObj [("$fn", toJson "")]
+  Prog.effect "captureSandbox" [id, workspace, fn, fn, fn]
+
+/-- `mountRoot === undefined ? undefined : requestNamespace(request)`. -/
+def capturedWorkspace (request mountRoot : Json) : Prog Json :=
+  if isUndef mountRoot then pure undef else Prog.effect "requestNamespace" [request]
+
+/-- `captureSandbox`: the mounts end, the disk is copied, and a copy whose tokens could not be ended is
+dropped. -/
+def captureSandbox (call : Json) : Prog Json := do
+  let id := Twin.callArg call 0
+  let workspace := Twin.callArg call 1
+  runsLast "closeSandbox" [id] do
+    let _ ← Prog.effect "clearSessions" [← Prog.effect "open"]
+    let copy ← Prog.effect "capture"
+    if truthy workspace then
+      match ← Prog.attempt "endSandboxTokens" [workspace, id] with
+      | .ok _ => pure ()
+      | .threw error _ =>
+        let _ ← Prog.attempt "drop" [copy]
+        let reason ← Prog.effect "toErrorMessage" [error]
+        let _ ← Prog.fail (α := Json) (← Prog.effect "new ClientError"
+          [toJson s!"Nothing was captured: the tokens the sandbox had could not be ended: {str reason}",
+           toJson "service_unavailable"])
+      | .pending => Prog.unsupported "a revoke that never settled"
 
 /-- `{ ...request, reservationKey: key, mountRoot: mountRoot }`. -/
 def withKeyAndRoot (request key mountRoot : Json) : Json :=
@@ -440,18 +474,20 @@ def vercelRelease (call : Json) : Prog Json := do
     if isUndef (Twin.field (Twin.self call) "#sandboxClass") then
       Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
     let mountRoot := field target "mountRoot"
-    let stored : Prog Json := do
+    let stored (resume : Bool) : Prog Json := do
       let auth ← vercelAuth config
-      Prog.effect "Sandbox.get" [Json.mkObj ([("name", name), ("resume", toJson false)] ++ auth)]
-    let sandbox ← stored
+      Prog.effect "Sandbox.get" [Json.mkObj ([("name", name), ("resume", toJson resume)] ++ auth)]
+    let sandbox ← stored false
     -- A running sandbox's mounts are saved first; what could still be saved stops the delete.
     let _ ← deletesSaved
       [withKeyAndRoot request key mountRoot, toJson "vercel", name,
         field (field config "controlPlane") "accountId"] sandbox
-      (do
-        let now ← stored
-        if field now "status" == toJson "running" then
-          let _ ← Prog.effect "vercelSessions" [now, toJson (rootInCallback config), mountRoot]
+      (fun start => do
+        let now ← stored false
+        let runs := field now "status" == toJson "running"
+        if !runs && !start then return now
+        let now ← if runs then pure now else stored true
+        let _ ← Prog.effect "vercelSessions" [now, toJson (rootInCallback config), mountRoot]
         return now)
       fun _ => do
         let _ ← Prog.effect "sandbox.delete"
@@ -487,10 +523,13 @@ def vercelSnapshot (call : Json) : Prog Json := do
     if isUndef mountRoot then
       let _ ← workspaceRoot config
     let _ ← Prog.effect "keyNamespace" [key]
-    let snapshot ← runsLast "closeSandbox" [field sandbox "name"] do
-      let sessions ← Prog.effect "vercelSessions" [sandbox, toJson (rootInCallback config), mountRoot]
-      let _ ← Prog.effect "clearSessions" [sessions]
-      let _ ← Prog.effect "sandbox.snapshot" [Json.mkObj [("expiration", toJson (0 : Nat))]]
+    let snapshot ← capturesSandbox (field sandbox "name") (← capturedWorkspace request mountRoot)
+      (do
+        let _ ← Prog.effect "vercelSessions" [sandbox, toJson (rootInCallback config), mountRoot])
+      (do
+        let _ ← Prog.effect "sandbox.snapshot" [Json.mkObj [("expiration", toJson (0 : Nat))]])
+      (fun _ => do
+        let _ ← Prog.effect "copy.delete")
     if field snapshot "status" != toJson "created" then
       return ← Prog.throwError "Error"
         s!"Vercel snapshot {str (field snapshot "snapshotId")} ended {str (field snapshot "status")}"

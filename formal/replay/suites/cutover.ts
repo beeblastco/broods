@@ -197,8 +197,14 @@ export const suite: Suite = {
     {
       name: "a sandbox is deleted without the drain",
       file: DRAIN,
-      find: "if (sessions)\n        await drain(",
-      replace: "if (false)\n        await drain(",
+      find: "      await drain(request, key",
+      replace: "      if (!mounted) await drain(request, key",
+    },
+    {
+      name: "a stopped sandbox is deleted without a start",
+      file: DRAIN,
+      find: "const opened = open(mounted);",
+      replace: "const opened = open(false);",
     },
     {
       name: "a sandbox that cannot save is deleted at once",

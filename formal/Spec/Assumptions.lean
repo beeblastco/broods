@@ -20,8 +20,8 @@ A8. Workspace cutover: the version before the file system has stopped writing to
     it left in an old sandbox, before the first disk is made.
 A9. Workspace cutover: a disk is purged by hand only while no call runs on it, and
     `LEGACY_WORKSPACE_BUCKET` is set in every process that opened it until the disk is made again.
-A10. Release of a sandbox with a workspace: it is not a `discard`, the sandbox runs, its mount is on
-    record, and its account or owner is known.
+A10. Release of a sandbox with a workspace: it is not a `discard`, its provider is not already
+    deleting it, its mount is on record, and its account or owner is known.
 A11. The file server keeps its word. A create with an import is answered only after one whole listing; a disk
     still listing serves no file; a second create keeps what is there; a verify answers yes only when
     each copy is as its object; `delete-source` verifies again and takes only what was copied; and
