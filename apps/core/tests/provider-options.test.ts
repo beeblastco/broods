@@ -12,7 +12,10 @@ import {
   resolveConfiguredModel,
   withCacheBreakpoint,
 } from "../src/harness/provider.ts";
-import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
+import type {
+  AgentConfig,
+  AgentModelProviderOptions,
+} from "../src/shared/domain/agent-config.ts";
 import {
   compatibleEndpoint,
   type ChatRequest,
@@ -386,6 +389,16 @@ describe("Claude on Bedrock and OpenRouter", () => {
       { bedrock: { cachePoint: { type: "default" } } },
     ],
     [
+      "bedrock",
+      "us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+      { bedrock: { cachePoint: { type: "default" } } },
+    ],
+    [
+      "bedrock",
+      "anthropic.claude-3-5-haiku-20241022-v1:0",
+      { bedrock: { cachePoint: { type: "default" } } },
+    ],
+    [
       "openrouter",
       "anthropic/claude-sonnet-5",
       { openrouter: { cacheControl: { type: "ephemeral" } } },
@@ -408,6 +421,10 @@ describe("Claude on Bedrock and OpenRouter", () => {
   test.each([
     ["bedrock", "amazon.nova-pro-v1:0"],
     ["bedrock", "meta.llama4-maverick-17b-instruct-v1:0"],
+    ["bedrock", "anthropic.claude-3-sonnet-20240229-v1:0"],
+    ["bedrock", "us.anthropic.claude-3-haiku-20240307-v1:0"],
+    ["bedrock", "anthropic.claude-v2:1"],
+    ["bedrock", "anthropic.claude-instant-v1"],
     ["openrouter", "openai/gpt-6-luna"],
     ["openrouter", "google/gemini-3-pro"],
   ] as const)("%s %s gets none", (provider, modelId) => {
@@ -443,6 +460,25 @@ describe("Claude on Bedrock and OpenRouter", () => {
         }),
       ),
     ).toBeUndefined();
+  });
+
+  test.each<AgentModelProviderOptions>([
+    { openrouter: { cache_control: { type: "ephemeral", ttl: "1h" } } },
+    { anthropic: { cacheControl: { type: "ephemeral", ttl: "1h" } } },
+  ])("an OpenRouter mark set under another name wins", (configured) => {
+    const config: AgentConfig = {
+      model: {
+        provider: "openrouter",
+        modelId: "anthropic/claude-sonnet-5",
+        providerOptions: configured,
+      },
+    };
+    const options = providerOptionsFromModelConfig(config, CONVERSATION_KEY);
+
+    expect(options).toEqual(configured);
+    expect(cacheBreakpointFromProviderOptions(config, options)).toEqual({
+      openrouter: { cacheControl: { type: "ephemeral", ttl: "1h" } },
+    });
   });
 
   test("the Bedrock request ends the system prompt, the history and the latest message", async () => {

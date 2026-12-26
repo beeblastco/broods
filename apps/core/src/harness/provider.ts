@@ -102,6 +102,18 @@ const GPT_VERSION_PATTERN = /^(?:ft:)?gpt-(\d+)(?:\.(\d+))?(?:[-:]|$)/i;
 
 const CLAUDE_MODEL_PATTERN = /(?:^|\.)claude-/i;
 
+// Bedrock refuses a cachePoint on a Claude it does not cache: Claude 1, 2, Instant and 3.
+const BEDROCK_UNCACHED_CLAUDE_PATTERN =
+  /(?:^|\.)claude-(?:v\d|instant|3-(?!5-haiku|7-))/i;
+
+// The OpenRouter provider reads a cache mark under any of these, the first one found winning.
+const OPENROUTER_CACHE_FIELDS = [
+  ["openrouter", "cacheControl"],
+  ["openrouter", "cache_control"],
+  ["anthropic", "cacheControl"],
+  ["anthropic", "cache_control"],
+] as const;
+
 // These options ride the message or part, never the body: where Claude proxies read them.
 const CUSTOM_CACHE_PROVIDER = "openaiCompatible";
 const CUSTOM_CACHE_FIELD = "cache_control";
@@ -306,14 +318,17 @@ export function providerOptionsFromModelConfig(
     return customCacheOptions(agentConfig, conversationKey);
   }
   if (providerName === "bedrock") {
-    return CLAUDE_MODEL_PATTERN.test(agentConfig.model?.modelId ?? "")
+    const modelId = agentConfig.model?.modelId ?? "";
+    return CLAUDE_MODEL_PATTERN.test(modelId) &&
+      !BEDROCK_UNCACHED_CLAUDE_PATTERN.test(modelId)
       ? withDefaultOption(configured, "bedrock", "cachePoint", {
           type: "default",
         })
       : configured;
   }
   if (providerName === "openrouter") {
-    return agentConfig.model?.modelId?.startsWith("anthropic/")
+    return agentConfig.model?.modelId?.startsWith("anthropic/") &&
+      openRouterCacheControl(configured) === undefined
       ? withDefaultOption(configured, "openrouter", "cacheControl", {
           type: "ephemeral",
         })
@@ -356,12 +371,12 @@ export function cacheBreakpointFromProviderOptions(
   if (agentConfig.model?.provider === "bedrock" && cachePoint !== undefined) {
     return { bedrock: { cachePoint: cachePoint } };
   }
-  const openRouterCacheControl = providerOptions?.openrouter?.cacheControl;
+  const openRouterMark = openRouterCacheControl(providerOptions);
   if (
     agentConfig.model?.provider === "openrouter" &&
-    openRouterCacheControl !== undefined
+    openRouterMark !== undefined
   ) {
-    return { openrouter: { cacheControl: openRouterCacheControl } };
+    return { openrouter: { cacheControl: openRouterMark } };
   }
   const cacheControl = providerOptions?.anthropic?.cacheControl;
 
@@ -1176,6 +1191,17 @@ function mergedSystemMessage(
     content: systems.map((message) => message.content).join("\n\n"),
     ...(providerOptions ? { providerOptions: providerOptions } : {}),
   };
+}
+
+function openRouterCacheControl(
+  providerOptions: AgentModelProviderOptions | undefined,
+): JSONValue | undefined {
+  for (const [provider, field] of OPENROUTER_CACHE_FIELDS) {
+    const value = providerOptions?.[provider]?.[field];
+    if (value !== undefined) return value;
+  }
+
+  return undefined;
 }
 
 function promptCacheKey(conversationKey: string): string {
