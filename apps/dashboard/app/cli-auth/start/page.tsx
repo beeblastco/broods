@@ -107,7 +107,7 @@ export default async function CliAuthStartPage({
             ["Device", device && <span className="font-mono">{device}</span>],
           ]}
         />
-        <p className="text-lg font-semibold text-pretty text-foreground">
+        <p className="text-lg font-semibold text-balance text-foreground">
           Approve only if you ran broods login yourself. Whoever sent you this
           link gets your access.
         </p>
@@ -134,14 +134,14 @@ function Failure({ description }: { description: string }): React.JSX.Element {
   return (
     <PaintingPage
       label="broods login"
-      title="broods login failed"
+      title="Sign-in failed"
       description={description}
     >
       <Button
         size="lg"
         nativeButton={false}
         render={<Link href="/" />}
-        className="cursor-pointer md:w-51"
+        className="cursor-pointer md:w-53"
       >
         Open dashboard
       </Button>

@@ -17,12 +17,12 @@ export function PaintingPage({
   whole?: boolean;
 }): React.JSX.Element {
   return (
-    <main className="group dark relative flex min-h-full w-full flex-col-reverse bg-background text-foreground md:grid md:grid-cols-2">
+    <main className="group dark relative flex min-h-full w-full flex-col-reverse bg-background max-md:justify-center text-foreground md:grid md:grid-cols-2">
       <div className="flex flex-col justify-center gap-5 px-5 py-6 md:px-8 md:py-16 lg:px-12">
         <p className="font-mono text-mono">{label}</p>
         <h1 className="text-title font-semibold text-balance">{title}</h1>
         {description && (
-          <p className="max-w-md text-lg text-pretty">{description}</p>
+          <p className="max-w-md text-lg text-balance">{description}</p>
         )}
         {children}
       </div>
