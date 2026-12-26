@@ -1350,12 +1350,14 @@ async function isOrgAdmin(
   return membership !== null && orgRoleMeets(membership.role, "admin");
 }
 
-// A dashboard path, or undefined when a URL parser resolves it to another origin (`//x`, `/\\x`).
+// `value` as the dashboard path a URL parser reads, or undefined when it reads another origin.
 function localPath(value: string | undefined): string | undefined {
-  if (!value?.startsWith("/")) return undefined;
   const base = "https://dashboard.invalid";
+  if (!value?.startsWith("/") || !URL.canParse(value, base)) return undefined;
+  const url = new URL(value, base);
+  const path = `${url.pathname}${url.search}${url.hash}`;
 
-  return new URL(value, base).origin === base ? value : undefined;
+  return url.origin === base && !path.startsWith("//") ? path : undefined;
 }
 
 // The org's connected accounts, as the dashboard and a link see them.
