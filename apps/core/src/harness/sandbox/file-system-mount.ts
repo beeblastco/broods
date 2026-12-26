@@ -198,9 +198,9 @@ export async function fileSystemMountTarget(
   namespace: string,
   attribution?: S3MountAttribution,
   sub?: string,
-  options: { address?: string } = {},
+  { address: given }: { address?: string } = {},
 ): Promise<FileSystemMountTarget> {
-  const address = options.address ?? optionalEnv("FILE_SYSTEM_MOUNT_ADDRESS");
+  const address = given ?? optionalEnv("FILE_SYSTEM_MOUNT_ADDRESS");
   if (!address)
     throw new Error(
       "This deployment cannot mount workspaces: set FILE_SYSTEM_MOUNT_ADDRESS and FILE_SYSTEM_TOKEN_SECRET",
