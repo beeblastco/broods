@@ -565,7 +565,6 @@ export function localServiceNotice(
   });
 }
 
-/** Pure formatter for local service mismatch diagnostics. */
 export function formatLocalServiceNotice(input: {
   computer: boolean;
   detail?: string;
@@ -748,7 +747,6 @@ async function createOrReadKey(
   return key.publicKey;
 }
 
-// Runs the Secure Enclave helper on this computer's key blob and returns what it printed.
 function csvList(raw: string | undefined): string[] | undefined {
   const list = raw
     ?.split(",")
@@ -758,6 +756,7 @@ function csvList(raw: string | undefined): string[] | undefined {
   return list?.length ? list : undefined;
 }
 
+// Runs the Secure Enclave helper on this computer's key blob and returns what it printed.
 function enclave(command: "init" | "pub" | "sign", input?: string): string {
   const run = spawnSync(
     buildSwiftHelper("broods-enclave", enclaveSource),
@@ -956,19 +955,13 @@ function readConfig(): MachineServiceConfig {
   if (!existsSync(CONFIG_FILE)) {
     throw new Error("Not set up on this computer. Run `broods machine setup`.");
   }
-  const config: MachineServiceConfig = JSON.parse(
-    readFileSync(CONFIG_FILE, "utf8"),
-  );
-
-  return config;
+  return JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
 }
 
 // Undefined while the service is mid-write or has removed the file: the next read sees it whole.
 function readStatus(): ServiceStatus | undefined {
   try {
-    const status: ServiceStatus = JSON.parse(readFileSync(STATUS_FILE, "utf8"));
-
-    return status;
+    return JSON.parse(readFileSync(STATUS_FILE, "utf8"));
   } catch {
     return undefined;
   }
@@ -1092,22 +1085,17 @@ function serviceLoaded(): boolean {
     : launchctl(["print", serviceTarget()]).status === 0;
 }
 
-function serviceRunning(): boolean {
-  return LINUX
-    ? systemctl(["is-active", "--quiet", SYSTEMD_UNIT]).status === 0
-    : serviceLoaded();
-}
-
 // A saved state is stale while systemd waits to restart a crashed service.
 function serviceState(
   loaded: boolean,
   status: ServiceStatus | undefined,
 ): ServiceStatus["state"] | "starting" {
   if (!loaded) return "stopped";
+  if (LINUX && systemctl(["is-active", "--quiet", SYSTEMD_UNIT]).status !== 0) {
+    return "starting";
+  }
 
-  const running = LINUX ? serviceRunning() : loaded;
-
-  return running ? (status?.state ?? "starting") : "starting";
+  return status?.state ?? "starting";
 }
 
 function serviceTarget(): string {

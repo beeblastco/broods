@@ -9,8 +9,6 @@ import type { McpInput } from "./mcp";
 
 const BUNDLE_CONTENT_TYPE = "application/javascript";
 
-type PutBundleAction = typeof internal.aws.bundles.putHookBundle;
-
 export interface StoredMcpBundle {
   bundleStorageKey: string;
   sha256: string;
@@ -21,7 +19,18 @@ export async function putHookBundle(
   ctx: ActionCtx,
   options: { accountId: Id<"accounts">; sha256: string; bundle: string },
 ): Promise<string> {
-  return await putBundle(ctx, internal.aws.bundles.putHookBundle, options);
+  const storageId = await ctx.storage.store(
+    new Blob([options.bundle], { type: BUNDLE_CONTENT_TYPE }),
+  );
+  try {
+    return await ctx.runAction(internal.aws.bundles.putHookBundle, {
+      accountId: options.accountId,
+      sha256: options.sha256,
+      storageId: storageId,
+    });
+  } finally {
+    await ctx.storage.delete(storageId);
+  }
 }
 
 export async function storeMcpBundle(
@@ -78,25 +87,6 @@ export async function storeMcpBundle(
       sha256: input.sha256,
       workersCompatible: stored.workersCompatible,
     };
-  } finally {
-    await ctx.storage.delete(storageId);
-  }
-}
-
-async function putBundle(
-  ctx: ActionCtx,
-  action: PutBundleAction,
-  options: { accountId: Id<"accounts">; sha256: string; bundle: string },
-): Promise<string> {
-  const storageId = await ctx.storage.store(
-    new Blob([options.bundle], { type: BUNDLE_CONTENT_TYPE }),
-  );
-  try {
-    return await ctx.runAction(action, {
-      accountId: options.accountId,
-      sha256: options.sha256,
-      storageId: storageId,
-    });
   } finally {
     await ctx.storage.delete(storageId);
   }

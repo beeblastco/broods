@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign6/sandbox6b.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox6b
 
 open Lean Spec
@@ -448,7 +444,7 @@ def cloudflareRun (call : Json) : Prog Json := do
   | .ok result => return result
   | .error error => Prog.fail error
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (machine ++ "sendReady") sendReady,
    Twin.traced (machine ++ "armExpiry") armExpiry,

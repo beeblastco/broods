@@ -32,7 +32,9 @@ export function coverageReport(title: string, lcov: string): string {
   const hit = files.reduce((total, entry) => total + entry.hit, 0);
   const lowest = [...files]
     .sort(
-      (left, right) => ratio(left) - ratio(right) || right.found - left.found,
+      (left, right) =>
+        left.hit / left.found - right.hit / right.found ||
+        right.found - left.found,
     )
     .slice(0, LOWEST_FILES);
 
@@ -67,12 +69,6 @@ function parseLcov(lcov: string): FileCoverage[] {
   return files;
 }
 
-// `hit / found` as a percentage with one decimal.
 function percent(hit: number, found: number): string {
   return found === 0 ? "n/a" : `${((100 * hit) / found).toFixed(1)}%`;
-}
-
-// Share of a file's lines the tests ran, 0 to 1.
-function ratio(entry: FileCoverage): number {
-  return entry.hit / entry.found;
 }
