@@ -30,7 +30,7 @@ import {
 } from "../model/accountSecrets";
 import { refreshAccountChannelEndpoints } from "../model/channelEndpoints";
 import { userByAuthId } from "../model/ownership/org";
-import { getOwnedStage, getStageForWrite } from "../model/ownership/stage";
+import { getOwnedStage } from "../model/ownership/stage";
 import { getProjectForWrite } from "../model/ownership/project";
 import { USER_TOKEN_SECRET_PREFIX } from "../model/userToken";
 import {
@@ -140,7 +140,8 @@ export const getForStage = query({
   },
 });
 
-// Any member may mint this, so core never accepts it for a machine sandbox claim.
+// Any member may mint this, production included: it reads and runs a stage, never edits its config.
+// So core never accepts it for a machine sandbox claim.
 export const mintStageSession = mutation({
   args: { projectId: v.id("projects"), stageId: v.id("stages") },
   returns: v.union(
@@ -154,9 +155,10 @@ export const mintStageSession = mutation({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    const stage = await getStageForWrite(ctx, authUser.id, stageId);
-    if (!stage || stage.projectId !== projectId) return null;
-    const admin = await getStageForWrite(ctx, authUser.id, stageId, "admin");
+    const project = await getProjectForWrite(ctx, authUser.id, projectId);
+    const stage = await getOwnedStage(ctx, authUser.id, stageId);
+    if (!project || stage?.projectId !== projectId) return null;
+    const admin = await getOwnedStage(ctx, authUser.id, stageId, "admin");
     const session = await mintStageSessionTicket(ctx, projectId, stageId, {
       ...(admin ? { admin: true as const } : {}),
       viewer: { kind: "dashboardUser", authId: authUser.id },
