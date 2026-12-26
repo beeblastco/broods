@@ -37,8 +37,20 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The merge commit and its base parent, enough to diff the pull request.
+          fetch-depth: 2
+
+      # The actions scan reads only .github. Its steps skip, not the job: the check is required
+      # under its matrix name, which a skipped matrix job never reports.
+      - id: workflows
+        if: matrix.language == 'actions' && github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: .github
 
       - name: Initialize CodeQL
+        if: steps.workflows.outputs.changed != 'false'
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
@@ -51,6 +63,7 @@ jobs:
               - "**/*.test.ts"
 
       - name: Perform CodeQL Analysis
+        if: steps.workflows.outputs.changed != 'false'
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{matrix.language}}"
