@@ -26,7 +26,7 @@ const OUTCOMES = {
   cancelled: {
     title: "Sign-in cancelled",
     description:
-      "The broods CLI is not signed in. Press Ctrl-C in the terminal, then close this tab.",
+      "The broods CLI is not signed in. Press Ctrl+C in the terminal, then close this tab.",
   },
 };
 
@@ -55,7 +55,7 @@ export default async function CliAuthStartPage({
   }
   if (outcome) {
     return (
-      <Failure description="The sign-in could not be approved. Press Ctrl-C in the terminal, then run broods login again." />
+      <Failure description="The sign-in could not be approved. Press Ctrl+C in the terminal, then run broods login again." />
     );
   }
   if (firstParam(params.callback)) {
@@ -75,13 +75,13 @@ export default async function CliAuthStartPage({
   );
   if (!org) {
     return (
-      <Failure description="Signing in the CLI needs membership in your current organization. Press Ctrl-C in the terminal, switch organizations in the dashboard, then run broods login again." />
+      <Failure description="Signing in the CLI needs membership in your current organization. Press Ctrl+C in the terminal, switch organizations in the dashboard, then run broods login again." />
     );
   }
   if (!org.provisioned) {
     return (
       <Failure
-        description={`${org.name} has no active API account. Press Ctrl-C in the terminal, set it up under Organization > API Access, then run broods login again.`}
+        description={`${org.name} has no active API account. Press Ctrl+C in the terminal, set it up under Organization > API Access, then run broods login again.`}
       />
     );
   }
@@ -90,7 +90,7 @@ export default async function CliAuthStartPage({
   const device = named && DEVICE_PATTERN.test(named) ? named : undefined;
 
   return (
-    <StatusPage label="broods login" title="Sign in the broods CLI?">
+    <StatusPage label="broods login" title="Approve broods login?">
       <form
         action={approveCliLogin}
         className="flex w-72 flex-col items-center gap-3"
@@ -113,8 +113,9 @@ export default async function CliAuthStartPage({
           ]}
         />
         <p className="text-sm font-medium text-balance text-foreground">
-          Approve only if you ran broods login yourself. Whoever sent you this
-          link gets your access.
+          Approve only if you ran{" "}
+          <span className="whitespace-nowrap">broods login</span> yourself.
+          Whoever sent you this link gets your access.
         </p>
         <div className="flex justify-center gap-2">
           <Button type="submit" className="cursor-pointer">

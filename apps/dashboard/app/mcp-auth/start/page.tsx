@@ -179,8 +179,8 @@ function OrgPicker({
         ))}
       </fieldset>
       <p className="text-sm font-medium text-balance text-foreground">
-        Connect only if you started this yourself. Whoever did can act in the
-        organization you pick.
+        Connect only if you started this yourself. Whoever sent you this link
+        gets access to the organization you pick.
       </p>
       <div className="flex justify-center gap-2">
         <Button type="submit" className="cursor-pointer">
