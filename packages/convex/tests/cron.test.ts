@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import cronsComponent from "@convex-dev/crons/test";
 import { convexTest } from "convex-test";
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi, type Mock } from "vitest";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
@@ -104,19 +104,9 @@ test("a job of an account that is not active does not run, and runs again once i
     );
     await ctx.db.patch(accountId, { status: "disabled" });
   });
-  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "https://core.test");
-  vi.stubEnv("SERVICE_AUTH_SECRET", "test-service");
-  const post = vi.fn(
-    async (): Promise<Response> => new Response(null, { status: 204 }),
-  );
-  vi.stubGlobal("fetch", post);
-  const fire = (): Promise<null> =>
-    tt.action(internal.agent.crons.dispatch, {
-      accountId: accountId,
-      cronId: cronId,
-    });
+  const post = stubCore();
   try {
-    await fire();
+    await fireCron(tt, accountId, cronId);
 
     expect(post).not.toHaveBeenCalled();
     expect(await tt.run((ctx) => ctx.db.get(cronId))).toMatchObject({
@@ -129,7 +119,7 @@ test("a job of an account that is not active does not run, and runs again once i
     expect(
       await tt.run((ctx) => cronSchedules.get(ctx, { name: cronId })),
     ).not.toBeNull();
-    await fire();
+    await fireCron(tt, accountId, cronId);
 
     expect(post).toHaveBeenCalledTimes(1);
   } finally {
@@ -139,37 +129,6 @@ test("a job of an account that is not active does not run, and runs again once i
 });
 
 describe("sweepDeadRuns", () => {
-  test("a one-time job missed while the account was not active runs once it is resumed", async (): Promise<void> => {
-    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
-    const tt = t();
-    const { accountId } = await seed(tt);
-    const cronId = await oneTimeCron(tt, accountId);
-    await tt.run((ctx) => ctx.db.patch(accountId, { status: "disabled" }));
-
-    await tt.action(internal.agent.crons.dispatch, {
-      accountId: accountId,
-      cronId: cronId,
-    });
-
-    const missed = await tt.run((ctx) => ctx.db.get(cronId));
-    expect(missed).toMatchObject({ status: "paused", lastStatus: "failed" });
-    expect(missed?.scheduledRunId).toBeUndefined();
-
-    await tt.run((ctx) => ctx.db.patch(accountId, { status: "active" }));
-    await tt.mutation(internal.agent.crons.update, {
-      accountId: accountId,
-      cronId: cronId,
-      patch: { status: "active" },
-    });
-
-    const resumed = await tt.run((ctx) => ctx.db.get(cronId));
-    const run = await tt.run((ctx) =>
-      ctx.db.system.get(resumed!.scheduledRunId!),
-    );
-    expect(run?.state.kind).toBe("pending");
-    expect(run?.scheduledTime).toBeLessThanOrEqual(Date.now());
-  });
-
   test("fails a run whose envelope expired long ago, and shows it on the cron", async () => {
     const tt = t();
     const { accountId, cronId } = await firstCron(tt);
@@ -388,6 +347,70 @@ describe("sweepDeadRuns", () => {
 });
 
 describe("one-time jobs", () => {
+  test("a job missed while the account was not active is paused, and resuming runs it once", async (): Promise<void> => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    const post = stubCore();
+    try {
+      const tt = t();
+      const { accountId } = await seed(tt);
+      const cronId = await oneTimeCron(tt, accountId);
+      await tt.run((ctx) => ctx.db.patch(accountId, { status: "disabled" }));
+      await tt.finishAllScheduledFunctions(vi.runAllTimers);
+
+      const missed = await tt.run((ctx) => ctx.db.get(cronId));
+      expect(post).not.toHaveBeenCalled();
+      expect(missed).toMatchObject({ status: "paused", lastStatus: "failed" });
+      expect(missed?.scheduledRunId).toBeUndefined();
+
+      await tt.run((ctx) => ctx.db.patch(accountId, { status: "active" }));
+      await tt.mutation(internal.agent.crons.update, {
+        accountId: accountId,
+        cronId: cronId,
+        patch: { status: "active" },
+      });
+      await tt.finishAllScheduledFunctions(vi.runAllTimers);
+
+      expect(post).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("a late fire leaves alone a job moved to a later time, or already paused", async (): Promise<void> => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    try {
+      const tt = t();
+      const { accountId } = await seed(tt);
+      const cronId = await oneTimeCron(tt, accountId);
+      await tt.mutation(internal.agent.crons.update, {
+        accountId: accountId,
+        cronId: cronId,
+        patch: { scheduleExpression: "at(2026-01-09T00:00:00)" },
+      });
+      await tt.run((ctx) => ctx.db.patch(accountId, { status: "disabled" }));
+      const moved = await tt.run((ctx) => ctx.db.get(cronId));
+      await fireCron(tt, accountId, cronId);
+
+      expect(moved?.scheduledRunId).toBeDefined();
+      expect(await tt.run((ctx) => ctx.db.get(cronId))).toEqual(moved);
+
+      await tt.mutation(internal.agent.crons.update, {
+        accountId: accountId,
+        cronId: cronId,
+        patch: { status: "paused" },
+      });
+      const paused = await tt.run((ctx) => ctx.db.get(cronId));
+      vi.setSystemTime(Date.UTC(2026, 0, 10));
+      await fireCron(tt, accountId, cronId);
+
+      expect(await tt.run((ctx) => ctx.db.get(cronId))).toEqual(paused);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a one-time job is removed when its run settles", async () => {
     vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
     const tt = t();
@@ -1095,6 +1118,17 @@ async function firstCron(
   return { accountId: accountId, cronId: cron!._id };
 }
 
+async function fireCron(
+  tt: T,
+  accountId: Id<"accounts">,
+  cronId: Id<"crons">,
+): Promise<void> {
+  await tt.action(internal.agent.crons.dispatch, {
+    accountId: accountId,
+    cronId: cronId,
+  });
+}
+
 // Leaves the clock just past the job's at(...) time, so the next run started is its fire.
 async function oneTimeCron(
   tt: T,
@@ -1279,4 +1313,16 @@ async function startRun(
     conversationKey: "api:cron",
     firedAt: firedAt,
   });
+}
+
+// Undo with vi.unstubAllGlobals and vi.unstubAllEnvs.
+function stubCore(): Mock<() => Promise<Response>> {
+  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "https://core.test");
+  vi.stubEnv("SERVICE_AUTH_SECRET", "test-service");
+  const post = vi.fn(
+    async (): Promise<Response> => new Response(null, { status: 204 }),
+  );
+  vi.stubGlobal("fetch", post);
+
+  return post;
 }

@@ -4814,12 +4814,6 @@ export declare const internal: {
         },
         null
       >;
-      fireState: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; cronId: Id<"crons"> },
-        "gone" | "inactive" | "ready"
-      >;
       getById: FunctionReference<
         "query",
         "internal",
@@ -5002,6 +4996,12 @@ export declare const internal: {
           splitCursor?: string | null;
         }
       >;
+      openFire: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; cronId: Id<"crons"> },
+        "gone" | "ready" | "skipped"
+      >;
       pruneExpiredRuns: FunctionReference<"mutation", "internal", {}, number>;
       recordFailedFire: FunctionReference<
         "mutation",
@@ -5011,7 +5011,6 @@ export declare const internal: {
           cronId: Id<"crons">;
           error: string;
           firedAt: number;
-          pauseOneTime?: boolean;
         },
         null
       >;

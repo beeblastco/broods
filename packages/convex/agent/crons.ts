@@ -190,25 +190,15 @@ export const dispatch = internalAction({
   args: { accountId: v.id("accounts"), cronId: v.id("crons") },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const owned = { accountId: args.accountId, cronId: args.cronId };
-    const state = await ctx.runQuery(internal.agent.crons.fireState, owned);
+    const state = await ctx.runMutation(internal.agent.crons.openFire, {
+      accountId: args.accountId,
+      cronId: args.cronId,
+    });
     if (state === "gone") {
       // Retire the schedule rather than fire at a deleted job forever.
       await deleteRegistrationIfExists(ctx, args.cronId);
-
-      return null;
     }
-    if (state === "inactive") {
-      // A repeating schedule stays, so the job runs again once the account is active.
-      await ctx.runMutation(internal.agent.crons.recordFailedFire, {
-        ...owned,
-        error: INACTIVE_ACCOUNT_ERROR,
-        firedAt: Date.now(),
-        pauseOneTime: true,
-      });
-
-      return null;
-    }
+    if (state !== "ready") return null;
 
     const service = serviceEnv();
     const response = await fetch(`${service.url}/v1/cron-runs`, {
@@ -241,28 +231,6 @@ export const failRun = internalMutation({
   returns: v.null(),
   handler: (ctx, args): Promise<null> =>
     settleRun(ctx, args, { status: "failed", error: args.error }),
-});
-
-/** Whether a job whose time has come may run: not once it, or an active account, is gone. */
-export const fireState = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    cronId: v.id("crons"),
-  },
-  returns: v.union(
-    v.literal("gone"),
-    v.literal("inactive"),
-    v.literal("ready"),
-  ),
-  handler: async (
-    ctx,
-    { accountId, cronId },
-  ): Promise<"gone" | "inactive" | "ready"> => {
-    if (!(await getOwned(ctx, accountId, cronId))) return "gone";
-    const account = await ctx.db.get(accountId);
-
-    return account?.status === "active" ? "ready" : "inactive";
-  },
 });
 
 // Takes any string: an id the model made up is a miss, not a validation error.
@@ -417,6 +385,47 @@ export const listRunsPage = internalQuery({
   },
 });
 
+/**
+ * Whether a job whose time has come may run. A miss while the account is not active is recorded:
+ * a repeating job stays scheduled, a one-time job is paused, so that resuming it runs it at once.
+ */
+export const openFire = internalMutation({
+  args: {
+    accountId: v.id("accounts"),
+    cronId: v.id("crons"),
+  },
+  returns: v.union(v.literal("gone"), v.literal("ready"), v.literal("skipped")),
+  handler: async (
+    ctx,
+    { accountId, cronId },
+  ): Promise<"gone" | "ready" | "skipped"> => {
+    const cron = await getOwned(ctx, accountId, cronId);
+    if (!cron) return "gone";
+    const account = await ctx.db.get(accountId);
+    if (account?.status === "active") return "ready";
+    if (cron.status !== "active") return "skipped";
+    const now = Date.now();
+    const schedule = translateScheduleExpression(
+      cron.scheduleExpression,
+      cron.timezone,
+    );
+    // Moved to a later time after this fire began: that fire is still to come.
+    if (schedule.kind === "at" && schedule.timestamp > now) return "skipped";
+    await ctx.db.patch(cronId, {
+      ...(schedule.kind === "at"
+        ? { status: "paused", scheduledRunId: undefined }
+        : {}),
+      lastRunId: undefined,
+      lastStatus: "failed",
+      lastError: INACTIVE_ACCOUNT_ERROR,
+      lastInvokedAt: now,
+      updatedAt: now,
+    });
+
+    return "skipped";
+  },
+});
+
 export const pruneExpiredRuns = internalMutation({
   args: {},
   returns: v.number(),
@@ -446,13 +455,11 @@ export const recordFailedFire = internalMutation({
     cronId: v.id("crons"),
     error: v.string(),
     firedAt: v.number(),
-    /** Keeps a missed one-time job resumable, which runs it at once. */
-    pauseOneTime: v.optional(v.boolean()),
   },
   returns: v.null(),
   handler: async (
     ctx,
-    { accountId, cronId, error, firedAt, pauseOneTime },
+    { accountId, cronId, error, firedAt },
   ): Promise<null> => {
     const cron = await getOwned(ctx, accountId, cronId);
     if (!cron) {
@@ -468,9 +475,6 @@ export const recordFailedFire = internalMutation({
       lastError: error,
       lastInvokedAt: firedAt,
       updatedAt: Date.now(),
-      ...(pauseOneTime && isOneTimeSchedule(cron.scheduleExpression)
-        ? { status: "paused", scheduledRunId: undefined }
-        : {}),
     });
 
     return null;
