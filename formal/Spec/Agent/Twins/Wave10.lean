@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins of the agent subsystem's functions added in wave 10.
--/
-
 namespace Spec.Agent.Wave10
 
 open Lean Spec

@@ -10,7 +10,7 @@ import {
 } from "./_generated/server";
 import { authKit } from "./auth";
 import { mcpDoc, NO_MCP_CONNECTION } from "./account/mcp";
-import { mcpFields } from "./schema";
+import { mcpFields, orgMembersFields } from "./schema";
 import { storeMcpBundle, type StoredMcpBundle } from "./model/bundles";
 import {
   ACCOUNT_ENV_PLACEHOLDER_PATTERN,
@@ -181,11 +181,7 @@ export const listByStage = query({
     v.object({
       nodeId: v.string(),
       name: v.string(),
-      transport: v.union(
-        v.literal("http"),
-        v.literal("hosted"),
-        v.literal("machine"),
-      ),
+      transport: mcpFields.transport,
       sandbox: v.union(v.string(), v.null()),
       disabled: v.boolean(),
     }),
@@ -235,9 +231,7 @@ export const listTools = action({
 export const nodeContext = internalQuery({
   args: {
     ...scopeArgs,
-    requiredRole: v.optional(
-      v.union(v.literal("owner"), v.literal("admin"), v.literal("member")),
-    ),
+    requiredRole: v.optional(orgMembersFields.role),
   },
   returns: v.object({
     accountId: v.id("accounts"),

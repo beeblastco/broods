@@ -289,7 +289,6 @@ function parseDownloadTtlSeconds(value: unknown): number | Response {
   if (value === undefined) return DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS;
   if (
     typeof value !== "number" ||
-    !Number.isFinite(value) ||
     !Number.isInteger(value) ||
     value < 1 ||
     value > MAX_DOWNLOAD_TOKEN_TTL_SECONDS

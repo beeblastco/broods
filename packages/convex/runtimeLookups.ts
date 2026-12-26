@@ -103,16 +103,8 @@ export const agentById = internalQuery({
     agentId: v.string(),
   },
   returns: v.union(agentDoc, v.null()),
-  handler: async (ctx, args): Promise<Doc<"agents"> | null> => {
-    const normalized = ctx.db.normalizeId("agents", args.agentId);
-    if (!normalized) return null;
-    const agent = await ctx.db.get(normalized);
-    if (!agent || agent.accountId !== args.accountId) {
-      return null;
-    }
-
-    return agent;
-  },
+  handler: async (ctx, args): Promise<Doc<"agents"> | null> =>
+    await loadOwnedAgent(ctx, args.accountId, args.agentId),
 });
 
 export async function runtimeCredential(

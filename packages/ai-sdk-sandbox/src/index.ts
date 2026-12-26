@@ -613,10 +613,8 @@ async function collectStream(
         ? await Promise.race([read, abortPromise])
         : await read;
       if (done) break;
-      if (value) {
-        chunks.push(value);
-        total += value.byteLength;
-      }
+      chunks.push(value);
+      total += value.byteLength;
     }
   } finally {
     if (abortSignal && onAbort)

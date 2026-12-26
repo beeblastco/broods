@@ -797,6 +797,30 @@ export default $config({
       }),
     });
 
+    // By last pull, not push: a pushed-long-ago digest a build still pulls survives its untagging.
+    new aws.ecr.LifecyclePolicy(
+      "SandboxImageLifecycle",
+      {
+        repository: sandboxEcr.name,
+        policy: JSON.stringify({
+          rules: [
+            {
+              rulePriority: 1,
+              description: "Expire untagged images not pulled in 30 days",
+              selection: {
+                tagStatus: "untagged",
+                countType: "sinceImagePulled",
+                countUnit: "days",
+                countNumber: 30,
+              },
+              action: { type: "expire" },
+            },
+          ],
+        }),
+      },
+      { retainOnDelete: isProduction },
+    );
+
     // Tenancy mode is immutable, so each mode owns its id and name. Off until AWS allows it (#654).
     const mcpTenantIsolation = parseBooleanEnv("MCP_TENANT_ISOLATION", false);
     const mcpRunnerFn = new sst.aws.Function(
