@@ -32,13 +32,13 @@ export function TestTab({
   nodeColor,
   stageId,
 }: {
-  activeDeployment: StageDeployment | undefined;
+  activeDeployment: StageDeployment | null | undefined;
   deploymentApiKey?: string;
   agentId: string;
   nodeColor?: string;
   stageId: string | null;
 }): React.JSX.Element {
-  if (!activeDeployment) {
+  if (activeDeployment === null) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
         <p className="text-center text-sm text-muted-foreground">
@@ -48,7 +48,7 @@ export function TestTab({
       </div>
     );
   }
-  if (!agentId) {
+  if (activeDeployment && !agentId) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
         <p className="text-center text-sm text-muted-foreground">
@@ -57,7 +57,7 @@ export function TestTab({
       </div>
     );
   }
-  if (!deploymentApiKey) {
+  if (!activeDeployment || !deploymentApiKey) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
         <p className="text-center text-sm text-muted-foreground">

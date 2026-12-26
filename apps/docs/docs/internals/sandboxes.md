@@ -480,7 +480,7 @@ Credentials fall back to deployment env: `DAYTONA_API_KEY`, `DAYTONA_REGION`; `E
 | Max lifetime      | not mapped; the 24 h `timeoutSeconds` stop is re-armed | not mapped                                | checked at acquire, retires and recreates                           |
 | `config.snapshot` | image name or `img_` id; `options.image` is pulled     | `template`                                | `source` snapshot for `snap_`, else image                           |
 | Snapshot verb     | `sandbox.captureImage`, `broods-<uuid>` name           | `Sandbox.createSnapshot`                  | `sandbox.snapshot({ expiration: 0 })`                               |
-| Network           | `networkPolicy`, domain lists ignored with a warning   | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
+| Network           | `networkPolicy`, no domain list beside an S3 mount     | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
 
 - Daytona needs an image with `mount-s3`, built by `bun run daytona:s3-snapshot` (`apps/core/scripts/daytona-s3-snapshot.ts`). It assumes the `sandbox-s3mount` role (`SANDBOX_MOUNT_ROLE_ARN`) for prefix-scoped credentials.
 - Each snapshot verb finishes before it answers, so the row is `active` at once.
