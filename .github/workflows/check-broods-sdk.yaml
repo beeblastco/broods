@@ -71,12 +71,7 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Typecheck SDK
-        run: bun run --filter broods check
-
-      - name: Test SDK
-        run: bun run --filter broods test
-
+      # The SDK's types and unit tests run in ci.yaml's required `validate`.
       - name: Pack check
         working-directory: packages/broods
         run: bun run pack:check
