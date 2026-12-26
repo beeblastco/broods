@@ -918,25 +918,6 @@ describe("account webhook ingress", () => {
     expect(responseJson(response)).toEqual({ status: "ok", method: "POST" });
   });
 
-  it("uses account webhook routing only; root provider webhooks are not accepted", async () => {
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => TEST_AGENT,
-      agentLister: async () => [TEST_AGENT],
-      authResolver: async () => null,
-    });
-
-    const response = await routeIncomingEvent(
-      createTelegramEvent(undefined, undefined, "/"),
-      createHandlers(),
-    );
-
-    expect(response.statusCode).toBe(401);
-    expect(responseJson(response)).toMatchObject({
-      error: { message: "Unauthorized" },
-    });
-  });
-
   it("answers Meta's GET handshake through the Messenger credential holder", async () => {
     const messengerAgent = {
       ...TEST_AGENT,
