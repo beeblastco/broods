@@ -113,7 +113,7 @@ describe("harness shell process", () => {
   test("never runs a command whose launch it reported as failed", async () => {
     const dir = await mkdtemp(join(tmpdir(), "harness-launch-"));
     const release = join(dir, "release");
-    let root = "";
+    let root = join(dir, "unset");
     try {
       const launch = HarnessShellProcess.start({
         executor: {

@@ -4299,9 +4299,17 @@ describe("background job scripts", () => {
 
       expect(await check("")).toEqual(running);
 
+      // An empty pid file gets a moment to fill; one that stays empty is a dead job.
       await rm(file("exit"));
       await writeFile(file("pid"), "");
-      expect(await check("")).toEqual(running);
+      const fills = `sleep() { echo ${process.pid} > ${file("pid")}; }`;
+      expect(await check(fills)).toEqual(running);
+      await writeFile(file("pid"), "");
+      expect(await check("sleep() { :; }")).toEqual({
+        jobId: "job_x",
+        state: "failed",
+        exitCode: 137,
+      });
 
       // The job writes its code and is gone by the time the check looks for its process.
       await writeFile(file("pid"), "1");

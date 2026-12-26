@@ -707,20 +707,23 @@ private def statusScript (call : Json) : Prog Json := do
   let f := fun ext => quoteVia "shellQuote" (dir ++ "/" ++ id ++ "." ++ ext)
   let exit1 ← f "exit"
   let running1 ← f "running"
-  let running2 ← f "running"
-  let boot ← quoteVia "shellQuote" bootIdFile
   let pid1 ← f "pid"
   let pid2 ← f "pid"
+  let running2 ← f "running"
+  let boot ← quoteVia "shellQuote" bootIdFile
+  let pid3 ← f "pid"
+  let pid4 ← f "pid"
   let exit2 ← f "exit"
   let exit3 ← f "exit"
   return toJson (String.intercalate "\n" [
     "state=unknown;",
     "if [ -f " ++ exit1 ++ " ]; then state=done; fi;",
     "if [ -f " ++ running1 ++ " ]; then",
+    "  if [ -f " ++ pid1 ++ " ] && [ ! -s " ++ pid2 ++ " ]; then sleep 1; fi;",
     "  stored=$(cat " ++ running2 ++ " 2>/dev/null);",
     "  current=$(cat " ++ boot ++ " 2>/dev/null);",
     "  if [ -n \"$current\" ] && [ -n \"$stored\" ] && [ \"$stored\" != \"$current\" ]; then state=\"done 137\";",
-    "  elif [ -s " ++ pid1 ++ " ] && ! kill -0 \"$(cat " ++ pid2 ++ ")\" 2>/dev/null; then state=\"done 137\";",
+    "  elif [ -f " ++ pid3 ++ " ] && ! kill -0 \"$(cat " ++ pid4 ++ ")\" 2>/dev/null; then state=\"done 137\";",
     "  else state=running; fi;",
     "fi;",
     "if [ -s " ++ exit2 ++ " ]; then echo \"done $(cat " ++ exit3 ++ ")\"; else echo \"$state\"; fi"])
