@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Wavesandbox4a
 import Spec.Sandbox.Twins.Tools.Js
 import Spec.Sandbox.Twins.Tools.Scripts
 import Spec.Sandbox.Twins.Runtime.Basics
@@ -357,7 +358,7 @@ private def namespaceKey (call : Json) (kind : String) : Prog Json := do
   let b := Twin.callArg call 1
   let c := Twin.callArg call 2
   let key := if kind == "agent" then s!"{text a}:{text b}:{text c}"
-    else if kind == "pinned" then s!"{text a}:pinned:{text b}"
+    else if kind == "pinned" then s!"{text a}:{text b}:pinned:{text c}"
     else if truthy a then s!"{text a}:{text b}" else text b
   Prog.effect "normalizeFilesystemNamespace" [toJson key]
 
@@ -1068,7 +1069,7 @@ private def agentSandboxReservation (call : Json) : Prog Json := do
   let agentId := Twin.callArg call 2
   if get sandbox "persistent" != toJson true || !truthy accountId then return voidJson
   match pinnedKey sandbox with
-  | some pinned => Prog.effect "pinnedSandboxReservationKey" [accountId, toJson pinned]
+  | some pinned => Prog.effect "pinnedSandboxReservationKey" [accountId, Twin.callArg call 3, toJson pinned]
   | none =>
     if !truthy agentId then return voidJson
     Prog.effect "agentSandboxReservationKey" [accountId, agentId, Twin.callArg call 3]
@@ -1761,8 +1762,16 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    plain (sandbox "workdir-executor" "s3SecretNames") s3SecretNames,
    plain (sandbox "utils" "principalEnv") principalEnv,
    plain (sandbox "utils" "configString") configString,
-   plain (sandbox "utils" "sandboxReservationKey") (fun a =>
-     fallback (get (Twin.arg a 0) "reservationKey") (fallback (get (Twin.arg a 0) "namespace") .null)),
+   Twin.traced (sandbox "utils" "sandboxReservationKey") (fun c => do
+     let key := get (Twin.callArg c 0) "reservationKey"
+     let namespace_ := get (Twin.callArg c 0) "namespace"
+     if truthy key || !truthy namespace_ then return key
+     if get (Twin.callArg c 1) "provider" == toJson "worker" then return namespace_
+     Prog.effect "configScopedKey"
+       [namespace_, get (get (Twin.callArg c 1) "controlPlane") "sandboxConfigId"]),
+   plain (sandbox "utils" "configScopedKey") (fun a =>
+     if truthy (Twin.arg a 1) then toJson s!"{text (Twin.arg a 0)}@{text (Twin.arg a 1)}" else Twin.arg a 0),
+   plain (sandbox "utils" "keyNamespace") (fun a => toJson (Wavesandbox4a.namespaceOfKey (text (Twin.arg a 0)))),
    plain (sandbox "utils" "shellQuote") (fun a => toJson ("'" ++ (text (Twin.arg a 0)).replace "'" "'\\''" ++ "'")),
    plain (sandbox "microvm-executor" "homeEnv") (fun a =>
      if truthy (Twin.arg a 0) then Json.mkObj [("HOME", Twin.arg a 0), ("TMPDIR", toJson "/tmp")] else Json.mkObj []),

@@ -225,32 +225,33 @@ private def sandboxState (sandbox : Json) : Json :=
   field (Twin.field sandbox "data") "state"
 
 /-- `sandboxReservationKey` then `getSandboxExternalId`, as `#reservedId` does. -/
-private def reservedId (request : Json) : Prog (Option Json) := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+private def reservedId (call : Json) : Prog (Option Json) := do
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   if !truthy key then return none
   let id ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
   return if truthy id then some id else none
 
 /-- `#reserved`. -/
-private def reserved (request : Json) : Prog (Option Json) := do
-  let some id ← reservedId request | return none
+private def reserved (call : Json) : Prog (Option Json) := do
+  let some id ← reservedId call | return none
   return some (← Prog.effect "this.#client.sandboxes.get" [id])
 
 /-- `WorkdirSandboxExecutor.suspend`. -/
 private def workdirToggle (label : String) (call : Json) : Prog Json := do
-  if let some _ ← reserved (Twin.callArg call 0) then
+  if let some _ ← reserved call then
     let _ ← Prog.effect label
   return undef
 
 /-- `WorkdirSandboxExecutor.resume`. -/
 private def workdirResume (call : Json) : Prog Json := do
-  if let some sandbox ← reserved (Twin.callArg call 0) then
+  if let some sandbox ← reserved call then
     let _ ← Prog.effect "resumeWithClock" [sandbox]
   return undef
 
 /-- `WorkdirSandboxExecutor.snapshot`. -/
 private def workdirSnapshot (call : Json) : Prog Json := do
-  let some _ ← reserved (Twin.callArg call 0)
+  let some _ ← reserved call
     | Prog.fail (← Prog.effect "new ClientError"
         [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
   let data ← Prog.effect "sandbox.snapshot"
@@ -266,7 +267,7 @@ private def workdirSnapshot (call : Json) : Prog Json := do
 
 /-- `WorkdirSandboxExecutor.getInstanceInfo`. -/
 private def workdirInstanceInfo (call : Json) : Prog Json := do
-  let some id ← reservedId (Twin.callArg call 0) | return Json.null
+  let some id ← reservedId call | return Json.null
   Prog.catchFail
     (do
       let sandbox ← Prog.effect "this.#client.sandboxes.get" [id]

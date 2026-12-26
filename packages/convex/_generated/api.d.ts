@@ -7108,6 +7108,7 @@ export declare const internal: {
       {
         conversationKey: string;
         harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
+        machine?: string;
         ownerEventId: string;
         ownerGeneration: number;
         reservationKey?: string;
@@ -7713,6 +7714,7 @@ export declare const internal: {
       {
         checkpointId?: Id<"_storage">;
         harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
+        machine?: string;
         reservationKey?: string;
         resumeState?: any;
         sessionId: string;
@@ -8921,6 +8923,7 @@ export declare const internal: {
         conversationKey: string;
         entries?: any;
         harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
+        machine?: string;
         ownerEventId: string;
         ownerGeneration: number;
         reservationKey?: string;

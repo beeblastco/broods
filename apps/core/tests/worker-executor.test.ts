@@ -245,6 +245,40 @@ it("reserves one persistent sandbox, keeps its files across runs and mirrors it"
   expect(mirrored).toEqual(["upsert acct:workspace false"]);
 });
 
+// The id under the namespace is where the files of a `disk` workspace are: another key loses them.
+it("keeps a disk workspace's files under its namespace, whichever sandbox config runs", async (): Promise<void> => {
+  const keys: string[] = [];
+  spyOn(instanceStore, "getSandboxExternalId").mockImplementation(
+    async (_provider, key): Promise<string | null> => {
+      keys.push(key);
+
+      return key === "fs-notes" ? "files" : null;
+    },
+  );
+  for (const sandboxConfigId of ["first", "second"])
+    await new WorkerSandboxExecutor({
+      ...config,
+      persistent: true,
+      controlPlane: {
+        accountId: "acct",
+        name: "box",
+        specs: { vcpu: 1, memoryMb: 128, storageGb: 0 },
+        sandboxConfigId: sandboxConfigId,
+      },
+    }).run({
+      code: "true",
+      namespace: "fs-notes",
+      timeoutSeconds: 10,
+      outputLimitBytes: 1024,
+    });
+
+  expect(keys).toEqual(["fs-notes", "fs-notes"]);
+  expect(calls.map((call): string => call.url)).toEqual([
+    "https://worker.example.com/v1/sandboxes/files/exec",
+    "https://worker.example.com/v1/sandboxes/files/exec",
+  ]);
+});
+
 it("runs commands on one reservation one at a time, so none starts from stale files", async (): Promise<void> => {
   const inFlight: string[] = [];
   let peak = 0;
