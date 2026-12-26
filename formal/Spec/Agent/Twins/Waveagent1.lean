@@ -578,9 +578,6 @@ private def extraTwins : List Twin :=
        field (field (field (Twin.arg args 0) "harness") "memory") "enabled" != toJson false)),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runBefore" (hook "before"),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runAfter" runAfter,
-   Twin.traced "apps/core/src/shared/skills.ts#contentTypeForSkillPath" (fun c => do
-     let ext ← extensionEffect c
-     pure (toJson (if ext == ".json" then "application/json" else "text/plain; charset=utf-8"))),
    Twin.traced "apps/core/src/shared/skills.ts#isExecutableSkillPath" (fun c => do
      let ext ← extensionEffect c
      pure (toJson ([".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts"].contains ext))),

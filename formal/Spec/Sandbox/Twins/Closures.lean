@@ -950,13 +950,6 @@ private def runSubagentExecute (call : Json) : Prog Json := do
   let tasks ← Prog.effect "normalizeInput" [Twin.callArg call 0, get context "mode"]
   Prog.effect "context.dispatchSubagents" [tasks, get (Twin.callArg call 1) "messages"]
 
-/-- `editTool/arg0`: the `run` callback `editOnShell` uses, bound to this workspace's sandbox. -/
-private def editRunCallback (call : Json) : Prog Json := do
-  let ws := Twin.moduleValue call "ws"
-  Prog.effect "runSandbox"
-    [Twin.moduleValue call "sandbox", get ws "namespace", Twin.callArg call 0,
-     Twin.moduleValue call "options"]
-
 /-- `createTools/arg1`: the skill loader handed to `loadSkillTool`, limited to the allowed paths. -/
 private def skillLoaderCallback (call : Json) : Prog Json :=
   Prog.effect "context.session!.loadSkillPrompt"
@@ -1041,7 +1034,6 @@ def twins : List Spec.Twin :=
    Twin.traced (tools ++ "load-skill.tool.ts#loadSkillTool/execute") loadSkillExecute,
    Twin.traced (tools ++ "stop-subagent.tool.ts#stopSubagentTool/execute") stopSubagentExecute,
    Twin.traced (tools ++ "run-subagent.tool.ts#runSubagentTool/execute") runSubagentExecute,
-   Twin.traced (tools ++ "edit.tool.ts#editTool/arg0") editRunCallback,
    Twin.traced (tools ++ "index.ts#createTools/arg1") skillLoaderCallback,
    Twin.traced (tools ++ "channel.tool.ts#workspaceAttachment/fetchData") attachmentFetchData,
    Twin.traced "apps/core/src/harness/sandbox/live-status.ts#occupySandbox/return" releaseOccupancy,

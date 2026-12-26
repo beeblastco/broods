@@ -39,12 +39,6 @@ export class SkillNotFoundError extends Error {
   }
 }
 
-export function contentTypeForSkillPath(filePath: string): string {
-  return path.extname(filePath).toLowerCase() === ".json"
-    ? "application/json"
-    : "text/plain; charset=utf-8";
-}
-
 export function isExecutableSkillPath(filePath: string): boolean {
   return EXECUTABLE_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
