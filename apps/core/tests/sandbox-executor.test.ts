@@ -3778,6 +3778,31 @@ describe("createSandboxExecutor", () => {
     ]);
   });
 
+  it.each([80, 443])(
+    "refuses a Daytona sandbox with a domain list and a workspace mounted on port %d before it is made",
+    async (port) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      process.env.FILE_SYSTEM_MOUNT_ADDRESS = `tls://localhost:${port}`;
+      const executor = createSandboxExecutor({
+        provider: "daytona",
+        network: { mode: "restricted", allowDomains: ["api.example.com"] },
+      });
+      const request = {
+        code: "echo hi",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      };
+
+      await expect(executor.run({ ...request, namespace: NS })).rejects.toThrow(
+        `cannot mount a workspace on port ${port}`,
+      );
+      expect(daytonaCreateMock).not.toHaveBeenCalled();
+      expect((await executor.run(request)).ok).toBe(true);
+    },
+  );
+
   it("turns Daytona's idle stop back on at the first call with no live job", async () => {
     const {
       createSandboxExecutor,

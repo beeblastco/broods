@@ -245,7 +245,7 @@ private def isExecResponse (args : Json) : Json :=
     | _, _ => false)
 
 /-- `daytonaNetworkPolicy`: a workspace sandbox adds the file server host's addresses, and its name to a
-domain list. -/
+domain list, which cannot go with a mount on port 80 or 443. -/
 private def daytonaNetworkPolicy (call : Json) : Prog Json := do
   let network := get (Twin.callArg call 0) "network"
   let mounts := truthy (Twin.callArg call 1)
@@ -255,12 +255,14 @@ private def daytonaNetworkPolicy (call : Json) : Prog Json := do
   if mode == toJson "deny-all" then
     return Json.mkObj ([("blockAll", toJson true)] ++
       if serverCidrs.isEmpty then [] else [("allowCidrs", toJson serverCidrs)])
-  let named ← if mounts then
-      (fun host => if truthy (get host "ip") then [] else [get host "host"]) <$>
-        Prog.effect "fileSystemMountHost" []
-    else pure []
+  let server ← if mounts then Prog.effect "fileSystemMountHost" [] else pure (Json.mkObj [])
+  let named := if !mounts || truthy (get server "ip") then [] else [get server "host"]
   let cidrs := items (get network "allowCidrs") ++ serverCidrs
   let domains := items (get network "allowDomains")
+  let port := get server "port"
+  if mounts && !domains.isEmpty && (port == toJson (80 : Nat) || port == toJson (443 : Nat)) then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [toJson s!"A Daytona sandbox with network.allowDomains cannot mount a workspace on port {port.compress}: Daytona ends the TLS of ports 80 and 443 itself. Remove allowDomains, or have the operator serve mounts on another port (FILE_SYSTEM_MOUNT_ADDRESS)"])
   return Json.mkObj ([("blockAll", toJson true)] ++
     (if cidrs.isEmpty then [] else [("allowCidrs", toJson cidrs)]) ++
     (if domains.isEmpty then [] else [("allowDomains", toJson (domains ++ named))]))

@@ -91,6 +91,8 @@ const CAPACITY_ERROR_CODES: ReadonlySet<string> = new Set([
   "PLACEMENT_UNAVAILABLE",
   "REGION_UNAVAILABLE",
 ]);
+// Under a domain list Daytona answers these itself, to check the name.
+const WEB_PORTS: ReadonlySet<number> = new Set([80, 443]);
 // Answers for a sandbox id from before SDK 2.x: the reservation is recreated on v2.
 const V0_GONE_CODES: ReadonlySet<string> = new Set([
   "V0_SANDBOX_NOT_FOUND",
@@ -791,15 +793,24 @@ async function daytonaNetworkPolicy(
       : { blockAll: true };
   }
   // Under a domain list Daytona resolves only listed names, so the file server's joins it.
-  const { host, ip } = mounts ? fileSystemMountHost() : { host: "", ip: true };
+  const server = mounts ? fileSystemMountHost() : undefined;
   const allowCidrs = [...(network.allowCidrs ?? []), ...fileSystemCidrs];
   const allowDomains = network.allowDomains ?? [];
+  if (server && allowDomains.length > 0 && WEB_PORTS.has(server.port))
+    throw new ClientError(
+      `A Daytona sandbox with network.allowDomains cannot mount a workspace on port ${server.port}: Daytona ends the TLS of ports 80 and 443 itself. Remove allowDomains, or have the operator serve mounts on another port (FILE_SYSTEM_MOUNT_ADDRESS)`,
+    );
 
   return {
     blockAll: true,
     ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
     ...(allowDomains.length > 0
-      ? { allowDomains: ip ? allowDomains : [...allowDomains, host] }
+      ? {
+          allowDomains:
+            server && !server.ip
+              ? [...allowDomains, server.host]
+              : allowDomains,
+        }
       : {}),
   };
 }
