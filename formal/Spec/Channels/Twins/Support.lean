@@ -94,10 +94,6 @@ def jsSpace (c : Char) : Bool :=
     (n >= 0x2000 && n <= 0x200A) || n == 0x2028 || n == 0x2029 || n == 0x202F || n == 0x205F ||
     n == 0x3000 || n == 0xFEFF
 
-/-- `String.prototype.trimStart`. -/
-def jsTrimStart (s : String) : String :=
-  String.ofList (s.toList.dropWhile jsSpace)
-
 /-- `String.prototype.trim`. -/
 def jsTrim (s : String) : String :=
   let start := s.toList.dropWhile jsSpace

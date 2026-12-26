@@ -26,10 +26,12 @@ export async function handleSkillRoute(
       return paginated("skills", skills, req);
     }
     if (req.method === "POST") {
-      const skill = await ctx.runAction(internal.aws.skills.createSkill, {
-        accountId: accountId,
-        input: await req.json(),
-      });
+      const skill = (
+        await ctx.runAction(internal.aws.skills.createSkill, {
+          accountId: accountId,
+          skills: [{ input: await req.json() }],
+        })
+      )[0]!;
       await writeAudit(ctx, {
         accountId: accountId,
         actor: actor,
@@ -53,11 +55,12 @@ export async function handleSkillRoute(
     return skill ? json(skill) : jsonError(404, "Skill not found");
   }
   if (req.method === "PUT") {
-    const skill = await ctx.runAction(internal.aws.skills.createSkill, {
-      accountId: accountId,
-      input: await req.json(),
-      expectedName: name,
-    });
+    const skill = (
+      await ctx.runAction(internal.aws.skills.createSkill, {
+        accountId: accountId,
+        skills: [{ input: await req.json(), expectedName: name }],
+      })
+    )[0]!;
     await writeAudit(ctx, {
       accountId: accountId,
       actor: actor,

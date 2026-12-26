@@ -5,7 +5,11 @@ import {
   getSandboxExternalId,
   saveSandboxInstance,
 } from "./instance-store.ts";
-import type { SandboxProvider, SandboxReleaseRequest } from "./types.ts";
+import type {
+  SandboxExecutorConfig,
+  SandboxProvider,
+  SandboxReleaseRequest,
+} from "./types.ts";
 import { sandboxNamePrefix, sandboxReservationKey } from "./utils.ts";
 
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
@@ -79,18 +83,23 @@ export function platformWorkerConnection(
 
 export async function releasePlatformSandbox(
   provider: SandboxProvider,
-  accountId: string | undefined,
+  config: SandboxExecutorConfig,
   request: SandboxReleaseRequest,
   drop: (id: string) => Promise<void>,
 ): Promise<void> {
-  const key = sandboxReservationKey(request);
+  const key = sandboxReservationKey(request, config);
   if (!key) return;
   const id =
     request.expectedExternalId ?? (await getSandboxExternalId(provider, key));
   if (!id) return;
   await drop(id);
   // No wait on the row's lane: once the reservation goes, Convex refuses a late upsert.
-  await deleteSandboxInstance(provider, key, accountId, id);
+  await deleteSandboxInstance(
+    provider,
+    key,
+    config.controlPlane?.accountId,
+    id,
+  );
 }
 
 // A Worker-side resource exists once named, so reserving is just the claim. Reuse goes by key

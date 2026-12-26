@@ -1,7 +1,8 @@
 name: Lean verification
 
-# Always reports the uniquely named required check. The models, their pinned
-# statements and mirrored code, and the TypeScript contract tests run together.
+# The models, their pinned statements and mirrored code, and the TypeScript
+# contract tests run together. The check is required, so the trigger has no path
+# filter: a pull request that touches nothing it reads skips the job, which passes.
 on:
   pull_request:
   push:
@@ -19,7 +20,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lean-changes:
+    # Only a pull request to dev can skip: anything else leaves the output empty.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      lean: ${{ steps.lean.outputs.changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The merge commit and its base parent, enough to diff the pull request.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: lean
+        if: github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/lean-verification.yaml apps/cloudflare-sandbox apps/cloudflare-worker
+            apps/core apps/edge apps/gateway packages/ai-sdk-sandbox packages/broods packages/convex verification
+
   lean-verification:
+    needs: lean-changes
+    if: ${{ !cancelled() && needs.lean-changes.outputs.lean != 'false' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

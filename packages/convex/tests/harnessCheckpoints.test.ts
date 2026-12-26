@@ -185,10 +185,16 @@ async function save(
     ownerGeneration: ownerGeneration,
     harnessType: "codex",
     sessionId: "s1",
+    machine: "sandbox:s1",
     sealed: new TextEncoder().encode(sealed).buffer,
   });
 
-  return (await storedCheckpoint(t, conversationKey))!;
+  const session = await t.query(internal.runtime.getHarnessSession, {
+    conversationKey: conversationKey,
+  });
+  expect(session?.machine).toBe("sandbox:s1");
+
+  return session!.checkpointId!;
 }
 
 async function storedCheckpoint(

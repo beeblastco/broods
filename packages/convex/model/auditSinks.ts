@@ -28,11 +28,6 @@ const AUDIT_SINK_INPUT = z.looseObject(
   { error: "Body must be an object" },
 );
 
-export type AuditSinkInput = {
-  url: string;
-  secret: string;
-};
-
 export async function auditSinkRow(
   db: QueryCtx["db"],
   accountId: Id<"accounts">,
@@ -43,7 +38,10 @@ export async function auditSinkRow(
     .unique();
 }
 
-export function normalizeAuditSinkInput(value: unknown): AuditSinkInput {
+export function normalizeAuditSinkInput(value: unknown): {
+  url: string;
+  secret: string;
+} {
   const { url, secret } = parseInput(AUDIT_SINK_INPUT, value, "");
   assertPublicHttpsUrl(url.trim(), "url");
 

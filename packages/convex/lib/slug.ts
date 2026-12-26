@@ -32,17 +32,14 @@ export async function uniqueOrgSlug(
   ctx: QueryCtx,
   baseName: string,
 ): Promise<string> {
-  const baseSlug = slugifyName(baseName);
-  let suffix = 0;
-  for (;;) {
-    const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix}`;
-    const existing = await ctx.db
-      .query("orgs")
-      .withIndex("by_slug", (q) => q.eq("slug", candidate))
-      .first();
-    if (!existing) return candidate;
-    suffix += 1;
-  }
+  return await firstFreeSlug(
+    slugifyName(baseName),
+    async (candidate) =>
+      (await ctx.db
+        .query("orgs")
+        .withIndex("by_slug", (q) => q.eq("slug", candidate))
+        .first()) !== null,
+  );
 }
 
 export async function uniqueProjectSlug(
@@ -50,27 +47,24 @@ export async function uniqueProjectSlug(
   orgId: Id<"orgs">,
   baseName: string,
 ): Promise<string> {
-  const baseSlug = slugifyName(baseName);
-  let suffix = 0;
-
-  for (;;) {
-    const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix}`;
-    if (!(await slugTaken(ctx, orgId, candidate))) return candidate;
-    suffix += 1;
-  }
+  return await firstFreeSlug(
+    slugifyName(baseName),
+    async (candidate) =>
+      (await ctx.db
+        .query("projects")
+        .withIndex("by_orgId_and_slug", (q) =>
+          q.eq("orgId", orgId).eq("slug", candidate),
+        )
+        .first()) !== null,
+  );
 }
 
-async function slugTaken(
-  ctx: QueryCtx,
-  orgId: Id<"orgs">,
-  slug: string,
-): Promise<boolean> {
-  const sibling = await ctx.db
-    .query("projects")
-    .withIndex("by_orgId_and_slug", (q) =>
-      q.eq("orgId", orgId).eq("slug", slug),
-    )
-    .first();
-
-  return sibling !== null;
+async function firstFreeSlug(
+  baseSlug: string,
+  isTaken: (candidate: string) => Promise<boolean>,
+): Promise<string> {
+  for (let suffix = 0; ; suffix++) {
+    const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix}`;
+    if (!(await isTaken(candidate))) return candidate;
+  }
 }

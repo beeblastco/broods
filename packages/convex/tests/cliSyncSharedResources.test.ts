@@ -331,6 +331,19 @@ test("a deploy that failed after its first writes can be sent again", async (): 
   ]);
 });
 
+test("a deploy that wrote only some of its skills can be sent again", async (): Promise<void> => {
+  const tt = t();
+  const token = await seed(tt, "project key");
+  const resources = [skill("docs", "v1"), skill("broken", "v1")];
+  failWrites.matching = "/broken/";
+
+  expect((await deploy(tt, resources, token)).status).toBe(500);
+  expect(await recorded(tt)).toEqual(["skill:docs"]);
+  failWrites.matching = undefined;
+  expect((await deploy(tt, resources, token)).status).toBe(200);
+  expect(await recorded(tt)).toEqual(["skill:broken", "skill:docs"]);
+});
+
 test("an owner's failed deploy to one stage leaves another stage's names with it", async (): Promise<void> => {
   const tt = t();
   const token = await seed(tt, "project key");

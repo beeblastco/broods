@@ -24,6 +24,7 @@ export const save = internalAction({
     harnessType: runtimeHarnessSessionsFields.harnessType,
     sessionId: v.string(),
     reservationKey: v.optional(v.string()),
+    machine: v.optional(v.string()),
     sealed: v.bytes(),
   },
   returns: v.null(),

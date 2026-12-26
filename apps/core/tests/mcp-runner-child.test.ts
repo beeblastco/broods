@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import type { Writable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 const childRunnerPath = fileURLToPath(
@@ -220,22 +220,22 @@ async function runChild(
   const expectedSha256 =
     options.expectedSha256 ??
     new Bun.CryptoHasher("sha256").update(source).digest("hex");
-  // fd 3 is the bundle channel the handler writes; the batch on stdin only addresses it.
+  // fd 3 is the bundle channel the handler writes, fd 4 the frames it reads.
   const child = spawn("node", [childRunnerPath], {
-    stdio: ["pipe", "pipe", "pipe", "pipe"],
+    stdio: ["pipe", "ignore", "ignore", "pipe", "pipe"],
     env: { ...process.env, ...options.env },
   });
-  let stdout = "";
-  child.stdout.setEncoding("utf8");
-  child.stdout.on("data", (chunk) => {
-    stdout += chunk;
+  let output = "";
+  const framesPipe = child.stdio[4] as Readable;
+  framesPipe.setEncoding("utf8");
+  framesPipe.on("data", (chunk) => {
+    output += chunk;
   });
-  child.stderr.resume();
   (child.stdio[3] as Writable).end(source);
   const requests = options.requests ?? [
     { body: options.body, headers: options.headers },
   ];
-  child.stdin.end(
+  (child.stdio[0] as Writable).end(
     `${JSON.stringify({
       ...(options.omitMode ? {} : { mode: "mcp" }),
       expectedSha256: expectedSha256,
@@ -252,11 +252,11 @@ async function runChild(
   );
   const exitCode = await new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
-    child.once("exit", (code) => resolve(code));
+    child.once("close", (code) => resolve(code));
   });
 
   // cpuUsec varies run to run, so it is lifted out to keep frame bodies exactly assertable.
-  const frames = stdout
+  const frames = output
     .split(/\r?\n/)
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Record<string, unknown>);

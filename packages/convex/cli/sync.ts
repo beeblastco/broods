@@ -316,12 +316,8 @@ export const ensureRuntimeKeyBySecretHash = internalMutation({
     );
     if (!resolved) return null;
     const { projectDoc, stageDoc } = resolved;
-    const createdByAuthId = args.createdByAuthId;
-    const creator = createdByAuthId
-      ? await ctx.db
-          .query("users")
-          .withIndex("by_authId", (q) => q.eq("authId", createdByAuthId))
-          .unique()
+    const creator = args.createdByAuthId
+      ? await userByAuthId(ctx, args.createdByAuthId)
       : null;
     const result = await ensureStageDeployment(ctx, {
       authId: projectDoc.authId,

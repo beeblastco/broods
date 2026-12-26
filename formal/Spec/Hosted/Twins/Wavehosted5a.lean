@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Hosted.Model
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/hosted5a.tsv`.
--/
-
 namespace Spec.Hosted.Wavehosted5a
 
 open Lean Spec
@@ -532,7 +528,7 @@ private def handleMcpRequest (call : Json) : Prog Json := do
 
 private def harness : String := "apps/core/src/harness/"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (harness ++ "mcp/client.ts#listMcpTools") listMcpTools,
    Twin.traced (harness ++ "mcp/client.ts#listingAge") listingAge,

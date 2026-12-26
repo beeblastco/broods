@@ -110,7 +110,7 @@ export function DetailsTab({
   locked: boolean;
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null | undefined;
-  activeDeployment: StageDeployment | undefined;
+  activeDeployment: StageDeployment | null | undefined;
   deploymentApiKey?: string;
   editName: string;
   setEditName: (name: string) => void;
@@ -610,7 +610,9 @@ export function DetailsTab({
             : "Secured by default. Endpoint URLs stay hidden and public requests are refused. Reach this agent through an internal endpoint or a channel webhook, or enable public access above."}
         </p>
 
-        {!activeDeployment ? (
+        {activeDeployment === undefined ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : activeDeployment === null ? (
           <div className="flex flex-col gap-2 rounded-md border border-dashed border-border/70 bg-muted/40 p-3">
             <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
               <KeyRound className="size-3.5" />

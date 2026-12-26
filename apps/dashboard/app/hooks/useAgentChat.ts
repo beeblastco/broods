@@ -82,10 +82,6 @@ type WsServerMessage =
   | { type: "done" }
   | { type: "error"; error: string; status?: number };
 
-type WebSocketStreamResult = {
-  stream: ReadableStream<Uint8Array>;
-};
-
 type HttpStreamResult = {
   stream: ReadableStream<Uint8Array>;
   sessionId?: string;
@@ -314,7 +310,7 @@ async function openAgentStream(
 ): Promise<ReadableStream<Uint8Array>> {
   if (typeof window !== "undefined" && "WebSocket" in window) {
     try {
-      const result = await startWebSocketSseStream({
+      return await startWebSocketSseStream({
         ...target,
         websocketBaseUrl: core.websocketBaseUrl,
         message: userText,
@@ -329,8 +325,6 @@ async function openAgentStream(
           patchChat(entry, () => ({ pendingQuestions: questions }));
         },
       });
-
-      return result.stream;
     } catch (error) {
       if ((error as Error).name === "AbortError") throw error;
     }
@@ -457,7 +451,7 @@ async function startWebSocketSseStream(options: {
   signal: AbortSignal;
   onMeta: (meta: { sessionId: string; taskId: string }) => void;
   onQuestions: (questions: PendingQuestion[]) => void;
-}): Promise<WebSocketStreamResult> {
+}): Promise<ReadableStream<Uint8Array>> {
   const {
     endpointId,
     agentId,
@@ -499,7 +493,7 @@ async function startWebSocketSseStream(options: {
     },
   });
 
-  return await new Promise<WebSocketStreamResult>((resolve, reject) => {
+  return await new Promise<ReadableStream<Uint8Array>>((resolve, reject) => {
     const fail = (error: Error): void => {
       if (!settled) {
         settled = true;
@@ -560,9 +554,7 @@ async function startWebSocketSseStream(options: {
 
       if (!settled) {
         settled = true;
-        resolve({
-          stream: stream,
-        });
+        resolve(stream);
       }
     };
 

@@ -263,19 +263,6 @@ def runtimeKeyTwins : List Spec.Twin :=
           rest.length == 32 && rest.toList.all fun char =>
             Char.isDigit char || ('a' ≤ char && char ≤ 'f')
         | none => false,
-    jsonTwin (source "createSubagentTaskId") fun args =>
-      match Spec.Twin.arg args 0, Spec.Twin.arg args 1 with
-      | .str parent, nonce =>
-        if (parseAgentScoped parent).isNone then
-          Spec.Twin.threw "Subagent parent event must be account and agent scoped"
-        else
-          match nonce with
-          | .str given =>
-            if isUuid given then
-              .str ("subagent~" ++ base64UrlEncode (utf8 parent) ++ "~" ++ given)
-            else Spec.Twin.threw "Subagent task nonce must be a UUID"
-          | _ => Spec.Twin.unsupported "the nonce defaults to a random UUID"
-      | _, _ => Spec.Twin.unsupported "parent is not a string",
     stringTwin (source "parseAccountAgentScopedKey") fun value =>
       match parseAgentScoped value with
       | some (account, agent, key) =>

@@ -8,7 +8,7 @@ import {
 } from "@mv37/workdir";
 import { optionalEnv } from "../../shared/env.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { assertPublicHttpsUrl } from "../../shared/http.ts";
+import { assertPublicHttpsUrl, publicHostFetch } from "../../shared/http.ts";
 import { waitUntil } from "../../shared/in-flight.ts";
 import { logWarn } from "../../shared/log.ts";
 import { stripTrailingSlashes } from "../../shared/paths.ts";
@@ -21,6 +21,7 @@ import {
   outlivedMaxLifetime,
   resolveSandboxLifecycle,
 } from "../../shared/sandbox.ts";
+import type { TerminalTicket } from "../../shared/terminal-ticket.ts";
 import {
   claimSandboxInstance,
   deleteSandboxInstance,
@@ -71,6 +72,7 @@ import {
   meterEphemeralSandbox,
   SandboxCapacityError,
   SandboxGoneError,
+  keyNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -90,6 +92,16 @@ const resumesInFlight = new Map<string, Promise<void>>();
 
 // The SDK sets no request timeout, so a hung host would hold a tool call until fetch gives up.
 const RECONNECT_BUDGET_MS = 60_000;
+
+interface WorkdirErrorBody {
+  error?: { code?: string; message?: string };
+}
+
+type WorkdirHttpRequest = (
+  method: string,
+  path: string,
+  body?: unknown,
+) => Promise<unknown>;
 
 interface WorkdirPtyToken {
   token: string;
@@ -211,7 +223,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       if (persistent)
         await this.#runLifecycle(
           sandbox,
-          this.#workDir(sandboxReservationKey(request)!),
+          this.#workDir(sandboxReservationKey(request, this.#config)!),
         );
       const cwd = request.namespace
         ? workspacePath(request, this.#workspaceRoot())
@@ -393,7 +405,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const externalId =
       request.expectedExternalId ??
@@ -423,7 +435,10 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     namespace?: string;
     reservationKey?: string;
   }): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   #requirePersistent(request: {
@@ -436,7 +451,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return sandboxReservationKey(request)!;
+    return sandboxReservationKey(request, this.#config)!;
   }
 
   #workspaceRoot(): string {
@@ -445,12 +460,12 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     );
   }
 
-  #workDir(namespace: string): string {
-    return `${this.#workspaceRoot()}/${namespace}`;
+  #workDir(key: string): string {
+    return `${this.#workspaceRoot()}/${keyNamespace(key)}`;
   }
 
-  #jobsDir(reservationKey: string): string {
-    return `${this.#workspaceRoot()}/.fp-jobs/${reservationKey}`;
+  #jobsDir(key: string): string {
+    return `${this.#workspaceRoot()}/.fp-jobs/${keyNamespace(key)}`;
   }
 
   // `exec` passes scoped credentials per call, which workdir's org-global secrets cannot hold.
@@ -541,7 +556,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async #reservedId(
     request: SandboxReservationRef,
   ): Promise<string | undefined> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return undefined;
 
     return (await getSandboxExternalId("sandbox", key)) ?? undefined;
@@ -582,7 +597,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         isFirstCreate: true,
       };
     }
-    const ns = sandboxReservationKey(request)!;
+    const ns = sandboxReservationKey(request, this.#config)!;
     const reserved = await getSandboxReservationRecord("sandbox", ns);
     const expired =
       reserved !== null &&
@@ -718,7 +733,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async #jobContext(
     request: SandboxJobRequest,
   ): Promise<{ sandbox: Sandbox; jobsDir: string }> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new Error(
         "job operations require a persistent sandbox reservation key",
@@ -835,6 +850,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 function workdirConnection(config: SandboxExecutorConfig): {
   baseUrl: string;
   apiKey: string;
+  // The account named the host, not the operator, so only a public address may answer.
+  customHost: boolean;
 } {
   const options = config.options ?? {};
   const customBaseUrl = configString(options.workdirUrl);
@@ -857,6 +874,7 @@ function workdirConnection(config: SandboxExecutorConfig): {
   return {
     baseUrl: baseUrl,
     apiKey: customApiKey ?? optionalEnv("WORKDIR_API_KEY") ?? "",
+    customHost: customBaseUrl !== undefined,
   };
 }
 
@@ -864,14 +882,17 @@ function workdirConnection(config: SandboxExecutorConfig): {
 export async function workdirTerminalTarget(
   config: SandboxExecutorConfig,
   externalId: string,
-): Promise<{ url: string; authorization: string }> {
-  const { baseUrl, apiKey } = workdirConnection(config);
+): Promise<Pick<TerminalTicket, "url" | "authorization" | "customHost">> {
+  const { baseUrl, apiKey, customHost } = workdirConnection(config);
   const sandboxUrl = `${stripTrailingSlashes(baseUrl)}/v1/sandboxes/${encodeURIComponent(externalId)}`;
-  const response = await fetch(`${sandboxUrl}/pty-token`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${apiKey}` },
-    redirect: "manual",
-  });
+  const response = await (customHost ? publicHostFetch : fetch)(
+    `${sandboxUrl}/pty-token`,
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}` },
+      redirect: "manual",
+    },
+  );
   if (response.status >= 300 && response.status < 400) {
     throw new ClientError(
       "The workdir host answered the terminal token request with a redirect; set the workdir URL to its final address",
@@ -894,13 +915,41 @@ export async function workdirTerminalTarget(
   return {
     url: `${sandboxUrl.replace(/^http/, "ws")}/pty`,
     authorization: `Bearer ${minted.token}`,
+    ...(customHost ? { customHost: true } : {}),
   };
 }
 
 function workdirClient(config: SandboxExecutorConfig): Client {
-  const { baseUrl, apiKey } = workdirConnection(config);
+  const { baseUrl, apiKey, customHost } = workdirConnection(config);
+  const client = new Client(baseUrl, apiKey);
+  if (customHost) {
+    // The SDK takes no fetch: this is its own request over `publicHostFetch`.
+    const http: { request: WorkdirHttpRequest } = client["http"];
+    http.request = async (method, path, body): Promise<unknown> => {
+      const response = await publicHostFetch(
+        `${stripTrailingSlashes(baseUrl)}${path}`,
+        {
+          method: method,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      const text = await response.text();
+      if (response.ok) return text ? JSON.parse(text) : {};
+      const { error } = JSON.parse(text || "{}") as WorkdirErrorBody;
 
-  return new Client(baseUrl, apiKey);
+      throw new SandboxError(
+        response.status,
+        error?.code ?? "error",
+        error?.message ?? text,
+      );
+    };
+  }
+
+  return client;
 }
 
 function workdirNetwork(
