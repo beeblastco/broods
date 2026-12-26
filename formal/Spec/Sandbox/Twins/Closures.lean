@@ -177,7 +177,7 @@ private def bashExecute (call : Json) : Prog Json := do
 
 /-- `memoryFileText`: one memory file, stamped with the time it was written. -/
 private def memoryFileText (call : Json) : Prog Json := do
-  let entry := Twin.arg call 0
+  let entry := Twin.callArg call 0
   let now ← Prog.effect "new Date" []
   let some modified := now.getInt?.toOption | Prog.unsupported "a fractional time"
   pure (toJson ("\n".intercalate
