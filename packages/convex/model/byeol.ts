@@ -574,6 +574,7 @@ export class ByeolDisk {
 
   /** Checks every copy of a complete import against its old object; 409 until complete. */
   async verifyImport(): Promise<ByeolImportReport> {
+    await this.#ownImport();
     const response = await this.#call("POST", "/import/verify");
     await settled(response, "verify import");
 
@@ -582,6 +583,7 @@ export class ByeolDisk {
 
   /** Deletes an import's old objects once every copy verifies; Byeol refuses it otherwise. */
   async deleteImportSource(): Promise<number> {
+    await this.#ownImport();
     const response = await this.#call("POST", "/import/delete-source");
     if (response.status === 409) {
       const refusal = (await response.json()) as {
@@ -1009,6 +1011,12 @@ export class ByeolDisk {
     if (made.status === 201)
       await settled(await this.#send("DELETE", "?purge=1"), "delete disk");
     throw byeolTooOldToHide();
+  }
+
+  // One that took private folders in holds other disks' old files: nobody may delete them by it.
+  async #ownImport(): Promise<void> {
+    const source = (await this.#status())?.import;
+    if (source) assertOpen(source);
   }
 
   #send(

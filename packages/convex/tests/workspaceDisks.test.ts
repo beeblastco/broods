@@ -564,6 +564,20 @@ test("the import gives each private folder's old files to its own disk alone, an
   );
 });
 
+test("a shared disk that took private folders in is neither verified nor has its old files deleted", async () => {
+  const t = convexTest(schema, modules);
+  const { ids, base } = await seedCutover(t);
+  await t.action(internal.workspace.legacyImport.start, ids);
+  byeol.settings.get(base)!.import!.patterns = [];
+  const before = [...byeol.bucket.keys()];
+
+  for (const action of ["verify", "deleteSource"] as const)
+    await expect(
+      t.action(internal.workspace.legacyImport[action], ids),
+    ).rejects.toThrow("cannot keep private folders apart");
+  expect([...byeol.bucket.keys()]).toEqual(before);
+});
+
 test("the import's status names each old object it cannot copy or left out, and why", async () => {
   const t = convexTest(schema, modules);
   const { ids, base } = await seedCutover(t);
