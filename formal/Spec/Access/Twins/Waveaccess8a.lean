@@ -95,6 +95,41 @@ private def waitForNatsTail (call : Json) : Prog Json := do
   tailLoop call options (numberOf now + tailMaxWaitMs) 64 { boundary := boundary }
   return Twin.undefinedJson
 
+private def floatOf : Json → Float
+  | .num value => value.toFloat
+  | _ => 0
+
+/-- `READER_WAIT_MS`, `READER_STALL_MS` in `agent.ts`, `RESPONSE_STREAM_MAX_AGE_MS` in `nats.ts`. -/
+private def readerWaitMs : Nat := 20
+private def readerStallMs : Float := 30000
+private def streamMaxAgeMs : Float := 180000
+
+/-- The `while` of `waitForReader`. `reads` counts `signal.aborted` reads so far. -/
+private def readerLoop (call : Json) (startedAt : Float) : Nat → Nat → Float → Float → Prog Unit
+  | 0, _, _, _ => Prog.unsupported "more waits than the stream's maximum age allows"
+  | fuel + 1, reads, buffered, drainedAt => do
+    if Twin.abortedRead call reads then return ()
+    if !(buffered > 0 && buffered + floatOf (Twin.callArg call 2) > floatOf (Twin.callArg call 3)) then
+      return ()
+    let now := floatOf (← Prog.effect "Date.now")
+    if now - drainedAt > readerStallMs || now - startedAt > streamMaxAgeMs then
+      let _ ← Prog.effect "socket.terminate"
+      return ()
+    let onWait := Twin.callArg call 4
+    if onWait != Twin.undefinedJson && onWait != .null then
+      let _ ← Prog.effect "onWait"
+    let _ ← Prog.effect "Bun.sleep" [toJson readerWaitMs]
+    let left := floatOf (← Prog.effect "socket.getBufferedAmount")
+    let drainedAt ← if left < buffered then floatOf <$> Prog.effect "Date.now" else pure drainedAt
+    readerLoop call startedAt fuel (reads + 1) left drainedAt
+
+/-- `waitForReader`: waits for room on the socket, and cuts off a client that makes none. -/
+private def waitForReader (call : Json) : Prog Json := do
+  let buffered := floatOf (← Prog.effect "socket.getBufferedAmount")
+  let startedAt := floatOf (← Prog.effect "Date.now")
+  readerLoop call startedAt 10000 0 buffered startedAt
+  return Twin.undefinedJson
+
 /-- `getNatsConnection`: one shared connection, created on first use; a failed dial is not kept. -/
 private def getNatsConnection (call : Json) : Prog Json := do
   let cached := Twin.moduleValue call "natsConnectionPromise"
@@ -123,6 +158,7 @@ private def getNatsConnection (call : Json) : Prog Json := do
 def twins : List Spec.Twin :=
   [{ source := "apps/gateway/src/agent.ts#parseCursor", run := parseCursor },
    Twin.traced "apps/gateway/src/agent.ts#waitForNatsTail" waitForNatsTail,
+   Twin.traced "apps/gateway/src/agent.ts#waitForReader" waitForReader,
    Twin.traced "apps/gateway/src/main.ts#getNatsConnection" getNatsConnection]
 
 end Spec.Access.Waveaccess8a

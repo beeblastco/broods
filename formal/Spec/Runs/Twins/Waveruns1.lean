@@ -523,6 +523,9 @@ private def wildcardSubject (kind : String) (call : Json) : Prog Json := do
   return .str (Wave12.nameOf n "subjectRoot" ++ "." ++ text (Twin.callArg call 0) ++ "." ++
     text (Twin.callArg call 1) ++ "." ++ text token ++ "." ++ kind ++ ".>")
 
+/-- `READER_MAX_MESSAGES`. -/
+private def readerMaxMessages : Nat := 16
+
 private def readConversationStream (call : Json) : Prog Json := do
   let o := Twin.callArg call 0
   let _ ← Prog.effect "ensureResponseStream" [field o "connection"]
@@ -533,7 +536,7 @@ private def readConversationStream (call : Json) : Prog Json := do
   let policy ← Prog.effect "consumerStartPolicy" [field o "startSequence", field o "startTime"]
   let _ ← Prog.effect "js.consumers.get" [.str (Wave12.nameOf n "responseStream"),
     spread (obj [("filterSubjects", subject)]) (Access.Js.entries policy)]
-  let messages ← Prog.effect "consumer.consume"
+  let messages ← Prog.effect "consumer.consume" [obj [("max_messages", toJson readerMaxMessages)]]
   Prog.spawn "messages .closed"
   return messages
 
@@ -1456,13 +1459,22 @@ private def dispatchAppliedIngress (call : Json) : Prog Json := do
         else pure Twin.undefinedJson
       let _ ← Prog.effect "failOwnedIngress" [current, failure, result]
     (throw error : Prog Json)
-  match ← Prog.attempt "loadAppliedIngressConfig" [obj [("accountId", field base "accountId"),
+  let hasLookup ← if truthy (field base "endpointId") then pure false else do
+    let storage ← Prog.effect "getStorage"
+    pure (!undef (field (field storage "agentDeployments") "getByAgentId"))
+  let outcomes ← Prog.all ((if hasLookup then
+      [("getStorage().agentDeployments.getByAgentId", [field base "accountId", field base "agentId"])] else []) ++
+    [("loadAppliedIngressConfig", [obj [("accountId", field base "accountId"),
       ("agentId", field base "agentId"), ("conversationKey", field event "conversationKey"),
-      ("configRef", field next "configRef")]] with
-  | .pending => Prog.unsupported "config load is unfinished"
-  | .threw error _ => fail event error false
-  | .ok config =>
-    let loaded := spread event [("agentConfig", config)]
+      ("configRef", field next "configRef")]])])
+  let deployment := if hasLookup then outcomes.headD .pending else .ok Twin.undefinedJson
+  match deployment, outcomes.getLastD .pending with
+  | .threw error _, _ => fail event error false
+  | _, .threw error _ => fail event error false
+  | .pending, _ | _, .pending => Prog.unsupported "stage or config load is unfinished"
+  | .ok stage, .ok config =>
+    let loaded := spread event ([("agentConfig", config)] ++
+      (if truthy stage then ["endpointId", "projectSlug", "stageSlug"].map fun k => (k, field stage k) else []))
     if kind == .str "websocket" then
       match ← Prog.attempt "invokeNatsWorker" [loaded] with
       | .threw error _ => fail loaded error false
