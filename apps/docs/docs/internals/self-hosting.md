@@ -106,20 +106,20 @@ bun run deploy                             # build, then sst deploy
 
 `sst.config.ts` reads only these. Runtime secrets are not SST secrets.
 
-| Variable                      | Required | Notes                                                                                                                         |
-| ----------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `AWS_ACCOUNT_ID`              | yes      | Role ARNs, bucket policies, resource names                                                                                    |
-| `PROJECT_NAME`                | yes      | Name prefix `<stage>-<project>-<service>-<account>-<region>`; production stages drop `<stage>-`                               |
-| `PROJECT_OWNER_EMAIL`         | yes      | Resource tags                                                                                                                 |
-| `AWS_REGION`                  | CI only  | Defaults to `eu-west-1` locally                                                                                               |
-| `AWS_PROFILE`                 | local    | Ignored when `CI` is set                                                                                                      |
-| `SST_STAGE`                   | yes      | `dev`, `production-eu-west-1`, ... `production` and `production-*` are production                                             |
-| `CONVEX_URL`                  | yes      | The deploy fails without it                                                                                                   |
-| `CONVEX_DEPLOY_KEY`           | yes      | Deploy key, or the self-hosted admin key                                                                                      |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | no       | Collector for the sandbox log forwarder. Default `https://otel.beeblast.co`, so set it                                        |
-| `OTEL_EXPORTER_OTLP_HEADERS`  | no       | `Authorization=Basic ...`. Unset skips the sandbox log forwarder; MicroVM logs stay in CloudWatch                             |
-| `MCP_TENANT_ISOLATION`        | no       | `true` creates the hosted MCP Lambda in per-tenant mode. AWS must enable tenancy first; cannot change later                   |
-| `SANDBOX_IMAGE_READY`         | no       | `true` imports the existing sandbox ECR repo instead of creating it. Either way, untagged images not pulled in 30 days expire |
+| Variable                      | Required | Notes                                                                                                       |
+| ----------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
+| `AWS_ACCOUNT_ID`              | yes      | Role ARNs, bucket policies, resource names                                                                  |
+| `PROJECT_NAME`                | yes      | Name prefix `<stage>-<project>-<service>-<account>-<region>`; production stages drop `<stage>-`             |
+| `PROJECT_OWNER_EMAIL`         | yes      | Resource tags                                                                                               |
+| `AWS_REGION`                  | CI only  | Defaults to `eu-west-1` locally                                                                             |
+| `AWS_PROFILE`                 | local    | Ignored when `CI` is set                                                                                    |
+| `SST_STAGE`                   | yes      | `dev`, `production-eu-west-1`, ... `production` and `production-*` are production                           |
+| `CONVEX_URL`                  | yes      | The deploy fails without it                                                                                 |
+| `CONVEX_DEPLOY_KEY`           | yes      | Deploy key, or the self-hosted admin key                                                                    |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | no       | Collector for the sandbox log forwarder. Default `https://otel.beeblast.co`, so set it                      |
+| `OTEL_EXPORTER_OTLP_HEADERS`  | no       | `Authorization=Basic ...`. Unset skips the sandbox log forwarder; MicroVM logs stay in CloudWatch           |
+| `MCP_TENANT_ISOLATION`        | no       | `true` creates the hosted MCP Lambda in per-tenant mode. AWS must enable tenancy first; cannot change later |
+| `SANDBOX_IMAGE_READY`         | no       | `true` imports the existing sandbox ECR repo instead of creating it                                         |
 
 Stack outputs:
 
@@ -136,7 +136,7 @@ Stack outputs:
 | `convexBootstrapUserName`                                     | mint the key for Convex `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`                                                                                                                                           |
 | `cloudflareWorkers`                                           | the [cloudflare-mcp](#cloudflare-mcp-runtime-optional), [sandbox bridge](#cloudflare-sandbox-bridge-optional) and [V8 Worker](#cloudflare-v8-worker-optional) names, when the deploy had `CLOUDFLARE_API_TOKEN` |
 
-Fixed names, not outputs: `SANDBOX_MOUNT_ROLE_ARN` is the role `<stage>-<project>-sandbox-s3mount-<account>-<region>` (no `<stage>-` on production), and `MICROVM_LOG_GROUP_NAME` is `/broods/<stage>/microvms`. Production stages retain and protect their buckets. Add every long-lived stage to `.github/workflows/drift-cleanup.yaml`, see [CI/CD](ci-cd.md#drift-cleanup).
+Fixed names, not outputs: `SANDBOX_MOUNT_ROLE_ARN` is the role `<stage>-<project>-sandbox-s3mount-<account>-<region>` (no `<stage>-` on production), and `MICROVM_LOG_GROUP_NAME` is `/broods/<stage>/microvms`. Production stages retain and protect their buckets. Every bucket is versioned and expires a replaced or deleted object's old versions after 30 days, along with stale delete markers and multipart uploads left unfinished for 7 days; MicroVM snapshot staging under `sandbox-snapshots/` in the filesystem bucket expires after 1 day. Add every long-lived stage to `.github/workflows/drift-cleanup.yaml`, see [CI/CD](ci-cd.md#drift-cleanup).
 
 ## 2. Configure and deploy Convex
 
@@ -257,7 +257,7 @@ Refuses to start without `SERVICE_AUTH_SECRET`, `STAGE_TICKET_SECRET`, `TERMINAL
 | `ENABLE_DIRECT_API`                                                                                                        | no                        | Default `true`. `false` turns `POST /v1/runs` off                                                                                                                                                                                                                                                                                                                         |
 | `ALLOW_PRIVATE_STORAGE_ENDPOINTS`                                                                                          | no                        | Same as on Convex                                                                                                                                                                                                                                                                                                                                                         |
 
-Tuning knobs, with defaults: `REQUEST_TIMEOUT_BUDGET_MS` 600000, `WORKER_TIMEOUT_BUDGET_MS` 600000, `MAX_INPROCESS_WORKERS` 8, `MODEL_FIRST_CHUNK_TIMEOUT_MS` 300000, `MODEL_CHUNK_TIMEOUT_MS` 300000, `SHUTDOWN_DEADLINE_MS` 25000, `MCP_BATCH_WINDOW_MS`, `MCP_BATCH_MAX`, `ISOLATE_POOL`, `ISOLATE_WORKER_POOL_SIZE` 4, `ISOLATE_MEMORY_LIMIT_MB`, `ISOLATE_RUNNER_TIMEOUT_SECONDS`, `SANDBOX_SWEEP_INTERVAL_SECONDS` 3600, and the `WORKSPACE_SANDBOX_*` limits in `apps/core/src/shared/sandbox.ts`. What they do is in [operations](operations.md#core-runtime-limits).
+Tuning knobs, with defaults: `REQUEST_TIMEOUT_BUDGET_MS` 600000, `WORKER_TIMEOUT_BUDGET_MS` 600000, `MAX_INPROCESS_WORKERS` 8, `MAX_ACCOUNT_SUBAGENTS` 50, `MAX_ACCOUNT_SANDBOXES` 200, `MODEL_FIRST_CHUNK_TIMEOUT_MS` 300000, `MODEL_CHUNK_TIMEOUT_MS` 300000, `SHUTDOWN_DEADLINE_MS` 25000, `MCP_BATCH_WINDOW_MS`, `MCP_BATCH_MAX`, `ISOLATE_POOL`, `ISOLATE_WORKER_POOL_SIZE` 4, `ISOLATE_MEMORY_LIMIT_MB`, `ISOLATE_RUNNER_TIMEOUT_SECONDS`, `SANDBOX_SWEEP_INTERVAL_SECONDS` 3600, and the `WORKSPACE_SANDBOX_*` limits in `apps/core/src/shared/sandbox.ts`. What they do is in [operations](operations.md#core-runtime-limits).
 
 Model and tool API keys are never deployment-wide. Accounts set them in agent config or as stage env vars.
 
