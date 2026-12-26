@@ -112,11 +112,13 @@ export class LifecycleWorld {
     return {
       trashed: trashed,
       fence: fence,
-      files: [...files.keys()].map((name) => Number(name.slice(1))).sort(),
+      files: [...files.keys()]
+        .map((name) => Number(name.slice(1)))
+        .sort(ascending),
       from: modelTime(tokensFrom),
       ended: [...new Set(revokedSubs)]
-        .map((session) => this.sessions.get(session))
-        .sort(),
+        .map((session) => this.sessions.get(session)!)
+        .sort(ascending),
     };
   }
 
@@ -165,6 +167,11 @@ export class LifecycleWorld {
         return undefined;
     }
   }
+}
+
+/** Orders numbers for `sort`. */
+export function ascending(a: number, b: number): number {
+  return a - b;
 }
 
 /** Unix ms of a time of the model. */

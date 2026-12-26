@@ -14,6 +14,7 @@ import {
 } from "../../packages/convex/model/workspaceRules.ts";
 import schema from "../../packages/convex/schema.ts";
 import {
+  ascending,
   FILE_SYSTEM,
   LifecycleWorld,
   modelTime,
@@ -374,7 +375,7 @@ async function read(
       files: files
         .filter((file) => /^f\d+$/.test(file.name))
         .map((file) => Number(file.name.slice(1)))
-        .sort(),
+        .sort(ascending),
     },
   ];
 }
@@ -422,7 +423,7 @@ async function snapshot(run: Replay): Promise<Snapshot> {
     calls: [...calls]
       .filter(([, call]) => call.isAttempt || call.list)
       .map(([id]) => id)
-      .sort(),
+      .sort(ascending),
     disks: [0, 1].map((disk) => world.slot(disk)),
     tokens: (await tokenRows(run))
       .map((token) => ({
@@ -440,7 +441,7 @@ function sorted(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(fields).map(([name, value]) => [
       name,
-      Array.isArray(value) ? [...value].sort() : value,
+      Array.isArray(value) ? (value as number[]).toSorted(ascending) : value,
     ]),
   );
 }

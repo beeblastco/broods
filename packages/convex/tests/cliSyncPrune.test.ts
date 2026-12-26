@@ -246,7 +246,7 @@ describe("cli prune and delete terminate reserved instances first", () => {
     expect(await remainingNames(tt)).toEqual(["box", "manual"]);
   });
 
-  test("a workspace delete tries to terminate, then drops it anyway", async () => {
+  test("a workspace delete tries to terminate, then trashes it anyway", async () => {
     const tt = t();
     const seeded = await seedStage(tt);
     const fetchMock = vi.fn(
@@ -275,12 +275,14 @@ async function deleteSandbox(tt: T): Promise<Response> {
   });
 }
 
+// A workspace in the trash is not one that remains.
 async function remainingNames(tt: T): Promise<string[]> {
   return await tt.run(async (ctx): Promise<string[]> => {
     const sandboxes = await ctx.db.query("sandboxConfigs").collect();
     const workspaces = await ctx.db.query("workspaceConfigs").collect();
+    const live = workspaces.filter((row) => row.deletedAt === undefined);
 
-    return [...sandboxes, ...workspaces].map((row): string => row.name).sort();
+    return [...sandboxes, ...live].map((row): string => row.name).sort();
   });
 }
 
