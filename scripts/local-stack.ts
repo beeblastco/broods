@@ -69,9 +69,9 @@ interface InstancePorts {
 interface InstanceSecrets {
   accountConfigEncryption: string;
   adminAccount: string;
-  /** PKCS#1 PEM the fake GitHub App signs its JWTs with; filled in on an older stack. */
-  githubAppKey?: string;
-  githubWebhook?: string;
+  /** PKCS#1 PEM the fake GitHub App signs its JWTs with. */
+  githubAppKey: string;
+  githubWebhook: string;
   mediaTicket: string;
   serviceAuth: string;
   sessionSigningKey: string;
@@ -625,18 +625,6 @@ function ensureConvexContainer(state: InstanceState): void {
   const name = containerName(state.instanceId);
   const { convexApi, convexSite } = ports(state);
   const containerState = dockerContainerState(name);
-  // HostConfig, not `docker port`, which lists only a running container's bindings.
-  if (
-    containerState &&
-    !docker(
-      ["inspect", "--format", "{{json .HostConfig.PortBindings}}", name],
-      { allowFailure: true },
-    ).includes(`"${convexApi}/tcp"`)
-  ) {
-    throw new Error(
-      "this stack predates Node action callbacks; run `bun run local:up -- --fresh` to recreate it",
-    );
-  }
   if (containerState === "running") return;
   if (containerState) {
     docker(["start", name]);
@@ -1162,8 +1150,8 @@ function verifyContext(
     github: {
       ...LOCAL_GITHUB_APP,
       port: ports(state).github,
-      privateKey: state.secrets.githubAppKey ?? "",
-      webhookSecret: state.secrets.githubWebhook ?? "",
+      privateKey: state.secrets.githubAppKey,
+      webhookSecret: state.secrets.githubWebhook,
     },
     serviceSecret: state.secrets.serviceAuth,
     stageTicketSecret: state.secrets.stageTicket,
@@ -1323,26 +1311,6 @@ function instanceDir(instanceId: string): string {
 function loadOrCreateState(): InstanceState {
   const instanceId = currentInstanceId();
   const existing = loadState(instanceId);
-  if (existing && !existing.secrets.stageTicket) {
-    throw new Error(
-      "this stack predates the per-purpose secrets; run `up --fresh` to recreate it",
-    );
-  }
-  if (existing && existing.portBase === undefined) {
-    throw new Error(
-      "this stack predates the Traefik edge; run `bun run local:up -- --fresh` to recreate it",
-    );
-  }
-  if (existing && !existing.secrets.sessionSigningKey) {
-    throw new Error(
-      "this stack predates the self-hosted sign-in; run `bun run local:up -- --fresh` to recreate it",
-    );
-  }
-  if (existing && !existing.secrets.githubAppKey) {
-    existing.secrets.githubAppKey = newGitHubAppKey();
-    existing.secrets.githubWebhook = randomBytes(24).toString("hex");
-    saveState(existing);
-  }
   if (existing) return existing;
 
   return reservePortBase(STATE_ROOT, (portBase): InstanceState => {
