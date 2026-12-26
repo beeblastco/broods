@@ -300,7 +300,7 @@ def fileSystemDiskToken (call : Json) : Prog Json := do
 
 /-- `fileSystemMountTarget`: where a sandbox mounts the namespace's disk, and a token for it. -/
 def fileSystemMountTarget (call : Json) : Prog Json := do
-  let given := Twin.callArg call 4
+  let given := field (Twin.callArg call 4) "address"
   let address ← if isUndef given then Prog.effect "optionalEnv" [.str "FILE_SYSTEM_MOUNT_ADDRESS"] else pure given
   if !truthy address then
     return ← Prog.throwError "Error"

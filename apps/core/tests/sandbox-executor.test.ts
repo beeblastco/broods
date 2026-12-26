@@ -3495,7 +3495,7 @@ describe("createSandboxExecutor", () => {
         });
 
       expect(microvmRunInput().egressNetworkConnectors).toEqual(connectors);
-      expect(mountTargetSpy.mock.calls.map((call) => call[4])).toEqual(
+      expect(mountTargetSpy.mock.calls.map((call) => call[4]?.address)).toEqual(
         namespace ? [address] : [],
       );
     },

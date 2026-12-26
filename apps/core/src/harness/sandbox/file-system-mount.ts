@@ -197,7 +197,9 @@ export async function fileSystemMountTarget(
   namespace: string,
   attribution?: S3MountAttribution,
   sub?: string,
-  address = optionalEnv("FILE_SYSTEM_MOUNT_ADDRESS"),
+  {
+    address = optionalEnv("FILE_SYSTEM_MOUNT_ADDRESS"),
+  }: { address?: string } = {},
 ): Promise<FileSystemMountTarget> {
   if (!address)
     throw new Error(

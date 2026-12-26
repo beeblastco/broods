@@ -654,7 +654,8 @@ private def reconnect (cfg row key : Json) : M (Json × Json × Json) := do
 private def mountTarget (cfg request sub : Json) : M Json := do
   let attribution ← effect "mountAttribution" [cfg, request]
   let address := (← closedRoute cfg).elim undef Prod.snd
-  effect "fileSystemMountTarget" [field cfg "storage", field request "namespace", attribution, sub, address]
+  effect "fileSystemMountTarget" [field cfg "storage", field request "namespace", attribution, sub,
+    Json.mkObj [("address", address)]]
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg id endpoint mountRoot request : Json)

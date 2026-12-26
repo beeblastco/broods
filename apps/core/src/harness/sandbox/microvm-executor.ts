@@ -1290,7 +1290,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       namespace,
       mountAttribution(this.#config, request),
       sub,
-      this.#closedRoute()?.address,
+      { address: this.#closedRoute()?.address },
     );
   }
 

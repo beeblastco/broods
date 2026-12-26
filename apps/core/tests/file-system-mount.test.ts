@@ -206,7 +206,7 @@ describe("file-system mount", () => {
       "fs-managed",
       undefined,
       "sbx_1",
-      "tls://file-system-closed.example:7070",
+      { address: "tls://file-system-closed.example:7070" },
     );
 
     expect(target).toMatchObject({
