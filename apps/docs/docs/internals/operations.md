@@ -255,6 +255,8 @@ The Broods file system's server, the sandbox images that carry `file-system` and
 
 Core and Convex need a file system build that knows `exclude_patterns`, on `plain` and on `import`, and answers `hidden`: deploy it before them. With an older one, an own-bucket workspace and a managed one that still has to import answer 503 "This deployment's workspace file server cannot keep private folders apart". Do not go back to an older build afterwards: it would show those folders in the shared disk.
 
+The build must also take `before` with a `sub` in `POST /v1/disks/{id}/revoke`. An older one ignores it and ends the whole session, so after a snapshot a sandbox could not mount its workspace again.
+
 A server does not read the store of a file system from before `file-system session`: start it with an empty data dir and store.
 
 ## A closed `lambda` network
