@@ -285,6 +285,7 @@ test("core starts only once no old file is left unnamed, and asks again by itsel
   objects.add("attachments/file.txt");
   objects.add(`${BASE}/file.txt`);
   const waits = spyOn(Bun, "sleep").mockImplementation(async () => {
+    process.env.LEGACY_WORKSPACE_BUCKET = "another-bucket";
     if (waits.mock.calls.length === 2) objects.delete(`${BASE}/file.txt`);
     // A wait that takes no time would hang the run if core never stopped asking.
     if (waits.mock.calls.length > 2) throw new Error("asked again");
@@ -293,7 +294,8 @@ test("core starts only once no old file is left unnamed, and asks again by itsel
   await startLegacyImport();
 
   expect(waits).toHaveBeenCalledTimes(2);
-  expect(String(log.mock.calls[0])).toContain("LEGACY_WORKSPACE_BUCKET");
+  expect(String(log.mock.calls[0])).toContain("is not set to it");
+  expect(String(log.mock.calls[1])).toContain("names another bucket");
 });
 
 test("a private folder opened again keeps what was written after the cutover", async () => {

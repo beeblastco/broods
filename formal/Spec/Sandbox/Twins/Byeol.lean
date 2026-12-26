@@ -534,6 +534,8 @@ private def legacyImport (call : Json) : Prog Json := do
     let _ ← Prog.effect "assertNoOldFiles" [self]
     return undef
   let status ← diskStatus self
+  if !truthy status then
+    let _ ← Prog.effect "assertNoOldFiles"
   if !keyed then
     if !truthy status then
       return ← Prog.fail (← Prog.effect "legacyBucketUnread" [.str "this process has no keys to it"])
@@ -575,12 +577,14 @@ def create (call : Json) : Prog Json := do
     let _ ← Prog.effect "assertOpen" [field answer "import"]
   return undef
 
-/-- `assertNoOldFiles`: without the old bucket's setting, a first disk is refused while the platform
-bucket holds a folder of a managed workspace, or cannot be listed. None is remembered. -/
+/-- `assertNoOldFiles`: unless the old bucket's setting names the platform bucket, a first disk is
+refused while that one holds a folder of a managed workspace, or cannot be listed. None is
+remembered. -/
 def assertNoOldFiles (call : Json) : Prog Json := do
   let bucket := Twin.env call "FILESYSTEM_BUCKET_NAME"
-  if truthy (Twin.moduleValue call "noOldFiles") || !truthy bucket ||
-      truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then return undef
+  let named := Twin.env call "LEGACY_WORKSPACE_BUCKET"
+  if truthy (Twin.moduleValue call "noOldFiles") || !truthy bucket || named == bucket then
+    return undef
   if truthy (Twin.callArg call 0) then
     if (← Prog.effect "disk.bytes") != .null then return undef
   let refuse (cause : Json) : Prog Json := do Prog.fail (← Prog.effect "legacyBucketUnread" [cause])
@@ -594,7 +598,8 @@ def assertNoOldFiles (call : Json) : Prog Json := do
     folder.startsWith "fs-" && folder.endsWith "/" && folder.length == 44 &&
       ((folder.toList.drop 3).take 40).all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
   if (items folders).any (ours <| str ·) then
-    return ← refuse (.str "FILESYSTEM_BUCKET_NAME holds workspace files from before Byeol, and LEGACY_WORKSPACE_BUCKET is not set to it")
+    let why := if truthy named then "names another bucket" else "is not set to it"
+    return ← refuse (.str s!"FILESYSTEM_BUCKET_NAME holds workspace files from before Byeol, and LEGACY_WORKSPACE_BUCKET {why}")
   Prog.setState "module.noOldFiles" (.bool true)
   return undef
 
@@ -671,17 +676,18 @@ def isolatedFolders (call : Json) : Prog Json := do
       | _ => none)
 
 /-- `destroyByeolWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
-`purge` those already in the trash too, unless `onlyIf` says no once they are listed. Answers how
-many are deleted now, the ones in the trash before included. -/
+`purge` those already in the trash too, unless `onlyIf`, told how many there are, says no. Answers
+how many are deleted now, the ones in the trash before included. -/
 def destroyByeolWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "byeolServer"
   let ids ← Prog.effect "listByeolDisks" [server, Twin.callArg call 0]
   let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
-  if truthy (field options "onlyIf") then
-    if !truthy (← Prog.effect "options.onlyIf") then return toJson (0 : Nat)
   let live ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, field ids "disks"]
   let trashed ← Prog.effect "workspaceDiskIds"
     [Twin.callArg call 0, .arr (objectKeys (field ids "trash")).toArray]
+  if truthy (field options "onlyIf") then
+    let count := (items live).length + (items trashed).length
+    if !truthy (← Prog.effect "options.onlyIf" [toJson count]) then return toJson (0 : Nat)
   for id in items live ++ (if truthy (field options "purge") then items trashed else []) do
     let _ ← Prog.effect "new ByeolDisk" [server, id]
     let _ ← Prog.effect "new ByeolDisk(server, id).destroy"

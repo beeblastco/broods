@@ -176,12 +176,30 @@ export const removePaths = internalAction({
   },
 });
 
-// To Byeol's trash, undoable for 7 days; `purge` deletes the disks now.
+// To Byeol's trash, undoable for 7 days; `purge` deletes the disks now, once their number is noted.
 export const purge = internalAction({
   args: { ...workspaceRef, purge: v.optional(v.boolean()) },
   returns: v.number(),
   handler: async (ctx, { purge, ...ref }): Promise<number> => {
-    return await purgeWorkspaceFilesystem(ref, { purge: purge });
+    return await purgeWorkspaceFilesystem(ref, {
+      purge: purge,
+      ...(purge
+        ? {
+            onlyIf: async (disks): Promise<boolean> => {
+              await ctx.runMutation(
+                internal.workspace.configs.countTrashedDisks,
+                {
+                  accountId: ref.accountId,
+                  workspaceId: ref.workspaceId,
+                  disks: disks,
+                },
+              );
+
+              return true;
+            },
+          }
+        : {}),
+    });
   },
 });
 

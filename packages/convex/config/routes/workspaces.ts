@@ -180,10 +180,10 @@ export async function handleWorkspaceConfigRoute(
   return methodNotAllowed(["GET", "PATCH", "DELETE"]);
 }
 
-// To the trash, where the record reads as gone and Byeol keeps the disks for 7 days, or with
-// `purge` gone for good now, a workspace already in the trash too. An own bucket's files stay
-// the customer's either way. The record goes to the trash first, so no new run makes a disk
-// meanwhile, and comes back when a disk delete fails.
+// To the trash, with its disks for 7 days, or with `purge` gone for good, one in the trash too. An
+// own bucket's files stay the customer's. The record goes first, so no new run makes a disk, and
+// comes back when a disk delete fails, unless a purge may have deleted one: a live workspace would
+// get that again, over its old files.
 async function deleteWorkspace(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
@@ -238,6 +238,14 @@ async function deleteWorkspace(
         disks: disks,
       });
   } catch (error) {
+    // The purge notes the number of disks just before it deletes the first.
+    if (purge && (await lookup(true))?.trashedDisks !== undefined) {
+      console.error(`purge of workspace ${existing._id} is unfinished`, error);
+      throw new ClientError(
+        "Not all of the workspace's files could be deleted. It stays in the trash, and what is gone cannot be restored. Repeat the purge",
+        "service_unavailable",
+      );
+    }
     if (live) await putBack(ctx, ref, purge);
     throw error;
   }

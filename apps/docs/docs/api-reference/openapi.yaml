@@ -3453,7 +3453,7 @@ paths:
     delete:
       tags: [Workspaces]
       summary: Delete workspace
-      description: Stops the sandboxes holding the workspace and moves it to the trash. For 7 days it reads as not found, lists under `GET /v1/workspaces?deleted=1`, and `POST /v1/workspaces/{workspaceId}/undelete` brings it back with its files. `purge=1` deletes it and its files now, one already in the trash too. Files in your own bucket stay yours either way. When the files cannot be deleted the call fails and the workspace is back.
+      description: Stops the sandboxes holding the workspace and moves it to the trash. For 7 days it reads as not found, lists under `GET /v1/workspaces?deleted=1`, and `POST /v1/workspaces/{workspaceId}/undelete` brings it back with its files. `purge=1` deletes it and its files now, one already in the trash too. Files in your own bucket stay yours either way. When the files cannot be deleted the call fails and the workspace is back; a purge that has begun leaves it in the trash, to be repeated.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -3482,6 +3482,10 @@ paths:
         "409":
           {
             description: "On a purge, forks of the workspace still read its files; the message names them. Purge them first. Without a purge, `workspace_unsaved`: one of its sandboxes holds writes it could not save; or an old worker sandbox holds its only files, as its `disk` storage was removed: have them copied out, then purge. Nothing was changed",
+          }
+        "503":
+          {
+            description: "The file server did not answer; or a purge deleted only a part of the files: the workspace stays in the trash. Repeat the purge",
           }
 
   /v1/workspaces/{workspaceId}/undelete:

@@ -268,9 +268,13 @@ test("a delete whose disks do not go puts the workspace back, and a restored one
     const t = convexTest(schema, modules);
     const seeded = await seed(t);
     const path = `/v1/workspaces/${seeded.workspaceId}`;
-    for (const query of ["", "?purge=1"]) {
+    // A purge fails here before it deletes a disk, a plain delete at the disk itself.
+    for (const [query, failing] of [
+      ["", "DELETE"],
+      ["?purge=1", "GET"],
+    ]) {
       byeol.before = (method): Response | undefined =>
-        method === "DELETE" ? new Response(null, { status: 500 }) : undefined;
+        method === failing ? new Response(null, { status: 500 }) : undefined;
       expect((await call(t, "DELETE", path + query)).status).toBe(500);
       byeol.before = undefined;
       expect((await call(t, "GET", path)).status).toBe(200);
@@ -292,6 +296,35 @@ test("a delete whose disks do not go puts the workspace back, and a restored one
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a purge that fails half way keeps the workspace in the trash, unrestorable, until it is repeated", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  startCutover();
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  const isolated = await byeolDiskId(`${seeded.disk}/${FOLDER}`);
+  byeol.disks.set(isolated, new Map());
+  byeol.bucket.set(`${seeded.disk}/old.txt`, new Uint8Array(1));
+  byeol.before = (method, url): Response | undefined =>
+    method === "DELETE" && url.includes(isolated)
+      ? new Response(null, { status: 500 })
+      : undefined;
+
+  const failed = await call(t, "DELETE", `${path}?purge=1`);
+
+  expect(failed.status).toBe(503);
+  expect(JSON.stringify(failed.body)).toContain("Repeat the purge");
+  // The disks left are fewer now: another failure must not make them look like all there were.
+  expect((await call(t, "DELETE", `${path}?purge=1`)).status).toBe(503);
+  byeol.before = undefined;
+  expect((await call(t, "GET", `${path}/files`)).status).toBe(404);
+  expect((await call(t, "POST", `${path}/undelete`)).status).toBe(409);
+  expect([...byeol.disks.keys()]).toEqual([isolated]);
+
+  expect((await call(t, "DELETE", `${path}?purge=1`)).status).toBe(200);
+  expect(byeol.disks.size).toBe(0);
+  expect((await call(t, "DELETE", `${path}?purge=1`)).status).toBe(404);
 });
 
 test("a restore brings back nothing and says how many disks are missing, also after a retried delete", async () => {
@@ -817,11 +850,10 @@ test("before the operator's import a list shows the old shared files, and a priv
     });
 });
 
-test("with the old bucket's setting missing a first use is refused, until no old file is left", async () => {
+test("with the old bucket's setting missing or wrong a first use is refused, until no old file is left", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const t = convexTest(schema, modules);
   const { ids, base } = await seedCutover(t);
-  vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "platform-files");
   vi.stubEnv("AWS_ACCESS_KEY_ID", "key");
   vi.stubEnv("AWS_SECRET_ACCESS_KEY", "secret");
@@ -835,12 +867,17 @@ test("with the old bucket's setting missing a first use is refused, until no old
     return answers.map((answer) => answer.status);
   };
 
-  const refused = await uses();
-  const made = byeol.disks.has(await byeolDiskId(base));
-  byeol.bucket.clear();
+  for (const setting of ["", "other-files"]) {
+    vi.stubEnv("LEGACY_WORKSPACE_BUCKET", setting);
+    expect(await uses()).toEqual([503, 503]);
+    await expect(
+      t.action(internal.workspace.legacyImport.start, ids),
+    ).rejects.toThrow("LEGACY_WORKSPACE_BUCKET");
+  }
+  expect(byeol.disks.has(await byeolDiskId(base))).toBe(false);
 
-  expect(refused).toEqual([503, 503]);
-  expect(made).toBe(false);
+  vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
+  byeol.bucket.clear();
   expect(await uses()).toEqual([200, 201]);
 });
 

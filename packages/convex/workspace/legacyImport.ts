@@ -12,6 +12,7 @@ import { accountCipherForAction } from "../config/routes/shared";
 import { diskLimits } from "../model/diskLimits";
 import { platformBucketKeys } from "../model/aws";
 import {
+  assertNoOldFiles,
   ByeolDisk,
   byeolDisk,
   byeolDiskId,
@@ -102,6 +103,7 @@ export const start = internalAction({
         "Set LEGACY_WORKSPACE_BUCKET on Convex and core first",
         "conflict",
       );
+    await assertNoOldFiles();
     if (args.accountId && args.workspaceId)
       return await startWorkspace(
         ctx,

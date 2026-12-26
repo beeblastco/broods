@@ -392,7 +392,7 @@ export const trash = internalMutation({
   },
 });
 
-/** How many disks a trashed workspace has in Byeol's trash. */
+/** How many disks a trashed workspace had. A restore needs them all: a repeat never lowers it. */
 export const countTrashedDisks = internalMutation({
   args: {
     accountId: v.id("accounts"),
@@ -403,7 +403,9 @@ export const countTrashedDisks = internalMutation({
   handler: async (ctx, args): Promise<null> => {
     const doc = await ctx.db.get(args.workspaceId);
     if (doc?.accountId === args.accountId && doc.deletedAt !== undefined)
-      await ctx.db.patch(args.workspaceId, { trashedDisks: args.disks });
+      await ctx.db.patch(args.workspaceId, {
+        trashedDisks: Math.max(doc.trashedDisks ?? 0, args.disks),
+      });
 
     return null;
   },

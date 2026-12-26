@@ -156,7 +156,7 @@ export async function listWorkspaceFiles(
 // customer's bucket.
 export async function purgeWorkspaceFilesystem(
   ref: WorkspaceFsRef,
-  options: { purge?: boolean; onlyIf?: () => Promise<boolean> } = {},
+  options: Parameters<typeof destroyByeolWorkspace>[1] = {},
 ): Promise<number> {
   return await destroyByeolWorkspace(
     await workspaceNamespace(ref.accountId, ref.workspaceId),

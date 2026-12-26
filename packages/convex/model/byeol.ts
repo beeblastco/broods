@@ -648,6 +648,7 @@ export class ByeolDisk {
       return null;
     }
     const status = await this.#status();
+    if (!status) await assertNoOldFiles();
     if (!legacyKeys) {
       // Made without its import, a first disk would hide the old files for good.
       if (!status) throw legacyBucketUnread("this process has no keys to it");
@@ -1092,13 +1093,14 @@ export async function byeolDisk(
 }
 
 /**
- * Refuses to go on without `LEGACY_WORKSPACE_BUCKET` while the platform bucket holds workspace
- * files from before Byeol, or may: a first disk would hide them. A `disk` that exists passes.
- * That there are none is kept for the life of the process.
+ * Refuses to go on while the platform bucket holds workspace files from before Byeol, or may, and
+ * `LEGACY_WORKSPACE_BUCKET` does not name it: a first disk would hide them. A `disk` that exists
+ * passes. That there are none is kept for the life of the process.
  */
 export async function assertNoOldFiles(disk?: ByeolDisk): Promise<void> {
   const bucket = process.env.FILESYSTEM_BUCKET_NAME;
-  if (noOldFiles || !bucket || process.env.LEGACY_WORKSPACE_BUCKET) return;
+  const named = process.env.LEGACY_WORKSPACE_BUCKET;
+  if (noOldFiles || !bucket || named === bucket) return;
   if (disk && (await disk.bytes()) !== null) return;
   if (!platformFolders)
     throw legacyBucketUnread("this process cannot list FILESYSTEM_BUCKET_NAME");
@@ -1109,7 +1111,7 @@ export async function assertNoOldFiles(disk?: ByeolDisk): Promise<void> {
   );
   if (folders.some((folder) => LEGACY_FOLDER.test(folder)))
     throw legacyBucketUnread(
-      "FILESYSTEM_BUCKET_NAME holds workspace files from before Byeol, and LEGACY_WORKSPACE_BUCKET is not set to it",
+      `FILESYSTEM_BUCKET_NAME holds workspace files from before Byeol, and LEGACY_WORKSPACE_BUCKET ${named ? "names another bucket" : "is not set to it"}`,
     );
   noOldFiles = true;
 }
@@ -1172,18 +1174,22 @@ export function byeolServer(): ByeolServer {
 
 /**
  * Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash.
- * `purge` deletes them now, those already in the trash too. `onlyIf` is asked once the disks are
- * listed. Answers how many are deleted, those that were in the trash before included.
+ * `purge` deletes them now, those already in the trash too. `onlyIf` is told how many there are
+ * before the first goes. Answers how many are deleted, those in the trash before included.
  */
 export async function destroyByeolWorkspace(
   baseNamespace: string,
-  options: { purge?: boolean; onlyIf?: () => Promise<boolean> } = {},
+  options: {
+    purge?: boolean;
+    onlyIf?: (disks: number) => Promise<boolean>;
+  } = {},
 ): Promise<number> {
   const server = byeolServer();
   const { disks, trash } = await listByeolDisks(server, baseNamespace);
-  if (options.onlyIf && !(await options.onlyIf())) return 0;
   const live = workspaceDiskIds(baseNamespace, disks);
   const trashed = workspaceDiskIds(baseNamespace, Object.keys(trash));
+  if (options.onlyIf && !(await options.onlyIf(live.length + trashed.length)))
+    return 0;
   for (const id of options.purge ? [...live, ...trashed] : live)
     await new ByeolDisk(server, id).destroy({ purge: options.purge });
 
@@ -1393,7 +1399,7 @@ function legacyBucketUnread(cause: unknown): ClientError {
   console.error("The old workspace files cannot be read", cause);
 
   return new ClientError(
-    "The bucket that holds this deployment's old workspace files cannot be read, so this workspace cannot be opened yet. Its operator checks LEGACY_WORKSPACE_BUCKET, LEGACY_WORKSPACE_BUCKET_ENDPOINT, AWS_REGION and the bucket's keys or role; the log has the cause",
+    "The bucket that holds this deployment's old workspace files cannot be read, so this workspace cannot be opened yet. Its operator checks that LEGACY_WORKSPACE_BUCKET is the bucket FILESYSTEM_BUCKET_NAME names, LEGACY_WORKSPACE_BUCKET_ENDPOINT, AWS_REGION and the bucket's keys or role; the log has the cause",
     "service_unavailable",
   );
 }
