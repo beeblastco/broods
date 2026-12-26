@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   lean-changes:
-    # Other events leave the output empty, and only "false" skips.
+    # Only a pull request to dev can skip: anything else leaves the output empty.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -37,7 +37,7 @@ jobs:
           persist-credentials: false
 
       - id: lean
-        if: github.event_name == 'pull_request'
+        if: github.base_ref == 'dev'
         uses: ./.github/actions/changed
         with:
           paths: >-

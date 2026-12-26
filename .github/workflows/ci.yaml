@@ -32,8 +32,8 @@ env:
 
 jobs:
   changes:
-    # Which jobs a pull request can skip. A dev push leaves the outputs empty,
-    # and only "false" skips, so a push or a failure here runs everything.
+    # Which jobs a pull request to dev can skip. Only "false" skips, so a push, a
+    # failure here or another base (a stacked pull request) runs everything.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -52,7 +52,7 @@ jobs:
           persist-credentials: false
 
       - id: app
-        if: github.event_name == 'pull_request'
+        if: github.base_ref == 'dev'
         uses: ./.github/actions/changed
         with:
           paths: >-
@@ -60,13 +60,13 @@ jobs:
             bench/bundle-budgets.json packages/broods packages/convex
 
       - id: docs
-        if: github.event_name == 'pull_request'
+        if: github.base_ref == 'dev'
         uses: ./.github/actions/changed
         with:
           paths: .github/workflows/ci.yaml apps/docs
 
       - id: performance
-        if: github.event_name == 'pull_request'
+        if: github.base_ref == 'dev'
         uses: ./.github/actions/changed
         with:
           paths: >-
@@ -74,7 +74,7 @@ jobs:
             apps/gateway bench packages/ai-sdk-sandbox packages/broods packages/convex
 
       - id: stack
-        if: github.event_name == 'pull_request'
+        if: github.base_ref == 'dev'
         uses: ./.github/actions/changed
         with:
           paths: >-

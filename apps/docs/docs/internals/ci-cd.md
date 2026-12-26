@@ -15,7 +15,7 @@ flowchart LR
 - Work lands on `dev` through pull requests. Do not deploy by hand; push to `dev` and let the workflows run.
 - `main` is protected and only moves by fast-forward from `dev`, through `promote.yaml`.
 - The promote push uses `GITHUB_TOKEN`, which fires no `on: push` workflow, so promote dispatches each production workflow itself.
-- `ci.yaml` and `lean-verification.yaml` start on every pull request, then skip the jobs whose code it does not touch. GitHub reports a skipped job as passed, so required checks never hang. `validate`, `secrets-scan` and `dependency-audit` always run, and a push to `dev` runs everything except the pull request only jobs.
+- `ci.yaml` and `lean-verification.yaml` start on every pull request, then skip the jobs whose code it does not touch. Only a pull request to `dev` skips; a stacked one runs everything. GitHub reports a skipped job as passed, so required checks never hang. `validate`, `secrets-scan` and `dependency-audit` always run, and a push to `dev` runs everything except the pull request only jobs.
 
 ## Promote
 
