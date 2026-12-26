@@ -94,7 +94,7 @@ export function DashboardPage(): React.JSX.Element {
     projects === undefined
       ? undefined
       : (projects.find((candidate) => candidate._id === projectId) ?? null);
-  const { stageId: activeStageId } = useStage();
+  const { isLoading: stagesLoading, stageId: activeStageId } = useStage();
   const tab = pickTab(DASHBOARD_TABS, searchParams.get("tab"));
   const activeTab = tab.id;
   useWarmPanel(DASHBOARD_PANELS[activeTab]);
@@ -224,7 +224,7 @@ export function DashboardPage(): React.JSX.Element {
         : "max-w-6xl";
 
   const keyResolving =
-    Boolean(activeStageId) &&
+    (stagesLoading || Boolean(activeStageId)) &&
     stageSession === undefined &&
     !observabilityApiKey;
   const observabilityFallback = keyResolving ? (
@@ -292,7 +292,8 @@ export function DashboardPage(): React.JSX.Element {
             projectSlug={projectSlug}
             stageSlug={stageSlug}
           />
-        ) : activeStageId && activeDeployment === undefined ? (
+        ) : (stagesLoading || activeStageId) &&
+          activeDeployment === undefined ? (
           <ColumnLoading />
         ) : observabilityApiKey ? (
           <EmptyState
