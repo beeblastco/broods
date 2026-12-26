@@ -1961,7 +1961,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [syncedAt, changes, unchecked]
+                required: [syncedAt, changes, unchecked, heldMcpBundles]
                 properties:
                   syncedAt:
                     type: integer
@@ -1997,6 +1997,14 @@ paths:
                       sync is older than the account keeps its audit records.
                       `broods deploy` stops on either, unless it runs with
                       `--overwrite`.
+                  heldMcpBundles:
+                    type: object
+                    additionalProperties:
+                      type: string
+                    description: >-
+                      The sha256 of the bundle this stage already holds, by MCP
+                      server name. A sync may send that server with `sha256` and
+                      no `bundle`.
         "401":
           description: Missing token, an unknown key, or a project key for another project or stage
         "405":
