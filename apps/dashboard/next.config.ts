@@ -3,6 +3,7 @@ import {
   assetOrigin,
   contentSecurityPolicy,
 } from "./app/lib/contentSecurityPolicy";
+import { MCP_BUNDLE_PACKAGES } from "./app/lib/mcpBundlePackages";
 
 const nextConfig: NextConfig = {
   output: "standalone",
@@ -17,6 +18,13 @@ const nextConfig: NextConfig = {
   crossOrigin: "anonymous",
   // esbuild ships platform binaries: bundling it into /api/mcp/bundle crashes Turbopack.
   serverExternalPackages: ["esbuild"],
+  // esbuild reads these from disk at request time, so the build cannot trace them itself.
+  outputFileTracingIncludes: {
+    "/api/mcp/bundle": [
+      `./node_modules/{${MCP_BUNDLE_PACKAGES.join(",")}}/**/*.{js,cjs,mjs,json}`,
+      "../../node_modules/.bun/@modelcontextprotocol+{core,server}@*/**/*.{js,cjs,mjs,json}",
+    ],
+  },
   // Agent rules live in the root AGENTS.md; otherwise `next dev` writes one here.
   agentRules: false,
   experimental: {

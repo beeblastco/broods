@@ -12,6 +12,7 @@ type StageArgs = { projectId: Id<"projects">; stageId?: Id<"stages"> } | "skip";
 const STAGE_SCOPED_PARAMS = ["trace", "sel"];
 
 export function useStage(): {
+  isLoading: boolean;
   stageId: Id<"stages"> | null;
   stageArgs: StageArgs;
   setStageId: (id: Id<"stages"> | null) => void;
@@ -55,6 +56,7 @@ export function useStage(): {
   );
 
   return {
+    isLoading: projectId !== undefined && stages === undefined,
     stageId: stageId,
     stageArgs: stageQueryArgs(projectId, readsDefault, stageId),
     setStageId: setStageId,

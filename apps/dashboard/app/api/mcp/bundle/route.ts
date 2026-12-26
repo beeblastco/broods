@@ -1,22 +1,53 @@
 // Same esbuild flags as the CLI's deploy bundle. AuthKit's proxy gates this path.
-import type { BuildFailure, Metafile, Plugin } from "esbuild";
-import { build } from "esbuild";
+import { MCP_BUNDLE_PACKAGES } from "@/app/lib/mcpBundlePackages";
+import { currentSession, selfHosted } from "@/app/lib/selfHostSession";
+import { withAuth } from "@workos-inc/authkit-nextjs";
+import type { BuildFailure, Plugin } from "esbuild";
+import { build, stop } from "esbuild";
 import { builtinModules } from "node:module";
 
-const MAX_SOURCE_BYTES = 512 * 1024;
-const ALLOWED_PACKAGES = new Set(["@modelcontextprotocol/server", "zod"]);
+const BUILD_TIMEOUT_MS = 10_000;
+// Running and waiting, over all users.
+const MAX_BUILDS = 5;
+const MAX_SOURCE_BYTES = 32 * 1024;
+// JSON escapes one source byte into six at most.
+const MAX_BODY_BYTES = 6 * MAX_SOURCE_BYTES + 1024;
+const ALLOWED_PACKAGES = new Set(MCP_BUNDLE_PACKAGES);
 const NODE_BUILTINS = new Set(builtinModules);
 const SOURCE_FILE = "mcp-server.ts";
+const SOURCE_NAMESPACE = "source";
+// How esbuild names the submitted source in its metafile and messages.
+const SOURCE_INPUT = `${SOURCE_NAMESPACE}:${SOURCE_FILE}`;
+const TIMED_OUT = new Error("MCP server took too long to build");
+const TOO_LARGE = `sourceCode must be at most ${MAX_SOURCE_BYTES} bytes, deploy a larger server with broods deploy`;
 const IMPORT_RULE = `hosted MCP source may import ${[...ALLOWED_PACKAGES].join(", ")} and node builtins`;
+
+// Users with a build running or waiting. Builds run one at a time, in order.
+const building = new Set<string>();
+let lastBuild: Promise<unknown> = Promise.resolve();
 
 // Default resolution would inline any file the server can read; imports from inside
 // node_modules stay open so allowed packages reach their own deps.
-const importAllowlist: Plugin = {
+const importAllowlist = (sourceCode: string): Plugin => ({
   name: "import-allowlist",
   setup: function (builder): void {
+    builder.onLoad({ filter: /.*/, namespace: SOURCE_NAMESPACE }, () => ({
+      contents: sourceCode,
+      loader: "ts",
+      // No such folder, so a computed path fails at once.
+      resolveDir: "/-".repeat(sourceCode.length / 3),
+    }));
+    // Only packages load from disk.
+    builder.onLoad({ filter: /.*/, namespace: "file" }, (args) =>
+      args.path.includes("/node_modules/")
+        ? null
+        : { contents: "", loader: "empty" },
+    );
     builder.onResolve({ filter: /.*/ }, (args) => {
-      if (args.kind === "entry-point") return null;
-      if (args.importer.includes("node_modules")) return null;
+      if (args.kind === "entry-point") {
+        return { path: args.path, namespace: SOURCE_NAMESPACE };
+      }
+      if (args.namespace !== SOURCE_NAMESPACE) return null;
       const bare = args.path.replace(/^node:/, "");
       // "zod/../../secret" would escape node_modules and inline server files.
       const traverses =
@@ -29,7 +60,10 @@ const importAllowlist: Plugin = {
         (NODE_BUILTINS.has(bare) ||
           ALLOWED_PACKAGES.has(packageRoot(args.path)))
       ) {
-        return null;
+        return builder.resolve(args.path, {
+          kind: args.kind,
+          resolveDir: process.cwd(),
+        });
       }
 
       return {
@@ -41,7 +75,7 @@ const importAllowlist: Plugin = {
       };
     });
   },
-};
+});
 
 export async function POST(request: Request): Promise<Response> {
   const mediaType = request.headers.get("content-type")?.split(";")[0];
@@ -52,10 +86,19 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
+  const session = selfHosted ? await currentSession() : await withAuth();
+  const userId = session?.user?.id;
+  if (!userId) {
+    return Response.json({ error: "Not signed in" }, { status: 401 });
+  }
+
+  const body = await readBody(request);
+  if (body === null) {
+    return Response.json({ error: TOO_LARGE }, { status: 413 });
+  }
   let sourceCode: unknown;
   try {
-    sourceCode = ((await request.json()) as { sourceCode?: unknown })
-      .sourceCode;
+    sourceCode = (JSON.parse(body) as { sourceCode?: unknown }).sourceCode;
   } catch {
     return Response.json({ error: "Body must be JSON" }, { status: 400 });
   }
@@ -66,34 +109,50 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
   if (Buffer.byteLength(sourceCode) > MAX_SOURCE_BYTES) {
+    return Response.json({ error: TOO_LARGE }, { status: 413 });
+  }
+  if (building.has(userId) || building.size >= MAX_BUILDS) {
     return Response.json(
-      { error: `sourceCode must be at most ${MAX_SOURCE_BYTES} bytes` },
-      { status: 413 },
+      { error: "The bundler is busy, try again in a moment" },
+      { status: 429 },
     );
   }
 
-  try {
-    const result = await build({
-      stdin: {
-        contents: sourceCode,
-        resolveDir: process.cwd(),
-        sourcefile: SOURCE_FILE,
-        loader: "ts",
-      },
-      bundle: true,
-      platform: "node",
-      format: "esm",
-      minify: false,
-      write: false,
-      logLevel: "silent",
-      metafile: true,
-      plugins: [importAllowlist],
-    });
-    // esbuild expands a computed import path without calling onResolve.
-    const foreign = foreignInputs(result.metafile);
-    if (foreign.length > 0) {
-      console.warn("mcp bundle refused, inputs outside the allowlist", foreign);
+  building.add(userId);
+  const source = sourceCode;
+  const answer = lastBuild
+    .then(() =>
+      request.signal.aborted
+        ? new Response(null, { status: 499 })
+        : bundle(source),
+    )
+    .finally(() => building.delete(userId));
+  lastBuild = answer.catch(() => undefined);
 
+  return answer;
+}
+
+async function bundle(sourceCode: string): Promise<Response> {
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(timeout.reject, BUILD_TIMEOUT_MS, TIMED_OUT);
+  try {
+    const result = await Promise.race([
+      build({
+        entryPoints: [SOURCE_FILE],
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        minify: false,
+        write: false,
+        logLevel: "silent",
+        metafile: true,
+        plugins: [importAllowlist(sourceCode)],
+      }),
+      timeout.promise,
+    ]);
+    // esbuild records a computed path as an external import with a `*` in it.
+    const { imports } = result.metafile.inputs[SOURCE_INPUT]!;
+    if (imports.some(({ external, path }) => external && path.includes("*"))) {
       return Response.json(
         {
           error: `MCP server failed to build: import paths must be literal, ${IMPORT_RULE}`,
@@ -110,11 +169,16 @@ export async function POST(request: Request): Promise<Response> {
 
     return Response.json({ bundle: result.outputFiles[0]!.text });
   } catch (error) {
+    // The next build starts on a fresh esbuild process.
+    if (!isBuildFailure(error)) await stop();
+    if (error === TIMED_OUT) {
+      return Response.json({ error: TIMED_OUT.message }, { status: 504 });
+    }
     // Messages located outside the submitted source can carry server paths.
     const details = isBuildFailure(error)
       ? error.errors
           .flatMap((entry) =>
-            entry.location?.file === SOURCE_FILE
+            entry.location?.file === SOURCE_INPUT
               ? [
                   `${entry.location.line}:${entry.location.column} ${entry.text}`,
                 ]
@@ -131,24 +195,21 @@ export async function POST(request: Request): Promise<Response> {
       },
       { status: 422 },
     );
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-function foreignInputs(metafile: Metafile): string[] {
-  const foreign = Object.keys(metafile.inputs).filter(
-    (input) =>
-      input !== SOURCE_FILE && !input.split("/").includes("node_modules"),
-  );
-  for (const record of metafile.inputs[SOURCE_FILE]?.imports ?? []) {
-    const allowed = record.external
-      ? !record.path.includes("*")
-      : ALLOWED_PACKAGES.has(
-          packageRoot(record.path.split("node_modules/").pop()!),
-        );
-    if (!allowed) foreign.push(record.path);
+async function readBody(request: Request): Promise<string | null> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of request.body ?? []) {
+    size += chunk.byteLength;
+    if (size > MAX_BODY_BYTES) return null;
+    chunks.push(chunk);
   }
 
-  return foreign;
+  return Buffer.concat(chunks).toString();
 }
 
 function isBuildFailure(error: unknown): error is BuildFailure {

@@ -57,7 +57,7 @@ function DetailsFixture({
         locked={locked}
         projectId={undefined}
         stageId={undefined}
-        activeDeployment={undefined}
+        activeDeployment={null}
         editName={editName}
         setEditName={setEditName}
         onSaveName={noop}
