@@ -13,6 +13,7 @@ import {
 import type { HarnessCheckpoint } from "../src/harness/harness-checkpoint.ts";
 import { sandboxNeighbours } from "../src/harness/sandbox/live-status.ts";
 import { SandboxGoneError } from "../src/harness/sandbox/utils.ts";
+import type { StoredHarnessSession } from "../src/harness/session.ts";
 
 const RESUME_STATE = {
   type: "resume-session",
@@ -34,12 +35,14 @@ describe("openAiSdkHarnessSession", () => {
 
     const opened = await openAiSdkHarnessSession({
       abortSignal: abortController.signal,
+      machine: "workdir:machine",
       agent: { createSession: createSession } as never,
       sandbox: { resumeSession: resumeSandbox } as never,
       stored: {
         harnessType: "codex",
         sessionId: "native-session",
         checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
       },
       type: "codex",
     });
@@ -64,12 +67,14 @@ describe("openAiSdkHarnessSession", () => {
 
     await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
       agent: { createSession: createSession } as never,
       sandbox: { resumeSession: async () => ({}) } as never,
       stored: {
         harnessType: "opencode",
         sessionId: "native-session",
         resumeState: RESUME_STATE,
+        machine: "workdir:machine",
       },
       type: "opencode",
     });
@@ -79,11 +84,39 @@ describe("openAiSdkHarnessSession", () => {
     );
   });
 
+  // A core without this field ran the session on a machine under another key.
+  it("starts fresh from a row that names no machine, though this turn's machine is there", async () => {
+    const createSession = mock(async () => ({ sessionId: "fresh" }));
+    const resumeSandbox = mock(async () => ({}));
+
+    await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: {
+        createSession: async () => ({}),
+        resumeSession: resumeSandbox,
+      } as never,
+      stored: {
+        harnessType: "codex",
+        sessionId: "native-session",
+        checkpoint: CHECKPOINT,
+      },
+      type: "codex",
+    });
+
+    expect(resumeSandbox).not.toHaveBeenCalled();
+    expect(createSession).not.toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: expect.anything() }),
+    );
+  });
+
   it("starts fresh from a row an older adapter version saved", async () => {
     const createSession = mock(async () => ({ sessionId: "fresh" }));
 
     await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
       agent: { createSession: createSession } as never,
       sandbox: { createSession: async () => ({}) } as never,
       stored: {
@@ -106,6 +139,7 @@ describe("openAiSdkHarnessSession", () => {
 
     const opened = await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
       agent: { createSession: createSession } as never,
       sandbox: {
         createSession: createSandbox,
@@ -117,6 +151,7 @@ describe("openAiSdkHarnessSession", () => {
         harnessType: "pi",
         sessionId: "pi-session",
         checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
       },
       type: "pi",
     });
@@ -142,6 +177,7 @@ describe("openAiSdkHarnessSession", () => {
 
     const opened = await openAiSdkHarnessSession({
       abortSignal: abortController.signal,
+      machine: "workdir:machine",
       agent: { createSession: createSession } as never,
       sandbox: {
         createSession: createSandbox,
@@ -153,6 +189,7 @@ describe("openAiSdkHarnessSession", () => {
         harnessType: "codex",
         sessionId: "native-session",
         checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
       },
       type: "codex",
     });
@@ -168,6 +205,80 @@ describe("openAiSdkHarnessSession", () => {
     expect(createSandbox).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["codex", "claude-code", "opencode", "pi"] as const)(
+    "%s goes on after its agent moves to another sandbox config and back",
+    async (type): Promise<void> => {
+      const v2 = type !== "opencode";
+      // Each machine knows the sessions that ran on it, and no other.
+      const machines = new Map<string, Set<string>>();
+      let stored: StoredHarnessSession | null = null;
+      const turn = async (machine: string): Promise<string> => {
+        const open = async () => ({ id: machine, stop: async () => {} });
+        const opened = await openAiSdkHarnessSession({
+          abortSignal: new AbortController().signal,
+          agent: {
+            createSession: async (start: {
+              sessionId: string;
+              resumeFrom?: object;
+            }) => {
+              const known = machines.get(machine)!;
+              if (start.resumeFrom && type !== "pi")
+                if (!known.has(start.sessionId))
+                  throw new Error("no rollout found for thread id");
+              known.add(start.sessionId);
+
+              return {
+                sessionId: start.sessionId,
+                ...(v2 ? { runId: "run-1" } : {}),
+                stop: async () => RESUME_STATE,
+              };
+            },
+          } as never,
+          machine: machine,
+          sandbox: {
+            createSession: async () => {
+              if (!machines.has(machine)) machines.set(machine, new Set());
+
+              return await open();
+            },
+            resumeSession: async () => {
+              if (!machines.has(machine)) throw new SandboxGoneError("none");
+
+              return await open();
+            },
+          } as never,
+          stored: stored,
+          type: type,
+        });
+        await parkAiSdkHarnessSession({
+          ...opened,
+          agent: { exportCheckpoint: async () => CHECKPOINT.state } as never,
+          broodsSession: {
+            saveHarnessSession: async (state: StoredHarnessSession) => {
+              stored = state;
+            },
+          } as never,
+          machine: machine,
+          reservationKey: "conversation",
+          settled: true,
+          successful: true,
+          type: type,
+        });
+
+        return opened.nativeSession.sessionId;
+      };
+
+      const first = await turn("a");
+      expect(await turn("a")).toBe(first);
+      const moved = await turn("b");
+      const back = await turn("a");
+      // Pi's history is in its checkpoint and moves along; the others start again.
+      if (type === "pi") expect([moved, back]).toEqual([first, first]);
+      else expect(new Set([first, moved, back]).size).toBe(3);
+      expect(await turn("a")).toBe(back);
+    },
+  );
+
   it("stops the resumed machine when the native session fails to resume on it", async () => {
     const machine = { stop: mock(async (): Promise<void> => {}) };
     const createSandbox = mock(async () => machine);
@@ -175,6 +286,7 @@ describe("openAiSdkHarnessSession", () => {
     await expect(
       openAiSdkHarnessSession({
         abortSignal: new AbortController().signal,
+        machine: "workdir:machine",
         agent: {
           createSession: async (): Promise<never> => {
             throw new Error("resume state rejected");
@@ -188,6 +300,7 @@ describe("openAiSdkHarnessSession", () => {
           harnessType: "codex",
           sessionId: "native-session",
           checkpoint: CHECKPOINT,
+          machine: "workdir:machine",
         },
         type: "codex",
       }),
@@ -202,6 +315,7 @@ describe("openAiSdkHarnessSession", () => {
     await expect(
       openAiSdkHarnessSession({
         abortSignal: new AbortController().signal,
+        machine: "workdir:machine",
         agent: {
           createSession: async (): Promise<never> => {
             throw new Error("bootstrap failed");
@@ -220,6 +334,7 @@ describe("openAiSdkHarnessSession", () => {
     await expect(
       openAiSdkHarnessSession({
         abortSignal: new AbortController().signal,
+        machine: "workdir:machine",
         agent: { createSession: createSession } as never,
         sandbox: {} as never,
         stored: {
@@ -288,6 +403,7 @@ describe("prepareHarnessTurn", () => {
     await turn.dispose();
 
     expect(calls).toEqual(["flush", "steering", "load", "createAgent"]);
+    expect(turn.machine).toBe("lambda:machine-key");
   });
 
   it("stops its own lease monitor and destroys the session and its machine", async () => {
@@ -530,6 +646,7 @@ describe("parkAiSdkHarnessSession", () => {
           openApprovals: [],
           settled: true,
           sandboxSession: machine as never,
+          machine: "workdir:machine",
           reservationKey: "acct:a:agent:b:sandbox",
           ...turn,
         }),
@@ -549,6 +666,7 @@ describe("parkAiSdkHarnessSession", () => {
       sessionId: "native-session",
       resumeState: RESUME_STATE,
       reservationKey: "acct:a:agent:b:sandbox",
+      machine: "workdir:machine",
     });
   });
 
@@ -625,6 +743,7 @@ describe("parkAiSdkHarnessSession on harness-v2", () => {
         broodsSession: { saveHarnessSession: save } as never,
         nativeSession: { runId: "run-1", sessionId: "native-session" } as never,
         openApprovals: CHECKPOINT.openApprovals,
+        machine: "workdir:machine",
         reservationKey: "acct:a:agent:b:sandbox",
         sandboxSession: { stop: stop } as never,
         settled: settled,
@@ -639,6 +758,7 @@ describe("parkAiSdkHarnessSession on harness-v2", () => {
           sessionId: "native-session",
           checkpoint: CHECKPOINT,
           reservationKey: "acct:a:agent:b:sandbox",
+          machine: "workdir:machine",
         });
       } else {
         await expect(parked).rejects.toThrow("did not end in time");

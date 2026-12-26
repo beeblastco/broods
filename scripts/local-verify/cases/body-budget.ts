@@ -3,8 +3,8 @@ import type { BroodsAccount } from "../../../packages/broods/src/account.ts";
 import { assertStep, type VerifyContext } from "../harness.ts";
 
 const MIB = 1024 * 1024;
-// Core takes 10 MiB a request and holds 128 MiB of bodies: twelve stalled ones leave 8 MiB.
-const MAX_STALLED_UPLOADS = 16;
+// Core takes 10 MiB a request and holds 32 MiB of bodies without a login: three leave 2 MiB.
+const MAX_STALLED_UPLOADS = 6;
 const UPLOAD_BYTES = 10 * MIB;
 const PROBE_BYTES = 9 * MIB;
 const SETTLE_MS = 15_000;
@@ -17,10 +17,13 @@ export async function bodyBudget(context: VerifyContext): Promise<void> {
   const url = new URL(
     context.client.accountWebhookUrl(account.accountId, "whatsapp"),
   );
-  const post = (bytes: number): Promise<Response> =>
+  const post = (bytes: number, token?: string): Promise<Response> =>
     fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: "x".repeat(bytes),
       signal: AbortSignal.timeout(SETTLE_MS),
     });
@@ -58,6 +61,18 @@ export async function bodyBudget(context: VerifyContext): Promise<void> {
       "a small body still gets through",
       !overBudget(small),
       await answerOf(small),
+    );
+    const madeUp = await post(PROBE_BYTES, "bask_made-up");
+    assertStep(
+      "a large body with a made-up key is refused too",
+      overBudget(madeUp),
+      await answerOf(madeUp),
+    );
+    const signedIn = await post(PROBE_BYTES, context.accountSecret);
+    assertStep(
+      "a large body with a real key still gets through",
+      !overBudget(signedIn),
+      await answerOf(signedIn),
     );
   } finally {
     for (const socket of stalled) socket.destroy();

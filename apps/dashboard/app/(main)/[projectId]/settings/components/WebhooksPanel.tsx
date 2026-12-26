@@ -87,7 +87,7 @@ const SORT_KEY: Record<Column, (webhook: WebhookRow) => SortKey> = {
 
 interface Props {
   projectId: Id<"projects">;
-  stageId: Id<"stages"> | null;
+  stageId: Id<"stages"> | null | undefined;
 }
 
 export function WebhooksPanel({
@@ -189,7 +189,7 @@ export function WebhooksPanel({
     }
   }
 
-  if (agents === undefined && stageId) {
+  if (agents === undefined && stageId !== null) {
     return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
 

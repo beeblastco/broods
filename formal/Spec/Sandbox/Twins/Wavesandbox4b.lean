@@ -69,7 +69,7 @@ private def releaseTarget (provider : String) (request key : Json) : Prog Json :
 
 private def releaseWith (provider : String) (cfg request : Json) (kill : Json → Prog Unit) :
     Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return nothing
   let externalId ← releaseTarget provider request key
   if !truthy externalId then return nothing
@@ -80,7 +80,7 @@ private def releaseWith (provider : String) (cfg request : Json) (kill : Json �
 private def e2bRelease (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return nothing
   let externalId ← releaseTarget "e2b" request key
   if !truthy externalId then return nothing
@@ -94,7 +94,7 @@ private def e2bRelease (call : Json) : Prog Json := do
 private def e2bSnapshot (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   let externalId ← if truthy key then Prog.effect "getSandboxExternalId" [jsStr "e2b", key]
     else pure .null
   if !truthy externalId then
@@ -112,7 +112,7 @@ private def workDir (cfg : Json) (namespace_ : Json) : Prog String := do
   let root ← Prog.effect "configString" [field (field cfg "options") "workspaceRoot"]
   let chosen := if nullish root then jsStr "/mnt/workspaces" else root
   let stripped ← Prog.effect "stripTrailingSlashes" [chosen]
-  return str stripped ++ "/" ++ str namespace_
+  return str stripped ++ "/" ++ str (← Prog.effect "keyNamespace" [namespace_])
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg : Json) (dir : String) : Prog Unit := do
@@ -135,7 +135,7 @@ private def notPersistent : String :=
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def persistent (cfg request : Json) : Prog Bool := do
   if field cfg "persistent" != toJson true then return false
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   return truthy key
 
 private def workdirResume (call : Json) : Prog Json := do
@@ -282,7 +282,7 @@ private def driverResume (call : Json) : Prog Json := do
 
 private def workerInstanceInfo (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config call]
   let id ← if truthy key then Prog.effect "getSandboxExternalId" [jsStr "worker", key]
     else pure .null
   if !truthy id then return .null
@@ -307,7 +307,7 @@ private def workerRelease (call : Json) : Prog Json := do
   let cfg := config call
   Prog.drain (fun _ args => workerDrop args) 8
   let _ ← Prog.effect "releasePlatformSandbox"
-    [jsStr "worker", accountOf cfg, Twin.callArg call 0, Json.mkObj [("$fn", jsStr "")]]
+    [jsStr "worker", cfg, Twin.callArg call 0, Json.mkObj [("$fn", jsStr "")]]
   return nothing
 
 private def fnRef : Json := Json.mkObj [("$fn", jsStr "")]
@@ -457,7 +457,7 @@ private def workerRun (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
   let startedAt ← Prog.effect "Date.now"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   let reserved ←
     if field cfg "persistent" == toJson true && !undef key then
       Prog.effect "reservePlatformSandbox" [jsStr "worker", accountOf cfg, key]
@@ -494,7 +494,7 @@ private def e2bAcquire (cfg request : Json) : Prog Json := do
     let _ ← Prog.effect "assertSnapshotBootable" [plane, snapshot]
     let options ← Prog.effect "e2bCreateOptions" [cfg, toJson false]
     return ← Prog.effect "Sandbox.create" [options]
-  let ns ← Prog.effect "sandboxReservationKey" [request]
+  let ns ← Prog.effect "sandboxReservationKey" [request, cfg]
   let externalId ← Prog.effect "getSandboxExternalId" [jsStr "e2b", ns]
   let connected ←
     if truthy externalId then

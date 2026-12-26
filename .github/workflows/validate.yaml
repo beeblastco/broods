@@ -9,7 +9,7 @@ permissions: {}
 
 env:
   # The isolate runner's native addon, pinned like apps/core/Dockerfile and ci.yaml.
-  ISOLATED_VM_VERSION: 7.0.0
+  ISOLATED_VM_VERSION: 7.0.3
 
 jobs:
   check:
