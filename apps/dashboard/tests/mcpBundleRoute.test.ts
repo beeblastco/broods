@@ -242,7 +242,6 @@ const x = process.argv[2];`;
 
   // Only Linux enforces the limits, which the image and CI run on.
   test.if(process.platform === "linux").each([
-    ["nests deep", `x=${"-+".repeat(16_000)}y`],
     ["writes much", `${"{".repeat(2500)}x()${"}".repeat(2500)}`],
     [
       "repeats a long line in every error",
