@@ -73,6 +73,7 @@ jobs:
           fi
 
       - name: Build and push image
+        # No layer cache: node_modules takes longer to unpack and upload than to install.
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -92,8 +93,6 @@ jobs:
             NEXT_PUBLIC_POSTHOG_HOST=${{ vars.NEXT_PUBLIC_POSTHOG_HOST }}
             NEXT_PUBLIC_POSTHOG_UI_HOST=${{ vars.NEXT_PUBLIC_POSTHOG_UI_HOST }}
             DASHBOARD_ASSET_ORIGIN=${{ vars.DASHBOARD_ASSET_ORIGIN }}
-          cache-from: type=gha,scope=broods-dashboard
-          cache-to: type=gha,mode=max,scope=broods-dashboard
 
   rollout:
     needs: build
