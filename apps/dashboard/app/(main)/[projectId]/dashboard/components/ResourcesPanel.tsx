@@ -66,11 +66,11 @@ const PERIODS: ReadonlyArray<{ id: Period; label: string }> = [
 
 // Each region's box on the grid, its width over height, and how many pixels one unit of height is.
 const REGIONS: Record<Resource, RegionLayout> = {
-  sandbox: { className: "col-span-7 h-72", aspect: 2.2, unitPx: 230 },
-  mcp: { className: "col-span-5 h-72", aspect: 1.55, unitPx: 230 },
-  storage: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
-  egress: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
-  ingress: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
+  sandbox: { className: "h-72 md:col-span-7", aspect: 2.2, unitPx: 230 },
+  mcp: { className: "h-72 md:col-span-5", aspect: 1.55, unitPx: 230 },
+  storage: { className: "h-52 md:col-span-4", aspect: 1.95, unitPx: 150 },
+  egress: { className: "h-52 md:col-span-4", aspect: 1.95, unitPx: 150 },
+  ingress: { className: "h-52 md:col-span-4", aspect: 1.95, unitPx: 150 },
 };
 
 type Period = "month" | "7d" | "1d" | "day";
@@ -316,7 +316,7 @@ export function ResourcesView({
             onBack={(): void => onPins({ service: null })}
           />
         ) : (
-          <div className="grid grid-cols-12 gap-3">
+          <div className="grid gap-3 md:grid-cols-12">
             {RESOURCES.map((info) => (
               <Region
                 key={info.id}

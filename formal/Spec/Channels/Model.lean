@@ -305,12 +305,12 @@ def connectionType (s : String) : Bool := s == "chatgpt"
 def identifyAllowed (stamps : List Nat) (now window limit : Nat) : Bool :=
   (stamps.filter (fun stamp => stamp + window > now)).length < limit
 
-/-- config.ts plane names are case-preserving ASCII alphanumeric/hyphen, unique as strings. -/
+/-- config.ts plane names are ASCII alphanumeric/hyphen, unique in the upper case that names the key. -/
 def planeNameValid (s : String) : Bool :=
   !s.isEmpty && s.toList.all (fun c => c.isAlphanum && c.toNat < 128 || c == '-')
 
 def planeNamesValid (names : List String) : Bool :=
-  !names.isEmpty && names.all planeNameValid && names.eraseDups.length == names.length
+  !names.isEmpty && names.all planeNameValid && (names.map String.toUpper).eraseDups.length == names.length
 
 /-- socket resume host permits one ASCII label on the literal discord.gg suffix. -/
 def resumeLabelValid (s : String) : Bool :=

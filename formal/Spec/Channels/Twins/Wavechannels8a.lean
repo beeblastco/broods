@@ -91,7 +91,9 @@ private def telegramResponse (method : String) (response : Json) (timer : Json) 
     Prog.throwError "Error" s!"Telegram {method} answered a redirect ({status}); refusing to follow it with the bot token"
   let parsed ← Prog.attempt "response.json"
   let _ ← Prog.effect "clearTimeout" [timer]
-  let result ← settled parsed
+  let result := match parsed with
+    | .ok value => value
+    | _ => Json.mkObj []
   if !responseOk response || member result "ok" != .bool true then
     let description := textOf (undefinedOr (member result "description") (.str "unknown error"))
     Prog.throwError "Error" s!"Telegram {method} failed ({status}): {description}"

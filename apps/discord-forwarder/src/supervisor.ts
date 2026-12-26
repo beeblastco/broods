@@ -121,7 +121,14 @@ export class Forwarder {
       : null;
     // Read after the await: `reconcile` may have replaced the targets while Discord answered.
     const targets = this.managed.get(botToken)?.targets;
-    if (!targets?.length) return;
+    if (!targets?.length) {
+      logWarn("Discord message dropped, its connection closed first", {
+        messageId: data.id,
+        tokenHint: tokenHint(botToken),
+      });
+
+      return;
+    }
 
     await forwardMessageCreate(data, thread, botToken, targets);
   }

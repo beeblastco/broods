@@ -181,7 +181,7 @@ function requestPinned(parsed, pinned, init, state) {
       },
     );
     request.on("timeout", () => {
-      request.destroy(new Error("timed out"));
+      request.destroy(new DOMException("timed out", "TimeoutError"));
     });
     request.on("error", reject);
     try {

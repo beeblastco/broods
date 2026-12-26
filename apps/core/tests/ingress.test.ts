@@ -1049,6 +1049,7 @@ describe("channel senders", (): void => {
     senders = [];
     setStorageForTests({
       agents: { getById: async (): Promise<AgentRecord> => agentRecord({}) },
+      agentDeployments: { getByAgentId: async (): Promise<null> => null },
     } as never);
     runtime.query = (async (name: string): Promise<[] | null> =>
       name === "listPendingAsyncToolResults" ? [] : null) as never;

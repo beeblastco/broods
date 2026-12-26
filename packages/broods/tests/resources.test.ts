@@ -67,6 +67,16 @@ test("compileProject maps workspace resources and env refs to the SaaS manifest 
   });
 });
 
+test("compileProject names the project file that failed to load", async (): Promise<void> => {
+  const cwd = await fixtureProject(
+    'export const support = JSON.parse("not json");',
+  );
+
+  await expect(compileProject({ cwd: cwd, command: "dev" })).rejects.toThrow(
+    /^broods\/\S+\.ts failed to load: /,
+  );
+});
+
 test("compileProject says how to scaffold a missing broods/ folder", async (): Promise<void> => {
   const cwd = await mkdtemp(join(tmpdir(), "broods-no-project-"));
   tempDirs.push(cwd);

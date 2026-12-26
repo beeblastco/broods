@@ -10,6 +10,7 @@ import {
   describe,
   expect,
   it,
+  mock,
   spyOn,
 } from "bun:test";
 import type { McpRecord } from "../src/shared/domain/mcp.ts";
@@ -25,6 +26,22 @@ import {
   type HostedMcpBatchResult,
   type HostedMcpResponse,
 } from "../src/harness/mcp/hosted.ts";
+import * as sandboxModule from "../src/harness/mcp/sandbox.ts";
+
+// The namespace of the VM each sandbox listing reached.
+const reachedVms: string[] = [];
+let vmListing: (vm: string) => { tools: [] };
+await mock.module("../src/harness/mcp/sandbox.ts", () => ({
+  ...sandboxModule,
+  sandboxMcpRequest: async (
+    target: sandboxModule.SandboxMcpTarget,
+  ): Promise<{ tools: [] }> => {
+    const { namespace: vm = "" } = target.reservation;
+    reachedVms.push(vm);
+
+    return vmListing(vm);
+  },
+}));
 
 const URL = "http://mcp-hosted.internal/mcp";
 
@@ -549,30 +566,7 @@ describe("hosted MCP tool listing", () => {
   });
 
   it("caches a hosted listing per agent, so one agent never reads another agent's child", async () => {
-    const sent = stubBatches((request) => {
-      const message: { id?: number; method: string } = JSON.parse(
-        request.body ?? "{}",
-      );
-      if (message.id === undefined)
-        return { status: 202, headers: {}, body: "" };
-      const result =
-        message.method === "server/discover"
-          ? { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } }
-          : { tools: [{ name: "query", inputSchema: { type: "object" } }] };
-
-      return ok(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: message.id,
-          result: {
-            resultType: "complete",
-            ttlMs: 60_000,
-            cacheScope: "private",
-            ...result,
-          },
-        }),
-      );
-    });
+    const sent = stubBatches(listingAnswer);
     const connection = { record: hostedRecord(), headers: {} };
 
     await listMcpTools({ ...connection, agentId: "agent_1" });
@@ -587,6 +581,117 @@ describe("hosted MCP tool listing", () => {
         )
         .map((batch) => batch.tenantId),
     ).toEqual(["acct_test:agent_1", "acct_test:agent_2"]);
+  });
+
+  it("remembers a slow listing failure for as long as it took, and retries a quick one at once", async () => {
+    let lists = 0;
+    let now = Date.now();
+    let took = 10;
+    const clock = spyOn(Date, "now").mockImplementation((): number => now);
+    stubBatches((): never => {
+      lists += 1;
+      now += took;
+      throw new Error("the server never answered");
+    });
+    const connection = {
+      record: hostedRecord(),
+      headers: {},
+      agentId: "agent_1",
+    };
+    const failingList = async (): Promise<number> => {
+      const before = lists;
+      await expect(listMcpTools(connection)).rejects.toThrow();
+
+      return lists - before;
+    };
+    try {
+      expect(await failingList()).toBeGreaterThan(0);
+      expect(await failingList()).toBeGreaterThan(0);
+
+      took = 20_000;
+      const slowRequests = await failingList();
+      expect(slowRequests).toBeGreaterThan(0);
+      expect(await failingList()).toBe(0);
+      now += slowRequests * took;
+      expect(await failingList()).toBeGreaterThan(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("does not let one VM's slow failure answer for another VM", async () => {
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation((): number => now);
+    vmListing = (vm): { tools: [] } => {
+      if (vm === "healthy") return { tools: [] };
+      now += 20_000;
+      throw new Error("the VM never got ready");
+    };
+    const list = async (vm: string): Promise<unknown> =>
+      await listMcpTools({
+        record: { ...hostedRecord(), transport: "machine", command: ["x"] },
+        headers: {},
+        sandbox: {
+          config: { provider: "lambda", persistent: true },
+          reservation: { namespace: vm },
+          command: ["x"],
+        },
+      });
+    try {
+      await expect(list("cold")).rejects.toThrow("never got ready");
+      expect(await list("healthy")).toEqual([]);
+      expect(reachedVms).toEqual(["cold", "healthy"]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("does not keep a newer slow failure alive when an older listing succeeds late", async () => {
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation((): number => now);
+    const held: PromiseWithResolvers<void>[] = [];
+    let holding = true;
+    setHostedMcpSendBatchForTests(async (_batch, requests) => {
+      if (
+        holding &&
+        requests.some((r) => r.mcpRequest.body?.includes("tools/list"))
+      ) {
+        const gate = Promise.withResolvers<void>();
+        held.push(gate);
+        await gate.promise;
+      }
+
+      return {
+        outcomes: new Map(
+          requests.map((r) => [r.id, listingAnswer(r.mcpRequest)]),
+        ),
+        cpuUsec: undefined,
+      };
+    });
+    const list = async (): Promise<number> =>
+      (await listMcpTools({ record: hostedRecord(), headers: {} })).length;
+    const inFlight = async (count: number): Promise<void> => {
+      while (held.length < count) await Bun.sleep(1);
+    };
+    try {
+      const older = list();
+      await inFlight(1);
+      now += 6 * 60_000;
+      const newer = list();
+      await inFlight(2);
+      now += 20_000;
+      held[1]!.reject(new Error("the server never answered"));
+      await expect(newer).rejects.toThrow();
+      held[0]!.resolve();
+      expect(await older).toBe(1);
+
+      // Past the failure's 20 s, inside the minute the older listing asked for.
+      holding = false;
+      now += 30_000;
+      expect(await list()).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("refuses a server on a 2025-era revision without falling back to initialize", async () => {
@@ -853,6 +958,33 @@ function ok(body: string): HostedMcpResponse {
     headers: { "content-type": "application/json" },
     body: body,
   };
+}
+
+// A server with one tool, `query`, that asks for its listing to be kept a minute.
+function listingAnswer(
+  request: HostedMcpBatchRequest["mcpRequest"],
+): HostedMcpResponse {
+  const message: { id?: number; method: string } = JSON.parse(
+    request.body ?? "{}",
+  );
+  if (message.id === undefined) return { status: 202, headers: {}, body: "" };
+  const result =
+    message.method === "server/discover"
+      ? { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } }
+      : { tools: [{ name: "query", inputSchema: { type: "object" } }] };
+
+  return ok(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        resultType: "complete",
+        ttlMs: 60_000,
+        cacheScope: "private",
+        ...result,
+      },
+    }),
+  );
 }
 
 function hostedRecord(): McpRecord {

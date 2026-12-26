@@ -101,7 +101,7 @@ private def sendError (socket : Json) (message : String) : Prog Unit :=
   sendFrame socket [("type", str "error"), ("error", str message)]
 
 /-- The part of `runCoreStream` after the run is registered, up to its `catch`. -/
-private def startRun (socket : Json) (body : Json) (active scope : Json)
+private def startRun (socket : Json) (body : Json) (active scope limits : Json)
     (getNats : Prog Json) : Prog Unit := do
   let connection ← getNats
   let snapshot ← Prog.effect "conversationReplaySnapshot"
@@ -147,7 +147,8 @@ private def startRun (socket : Json) (body : Json) (active scope : Json)
     (fun label _ => if label == "isReplay" then pure () else Prog.unsupported s!"callback {label}") 4096
   let _ ← Prog.effect "followExecution"
     [socket, liveSignal, Json.mkObj
-      ([("connection", connection),
+      ([("backpressureBytes", field limits "backpressureBytes"),
+        ("connection", connection),
         ("scope", orElse nats scope),
         ("eventId", eventId),
         ("eventKey", eventKey),
@@ -189,7 +190,7 @@ private def runCoreStream (call : Json) : Prog Json := do
     let scope := Json.mkObj
       [("accountId", field (field socket "data") "accountId"), ("agentId", agentId),
        ("conversationKey", conversationKey)]
-    let run := startRun socket body active scope (Prog.effect "getNatsConnection")
+    let run := startRun socket body active scope (Twin.callArg call 2) (Prog.effect "getNatsConnection")
     Prog.catchFail run fun error =>
       if isUnsupported error then .fail error
       else if !Twin.abortedRead call 0 then do

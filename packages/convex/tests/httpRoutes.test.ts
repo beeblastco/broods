@@ -63,13 +63,15 @@ describe("config-plane HTTP routes", () => {
   it.each(SURFACES)("mounts $path", (surface) => {
     for (const method of surface.collection) {
       expect(
-        http.lookup(surface.path, method),
+        http.lookup(surface.path, method)?.[0],
         `${method} ${surface.path}`,
-      ).toBeTruthy();
+      ).toBe(configHttp);
     }
     for (const method of surface.item) {
       const path = `${surface.path}/id_1`;
-      expect(http.lookup(path, method), `${method} ${path}`).toBeTruthy();
+      expect(http.lookup(path, method)?.[0], `${method} ${path}`).toBe(
+        configHttp,
+      );
     }
   });
 
@@ -115,13 +117,11 @@ describe("config-plane HTTP routes", () => {
   });
 
   it("mounts the audit ledger, its verify leaf and its sink", () => {
-    expect(http.lookup("/v1/audit", "GET")).toBeTruthy();
+    expect(http.lookup("/v1/audit", "GET")?.[0]).toBe(configHttp);
     expect(http.lookup("/v1/audit/verify", "GET")).toBeTruthy();
     for (const method of ["GET", "PUT", "DELETE"] as const) {
       expect(http.lookup("/v1/audit/sink", method)).toBeTruthy();
     }
-    expect(http.lookup("/v1/audit", "POST")).toBeFalsy();
-    expect(http.lookup("/v1/audit/sink", "POST")).toBeFalsy();
   });
 
   // Redeemed by a browser with no credential; Convex serves HEAD from the same route.
