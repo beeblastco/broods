@@ -15,7 +15,7 @@ import {
   resolveRequestId,
   withRequestId,
 } from "@broods/convex/model/requestId";
-import { logError, logInfo } from "./shared/log.ts";
+import { logError, logInfo, logWarn } from "./shared/log.ts";
 import {
   flushObservabilityNats,
   getSharedNatsConn,
@@ -31,8 +31,12 @@ import {
 } from "./shared/readiness.ts";
 
 const DEFAULT_REQUEST_BUDGET_MS = 10 * 60 * 1000;
-// Bodies held across every in-flight request: past it a burst of large posts would OOM the pod.
-const BUFFERED_BODY_BUDGET_BYTES = 128 * 1024 * 1024;
+// Bodies held across every in-flight request: past 128 MiB a burst of large posts would OOM the
+// pod. Anyone can fill the anonymous part, so signed-in callers have their own.
+const BODY_BUDGET_BYTES = {
+  anonymous: 32 * 1024 * 1024,
+  signedIn: 96 * 1024 * 1024,
+};
 // Never refused for the budget: a few stalled uploads must not turn away every small request.
 const SMALL_BODY_BYTES = 64 * 1024;
 const BODY_READ_DEADLINE_MS = 60_000;
@@ -46,9 +50,12 @@ const ACCOUNT_RESOURCE_PATTERNS: RegExp[] = [
   /^\/v1\/mcp-service\/rpc$/,
 ];
 
-let bufferedBodyBytes = 0;
+const heldBodyBytes = { anonymous: 0, signedIn: 0 };
 
-type BufferedBody = { text: string; bytes: number } | { refused: 408 | 503 };
+type BodyBudget = keyof typeof BODY_BUDGET_BYTES;
+type BufferedBody =
+  | { text: string; bytes: number; budget: BodyBudget }
+  | { refused: 408 | 503 };
 
 // Injected, not imported: a static harness import drags the whole runtime into this file.
 export interface CoreRouteHandlers {
@@ -58,6 +65,8 @@ export interface CoreRouteHandlers {
     request: CoreRequest,
     ctx: RequestContext,
   ) => Promise<Response>;
+  /** Looks the credential up, so a made-up token is not signed in. The body is still empty. */
+  isSignedIn: (request: CoreRequest) => Promise<boolean>;
   readiness: () => Promise<Checks>;
   routesToMedia: (method: string, pathname: string) => boolean;
 }
@@ -82,7 +91,9 @@ export function createRoute(
     }
 
     const requestId = resolveRequestId(request.headers.get("x-request-id"));
-    const body = await readBody(request);
+    const body = await readBody(request, () =>
+      handlers.isSignedIn(toCoreRequest(request, url, socketAddress, "")),
+    );
     if ("refused" in body) {
       return withRequestId(
         body.refused === 503
@@ -123,7 +134,7 @@ export function createRoute(
         requestId,
       );
     } finally {
-      bufferedBodyBytes -= body.bytes;
+      heldBodyBytes[body.budget] -= body.bytes;
     }
   };
 }
@@ -181,14 +192,21 @@ export function toCoreRequest(
 }
 
 // Counts bytes as they arrive, so a declared length that never shows up holds nothing.
-async function readBody(request: Request): Promise<BufferedBody> {
-  if (!request.body) return { text: "", bytes: 0 };
+async function readBody(
+  request: Request,
+  isSignedIn: () => Promise<boolean>,
+): Promise<BufferedBody> {
+  let budget: BodyBudget = "anonymous";
+  if (!request.body) return { text: "", bytes: 0, budget: budget };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let bytes = 0;
+  let checked = false;
   let refused: 408 | 503 | undefined;
+  const late = Promise.withResolvers<false>();
   const deadline = setTimeout((): void => {
     refused = 408;
+    late.resolve(false);
     void reader.cancel();
   }, BODY_READ_DEADLINE_MS);
   try {
@@ -196,18 +214,21 @@ async function readBody(request: Request): Promise<BufferedBody> {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      bufferedBodyBytes += value.byteLength;
-      if (
-        bytes > SMALL_BODY_BYTES &&
-        bufferedBodyBytes > BUFFERED_BODY_BUDGET_BYTES
-      ) {
-        refused = 503;
-      } else {
-        chunks.push(value);
+      heldBodyBytes[budget] += value.byteLength;
+      chunks.push(value);
+      if (bytes <= SMALL_BODY_BYTES) continue;
+      if (!checked && request.headers.has("authorization")) {
+        checked = true;
+        if (await Promise.race([signedInOrFalse(isSignedIn), late.promise])) {
+          heldBodyBytes.anonymous -= bytes;
+          heldBodyBytes.signedIn += bytes;
+          budget = "signedIn";
+        }
       }
+      if (heldBodyBytes[budget] > BODY_BUDGET_BYTES[budget]) refused ??= 503;
     }
   } catch (err) {
-    bufferedBodyBytes -= bytes;
+    heldBodyBytes[budget] -= bytes;
     throw err;
   } finally {
     clearTimeout(deadline);
@@ -216,12 +237,27 @@ async function readBody(request: Request): Promise<BufferedBody> {
     return {
       text: new TextDecoder().decode(Buffer.concat(chunks)),
       bytes: bytes,
+      budget: budget,
     };
   }
-  bufferedBodyBytes -= bytes;
+  heldBodyBytes[budget] -= bytes;
   void reader.cancel();
 
   return { refused: refused };
+}
+
+async function signedInOrFalse(
+  isSignedIn: () => Promise<boolean>,
+): Promise<boolean> {
+  try {
+    return await isSignedIn();
+  } catch (err) {
+    logWarn("Credential of a large body not checked", {
+      error: toErrorMessage(err),
+    });
+
+    return false;
+  }
 }
 
 if (import.meta.main) {
@@ -232,6 +268,9 @@ if (import.meta.main) {
   const { handler: accountHandler } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
   const { handler: harnessHandler } = await import("./harness/handler.ts");
+  const { mcpAuth } = await import("./harness/mcp-tasks.ts");
+  const { MCP_PATH } = await import("./harness/mcp/authkit.ts");
+  const { holdsCredential } = await import("./shared/auth.ts");
   const { flushUsage } = await import("./harness/plan-limits.ts");
   const { flushTaskUsage } = await import("./shared/convex/usage.ts");
   const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
@@ -266,6 +305,10 @@ if (import.meta.main) {
       accountHandler: accountHandler,
       handleMediaRequest: handleMediaRequest,
       harnessHandler: harnessHandler,
+      isSignedIn: async (request) =>
+        request.path === MCP_PATH
+          ? !((await mcpAuth(request)) instanceof Response)
+          : await holdsCredential(request.headers),
       readiness: coreReadiness,
       routesToMedia: routesToMedia,
     },

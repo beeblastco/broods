@@ -50,7 +50,7 @@ WORKDIR /app/isolate-runner
 # architecture and libc instead of carrying every platform into the runtime.
 # Load the trimmed copy here so missing runtime files fail the image build.
 RUN npm init -y \
-    && npm i --ignore-scripts isolated-vm@7.0.0 \
+    && npm i --ignore-scripts isolated-vm@7.0.3 \
     && mkdir -p /out/node_modules/isolated-vm/build/Release \
     && cp -R node_modules/node-gyp-build /out/node_modules/ \
     && cp node_modules/isolated-vm/package.json node_modules/isolated-vm/isolated-vm.js node_modules/isolated-vm/LICENSE /out/node_modules/isolated-vm/ \

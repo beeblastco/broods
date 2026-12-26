@@ -82,15 +82,20 @@ export function launchScript(
   ].join("\n");
 }
 
+/**
+ * `onCreate` once per machine, then `onResume`. Machines share a mounted workspace, so there the
+ * marker and the lock lie on the machine's own disk.
+ */
 export function lifecycleScript(
   workDir: string,
   onCreate?: string[],
   onResume?: string[],
 ): string | undefined {
   if (!onCreate?.length && !onResume?.length) return undefined;
-  const marker = shellQuote(`${workDir}/.fp-setup-done`);
+  const ownDir = `/var/tmp/fp-setup${workDir.replaceAll("/", "-")}`;
+  const marker = '"$__setup/.fp-setup-done"';
   // Runs sharing a machine run onCreate once; a lock held 10 minutes was left by a killed run.
-  const lock = shellQuote(`${workDir}/.fp-setup-lock`);
+  const lock = '"$__setup/.fp-setup-lock"';
 
   return [
     "set -e",
@@ -98,6 +103,8 @@ export function lifecycleScript(
     `cd ${shellQuote(workDir)}`,
     ...(onCreate?.length
       ? [
+          `__setup=${shellQuote(workDir)}`,
+          `if mountpoint ${shellQuote(workDir)} >/dev/null 2>&1; then __setup=${shellQuote(ownDir)}; mkdir -p "$__setup"; fi`,
           `if [ ! -f ${marker} ]; then`,
           "  __waited=0",
           `  until mkdir ${lock} 2>/dev/null; do`,

@@ -8,6 +8,9 @@ import {
   mock,
   spyOn,
 } from "bun:test";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   ConflictError,
   OverloadedError,
@@ -3052,6 +3055,46 @@ describe("createSandboxExecutor", () => {
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
   });
 
+  it("enforces a restricted domain list on Daytona, except beside an S3 mount", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const network = {
+      mode: "restricted",
+      allowDomains: ["api.example.com", "*.pypi.org"],
+      allowCidrs: ["1.1.1.1/32"],
+    };
+    const request = {
+      code: "echo hi",
+      namespace: NS,
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    };
+
+    await createSandboxExecutor({ provider: "daytona", network: network }).run(
+      request,
+    );
+    await createSandboxExecutor({
+      provider: "daytona",
+      network: network,
+      options: { mountAwsS3Buckets: true },
+    }).run(request);
+
+    expect(
+      daytonaCreateMock.mock.calls.map(
+        ([, options]): unknown =>
+          (options as { networkPolicy: unknown }).networkPolicy,
+      ),
+    ).toEqual([
+      {
+        blockAll: true,
+        allowCidrs: ["1.1.1.1/32"],
+        allowDomains: ["api.example.com", "*.pypi.org"],
+      },
+      { blockAll: true, allowCidrs: ["1.1.1.1/32"] },
+    ]);
+  });
+
   it("turns Daytona's idle stop back on at the first call with no live job", async () => {
     const {
       createSandboxExecutor,
@@ -4236,6 +4279,44 @@ describe("background job scripts", () => {
     expect(status).toContain("boot_id");
     expect(status).toContain("done 137");
     expect(status).toContain("kill -0");
+  });
+});
+
+describe("lifecycle script", () => {
+  it("runs onCreate once on every machine, also when a mounted workspace is shared", async (): Promise<void> => {
+    const { lifecycleScript } = await import("../src/harness/sandbox/jobs.ts");
+    const root = await mkdtemp(join(tmpdir(), "lifecycle-"));
+    try {
+      const shared = join(root, "mounts", "fs-shared");
+      const local = join(root, "mounts", "local");
+      await writeFile(
+        join(root, "mountpoint"),
+        `#!/bin/sh\n[ "$1" = '${shared}' ]\n`,
+        { mode: 0o755 },
+      );
+      const setUp = async (machine: string, workDir: string): Promise<void> => {
+        const made = join(root, `${machine}-made`);
+        const script = lifecycleScript(workDir, [`echo made >> ${made}`], [])!;
+        // Each machine has a /var/tmp of its own.
+        const own = script.replaceAll("/var/tmp", join(root, machine));
+        const env = { ...process.env, PATH: `${root}:${process.env.PATH}` };
+        await Bun.$`bash -c ${own}`.env(env).quiet();
+      };
+
+      await setUp("one", shared);
+      await setUp("one", shared);
+      await setUp("two", shared);
+      await setUp("three", local);
+      await setUp("three", local);
+
+      for (const machine of ["one", "two", "three"])
+        expect(await Bun.file(join(root, `${machine}-made`)).text()).toBe(
+          "made\n",
+        );
+      expect(await readdir(shared)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
