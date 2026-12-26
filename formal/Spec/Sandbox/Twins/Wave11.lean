@@ -376,8 +376,8 @@ private def release (call : Json) : Prog Json := do
             let state := field now "state"
             if state != jsStr "started" && (!start ||
                 [jsStr "destroying", jsStr "destroyed", jsStr "error"].contains state) then return now
-            let now ← if state == jsStr "started" then pure now else do
-              reconnect cfg externalId (← jobsDir cfg (field target "mountRoot") key)
+            if state != jsStr "started" then
+              return ← Prog.unsupported "L33 hides how the private reconnect of a stopped sandbox ends"
             let _ ← Prog.effect "daytonaSessions"
               [now, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
             return now)

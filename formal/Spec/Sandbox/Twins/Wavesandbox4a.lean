@@ -402,7 +402,7 @@ through what it answers. -/
 def capturesSandbox (id workspace : Json) (open_ capture : Prog Unit) (drop_ : Json → Prog Unit) :
     Prog Json := do
   Prog.drain (fun label args => Prog.catchFail
-    (if label == "arg2" then open_ else if label == "arg3" then capture else drop_ (Twin.arg args 0)) fun error =>
+    (if label == "arg2" then open_ else if label == "arg3" || label == "capture" then capture else drop_ (Twin.arg args 0)) fun error =>
       if isUndef (field error "$unsupported") then pure () else Prog.fail error) 3
   let fn := Json.mkObj [("$fn", toJson "")]
   Prog.effect "captureSandbox" [id, workspace, fn, fn, fn]

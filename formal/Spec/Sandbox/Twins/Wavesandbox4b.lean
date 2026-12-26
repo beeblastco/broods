@@ -152,7 +152,7 @@ private def workdirRelease (call : Json) : Prog Json := do
         let state ← Prog.effect "mapWorkdirState" [workdirState fresh]
         if state != jsStr "running" then
           if !start || state == jsStr "terminating" || state == jsStr "error" then return fresh
-          let _ ← Wavesandbox8a.reconnect call externalId
+          return ← Prog.unsupported "L33 hides how the private reconnect of a stopped sandbox ends"
         let _ ← Prog.effect "workdirSessions"
           [fresh, jsStr (Wavesandbox4a.rootInCallback cfg), field target "mountRoot"]
         return fresh)
