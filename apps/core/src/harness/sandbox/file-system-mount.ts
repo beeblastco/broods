@@ -188,14 +188,17 @@ export function fileSystemMountHost(): FileSystemMountHost {
   return { host: host, port: Number(url.port), ip: isIP(host) !== 0 };
 }
 
-/** Makes the namespace's disk ready and answers where and with what token a sandbox mounts it. */
+/**
+ * Makes the namespace's disk ready and answers where and with what token a sandbox mounts it.
+ * `address` is for a sandbox whose network reaches the file server under another one.
+ */
 export async function fileSystemMountTarget(
   storage: WorkspaceStorageConfig | undefined,
   namespace: string,
   attribution?: S3MountAttribution,
   sub?: string,
+  address = optionalEnv("FILE_SYSTEM_MOUNT_ADDRESS"),
 ): Promise<FileSystemMountTarget> {
-  const address = optionalEnv("FILE_SYSTEM_MOUNT_ADDRESS");
   if (!address)
     throw new Error(
       "This deployment cannot mount workspaces: set FILE_SYSTEM_MOUNT_ADDRESS and FILE_SYSTEM_TOKEN_SECRET",

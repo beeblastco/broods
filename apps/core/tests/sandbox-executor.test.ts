@@ -2738,13 +2738,21 @@ describe("createSandboxExecutor", () => {
     ]);
   });
 
+  const CLOSED_ROUTE = {
+    MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN:
+      "arn:aws:lambda:us-east-1:123456789012:network-connector:file-system",
+    FILE_SYSTEM_CLOSED_MOUNT_ADDRESS: "tls://file-system-closed.test:7070",
+  };
+
   it.each([
     { network: undefined, named: "network (deny-all)" },
+    { network: undefined, named: undefined, route: true },
     { network: { mode: "restricted" }, named: "network (restricted)" },
     { network: { mode: "allow-all" }, named: undefined },
   ])(
-    "names a closed network when the workspace does not mount: $network",
-    async ({ network, named }) => {
+    "names a closed network when the workspace does not mount: $network, own route $route",
+    async ({ network, named, route }) => {
+      if (route) Object.assign(process.env, CLOSED_ROUTE);
       jest.useFakeTimers();
       storedSandboxExternalId = null;
       microvmMountLive = false;
@@ -2769,6 +2777,7 @@ describe("createSandboxExecutor", () => {
         (): string => "resolved",
         (error: Error): string => error.message,
       );
+      for (const name of Object.keys(CLOSED_ROUTE)) delete process.env[name];
 
       expect(failure).toContain("mount is not live");
       expect(failure.includes('network: { mode: "allow-all" }')).toBe(!!named);
@@ -3413,6 +3422,84 @@ describe("createSandboxExecutor", () => {
       "arn:aws:lambda:us-east-1:123456789012:network-connector:vpc-egress",
     ]);
   });
+
+  const SHARED_EGRESS =
+    "arn:aws:lambda:us-east-1:123456789012:network-connector:vpc-egress";
+
+  it.each([
+    {
+      name: "a closed one with a workspace takes the file server's network",
+      network: undefined,
+      namespace: NS,
+      env: CLOSED_ROUTE,
+      connectors: [CLOSED_ROUTE.MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN],
+      address: CLOSED_ROUTE.FILE_SYSTEM_CLOSED_MOUNT_ADDRESS,
+    },
+    {
+      name: "a restricted one with a workspace does too",
+      network: { mode: "restricted" },
+      namespace: NS,
+      env: CLOSED_ROUTE,
+      connectors: [CLOSED_ROUTE.MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN],
+      address: CLOSED_ROUTE.FILE_SYSTEM_CLOSED_MOUNT_ADDRESS,
+    },
+    {
+      name: "a closed one without a workspace stays fully closed",
+      network: undefined,
+      namespace: undefined,
+      env: CLOSED_ROUTE,
+      connectors: [SHARED_EGRESS],
+      address: undefined,
+    },
+    {
+      name: "an open one keeps the internet and the public address",
+      network: { mode: "allow-all" },
+      namespace: NS,
+      env: CLOSED_ROUTE,
+      connectors: undefined,
+      address: undefined,
+    },
+    {
+      name: "a connector without its address is no route",
+      network: undefined,
+      namespace: NS,
+      env: { ...CLOSED_ROUTE, FILE_SYSTEM_CLOSED_MOUNT_ADDRESS: undefined },
+      connectors: [SHARED_EGRESS],
+      address: undefined,
+    },
+  ])(
+    "picks the network of a MicroVM: $name",
+    async ({ network, namespace, env, connectors, address }) => {
+      Object.assign(process.env, env);
+      for (const [name, value] of Object.entries(env))
+        if (value === undefined) delete process.env[name];
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const executor = createSandboxExecutor({
+        provider: "lambda",
+        network: network,
+      });
+
+      await executor
+        .run({
+          code: "echo ok",
+          namespace: namespace,
+          workspaceRoot: "/mnt/workspaces",
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        })
+        .finally((): void => {
+          for (const name of Object.keys(CLOSED_ROUTE))
+            delete process.env[name];
+        });
+
+      expect(microvmRunInput().egressNetworkConnectors).toEqual(connectors);
+      expect(mountTargetSpy.mock.calls.map((call) => call[4])).toEqual(
+        namespace ? [address] : [],
+      );
+    },
+  );
 
   it("refuses a restricted allowlist instead of silently launching on the shared connector", async () => {
     const {

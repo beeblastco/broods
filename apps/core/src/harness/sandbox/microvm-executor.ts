@@ -1233,7 +1233,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
             MAX_MICROVM_DURATION_SECONDS,
           )
         : Math.min(request.timeoutSeconds + 60, MAX_MICROVM_DURATION_SECONDS),
-      ...this.#networkConnectors(persistent),
+      ...this.#networkConnectors(persistent, Boolean(runHookPayload)),
       ...(runHookPayload ? { runHookPayload: runHookPayload } : {}),
     };
   }
@@ -1290,13 +1290,27 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       namespace,
       mountAttribution(this.#config, request),
       sub,
+      this.#closedRoute()?.address,
     );
+  }
+
+  // The deployment's closed network that reaches the file server and nothing else, and the server's
+  // address there. An open sandbox has no use for it.
+  #closedRoute(): { connector: string; address: string } | undefined {
+    if (this.#config.network?.mode === "allow-all") return undefined;
+    const connector = optionalEnv("MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN");
+    const address = optionalEnv("FILE_SYSTEM_CLOSED_MOUNT_ADDRESS");
+
+    return connector && address
+      ? { connector: connector, address: address }
+      : undefined;
   }
 
   // Fail closed without the egress connector: the service default is open internet. Connectors
   // are fixed at RunMicrovm, so a reserved VM takes SHELL_INGRESS up front for the terminal.
   #networkConnectors(
     persistent: boolean,
+    mounts: boolean,
   ): Pick<
     RunMicrovmRequest,
     "egressNetworkConnectors" | "ingressNetworkConnectors"
@@ -1312,7 +1326,9 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       : {};
     const network = this.#config.network ?? { mode: "deny-all" as const };
     if (network.mode === "allow-all") return ingress;
-    const egress = optionalEnv("MICROVM_EGRESS_NETWORK_CONNECTOR_ARN");
+    const egress =
+      (mounts && this.#closedRoute()?.connector) ||
+      optionalEnv("MICROVM_EGRESS_NETWORK_CONNECTOR_ARN");
     if (!egress) {
       throw new Error(
         `MicroVM sandbox cannot enforce ${network.mode} egress without MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`,
@@ -1330,12 +1346,12 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return { ...ingress, egressNetworkConnectors: [egress] };
   }
 
-  // The closed egress connector may have no route to the file server, which the guest sees as a
+  // The shared closed connector may have no route to the file server, which the guest sees as a
   // dead mount.
   #closedNetworkHint(): string {
     const mode = this.#config.network?.mode ?? "deny-all";
 
-    return mode === "allow-all"
+    return mode === "allow-all" || this.#closedRoute()
       ? ""
       : `. This sandbox's network (${mode}) may have no way to the workspace file server: use network: { mode: "allow-all" } or another sandbox provider`;
   }

@@ -300,7 +300,8 @@ def fileSystemDiskToken (call : Json) : Prog Json := do
 
 /-- `fileSystemMountTarget`: where a sandbox mounts the namespace's disk, and a token for it. -/
 def fileSystemMountTarget (call : Json) : Prog Json := do
-  let address ← Prog.effect "optionalEnv" [.str "FILE_SYSTEM_MOUNT_ADDRESS"]
+  let given := Twin.callArg call 4
+  let address ← if isUndef given then Prog.effect "optionalEnv" [.str "FILE_SYSTEM_MOUNT_ADDRESS"] else pure given
   if !truthy address then
     return ← Prog.throwError "Error"
       "This deployment cannot mount workspaces: set FILE_SYSTEM_MOUNT_ADDRESS and FILE_SYSTEM_TOKEN_SECRET"

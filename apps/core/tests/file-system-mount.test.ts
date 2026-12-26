@@ -200,6 +200,21 @@ describe("file-system mount", () => {
     });
   });
 
+  test("sends a sandbox to the address its network reaches", async () => {
+    const target = await fileSystemMountTarget(
+      undefined,
+      "fs-managed",
+      undefined,
+      "sbx_1",
+      "tls://file-system-closed.example:7070",
+    );
+
+    expect(target).toMatchObject({
+      server: "file-system-closed.example:7070",
+      tls: true,
+    });
+  });
+
   test("refuses to mount on a deployment without a mount address", async () => {
     delete process.env.FILE_SYSTEM_MOUNT_ADDRESS;
     await expect(

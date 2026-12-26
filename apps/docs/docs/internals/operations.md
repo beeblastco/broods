@@ -259,9 +259,14 @@ A server does not read the store of a file system from before `file-system sessi
 
 ## A closed `lambda` network
 
-A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` runs behind `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`. The connector `apps/core/sst.config.ts` makes reaches the managed bucket and nothing else, so such a sandbox runs but cannot use a workspace. To allow that, give the connector's subnets a route to the file server host, and its security group egress to that host on the port of `FILE_SYSTEM_MOUNT_ADDRESS`. Open nothing else of the file server: its API port takes the admin secret and no sandbox needs it.
+A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` runs behind `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`. The connector `apps/core/sst.config.ts` makes reaches the managed bucket and nothing else, so such a sandbox runs but cannot use a workspace. To allow that, give core a second closed network that reaches the file server's mount port and nothing else:
 
-This read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show:
+- `MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN`: its connector.
+- `FILE_SYSTEM_CLOSED_MOUNT_ADDRESS`: the mount address as that network reaches it, such as `tls://host:7070`.
+
+Core uses the pair for a closed sandbox that mounts a workspace. A closed one without a workspace stays on the shared connector, and an `allow-all` one keeps `FILE_SYSTEM_MOUNT_ADDRESS`. One of the two alone counts as none. A running sandbox keeps the network it started with. Open nothing else of the file server there: its API port takes the admin secret and no sandbox needs it.
+
+Without the pair, this read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show:
 
 ```bash
 npx convex data sandboxInstances --limit 8000 --format jsonl | jq -r 'select(.provider == "lambda" and

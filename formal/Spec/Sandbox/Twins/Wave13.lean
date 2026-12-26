@@ -440,11 +440,18 @@ inductive Warm where
   | done (response : Json)
   | retry (status : Json)
 
-/-- `#closedNetworkHint`: what a dead mount may mean on the closed egress connector. -/
-private def closedNetworkHint (cfg : Json) : String :=
+/-- `#closedRoute`: the closed network that reaches the file server alone, with the server's address there. -/
+private def closedRoute (cfg : Json) : M (Option (Json × Json)) := do
+  if field (field cfg "network") "mode" == toJson "allow-all" then return none
+  let connector ← effect "optionalEnv" [toJson "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN"]
+  let address ← effect "optionalEnv" [toJson "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS"]
+  return if truthy connector && truthy address then some (connector, address) else none
+
+/-- `#closedNetworkHint`: what a dead mount may mean on the shared closed connector. -/
+private def closedNetworkHint (cfg : Json) : M String := do
   let mode := orElse (field (field cfg "network") "mode") (toJson "deny-all")
-  if mode == toJson "allow-all" then ""
-  else s!". This sandbox's network ({str mode}) may have no way to the workspace file server: use network: \{ mode: \"allow-all\" } or another sandbox provider"
+  if mode == toJson "allow-all" || (← closedRoute cfg).isSome then return ""
+  return s!". This sandbox's network ({str mode}) may have no way to the workspace file server: use network: \{ mode: \"allow-all\" } or another sandbox provider"
 
 /-- `#post`. `parse` runs on the body text and the response headers. -/
 private def post (cfg id endpoint : Json) (path : String) (body : Json) (timeoutMs : Int) (abort : Json)
@@ -470,8 +477,9 @@ private def post (cfg id endpoint : Json) (path : String) (body : Json) (timeout
     let text ← effect "boundedText" [response, toJson path]
     if status == 409 && (str text).contains "\"workspace_unmounted\"" then
       let answer ← effect "parseExecResponse" [text, toJson "MicroVM exec"]
+      let hint ← closedNetworkHint cfg
       let error ← effect "new WorkspaceUnmountedError"
-        [toJson s!"the MicroVM's workspace could not be mounted, so nothing was run: {str (field answer "stderr")}{closedNetworkHint cfg}",
+        [toJson s!"the MicroVM's workspace could not be mounted, so nothing was run: {str (field answer "stderr")}{hint}",
          id]
       return ← raise error
     if status < 200 || status > 299 then
@@ -645,7 +653,8 @@ private def reconnect (cfg row key : Json) : M (Json × Json × Json) := do
 /-- `#mountTarget`: the server, disk and token the image mounts with. -/
 private def mountTarget (cfg request sub : Json) : M Json := do
   let attribution ← effect "mountAttribution" [cfg, request]
-  effect "fileSystemMountTarget" [field cfg "storage", field request "namespace", attribution, sub]
+  let address := (← closedRoute cfg).elim undef Prod.snd
+  effect "fileSystemMountTarget" [field cfg "storage", field request "namespace", attribution, sub, address]
 
 /-- `#runLifecycle`. -/
 private def runLifecycle (cfg id endpoint mountRoot request : Json)
@@ -685,7 +694,7 @@ private def releaseCreated (request id : Json) (key : String) : M Unit := do
 /-! ## Creating VMs -/
 
 /-- `#networkConnectors`. -/
-private def networkConnectors (cfg : Json) (persistent : Bool) : M (List (String × Json)) := do
+private def networkConnectors (cfg : Json) (persistent mounts : Bool) : M (List (String × Json)) := do
   let ingress ←
     if persistent then
       let http ← effect "managedIngressConnectorArn" [toJson "HTTP_INGRESS"]
@@ -695,7 +704,9 @@ private def networkConnectors (cfg : Json) (persistent : Bool) : M (List (String
   let network := orElse (field cfg "network") (Json.mkObj [("mode", toJson "deny-all")])
   let mode := str (field network "mode")
   if mode == "allow-all" then return ingress
-  let egress ← effect "optionalEnv" [toJson "MICROVM_EGRESS_NETWORK_CONNECTOR_ARN"]
+  let egress ← match ← (if mounts then closedRoute cfg else pure none) with
+    | some (connector, _) => pure connector
+    | none => effect "optionalEnv" [toJson "MICROVM_EGRESS_NETWORK_CONNECTOR_ARN"]
   if !truthy egress then
     return ← fail s!"MicroVM sandbox cannot enforce {mode} egress without MICROVM_EGRESS_NETWORK_CONNECTOR_ARN"
   if (items (field network "allowDomains")).length > 0 || (items (field network "allowCidrs")).length > 0 then
@@ -740,7 +751,7 @@ private def runInput (cfg request stream sub : Json) : M Json := do
   let persistent ← isPersistent cfg request
   let lifecycle ← effect "resolveSandboxLifecycle" [field cfg "lifecycle"]
   let hook ← runHookPayload cfg request sub
-  let connectors ← networkConnectors cfg persistent
+  let connectors ← networkConnectors cfg persistent (truthy hook)
   let maxLifetime := field lifecycle "maxLifetimeSeconds"
   let duration :=
     if persistent then minInt (if nullish maxLifetime then maxMicrovmSeconds else intOf maxLifetime) maxMicrovmSeconds
