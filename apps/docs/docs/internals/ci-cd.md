@@ -16,6 +16,7 @@ flowchart LR
 - `main` is protected and only moves by fast-forward from `dev`, through `promote.yaml`.
 - The promote push uses `GITHUB_TOKEN`, which fires no `on: push` workflow, so promote dispatches each production workflow itself.
 - `ci.yaml` and `lean-verification.yaml` start on every pull request, then skip the jobs whose code it does not touch. Only a pull request to `dev` skips; a stacked one runs everything. GitHub reports a skipped job as passed, so required checks never hang. `validate`, `secrets-scan` and `dependency-audit` always run, and a push to `dev` runs everything except the pull request only jobs.
+- `ci.yaml`, `lean-verification.yaml`, `codeql.yml` and `owner-review.yaml` also run for the merge queue, once the `owner review on dev` ruleset requires one. The queue tests each pull request on top of the `dev` it will land on, so nobody merges `dev` into a branch to keep up. It skips no job by path, about 18 jobs a run, so build one at a time: the organization gets 20 at once. Merge by squash, because `publish-npm.yaml` reads the npm version from commit subjects.
 
 ## Promote
 

@@ -5,6 +5,8 @@ on:
     branches: ["dev", "main"]
   pull_request:
     branches: ["dev", "main"]
+  # The merge queue tests a pull request on top of the dev it will land on.
+  merge_group:
   schedule:
     - cron: "35 17 * * 2"
 
