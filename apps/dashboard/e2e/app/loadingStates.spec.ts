@@ -60,6 +60,7 @@ test("a signing secret still loading is not offered for generation @rollout", as
   await expect(page.getByRole("button", { name: "New key" })).toBeVisible();
   await expect.poll(answer.held).toBe(true);
 
+  await expect(row).toBeVisible();
   await expect(row.getByRole("button")).toHaveCount(0);
   await expect(row).not.toContainText("Not generated");
 
@@ -98,7 +99,9 @@ for (const tab of ["variables", "webhooks", "policies"]) {
     await page.waitForLoadState("networkidle");
 
     const ask = page.getByText(/^Select a stage/);
-    await expect(page.getByText("Loading…").or(ask)).toBeVisible();
+    await expect(
+      page.getByRole("main").getByText("Loading…").or(ask),
+    ).toBeVisible();
     await expect(ask).toHaveCount(0);
   });
 }
@@ -112,7 +115,9 @@ for (const tab of ["api-key", "monitoring", "tracing"]) {
     await expect.poll(answer.held).toBe(true);
 
     const generate = page.getByRole("button", { name: "Generate key" });
-    await expect(page.getByText("Loading…").or(generate)).toBeVisible();
+    await expect(
+      page.getByRole("main").getByText("Loading…").or(generate),
+    ).toBeVisible();
     await expect(generate).toHaveCount(0);
   });
 }
