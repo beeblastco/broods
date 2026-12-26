@@ -405,7 +405,7 @@ def cloudflareRun (call : Json) : Prog Json := do
   let config := Twin.field (Twin.self call) "#config"
   let plane := field config "controlPlane"
   let startedAt ← Prog.effect "Date.now"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   let reserved ←
     if isTrue (field config "persistent") && !isUndef key then
       Prog.effect "reservePlatformSandbox" [toJson "cloudflare", field plane "accountId", key]

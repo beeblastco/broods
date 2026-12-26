@@ -61,7 +61,7 @@ def createRouteReturn (call : Json) : Prog Json := do
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [ready, id]
   let requestId ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-  let body ← Prog.effect "readBody" [request]
+  let body ← Prog.effect "readBody" [request, Json.mkObj [("$fn", toJson "")]]
   if field body "refused" != Twin.undefinedJson then
     let refusal ← if field body "refused" == toJson 503 then
         Prog.effect "errorResponse" [toJson 503, toJson "Core is busy", Json.mkObj [],

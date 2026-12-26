@@ -37,43 +37,9 @@ jobs:
   validate:
     # main trusts PR CI; everything else (dev, manual dispatch) re-validates.
     if: ${{ github.ref != 'refs/heads/main' }}
-    runs-on: ubuntu-24.04
     permissions:
       contents: read
-    env:
-      AWS_REGION: ${{ vars.DEV_AWS_REGION || 'eu-west-1' }}
-      CI: "true"
-      # sst.config.ts reads these at runtime (no in-source defaults); postinstall
-      # `sst install` fails without them.
-      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
-      PROJECT_NAME: ${{ vars.PROJECT_NAME }}
-      PROJECT_OWNER_EMAIL: ${{ vars.PROJECT_OWNER_EMAIL }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Install dependencies
-        # Skip workspace postinstall (`sst install`) during validation. The
-        # deploy job installs with the same flag and runs SST explicitly after
-        # resolving the stage and AWS credentials.
-        uses: ./.github/actions/bun-install
-        with:
-          args: --ignore-scripts --no-save
-
-      - name: Typecheck
-        run: bun run check
-
-      - name: Allow unprivileged user namespaces
-        # Ubuntu 24.04 blocks them; the hosted-MCP reaper test needs one (`unshare --user`).
-        run: |
-          key=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-          if [[ -e "$key" ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
-
-      - name: Run unit tests
-        run: bun run test
-
-      - name: Build core server binary
-        run: bun run build
+    uses: ./.github/workflows/validate.yaml
 
   deploy:
     needs: validate

@@ -28,7 +28,7 @@ Then use the changed part the way a user would, from a fresh clone (`bun install
 
 The subshell stops the stack on any exit and keeps the failing command's exit code.
 
-Self-hosted Convex in Docker plus core and gateway, one stack per worktree (ports in its own block, state in `~/.broods-local/`), so parallel worktrees do not collide. It needs no WorkOS login and no internet except for the model call. `local:up -- --dashboard` also serves the dashboard; `bun run local:status -- --key` prints the admin key for signing in. CI's `local-stack` job runs the same on every PR without a model key.
+Self-hosted Convex in Docker plus core and gateway, one stack per worktree (ports in its own block, state in `~/.broods-local/`), so parallel worktrees do not collide. It needs no WorkOS login and no internet except for the model call. `local:up -- --dashboard` also serves the dashboard; `bun run local:status -- --key` prints the admin key for signing in. CI's `local-stack` job runs the same, without a model key, on every PR that touches what it runs.
 
 Real model: set `ANTHROPIC_API_KEY` (in a cloud session, `ANTHROPIC_API_KEY="$CLOUD_ANTHROPIC_API_KEY"`) and runs hit `claude-haiku-5-5` at medium effort. Without a key, runs stop at the provider call. It costs money per call; on a PR, the `real-model` label runs it.
 

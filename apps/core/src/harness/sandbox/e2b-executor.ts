@@ -133,7 +133,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const externalId =
       request.expectedExternalId ?? (await getSandboxExternalId("e2b", key));
@@ -156,7 +156,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
   async snapshot(
     request: SandboxReservationRef,
   ): Promise<SandboxSnapshotResult> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     const externalId = key ? await getSandboxExternalId("e2b", key) : null;
     if (!externalId) {
       throw new ClientError(
@@ -177,7 +177,10 @@ export class E2BSandboxExecutor implements SandboxExecutor {
     namespace?: string;
     reservationKey?: string;
   }): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   #requirePersistent(request: {
@@ -201,7 +204,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
 
       return Sandbox.create(e2bCreateOptions(this.#config, false));
     }
-    const ns = sandboxReservationKey(request)!;
+    const ns = sandboxReservationKey(request, this.#config)!;
     const externalId = await getSandboxExternalId("e2b", ns);
     if (externalId) {
       try {

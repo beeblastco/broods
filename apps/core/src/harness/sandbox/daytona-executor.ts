@@ -65,6 +65,7 @@ import {
   meterEphemeralSandbox,
   SandboxCapacityError,
   SandboxGoneError,
+  keyNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -121,7 +122,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       if (persistent) {
         await this.#runLifecycle(
           sandbox,
-          this.#workDir(sandboxReservationKey(request)!),
+          this.#workDir(sandboxReservationKey(request, this.#config)!),
         );
       }
       const response = await sandbox.process.run(request.code, {
@@ -238,7 +239,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const externalId =
       request.expectedExternalId ??
@@ -307,7 +308,10 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     namespace?: string;
     reservationKey?: string;
   }): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   #requirePersistent(request: {
@@ -320,7 +324,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return sandboxReservationKey(request)!;
+    return sandboxReservationKey(request, this.#config)!;
   }
 
   #workspaceRoot(): string {
@@ -332,13 +336,13 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
     );
   }
 
-  #workDir(namespace: string): string {
-    return `${this.#workspaceRoot()}/${namespace}`;
+  #workDir(key: string): string {
+    return `${this.#workspaceRoot()}/${keyNamespace(key)}`;
   }
 
   // Beside the S3 mount, not under it, so the markers stay on the native, stop-persistent disk.
-  #jobsDir(reservationKey: string): string {
-    return `${this.#workspaceRoot()}/.fp-jobs/${reservationKey}`;
+  #jobsDir(key: string): string {
+    return `${this.#workspaceRoot()}/.fp-jobs/${keyNamespace(key)}`;
   }
 
   async #acquire(request: SandboxRunRequest): Promise<Sandbox> {
@@ -349,7 +353,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         await daytonaCreateOptions(this.#config, request, false),
       );
     }
-    const ns = sandboxReservationKey(request)!;
+    const ns = sandboxReservationKey(request, this.#config)!;
     const externalId = await getSandboxExternalId("daytona", ns);
     if (externalId) {
       try {
@@ -465,7 +469,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
   async #reserved(
     request: SandboxReservationRef,
   ): Promise<{ sandbox: Sandbox; jobsDir: string }> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new ClientError("a persistent sandbox reservation key is required");
     const externalId = await getSandboxExternalId("daytona", key);

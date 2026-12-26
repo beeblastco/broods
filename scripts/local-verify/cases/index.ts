@@ -44,6 +44,7 @@ import { refusedKeys } from "./refused-keys.ts";
 import { runToken } from "./run-token.ts";
 import { sandboxAdd } from "./sandbox-add.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
+import { secretMask } from "./secret-mask.ts";
 import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
 import { stageBill } from "./stage-bill.ts";
@@ -98,6 +99,7 @@ export const verifyCases: readonly VerifyCase[] = [
   machineSandbox,
   machineKey,
   bashTimeout,
+  secretMask,
   providerTools,
   ownBucketSandbox,
   snapshotStage,
