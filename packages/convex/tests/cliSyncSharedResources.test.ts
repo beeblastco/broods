@@ -120,7 +120,7 @@ describe.each(["project key", "apply ticket"])("a deploy with a %s", (kind) => {
       expect(await contents(tt)).toEqual(before);
       expect(response.status).toBe(409);
       expect(await response.text()).toContain(
-        `${resource.kind}:${resource.name} already exists in this account`,
+        `not deployed by this stage: ${resource.kind}:${resource.name}`,
       );
       expect(await recorded(tt)).toEqual([]);
     },
@@ -140,7 +140,7 @@ describe.each(["project key", "apply ticket"])("a deploy with a %s", (kind) => {
 
     const answer = await (await deploy(tt, [held], token)).text();
 
-    expect(answer).toContain("skill:docs already exists in this account");
+    expect(answer).toContain("not deployed by this stage: skill:docs");
     expect(answer).not.toContain("skill_upload_required");
   });
 
@@ -152,11 +152,12 @@ describe.each(["project key", "apply ticket"])("a deploy with a %s", (kind) => {
 
     const response = await deploy(
       tt,
-      [skill("fresh", "v1"), hook("notify", "v2")],
+      [skill("fresh", "v1"), skill("docs", "v2"), hook("notify", "v2")],
       token,
     );
 
     expect(response.status).toBe(409);
+    expect(await response.text()).toContain("skill:docs, hook:notify.");
     expect([...bucket.keys()]).toEqual(stored);
     expect(await recorded(tt)).toEqual([]);
     expect(
@@ -217,7 +218,7 @@ test.each([
     const response = await deploy(tt, [resource], token);
 
     expect(response.status).toBe(409);
-    expect(await response.text()).toContain("managed by another stage");
+    expect(await response.text()).toContain("Managed by another stage");
     expect(await contents(tt)).toEqual({ hook: "v1", skill: "v1" });
   },
 );
@@ -235,7 +236,7 @@ test("a name the owner deployed to two stages is closed to both project keys unt
     await deploy(tt, notify, production, "production"),
   ]) {
     expect(response.status).toBe(409);
-    expect(await response.text()).toContain("managed by another stage");
+    expect(await response.text()).toContain("Managed by another stage");
   }
 
   const renamed = [hook("notify-production", "v1")];
@@ -277,6 +278,20 @@ test("a hook made again on the account is not the one the stage deployed", async
 
   expect((await deploy(tt, [hook("notify", "v4")], token)).status).toBe(409);
   expect((await contents(tt)).hook).toBe("v3");
+});
+
+test("updates its own hook and leaves a namesake made on the account alone", async (): Promise<void> => {
+  const tt = t();
+  const token = await seed(tt, "project key");
+  expect((await deploy(tt, [hook("notify", "v1")], token)).status).toBe(200);
+  await createOnAccount(tt, "v2");
+
+  expect((await deploy(tt, [hook("notify", "v3")], token)).status).toBe(200);
+
+  const rows = await tt.run((ctx) => ctx.db.query("accountHooks").collect());
+  expect(
+    rows.map((row) => bucket.get(row.bundleStorageKey)?.split("// ")[1]),
+  ).toEqual(["v3", "v2"]);
 });
 
 test("a deploy that failed after its first writes can be sent again", async (): Promise<void> => {

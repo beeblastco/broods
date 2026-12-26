@@ -497,10 +497,10 @@ async function assertExternalNamesAllowed(
   const managed = [
     ...skills.map((name) => `skill:${name}`),
     ...hooks.map((name) => `hook:${name}`),
-  ].find((key) => foreign.has(key));
-  if (managed)
+  ].filter((key) => foreign.has(key));
+  if (managed.length > 0)
     throw new ClientError(
-      `${managed} is managed by another stage of this account, so a project key or an Apply cannot change it from this one, even if this stage deployed it too. Rename it in this stage's code`,
+      `Managed by another stage of this account: ${managed.join(", ")}. A project key or an Apply cannot change these names from this stage, even if it deployed them too. Rename them in this stage's code, or have an org owner or admin deploy it with \`broods login\``,
       "conflict",
     );
   const unowned = skills.filter((name) => !owned.skill.has(name));
@@ -516,18 +516,20 @@ async function assertExternalNamesAllowed(
       : [],
   ]);
   // By row id: a hook made again under a recorded name is not the one this stage deployed.
-  const otherHook = hooks.find((name) => {
+  const otherHooks = hooks.filter((name) => {
     const named = rows.filter((row) => row.name === name);
 
     return (
       named.length > 0 && !named.some((row) => row._id === owned.hook.get(name))
     );
   });
-  const taken =
-    stored.length > 0 ? `skill:${stored[0]}` : otherHook && `hook:${otherHook}`;
-  if (taken)
+  const taken = [
+    ...stored.map((name) => `skill:${name}`),
+    ...otherHooks.map((name) => `hook:${name}`),
+  ];
+  if (taken.length > 0)
     throw new ClientError(
-      `${taken} already exists in this account and was not deployed by this stage, so a project key or an Apply cannot replace it. Rename it in this stage's code, or have an org owner or admin run \`broods login\` and deploy this stage once to take it over`,
+      `Already in this account and not deployed by this stage: ${taken.join(", ")}. A project key or an Apply cannot replace these. Rename them in this stage's code, or have an org owner or admin run \`broods login\` and deploy this stage once to take them over`,
       "conflict",
     );
 
@@ -779,7 +781,7 @@ async function handleManifestSync(
   // The account key and a login token may move an account-wide name between stages
   // (dev, then deploy); only a project key and an apply ticket are fenced.
   const fenced = "deployKeyId" in auth || "applyAuthId" in auth;
-  // Before the held check, so a fenced key learns nothing of skill files it does not manage.
+  // Before the held check, so a fenced key learns only that a name is taken, nothing of its files.
   const ownedHooks = fenced
     ? await assertExternalNamesAllowed(ctx, accountId, route, originalManifest)
     : undefined;
