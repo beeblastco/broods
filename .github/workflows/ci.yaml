@@ -298,6 +298,10 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -318,10 +322,43 @@ jobs:
       - name: Verify through the edge
         # Keyless, so model cases stop at the provider call; real-model.yaml
         # runs them with the key (same setup steps: change both).
-        run: bun run local:verify
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: bun run local:verify -- --shard="$SHARD"
+
+      - name: Upload stack logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: local-stack-${{ matrix.shard }}-${{ github.run_id }}
+          path: |
+            ~/.broods-local/*/logs/
+            ~/.broods-local/*/perf.jsonl
+            ~/.broods-local/*/convex-calls.jsonl
+          # The stack's state dir is hidden, and upload-artifact skips
+          # everything under a dot directory unless told otherwise.
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+  local-stack-perf:
+    # The same stack with the model answered in process: Convex calls per turn,
+    # harness turns, and the dashboard specs that need the pull request's Convex.
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.stack != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install dependencies
+        uses: ./.github/actions/bun-install
 
       - name: Perf report
-        # Restarts core with the model answered in process. More Convex calls
+        # Starts core with the model answered in process. More Convex calls
         # per turn than scripts/local-verify/perf-baseline.json fails the job;
         # timing drift only warns, since runners differ.
         run: |
@@ -343,6 +380,64 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: playwright-${{ runner.os }}-
 
+      - name: Restore the dashboard build cache
+        # dashboard-perf saves it; two jobs cannot save one key.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: apps/dashboard/.next/cache
+          key: dashboard-next-${{ hashFiles('bun.lock') }}-${{ github.sha }}
+          restore-keys: dashboard-next-${{ hashFiles('bun.lock') }}-
+
+      - name: Dashboard specs that need this pull request's Convex
+        # The @rollout specs: the signed-in suite skips them, because the dev backend
+        # only has these functions after the merge.
+        run: |
+          set -o pipefail
+          (cd apps/dashboard && bunx playwright install chromium)
+          url=$(bun run local:up -- --perf --dashboard | tee /dev/stderr | sed -n 's/.*E2E_BASE_URL=//p')
+          test -n "$url"
+          cd apps/dashboard
+          export E2E_ADMIN_KEY=$(bun ../../scripts/local-stack.ts status --key | tail -1) E2E_BASE_URL=$url
+          bunx playwright test --project=app --grep @rollout
+
+      - name: Upload stack logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: local-stack-perf-${{ github.run_id }}
+          path: |
+            ~/.broods-local/*/logs/
+            ~/.broods-local/*/perf.jsonl
+            ~/.broods-local/*/convex-calls.jsonl
+          # The stack's state dir is hidden, and upload-artifact skips
+          # everything under a dot directory unless told otherwise.
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+  dashboard-perf:
+    # The dashboard's numbers on a production build of the pull request, on a
+    # stack of its own so nothing else runs beside the timings.
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.stack != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install dependencies
+        uses: ./.github/actions/bun-install
+
+      - name: Cache Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: playwright-${{ runner.os }}-
+
       - name: Cache the dashboard build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -355,7 +450,6 @@ jobs:
         # apps/dashboard/e2e/perf/baseline.json: a blocking number over its
         # allowance fails the job, a timing one only warns. The table is in
         # the job summary; the run's numbers are uploaded for a re-baseline.
-        # The @rollout specs run here too: this stack has the PR's own Convex.
         run: |
           set -o pipefail
           (cd apps/dashboard && bunx playwright install chromium)
@@ -363,8 +457,6 @@ jobs:
           test -n "$url"
           cd apps/dashboard
           export E2E_ADMIN_KEY=$(bun ../../scripts/local-stack.ts status --key | tail -1) E2E_BASE_URL=$url
-          # Each run clears test-results, so perf runs last and its numbers survive for the upload.
-          bunx playwright test --project=app --grep @rollout
           bunx playwright test --project=perf
 
       - name: Upload dashboard perf numbers
@@ -379,7 +471,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: local-stack-${{ github.run_id }}
+          name: dashboard-perf-logs-${{ github.run_id }}
           path: |
             ~/.broods-local/*/logs/
             ~/.broods-local/*/perf.jsonl
@@ -538,7 +630,7 @@ jobs:
           cp -r public .next/standalone/apps/dashboard/public
           # @rollout tests need Convex functions this build calls that the dev
           # backend only has after the merge, and the perf project is graded
-          # against its baseline on the stack: local-stack runs both.
+          # against its baseline: local-stack-perf and dashboard-perf run them.
           # @post-rollout tests time the shared dev backend or a CSS
           # transition and flaked here. e2e-dashboard.yaml runs all of them
           # after the rollout.
