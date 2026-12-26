@@ -135,6 +135,23 @@ export interface SandboxJobRequest {
   outputLimitBytes?: number;
 }
 
+export interface SandboxJobReadRequest {
+  jobId: string;
+  reservationKey: string;
+  // The machine the job was launched on; a replacement never holds its files.
+  externalId: string;
+  // Negative reads that many bytes from the end.
+  offset: number;
+  maxBytes: number;
+}
+
+export interface SandboxJobRead {
+  // `suspended`: the machine is paused, so nothing was read.
+  state: SandboxJobState | "suspended";
+  exitCode?: number | null;
+  chunk: Buffer;
+}
+
 export interface SandboxReservationRef {
   namespace?: string;
   reservationKey?: string;
@@ -192,6 +209,8 @@ export interface SandboxExecutor {
   postReserved?(request: SandboxReservedPost): Promise<unknown>;
   jobStatus?(request: SandboxJobRequest): Promise<SandboxJobStatus>;
   jobLogs?(request: SandboxJobRequest): Promise<SandboxJobLogs>;
+  // One exec per call, never a resume. Throws a gone error once the machine no longer exists.
+  readJob?(request: SandboxJobReadRequest): Promise<SandboxJobRead>;
   stopJob?(request: SandboxJobRequest): Promise<SandboxJobStatus>;
   // A job's callback arrived: a provider that holds its sandbox up for running jobs lets go.
   jobFinished?(request: SandboxJobRequest): Promise<void>;

@@ -34,7 +34,9 @@ export const runtimeQueries = {
 export const runtimeMutations = {
   appendConversationEvent: internal.runtime.appendConversationEvent,
   bindAsyncToolResultSandbox: internal.runtime.bindAsyncToolResultSandbox,
+  checkpointJobWatches: internal.runtime.checkpointJobWatches,
   claimEvent: internal.runtime.claimEvent,
+  claimJobWatches: internal.runtime.claimJobWatches,
   claimSandboxReservation: internal.runtime.claimSandboxReservation,
   createAsyncAgentResult: internal.runtime.createAsyncAgentResult,
   createAsyncToolResult: internal.runtime.createAsyncToolResult,

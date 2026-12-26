@@ -919,7 +919,7 @@ export function registerObservability(
   server.registerTool(
     "read-logs",
     {
-      description: `A page of logs from the last hour by default, or one sandbox's with sandboxId. Follow nextTo with the same from to read older pages; an empty page can have older results. ${UNTRUSTED}`,
+      description: `A page of logs from the last hour by default, or what every sandbox's background jobs printed (allSandboxes), or what one lambda machine itself logged (sandboxId). Follow nextTo with the same from to read older pages; an empty page can have older results. ${UNTRUSTED}`,
       annotations: READ_ONLY,
       inputSchema: {
         from: z
@@ -941,10 +941,12 @@ export function registerObservability(
         limit: z.number().int().positive().max(200).optional(),
         level: z.enum(LOG_LEVELS).optional(),
         sandboxId: z.string().min(1).optional(),
+        allSandboxes: z.boolean().optional(),
         ...SCOPE_FIELDS,
       },
     },
     async ({
+      allSandboxes,
       level,
       from,
       to,
@@ -960,6 +962,7 @@ export function registerObservability(
           ...(level ? { level: level } : {}),
           ...(limit ? { limit: limit } : {}),
           ...(sandboxId ? { sandboxId: sandboxId } : {}),
+          ...(allSandboxes ? { allSandboxes: true } : {}),
         };
 
         return await login.readLogPage(scopeOf(project, stage), options);

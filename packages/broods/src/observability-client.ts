@@ -25,6 +25,8 @@ export interface ObservabilitySubscribeOptions {
   liveOnly?: boolean;
   minLevel?: LogLevel;
   sandboxId?: string;
+  /** Every sandbox in the stage, instead of one `sandboxId`. */
+  allSandboxes?: boolean;
   signal?: AbortSignal;
   onReconnect?: (attempt: number, reason: string) => void;
   keepReconnecting?: boolean;
@@ -145,7 +147,13 @@ async function* subscribeObservabilityLogsOnce(
   subscribeOptions: ObservabilitySubscribeOptions,
   onLive: () => void,
 ): AsyncGenerator<ObservabilityLogEntry> {
-  const { backfill = 0, minLevel, sandboxId, signal } = subscribeOptions;
+  const {
+    backfill = 0,
+    minLevel,
+    sandboxId,
+    allSandboxes,
+    signal,
+  } = subscribeOptions;
   const liveOnly = subscribeOptions.liveOnly ?? backfill <= 0;
 
   if (signal?.aborted) return;
@@ -203,6 +211,7 @@ async function* subscribeObservabilityLogsOnce(
       ...(liveOnly ? { liveOnly: true } : {}),
       ...(minLevel !== undefined ? { minLevel: minLevel } : {}),
       ...(sandboxId !== undefined ? { sandboxId: sandboxId } : {}),
+      ...(allSandboxes ? { allSandboxes: true } : {}),
     };
     socket.send(JSON.stringify(msg));
   };
@@ -387,6 +396,7 @@ export async function fetchObservabilityLogPage(
   request: {
     limit: number;
     sandboxId?: string;
+    allSandboxes?: boolean;
     minLevel?: LogLevel;
     range: ObservabilityHistoryRange;
   },
@@ -402,6 +412,7 @@ export async function fetchObservabilityLogPage(
       historyOnly: true,
       range: request.range,
       ...(request.sandboxId ? { sandboxId: request.sandboxId } : {}),
+      ...(request.allSandboxes ? { allSandboxes: true } : {}),
       ...(request.minLevel ? { minLevel: request.minLevel } : {}),
     },
     "logs",
@@ -414,6 +425,7 @@ export async function fetchObservabilityLogs(
     limit: number;
     minLevel?: LogLevel;
     sandboxId?: string;
+    allSandboxes?: boolean;
     range?: ObservabilityHistoryRange;
   },
 ): Promise<ObservabilityLogEntry[]> {
@@ -429,6 +441,7 @@ export async function fetchObservabilityLogs(
       ...(request.range ? { range: request.range } : {}),
       ...(request.minLevel ? { minLevel: request.minLevel } : {}),
       ...(request.sandboxId ? { sandboxId: request.sandboxId } : {}),
+      ...(request.allSandboxes ? { allSandboxes: true } : {}),
     },
     "logs",
   );

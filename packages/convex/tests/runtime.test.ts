@@ -1159,6 +1159,76 @@ describe("runtime persistence", () => {
     });
   });
 
+  test("a job watch moves to another pod only once its lease lapses or is handed over", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const sandbox = {
+      provider: "sandbox" as const,
+      reservationKey: `acct:${accountId}:workspace:one`,
+      externalId: "sandbox-1",
+    };
+    await t.mutation(internal.runtime.claimSandboxReservation, {
+      ...sandbox,
+      accountId: accountId,
+    });
+    await t.mutation(internal.runtime.createAsyncToolResult, {
+      resultId: "job-1",
+      parentEventId: `acct:${accountId}:parent:job-1`,
+      conversationKey: conversationKeyFor(accountId),
+      toolName: "bash",
+      toolCallId: "call-1",
+      input: { kind: "sandbox_job" },
+    });
+    await t.mutation(internal.runtime.bindAsyncToolResultSandbox, {
+      resultId: "job-1",
+      sandbox: sandbox,
+      jobWatch: {
+        owner: "pod-a",
+        project: "shop",
+        stage: "development",
+        sandboxName: "files",
+      },
+    });
+    const claim = async (owner: string): Promise<(number | undefined)[]> =>
+      (
+        await t.mutation(internal.runtime.claimJobWatches, {
+          owner: owner,
+          limit: 10,
+        })
+      ).map((row) => row.jobWatch?.shippedBytes);
+    const checkpoint = (
+      owner: string,
+      shippedBytes: number,
+      flags: { ended?: boolean; handOver?: boolean } = {},
+    ): Promise<string[]> =>
+      t.mutation(internal.runtime.checkpointJobWatches, {
+        owner: owner,
+        watches: [
+          {
+            resultId: "job-1",
+            shippedBytes: shippedBytes,
+            ...(flags.ended ? { ended: true } : {}),
+          },
+        ],
+        ...(flags.handOver ? { handOver: true } : {}),
+      });
+
+    expect(await claim("pod-b")).toEqual([]);
+    expect(await checkpoint("pod-b", 99)).toEqual([]);
+    expect(await checkpoint("pod-a", 10)).toEqual(["job-1"]);
+    await checkpoint("pod-a", 20, { handOver: true });
+    expect(await claim("pod-b")).toEqual([20]);
+    // The pod that lost it can neither move the position nor end the watch.
+    expect(await checkpoint("pod-a", 5)).toEqual([]);
+
+    expect(await checkpoint("pod-b", 30, { ended: true })).toEqual([]);
+    const row = await t.query(internal.runtime.getAsyncToolResult, {
+      resultId: "job-1",
+    });
+    expect(row?.jobWatch).toBeUndefined();
+    expect(row?.status).toBe("processing");
+  });
+
   test("refreshes a reservation only while it still names the same sandbox", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);

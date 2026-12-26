@@ -1,5 +1,10 @@
 import { Buffer } from "node:buffer";
-import type { SandboxJobCallback, SandboxJobStatus } from "./types.ts";
+import type {
+  SandboxJobCallback,
+  SandboxJobRead,
+  SandboxJobReadRequest,
+  SandboxJobStatus,
+} from "./types.ts";
 import { shellQuote } from "./utils.ts";
 
 const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
@@ -25,6 +30,7 @@ export function callbackSnippet(
     `__CB_URL=${shellQuote(callback.url)}`,
     `__CB_LOG=${shellQuote(logFile)}`,
     `__CB_CODE="$__rc"`,
+    `__CB_TOKEN="\${__token:-$__CB_TOKEN}"`,
   ].join(" ");
   const py = [
     `import json,os,urllib.request`,
@@ -60,7 +66,9 @@ export function launchScript(
   assertSafeJobId(jobId);
   const q = shellQuote;
   const f = (ext: string): string => q(`${jobsDir}/${jobId}.${ext}`);
+  // Taken out of the env first, so a job that prints its env does not print the token.
   const wrapper = [
+    `__token="$__CB_TOKEN"; unset __CB_TOKEN`,
     `echo $$ > ${f("pid")}`,
     `cd ${q(workDir)}`,
     `{\n${code}\n} > ${f("log")} 2>&1`,
@@ -136,6 +144,21 @@ export function logsScript(
   return `tail -c ${bytes} ${shellQuote(`${jobsDir}/${jobId}.log`)} 2>/dev/null || true`;
 }
 
+export function parseJobRead(jobId: string, stdout: string): SandboxJobRead {
+  const [status = "", chunk = ""] = stdout.split("\n");
+  // A cut-off reply is no news of the job; only the script's own words may settle it.
+  if (!/^(running|unknown|done \d+)$/.test(status.trim())) {
+    throw new Error("job read returned no status");
+  }
+  const { state, exitCode } = parseJobStatus(jobId, status);
+
+  return {
+    state: state,
+    exitCode: exitCode,
+    chunk: Buffer.from(chunk, "base64"),
+  };
+}
+
 export function parseJobStatus(
   jobId: string,
   stdout: string,
@@ -153,6 +176,19 @@ export function parseJobStatus(
   }
 
   return { jobId: jobId, state: text === "running" ? "running" : "unknown" };
+}
+
+// State first: a job seen as done has written all of its output. base64 keeps the offset exact.
+export function readScript(
+  jobsDir: string,
+  request: SandboxJobReadRequest,
+): string {
+  const log = shellQuote(`${jobsDir}/${request.jobId}.log`);
+
+  return [
+    statusScript(jobsDir, request.jobId),
+    `tail -c ${request.offset < 0 ? -request.offset : `+${request.offset + 1}`} ${log} 2>/dev/null | head -c ${request.maxBytes} | base64 | tr -d '\\n'`,
+  ].join("\n");
 }
 
 export function statusScript(jobsDir: string, jobId: string): string {

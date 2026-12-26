@@ -21,6 +21,7 @@ import type {
   ObservabilityLogEntry,
   ObservabilityServerMessage,
   ObservabilitySpanRow,
+  SandboxLogData,
   TaskWaitingOn,
 } from "../../../../packages/broods/src/observability-contracts";
 
@@ -29,6 +30,7 @@ export type {
   LogLevel,
   ObservabilityLogEntry,
   ObservabilitySpanRow,
+  SandboxLogData,
   TaskWaitingOn,
 };
 
@@ -54,6 +56,8 @@ interface UseObservabilityStreamOptions {
   window?: { from: number; to: number } | null;
   minLevel?: LogLevel;
   sandboxId?: string;
+  /** Logs of every sandbox in the stage, instead of one `sandboxId`. */
+  allSandboxes?: boolean;
   /** Trace history comes from this agent alone; live rows are still every agent's. */
   agentId?: string;
 }
@@ -151,6 +155,7 @@ export function useObservabilityStream(
     backfill = 0,
     minLevel,
     sandboxId,
+    allSandboxes,
     agentId,
     rangeMs,
     window: timeWindow,
@@ -159,7 +164,7 @@ export function useObservabilityStream(
   // The project id, not its slug (unique per org), and no credential: a renewed ticket
   // reconnects the same stream and keeps its entries.
   const { projectId } = useParams<{ projectId: string }>();
-  const streamScopeKey = `${stream}|${projectId}|${stageSlug ?? ""}|${sandboxId ?? ""}|${minLevel ?? ""}|${agentId ?? ""}`;
+  const streamScopeKey = `${stream}|${projectId}|${stageSlug ?? ""}|${allSandboxes ? "*" : (sandboxId ?? "")}|${minLevel ?? ""}|${agentId ?? ""}`;
   const connKey = `${streamScopeKey}|${rangeMs ?? ""}|${timeWindow?.from ?? ""}|${timeWindow?.to ?? ""}`;
 
   const [entries, setEntries] = useState<
@@ -368,6 +373,7 @@ export function useObservabilityStream(
             : {}),
         ...(minLevel ? { minLevel: minLevel } : {}),
         ...(sandboxId ? { sandboxId: sandboxId } : {}),
+        ...(allSandboxes ? { allSandboxes: true } : {}),
         ...(agentId ? { agentId: agentId } : {}),
       };
       socket.send(JSON.stringify(subscribeMsg));
@@ -522,6 +528,7 @@ export function useObservabilityStream(
     backfill,
     minLevel,
     sandboxId,
+    allSandboxes,
     agentId,
     rangeMs,
     timeWindow,
@@ -592,12 +599,13 @@ export function useObservabilityStream(
       historyOnly: true,
       range: { from: range.from, to: nextTo },
       ...(minLevel ? { minLevel: minLevel } : {}),
+      ...(allSandboxes ? { allSandboxes: true } : {}),
       ...(agentId ? { agentId: agentId } : {}),
     };
     pendingRangeRef.current = message.range;
     historyErrorRef.current = undefined;
     socket.send(JSON.stringify(message));
-  }, [nextTo, stream, backfill, minLevel, agentId]);
+  }, [nextTo, stream, backfill, minLevel, allSandboxes, agentId]);
 
   const showNew = useCallback((): void => {
     const revealed = pendingRef.current;

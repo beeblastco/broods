@@ -10,10 +10,12 @@ import type { Id } from "@broods/convex/_generated/dataModel";
 import type { CanvasNode } from "@broods/convex/model/canvasShapes";
 import { useQuery } from "convex/react";
 import { useParams, useSearchParams } from "next/navigation";
+import { useMemo } from "react";
 import {
   type ConfiguredSandbox,
   SandboxInstancesTable,
 } from "./components/SandboxInstancesTable";
+import { SandboxLogsPanel } from "./components/SandboxLogsPanel";
 import type { SandboxObservabilityScope } from "./components/SandboxLogTail";
 import { SandboxPolicyTable } from "./components/SandboxPolicyTable";
 import { SandboxSnapshotsTable } from "./components/SandboxSnapshotsTable";
@@ -38,6 +40,10 @@ export function SandboxPage(): React.JSX.Element {
   const account = useQuery(api.dashboardReads.activeAccount, {});
   const observability = useObservabilityScope(projectId, activeStageId);
 
+  const agentNames = useMemo(
+    () => (agents ?? []).map(({ _id, name }) => ({ id: _id, name: name })),
+    [agents],
+  );
   const searchParams = useSearchParams();
   const tab = pickTab(SANDBOX_TABS, searchParams.get("tab"));
   const view = tab.id;
@@ -48,6 +54,18 @@ export function SandboxPage(): React.JSX.Element {
     if (snapshots) {
       table = (
         <SandboxSnapshotsTable projectId={projectId} snapshots={snapshots} />
+      );
+    }
+  } else if (view === "logs") {
+    if (observability) {
+      table = (
+        <SandboxLogsPanel
+          key={activeStageId}
+          agents={agentNames}
+          projectId={projectId}
+          scope={observability}
+          stageId={activeStageId}
+        />
       );
     }
   } else if (instances && layout !== undefined) {

@@ -43,6 +43,7 @@ import { queuedFollowup } from "./queued-followup.ts";
 import { refusedKeys } from "./refused-keys.ts";
 import { runToken } from "./run-token.ts";
 import { sandboxAdd } from "./sandbox-add.ts";
+import { sandboxJobLogs } from "./sandbox-job-logs.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
 import { secretMask } from "./secret-mask.ts";
 import { sensitiveMcp } from "./sensitive-mcp.ts";
@@ -112,6 +113,7 @@ export const verifyCases: readonly VerifyCase[] = [
   trailingSlash,
   edgeHeaders,
   credentialPrefixes,
+  sandboxJobLogs,
   scopedAccountKey,
   manifestSync,
   manyAgentSync,

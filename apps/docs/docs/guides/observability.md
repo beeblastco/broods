@@ -35,6 +35,7 @@ broods logs --limit 100          # recent history, then live
 broods logs --level info         # INFO and above
 broods logs --all                # every level. DEBUG only appears in history.
 broods logs --json               # one JSON object per line
+broods logs --sandbox all        # what background jobs print, in every sandbox
 broods logs --sandbox <uuid>     # one lambda sandbox's guest output
 broods trace <trace-id> --json   # one run's every span, then exit
 ```
@@ -47,7 +48,8 @@ broods trace <trace-id> --json   # one run's every span, then exit
 - Broods redacts secrets before anything is written, by field name and by matching the run's known secret values.
 - `console.*` in a [code hook](hooks.md) appears tagged `source: "user-code"`.
 - Tool output from a sandbox is recorded on the tool's trace span, up to 32,000 characters. It does not appear as log lines.
-- For `lambda` sandboxes, what the guest itself prints, such as background jobs and servers, ships to the Instances Logs tab within a few seconds. Treat it as untrusted. A program that prints an injected secret prints it there.
+- What a [background job](sandboxes/persistent.md) prints in a `sandbox` or `lambda` sandbox appears in the Sandbox page's Logs tab and in `broods logs --sandbox all` while the job runs, each line with its sandbox, job and trace. The run's known secret values are removed first. Broods keeps the first 5 MB of each job and leaves out a line over 128 KB. A run that used a [sensitive tool](#sensitive-tools) sends none of its job output.
+- For `lambda` sandboxes, what else the guest prints, such as its own startup, ships to the Instances Logs tab within a few seconds. Treat it as untrusted. A program that prints an injected secret prints it there.
 - Prompts, tool inputs and outputs are not written to plain logs. They live on traces.
 
 ## Sensitive tools

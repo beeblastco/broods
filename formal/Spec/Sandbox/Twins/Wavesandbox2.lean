@@ -136,7 +136,9 @@ private def sandboxJobRef (call : Json) : Json :=
   let input := Twin.callArg call 0
   if field input "kind" == toJson "sandbox_job" && (field input "namespace").getStr?.isOk &&
     (field input "jobId").getStr?.isOk then
-    obj [("namespace", field input "namespace"), ("jobId", field input "jobId")]
+    let command := field input "command"
+    obj [("namespace", field input "namespace"), ("jobId", field input "jobId"),
+      ("command", if command.getStr?.isOk then command else toJson "")]
   else Twin.undefinedJson
 
 private def settledResult (call : Json) : Prog Json := do

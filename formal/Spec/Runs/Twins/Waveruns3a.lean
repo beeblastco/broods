@@ -608,8 +608,10 @@ def publicEventIdFromScoped (call : Json) : Prog Json :=
 
 /-- `bindAsyncToolResultSandbox`. -/
 def bindAsyncToolResultSandbox (call : Json) : Prog Json :=
+  let jobWatch := Twin.callArg call 2
   Prog.effect "runtime.mutate" ["bindAsyncToolResultSandbox", Json.mkObj
-    [("resultId", Twin.callArg call 0), ("sandbox", Twin.callArg call 1)]]
+    ([("resultId", Twin.callArg call 0), ("sandbox", Twin.callArg call 1)] ++
+     if undef jobWatch then [] else [("jobWatch", jobWatch)])]
 
 /-- `markAsyncToolResultCompleted`: only a row still processing moves. -/
 def markAsyncToolResultCompleted (call : Json) : Prog Json := do

@@ -119,9 +119,11 @@ export function queueMirrorUpsert(upsert: MirrorUpsert): Promise<void> {
     MIRROR_REFRESH_EVERY_MS,
     (idleSeconds * 1000) / MIRROR_REFRESH_IDLE_PART,
   );
+  // A job read knows no run or size; these come last, so its JSON is a prefix of the full one.
+  const signature = JSON.stringify(upsert).slice(0, -1);
   // A record from the future means the clock stepped back: send.
   if (
-    last?.signature === JSON.stringify(upsert) &&
+    last?.signature.startsWith(signature) &&
     now >= last.at &&
     now - last.at < windowMs
   ) {

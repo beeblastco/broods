@@ -10,6 +10,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { sha256Hex } from "./model/accountSecrets";
 import {
   asyncToolDeliveryValidator,
+  jobWatchValidator,
   reservedSandboxValidator,
   runtimeAsyncAgentResultsFields,
   runtimeAsyncToolResultsFields,
@@ -38,6 +39,9 @@ const CONVERSATION_EVENT_PAGE_SIZE = 512;
 const DAY_SECONDS = 24 * 60 * 60;
 // One recovery sweep's page of late subagent or async tool results.
 const OWED_RESULT_PAGE_SIZE = 100;
+
+// Three missed checkpoints: a pod that died hands its jobs over within a minute.
+const JOB_WATCH_LEASE_MS = 60_000;
 
 const REPLACED_SANDBOX_ERROR =
   "Background job ran on a sandbox that has since been replaced";
@@ -765,7 +769,13 @@ export const createAsyncToolResult = internalMutation({
 
 // A row that settled before its sandbox fence existed keeps that result.
 export const bindAsyncToolResultSandbox = internalMutation({
-  args: { resultId: v.string(), sandbox: reservedSandboxValidator },
+  args: {
+    resultId: v.string(),
+    sandbox: reservedSandboxValidator,
+    jobWatch: v.optional(
+      jobWatchValidator.omit("leaseExpiresAt", "shippedBytes"),
+    ),
+  },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const row = await ctx.db
@@ -774,9 +784,93 @@ export const bindAsyncToolResultSandbox = internalMutation({
       .unique();
     if (!row || row.status !== "processing") return null;
     await requireActiveAccount(ctx, row.accountId);
-    await ctx.db.patch(row._id, { sandbox: args.sandbox });
+    await ctx.db.patch(row._id, {
+      sandbox: args.sandbox,
+      ...(args.jobWatch
+        ? {
+            jobWatch: {
+              ...args.jobWatch,
+              leaseExpiresAt: Date.now() + JOB_WATCH_LEASE_MS,
+              shippedBytes: 0,
+            },
+          }
+        : {}),
+    });
 
     return null;
+  },
+});
+
+/** Takes over background jobs whose watcher died or handed them back. */
+export const claimJobWatches = internalMutation({
+  args: { owner: v.string(), limit: v.number() },
+  returns: v.array(asyncToolDoc),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const lapsed = await ctx.db
+      .query("runtimeAsyncToolResults")
+      .withIndex("by_jobWatch_leaseExpiresAt", (q) =>
+        q.gt("jobWatch.leaseExpiresAt", 0).lt("jobWatch.leaseExpiresAt", now),
+      )
+      .take(args.limit);
+    const claimed: Infer<typeof asyncToolDoc>[] = [];
+    for (const row of lapsed) {
+      if (!row.jobWatch) continue;
+      if (!(await isAccountActive(ctx, row.accountId))) {
+        await ctx.db.patch(row._id, { jobWatch: undefined });
+        continue;
+      }
+      const jobWatch = {
+        ...row.jobWatch,
+        owner: args.owner,
+        leaseExpiresAt: now + JOB_WATCH_LEASE_MS,
+      };
+      await ctx.db.patch(row._id, { jobWatch: jobWatch });
+      claimed.push(hideCompletionTokenHash({ ...row, jobWatch: jobWatch }));
+    }
+
+    return claimed;
+  },
+});
+
+/**
+ * Renews the caller's watches, keeps their machines reserved and returns the ones it still holds.
+ * `ended` watches are dropped; `handOver` lapses the lease so the next pod takes them at once.
+ */
+export const checkpointJobWatches = internalMutation({
+  args: {
+    owner: v.string(),
+    watches: v.array(
+      v.object({
+        resultId: v.string(),
+        shippedBytes: v.number(),
+        ended: v.optional(v.boolean()),
+      }),
+    ),
+    handOver: v.optional(v.boolean()),
+  },
+  returns: v.array(v.string()),
+  handler: async (ctx, args): Promise<string[]> => {
+    const held: string[] = [];
+    for (const watch of args.watches) {
+      const row = await asyncToolResultRow(ctx, watch.resultId);
+      if (!row?.jobWatch || row.jobWatch.owner !== args.owner) continue;
+      if (watch.ended || !(await isAccountActive(ctx, row.accountId))) {
+        await ctx.db.patch(row._id, { jobWatch: undefined });
+        continue;
+      }
+      await ctx.db.patch(row._id, {
+        jobWatch: {
+          ...row.jobWatch,
+          shippedBytes: watch.shippedBytes,
+          leaseExpiresAt: args.handOver ? 1 : Date.now() + JOB_WATCH_LEASE_MS,
+        },
+      });
+      if (row.sandbox) await renewReservation(ctx, row.sandbox);
+      held.push(watch.resultId);
+    }
+
+    return held;
   },
 });
 
@@ -1652,6 +1746,18 @@ function hideCompletionTokenHash<T extends { completionTokenHash?: string }>(
   return publicRow;
 }
 
+// Reading a job keeps its machine up, so the sweeper must not release it as idle.
+async function renewReservation(
+  ctx: MutationCtx,
+  sandbox: Infer<typeof reservedSandboxValidator>,
+): Promise<void> {
+  const row = await reservationRow(ctx, sandbox);
+  if (row?.externalId !== sandbox.externalId) return;
+  await ctx.db.patch(row._id, {
+    expiresAt: reservationExpiresAt(row.ttlSeconds),
+  });
+}
+
 function reservationExpiresAt(ttlSeconds: number | undefined): number {
   const ttl = Math.min(
     Math.max(ttlSeconds ?? SANDBOX_RESERVATION_TTL_SECONDS, 60),
@@ -1665,7 +1771,16 @@ export async function sandboxStillReserved(
   ctx: MutationCtx,
   sandbox: Infer<typeof reservedSandboxValidator>,
 ): Promise<boolean> {
-  const row = await ctx.db
+  const row = await reservationRow(ctx, sandbox);
+
+  return row?.externalId === sandbox.externalId;
+}
+
+function reservationRow(
+  ctx: QueryCtx,
+  sandbox: Infer<typeof reservedSandboxValidator>,
+): Promise<Doc<"sandboxReservations"> | null> {
+  return ctx.db
     .query("sandboxReservations")
     .withIndex("by_provider_and_reservationKey", (q) =>
       q
@@ -1673,8 +1788,6 @@ export async function sandboxStillReserved(
         .eq("reservationKey", sandbox.reservationKey),
     )
     .unique();
-
-  return row?.externalId === sandbox.externalId;
 }
 
 // No resume of an inactive account can be admitted, so recovery sweeps skip its rows.
@@ -1684,10 +1797,15 @@ async function activeAccountRows<T extends { accountId: Id<"accounts"> }>(
 ): Promise<T[]> {
   const page: T[] = [];
   for (const row of rows) {
-    if ((await ctx.db.get(row.accountId))?.status === "active") {
-      page.push(row);
-    }
+    if (await isAccountActive(ctx, row.accountId)) page.push(row);
   }
 
   return page;
+}
+
+async function isAccountActive(
+  ctx: QueryCtx,
+  accountId: Id<"accounts">,
+): Promise<boolean> {
+  return (await ctx.db.get(accountId))?.status === "active";
 }
