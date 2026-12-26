@@ -38,7 +38,7 @@ export async function harnessCheckpoint(context: VerifyContext): Promise<void> {
     },
     "a turn owns the conversation",
   );
-  const save = (sealed: string): string => {
+  const save = (sealed: string): { checkpointId: string; machine?: string } => {
     convexResult(
       context,
       "harnessCheckpoints:save",
@@ -48,17 +48,18 @@ export async function harnessCheckpoint(context: VerifyContext): Promise<void> {
         ownerGeneration: ownerGeneration,
         harnessType: "pi",
         sessionId: "session-1",
+        machine: "sandbox:machine-1",
         sealed: { $bytes: sealed },
       },
       "a harness turn saves its checkpoint",
     );
 
-    return convexResult<{ checkpointId: string }>(
+    return convexResult<{ checkpointId: string; machine?: string }>(
       context,
       "runtime:getHarnessSession",
       { conversationKey: conversationKey },
       "the session row names the checkpoint",
-    ).checkpointId;
+    );
   };
   const load = (checkpointId: string): string =>
     JSON.stringify(
@@ -71,8 +72,15 @@ export async function harnessCheckpoint(context: VerifyContext): Promise<void> {
     );
 
   const sealed = randomBytes(SEALED_BYTES).toString("base64");
-  const first = save(randomBytes(SEALED_BYTES).toString("base64"));
-  const second = save(sealed);
+  const { checkpointId: first } = save(
+    randomBytes(SEALED_BYTES).toString("base64"),
+  );
+  const { checkpointId: second, machine } = save(sealed);
+  assertStep(
+    "the next turn reads which machine holds the session's files",
+    machine === "sandbox:machine-1",
+    machine ?? "none",
+  );
   assertStep(
     "the next turn loads the bytes the last one saved",
     load(second).includes(sealed),

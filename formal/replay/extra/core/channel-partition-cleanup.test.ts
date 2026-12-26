@@ -51,9 +51,11 @@ await mock.module(CLIENT_PATH, () => ({
   adminMutation: adminMutation,
 }));
 
-// No reservation row: the release lookup finds no machine, so only the mirror row is removed.
+// The account reserved no machine, so none is released.
 const query = mock(async (name: string): Promise<unknown> =>
-  name === "getSandboxReleaseTarget" ? {} : null,
+  name === "listAccountSandboxReservations"
+    ? { page: [], cursor: null, isDone: true }
+    : null,
 );
 const mutate = mock(async (): Promise<unknown> => false);
 const RUNTIME_PATH = import.meta
@@ -215,8 +217,11 @@ describe("channel partition cleanup", (): void => {
       Objects: [{ Key: "a/1" }, { Key: "a/2" }],
       Quiet: true,
     });
-    expect(adminMutation).toHaveBeenCalledTimes(1);
-    expect(mutate).toHaveBeenCalled();
+    expect(query).toHaveBeenCalledWith("listAccountSandboxReservations", {
+      accountId: "acct_test",
+      cursor: null,
+    });
+    expect(mutate).not.toHaveBeenCalled();
   });
 
   test("a shared partition cleans nothing", async (): Promise<void> => {
