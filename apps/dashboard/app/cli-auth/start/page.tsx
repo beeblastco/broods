@@ -25,8 +25,7 @@ const OUTCOMES = {
   },
   cancelled: {
     title: "Sign-in cancelled",
-    description:
-      "The broods CLI is not signed in. Press Ctrl+C in the terminal, then close this tab.",
+    description: "Press Ctrl+C in the terminal, then close this tab.",
   },
 };
 

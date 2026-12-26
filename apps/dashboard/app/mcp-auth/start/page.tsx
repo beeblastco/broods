@@ -171,9 +171,8 @@ function OrgPicker({
                 {org.slug}
               </span>
             </span>
-            <span className="flex shrink-0 flex-col items-end text-sm text-muted-foreground">
+            <span className="shrink-0 text-sm text-muted-foreground">
               {roleLabel(org.role)}
-              {org.selected && <span className="text-xs">Selected now</span>}
             </span>
           </label>
         ))}
