@@ -1,5 +1,5 @@
 path	class	status	lean	replay	note
-apps/core/src/accounts/cleanup.ts	decision	open	Spec.Access.cleanupBatches	formal/replay/access.test.ts	Only bounded batch kernel; reservation pagination, filesystem targets, ordered deletion and failure traces remain.
+apps/core/src/accounts/cleanup.ts	decision	open	Spec.Access.cleanupBatches; Spec.Sandbox.Cutover.sweep	formal/replay/access.test.ts	Bounded batch kernel; the order and failures of one managed workspace's file deletes are replayed by cutover.test.ts; reservation pagination, filesystem targets and the rows remain.
 apps/core/src/accounts/handler.ts	decision	open	Spec.Access.accountEndpoint	formal/replay/access.test.ts	Account-kind gate only; route dispatch, lifecycle provider decisions, budget and deletion orchestration remain.
 apps/core/src/byeol-files.ts	decision	open			Core's token-checked pass-through to Byeol's file API for worker sandboxes; no model yet, covered by apps/core/tests/byeol-files.test.ts.
 apps/core/src/harness/status-access.ts	decision	replayed	Spec.Access.statusDecision; subagentStatus; deploymentScopeMatches; embeddableReaches	formal/replay/access.test.ts	Public and child/parent gates replay with injected loaders; signed identifier parsing remains separately open in runtime-keys.

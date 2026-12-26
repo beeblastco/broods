@@ -69,7 +69,7 @@ theorem purges_are_legal :
   all_goals by_cases h : id = 0
   all_goals first
     | (subst h; rfl)
-    | simp [after, system, System.final, System.runFrom, purged, whole, step, start, enterMake, answer,
+    | simp [after, system, System.final, System.runFrom, purged, whole, step, start, enterMake, answer, State.mustLook,
         openStatus, makeStatus, mintKeys, putAnswer, afterMake, enterFile, fileAnswer, State.waitFor,
         State.finish, State.putDisk, State.open, State.remember, set, during, listed, old, plan, notes, takes, below, hidden, holds, h,
         List.replicate]
@@ -89,6 +89,56 @@ theorem no_verify_deletes_early :
     (step { verifies := false } s (.deleteSource none)).1.bucket = [⟨notes, 1⟩] ∧
       (step {} s (.deleteSource none)).1.bucket = old := by decide
 
+/-- The end of the shared folder's conversation, its requests all answered. -/
+def ends (requests : Nat) : List Input := .cleanup 0 (some []) :: List.replicate requests (.sweep 0 .ok)
+
+/-- After a run a new command on the shared folder shows an old file of it. -/
+def shows (R : Rules) (settings : Proc → Settings) (trace : List Input) (requests : Nat) : Bool :=
+  let s := after R settings (trace ++ whole .core .mount requests)
+  (step R s (.answer 0 .ok)).2 == [.answered 0 [] [plan] []]
+
+/-- The old order, disk first: its second part fails three times, or a run comes between the two parts, and
+the ended conversation has its old file back. In the good order the same failures do nothing. -/
+theorem disk_first_brings_back :
+    let lost := List.replicate 3 [Input.sweep 0 .ok, .sweep 0 .lost]
+    let R : Rules := { objectsFirst := false }
+    let used := whole .core .mount 4 ++ [.copy []]
+    shows R during (used ++ ends 1 ++ lost.flatten) 3 = true ∧
+      shows R during (used ++ ends 1 ++ whole .core .mount 4 ++ List.replicate 3 (.sweep 0 .ok)) 2 = true ∧
+      (after {} during (used ++ ends 0 ++ lost.flatten)).disk [] = (after {} during used).disk [] := by decide
+
+/-- An account delete in the old order: a call that is still running makes a disk between the two parts, and
+it takes the old file in and stays. -/
+theorem account_disk_first_keeps :
+    let R : Rules := { objectsFirst := false }
+    let s := after R during ([.cleanup 0 none, .sweep 0 .ok] ++ whole .core .mount 4 ++ List.replicate 6 (.sweep 0 .ok))
+    s.cleanups 0 = none ∧ s.bucket = [] ∧ (s.disk []).map (·.shown) = some [plan] := by decide
+
+/-- A cleanup that takes the disk though it could not delete the old objects brings the old file back in
+the version from before the disk, here one that was removed since. -/
+theorem purge_anyway_brings_back :
+    let lost := List.replicate 3 [Input.sweep 0 .ok, .sweep 0 .lost]
+    shows { keepsDisk := false } during (whole .core .mount 4 ++ [.copy [], .edit [] plan true] ++ ends 0 ++
+      lost.flatten ++ [.sweep 0 .ok]) 3 = true := by decide
+
+/-- A cleanup that passes over old files because the setting is missing says it went through, and the
+file is back when the setting comes. -/
+theorem no_look_at_end_brings_back :
+    let R : Rules := { looksAtEnd := false }
+    said R forgotten (ends 1) = [.cleaned 0] ∧
+      shows R forgotten (ends 1 ++ [.configure .core { legacy := .right }]) 3 = true ∧
+      said {} forgotten (ends 1) = [.cleanupFailed 0] := by decide
+
+/-- No theorem covers what is written while the end still runs: it goes with the disk. -/
+theorem written_before_the_end_goes :
+    let trace := whole .core .mount 4 ++ ends 3 ++ [.edit [] [.name 7] false] ++ whole .core .list 2
+    said {} during trace = [.answered 0 [] [plan] [], .answered 0 [] [plan] [[.name 7]]] ∧
+      said {} during (trace ++ [.sweep 0 .ok] ++ whole .core .mount 4) =
+        [.answered 0 [] [plan] [], .answered 0 [] [plan] [[.name 7]], .cleaned 0, .answered 0 [] [] []] := by decide
+
+/-- A8 is needed for a cleanup too: the old version writes a file again after it. -/
+theorem late_old_write_brings_back : shows {} during (ends 4 ++ [.oldPut ⟨plan, 2⟩]) 3 = true := by decide
+
 /-- A sandbox deleted without the drain takes unsaved work with it, and nothing says so. -/
 theorem no_drain_loses_work :
     drain { drains := false } [.command true, .release {}, .ended .failed, .delete true] =
@@ -102,9 +152,19 @@ theorem no_gate_loses_work :
 /-- A7 is needed: where neither setting names the bucket, a first command gets an empty workspace. -/
 theorem unnamed_bucket_hides : hides {} (fun _ => {}) (whole .core .mount 1) = true := by decide
 
-/-- A7 is needed: `LEGACY_WORKSPACE_BUCKET` with a wrong name imports nothing, and that stays. -/
+/-- A7 is needed: with no `FILESYSTEM_BUCKET_NAME` to compare it with, a wrong
+`LEGACY_WORKSPACE_BUCKET` imports nothing, and that stays. -/
 theorem wrong_legacy_name_hides :
-    hides {} (fun _ => { legacy := .wrong, platform := .right }) (whole .core .mount 3) = true := by decide
+    hides {} (fun _ => { legacy := .wrong }) (whole .core .mount 3) = true := by decide
+
+/-- A look that takes any `LEGACY_WORKSPACE_BUCKET` for the right one, as the code once did, hides the old
+files behind a wrong one in a legal run. The code refuses until the name is right. -/
+theorem unchecked_name_hides :
+    let misnamed : Proc → Settings := fun _ => { legacy := .wrong, platform := .right }
+    (∀ p, (misnamed p).Named) ∧ hides { checksName := false } misnamed (whole .core .mount 3) = true ∧
+      said {} misnamed (whole .core .mount 2 ++ [.configure .core { legacy := .right, platform := .right }] ++
+        whole .core .mount 4) = [.refused 0, .answered 0 [] [plan] []] := by
+  refine ⟨fun _ => by simp [Settings.Named], by decide⟩
 
 /-- A7 is needed: `noOldFiles`, found with a wrong `FILESYSTEM_BUCKET_NAME`, outlives its correction
 in a running process, and a restart ends it. -/
@@ -159,6 +219,14 @@ theorem whole_cutover :
     let gone := (step {} s (.deleteSource none)).1
     said {} during trace = [.answered 0 [] [plan] [], .answered 0 (owner notes) [notes] []] ∧
       gone.bucket = [] ∧ (gone.disk []).map (·.shown) = some [plan] ∧ due gone [] = [plan] := by decide
+
+/-- The good case of an end: after three failed tries the disk is as it was, the next cleanup goes through,
+and the conversation opens again without old files. -/
+theorem cleaned_after_failures :
+    let lost := List.replicate 3 [Input.sweep 0 .ok, .sweep 0 .lost]
+    let used := whole .core .mount 4 ++ [.copy []]
+    said {} during (used ++ ends 0 ++ lost.flatten ++ ends 4 ++ whole .core .mount 4) =
+      [.answered 0 [] [plan] [], .cleanupFailed 0, .cleaned 0, .answered 0 [] [] []] := by decide
 
 /-- The good case of a release: saved work goes on, and work that cannot be saved is kept for an hour. -/
 theorem drained :

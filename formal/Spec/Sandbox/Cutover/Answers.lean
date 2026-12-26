@@ -1,4 +1,4 @@
-import Spec.Sandbox.Cutover.Proofs
+import Spec.Sandbox.Cutover.Ends
 
 /-! Lemmas for `Cutover/Theorems.lean`: what an answer says of its state, what leaves the bucket, and
 whose key is whose. -/
@@ -115,6 +115,12 @@ theorem answer_told {s : State} (h : Inv s) (id : Nat) (c : Call) (hc : s.calls 
             | cases he
         · exact noOldFiles_told _ _ _ _ _ _ _ e he
         · exact makeStatus_told _ _ _ _ e he
+        · unfold mintKeys at he
+          dsimp only at he
+          repeat' split at he
+          all_goals first
+            | exact refused _ e he
+            | cases he
         · cases he
         · cases he
 
@@ -136,6 +142,33 @@ theorem dropSources_told (t : State) (list : List (Folder × Disk)) : ∀ (s : S
     split at he
     · rw [List.mem_singleton.1 he]; trivial
     · exact ih _ _ _ e he
+
+theorem sweepDrops_told (s t : State) (id : Nat) (c : Cleanup) (left : List Folder) :
+    ∀ e ∈ (sweepDrops {} s id c left).2, Told t e := by
+  intro e he
+  unfold sweepDrops at he
+  split at he
+  · rw [List.mem_singleton.1 he]; trivial
+  · cases he
+
+theorem sweep_told (s t : State) (id : Nat) (c : Cleanup) (net : Net) :
+    ∀ e ∈ (sweep {} s id c net).2, Told t e := by
+  intro e he
+  have failed : ∀ {s : State}, e ∈ (s.close id (.cleanupFailed id)).2 → Told t e := by
+    intro s he; rw [List.mem_singleton.1 he]; trivial
+  by_cases a : c.next = .disks
+  · simp only [sweep, a] at he
+    split at he
+    · exact failed he
+    · exact sweepDrops_told _ t _ _ _ e he
+  · by_cases b : ∃ folders, c.next = .drop folders
+    · obtain ⟨folders, b⟩ := b
+      simp only [sweep, b] at he
+      repeat' split at he
+      · exact failed he
+      · exact failed he
+      · exact sweepDrops_told _ t _ _ _ e he
+    · rw [(sweep_holds s id c net a fun folders e => b ⟨folders, e⟩).2.1 e he]; trivial
 
 theorem step_told {s : State} (h : Inv s) (i : Input) : ∀ e ∈ (step {} s i).2, Told s e := by
   intro e he
@@ -160,7 +193,17 @@ theorem step_told {s : State} (h : Inv s) (i : Input) : ∀ e ∈ (step {} s i).
       · exact dropSources_told _ _ _ _ _ e he
       · rw [List.mem_singleton.1 he]; trivial
     · rw [List.mem_singleton.1 he]; trivial
-  | edit | copy | expire =>
+  | cleanup id folder =>
+    simp only [step, ite_true] at he
+    split at he
+    · cases he
+    · exact (sweepObjects_holds _ id _).2.2.1 e he ▸ trivial
+  | sweep id net =>
+    simp only [step] at he
+    split at he
+    · exact sweep_told s s id _ net e he
+    · cases he
+  | edit | copy | expire | deleteLate =>
     simp only [step] at he
     repeat' split at he
     all_goals cases he
@@ -232,86 +275,6 @@ theorem deleteSource_removed {s : State} (failsAt : Option Nat) (o : Object) (ho
         exact ⟨f, old, ho', item, i ▸ hi, c, k⟩
     · exact absurd kept gone
   · exact absurd kept gone
-
-theorem enterMake_bucket (s : State) (id : Nat) (c : Call) : (enterMake {} s id c).1.bucket = s.bucket := by
-  unfold enterMake
-  dsimp only
-  repeat' split
-  all_goals rfl
-
-theorem putDisk_bucket (s : State) (f : Folder) (d : Disk) : (s.putDisk f d).bucket = s.bucket := rfl
-
-theorem putAnswer_bucket (s : State) (f : Folder) (source : Option Setting) (away : Bool) :
-    (putAnswer {} s f source away).1.bucket = s.bucket := by
-  unfold putAnswer
-  repeat' split
-  all_goals rfl
-
-theorem fileAnswer_bucket (s : State) (id : Nat) (c : Call) (again : Bool) :
-    (fileAnswer {} s id c again).1.bucket = s.bucket := by
-  unfold fileAnswer
-  repeat' split
-  all_goals first
-    | rfl
-    | exact enterMake_bucket _ _ _
-    | exact enterFile_bucket _ _ _
-
-theorem enterFile_bucket (s : State) (id : Nat) (c : Call) : (enterFile {} s id c).1.bucket = s.bucket := by
-  unfold enterFile
-  split <;> rfl
-
-theorem openStatus_bucket (s : State) (id : Nat) (c : Call) :
-    (openStatus {} s id c).1.bucket = s.bucket := by
-  unfold openStatus
-  dsimp only
-  repeat' split
-  all_goals first
-    | rfl
-    | exact enterMake_bucket _ _ _
-    | exact enterFile_bucket _ _ _
-
-/-- No call of core or Convex takes an old object. -/
-theorem answer_bucket (s : State) (id : Nat) (c : Call) (net : Net) :
-    (answer {} s id c net).1.bucket = s.bucket := by
-  unfold answer
-  split
-  · rfl
-  · split
-    · dsimp only
-      split
-      · rw [← putAnswer_bucket s c.folder _ (net = .away)]
-        unfold afterMake
-        split
-        all_goals first
-          | rfl
-          | exact enterFile_bucket _ _ _
-      · exact putAnswer_bucket _ _ _ _
-    · dsimp only
-      split
-      · exact fileAnswer_bucket _ _ _ _
-      · exact fileAnswer_bucket _ _ _ _
-    · split
-      · rfl
-      · split
-        · exact openStatus_bucket _ _ _
-        · unfold noOldFiles; split <;> rfl
-        · repeat' split
-          all_goals rfl
-        · unfold noOldFiles; split <;> rfl
-        · unfold makeStatus mintKeys
-          dsimp only
-          repeat' split
-          all_goals rfl
-        · rfl
-        · rfl
-
-theorem start_bucket (s : State) (id : Nat) (c : Call) : (start {} s id c).1.bucket = s.bucket := by
-  unfold start
-  repeat' split
-  all_goals first
-    | rfl
-    | exact enterMake_bucket _ _ _
-    | exact enterFile_bucket _ _ _
 
 theorem below_append (f : Folder) (k rest : Key) : below f k = some rest ↔ k = f ++ rest := by
   induction f generalizing k with
@@ -416,40 +379,55 @@ theorem accounted (s : State) (owners : Owners) (o : Object) (ho : o ∈ s.bucke
       · exact Or.inl ⟨List.mem_filter.1 this, who⟩
       · exact Or.inr ⟨List.mem_filter.1 this, by simpa using who⟩
 
-theorem named_deletes (s : State) (i : Input) (o : Object) (ho : o ∈ s.bucket)
+theorem named_deletes {s : State} (w : Whole s) (i : Input) (o : Object) (ho : o ∈ s.bucket)
     (gone : o ∉ (step {} s i).1.bucket) :
-    (∃ failsAt, i = .deleteSource failsAt) ∨ (∃ f, i = .endConversation f ∧ (below f o.key).isSome = true) ∨
-      i = .deleteAccount ∨ (∃ p, i = .oldPut p) ∨ ∃ key, i = .oldDelete key := by
+    (∃ failsAt, i = .deleteSource failsAt) ∨ (∃ f, i = .deleteLate f) ∨
+      (∃ id net c, i = .sweep id net ∧ s.cleanups id = some c ∧ inside c.folder o.key = true) ∨
+      (∃ p, i = .oldPut p) ∨ ∃ key, i = .oldDelete key := by
   cases i with
   | deleteSource failsAt => exact Or.inl ⟨_, rfl⟩
-  | deleteAccount => exact Or.inr (Or.inr (Or.inl rfl))
+  | deleteLate f => exact Or.inr (Or.inl ⟨f, rfl⟩)
   | oldPut p => exact Or.inr (Or.inr (Or.inr (Or.inl ⟨p, rfl⟩)))
   | oldDelete key => exact Or.inr (Or.inr (Or.inr (Or.inr ⟨key, rfl⟩)))
-  | endConversation f =>
-    refine Or.inr (Or.inl ⟨f, rfl, ?_⟩)
+  | sweep id net =>
+    refine Or.inr (Or.inr (Or.inl ?_))
     simp only [step] at gone
     split at gone
-    · simp only [List.mem_filter, ho, true_and, Bool.or_eq_true] at gone
-      cases hb : below f o.key <;> simp_all
+    · rename_i c hc
+      exact ⟨id, net, c, rfl, hc, (sweep_bounds w id c hc net).1 o ho gone⟩
     · exact absurd ho gone
   | _ =>
     exfalso
     apply gone
-    simp only [step]
+    simp only [step, ite_true]
     repeat' split
     all_goals first
       | exact ho
-      | (rw [start_bucket]; exact ho)
-      | (rw [answer_bucket]; exact ho)
-      | (rw [(refreshed_rest s _).2.2.1]; exact ho)
-      | (rw [show s.forVerify.bucket = s.bucket from (refreshed_rest s _).2.2.1]; exact ho)
+      | (rw [(start_quiet _ _ _).same]; exact ho)
+      | (rw [(answer_quiet _ _ _ _).same]; exact ho)
+      | (rw [(refreshed_quiet s _).same]; exact ho)
+      | (rw [show s.forVerify.bucket = s.bucket from (refreshed_quiet s _).same]; exact ho)
+      | (rw [(sweepObjects_holds _ _ _).2.1]; exact ho)
+
+theorem deleteLate_removed {s : State} (f : Folder) (o : Object) (ho : o ∈ s.bucket)
+    (gone : o ∉ (step {} s (.deleteLate f)).1.bucket) :
+    ∃ d, s.disk f = some d ∧ d.verified s.bucket = true ∧ ∃ item ∈ d.items, item.copied = true ∧ item.key = o.key := by
+  simp only [step] at gone
+  split at gone
+  · rename_i d hd
+    split at gone
+    · rename_i ok
+      exact ⟨d, hd, (Bool.and_eq_true _ _ ▸ ok).2, by simpa [dropSource, Cutover.without, ho] using gone⟩
+    · exact absurd ho gone
+  · exact absurd ho gone
 
 theorem set_set {α β : Type} [DecidableEq α] (f : α → β) (a : α) (x y : β) :
     set (set f a x) a y = set f a y := by
   funext z; by_cases h : z = a <;> simp [set, h]
 
 theorem first_use (settings : Proc → Settings) (old : List Object) (p : Proc) (folder : Folder)
-    (legacy : (settings p).legacy = .right) (keys : (settings p).keys = true) :
+    (legacy : (settings p).legacy = .right) (platform : (settings p).platform ≠ .wrong)
+    (keys : (settings p).keys = true) :
     ((system {} settings old).effects ([.begin 0 p folder .mount none] ++ List.replicate 4 (.answer 0 .ok))) =
       [.answered 0 folder ((old.filter (takes folder ·.key)).map (·.key)) []] := by
   let s0 : State := { settings := settings, bucket := old }
@@ -464,9 +442,15 @@ theorem first_use (settings : Proc → Settings) (old : List Object) (p : Proc) 
   have at_ : ∀ (s : State) (w : Wait) (net : Net), step {} (s.waitFor 0 c w).1 (.answer 0 net) =
       answer {} (s.waitFor 0 c w).1 0 { c with wait := w } net := by
     intro s w net; simp [step, State.waitFor, set]
+  have sure : ∀ w, (s0.waitFor 0 c w).1.mustLook {} p = false := by
+    intro w
+    rcases hp : (settings p).platform <;> simp_all [State.mustLook, State.waitFor, s0]
   have e2 : answer {} (s0.waitFor 0 c .makeStatus).1 0 { c with wait := .makeStatus } .ok =
       s0.waitFor 0 c (.makeKeys .right) := by
-    simp [answer, makeStatus, mintKeys, State.waitFor, set_set, s0, c, legacy, keys]
+    have here := sure .makeStatus
+    simp only [answer, makeStatus, reduceCtorEq, ite_false]
+    simp only [State.waitFor, s0, c] at here ⊢
+    simp [here, mintKeys, State.waitFor, set_set, legacy, keys]
   have e3 : answer {} (s0.waitFor 0 c (.makeKeys .right)).1 0 { c with wait := .makeKeys .right } .ok =
       s0.waitFor 0 c (.put (some .right)) := by
     simp [answer, State.waitFor, set_set, c]
@@ -484,16 +468,31 @@ theorem first_use (settings : Proc → Settings) (old : List Object) (p : Proc) 
   rw [run, e1, run, at_, e2, run, at_, e3, run, at_, e4, run, at_, e5, shows.1, shows.2]
   rfl
 
-/-- The invariant at the end of a legal run. -/
-theorem final_inv {settings : Proc → Settings} {old : List Object} (named : ∀ p, (settings p).Named)
-    {trace : List Input} (legal : Legal {} (system {} settings old).init trace) :
-    Inv ((system {} settings old).final trace) :=
-  run_inv (settings := settings) (old := old) trace _ (init_inv settings old named) legal
-
-/-- The invariant before the last input of a legal run. -/
-theorem before_inv {settings : Proc → Settings} {old : List Object} (named : ∀ p, (settings p).Named)
-    {trace : List Input} {i : Input} (legal : Legal {} (system {} settings old).init (trace ++ [i])) :
-    Inv ((system {} settings old).final trace) :=
-  final_inv named (legal_snoc (settings := settings) (old := old) trace i _ legal).1
+/-- One answer to a cleanup in a legal run, and all that comes after it. -/
+theorem after_sweep {settings : Proc → Settings} {old : List Object} (named : ∀ p, (settings p).Named)
+    {trace later : List Input} {id : Nat} {net : Net} {c : Cleanup} {folder : Folder}
+    (legal : Legal {} (system {} settings old).init (trace ++ .sweep id net :: later))
+    (running : ((system {} settings old).final trace).cleanups id = some c) (covers : c.covers folder = true)
+    (done : let s := (system {} settings old).final trace
+      Effect.cleaned id ∈ (step {} s (.sweep id net)).2 ∨
+        ((s.disk folder).isSome = true ∧ (step {} s (.sweep id net)).1.disk folder = none)) :
+    Gone ((system {} settings old).final (trace ++ .sweep id net :: later)) folder := by
+  have split : ∀ s, Legal {} s (trace ++ .sweep id net :: later) → Legal {} s trace ∧
+      Legal {} ((system {} settings old).runFrom s trace).1 (.sweep id net :: later) := by
+    clear running done legal
+    induction trace with
+    | nil => intro s h; exact ⟨trivial, h⟩
+    | cons j rest ih => intro s h; exact ⟨⟨h.1, (ih _ h.2).1⟩, (ih _ h.2).2⟩
+  obtain ⟨before, rest⟩ := split _ legal
+  have w := final_whole named before
+  have moves : step {} ((system {} settings old).final trace) (.sweep id net) =
+      sweep {} ((system {} settings old).final trace) id c net := by simp only [step, running]
+  dsimp only at done
+  rw [moves] at done
+  have now := (sweep_gone w id c running net folder covers done).1
+  refine (congrArg (fun r => Gone r.1 folder) (System.runFrom_append (system {} settings old) _ trace _)).mpr ?_
+  refine run_gone (settings := settings) (old := old) later _ (step_whole w _ rest.1) rest.2 ?_
+  show Gone (step {} ((system {} settings old).final trace) (.sweep id net)).1 folder
+  rw [moves]; exact now
 
 end Spec.Sandbox.Cutover.Proofs

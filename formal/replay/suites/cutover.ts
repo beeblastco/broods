@@ -2,7 +2,10 @@ import type { Suite } from "../suite.ts";
 
 const BYEOL = "packages/convex/model/byeol.ts";
 const RUNBOOK = "packages/convex/workspace/legacyImport.ts";
+const ACCOUNTS = "apps/core/src/accounts/cleanup.ts";
 const CORE = "apps/core/src/shared/legacy-import.ts";
+const INTEGRATIONS = "apps/core/src/harness/integrations.ts";
+const S3 = "apps/core/src/shared/s3.ts";
 const DRAIN = "apps/core/src/harness/sandbox/release-drain.ts";
 const SESSION = "apps/core/src/harness/sandbox/byeol-session.ts";
 
@@ -29,6 +32,24 @@ export const suite: Suite = {
       file: BYEOL,
       find: "if (folders.some((folder) => LEGACY_FOLDER.test(folder)))",
       replace: "if (false)",
+    },
+    {
+      name: "a wrong old bucket's name passes for the right one",
+      file: BYEOL,
+      find: "if (noOldFiles || !bucket || named === bucket) return;",
+      replace: "if (noOldFiles || !bucket || named) return;",
+    },
+    {
+      name: "an import does not compare the old bucket's name",
+      file: BYEOL,
+      find: "    if (!status) await assertNoOldFiles();\n",
+      replace: "",
+    },
+    {
+      name: "start does not compare the old bucket's name",
+      file: RUNBOOK,
+      find: "    await assertNoOldFiles();\n    if (args.accountId",
+      replace: "    if (args.accountId",
     },
     {
       name: "no old files is remembered before the bucket is read",
@@ -120,6 +141,50 @@ export const suite: Suite = {
       file: CORE,
       find: 'if (!optionalEnv("LEGACY_WORKSPACE_BUCKET")) return 0;',
       replace: "return 0;",
+    },
+    {
+      name: "an ended conversation loses its disk before its old files",
+      file: INTEGRATIONS,
+      find: "    if (!record.config.storage?.bucket)\n      try {",
+      replace:
+        "    await (await workspaceDisk(record.config.storage, namespace)).destroy({ purge: true });\n    if (!record.config.storage?.bucket)\n      try {",
+    },
+    {
+      name: "an ended conversation loses its disk though old files are left",
+      file: INTEGRATIONS,
+      find: "        continue;\n      }\n    // A plain disk's files",
+      replace: "      }\n    // A plain disk's files",
+    },
+    {
+      name: "an ended conversation's disk goes to the trash",
+      file: INTEGRATIONS,
+      find: "await disk.destroy({ purge: true });",
+      replace: "await disk.destroy();",
+    },
+    {
+      name: "a deleted account loses its disks before its old files",
+      file: ACCOUNTS,
+      find: "  // Every old object before any disk",
+      replace:
+        "  for (const { workspaceId } of workspaces)\n    await destroyByeolWorkspace(workspaceNamespace(accountId, workspaceId));\n  // Every old object before any disk",
+    },
+    {
+      name: "a cleanup without the setting passes old files over",
+      file: CORE,
+      find: "  await assertNoOldFiles();\n  if (",
+      replace: "  if (",
+    },
+    {
+      name: "a failed delete of old files is not tried again",
+      file: CORE,
+      find: "DELETE_RETRY_DELAYS_MS = [1_000, 5_000]",
+      replace: "DELETE_RETRY_DELAYS_MS: number[] = []",
+    },
+    {
+      name: "only the first page of old files is deleted",
+      file: S3,
+      find: "    continuationToken = page.NextContinuationToken;\n  } while (continuationToken);\n\n  return deleted;",
+      replace: "  } while (continuationToken);\n\n  return deleted;",
     },
     {
       name: "core cannot list the platform bucket",

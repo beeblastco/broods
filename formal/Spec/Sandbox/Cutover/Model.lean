@@ -3,7 +3,8 @@ import Spec.Statements
 /-!
 The switch of one managed workspace from objects in the platform bucket to Byeol disks: each request
 a process sends is one step, so two calls interleave in every order. Mirrors `ByeolDisk` in
-`packages/convex/model/byeol.ts`, `workspace/legacyImport.ts` and core's `shared/legacy-import.ts`.
+`packages/convex/model/byeol.ts`, `workspace/legacyImport.ts`, core's `shared/legacy-import.ts` and the
+two that delete files for good: `cleanupChannelPartitions` and `accounts/cleanup.ts`.
 -/
 
 namespace Spec.Sandbox.Cutover
@@ -43,13 +44,21 @@ def isFolder : Folder → Bool
   | _ :: .hash _ :: rest => isFolder rest
   | _ => false
 
+/-- A key under a folder's prefix, the private folders inside included. -/
+def inside (folder : Folder) (key : Key) : Bool :=
+  match below folder key with
+  | some rest => rest != []
+  | none => false
+
 /-- The folder whose disk takes a key. -/
 def owner : Key → Folder
   | a :: .hash h :: b :: rest => a :: .hash h :: owner (b :: rest)
   | _ => []
 
+/-- `rollout` is a second core that runs beside the first while a new version comes up. -/
 inductive Proc where
   | core
+  | rollout
   | convex
   deriving DecidableEq, Repr
 
@@ -130,6 +139,7 @@ inductive Wait where
   | makeBytes (bucket : Setting)
   | makeFolders (bucket : Setting)
   | makeStatus
+  | mintFolders (bucket : Setting)
   | makeKeys (bucket : Setting)
   | put (source : Option Setting)
   | file
@@ -148,6 +158,31 @@ structure Call where
   wait : Wait := .openStatus
   deriving DecidableEq, Repr
 
+/-- The next request of a cleanup. `look` is the search for old files of a core without the setting;
+`list` asks for the page after the keys `seen`, and `delete` takes the page it got. -/
+inductive Sweep where
+  | look (bucket : Setting)
+  | keys (bucket : Setting)
+  | list (bucket : Setting) (seen : List Key)
+  | delete (bucket : Setting) (page seen : List Key) (more : Bool)
+  | disks
+  | drop (folders : List Folder)
+  deriving DecidableEq, Repr
+
+/-- What core deletes for good: the folder of an ended conversation, whose disk is purged, or with
+`account` the whole workspace, whose disks go to Byeol's trash. `bucket` is the old one it began with, and
+`tries` are those left after this one. -/
+structure Cleanup where
+  folder : Folder
+  account : Bool := false
+  bucket : Setting := .unset
+  tries : Nat := 0
+  next : Sweep := .disks
+  deriving DecidableEq, Repr
+
+/-- The folders a cleanup deletes the disk of. -/
+def Cleanup.covers (c : Cleanup) (folder : Folder) : Bool := c.account || folder == c.folder
+
 /-- Two ghosts: `moved`, the keys `deleteSource` took out of the bucket while a disk holds them, and
 `ended`, the folders whose conversation or account was deleted. -/
 structure State where
@@ -156,11 +191,14 @@ structure State where
   bucket : List Object
   made : List Folder := []
   disk : Folder → Option Disk := fun _ => none
+  trash : Folder → Bool := fun _ => false
   calls : Nat → Option Call := fun _ => none
+  cleanups : Nat → Option Cleanup := fun _ => none
   moved : Folder → List Key := fun _ => []
   ended : Folder → Bool := fun _ => false
 
-/-- How a request went: `late` landed but its answer did not, `away` is Byeol without the bucket. -/
+/-- How a request went: `late` landed but its answer did not, `away` is Byeol without the bucket, or S3
+that deletes only the first object of a page. -/
 inductive Net where
   | ok
   | lost
@@ -187,8 +225,12 @@ inductive Input where
   | verify
   /-- `failsAt` is the delete request that does not go through. -/
   | deleteSource (failsAt : Option Nat)
-  | endConversation (folder : Folder)
-  | deleteAccount
+  /-- One delete request of an earlier `deleteSource`, with anything between the two. -/
+  | deleteLate (folder : Folder)
+  /-- A conversation ends, or with none the account is deleted: core begins a cleanup. -/
+  | cleanup (id : Nat) (folder : Option Folder)
+  /-- The request of a cleanup is answered. -/
+  | sweep (id : Nat) (net : Net)
   deriving DecidableEq, Repr
 
 /-- What a caller gets. `answered` has the old files shown, and the keys written or removed since. -/
@@ -200,6 +242,8 @@ inductive Effect where
   | reports (verified : List Bool)
   | sourceDeleted (objects : Nat)
   | operatorRefused
+  | cleaned (id : Nat)
+  | cleanupFailed (id : Nat)
   deriving DecidableEq, Repr
 
 /-- The rules a control breaks one at a time; the code is all of them. -/
@@ -214,6 +258,14 @@ structure Rules where
   keepsSettled : Bool := false
   /-- A process that opened a disk never looks at it again during the cutover, as the code once did. -/
   keepsOpened : Bool := false
+  /-- A cleanup deletes the old objects before the disk; the code once did it the other way round. -/
+  objectsFirst : Bool := true
+  /-- A cleanup that cannot delete the old objects leaves the disk. -/
+  keepsDisk : Bool := true
+  /-- A cleanup without the setting fails while there are old files; the code once passed it over. -/
+  looksAtEnd : Bool := true
+  /-- `assertNoOldFiles` also looks when `LEGACY_WORKSPACE_BUCKET` names another bucket. -/
+  checksName : Bool := true
   deriving DecidableEq, Repr
 
 def set {α β : Type} [DecidableEq α] (f : α → β) (a : α) (b : β) : α → β :=
@@ -247,6 +299,11 @@ def State.putDisk (s : State) (folder : Folder) (d : Disk) : State :=
   { s with disk := set s.disk folder (some d),
            made := if s.made.contains folder then s.made else s.made ++ [folder] }
 
+/-- Byeol deletes a disk now, or moves it to its trash. -/
+def State.drop (s : State) (folder : Folder) (toTrash : Bool) : State :=
+  { s with disk := set s.disk folder none, made := s.made.erase folder, moved := set s.moved folder [],
+           trash := set s.trash folder (toTrash && (s.trash folder || (s.disk folder).isSome)) }
+
 def State.waitFor (s : State) (id : Nat) (c : Call) (w : Wait) : State × List Effect :=
   ({ s with calls := set s.calls id (some { c with wait := w }) }, [])
 
@@ -259,14 +316,21 @@ def State.remember (s : State) (p : Proc) (m : Memory) : State :=
 def State.open (s : State) (p : Proc) (folder : Folder) : State :=
   s.remember p { s.memory p with opened := folder :: (s.memory p).opened }
 
+/-- Whether `assertNoOldFiles` looks in the platform bucket: the process does not know yet that it holds
+no old files, and the setting does not name it. -/
+def State.mustLook (R : Rules) (s : State) (p : Proc) : Bool :=
+  let here := s.settings p
+  !(s.memory p).noOld && here.platform != .unset &&
+    (here.legacy == .unset || (R.checksName && here.legacy != here.platform))
+
 /-- `create()` and `#legacyImport` up to their first request. -/
 def enterMake (R : Rules) (s : State) (id : Nat) (c : Call) : State × List Effect :=
   let here := s.settings c.maker
   let memory := s.memory c.maker
   if R.keepsSettled && memory.settled.contains c.folder then s.waitFor id c (.put none)
   else if here.legacy = .unset then
-    if memory.noOld || here.platform = .unset || !R.looks then s.waitFor id c (.put none)
-    else s.waitFor id c (.makeBytes here.platform)
+    if R.looks && s.mustLook R c.maker then s.waitFor id c (.makeBytes here.platform)
+    else s.waitFor id c (.put none)
   else s.waitFor id c .makeStatus
 
 /-- A call of the file API: `openImport` asks for the disk's status, or the process opened it before. -/
@@ -294,7 +358,7 @@ def openStatus (R : Rules) (s : State) (id : Nat) (c : Call) : State × List Eff
   | some q, true => enterMake R s id { c with maker := q, after := .look }
   | _, _ =>
     if phase = none && here.legacy = .unset then
-      if (s.memory c.proc).noOld || here.platform = .unset || !R.looks then s.waitFor id c .file
+      if !(R.looks && s.mustLook R c.proc) then s.waitFor id c .file
       else if !here.folders then s.finish id (.refused id)
       else s.waitFor id c (.openFolders here.platform)
     else if phase = none || (unready && here.legacy != .unset && here.keys) then
@@ -310,16 +374,21 @@ def noOldFiles (s : State) (id : Nat) (c : Call) (p : Proc) (bucket : Setting) (
   if bucket = .right && !s.bucket.isEmpty then s.finish id (.refused id)
   else (s.remember p { s.memory p with noOld := true }).waitFor id c next
 
-/-- The request for keys to the old bucket. Core refuses when the setting went away since; Convex asks. -/
+/-- The request for keys to the old bucket, by a process that has some for a first disk. Core refuses when
+the setting went away since; Convex asks. -/
 def mintKeys (s : State) (id : Nat) (c : Call) : State × List Effect :=
   let bucket := (s.settings c.maker).legacy
-  if c.maker = .core && bucket = .unset then s.finish id (.refused id) else s.waitFor id c (.makeKeys bucket)
+  if !(s.settings c.maker).keys then s.finish id (.refused id)
+  else if c.maker != .convex && bucket = .unset then s.finish id (.refused id) else s.waitFor id c (.makeKeys bucket)
 
 /-- `#legacyImport` once it has the disk's status. -/
 def makeStatus (R : Rules) (s : State) (id : Nat) (c : Call) : State × List Effect :=
   let here := s.settings c.maker
   match s.disk c.folder with
-  | none => if here.keys then mintKeys s id c else s.finish id (.refused id)
+  | none =>
+    if !(R.looks && s.mustLook R c.maker) then mintKeys s id c
+    else if !here.folders then s.finish id (.refused id)
+    else s.waitFor id c (.mintFolders here.platform)
   | some d =>
     if !here.keys then s.waitFor id c (.put none)
     else if d.phase = none || d.phase = some .complete then
@@ -329,10 +398,11 @@ def makeStatus (R : Rules) (s : State) (id : Nat) (c : Call) : State × List Eff
     else if d.phase = some .copying && d.fresh then s.waitFor id c (.put none)
     else mintKeys s id c
 
-/-- Byeol's answer to a create: the disk as it is then, and whether the caller may use it. -/
+/-- Byeol's answer to a create: the disk as it is then, and whether the caller may use it. One in the
+trash is refused. -/
 def putAnswer (R : Rules) (s : State) (folder : Folder) (source : Option Setting) (away : Bool) :
     State × Bool :=
-  match source, s.disk folder with
+  if s.trash folder then (s, false) else match source, s.disk folder with
   | none, none => (s.putDisk folder {}, true)
   | none, some d => (s, d.phase != some .listing)
   | some .unset, _ => (s, false)
@@ -382,6 +452,9 @@ def answer (R : Rules) (s : State) (id : Nat) (c : Call) (net : Net) : State × 
           else s.finish id (.refused id)
         | .makeFolders bucket => noOldFiles s id c c.maker bucket (.put none)
         | .makeStatus => makeStatus R s id c
+        | .mintFolders bucket =>
+          if bucket = .right && !s.bucket.isEmpty then s.finish id (.refused id)
+          else mintKeys (s.remember c.maker { s.memory c.maker with noOld := true }) id c
         | .makeKeys bucket => s.waitFor id c (.put (some bucket))
         | _ => (s, [])
 
@@ -435,6 +508,89 @@ def dropSources (R : Rules) (s : State) (count : Nat) : List (Folder × Disk) �
     else dropSources R (dropSource s folder d) (count + (d.items.filter (·.copied)).length) rest
       (failsAt.map (· - 1))
 
+/-- How often a cleanup tries to delete the old objects. -/
+def cleanupTries : Nat := 3
+
+def State.sweeps (s : State) (id : Nat) (c : Cleanup) (next : Sweep) : State × List Effect :=
+  ({ s with cleanups := set s.cleanups id (some { c with next := next }) }, [])
+
+def State.close (s : State) (id : Nat) (e : Effect) : State × List Effect :=
+  ({ s with cleanups := set s.cleanups id none }, [e])
+
+/-- The part of a cleanup that deletes disks: the conversation's own, or those Byeol lists. -/
+def sweepDisks (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  s.sweeps id c (if c.account then .disks else .drop [c.folder])
+
+def objectsGone (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  if R.objectsFirst then sweepDisks s id c else s.close id (.cleaned id)
+
+def objectsStay (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  if R.objectsFirst && !R.keepsDisk then sweepDisks s id c else s.close id (.cleanupFailed id)
+
+/-- A try at the old objects asks for keys first. -/
+def sweepKeys (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  let bucket := (s.settings .core).legacy
+  if bucket = .unset then objectsStay R s id c else s.sweeps id c (.keys bucket)
+
+/-- `deleteLegacyFiles` after its `assertNoOldFiles`: without the setting there is nothing to delete. -/
+def sweepStart (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  let bucket := (s.settings .core).legacy
+  if bucket = .unset then objectsGone R s id c else sweepKeys R s id { c with bucket := bucket }
+
+/-- `deleteLegacyFiles` up to its first request. -/
+def sweepObjects (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  let here := s.settings .core
+  if !(R.looksAtEnd && s.mustLook R .core) then
+    sweepStart R s id c
+  else if !here.folders then objectsStay R s id c
+  else s.sweeps id c (.look here.platform)
+
+/-- A try at the old objects failed: the next one starts over. -/
+def objectsFailed (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  if c.tries = 0 then objectsStay R s id c else sweepKeys R s id { c with tries := c.tries - 1 }
+
+/-- The disks left to delete, or the end of that part. -/
+def sweepDrops (R : Rules) (s : State) (id : Nat) (c : Cleanup) : List Folder → State × List Effect
+  | [] => if R.objectsFirst then s.close id (.cleaned id) else sweepObjects R s id c
+  | left => s.sweeps id c (.drop left)
+
+/-- The next page of old objects under the cleanup's prefix, in the order the bucket holds them. Keys to
+another bucket are refused. -/
+def nextPage (R : Rules) (s : State) (id : Nat) (c : Cleanup) (bucket : Setting) (seen : List Key) :
+    State × List Effect :=
+  let left := if bucket = .right then
+      (s.bucket.map (·.key)).filter fun key => inside c.folder key && !seen.contains key else []
+  if bucket = .unset then objectsFailed R s id c
+  else if left.isEmpty then objectsGone R s id c
+  else s.sweeps id c (.delete bucket (left.take 2) seen (2 < left.length))
+
+/-- One request of a cleanup is answered, and it runs to its next one. -/
+def sweep (R : Rules) (s : State) (id : Nat) (c : Cleanup) (net : Net) : State × List Effect :=
+  match c.next with
+  | .disks =>
+    if net = .lost || net = .late then s.close id (.cleanupFailed id) else sweepDrops R s id c s.made
+  | .drop folders =>
+    if net = .lost then s.close id (.cleanupFailed id)
+    else
+      let s := s.drop (folders.headD []) c.account
+      if net = .late then s.close id (.cleanupFailed id) else sweepDrops R s id c folders.tail
+  | .delete bucket page seen more =>
+    if net = .lost then objectsFailed R s id c
+    else
+      let gone := if net = .away then page.take 1 else page
+      let s := { s with bucket := if bucket = .right then s.bucket.filter (!gone.contains ·.key) else s.bucket }
+      if net = .late || gone.length < page.length then objectsFailed R s id c
+      else if more then s.sweeps id c (.list bucket (seen ++ page))
+      else objectsGone R s id c
+  | .look bucket =>
+    if net = .lost || net = .late || (bucket = .right && !s.bucket.isEmpty) then objectsStay R s id c
+    else sweepStart R (s.remember .core { s.memory .core with noOld := true }) id c
+  | .keys bucket =>
+    if net = .lost || net = .late then objectsFailed R s id c
+    else s.sweeps id c (.list (if bucket = c.bucket then bucket else .unset) [])
+  | .list bucket seen =>
+    if net = .lost || net = .late then objectsFailed R s id c else nextPage R s id c bucket seen
+
 /-- `verify` and `deleteSource` up to the reports: none when a disk cannot be verified yet. -/
 def reports (s : State) : Option (List Bool) :=
   if s.imports.all fun (_, d) => d.phase == some .complete && d.fresh then
@@ -444,7 +600,7 @@ def reports (s : State) : Option (List Bool) :=
 def step (R : Rules) (s : State) : Input → State × List Effect
   | .configure p settings => ({ s with settings := set s.settings p settings }, [])
   | .restart p =>
-    ({ s with memory := set s.memory p {},
+    ({ s with memory := set s.memory p {}, cleanups := if p = .core then fun _ => none else s.cleanups,
               calls := fun id => (s.calls id).filter fun c => c.proc != p && c.maker != p }, [])
   | .begin id p folder op via =>
     if (s.calls id).isSome then (s, [])
@@ -475,9 +631,7 @@ def step (R : Rules) (s : State) : Input → State × List Effect
     | some d => (s.putDisk folder { d with fresh := false }, [])
     | none => (s, [])
   | .refreshKeys => (s.refreshed fun _ d => d.phase != some .complete, [])
-  | .purge folder =>
-    ({ s with disk := set s.disk folder none, made := s.made.erase folder,
-              moved := set s.moved folder [] }, [])
+  | .purge folder => (s.drop folder false, [])
   | .oldPut o => ({ s with bucket := s.bucket.filter (·.key != o.key) ++ [o] }, [])
   | .oldDelete key => ({ s with bucket := s.bucket.filter (·.key != key) }, [])
   | .verify =>
@@ -491,15 +645,22 @@ def step (R : Rules) (s : State) : Input → State × List Effect
     | some all => if !all.isEmpty && all.all id then dropSources R s 0 s.imports failsAt
       else (s, [.operatorRefused])
     | none => (s, [.operatorRefused])
-  | .endConversation folder =>
-    let gone := { s with disk := set s.disk folder none, made := s.made.erase folder,
-                         moved := set s.moved folder [], ended := set s.ended folder true }
-    (if (s.settings .core).legacy = .right then
-        { gone with bucket := s.bucket.filter fun o => (below folder o.key).isNone || o.key == folder }
-      else gone, [])
-  | .deleteAccount =>
-    ({ s with disk := fun _ => none, made := [], moved := fun _ => [], ended := fun _ => true,
-              bucket := if (s.settings .core).legacy = .right then [] else s.bucket }, [])
+  | .deleteLate folder =>
+    match s.disk folder with
+    | some d => if d.fresh && d.verified s.bucket then (dropSource s folder d, []) else (s, [])
+    | none => (s, [])
+  | .cleanup id folder =>
+    if (s.cleanups id).isSome then (s, [])
+    else
+      let c : Cleanup := { folder := folder.getD [], account := folder.isNone, tries := cleanupTries - 1 }
+      let s := { s with ended := match folder with
+        | some f => set s.ended f true
+        | none => fun _ => true }
+      if R.objectsFirst then sweepObjects R s id c else sweepDisks s id c
+  | .sweep id net =>
+    match s.cleanups id with
+    | some c => sweep R s id c net
+    | none => (s, [])
 
 /-- A workspace with these old objects, and the settings core and Convex start with. -/
 def system (R : Rules) (settings : Proc → Settings) (old : List Object) : System where
@@ -513,9 +674,10 @@ def system (R : Rules) (settings : Proc → Settings) (old : List Object) : Syst
 def due (s : State) (folder : Folder) : List Key :=
   (s.bucket.filter (takes folder ·.key)).map (·.key) ++ s.moved folder
 
-/-- A7: a setting that names a bucket names the old one, and each process has at least one of the two. -/
+/-- A7: `FILESYSTEM_BUCKET_NAME` names the bucket with the old files, or is not set and
+`LEGACY_WORKSPACE_BUCKET` does. Beside a right one, the second may be wrong. -/
 def Settings.Named (s : Settings) : Prop :=
-  s.legacy ≠ .wrong ∧ s.platform ≠ .wrong ∧ (s.legacy = .right ∨ s.platform = .right)
+  s.platform ≠ .wrong ∧ (s.legacy = .right ∨ s.platform = .right)
 
 /-- A7 to A9 for one input. The settings are right, and `LEGACY_WORKSPACE_BUCKET` is not taken away while
 a disk the process opened is missing. The old version has stopped. A purge finds no call running on the

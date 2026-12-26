@@ -28,7 +28,7 @@ interface Disk {
   edited: Set<string>;
 }
 
-/** A running call: the request it waits on, and what lets that one through. */
+/** A running call or cleanup: the request it waits on, and what lets that one through. */
 export interface Call {
   id: number;
   proc: ProcName;
@@ -55,6 +55,8 @@ export class World {
   /** Object key to version. */
   readonly bucket = new Map<string, number>();
   readonly disks = new Map<string, Disk>();
+  /** Disk id to the folder it held. */
+  readonly trash = new Map<string, string>();
   turn: Call | undefined;
   /** Which delete of old objects is lost, counted from here on. */
   failsAt: number | null = null;
@@ -83,6 +85,8 @@ export class World {
   async fetch(input: string, init: RequestInit = {}): Promise<Response> {
     const url = new URL(input);
     const method = init.method ?? "GET";
+    // It ends old mounts, changes no file, and nobody waits for how it went.
+    if (url.pathname.endsWith("/revoke")) return Response.json({});
     const [, , , id = "", ...rest] = url.pathname.split("/");
     const route = rest.join("/");
     const body =
@@ -91,25 +95,56 @@ export class World {
         : {};
 
     return await this.#ask(
-      this.#kind(method, route, body.import),
+      id === "" ? ["disks"] : this.#kind(method, route, body.import),
       (net): Response => this.#byeol(method, id, route, url, body, net),
     );
   }
 
-  /** `S3Client.send` for the old bucket, whichever one the setting names. */
-  async s3(command: {
-    constructor: { name: string };
-    input: S3Input;
-  }): Promise<object> {
+  /**
+   * `S3Client.send` for the old bucket, whichever one the setting names. `keysTo` is the bucket the
+   * client's keys reach. A cleanup's page is the next two objects in the order they were put there.
+   */
+  async s3(
+    command: { constructor: { name: string }; input: S3Input },
+    keysTo: string,
+  ): Promise<object> {
     const { input } = command;
     const objects =
       input.Bucket === OLD_BUCKET ? this.bucket : new Map<string, number>();
+    const reach = (): void => {
+      if (keysTo !== input.Bucket) throw new Error("injected: not these keys");
+    };
     if (command.constructor.name === "DeleteObjectsCommand") {
-      for (const { Key: key } of input.Delete?.Objects ?? [])
-        objects.delete(key);
+      const keys = input.Delete!.Objects.map(({ Key: key }) => key);
+      const short = keys.map((key) => key.slice(this.namespace.length + 1));
 
-      return {};
+      return await this.#ask(["delete", ...short], (net): object => {
+        reach();
+        const [gone, left] =
+          net === "away" ? [keys.slice(0, 1), keys.slice(1)] : [keys, []];
+        for (const key of gone) objects.delete(key);
+
+        return {
+          Errors: left.map((key) => ({ Key: key, Code: "AccessDenied" })),
+        };
+      });
     }
+    if (!input.Delimiter)
+      return await this.#ask(["list"], (): object => {
+        reach();
+        const seen = (input.ContinuationToken ?? "").split("\n");
+        const left = [...objects.keys()].filter(
+          (key) => key.startsWith(input.Prefix ?? "") && !seen.includes(key),
+        );
+        const page = left.slice(0, 2);
+
+        return {
+          Contents: page.map((key) => ({ Key: key })),
+          ...(left.length > 2
+            ? { NextContinuationToken: [...seen, ...page].join("\n") }
+            : {}),
+        };
+      });
     // The media of other features lives there too, and is no workspace's.
     const page = (): object =>
       listObjectsPage([...objects.keys(), "media/a.png"], input);
@@ -126,7 +161,7 @@ export class World {
     const keys = (): object => ({
       Credentials: {
         AccessKeyId: prefix ?? "role",
-        SecretAccessKey: "secret",
+        SecretAccessKey: bucket ?? "role",
         SessionToken: "token",
         Expiration: new Date(Date.now() + 3_600_000),
       },
@@ -178,6 +213,7 @@ export class World {
     body: DiskBody,
     net: Net,
   ): Response {
+    const purge = url.searchParams.has("purge");
     if (id === "") {
       const prefix = url.searchParams.get("prefix") ?? "";
       const disks = [...this.disks].filter(([key]) => key.startsWith(prefix));
@@ -187,10 +223,13 @@ export class World {
         labels: Object.fromEntries(
           disks.flatMap(([key, { label }]) => (label ? [[key, label]] : [])),
         ),
-        trash: {},
+        trash: Object.fromEntries(
+          [...this.trash.keys()].map((key) => [key, 1]),
+        ),
       });
     }
     if (method === "PUT" && route === "") return this.#create(id, body, net);
+    if (method === "DELETE" && purge) this.trash.delete(id);
     const disk = this.disks.get(id);
     if (!disk) return refuse(404, "no such disk");
     switch (`${method} ${route}`) {
@@ -198,10 +237,9 @@ export class World {
         return Response.json(status(disk));
       case "DELETE ":
         this.disks.delete(id);
+        if (!purge) this.trash.set(id, disk.label);
 
         return new Response(null, { status: 204 });
-      case "POST revoke":
-        return Response.json({});
       case "PUT credentials":
         if (body.access_key_id !== `${this.namespace}/${disk.label}`)
           return refuse(403, "bucket: not this prefix's keys");
@@ -240,6 +278,7 @@ export class World {
   }
 
   #create(id: string, body: DiskBody, net: Net): Response {
+    if (this.trash.has(id)) return refuse(409, "the disk is in the trash");
     const there = this.disks.get(id);
     const answer = (disk: Disk): Response => {
       this.disks.set(id, disk);
@@ -285,6 +324,7 @@ export class World {
   #deleteSource(disk: Disk): Response {
     if (this.failsAt !== null && this.failsAt-- === 0)
       throw new Error("injected: the request is lost");
+    if (!disk.fresh) return refuse(409, "the bucket cannot be read");
     const report = this.#report(disk);
     if (!report.verified)
       return Response.json(
@@ -302,6 +342,7 @@ export class World {
   #kind(method: string, route: string, from?: ImportBody): string[] {
     if (route === "files" || route === "file") return ["file"];
     if (method === "GET" && route === "") return ["status"];
+    if (method === "DELETE") return ["drop"];
     if (method !== "PUT" || route !== "") return [method, route];
 
     return from ? ["put", bucketOf(new URL(from.store).host)] : ["put"];

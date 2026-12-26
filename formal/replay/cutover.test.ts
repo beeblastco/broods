@@ -21,6 +21,9 @@ import {
 } from "../../packages/convex/model/workspaceRules.ts";
 import type * as LegacyImport from "../../packages/convex/workspace/legacyImport.ts";
 import type * as CoreImport from "../../apps/core/src/shared/legacy-import.ts";
+import type * as Accounts from "../../apps/core/src/accounts/cleanup.ts";
+import type * as Integrations from "../../apps/core/src/harness/integrations.ts";
+import { Cleanups, KEPT } from "./cutover-cleanup.ts";
 import {
   BYEOL,
   bucketName,
@@ -41,6 +44,8 @@ interface Settings {
 
 interface Snapshot {
   calls: (string[] | null)[];
+  cleanups: (string[] | null)[];
+  trash: string[];
   bucket: string[];
   disks: DiskView[];
 }
@@ -51,7 +56,8 @@ interface CutoverStep extends Snapshot {
   id: number;
   proc: ProcName;
   settings: Settings;
-  folder: string;
+  /** None for the cleanup of an account. */
+  folder: string | null;
   call: "make" | "mount" | "list" | "write";
   key: string;
   via: ProcName | null;
@@ -100,10 +106,16 @@ interface Proc {
   byeol: typeof Byeol;
   core?: typeof CoreImport;
   convex?: typeof LegacyImport;
+  integrations?: typeof Integrations;
+  accounts?: typeof Accounts;
+}
+
+interface Runs {
+  calls: Map<number, Running>;
+  cleanups: Map<number, Running>;
 }
 
 interface Running extends Call {
-  folder: string;
   done: Promise<Record<string, unknown>>;
 }
 
@@ -120,12 +132,15 @@ const SOURCE = {
   byeol: require.resolve("../../packages/convex/model/byeol.ts"),
   core: require.resolve("../../apps/core/src/shared/legacy-import.ts"),
   convex: require.resolve("../../packages/convex/workspace/legacyImport.ts"),
+  integrations: require.resolve("../../apps/core/src/harness/integrations.ts"),
+  accounts: require.resolve("../../apps/core/src/accounts/cleanup.ts"),
 };
 const env = {
   ACCOUNT_CONFIG_ENCRYPTION_SECRET: "0".repeat(64),
   AWS_ACCESS_KEY_ID: "test",
   AWS_REGION: "eu-west-1",
   AWS_SECRET_ACCESS_KEY: "test",
+  BROODS_AUTH_PROVIDER: "self-host",
   BYEOL_ADMIN_SECRET: "test",
   BYEOL_URL: BYEOL,
   CONVEX_AWS_ROLE_ARN: "arn:aws:iam::1:role/convex",
@@ -134,29 +149,49 @@ const env = {
   SANDBOX_MOUNT_ROLE_ARN: "arn:aws:iam::1:role/mount",
 };
 const NAMESPACE = await workspaceNamespace(ACCOUNT, WORKSPACE);
-// The model's `#n`: 1 is the agent the account has, the others are people and agents that went.
+// The model's `#n`: 1 is the agent the account has, 3 the issue that closes, the others are people
+// and agents that went.
 const HASHES = new Map<string, string>();
-for (const n of [1, 2, 3, 4, 5])
+for (const n of [1, 2, 4, 5])
   HASHES.set(
     `#${n}`,
     await normalizeFilesystemNamespace(n === 1 ? AGENT_OF_1 : `other${n}`),
   );
+const cleanups = new Cleanups(ACCOUNT, WORKSPACE);
+// Here, as the first load of all that core needs takes longer than a test may.
+await import(SOURCE.integrations);
+await import(SOURCE.accounts);
+HASHES.set("#3", cleanups.folder().split("/")[1]!);
 
 const before = { env: { ...process.env }, fetch: globalThis.fetch };
 Object.assign(process.env, env);
 let world = new World(NAMESPACE);
+// Whether core logged that it left a conversation's disk.
+let kept = false;
 let onFetch = (url: string, init?: RequestInit): Promise<Response> =>
   world.fetch(url, init);
 globalThis.fetch = ((url: string, init?: RequestInit) =>
   onFetch(url, init)) as typeof fetch;
 const spies = [
-  spyOn(S3Client.prototype, "send").mockImplementation(((
+  spyOn(S3Client.prototype, "send").mockImplementation(async function (
+    this: S3Client,
     command: Parameters<World["s3"]>[0],
-  ) => world.s3(command)) as never),
+  ): Promise<object> {
+    const { secretAccessKey } = await this.config.credentials();
+
+    return await world.s3(command, secretAccessKey);
+  } as never),
   spyOn(STSClient.prototype, "send").mockImplementation(((
     command: Parameters<World["sts"]>[0],
   ) => world.sts(command)) as never),
   spyOn(console, "error").mockImplementation((): void => {}),
+  // Where core's log lines go.
+  spyOn(process.stdout, "write").mockImplementation(((line: unknown) => {
+    kept ||= String(line).includes(KEPT);
+
+    return true;
+  }) as never),
+  spyOn(Bun, "sleep").mockResolvedValue(),
   spyOn(console, "warn").mockImplementation((): void => {}),
 ];
 afterAll((): void => {
@@ -222,13 +257,13 @@ async function replayCutover(vector: CutoverVector): Promise<void> {
     core: await startProc("core", vector.core),
     convex: await startProc("convex", vector.convex),
   };
-  const calls = new Map<number, Running>();
-  expect(snapshot(calls)).toEqual(sorted(vector.world));
+  const runs: Runs = { calls: new Map(), cleanups: new Map() };
+  expect(snapshot(runs)).toEqual(sorted(vector.world));
   for (const [at, step] of vector.steps.entries()) {
-    const effects = await apply(step, procs, calls);
+    const effects = await apply(step, procs, runs);
     const where = `step ${at}, ${step.op}`;
     expect(effects, where).toEqual(step.effects.map(withSortedLists));
-    expect(snapshot(calls), where).toEqual(sorted(step));
+    expect(snapshot(runs), where).toEqual(sorted(step));
   }
 }
 
@@ -236,10 +271,11 @@ async function replayCutover(vector: CutoverVector): Promise<void> {
 async function apply(
   step: CutoverStep,
   procs: Record<ProcName, Proc>,
-  calls: Map<number, Running>,
+  { calls, cleanups }: Runs,
 ): Promise<Record<string, unknown>[]> {
-  const { convex, core } = procs;
-  const disk = step.folder === undefined ? "" : await diskId(step.folder);
+  const { convex } = procs;
+  const folder = step.folder ?? "";
+  const disk = await diskId(folder);
   switch (step.op) {
     case "configure":
       procs[step.proc].settings = step.settings;
@@ -250,6 +286,7 @@ async function apply(
       for (const [id, call] of calls)
         if (call.proc === step.proc || call.runs === step.proc)
           calls.delete(id);
+      if (step.proc === "core") cleanups.clear();
 
       return [];
     case "begin":
@@ -261,8 +298,19 @@ async function apply(
         ? await drive(call, procs, calls, () => call.answer?.(step.net))
         : [];
     }
+    case "cleanup":
+      return cleanups.has(step.id) ? [] : await clean(step, procs, cleanups);
+    case "sweep": {
+      const cleanup = cleanups.get(step.id);
+
+      return cleanup
+        ? await drive(cleanup, procs, cleanups, () =>
+            cleanup.answer?.(step.net),
+          )
+        : [];
+    }
     case "edit":
-      world.edit(disk, inside(step.folder, step.key), step.remove);
+      world.edit(disk, inside(folder, step.key), step.remove);
 
       return [];
     case "copy":
@@ -277,9 +325,11 @@ async function apply(
     }
     case "purge":
       world.disks.delete(disk);
+      world.trash.delete(disk);
 
       return [];
     case "oldPut":
+      world.bucket.delete(`${NAMESPACE}/${real(step.key)}`);
       world.bucket.set(`${NAMESPACE}/${real(step.key)}`, step.version);
 
       return [];
@@ -287,20 +337,13 @@ async function apply(
       world.bucket.delete(`${NAMESPACE}/${real(step.key)}`);
 
       return [];
-    case "endConversation": {
-      enter(core);
-      const ended = await core.byeol.byeolDisk(namespaceOf(step.folder));
-      await ended.destroy({ purge: true });
-      await core.core!.deleteLegacyFiles(namespaceOf(step.folder));
+    case "deleteLate": {
+      enter(convex);
+      const late = await convex.byeol.byeolDisk(namespaceOf(folder));
+      await late.deleteImportSource().catch(expectRefusal);
 
       return [];
     }
-    case "deleteAccount":
-      enter(core);
-      await core.byeol.destroyByeolWorkspace(NAMESPACE, { purge: true });
-      await core.core!.deleteLegacyFiles(NAMESPACE);
-
-      return [];
     default:
       enter(convex);
       world.failsAt = step.failsAt ?? null;
@@ -387,17 +430,17 @@ async function begin(
     id: step.id,
     proc: step.proc,
     runs: step.proc,
-    folder: step.folder,
     done: Promise.resolve({}),
   };
   calls.set(step.id, call);
   enter(procs[step.proc]);
-  const disk = await procs[step.proc].byeol.byeolDisk(namespaceOf(step.folder));
+  const folder = step.folder ?? "";
+  const disk = await procs[step.proc].byeol.byeolDisk(namespaceOf(folder));
   const make = async (): Promise<void> => {
     call.runs = step.via!;
     enter(procs[call.runs]);
     const maker = procs[call.runs].byeol;
-    await (await maker.byeolDisk(namespaceOf(step.folder))).create();
+    await (await maker.byeolDisk(namespaceOf(folder))).create();
     call.runs = step.proc;
     enter(procs[call.runs]);
   };
@@ -410,11 +453,11 @@ async function begin(
     if (step.call === "mount") {
       await disk.create();
 
-      return answered(step.id, step.folder, await sandboxFiles(disk.id));
+      return answered(step.id, folder, await sandboxFiles(disk.id));
     }
     if (step.via) await disk.openImport(make);
     if (step.call === "write") {
-      await disk.write(inside(step.folder, step.key), "new");
+      await disk.write(inside(folder, step.key), "new");
 
       return { kind: "wrote", id: step.id };
     }
@@ -422,7 +465,7 @@ async function begin(
 
     return answered(
       step.id,
-      step.folder,
+      folder,
       files.map((file) => file.path),
     );
   };
@@ -436,7 +479,38 @@ async function begin(
   });
 }
 
-/** Lets one call go on to its next request or its end; no other code runs meanwhile. */
+/** Core's own cleanup, from the webhook or the account's delete down to its first request. */
+async function clean(
+  step: CutoverStep,
+  procs: Record<ProcName, Proc>,
+  running: Map<number, Running>,
+): Promise<Record<string, unknown>[]> {
+  const cleanup: Running = {
+    id: step.id,
+    proc: "core",
+    runs: "core",
+    done: Promise.resolve({}),
+  };
+  running.set(step.id, cleanup);
+  const { accounts, integrations } = procs.core;
+  const run = async (): Promise<Record<string, unknown>> => {
+    await (step.folder === null
+      ? cleanups.account(accounts!)
+      : cleanups.conversation(integrations!));
+
+    return { kind: kept ? "cleanupFailed" : "cleaned", id: step.id };
+  };
+
+  return await drive(cleanup, procs, running, (): void => {
+    cleanup.done = run().catch((error: unknown) => {
+      expectRefusal(error);
+
+      return { kind: "cleanupFailed", id: step.id };
+    });
+  });
+}
+
+/** Lets one call or cleanup go on to its next request or its end; no other code runs meanwhile. */
 async function drive(
   call: Running,
   procs: Record<ProcName, Proc>,
@@ -444,6 +518,7 @@ async function drive(
   go: () => void,
 ): Promise<Record<string, unknown>[]> {
   enter(procs[call.runs]);
+  kept = false;
   world.turn = call;
   const arrived = new Promise<undefined>((resolve): void => {
     call.arrived = (): void => resolve(undefined);
@@ -480,11 +555,16 @@ async function startProc(name: ProcName, settings: Settings): Promise<Proc> {
       convex: (await import(SOURCE.convex)) as typeof LegacyImport,
     };
   const core = (await import(SOURCE.core)) as typeof CoreImport;
-  // With the setting there it does not wait for an operator, and remembers nothing.
-  process.env.LEGACY_WORKSPACE_BUCKET = "set";
+  // With no platform bucket it does not wait for an operator, and remembers nothing.
+  delete process.env.FILESYSTEM_BUCKET_NAME;
   await core.startLegacyImport();
 
-  return { ...proc, core: core };
+  return {
+    ...proc,
+    core: core,
+    integrations: (await import(SOURCE.integrations)) as typeof Integrations,
+    accounts: (await import(SOURCE.accounts)) as typeof Accounts,
+  };
 }
 
 function enter({ settings }: Proc): void {
@@ -568,9 +648,13 @@ function short(key: string): string {
   );
 }
 
-function snapshot(calls: Map<number, Running>): Snapshot {
+function snapshot({ calls, cleanups }: Runs): Snapshot {
   return {
     calls: [0, 1, 2].map((id) => calls.get(id)?.waits ?? null),
+    cleanups: [0, 1].map((id) => cleanups.get(id)?.waits?.map(short) ?? null),
+    trash: [...world.trash.values()]
+      .map((label) => short(label.replace(/\/$/, "")))
+      .sort(),
     bucket: [...world.bucket]
       .map(
         ([key, version]) =>
@@ -587,9 +671,13 @@ function snapshot(calls: Map<number, Running>): Snapshot {
   };
 }
 
-function sorted({ calls, bucket, disks }: Snapshot): Snapshot {
+function sorted(state: Snapshot): Snapshot {
+  const { calls, cleanups, trash, bucket, disks } = state;
+
   return {
     calls: calls,
+    cleanups: cleanups,
+    trash: [...trash].sort(),
     bucket: [...bucket].sort(),
     disks: disks.map((disk) => ({
       ...disk,

@@ -6,6 +6,8 @@ name: Formal cutover
 on:
   pull_request:
     paths:
+      - "apps/core/src/accounts/cleanup.ts"
+      - "apps/core/src/harness/integrations.ts"
       - "apps/core/src/harness/sandbox/byeol-mount.ts"
       - "apps/core/src/harness/sandbox/byeol-session.ts"
       - "apps/core/src/harness/sandbox/release-drain.ts"

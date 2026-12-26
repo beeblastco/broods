@@ -13,9 +13,9 @@ A4. Core runs as a single replica. The worker queue and machine registry live in
 A5. Tenant code cannot escape its isolate, MicroVM or sandbox provider. Isolation inside those
     boundaries is assumed, not proved.
 A6. Time only moves forward, and every timer the model treats as an input eventually can fire.
-A7. Workspace cutover: a setting that names the old bucket names the right one, and core and Convex
-    each have `LEGACY_WORKSPACE_BUCKET` or `FILESYSTEM_BUCKET_NAME` from their start. A process that
-    read a wrong bucket is restarted after the correction.
+A7. Workspace cutover: from its start each process has `FILESYSTEM_BUCKET_NAME` set to the bucket with
+    the old files, or it is not set and `LEGACY_WORKSPACE_BUCKET` names that bucket. A process that read
+    a wrong `FILESYSTEM_BUCKET_NAME` is restarted after the correction.
 A8. Workspace cutover: the version before Byeol has stopped writing to the old bucket, with every job
     it left in an old sandbox, before the first disk is made.
 A9. Workspace cutover: a disk is purged by hand only while no call runs on it, and

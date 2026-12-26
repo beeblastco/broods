@@ -39,6 +39,11 @@ def procs : List Proc := [.core, .convex]
 
 def ids : List Nat := [0, 1, 2]
 
+def cleanupIds : List Nat := [0, 1]
+
+/-- The folder of the one conversation that can end here, a channel's; an account has them all. -/
+def ending : Folder := [.name 2, .hash 3]
+
 /-- What a run is made of: the model's inputs, and the operator's two commands made of them. -/
 inductive Step where
   | input (i : Input)
@@ -57,6 +62,7 @@ def keyText (key : Key) : String := "/".intercalate (key.map partText)
 
 def procText : Proc → String
   | .core => "core"
+  | .rollout => "rollout"
   | .convex => "convex"
 
 def settingText : Setting → String
@@ -99,8 +105,9 @@ def stepJson : Step → List (String × Json)
     | .oldDelete key => [("op", "oldDelete"), ("key", toJson (keyText key))]
     | .verify => [("op", "verify")]
     | .deleteSource at_ => [("op", "deleteSource"), ("failsAt", toJson at_)]
-    | .endConversation f => [("op", "endConversation"), ("folder", toJson (keyText f))]
-    | .deleteAccount => [("op", "deleteAccount")]
+    | .deleteLate f => [("op", "deleteLate"), ("folder", toJson (keyText f))]
+    | .cleanup id f => [("op", "cleanup"), ("id", toJson id), ("folder", toJson (f.map keyText))]
+    | .sweep id net => [("op", "sweep"), ("id", toJson id), ("net", toJson (netText net))]
 
 def visible (d : Disk) : List Key := (d.shown ++ d.written).eraseDups
 
@@ -114,15 +121,25 @@ def effectJson (s : State) : Effect → Json
   | .reports all => Json.mkObj [("kind", "reports"), ("verified", toJson all)]
   | .sourceDeleted n => Json.mkObj [("kind", "sourceDeleted"), ("objects", toJson n)]
   | .operatorRefused => Json.mkObj [("kind", "operatorRefused")]
+  | .cleaned id => Json.mkObj [("kind", "cleaned"), ("id", toJson id)]
+  | .cleanupFailed id => Json.mkObj [("kind", "cleanupFailed"), ("id", toJson id)]
 
 /-- The request a call waits on, with the bucket it names. -/
 def waitJson : Wait → Json
   | .openStatus | .makeBytes _ | .makeStatus => toJson ["status"]
-  | .openFolders b | .makeFolders b => toJson ["folders", settingText b]
+  | .openFolders b | .makeFolders b | .mintFolders b => toJson ["folders", settingText b]
   | .makeKeys b => toJson ["keys", settingText b]
   | .put none => toJson ["put"]
   | .put (some b) => toJson ["put", settingText b]
   | .file => toJson ["file"]
+
+def sweepJson : Sweep → Json
+  | .look b => toJson ["folders", settingText b]
+  | .keys b => toJson ["keys", settingText b]
+  | .list _ _ => toJson ["list"]
+  | .delete _ page _ _ => toJson ("delete" :: page.map keyText)
+  | .disks => toJson ["disks"]
+  | .drop _ => toJson ["drop"]
 
 def phaseText : Option Phase → String
   | none => "none"
@@ -141,6 +158,8 @@ def worldJson (s : State) : List (String × Json) :=
       | some c => waitJson c.wait
       | none => Json.null)),
     ("bucket", toJson (s.bucket.map fun o => s!"{keyText o.key}@{o.version}")),
+    ("cleanups", toJson (cleanupIds.map fun id => (s.cleanups id).map fun c => sweepJson c.next)),
+    ("trash", toJson ((folders.eraseDups.filter (s.trash ·)).map keyText)),
     ("disks", toJson (s.made.filterMap fun f => (s.disk f).map (diskJson f)))]
 
 def code : Part → Nat × Nat
@@ -163,8 +182,12 @@ def makeOne (s : State) (f : Folder) : State × Bool :=
   (s, effects.any (· == Effect.made id))
 
 def startAll (s : State) : State × List Json :=
-  if (s.settings .convex).legacy = .unset then (s, [effectJson s .operatorRefused])
+  let here := s.settings .convex
+  let look := s.mustLook {} .convex
+  if here.legacy = .unset || (look && (!here.folders || (here.platform = .right && !s.bucket.isEmpty))) then
+    (s, [effectJson s .operatorRefused])
   else
+    let s := if look then s.remember .convex { s.memory .convex with noOld := true } else s
     let folders := [] :: ((oldFolders s).filter (owned owners)).mergeSort before
     let (s, done) := folders.foldl (fun (s, n) f =>
       let (s, made) := makeOne s f
@@ -208,7 +231,11 @@ def randomStep (seed : Nat) (s : State) : Step :=
       | _ => false
     Step.input (.begin (free.headD 0) p f op (if asks then some (from_ (next d) procs) else none))
   let operator := (s.settings .convex).keys
-  if choice < 50 then
+  let sweeping := cleanupIds.filter fun id => (s.cleanups id).isSome
+  if !sweeping.isEmpty && pick (next d) 5 < 2 then
+    .input (.sweep (from_ a sweeping)
+      (from_ b [.ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .lost, .late, .away, .away]))
+  else if choice < 50 then
     if running.isEmpty then begin_ ()
     else .input (.answer (from_ a running)
       (from_ b [.ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok, .lost, .late, .away]))
@@ -221,14 +248,14 @@ def randomStep (seed : Nat) (s : State) : Step :=
   else if choice < 87 then .input (.purge there)
   else if choice < 90 then .input (.oldPut ⟨from_ b pool, 2 + pick c 3⟩)
   else if choice < 91 then .input (.oldDelete (from_ b pool))
-  else if choice < 92 then .input (.endConversation f)
-  else if choice < 93 then (if pick a 4 = 0 then .input .deleteAccount else .input (.copy there))
+  else if choice < 93 then .input (.cleanup (from_ a cleanupIds) (if pick b 5 = 0 then none else some ending))
   else if !operator then begin_ ()
   else if choice < 94 then .input .refreshKeys
   else if choice < 95 then .start
   else if choice < 96 then .status
   else if choice < 98 then .input .verify
-  else .input (.deleteSource (if pick a 3 = 0 then some (pick b 3) else none))
+  else if choice < 99 then .input (.deleteSource (if pick a 3 = 0 then some (pick b 3) else none))
+  else .input (.deleteLate there)
 
 /-- The state after each step goes with the step. -/
 def trace (s : State) : List Step → List Json
@@ -266,6 +293,14 @@ def vector (name : String) (settings : Proc → Settings) (old : List Object) (s
 
 /-- `n` answers without a fault. -/
 def answers (id n : Nat) : List Step := List.replicate n (.input (.answer id .ok))
+
+/-- A cleanup's first requests, or its next ones, without a fault. -/
+def sweeps (n : Nat) : List Step := List.replicate n (.input (.sweep 0 .ok))
+
+def cleanup (f : Option Folder) (n : Nat) : List Step := .input (.cleanup 0 f) :: sweeps n
+
+/-- Three tries whose delete does not go through. -/
+def failing : List Step := (List.replicate 3 (sweeps 2 ++ [.input (.sweep 0 .lost)])).flatten
 
 def call (id : Nat) (p : Proc) (f : Folder) (op : Op) (via : Option Proc := none) : List Step :=
   .input (.begin id p f op via) :: answers id 6
@@ -308,6 +343,12 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
     ("an old file changes before and after its copy", both, all,
       [.start, .input (.oldPut ⟨[.name 5], 2⟩)] ++ done ++ [.input .verify, .input (.edit [] [.name 5] false)] ++
         done ++ [.input (.oldPut ⟨[.name 3, .name 6], 2⟩), .input .verify, .input (.deleteSource none)]),
+    ("a wrong old bucket's name, then the right one", fun _ => { legacy := .wrong, platform := .right }, all,
+      .start :: procs.flatMap (call 0 · agent .mount) ++ cleanup (some ending) 1 ++
+        [.input (.configure .core { legacy := .right, platform := .right })] ++ call 0 .core agent .mount ++
+        call 0 .convex agent .list),
+    ("a wrong old bucket's name with nothing left in the right one", fun _ => { legacy := .wrong, platform := .right },
+      [], procs.flatMap (call 0 · agent .mount) ++ cleanup (some ending) 5 ++ [.start]),
     ("a delete that stops half way", both, all,
       [.start] ++ done ++ [.input (.deleteSource (some 2)), .input .verify, .input (.deleteSource none)]),
     ("one disk that does not verify keeps the old files of all", both, all,
@@ -315,9 +356,28 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
     ("two first uses at once", both, all,
       [.input (.begin 0 .core agent .mount none), .input (.begin 1 .convex agent .list none)] ++
         (List.replicate 6 [Step.input (.answer 0 .ok), .input (.answer 1 .ok)]).flatten),
-    ("the ends that are meant", both, all,
-      [.start, .input (.endConversation agent)] ++ call 0 .core agent .mount ++
-        [.input .deleteAccount] ++ call 0 .core [] .mount),
+    ("a conversation ends and opens again", both, all,
+      call 0 .core ending .mount ++ [.input (.copy ending)] ++ cleanup (some ending) 4 ++
+        call 0 .core ending .mount),
+    ("an end whose old files cannot be deleted leaves the disk", both, all,
+      call 0 .core ending .mount ++ [.input (.edit ending (ending ++ [.name 5]) true)] ++
+        cleanup (some ending) 0 ++ failing ++ call 0 .core ending .mount ++ cleanup (some ending) 4 ++
+        call 0 .core ending .mount),
+    ("an end whose disk cannot be deleted, then a run", both, all,
+      call 0 .core ending .mount ++ cleanup (some ending) 3 ++ [.input (.sweep 0 .lost)] ++
+        call 0 .core ending .mount ++ cleanup (some ending) 1 ++ [.input (.sweep 0 .ok), .input (.sweep 0 .late)]),
+    ("a conversation opens again while its end runs", both, all,
+      call 0 .core ending .mount ++ cleanup (some ending) 2 ++ call 0 .core ending .mount ++ sweeps 1 ++
+        [.input (.purge ending)] ++ call 0 .convex ending .list ++ sweeps 1 ++ call 0 .core ending .mount),
+    ("core stops in the middle of an end", both, all,
+      call 0 .core ending .mount ++ cleanup (some ending) 3 ++ [.input (.restart .core)] ++
+        call 0 .core ending .mount ++ cleanup (some ending) 4),
+    ("an end while the setting is missing", forgotten, all,
+      cleanup (some ending) 1 ++ [.input (.configure .core { legacy := .right, platform := .right })] ++
+        cleanup (some ending) 4 ++ call 0 .core ending .mount),
+    ("an account goes while a call still runs", both, all,
+      call 0 .core [] .mount ++ call 0 .convex agent .list ++ cleanup none 3 ++ call 1 .core person .mount ++
+        sweeps 20 ++ call 0 .core [] .mount ++ call 0 .core person .list),
     ("a name that is a hash is a file", both, [⟨agent, 1⟩, ⟨[.name 5], 1⟩], [.start, .status] ++ call 0 .core [] .list)]
 
 def endText : Drain.End → String
