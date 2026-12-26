@@ -107,15 +107,11 @@ export async function handleChannelRecordRoute(
     await ctx.runMutation(internal.channel.records.update, {
       accountId: accountId,
       channelRecordId: channelId,
-      ...(patch.name !== undefined ? { name: patch.name } : {}),
-      ...(patch.description !== undefined
-        ? { description: patch.description }
-        : {}),
-      ...(patch.workspaceRef !== undefined
-        ? { workspaceRef: patch.workspaceRef }
-        : {}),
-      ...(patch.config !== undefined ? { config: patch.config } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      name: patch.name,
+      description: patch.description,
+      workspaceRef: patch.workspaceRef,
+      config: patch.config,
+      status: patch.status,
     });
     const updated: Doc<"channelRecords"> | null = await ctx.runQuery(
       internal.channel.records.getById,
