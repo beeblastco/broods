@@ -11081,6 +11081,8 @@ export declare const internal: {
               errors: Array<{ key: string; reason: string }>;
               files: number;
               filesDone: number;
+              leftOut: Array<{ key: string; reason: string }>;
+              leftOutCount: number;
               sourceDeleted?: number;
               state: "listing" | "copying" | "complete";
               verifiedAt?: string;
@@ -11099,6 +11101,8 @@ export declare const internal: {
           bytes: number;
           disk: string;
           files: number;
+          left_out?: Array<{ key: string; reason: string }>;
+          left_out_count?: number;
           matched: number;
           mismatched: Array<{ key: string; reason: string }>;
           mismatched_count: number;
