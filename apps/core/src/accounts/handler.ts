@@ -793,11 +793,8 @@ async function deleteAccountResponse(
       code: "account_not_found",
     });
   }
-  // The file server refuses tokens issued before the cut, so one minted this second is cut too.
-  await revokeAccountWorkspaceTokens(
-    account.accountId,
-    Math.floor(Date.now() / 1000) + 1,
-  );
+  // The file server refuses tokens issued before the cut, so one minted right now is cut too.
+  await revokeAccountWorkspaceTokens(account.accountId, Date.now() + 1);
 
   // Cron rows and their schedules go with the Convex account cascade.
   const [

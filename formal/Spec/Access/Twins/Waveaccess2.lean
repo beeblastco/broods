@@ -615,7 +615,7 @@ private def deleteAccountResponse (call : Json) : Prog Json := do
     return ← Prog.effect "errorResponse" [toJson (404 : Nat), .str "Account not found", obj [("code", .str "account_not_found")]]
   let some now := (← Prog.effect "Date.now").getInt?.toOption
     | Prog.unsupported "a clock that is not an integer"
-  let _ ← Prog.effect "revokeAccountWorkspaceTokens" [id, toJson (now / 1000 + 1)]
+  let _ ← Prog.effect "revokeAccountWorkspaceTokens" [id, toJson (now + 1)]
   let store := ("getStorage", ([] : List Json))
   let results ← settled (← Prog.all
     [("deleteAccountRuntimeData", [disabled]), store, ("getStorage().agents.removeAllForAccount", [id]),

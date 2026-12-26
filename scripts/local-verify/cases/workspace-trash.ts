@@ -15,6 +15,8 @@ const NOTE = "kept through the trash\n";
 // The file server ends a live connection whose token was revoked within its 5 s token grace.
 const TOKEN_GRACE_MS = 5_000;
 
+type DiskPlace = "live" | "trash" | "gone";
+
 // A deleted workspace's disk sits in the file server's trash, a restore brings the same workspace
 // and its files back, and a purge deletes the disk, from the trash too.
 export async function workspaceTrash(context: VerifyContext): Promise<void> {
@@ -25,9 +27,7 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
     bearer: context.fileSystem.adminSecret,
   };
   const { accountId } = await account.getAccount();
-  const where = async (
-    workspaceId: string,
-  ): Promise<"live" | "trash" | "gone"> => {
+  const where = async (workspaceId: string): Promise<DiskPlace> => {
     const disk = await workspaceNamespace(accountId, workspaceId);
     const { disks, trash } = await listFileSystemDisks(server);
     if (disks.includes(disk)) return "live";
@@ -96,6 +96,25 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
       back.disk === "live" &&
       back.note === NOTE,
     JSON.stringify(back),
+  );
+
+  // The delete took fence 1 and the restore 2: this is that delete's request, once more.
+  const late = await fetch(
+    `${server.url}/v1/disks/${await workspaceNamespace(accountId, workspaceId)}?fence=1`,
+    {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${server.bearer}` },
+    },
+  );
+  const kept = {
+    status: late.status,
+    disk: await where(workspaceId),
+    note: await read(workspaceId),
+  };
+  assertStep(
+    "a delete that reaches the file server after the restore is refused and takes nothing",
+    kept.status === 409 && kept.disk === "live" && kept.note === NOTE,
+    JSON.stringify(kept),
   );
 
   await mountSurvivesUndelete(context, workspaceId, accountId);

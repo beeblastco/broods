@@ -367,7 +367,7 @@ describe("account management HTTP handler", () => {
       }),
     );
     const headers = { authorization: `Bearer ${accountSecret}` };
-    const now = Math.floor(Date.now() / 1000);
+    const now = Date.now();
 
     expect(
       (await handler(createEvent("DELETE", "/v1/account", headers))).status,
@@ -384,7 +384,7 @@ describe("account management HTTP handler", () => {
     // Right after the disable, then again by each disk's destroy.
     expect(revoked.slice(0, 2)).toEqual(early);
     expect(revoked).toHaveLength(4);
-    // Exclusive: a token minted in the second of the disable is cut too.
+    // Exclusive: a token minted in the millisecond of the disable is cut too.
     expect(before).toBeGreaterThan(now);
     expect(
       events.findIndex((event) => event.startsWith("DELETE /v1/disks/")),

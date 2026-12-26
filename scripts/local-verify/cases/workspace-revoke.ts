@@ -42,7 +42,7 @@ export async function workspaceRevoke(context: VerifyContext): Promise<void> {
     const shippedMs = await seenIn(
       async () => (await files.read(disk, "before.txt")) === "before\n",
     );
-    const before = Math.floor(Date.now() / 1000) + 1;
+    const before = Date.now() + 1;
     await context.measure("revoke a disk's tokens", () => admin.revoke(before));
     await Bun.sleep(TOKEN_GRACE_MS + 1_000);
     writeFileSync(join(live, "after.txt"), "after\n");

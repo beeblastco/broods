@@ -23,18 +23,18 @@ import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
 
 // Printed by the real binary: `FILE_SYSTEM_TOKEN_SECRET=fixture-secret-0123456789abcdef0123456789
-// file-system token fs-0123abcd 1` and the same with `ro`; `exp` and `iat` are what it stamped.
+// file-system token fs-0123abcd 1` and the same with `ro`; `exp` and `iat_ms` are what it stamped.
 const SECRET = "fixture-secret-0123456789abcdef0123456789";
 const CLAIMS = {
   aud: "mount" as const,
   disk: "fs-0123abcd",
-  exp: 1797135551,
-  iat: 1797135550,
+  exp: 1798287986,
+  iat_ms: 1798287985583,
 };
 const WRITE_TOKEN =
-  "v2.e209ca7db8c3419a.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzEzNTU1MSwiaWF0IjoxNzk3MTM1NTUwLCJ3cml0ZSI6dHJ1ZX0.v-aqcLqRSw68aOF9mYxUPeRZ1nWVejpUc78yaf24Sqc";
+  "v2.e209ca7db8c3419a.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5ODI4Nzk4NiwiaWF0IjoxNzk4Mjg3OTg1LCJpYXRfbXMiOjE3OTgyODc5ODU1ODMsIndyaXRlIjp0cnVlfQ.C3MLc5b2NMP8gVQhI7cZ_ZAILiNX-L0FDJ4BnnTuhAs";
 const READ_TOKEN =
-  "v2.e209ca7db8c3419a.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5NzEzNTU1MSwiaWF0IjoxNzk3MTM1NTUwLCJ3cml0ZSI6ZmFsc2V9.IEDD4Sf7PDZoP3BHhpW4QUOhf9tuKqYGVYB_8DRI-88";
+  "v2.e209ca7db8c3419a.eyJhdWQiOiJtb3VudCIsImRpc2siOiJmcy0wMTIzYWJjZCIsImV4cCI6MTc5ODI4Nzk4NiwiaWF0IjoxNzk4Mjg3OTg1LCJpYXRfbXMiOjE3OTgyODc5ODU2MjYsIndyaXRlIjpmYWxzZX0.jJ3UTGsJvCcD4eE34VPRE7DS59KSJha6v_JwjDueObE";
 const FILE_SYSTEM_URL = "http://file-system.test:7002";
 const R2_STORAGE = {
   provider: "s3" as const,
@@ -56,12 +56,14 @@ let missing: Set<string> = new Set();
 // `METHOD path` answered once with this status, as a restarted file server answers a plain disk.
 let failOnce: Map<string, number> = new Map();
 let keysState = "valid";
+let tokensFrom: number | undefined;
 
 beforeEach(() => {
   calls = [];
   missing = new Set();
   failOnce = new Map();
   keysState = "valid";
+  tokensFrom = undefined;
   process.env.FILE_SYSTEM_URL = FILE_SYSTEM_URL;
   process.env.FILE_SYSTEM_ADMIN_SECRET =
     "admin-secret-0123456789abcdef0123456789";
@@ -86,6 +88,7 @@ beforeEach(() => {
     return Response.json(
       {
         bytes: 0,
+        tokens_from: tokensFrom,
         plain: { credentials: keysState, exclude_patterns: [PRIVATE_FOLDERS] },
       },
       { status: missing.has(path) ? 404 : 200 },
@@ -102,9 +105,13 @@ describe("file-system mount", () => {
     expect(mintFileSystemToken(SECRET, { ...CLAIMS, write: true })).toBe(
       WRITE_TOKEN,
     );
-    expect(mintFileSystemToken(SECRET, { ...CLAIMS, write: false })).toBe(
-      READ_TOKEN,
-    );
+    expect(
+      mintFileSystemToken(SECRET, {
+        ...CLAIMS,
+        iat_ms: 1798287985626,
+        write: false,
+      }),
+    ).toBe(READ_TOKEN);
     expect(
       mintFileSystemToken("another-secret", { ...CLAIMS, write: true }),
     ).not.toBe(WRITE_TOKEN);
@@ -114,7 +121,7 @@ describe("file-system mount", () => {
     const live = { ...CLAIMS, exp: Math.floor(Date.now() / 1000) + 60 };
     const token = mintFileSystemToken(SECRET, { ...live, write: false });
 
-    expect(verifyFileSystemToken(SECRET, token)).toEqual({
+    expect(verifyFileSystemToken(SECRET, token)).toMatchObject({
       ...live,
       write: false,
     });
@@ -195,6 +202,15 @@ describe("file-system mount", () => {
       aud: "mount",
       sub: "sbx_1",
     });
+  });
+
+  test("stamps a token so that a new disk takes it, though the file server's clock is ahead", async () => {
+    tokensFrom = Date.now() + 30_000;
+    const target = await fileSystemMountTarget(undefined, "fs-target");
+
+    expect(verifyFileSystemToken(SECRET, target.token)?.iat_ms).toBe(
+      tokensFrom,
+    );
   });
 
   test("refuses to mount on a deployment without a mount address", async () => {

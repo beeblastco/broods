@@ -411,6 +411,7 @@ export async function deleteStageContents(
     await ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.purgeDeleted, {
       accountId: workspace.accountId,
       workspaceId: workspace._id,
+      ...(workspace.pending ? { purge: true } : {}),
     });
     await ctx.db.delete(workspace._id);
   }

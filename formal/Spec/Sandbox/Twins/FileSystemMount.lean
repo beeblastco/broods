@@ -185,22 +185,25 @@ def fileSystemHostCidr (call : Json) : Prog Json := do
   let family ← Prog.effect "isIP" [host]
   return .str s!"{str host}/{if same family (toJson (6 : Nat)) then 128 else 32}"
 
-/-- `JSON.stringify({ aud, disk, exp, iat, write, sub?, account? })` of a token's claims, the file server's
-own order, when the twin can spell it: each optional claim only when set. -/
+/-- `JSON.stringify` of a token's claims by name, the file server's own order, when the twin can spell
+it: each optional claim only when set, and `iat` the whole seconds of `iat_ms`. -/
 private def claimsJson (claims : Json) : Option String :=
-  let optional (key : String) : Option String :=
+  let optional (key : String) : Option (List String) :=
     match field claims key with
-    | .str "" => some ""
-    | .str _ => some s!",\"{key}\":{(field claims key).compress}"
-    | value => if isUndef value then some "" else none
+    | .str "" => some []
+    | .str _ => some [s!"\"{key}\":{(field claims key).compress}"]
+    | value => if isUndef value then some [] else none
   let whole (value : Json) : Option Int :=
     match value with
     | .num n => if n.exponent == 0 then some n.mantissa else none
     | _ => none
-  match field claims "aud", field claims "disk", whole (field claims "exp"),
-      whole (field claims "iat"), field claims "write", optional "sub", optional "account" with
-  | .str _, .str _, some exp, some iat, .bool write, some sub, some account =>
-    some s!"\{\"aud\":{(field claims "aud").compress},\"disk\":{(field claims "disk").compress},\"exp\":{exp},\"iat\":{iat},\"write\":{write}{sub}{account}}"
+  match optional "account", field claims "aud", field claims "disk", whole (field claims "exp"),
+      whole (field claims "iat_ms"), optional "sub", field claims "write" with
+  | some account, .str _, .str _, some exp, some iat, some sub, .bool write =>
+    let named := account ++
+      [s!"\"aud\":{(field claims "aud").compress}", s!"\"disk\":{(field claims "disk").compress}",
+       s!"\"exp\":{exp}", s!"\"iat\":{iat / 1000}", s!"\"iat_ms\":{iat}"] ++ sub ++ [s!"\"write\":{write}"]
+    some ("{" ++ ",".intercalate named ++ "}")
   | _, _, _, _, _, _, _ => none
 
 private def hmacDigest (secret body : String) (encoding : List Json) : Prog Json := do
@@ -264,19 +267,27 @@ def tokenPrefix (call : Json) : Prog Json := do
     [.str "hex"]
   return .str s!"v2.{String.ofList ((str digest).toList.take 16)}."
 
-/-- `parseClaims`: a JSON object with a numeric `exp`, or null for anything else. -/
+/-- `parseClaims`: a JSON object with a numeric `exp` and `iat_ms`, or null for anything else. -/
 def parseClaims (call : Json) : Prog Json := do
   let decoded := Access.Crypto.base64Decode (str (Twin.callArg call 0))
   let some text := String.fromUTF8? (ByteArray.mk decoded.toArray)
     | Prog.unsupported "claims that are not UTF-8"
   return match Json.parse text with
-    | .ok claims@(.obj _) => match field claims "exp" with
-      | .num _ => claims
-      | _ => .null
+    | .ok claims@(.obj _) => match field claims "exp", field claims "iat_ms" with
+      | .num _, .num _ => claims
+      | _, _ => .null
     | _ => .null
 
-/-- `fileSystemDiskToken`: readies the disk (a managed one is made, idempotently, every time) and signs a
-writable token for it alone. -/
+/-- `tokenIssueTime`: readies the disk (a managed one is made, idempotently, every time) and answers now,
+or the first time the disk takes when that is later. -/
+def tokenIssueTime (call : Json) : Prog Json := do
+  let own := truthy (field (Twin.callArg call 0) "bucket")
+  let from_ ← Prog.effect (if own then "disk.tokensFrom" else "disk.create")
+  match (← Prog.effect "Date.now").getInt?, from_.getInt? with
+  | .ok now, .ok first => return toJson (max now first)
+  | _, _ => Prog.unsupported "a time that is not an integer"
+
+/-- `fileSystemDiskToken`: signs a writable token for the ready disk alone. -/
 def fileSystemDiskToken (call : Json) : Prog Json := do
   let storage := Twin.callArg call 0
   let ns := Twin.callArg call 1
@@ -285,16 +296,14 @@ def fileSystemDiskToken (call : Json) : Prog Json := do
     return ← Prog.throwError "Error" "This deployment cannot hand out workspaces: set FILE_SYSTEM_TOKEN_SECRET"
   let disk ← Prog.effect "workspaceDisk" [storage, ns, Twin.callArg call 4]
   let id := Twin.field disk "id"
-  if !truthy (field storage "bucket") then
-    let _ ← Prog.effect "disk.create"
-  let now ← Prog.effect "Date.now"
-  let some ms := now.getInt?.toOption | Prog.unsupported "a clock that is not an integer"
+  let issuedAt ← Prog.effect "tokenIssueTime" [storage, disk]
+  let some ms := issuedAt.getInt?.toOption | Prog.unsupported "a clock that is not an integer"
   let some ttl := (Twin.callArg call 2).getInt?.toOption | Prog.unsupported "a fractional token life"
   let grant := match Twin.callArg call 3 with
     | .obj fields => fields.toArray.toList.map fun ⟨key, value⟩ => (key, value)
     | _ => []
   let token ← Prog.effect "mintFileSystemToken"
-    [secret, Json.mkObj ([("disk", id), ("iat", toJson (ms / 1000)), ("exp", toJson (ms / 1000 + ttl)),
+    [secret, Json.mkObj ([("disk", id), ("iat_ms", issuedAt), ("exp", toJson (ms / 1000 + ttl)),
       ("write", .bool true)] ++ grant)]
   return Json.mkObj [("disk", id), ("token", token)]
 
@@ -630,6 +639,7 @@ def twins : List Spec.Twin :=
    Twin.traced (source "parseClaims") parseClaims,
    Twin.traced (source "tokenPrefix") tokenPrefix,
    Twin.traced (source "fileSystemDiskToken") fileSystemDiskToken,
+   Twin.traced (source "tokenIssueTime") tokenIssueTime,
    Twin.traced (source "fileSystemMountTarget") fileSystemMountTarget,
    Twin.traced (source "workspaceDisk") workspaceDisk,
    Twin.traced (source "plainDiskKey") plainDiskKey,

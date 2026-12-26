@@ -112,14 +112,14 @@ async function fileCallsPassTheEdgeLimits(
   try {
     await admin.write("a.txt", "a\n");
     const { accountId } = await context.account.getAccount();
-    const now = Math.floor(Date.now() / 1000);
+    const now = Date.now();
     const files = new FileSystemDisk(
       {
         url: `${edge.url}/v1/file-system`,
         bearer: mintFileSystemToken(context.fileSystem.tokenSecret, {
           disk: id,
-          iat: now,
-          exp: now + 60,
+          iat_ms: now,
+          exp: Math.floor(now / 1000) + 60,
           write: true,
           aud: "files",
           account: accountId,
@@ -299,7 +299,7 @@ async function appendsThroughCore(context: VerifyContext): Promise<void> {
     const token = (aud: "files" | "mount"): string =>
       mintFileSystemToken(context.fileSystem.tokenSecret, {
         disk: id,
-        iat: Math.floor(Date.now() / 1000),
+        iat_ms: Date.now(),
         exp: Math.floor(Date.now() / 1000) + 60,
         write: true,
         aud: aud,

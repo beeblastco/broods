@@ -14,6 +14,12 @@ interface FakeDisk {
   /** The old objects a managed disk was made over; unset until its listing worked. */
   import?: { store: string; patterns: string[]; keys?: string[] };
   revokedSubs: string[];
+  /** Session to the first `iat_ms` it takes, for a revoke of its earlier tokens alone. */
+  subBefore?: Record<string, number>;
+  /** The highest fence of a delete or an undelete, kept in the trash too. */
+  fence?: number;
+  /** The first `iat_ms` the disk takes. */
+  tokensFrom?: number;
 }
 
 export interface FakeFileSystemServer {
@@ -125,10 +131,15 @@ async function answer(
   const [, , , id = "", route = "", ...rest] = url.pathname.split("/");
   if (route === "") return await diskRoute(fake, id, request, url.searchParams);
   if (route === "undelete") {
-    const files = fake.trash.get(id);
+    const files =
+      fake.trash.get(id) ??
+      (url.searchParams.has("fence") ? fake.disks.get(id) : undefined);
     if (!files) return missing();
+    const fenced = takeFence(fake, id, url.searchParams);
+    if (fenced) return fenced;
     fake.trash.delete(id);
     fake.disks.set(id, files);
+    endTokens(fake, id, Number(url.searchParams.get("before") ?? -1) + 1);
 
     return new Response(null, { status: 204 });
   }
@@ -142,6 +153,8 @@ async function answer(
     };
     const held = disk.snapshots.get(body.from_snapshot);
     if (!held) return missing();
+    if (fake.disks.has(body.new_disk) || fake.trash.has(body.new_disk))
+      return refuse(409, `disk ${body.new_disk} already exists`);
     fake.disks.set(body.new_disk, new Map(held));
 
     return Response.json({ id: body.new_disk }, { status: 201 });
@@ -169,8 +182,16 @@ async function answer(
 
       return Response.json(status(fake, id));
     case "POST revoke": {
-      const { sub } = (await request.json()) as { sub?: string };
-      if (sub) disk.revokedSubs.push(sub);
+      const { sub, before } = (await request.json()) as {
+        sub?: string;
+        before?: number;
+      };
+      if (before !== undefined && before < 1e11)
+        return refuse(400, "`before` is in Unix milliseconds");
+      if (sub && before !== undefined)
+        disk.subBefore = { ...disk.subBefore, [sub]: before };
+      else if (sub) disk.revokedSubs.push(sub);
+      else endTokens(fake, id, before ?? 0);
 
       return Response.json({});
     }
@@ -248,8 +269,7 @@ async function diskRoute(
     const asked = (body.plain ?? body.import)?.exclude_patterns ?? [];
     const patterns = fake.old ? [] : asked;
     fake.settings.set(id, {
-      snapshots: disk.snapshots,
-      revokedSubs: disk.revokedSubs,
+      ...settingsOf(fake, id),
       label: body.label ?? disk.label,
       limits: body.limits ?? disk.limits,
       patterns: disk.patterns ?? (body.plain && patterns),
@@ -282,7 +302,10 @@ async function diskRoute(
   const files = fake.disks.get(id);
   if (request.method === "DELETE") {
     const purge = query.get("purge") === "1";
-    if (!files && !(trashed && purge)) return missing();
+    if (!files && !(trashed && (purge || query.has("fence")))) return missing();
+    const fenced = takeFence(fake, id, query);
+    if (fenced) return fenced;
+    endTokens(fake, id, Date.now() + 1);
     fake.disks.delete(id);
     if (purge) {
       fake.trash.delete(id);
@@ -454,13 +477,45 @@ function liveDisk(
 ): FakeDisk | undefined {
   const files = fake.disks.get(id);
   if (!files) return undefined;
+
+  return Object.assign(settingsOf(fake, id), { files: files });
+}
+
+function settingsOf(
+  fake: FakeFileSystemServer,
+  id: string,
+): Omit<FakeDisk, "files"> {
   const settings = fake.settings.get(id) ?? {
     snapshots: new Map(),
     revokedSubs: [],
   };
   fake.settings.set(id, settings);
 
-  return Object.assign(settings, { files: files });
+  return settings;
+}
+
+/** Refuses a fence under the highest one the disk took, else keeps it. */
+function takeFence(
+  fake: FakeFileSystemServer,
+  id: string,
+  query: URLSearchParams,
+): Response | undefined {
+  const settings = settingsOf(fake, id);
+  const highest = settings.fence ?? 0;
+  const fence = Number(query.get("fence") ?? highest);
+  if (fence < highest)
+    return Response.json(
+      { error: "a later call came first", code: "fenced", fence: highest },
+      { status: 409 },
+    );
+  settings.fence = fence;
+
+  return undefined;
+}
+
+function endTokens(fake: FakeFileSystemServer, id: string, from: number): void {
+  const settings = settingsOf(fake, id);
+  settings.tokensFrom = Math.max(settings.tokensFrom ?? 0, from);
 }
 
 function missing(): Response {
@@ -558,7 +613,12 @@ function status(
     in_store: true,
     lease_holder: null,
     writers: 0,
-    revoked: { before: 0, subs: disk.revokedSubs },
+    tokens_from: disk.tokensFrom ?? 0,
+    revoked: {
+      before: 0,
+      subs: disk.revokedSubs,
+      sub_before: disk.subBefore ?? {},
+    },
     ...(disk.label ? { label: disk.label } : {}),
     ...(disk.limits ? { limits: disk.limits } : {}),
     ...(disk.import
