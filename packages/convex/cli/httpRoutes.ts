@@ -983,10 +983,9 @@ async function handleManifestSync(
 }
 
 function manifestMatchesRoute(
-  manifest: unknown,
+  manifest: object,
   route: Extract<RouteParts, { kind: "manifest" }>,
 ): boolean {
-  if (!manifest || typeof manifest !== "object") return false;
   const candidate = manifest as { project?: unknown; stage?: unknown };
 
   return candidate.project === route.project && candidate.stage === route.stage;
@@ -1068,14 +1067,11 @@ function rewriteExternalConfigRefs(
   ids: ExternalIds,
 ): Record<string, unknown> {
   const result = { ...config };
-  if (
-    asOptionalRecord(result.skills) &&
-    Array.isArray(asOptionalRecord(result.skills)?.allowed)
-  ) {
-    const skills = asOptionalRecord(result.skills)!;
+  const skills = asOptionalRecord(result.skills);
+  if (skills && Array.isArray(skills.allowed)) {
     result.skills = {
       ...skills,
-      allowed: (skills.allowed as unknown[]).map((entry) =>
+      allowed: skills.allowed.map((entry) =>
         typeof entry === "string" && ids.skills[entry]
           ? ids.skills[entry]
           : entry,
@@ -1086,16 +1082,13 @@ function rewriteExternalConfigRefs(
   if (mcp) {
     result.mcp = remapKeys(mcp, ids.mcp);
   }
-  if (
-    asOptionalRecord(result.hooks) &&
-    Array.isArray(asOptionalRecord(result.hooks)?.code)
-  ) {
-    const hooks = asOptionalRecord(result.hooks)!;
+  const hooks = asOptionalRecord(result.hooks);
+  if (hooks && Array.isArray(hooks.code)) {
     result.hooks = {
       ...hooks,
-      code: (hooks.code as unknown[]).map((entry) => {
-        if (!asOptionalRecord(entry)) return entry;
-        const hook = asOptionalRecord(entry)!;
+      code: hooks.code.map((entry) => {
+        const hook = asOptionalRecord(entry);
+        if (!hook) return entry;
         const hookId =
           typeof hook.hookId === "string" && ids.hooks[hook.hookId]
             ? ids.hooks[hook.hookId]
@@ -1290,31 +1283,24 @@ async function syncHookResources(
             sha256: upload.sha256,
             bundle: upload.bundle,
           });
+    const fields = {
+      accountId: accountId,
+      name: upload.name,
+      ...(upload.description !== undefined
+        ? { description: upload.description }
+        : {}),
+      events: upload.events,
+      bundleStorageKey: bundleStorageKey,
+      sha256: upload.sha256,
+    };
     if (current) {
       await ctx.runMutation(internal.account.hooks.update, {
-        accountId: accountId,
+        ...fields,
         hookId: current._id,
-        name: upload.name,
-        ...(upload.description !== undefined
-          ? { description: upload.description }
-          : {}),
-        events: upload.events,
-        bundleStorageKey: bundleStorageKey,
-        sha256: upload.sha256,
       });
       ids[name] = current._id;
     } else {
-      const hookId = await ctx.runMutation(internal.account.hooks.create, {
-        accountId: accountId,
-        name: upload.name,
-        ...(upload.description !== undefined
-          ? { description: upload.description }
-          : {}),
-        events: upload.events,
-        bundleStorageKey: bundleStorageKey,
-        sha256: upload.sha256,
-      });
-      ids[name] = hookId;
+      ids[name] = await ctx.runMutation(internal.account.hooks.create, fields);
     }
   }
 
