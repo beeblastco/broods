@@ -38,8 +38,6 @@ const PRIVATE_FOLDERS = "*/fs-[0-9a-f]{40}/";
 const AUTOMATIC_CHECKPOINT =
   /^(?:turn|before-restore)-\d{8}-\d{6}-[0-9a-f]{6}$/;
 
-// Disks this process found need no import: made without one, or done copying.
-const settledImports = new Set<string>();
 // Managed disks this process found fit to open: see `openImport`.
 const openedDisks = new Set<string>();
 let legacyKeys: LegacyKeys | undefined;
@@ -641,7 +639,7 @@ export class ByeolDisk {
       })
     | null
   > {
-    if (!this.#namespace || settledImports.has(this.id)) return null;
+    if (!this.#namespace) return null;
     if (!process.env.LEGACY_WORKSPACE_BUCKET) {
       await assertNoOldFiles(this);
 
@@ -654,11 +652,8 @@ export class ByeolDisk {
 
       return null;
     }
-    if (status && (!status.import || status.import.state === "complete")) {
-      settledImports.add(this.id);
-
+    if (status && (!status.import || status.import.state === "complete"))
       return null;
-    }
     const listed = status?.import && status.import.state !== "listing";
     if (listed && status.import?.credentials === "valid") return null;
     const store = legacyStore(this.#namespace);

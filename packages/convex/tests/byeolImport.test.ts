@@ -461,24 +461,46 @@ test("Byeol's own refusal of an unlisted disk is a clear 503, on an own bucket a
   ).toEqual(own);
 });
 
-test("a disk made without an import, or done copying, is never asked again in this process", async () => {
+test.each([
+  ["made without an import", {}],
+  [
+    "done copying",
+    { import: { state: "complete", exclude_patterns: ["*/fs-[0-9a-f]{40}/"] } },
+  ],
+])(
+  "a create on a disk that is %s asks how it stands, and sends no import",
+  async (_what, stands) => {
+    status = stands;
+    const disk = new ByeolDisk(SERVER, "fs-old", undefined, "fs-old");
+    await disk.create();
+    await disk.create();
+
+    expect(calls.map((call) => `${call.method} ${call.route}`)).toEqual([
+      "GET ",
+      "PUT ",
+      "GET ",
+      "PUT ",
+    ]);
+    expect(calls[3]!.body).toBeUndefined();
+  },
+);
+
+test("a purged disk is made over its old files again by a process that saw its import complete", async () => {
   status = {
-    bytes: 0,
-    inodes: 1,
-    writers: 0,
-    lease_holder: null,
-    in_store: true,
+    import: {
+      store: "s3://platform-files/fs-purged",
+      state: "complete",
+      exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
+    },
   };
-  const disk = new ByeolDisk(SERVER, "fs-old", undefined, "fs-old");
+  const disk = new ByeolDisk(SERVER, "fs-purged", undefined, "fs-purged");
   await disk.create();
+  status = null;
   await disk.create();
 
-  expect(calls.map((call) => `${call.method} ${call.route}`)).toEqual([
-    "GET ",
-    "PUT ",
-    "PUT ",
-  ]);
-  expect(calls[1]!.body).toBeUndefined();
+  expect(calls.at(-1)?.body).toMatchObject({
+    import: { store: "s3://platform-files/fs-purged" },
+  });
 });
 
 test("a listing that failed is asked for again, though Byeol still has its keys", async () => {

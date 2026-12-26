@@ -522,16 +522,14 @@ private def hidden (self made : Json) (asked : Option String) : Prog Json := do
   Prog.fail (← Prog.effect "byeolTooOldToHide")
 
 /-- `#legacyImport`: during the cutover, the old prefix a disk starts from, less the isolated
-folders inside it, left out by name. A disk that listed it is sent only keys Byeol lacks, and once
-settled nothing. A process without the old bucket's keys refuses to make a first disk, and so does
+folders inside it, left out by name. A disk that listed it is sent only keys Byeol lacks, and one
+that is done nothing. A process without the old bucket's keys refuses to make a first disk, and so does
 any while that bucket is not named and there may be old files. -/
 private def legacyImport (call : Json) : Prog Json := do
   let self := Twin.self call
   let ns := Twin.field self "#namespace"
-  let settled := items (field (Twin.moduleValue call "settledImports") "$set")
-  let id := Twin.field self "id"
   let keyed := truthy (Twin.moduleValue call "legacyKeys")
-  if !truthy ns || settled.any (same · id) then return undef
+  if !truthy ns then return undef
   if !truthy (Twin.env call "LEGACY_WORKSPACE_BUCKET") then
     let _ ← Prog.effect "assertNoOldFiles" [self]
     return undef
@@ -542,10 +540,7 @@ private def legacyImport (call : Json) : Prog Json := do
     return undef
   let copy := field status "import"
   let state := str (field copy "state")
-  if truthy status && (!truthy copy || state == "complete") then
-    Prog.setState "module.settledImports"
-      (Json.mkObj [("$set", .arr (settled ++ [id]).toArray)])
-    return undef
+  if truthy status && (!truthy copy || state == "complete") then return undef
   let listed := truthy copy && state != "listing"
   if listed && str (field copy "credentials") == "valid" then return undef
   let store ← Prog.effect "legacyStore" [ns]
