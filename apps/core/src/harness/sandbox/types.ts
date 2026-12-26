@@ -143,6 +143,8 @@ export interface SandboxJobReadRequest {
   // Negative reads that many bytes from the end.
   offset: number;
   maxBytes: number;
+  // Asks the provider whether the machine is up and runs nothing on it, so it can still go idle.
+  machineOnly?: boolean;
 }
 
 export interface SandboxJobRead {

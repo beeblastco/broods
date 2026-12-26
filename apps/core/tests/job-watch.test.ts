@@ -287,29 +287,47 @@ test("counts the CPU of a job's children, one in its own session included", asyn
   );
 });
 
-test("lets the machine of an idle job pause and follows it again once it is used", async () => {
-  let reads = 0;
+test("leaves an idle job's machine alone until it is used or resumed", async () => {
+  const asked: ("job" | "machine")[] = [];
   let output = "ready\n";
+  let isPaused = false;
   watch(async (request): Promise<SandboxJobRead> => {
-    reads += 1;
+    asked.push(request.machineOnly ? "machine" : "job");
+    if (isPaused) return { state: "suspended", chunk: Buffer.alloc(0) };
+    if (request.machineOnly)
+      return { state: "running", chunk: Buffer.alloc(0) };
 
     return runningRead(output, request, 0.1);
   });
+  const isResting = (): boolean =>
+    checkpoints.at(-1)?.watches[0]?.resting === true;
   await until(() => lines.length === 1);
   await skip(16 * 60_000);
-  await skip(20_000);
-  await until(() => checkpoints.at(-1)?.watches[0]?.resting === true);
-  // Longer than the 15 min idle timeout with no read in between: the provider pauses it.
-  const readsAtRest = reads;
+  await skip(31_000);
+  await until(isResting);
+  asked.length = 0;
   await skip(14 * 60_000);
-  expect(reads).toBe(readsAtRest);
+  await skip(31_000);
+  expect(asked).toEqual(["machine", "machine"]);
 
-  output += "GET /\n";
+  // A run on the machine moves its reservation.
+  output += "GET /used\n";
   reservedUntil = 2;
   await skip(20_000);
-  await until(() => lines.includes("GET /"));
-  await skip(20_000);
-  await until(() => checkpoints.at(-1)?.watches[0]?.resting === undefined);
+  await until(() => lines.includes("GET /used"));
+
+  // A status call resumes a paused machine without moving it.
+  await skip(16 * 60_000);
+  await skip(31_000);
+  await until(isResting);
+  isPaused = true;
+  await skip(31_000);
+  await skip(60 * 60_000);
+  isPaused = false;
+  await skip(31_000);
+  output += "after resume\n";
+  await skip(11_000);
+  await until(() => lines.includes("after resume"));
 });
 
 test.each([

@@ -351,6 +351,9 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     if (state !== "running") {
       return { state: "suspended", chunk: Buffer.alloc(0) };
     }
+    if (request.machineOnly) {
+      return { state: "running", chunk: Buffer.alloc(0) };
+    }
     const read = parseJobRead(
       request.jobId,
       await this.#shell(

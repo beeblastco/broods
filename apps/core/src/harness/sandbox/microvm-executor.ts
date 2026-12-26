@@ -548,6 +548,9 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     const { externalId, reservationKey } = request;
     const endpoint = await this.#jobReadEndpoint(externalId);
     if (!endpoint) return { state: "suspended", chunk: Buffer.alloc(0) };
+    if (request.machineOnly) {
+      return { state: "running", chunk: Buffer.alloc(0) };
+    }
     try {
       const result = await this.#shell(
         externalId,

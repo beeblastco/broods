@@ -8,7 +8,6 @@ import { runtime } from "../shared/convex/runtime.ts";
 import { optionalEnv } from "../shared/env.ts";
 import { toErrorMessage } from "../shared/errors.ts";
 import { logInfo, logWarn, redactSensitiveText } from "../shared/log.ts";
-import { resolveSandboxLifecycle } from "../shared/sandbox.ts";
 import {
   getObservabilityContext,
   postOtlpLogs,
@@ -44,8 +43,6 @@ const READ_MIN_MS = 2_000;
 const READ_MAX_MS = 10_000;
 // The workdir client has no timeout of its own, and a hung read holds one of the slots.
 const READ_TIMEOUT_MS = 45_000;
-// Past the provider's own idle timeout, so its reaper has run before the next look.
-const REST_MARGIN_MS = 2 * 60_000;
 const RETRY_MAX_MS = 30_000;
 const SETTLED_LOG_BYTES = 32 * 1024;
 const TICK_MS = 500;
@@ -97,11 +94,9 @@ interface JobWatch {
   exitedAt?: number;
   ended?: boolean;
   isFailing?: boolean;
-  /** The machine's idle timeout. */
-  idleMs: number;
   /** What the job had used when it last did something. */
   quiet?: SandboxJobUsage & { since: number };
-  /** Did nothing for `QUIET_MS`: left unread, so the provider pauses its machine. */
+  /** Idle or paused. Past `QUIET_MS` nothing runs on the machine, so the provider pauses it. */
   resting: boolean;
   /** Moves when anything but this watch uses the machine. */
   reservedUntil?: number;
@@ -177,7 +172,6 @@ export function watchLaunchedJob(job: {
     agentId: context?.agentId,
     command: job.command,
     startedAt: Date.now(),
-    idleMs: idleMs(job.config),
     sandbox: job.sandbox,
     executor: executor,
     labels: labels,
@@ -235,7 +229,6 @@ function addWatch(
     | "agentId"
     | "command"
     | "startedAt"
-    | "idleMs"
     | "sandbox"
     | "executor"
     | "labels"
@@ -305,13 +298,24 @@ async function follow(watch: JobWatch): Promise<void> {
   const room = watch.ship
     ? Math.max(0, Math.min(JOB_READ_BYTES, JOB_LOG_CAP_BYTES - watch.offset))
     : 0;
-  const read = await readOutput(watch, watch.offset, room);
+  const isLeftAlone =
+    watch.resting &&
+    watch.quiet !== undefined &&
+    Date.now() - watch.quiet.since >= QUIET_MS;
+  const read = await readOutput(watch, watch.offset, room, isLeftAlone);
   // Another pod holds it now, and it reads the same bytes.
   if (!watches.has(watch.resultId)) return;
   if (read.state === "suspended") {
     watch.waitMs = RETRY_MAX_MS;
-    // Time paused is not time the job did nothing.
-    if (!watch.resting) watch.quiet = undefined;
+    // Time paused is not time the job did nothing. However it is resumed, it is followed again.
+    if (watch.resting) followAgain(watch);
+    else watch.quiet = undefined;
+    watch.resting = true;
+
+    return;
+  }
+  if (isLeftAlone) {
+    watch.waitMs = RETRY_MAX_MS;
 
     return;
   }
@@ -329,13 +333,9 @@ async function follow(watch: JobWatch): Promise<void> {
   const rests = isResting(watch, read);
   if (isLast) watch.ended = true;
   else if (!isDrained) watch.waitMs = 0;
-  else if (rests) watch.waitMs = watch.idleMs + REST_MARGIN_MS;
+  else if (rests) watch.waitMs = RETRY_MAX_MS;
   else if (bytes > 0) watch.waitMs = READ_MIN_MS;
   else watch.waitMs = Math.min(Math.max(watch.waitMs, 1_000) * 2, READ_MAX_MS);
-}
-
-function idleMs(config: SandboxExecutorConfig): number {
-  return resolveSandboxLifecycle(config.lifecycle).idleTimeoutSeconds * 1_000;
 }
 
 // A machine that cannot report usage is followed as if the job were busy.
@@ -374,11 +374,14 @@ function noteUse(watch: JobWatch, reservedUntil: number | undefined): void {
     reservedUntil !== undefined &&
     reservedUntil > watch.reservedUntil;
   watch.reservedUntil = reservedUntil;
-  if (!isUsed || !watch.quiet) return;
-  const now = Date.now();
-  watch.quiet.since = now - QUIET_MS + USED_FOLLOW_MS;
+  if (!isUsed) return;
+  followAgain(watch);
   watch.waitMs = READ_MIN_MS;
-  watch.nextAt = now;
+  watch.nextAt = Date.now();
+}
+
+function followAgain(watch: JobWatch): void {
+  if (watch.quiet) watch.quiet.since = Date.now() - QUIET_MS + USED_FOLLOW_MS;
 }
 
 async function readOnce(watch: JobWatch): Promise<void> {
@@ -406,7 +409,7 @@ async function readOnce(watch: JobWatch): Promise<void> {
     const isStuck =
       watch.exitedAt !== undefined && now - watch.exitedAt > EXIT_DRAIN_MS;
     if (isStuck || now - watch.startedAt > WATCH_MAX_MS) watch.ended = true;
-    watch.nextAt = Math.min(now + watch.waitMs, watch.startedAt + WATCH_MAX_MS);
+    watch.nextAt = now + watch.waitMs;
     watch.reading = false;
     readsInFlight -= 1;
   }
@@ -416,6 +419,7 @@ async function readOutput(
   watch: JobWatch,
   offset: number,
   maxBytes: number,
+  machineOnly = false,
 ): Promise<SandboxJobRead> {
   const expired = Promise.withResolvers<never>();
   const timeout = setTimeout((): void => {
@@ -429,6 +433,7 @@ async function readOutput(
         externalId: watch.sandbox.externalId,
         offset: offset,
         maxBytes: maxBytes,
+        ...(machineOnly ? { machineOnly: true } : {}),
       }),
       expired.promise,
     ]);
@@ -485,7 +490,6 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
     agentId: config.controlPlane?.agentId,
     command: job.command,
     startedAt: Date.parse(row.createdAt),
-    idleMs: idleMs(config),
     sandbox: row.sandbox,
     executor: executor,
     labels: row.jobWatch,
@@ -555,7 +559,9 @@ async function settleLost(watch: JobWatch): Promise<boolean> {
     await hooks?.settle({
       resultId: watch.resultId,
       status: "failed",
-      error: "The sandbox was gone before the background job finished",
+      error: watch.resting
+        ? "The sandbox was released while the background job was idle or paused; its result is unknown"
+        : "The sandbox was gone before the background job finished",
       secretValues: watch.secretValues,
     });
 
