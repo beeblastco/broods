@@ -20,7 +20,7 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 ## Runs and leases
 
 - Core runs a single replica: the machine registry and the worker queue are in memory. Scale by `MAX_INPROCESS_WORKERS` and pod size, never replicas.
-- Every run, channel turns and sync SSE runs included, goes through `dispatchInProcessWorker`. Never run the agent loop inline in a webhook: a burst would OOM the 1 GiB pod. A channel webhook awaits admission, then acks within `CHANNEL_ACK_BUDGET_MS`.
+- Every run, channel turns and sync SSE runs included, goes through `dispatchInProcessWorker`. Never run the agent loop inline in a webhook: a burst would OOM the 1 GiB pod. Pass the run's lease: a freed slot goes to the account with the fewest running, and runs without a lease count as one account. A channel webhook awaits admission, then acks within `CHANNEL_ACK_BUDGET_MS`.
 - Every lease take and give-back goes through `harness/ingress.ts` (`acceptIngress`, `takeNextIngress`, `releaseIngressOwner`, `recoverQueuedIngress`), because that is how the pod knows which leases it holds for SIGTERM recovery. A lease taken around it is locked 15 minutes on a restart.
 - The ingress drain mutates ownership: emit an owner-gated side effect before you dispatch the next ingress, never after.
 - Keep the SSE path alive when simplifying: handlers return a streaming Web `Response`, and work after the response goes through `ctx.waitUntil(...)`.

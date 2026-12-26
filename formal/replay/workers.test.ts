@@ -18,6 +18,7 @@ interface Input {
   kind: string;
   run?: number;
   place?: number | null;
+  account?: number;
 }
 
 interface Vector {
@@ -104,9 +105,13 @@ async function replay(vector: Vector): Promise<void> {
     };
   };
 
-  const dispatch = (id: number): void => {
+  const dispatch = (id: number, account: number): void => {
     try {
-      dispatchInProcessWorker("replay", body(id));
+      dispatchInProcessWorker("replay", body(id), {
+        conversationKey: `acct:${account}:agent:a:api:${id}`,
+        ownerEventId: `event-${id}`,
+        ownerGeneration: 1,
+      });
     } catch (err) {
       if (err instanceof Error && err.message === WORKER_QUEUE_FULL) {
         effects.push({ kind: "refused", run: id });
@@ -166,10 +171,11 @@ async function replay(vector: Vector): Promise<void> {
         return;
       case "dispatch": {
         const id = input.run as number;
+        const account = input.account as number;
         const place =
           input.place === null ? undefined : places.get(input.place as number);
-        if (place) place.send((): void => dispatch(id));
-        else dispatch(id);
+        if (place) place.send((): void => dispatch(id, account));
+        else dispatch(id, account);
 
         return;
       }

@@ -91,6 +91,8 @@ flowchart TB
 | `SHUTDOWN_DEADLINE_MS`                                   | 25000   | Drain time on `SIGTERM` before live runs are failed                                 |
 | `SANDBOX_SWEEP_INTERVAL_SECONDS`                         | 3600    | How often core releases reserved sandboxes whose conversation never came back       |
 
+A freed slot goes to the longest-waiting run of the account that holds the fewest slots. An account alone on the pod can use every slot; as soon as another account waits, it gets the next free one.
+
 Time inside a tool call does not count toward the chunk timeouts, except a tool the model provider runs itself (such as its web search).
 
 An async run on one core pod:

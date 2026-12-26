@@ -26,6 +26,7 @@ import * as sessions from "../src/harness/session.ts";
 import { Session } from "../src/harness/session.ts";
 import { createTools } from "../src/harness/tools/index.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
+import type { RequestContext } from "../src/shared/http.ts";
 import type { PrincipalLink } from "../src/shared/domain/principal.ts";
 import {
   getObservabilityContext,
@@ -53,7 +54,65 @@ async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
+interface HeldRuns {
+  started: string[];
+  dispatch: (id: string, account: string) => void;
+  release: (id: string) => Promise<void>;
+  yieldSlot: (id: string) => Promise<void>;
+  finish: () => Promise<void>;
+}
+
+const pods: HeldRuns[] = [];
+
+/** Runs that hold their slot until released, each on its account's own conversation. */
+function heldRuns(): HeldRuns {
+  const started: string[] = [];
+  const live = new Map<string, { end: () => void; context: RequestContext }>();
+  const lease = (id: string, account: string): ingress.LiveOwner => ({
+    conversationKey: `acct:${account}:agent:a:api:${id}`,
+    ownerEventId: id,
+    ownerGeneration: 1,
+  });
+  const release = async (id: string): Promise<void> => {
+    live.get(id)?.end();
+    live.delete(id);
+    await flushMicrotasks();
+  };
+
+  const pod: HeldRuns = {
+    started: started,
+    dispatch: (id, account): void => {
+      dispatchInProcessWorker(
+        "test-worker",
+        (context): Promise<void> => {
+          started.push(id);
+
+          return new Promise<void>((resolve): void => {
+            live.set(id, { end: resolve, context: context });
+          });
+        },
+        lease(id, account),
+      );
+    },
+    release: release,
+    yieldSlot: (id): Promise<void> =>
+      live.get(id)!.context.yieldSlot!(undefined),
+    finish: async (): Promise<void> => {
+      while (live.size > 0) await release([...live.keys()][0]!);
+      await drainInProcessWorkers();
+    },
+  };
+  pods.push(pod);
+
+  return pod;
+}
+
 describe("in-process worker dispatch", () => {
+  // A failed expectation must not leave its runs on the slots the next test needs.
+  afterEach(async (): Promise<void> => {
+    for (const pod of pods.splice(0)) await pod.finish();
+  });
+
   it("caps concurrency at the worker limit and drains the FIFO queue", async () => {
     const releases: (() => void)[] = [];
     const started: number[] = [];
@@ -291,6 +350,49 @@ describe("in-process worker dispatch", () => {
 
     while (releases.length > 0) releases.shift()!();
     await drainInProcessWorkers();
+  });
+
+  it("gives a freed slot to a waiting account before the one that fills the pod", async (): Promise<void> => {
+    const pod = heldRuns();
+    for (let i = 0; i < 12; i += 1) pod.dispatch(`busy-${i}`, "busy");
+    pod.dispatch("other-0", "other");
+    pod.dispatch("other-1", "other");
+    expect(pod.started).toHaveLength(WORKER_SLOTS);
+
+    for (let i = 0; i < 3; i += 1) await pod.release(`busy-${i}`);
+    expect(pod.started.slice(WORKER_SLOTS)).toEqual([
+      "other-0",
+      "other-1",
+      "busy-8",
+    ]);
+  });
+
+  it("starts a waiting run of the busy account while others keep arriving", async (): Promise<void> => {
+    const pod = heldRuns();
+    for (let i = 0; i < 9; i += 1) pod.dispatch(`busy-${i}`, "busy");
+    for (let i = 0; i < WORKER_SLOTS - 1; i += 1) {
+      pod.dispatch(`new-${i}`, `account-${i}`);
+      await pod.release(`busy-${i}`);
+    }
+    expect(pod.started).not.toContain("busy-8");
+
+    pod.dispatch("late", "late");
+    await pod.release("busy-7");
+    expect(pod.started.at(-1)).toBe("busy-8");
+  });
+
+  it("resumes a yielded run after the other accounts that wait", async (): Promise<void> => {
+    const pod = heldRuns();
+    for (let i = 0; i < WORKER_SLOTS; i += 1) {
+      pod.dispatch(`busy-${i}`, "busy");
+    }
+    pod.dispatch("other", "other");
+    const resumed = pod.yieldSlot("busy-0");
+    await flushMicrotasks();
+    expect(pod.started.at(-1)).toBe("other");
+
+    await pod.release("other");
+    await resumed;
   });
 
   it("logs and swallows worker failures like a fire-and-forget invoke", async () => {

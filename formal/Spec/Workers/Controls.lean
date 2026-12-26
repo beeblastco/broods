@@ -39,6 +39,27 @@ theorem no_handoff_breaks_work_conserving :
   have broken := holds _ ⟨[.dispatch 0 none, .dispatch 1 none, .settle 0], rfl⟩
   exact absurd (broken (by decide)) (by decide)
 
+/-- `release` in arrival order, whoever holds the slots. -/
+def fifoRelease (s : State) (r : RunId) : State × List Effect :=
+  match s.pending with
+  | [] => (s.free r, [])
+  | next :: rest =>
+    match s.phase next with
+    | .waiting used => start ((s.free r).withPending rest) next used
+    | _ => ((s.free r).withPending rest, [])
+
+/-- `freed_slot_goes_to_fewest` fails in arrival order: account 0 holds one of two slots and gets the
+freed one too, while run 3 of account 1, which holds none, waits. -/
+theorem fifo_breaks_freed_slot_goes_to_fewest :
+    ¬ ∀ (s : State) (x n : RunId) (slot : Nat), Effect.started n slot ∈ (fifoRelease s x).2 →
+      ∀ w ∈ s.pending, (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account := by
+  intro holds
+  let L : Limits := { maxWorkers := 2, maxPending := 2, maxSlots := 1 }
+  have broken := holds ((system L).final
+    [.dispatch 0 none, .dispatch 1 none, .dispatch 2 none, .dispatch { id := 3, account := 1 } none]) 0 2 1
+    (by decide) { id := 3, account := 1 } (by decide)
+  exact absurd broken (by decide)
+
 /-- A queue that treats a yielding run as sheddable. -/
 def shedOnYieldStep (L : Limits) (s : State) : Input → State × List Effect
   | .yieldSlot r =>

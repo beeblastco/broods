@@ -27,7 +27,8 @@ def slotOverrun (call : Json) : Prog Json := do
 /-- The promise executor `yieldSlot` waits on: queues the run to take a slot again, never shed. -/
 def requeueForSlot (call : Json) : Prog Json := do
   Prog.drain (fun entered _ => if entered == "arg0" then pure () else Prog.unsupported entered) 1
-  let entry := Json.arr #[Twin.moduleValue call "kind", anonymous, Twin.moduleValue call "heldLease"]
+  let entry := Json.arr #[Twin.moduleValue call "kind", anonymous, Twin.moduleValue call "heldLease",
+    Twin.moduleValue call "account"]
   Prog.effect "enqueueWorker" [entry, toJson false]
 
 /-- The queue's lease timer: renews the leases of queued runs without waiting for it. -/

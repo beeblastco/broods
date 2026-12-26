@@ -2,14 +2,21 @@ import Spec.Statements
 
 /-!
 The in-process worker queue: `apps/core/src/harness/worker-queue.ts`. Every agent run takes a slot
-here. `running`, `places` and the run phases are ghost state: the code keeps only the two counters
-and the pending list, and the proofs show the counters agree with the ghost state.
+here. `running`, `places` and the run phases are ghost state: the code keeps only the counters
+and the pending list, and the proofs show the counters agree with the ghost state. `activeByAccount`
+is read off `running` here (`slotsHeld`), so nothing proves the code's map agrees; replay does.
 -/
 
 namespace Spec.Workers
 
-/-- A run's name. The code has no id: each `dispatchInProcessWorker` call is one run. -/
-abbrev RunId := Nat
+/-- A run's name. The code has no id: each `dispatchInProcessWorker` call is one run. Its account is
+read from its lease and never changes; runs without a lease share one. -/
+structure RunId where
+  id : Nat
+  account : Nat := 0
+  deriving DecidableEq, Repr
+
+instance (n : Nat) : OfNat RunId n := ⟨{ id := n }⟩
 
 /-- A `withQueuePlace` call's name. -/
 abbrev PlaceId := Nat
@@ -108,14 +115,27 @@ def State.free (s : State) (r : RunId) : State :=
 def State.withPending (s : State) (rest : List RunId) : State :=
   { s with pending := rest }
 
-/-- `releaseSlot` with `startNextWorker`: the slot goes to the head of the queue, if there is one. -/
+/-- `activeByAccount.get(account) ?? 0`: the slots an account holds. -/
+def State.slotsHeld (s : State) (a : Nat) : Nat :=
+  s.running.countP fun x => x.account == a
+
+/-- `fairestPendingRun`: the first run in the queue whose account holds the fewest slots. -/
+def fairest (s : State) : List RunId → Option RunId
+  | [] => none
+  | r :: rest =>
+    match fairest s rest with
+    | none => some r
+    | some later =>
+      if s.slotsHeld later.account < s.slotsHeld r.account then some later else some r
+
+/-- `releaseSlot` with `startNextWorker`: the slot goes to the fairest waiting run, if any waits. -/
 def release (s : State) (r : RunId) : State × List Effect :=
-  match s.pending with
-  | [] => (s.free r, [])
-  | next :: rest =>
+  match fairest (s.free r) s.pending with
+  | none => (s.free r, [])
+  | some next =>
     match s.phase next with
-    | .waiting used => start ((s.free r).withPending rest) next used
-    | _ => ((s.free r).withPending rest, [])
+    | .waiting used => start ((s.free r).withPending (s.pending.erase next)) next used
+    | _ => ((s.free r).withPending (s.pending.erase next), [])
 
 /-- One input. An input that names a run or place in the wrong phase does nothing: the code cannot
 reach it, because the handle to call only exists in the right phase. -/
