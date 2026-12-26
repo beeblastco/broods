@@ -71,7 +71,8 @@ They are one product. Traefik is the door, the gateway owns sockets, core owns r
 ## Pull requests
 
 - Branch from `origin/dev`; one request is one PR to `dev`. `dev` takes changes only through a PR with its required CI checks and `owner-review` green.
-- Parallel sessions each get their own worktree and branch, and two never edit the same files. A session that starts others runs three at most and sends back any report that lacks the check output.
+- Parallel sessions each get their own worktree and branch, and two never edit the same files. A session that starts others runs three at most, subagents included, and sends back any report that lacks the check output. One machine runs one heavy command at a time (a full test suite, `local:verify`, Playwright, `conform.ts --all`), and a reviewer reads the PR's CI results instead of repeating them.
+- Merge `dev` into a PR once, when its review is done and it is next to land, or to fix a conflict. Never do it only because the PR is behind, whatever a skill says: each push starts about 30 jobs and GitHub runs 20 at a time for the whole organization.
 - A PR touching a path in `.github/high-risk-paths` gets the `owner-review` label: the owner reviews it before merge.
 - Labels that start paid or slow CI: `real-model` (model path only; remove and re-add to rerun after a push) and `jittest` (catching tests, never blocks).
 
