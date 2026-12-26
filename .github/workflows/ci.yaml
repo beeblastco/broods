@@ -390,7 +390,61 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  app-surfaces:
+  # validate runs every workspace's types, lint and unit tests. These jobs
+  # build the dashboard and run its browser suites.
+  dashboard-ui:
+    # Real layout of the pieces that broke in the wild (select popup, onboarding
+    # card, canvas controls), driven on a local next dev against the /ui-gallery
+    # fixture. No Convex or WorkOS involved.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        uses: ./.github/actions/bun-install
+
+      - name: Cache Chromium
+        # Playwright's browser downloads, keyed on the lock that pins its
+        # version; the install below is a no-op on a hit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: playwright-${{ runner.os }}-
+
+      - name: Install Chromium
+        # No --with-deps: that runs apt, which fails whenever a mirror is off,
+        # and the ubuntu-24.04 image already ships Chromium's libraries.
+        run: cd apps/dashboard && bunx playwright install chromium
+
+      - name: Browser-test the dashboard fixtures
+        # Fully parallel, so a shard is a third of the tests and not of the files.
+        working-directory: apps/dashboard
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: bun run test:ui --fully-parallel --shard="$SHARD"
+
+      - name: Upload traces of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dashboard-ui-${{ matrix.shard }}-${{ github.run_id }}
+          path: apps/dashboard/test-results
+          if-no-files-found: ignore
+
+  dashboard-app:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-24.04
@@ -416,8 +470,6 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/bun-install
 
-      # validate runs every workspace's types, lint and unit tests. This job
-      # builds the dashboard and runs its browser suites.
       - name: Require the dashboard probe account
         # Pull requests from this repo only: a fork gets no secrets, and a
         # Dependabot pull request gets only Dependabot's own. A silent
@@ -459,16 +511,10 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: playwright-${{ runner.os }}-
 
-      - name: Install Chromium for the dashboard fixtures
+      - name: Install Chromium
         # No --with-deps: that runs apt, which fails whenever a mirror is off,
         # and the ubuntu-24.04 image already ships Chromium's libraries.
         run: cd apps/dashboard && bunx playwright install chromium
-
-      - name: Browser-test the dashboard fixtures
-        # Real layout of the pieces that broke in the wild (select popup,
-        # onboarding card, canvas controls), driven on a local next dev
-        # against the /ui-gallery fixture. No Convex or WorkOS involved.
-        run: bun run --filter @broods/dashboard test:ui
 
       - name: Browser-test the signed-in dashboard
         # The build this job just made, served the way the image serves it
@@ -505,6 +551,19 @@ jobs:
           name: dashboard-e2e-${{ github.run_id }}
           path: apps/dashboard/test-results
           if-no-files-found: ignore
+
+  # The required check on `dev`: one name for the dashboard jobs, skipped only when they are.
+  # `always()`, because GitHub counts a skipped required check as passed.
+  app-surfaces:
+    needs: [changes, dashboard-ui, dashboard-app]
+    if: ${{ always() && needs.changes.outputs.app != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every dashboard job
+        env:
+          APP: ${{ needs.dashboard-app.result }}
+          UI: ${{ needs.dashboard-ui.result }}
+        run: test "$APP $UI" = "success success"
 
   docs:
     # Builds the docs on a pull request that touches them or the dependencies,
