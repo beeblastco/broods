@@ -161,7 +161,11 @@ import {
   type PendingQuestionSummary,
   type RunOpenWork,
 } from "./questions.ts";
-import { serializeToolCalls, wrapToolsWithOwnerFence } from "./tool-execute.ts";
+import {
+  serializeToolCalls,
+  wrapToolsWithOwnerFence,
+  wrapToolsWithSecretMask,
+} from "./tool-execute.ts";
 import {
   hashedErrorText,
   hashTraceContent,
@@ -774,11 +778,15 @@ export async function runAgentLoop(
   }
   const { tools, reserve: reserveComputerTurn } = serializeToolCalls(
     wrapToolsWithOwnerFence(
-      wrapToolsWithHooks(
-        builtTools,
-        hooks,
+      wrapToolsWithSecretMask(
+        wrapToolsWithHooks(
+          builtTools,
+          hooks,
+          sandboxStandIns,
+          agentConfig.runTools?.requireHook,
+        ),
+        [...sandboxes, ...resolvedWorkspaces],
         sandboxStandIns,
-        agentConfig.runTools?.requireHook,
       ),
       session,
     ),
