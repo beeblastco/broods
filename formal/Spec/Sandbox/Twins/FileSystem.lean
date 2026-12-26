@@ -603,7 +603,7 @@ def revocation (call : Json) : Prog Json := do
   let revoked := field status "revoked"
   let time (value : Json) : Int := value.getInt?.toOption.getD 0
   let before := max (time (field status "tokens_from")) (time (field revoked "before"))
-  return revoked.mergeObj (Json.mkObj [("before", toJson before)])
+  return (if isUndef revoked then Json.mkObj [] else revoked).mergeObj (Json.mkObj [("before", toJson before)])
 
 /-- `assertNoOldFiles`: unless the old bucket's setting names the platform bucket, a first disk is
 refused while that one holds a folder of a managed workspace, or cannot be listed. None is
