@@ -9,6 +9,7 @@ import type { AgentConfig } from "../shared/domain/agent-config.ts";
 import { isContextLengthError, toErrorMessage } from "../shared/errors.ts";
 import { logInfo } from "../shared/log.ts";
 import {
+  downloadPromptMedia,
   modelSettingsFromModelConfig,
   providerOptionsFromModelConfig,
   resolveConfiguredModel,
@@ -198,6 +199,7 @@ export async function summarizeConversation(
     const result = await generateText({
       ...modelSettingsFromModelConfig(input.agentConfig),
       model: configuredModel.model,
+      experimental_download: downloadPromptMedia,
       instructions: prefix?.instructions ?? DEFAULT_COMPACTION_PROMPT,
       tools: prefix?.tools,
       abortSignal: input.abortSignal,

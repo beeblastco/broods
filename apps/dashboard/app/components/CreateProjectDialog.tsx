@@ -60,11 +60,9 @@ type Source = (typeof SOURCES)[number];
 export function CreateProjectDialog({
   open,
   onOpenChange,
-  description = "Name your new project.",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  description?: string;
 }): React.JSX.Element {
   const createProject = useMutation(api.project.create);
   const beginGitHub = useMutation(api.github.begin);
@@ -200,7 +198,7 @@ export function CreateProjectDialog({
       <DialogContent className="sm:max-w-md" initialFocus={nameInput}>
         <DialogHeader>
           <DialogTitle>New project</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
+          <DialogDescription>Name your new project.</DialogDescription>
         </DialogHeader>
         <form
           className="grid gap-4"

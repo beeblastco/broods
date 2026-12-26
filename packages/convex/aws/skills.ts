@@ -17,6 +17,7 @@ import {
   deleteSkill,
   fetchGitHubSkillFiles,
   getSkill,
+  getSkillMetadata,
   listAccountSkills,
   skillsBucketName,
   storedSkillHash,
@@ -222,6 +223,19 @@ export const get = internalAction({
   returns: v.union(storedSkill, v.null()),
   handler: async (_ctx, args): Promise<StoredSkill | null> => {
     return await getSkill(args.accountId, args.skillName);
+  },
+});
+
+// The names with no SKILL.md, in input order; reads only SKILL.md, never lists a skill's files.
+export const missing = internalAction({
+  args: { accountId: v.id("accounts"), skillNames: v.array(v.string()) },
+  returns: v.array(v.string()),
+  handler: async (_ctx, args): Promise<string[]> => {
+    const found = await Promise.all(
+      args.skillNames.map((name) => getSkillMetadata(args.accountId, name)),
+    );
+
+    return args.skillNames.filter((_name, index) => !found[index]);
   },
 });
 

@@ -4,8 +4,6 @@ export {
   createWorkdirHarnessAgent,
   type AiSdkHarnessRuntime,
   type ConfiguredHarnessAgentOptions,
-  type MicrovmHarnessAgentOptions,
-  type WorkdirHarnessAgentOptions,
 } from "./runtime.ts";
 export {
   harnessAdapterVersion,
@@ -16,8 +14,3 @@ export {
   parkAiSdkHarnessSession,
   streamHarnessTurn,
 } from "./session.ts";
-export type {
-  AiSdkHarnessSettings,
-  AiSdkHarnessSessionParking,
-  AiSdkHarnessType,
-} from "./adapters/index.ts";
