@@ -468,6 +468,11 @@ describe("owner billing", () => {
       params: {
         line_items: [{ price: "price_pro", quantity: 1 }],
         allow_promotion_codes: true,
+        custom_text: {
+          submit: {
+            message: expect.stringContaining("for your business or profession"),
+          },
+        },
       },
     });
   });
