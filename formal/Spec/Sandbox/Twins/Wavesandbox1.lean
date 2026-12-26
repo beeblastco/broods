@@ -1440,7 +1440,8 @@ private def workdirConnection (call : Json) : Prog Json := do
     return ← Prog.fail (← Prog.effect "new ClientError"
       [toJson "config.options.apiKey is required when config.options.workdirUrl is set"])
   let apiKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "WORKDIR_API_KEY"] else pure customKey
-  return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson ""))]
+  return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson "")),
+    ("customHost", toJson (!missing customUrl))]
 
 /-- `daytonaClient`: one v2 client per key, the config's own or else the deployment's, kept in the
 module's `clients` map. -/
@@ -1607,6 +1608,7 @@ private def mountAwsS3Buckets (call : Json) : Prog Json := do
     [Twin.callArg call 0, identity, toJson s!"{root}/{text (get request "namespace")}"]
   return voidJson
 
+/-- `workdirClient`: for a custom host the SDK's request is replaced, which no effect shows. -/
 private def workdirClient (call : Json) : Prog Json := do
   let connection ← Prog.effect "workdirConnection" [Twin.callArg call 0]
   Prog.effect "new Client" [get connection "baseUrl", get connection "apiKey"]

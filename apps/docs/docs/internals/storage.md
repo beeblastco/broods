@@ -91,7 +91,7 @@ Validation refuses a BYO bucket unless:
 - `bucket` is not a platform bucket, and `roleArn` is outside the platform AWS account.
 - `auth.externalId` is absent. Broods assigns it instead (below).
 - `prefix` is set. Credentials are scoped to `bucket/prefix*`, and the prefix must end in `/`.
-- `endpoint` is public `https`. `ALLOW_PRIVATE_STORAGE_ENDPOINTS=true` on core and Convex allows private hosts such as MinIO on a self-hosted cluster.
+- `endpoint` is public `https`, and its name must resolve to public addresses only. `ALLOW_PRIVATE_STORAGE_ENDPOINTS=true` on core and Convex allows private hosts such as MinIO on a self-hosted cluster.
 
 The config API, `broods deploy` and the canvas check on save; core and the config plane check again every time storage resolves, so an old row fails instead of falling back to platform credentials.
 

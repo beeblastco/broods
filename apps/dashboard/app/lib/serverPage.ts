@@ -7,11 +7,6 @@ import { withAuth } from "@workos-inc/authkit-nextjs";
 import { ConvexHttpClient } from "convex/browser";
 import { redirect } from "next/navigation";
 
-/**
- * The signed-in caller's Convex token. A self-hosted session token is
- * the Convex token itself; the proxy already sent a signed-out caller to the
- * key page with the page as `returnTo`.
- */
 export async function signedInAccessToken(): Promise<string> {
   if (!selfHosted)
     return (await withAuth({ ensureSignedIn: true })).accessToken;

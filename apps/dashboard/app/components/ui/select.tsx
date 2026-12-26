@@ -23,22 +23,8 @@ interface SelectContentProps
   className?: string;
 }
 
-interface SelectLabelProps extends Omit<
-  SelectPrimitive.GroupLabel.Props,
-  "className"
-> {
-  className?: string;
-}
-
 interface SelectItemProps extends Omit<
   SelectPrimitive.Item.Props,
-  "className"
-> {
-  className?: string;
-}
-
-interface SelectSeparatorProps extends Omit<
-  SelectPrimitive.Separator.Props,
   "className"
 > {
   className?: string;
@@ -124,16 +110,6 @@ function SelectContent({
   );
 }
 
-function SelectLabel({ className, ...props }: SelectLabelProps) {
-  return (
-    <SelectPrimitive.GroupLabel
-      data-slot="select-label"
-      className={cn("text-muted-foreground px-2 py-1.5 text-sm", className)}
-      {...props}
-    />
-  );
-}
-
 function SelectItem({ className, children, ...props }: SelectItemProps) {
   return (
     <SelectPrimitive.Item
@@ -158,16 +134,6 @@ function SelectItem({ className, children, ...props }: SelectItemProps) {
         <CheckIcon className="size-4" />
       </SelectPrimitive.ItemIndicator>
     </SelectPrimitive.Item>
-  );
-}
-
-function SelectSeparator({ className, ...props }: SelectSeparatorProps) {
-  return (
-    <SelectPrimitive.Separator
-      data-slot="select-separator"
-      className={cn("bg-border pointer-events-none -mx-1 my-1 h-px", className)}
-      {...props}
-    />
   );
 }
 
@@ -205,10 +171,6 @@ export {
   SelectContent,
   SelectGroup,
   SelectItem,
-  SelectLabel,
-  SelectScrollDownButton,
-  SelectScrollUpButton,
-  SelectSeparator,
   SelectTrigger,
   SelectValue,
 };
