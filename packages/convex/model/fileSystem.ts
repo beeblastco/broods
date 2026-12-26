@@ -1755,12 +1755,13 @@ export async function settled(
   action: string,
 ): Promise<void> {
   if (response.ok) return;
-  // An empty body reads as null in some runtimes.
+  // An empty body reads as null in some runtimes. Core's file route refuses in the API's own shape.
   const body = (await response.json().catch(() => null)) as {
-    error?: string;
+    error?: string | { message: string };
     code?: string;
   } | null;
-  const message = body?.error;
+  const error = body?.error;
+  const message = typeof error === "string" ? error : error?.message;
   if (body?.code === "listing") throw bucketUnlisted();
   if (response.status === 412) throw new FileSystemChangedError();
   if (response.status === 507)

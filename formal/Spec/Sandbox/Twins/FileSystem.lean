@@ -239,7 +239,8 @@ def reach (call : Json) : Prog Json := do
 
 /-- `settled`: a 2xx passes; a disk whose bucket is not listed yet, a conflict or a bad request with a
 message, a busy disk, a bucket out of reach and a file over the API's cap are client errors; anything
-else names the action and status. A hint only an operator can follow is worded anew. -/
+else names the action and status. A hint only an operator can follow is worded anew. The message is
+the `error` text, or its `message` when core's own route refused. -/
 def settled (call : Json) : Prog Json := do
   let response := Twin.callArg call 0
   let action := str (Twin.callArg call 1)
@@ -249,7 +250,8 @@ def settled (call : Json) : Prog Json := do
     | .ok value => pure value
     | .threw _ _ => pure (Json.mkObj [])
     | .pending => Prog.unsupported "a body that never arrived"
-  let message := field body "error"
+  let error := field body "error"
+  let message := match error with | .str _ => error | _ => field error "message"
   if same (field body "code") (.str "listing") then
     return ← Prog.fail (← Prog.effect "bucketUnlisted")
   if code == 412 then return ← Prog.fail (← Prog.effect "new FileSystemChangedError" [])

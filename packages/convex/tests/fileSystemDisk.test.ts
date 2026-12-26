@@ -132,6 +132,19 @@ test("a save the bucket does not take yet is not told as one that failed", async
   });
 });
 
+test("a refusal in core's own shape, through its file route, is told in its words", async () => {
+  const refuse = (status: number, message: string): void => {
+    fileSystem.before = (): Response =>
+      Response.json({ error: { message: message } }, { status: status });
+  };
+  refuse(401, "Unauthorized");
+  await expect(disk().list()).rejects.toThrow(
+    "File server list failed (401): Unauthorized",
+  );
+  refuse(413, "bucket: too large");
+  await expect(disk().write("a.txt", "a")).rejects.toThrow("bucket: too large");
+});
+
 test("a checkpoint past the server's cap says so, not that files must go", async () => {
   const reason =
     "the disk has 20 checkpoints, the most this server keeps for one (--max-snapshots): delete one first";
