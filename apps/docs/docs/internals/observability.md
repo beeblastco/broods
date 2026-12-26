@@ -77,7 +77,7 @@ sequenceDiagram
 
 Traces take the same path with a Tempo search in place of the Loki query. A traces subscribe may carry `agentId`: the search then adds an `agent_id` tag, and `ready` echoes `agentId`. A gateway that predates the field ignores it and sends no echo, so `broods runs --agent` falls back to scanning the newest 500 traces and filtering them itself.
 
-The order differs for traces with `backfill`, because half an hour of live spans can be many megabytes. Unless the replay is 50 rows or fewer, history rows go out first, then the 30 minute replay, then the closing message, so a client that has seen the closer has every run the stage knows. The NATS consumer is placed before `ready` and read only once the history is out, so a span published meanwhile is still delivered. A Tempo that adds no trace for 1 second stops holding the replay back until its next rows arrive.
+The order differs for traces with `backfill`, because half an hour of live spans can be many megabytes. Unless the replay is 50 rows or fewer, history rows go out first, then the 30 minute replay, then the closing message, so a client that has seen the closer has every run the stage knows, unless the replay takes over 2 minutes: the closing message then goes out before the replay has ended. The NATS consumer is placed before `ready` and read only once the history is out, so a span published meanwhile is still delivered. A Tempo that adds no trace for 1 second stops holding the replay back until its next rows arrive.
 
 Each core log line carries a `logId`, so a client drops the Loki copy of a line it already got live and keeps two lines that only look alike.
 

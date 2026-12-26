@@ -3026,7 +3026,7 @@ test.each([
     const key = cursorKey("secret", TEST_SCOPE);
     const first = observabilitySocket(key);
     const second = observabilitySocket(key);
-    const send = first.socket.send;
+    const send = first.socket.send.bind(first.socket);
     first.socket.send = (value: string): number => {
       if (first.socket.readyState !== WebSocket.OPEN) return 0;
       const count = send(value);
@@ -3152,7 +3152,7 @@ test("history that Tempo answers late still goes ahead of the live rows left", a
   // Each history row leaves the socket busy for a while, long enough for a live row to cut in.
   let busy = 0;
   socket.getBufferedAmount = (): number => (busy-- > 0 ? 1 : 0);
-  const send = socket.send;
+  const send = socket.send.bind(socket);
   socket.send = (value: string): number => {
     const count = send(value);
     if (sent.at(-1)?.more === true) {
@@ -3421,6 +3421,45 @@ test("a traces subscribe whose transport fails after it was replaced stays silen
     expect(sent).toEqual([{ type: "ready" }]);
   } finally {
     cleanupObservabilitySocket(socket);
+  }
+});
+test("a traces subscribe whose first read fails after it was replaced stays silent", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = (() =>
+    new Promise<Response>(() => {})) as unknown as typeof fetch;
+  const { socket, sent } = observabilitySocket();
+  let failFirst: ((reason: Error) => void) | undefined;
+  const failingRead = async (): Promise<NatsConnection> =>
+    zeroBufferConnection(
+      () =>
+        new Promise((_resolve, reject) => {
+          failFirst = reject;
+        }),
+    ) as unknown as NatsConnection;
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      failingRead,
+    );
+    await waitForCondition(() => failFirst !== undefined);
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces" }),
+      idleNats,
+    );
+    failFirst?.(new Error("NATS is down"));
+    await Bun.sleep(0);
+
+    expect(sent).toEqual([{ type: "ready" }, { type: "ready" }]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
   }
 });
 test("a traces backfill stops asking Tempo once the socket is gone", async () => {

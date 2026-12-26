@@ -1115,9 +1115,10 @@ async function startLiveSubscription(
         )
         .catch((): void => {
           turns.replayed();
-          sendObs(socket, LIVE_UNAVAILABLE);
+          if (isCurrent()) sendObs(socket, LIVE_UNAVAILABLE);
         });
     } else await relay();
+    if (!isCurrent()) return null;
 
     return {
       unsubscribe: (): void => {
