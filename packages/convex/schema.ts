@@ -1286,6 +1286,19 @@ export const reservedSandboxValidator = v.object({
   reservationKey: v.string(),
   externalId: v.string(),
 });
+// Held while core follows a background job: who reads it, how far, and where its lines belong.
+export const jobWatchValidator = v.object({
+  owner: v.string(),
+  leaseExpiresAt: v.number(),
+  shippedBytes: v.number(),
+  // Keyed hash of the secrets redacted at launch. Absent: the run was sensitive, ship nothing.
+  secretsHash: v.optional(v.string()),
+  project: v.string(),
+  stage: v.string(),
+  sandboxName: v.string(),
+  traceId: v.optional(v.string()),
+});
+
 export const runtimeAsyncToolResultsFields = {
   accountId: v.id("accounts"),
   resultId: v.string(),
@@ -1308,6 +1321,7 @@ export const runtimeAsyncToolResultsFields = {
   handback: v.optional(handbackValidator),
   // A settle after the reservation stopped naming this machine fails the row.
   sandbox: v.optional(reservedSandboxValidator),
+  jobWatch: v.optional(jobWatchValidator),
   createdAt: v.string(),
   updatedAt: v.string(),
   expiresAt: v.number(),
@@ -1892,6 +1906,7 @@ export default defineSchema({
       "status",
       "updatedAt",
     ])
+    .index("by_jobWatch_leaseExpiresAt", ["jobWatch.leaseExpiresAt"])
     .index("by_expiresAt", ["expiresAt"]),
   sandboxReservations: defineTable(sandboxReservationsFields)
     .index("by_provider_and_reservationKey", ["provider", "reservationKey"])

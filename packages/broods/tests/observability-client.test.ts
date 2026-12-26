@@ -10,6 +10,7 @@ import {
   withoutSealedFields,
 } from "../src/observability-client.ts";
 import {
+  isObservabilityClientMessage,
   SEALED_EMPTY_CHARS,
   type ObservabilityLogEntry,
   type ObservabilityServerMessage,
@@ -103,6 +104,25 @@ test("reconnects transient log sockets and de-duplicates overlap backfill", asyn
 
   controller.abort();
   await stream.return(undefined);
+});
+
+test("a subscription names one sandbox or all of them, for logs only", (): void => {
+  const accepts = (fields: Record<string, unknown>): boolean =>
+    isObservabilityClientMessage({
+      type: "subscribe",
+      stream: "logs",
+      ...fields,
+    });
+
+  expect(accepts({ allSandboxes: true })).toBe(true);
+  expect(accepts({ allSandboxes: "yes" })).toBe(false);
+  expect(accepts({ allSandboxes: true, stream: "traces" })).toBe(false);
+  expect(
+    accepts({
+      allSandboxes: true,
+      sandboxId: "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
+    }),
+  ).toBe(false);
 });
 
 test("reports each reconnect and gives up after a minute down", async (): Promise<void> => {

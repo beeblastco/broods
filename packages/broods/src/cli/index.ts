@@ -88,6 +88,7 @@ import {
   MAX_OBSERVABILITY_BACKFILL,
   type LogLevel,
   type ObservabilityLogEntry,
+  type SandboxLogData,
   type ObservabilitySpanRow,
 } from "../observability-contracts.ts";
 import {
@@ -375,9 +376,10 @@ Options:
   --level <lvl>         Minimum log level DEBUG|INFO|WARN|ERROR (default: WARN)
   --all                 Show every level (DEBUG from the backfill only)
   --json                Print each log line as JSON
-  --sandbox <id>        Tail one sandbox instance's guest output instead. The id
-                        is the last segment of the instance's log stream
-                        (dashboard Instances sheet).
+  --sandbox <all|id>    Tail what background jobs print in this stage's sandboxes
+                        instead, each line with its sandbox and job. An id (the
+                        UUID in the dashboard Instances sheet) tails what one
+                        lambda machine itself logs, not its jobs.
 
 ${GLOBAL_OPTIONS}`,
   machine: `Usage: broods machine <sandbox> [options]
@@ -3007,6 +3009,11 @@ function formatObservabilityEntry(entry: ObservabilityLogEntry): string {
   const time = new Date(entry.ts).toISOString().slice(11, 23);
   const level = entry.level.padEnd(5);
   const message = stripVTControlCharacters(entry.message);
+  if (entry.eventType === "sandbox") {
+    const { sandbox = "-", jobId = "-" } = (entry.data ?? {}) as SandboxLogData;
+
+    return `${time} ${stripVTControlCharacters(sandbox)} ${jobId} ${message}`;
+  }
 
   return `${time} ${level} ${entry.eventType} ${message}`;
 }
@@ -3264,13 +3271,17 @@ async function machineDoctor(request: boolean): Promise<void> {
 async function logs(args: string[]): Promise<void> {
   const session = await openStageSession(args);
   const { project, stage } = session;
-  const sandboxId = optionValue(args, "--sandbox");
-  if (hasFlag(args, "--sandbox") && !isSandboxLogId(sandboxId))
+  const sandbox = optionValue(args, "--sandbox");
+  if (
+    hasFlag(args, "--sandbox") &&
+    sandbox !== "all" &&
+    !isSandboxLogId(sandbox)
+  )
     throw new Error(
-      "--sandbox needs the instance log id, the UUID shown in the dashboard Instances sheet.",
+      "--sandbox needs `all`, or the instance log id: the UUID shown in the dashboard Instances sheet.",
     );
-  // Guest lines carry no level (the bridge stamps INFO), so WARN would show nothing.
-  const minLevel: LogLevel = sandboxId ? "DEBUG" : resolveMinLevel(args);
+  // Guest lines carry no level (all are stamped INFO), so WARN would show nothing.
+  const minLevel: LogLevel = sandbox ? "DEBUG" : resolveMinLevel(args);
   const limit = Number(
     optionValue(args, "--limit") ?? optionValue(args, "-n") ?? 100,
   );
@@ -3292,7 +3303,7 @@ async function logs(args: string[]): Promise<void> {
   // stderr under --json, so stdout carries only entries.
   (jsonMode ? console.error : console.log)(
     `Logs for ${project}/${stage}` +
-      (sandboxId ? ` sandbox ${sandboxId}` : "") +
+      (sandbox ? ` sandbox ${sandbox}` : "") +
       ` [${minLevel}+]` +
       levelHint(minLevel) +
       ` (backfill ${limit}), Ctrl+C to stop`,
@@ -3302,7 +3313,11 @@ async function logs(args: string[]): Promise<void> {
     for await (const entry of subscribeObservabilityLogs(session, {
       backfill: limit,
       minLevel: minLevel,
-      ...(sandboxId ? { sandboxId: sandboxId } : {}),
+      ...(sandbox === "all"
+        ? { allSandboxes: true }
+        : sandbox
+          ? { sandboxId: sandbox }
+          : {}),
       signal: controller.signal,
       onReconnect: printReconnect,
     })) {

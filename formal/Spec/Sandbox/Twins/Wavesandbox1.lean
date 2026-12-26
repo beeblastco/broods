@@ -1394,10 +1394,10 @@ private def executorMethods (className : String) : Option (List String) :=
   match className with
   | "E2BSandboxExecutor" | "DaytonaSandboxExecutor" => some ["runBackground"]
   | "VercelSandboxExecutor" => some ["runBackground"]
-  | "MicrovmSandboxExecutor" => some ["runBackground", "resume", "postReserved",
+  | "MicrovmSandboxExecutor" => some ["runBackground", "readJob", "resume", "postReserved",
       "acquireHarnessReservation", "resumeHarnessReservation", "runHarnessCommand"]
   | "CloudflareSandboxExecutor" => some []
-  | "WorkdirSandboxExecutor" => some ["runBackground", "resume",
+  | "WorkdirSandboxExecutor" => some ["runBackground", "readJob", "resume",
       "acquireHarnessReservation", "resumeHarnessReservation"]
   | "HttpSandboxExecutor" | "MachineSandboxExecutor" | "WorkerSandboxExecutor" => some []
   | _ => none

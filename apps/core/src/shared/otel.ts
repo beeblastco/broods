@@ -65,6 +65,7 @@ const POSTHOG_SPAN_ATTRIBUTES = new Set([
 ]);
 const POSTHOG_USAGE_PREFIXES = ["ai.usage.", "gen_ai.usage."];
 const ANALYTICS_TAG_CACHE_LIMIT = 4096;
+const OTLP_POST_TIMEOUT_MS = 5_000;
 const SEVERITY_MAP: Record<string, SeverityNumber> = {
   DEBUG: SeverityNumber.DEBUG,
   INFO: SeverityNumber.INFO,
@@ -72,6 +73,12 @@ const SEVERITY_MAP: Record<string, SeverityNumber> = {
   ERROR: SeverityNumber.ERROR,
 };
 const _analyticsTagCache = new Map<string, string>();
+
+export interface OtlpLogLine {
+  body: string;
+  timeMs: number;
+  attributes: Record<string, string>;
+}
 
 export interface ObservabilityContext {
   accountId: string;
@@ -180,6 +187,50 @@ export async function forceFlushOtel(): Promise<void> {
   ]);
 }
 
+/**
+ * Sends lines under their own resource and waits for the answer, which the batching logger never
+ * gives. False when they are refused for good; throws when they should be sent again.
+ */
+export async function postOtlpLogs(
+  resource: Record<string, string>,
+  lines: OtlpLogLine[],
+): Promise<boolean> {
+  const endpoint = optionalEnv("OTEL_EXPORTER_OTLP_ENDPOINT");
+  if (!endpoint) return false;
+  const response = await fetch(`${endpoint}/v1/logs`, {
+    method: "POST",
+    headers: {
+      ...otlpHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS),
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      resourceLogs: [
+        {
+          resource: { attributes: otlpAttributes(resource) },
+          scopeLogs: [
+            {
+              scope: { name: resource["service.name"] },
+              logRecords: lines.map((line) => ({
+                timeUnixNano: String(
+                  BigInt(Math.round(line.timeMs)) * 1_000_000n,
+                ),
+                severityText: "INFO",
+                body: { stringValue: line.body },
+                attributes: otlpAttributes(line.attributes),
+              })),
+            },
+          ],
+        },
+      ],
+    }),
+    signal: AbortSignal.timeout(OTLP_POST_TIMEOUT_MS),
+  });
+  if (response.ok) return true;
+  if (response.status === 400 || response.status === 413) return false;
+
+  throw new Error(`OTLP push failed with HTTP ${response.status}`);
+}
+
 export function emitPostHogLog(
   body: string,
   attributes: Record<string, string | number | boolean> = {},
@@ -205,20 +256,11 @@ export function initOtel(): void {
   _initialized = true;
 
   const endpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT;
-  const rawHeaders = process.env.OTEL_EXPORTER_OTLP_HEADERS;
   const posthogProjectToken = process.env.POSTHOG_API_KEY;
   const posthogHost = process.env.POSTHOG_HOST;
 
   try {
-    const headers: Record<string, string> = {};
-    if (rawHeaders) {
-      for (const pair of rawHeaders.split(",")) {
-        const eq = pair.indexOf("=");
-        if (eq > 0) {
-          headers[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
-        }
-      }
-    }
+    const headers = otlpHeaders(process.env.OTEL_EXPORTER_OTLP_HEADERS);
 
     const resource = resourceFromAttributes({
       "service.name": process.env.SERVICE_NAME ?? "broods-core",
@@ -432,4 +474,23 @@ export class AnonymousSpanProcessor implements SpanProcessor {
   shutdown(): Promise<void> {
     return this.inner.shutdown();
   }
+}
+
+function otlpAttributes(
+  record: Record<string, string>,
+): { key: string; value: { stringValue: string } }[] {
+  return Object.entries(record).map(([key, value]) => ({
+    key: key,
+    value: { stringValue: value },
+  }));
+}
+
+function otlpHeaders(raw: string | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const pair of raw?.split(",") ?? []) {
+    const eq = pair.indexOf("=");
+    if (eq > 0) headers[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+  }
+
+  return headers;
 }

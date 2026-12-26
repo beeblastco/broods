@@ -45,6 +45,9 @@ export function createSandboxExecutor(
       executor.runBackground.bind(executor),
     );
   }
+  if (executor.readJob) {
+    executor.readJob = budgeted(accountId, executor.readJob.bind(executor));
+  }
   if (executor.resume) {
     executor.resume = budgeted(accountId, executor.resume.bind(executor));
   }

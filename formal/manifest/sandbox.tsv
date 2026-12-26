@@ -11,6 +11,7 @@ apps/cloudflare-worker/src/limits.ts	decision	open			Whole-file model and replay
 apps/cloudflare-worker/src/modules.d.ts	glue	excluded			Ambient module types only.
 apps/cloudflare-worker/src/runtime.ts	decision	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/cloudflare-worker/src/vfs-state.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
+apps/core/src/harness/job-watch.ts	protocol	open			Remaining: the lease handover between pods, read position, size cap, long-line drop and settle-once.
 apps/core/src/harness/sandbox/cloudflare-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/daytona-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/e2b-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.

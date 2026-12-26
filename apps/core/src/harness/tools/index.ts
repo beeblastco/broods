@@ -178,6 +178,8 @@ export async function createTools(
             : {}),
           startedBy: (): PrincipalLink[] | undefined =>
             context.session?.startedBy,
+          isSensitive: (): boolean =>
+            context.session?.holdsSensitiveContent !== false,
           ...(context.onDetachedResult
             ? { onDetachedResult: context.onDetachedResult }
             : {}),

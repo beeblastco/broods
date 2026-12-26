@@ -486,13 +486,15 @@ private def lokiQuery (call : Json) : Prog Json := do
   let stage ← Prog.effect "quoteLabel" [f scope "stageSlug"]
   let tenant := "account_id=" ++ s account ++ ",project=" ++ s project ++ ",stage=" ++ s stage
   let sandbox := Twin.callArg call 2
-  let selector ← if truth sandbox then pure ("{" ++ tenant ++ "}") else do
-    let service ← Prog.effect "quoteLabel" [j "broods-sandbox"]
-    pure ("{" ++ tenant ++ ",service_name!=" ++ s service ++ "}")
-  let filters ← if truth sandbox then do
+  let service ← Prog.effect "quoteLabel" [j "broods-sandbox"]
+  let isAll := s sandbox == "*"
+  let isOne := truth sandbox && !isAll
+  let selector := if isOne then "{" ++ tenant ++ "}" else
+    "{" ++ tenant ++ ",service_name" ++ (if isAll then "=" else "!=") ++ s service ++ "}"
+  let filters ← if isOne then do
       let sandbox ← Prog.effect "quoteLabel" [sandbox]
       pure ["sandbox_id=" ++ s sandbox]
-    else pure []
+    else pure (if isAll then ["source=\"sandbox-job\""] else [])
   let below := (["DEBUG", "INFO", "WARN", "ERROR"].filter fun value => level (j value) < level (Twin.callArg call 1))
   let filters := filters ++ (if below.isEmpty then [] else ["level!~\"(?i)(" ++ String.intercalate "|" below ++ ")\""])
   pure (j (String.intercalate " | " (selector :: filters)))
@@ -742,10 +744,8 @@ private def lokiLogs (call : Json) : Prog Json := do
       let ns := (s (Twin.arg value 0)).toInt?.getD 0
       let line := Twin.arg value 1
       let ts := Js.floatJson (Float.ofInt (ns.tdiv 1000000))
-      let entry ← if sandbox then
-          pure (Json.mkObj [("ts", ts), ("level", j "INFO"), ("eventType", j "sandbox"),
-            ("message", line), ("accountId", f scope "accountId")])
-        else Prog.effect "lokiLogEntry" [f stream "stream", line, ts, f scope "accountId"]
+      let entry ← Prog.effect (if sandbox then "sandboxLogEntry" else "lokiLogEntry")
+        [f stream "stream", line, ts, f scope "accountId"]
       rows := rows ++ [Json.mkObj [("ns", big ns), ("entry", entry)]]
   pure (toJson rows)
 

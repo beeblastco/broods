@@ -9,6 +9,7 @@ import {
   createDetachedAsyncToolResult,
   markAsyncToolResultFailed,
 } from "../async-tool-result.ts";
+import { watchLaunchedJob } from "../job-watch.ts";
 import { generateJobId } from "../sandbox/jobs.ts";
 import type {
   SandboxExecutorConfig,
@@ -259,20 +260,32 @@ async function dispatchBackground(
         ...(callback ? { callback: callback } : {}),
       },
     );
-    // Only the launch knows the machine; a job that reports before this settles unfenced.
-    void bindAsyncToolResultSandbox(resultId, {
+    const machine = {
       provider: ws.sandbox.provider,
       reservationKey: sandboxReservationKey(
         { namespace: ws.namespace },
         ws.sandbox,
       )!,
       externalId: handle.externalId,
-    }).catch((error: unknown) => {
-      logWarn("Background job left unfenced: sandbox binding failed", {
-        resultId: resultId,
-        error: toErrorMessage(error),
-      });
+    };
+    const jobWatch = watchLaunchedJob({
+      resultId: resultId,
+      jobId: jobId,
+      command: command,
+      sandboxName: ws.name,
+      config: ws.sandbox,
+      sandbox: machine,
+      isSensitive: context.background.isSensitive(),
     });
+    // Only the launch knows the machine; a job that reports before this settles unfenced.
+    void bindAsyncToolResultSandbox(resultId, machine, jobWatch?.record)
+      .then(() => jobWatch?.start())
+      .catch((error: unknown) => {
+        logWarn("Background job left unfenced: sandbox binding failed", {
+          resultId: resultId,
+          error: toErrorMessage(error),
+        });
+      });
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);
     await markAsyncToolResultFailed({ resultId: resultId, error: error }).catch(

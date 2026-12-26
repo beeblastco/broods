@@ -14,6 +14,7 @@ import {
   redactWithRunSecrets,
   runSecretValues,
 } from "../shared/log.ts";
+import type { JobWatchRecord } from "./job-watch.ts";
 import type { ReservedSandbox } from "./sandbox/types.ts";
 export type AsyncToolStatus = "processing" | "completed" | "failed";
 export type AsyncToolDelivery =
@@ -48,15 +49,18 @@ export interface AsyncToolResultRecord {
   // The settle fails once the reservation stops naming this machine. Vercel reuses one id
   // across replacements, so the fence never trips there.
   sandbox?: ReservedSandbox;
+  jobWatch?: JobWatchRecord & { shippedBytes: number };
   expiresAt: number;
 }
 export function bindAsyncToolResultSandbox(
   resultId: string,
   sandbox: ReservedSandbox,
+  jobWatch?: JobWatchRecord,
 ): Promise<null> {
   return runtime.mutate("bindAsyncToolResultSandbox", {
     resultId: resultId,
     sandbox: sandbox,
+    ...(jobWatch ? { jobWatch: jobWatch } : {}),
   });
 }
 // The parent event is unique to the row, so settling it resumes the conversation alone.

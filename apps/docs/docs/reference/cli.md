@@ -382,16 +382,16 @@ broods agent get my-agent  # model, sandboxes, workspaces, tools, channels, webh
 Backfills recent logs, then live-tails. Needs a `broods login` token and a deployed stage.
 
 ```bash
-broods logs [-n <n>] [--level <lvl>] [--all] [--json] [--sandbox <id>]
+broods logs [-n <n>] [--level <lvl>] [--all] [--json] [--sandbox <all|id>]
 ```
 
-| Flag             | Description                                                                                           |
-| ---------------- | ----------------------------------------------------------------------------------------------------- |
-| `-n`, `--limit`  | Backfill line count. Default 100                                                                      |
-| `--level <lvl>`  | Minimum level, `DEBUG`, `INFO`, `WARN` or `ERROR`. Default `WARN`                                     |
-| `--all`          | Every level. DEBUG comes from the backfill only                                                       |
-| `--json`         | Print each log line as JSON                                                                           |
-| `--sandbox <id>` | Tail one sandbox instance's guest output instead. The id is the UUID in the dashboard Instances sheet |
+| Flag                  | Description                                                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-n`, `--limit`       | Backfill line count. Default 100                                                                                                                                               |
+| `--level <lvl>`       | Minimum level, `DEBUG`, `INFO`, `WARN` or `ERROR`. Default `WARN`                                                                                                              |
+| `--all`               | Every level. DEBUG comes from the backfill only                                                                                                                                |
+| `--json`              | Print each log line as JSON                                                                                                                                                    |
+| `--sandbox <all\|id>` | Tail what background jobs print in this stage's sandboxes instead. An id, the UUID in the dashboard Instances sheet, tails what one `lambda` machine itself logs, not its jobs |
 
 The CLI trades your login token for a 15-minute stage session ticket and refreshes it on reconnect. The runtime key in `BROODS_API_KEY` cannot open logs, because logs carry every end user's chats. Code hook `console.*` lines appear here too, tagged `source: "user-code"`.
 

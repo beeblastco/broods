@@ -337,7 +337,10 @@ stateDiagram-v2
 
 - `lambda`, workdir, Daytona and Vercel keep markers under `<workspace root>/.fp-jobs/<namespace or key>`, at most 10 running (`MAX_CONCURRENT_BACKGROUND_JOBS`). E2B uses its native `background: true` command, so it has callback delivery but no logs or stop.
 - A MicroVM resume keeps the boot id, so a resumed job still reads as running. A recreate or scale-to-zero changes it, so the job reads as failed.
-- The callback runs the image's `python3` and needs egress to `PUBLIC_BASE_URL`. Without it the job still runs and polling still works. Idle scale-down never pauses a sandbox with a running job.
+- The callback runs the image's `python3` and needs egress to `PUBLIC_BASE_URL`. Without it the job still runs and polling still works.
+- Core follows each `lambda` and workdir job itself (`src/harness/job-watch.ts`). It reads `<job>.log` from the last byte it shipped through the executor's `readJob`, every 2 s while there is output and up to every 10 s when quiet, at most 16 reads at once, and settles the row when the job exits. So a `deny-all` job still reports back. `readJob` never resumes a paused machine.
+- Those reads and the reservation renewal keep the machine up while a job runs. After 24 h core lets go and the idle timeout applies again.
+- The read position and a 60 s lease live on the row's `jobWatch`. Core saves them every 20 s, a shutdown hands them over, and another pod claims a lapsed lease with `claimJobWatches`. A takeover repeats at most 20 s of lines, under the same `logId`.
 
 ## Lambda MicroVM
 
