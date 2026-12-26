@@ -74,71 +74,85 @@ export function AppSidebar(): React.JSX.Element {
       data-hydrated={hydrated ? "true" : undefined}
     >
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarMenu>
-            {items.map((item) => {
-              const isActive = item === active;
+        <nav aria-label="Pages">
+          <SidebarGroup>
+            <SidebarMenu>
+              {items.map((item) => {
+                const isActive = item === active;
 
-              return (
-                <SidebarMenuItem key={item.segment}>
-                  <SidebarMenuButton
-                    isActive={isActive && item.tabs.length === 0}
-                    // Prefetch on intent: viewport prefetch loaded every route after a cold load.
-                    render={
-                      <Link
-                        href={itemHref(item)}
-                        prefetch={false}
-                        {...handlers(itemHref(item), isActive)}
-                        draggable={false}
-                      />
-                    }
-                  >
-                    <item.icon />
-                    <span>{item.label}</span>
-                    {item.tabs.length > 0 && (
-                      <ChevronRight
-                        className={cn(
-                          "ml-auto transition-transform",
-                          isActive && "rotate-90",
-                        )}
-                      />
+                return (
+                  <SidebarMenuItem key={item.segment}>
+                    <SidebarMenuButton
+                      isActive={isActive && item.tabs.length === 0}
+                      // Prefetch on intent: viewport prefetch loaded every route after a cold load.
+                      render={
+                        <Link
+                          href={itemHref(item)}
+                          aria-current={
+                            isActive
+                              ? item.tabs.length > 0
+                                ? "true"
+                                : "page"
+                              : undefined
+                          }
+                          prefetch={false}
+                          {...handlers(itemHref(item), isActive)}
+                          draggable={false}
+                        />
+                      }
+                    >
+                      <item.icon />
+                      <span>{item.label}</span>
+                      {item.tabs.length > 0 && (
+                        <ChevronRight
+                          className={cn(
+                            "ml-auto transition-transform",
+                            isActive && "rotate-90",
+                          )}
+                        />
+                      )}
+                    </SidebarMenuButton>
+                    {isActive && activeTab && (
+                      <SidebarMenuSub>
+                        {item.tabs.map((tab) => {
+                          const href = tabHref(
+                            `${base}${item.segment}`,
+                            tab.id,
+                            searchParams.toString(),
+                          );
+
+                          return (
+                            <SidebarMenuSubItem key={tab.id}>
+                              <SidebarMenuSubButton
+                                isActive={tab.id === activeTab.id}
+                                variant={tab.danger ? "destructive" : "default"}
+                                render={
+                                  <Link
+                                    href={href}
+                                    aria-current={
+                                      tab.id === activeTab.id
+                                        ? "page"
+                                        : undefined
+                                    }
+                                    prefetch={false}
+                                    {...handlers(href, tab.id === activeTab.id)}
+                                    draggable={false}
+                                  />
+                                }
+                              >
+                                <span>{tab.label}</span>
+                              </SidebarMenuSubButton>
+                            </SidebarMenuSubItem>
+                          );
+                        })}
+                      </SidebarMenuSub>
                     )}
-                  </SidebarMenuButton>
-                  {isActive && activeTab && (
-                    <SidebarMenuSub>
-                      {item.tabs.map((tab) => {
-                        const href = tabHref(
-                          `${base}${item.segment}`,
-                          tab.id,
-                          searchParams.toString(),
-                        );
-
-                        return (
-                          <SidebarMenuSubItem key={tab.id}>
-                            <SidebarMenuSubButton
-                              isActive={tab.id === activeTab.id}
-                              variant={tab.danger ? "destructive" : "default"}
-                              render={
-                                <Link
-                                  href={href}
-                                  prefetch={false}
-                                  {...handlers(href, tab.id === activeTab.id)}
-                                  draggable={false}
-                                />
-                              }
-                            >
-                              <span>{tab.label}</span>
-                            </SidebarMenuSubButton>
-                          </SidebarMenuSubItem>
-                        );
-                      })}
-                    </SidebarMenuSub>
-                  )}
-                </SidebarMenuItem>
-              );
-            })}
-          </SidebarMenu>
-        </SidebarGroup>
+                  </SidebarMenuItem>
+                );
+              })}
+            </SidebarMenu>
+          </SidebarGroup>
+        </nav>
       </SidebarContent>
       <SidebarFooter>
         <UserMenu />

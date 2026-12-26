@@ -123,18 +123,13 @@ export function MainShell({
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- PostHog identify and plan
   useEffect(() => {
     if (!currentUser) return;
-    void analytics.then((posthog): void => {
+    void analytics.then(async (posthog): Promise<void> => {
       posthog.register({ plan: currentUser.plan });
+      const id = await convex
+        .query(api.user.analyticsId, {})
+        .catch((): null => null);
+      if (id) posthog.identify(id);
     });
-    convex
-      .query(api.user.analyticsId, {})
-      .then((id): void => {
-        if (id)
-          void analytics.then((posthog): void => {
-            posthog.identify(id);
-          });
-      })
-      .catch((): void => {});
   }, [convex, currentUser]);
 
   // Same position in both branches: it survives the auth flip, and LCP lands while loading.
