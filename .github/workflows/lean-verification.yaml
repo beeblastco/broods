@@ -64,11 +64,12 @@ jobs:
         working-directory: apps/core
         run: bun run scripts/compaction-prompt.ts
 
-      - name: Cache the Lean toolchain and build
-        # elan with its Lean, and lake's build outputs. A source change saves
-        # fresh outputs over the last ones; a manifest change keeps the
+      - name: Restore the Lean toolchain and build
+        id: lean-cache
+        # elan with its Lean, and lake's build outputs. A source change on dev
+        # saves fresh outputs over the last ones; a manifest change keeps the
         # toolchain and rebuilds; a toolchain change downloads a fresh one.
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.elan
@@ -96,6 +97,17 @@ jobs:
 
       - name: Check theorem statements against statements.txt
         run: lake env lean Statements.lean
+
+      # From dev only: a pull request's copy serves no other branch and takes
+      # room in the repository's 10 GB of cache.
+      - name: Save the Lean toolchain and build
+        if: github.ref == 'refs/heads/dev' && steps.lean-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.elan
+            verification/.lake
+          key: ${{ steps.lean-cache.outputs.cache-primary-key }}
 
       - name: Check mirrored TypeScript against mirrors.json
         working-directory: .
