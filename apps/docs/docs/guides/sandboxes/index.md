@@ -89,6 +89,10 @@ flowchart TD
 
 `envVars` cannot override the runtime's reserved names. Those are `PATH`, `HOME`, `LD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, the background-job slots and the run identity `BROODS_RUN_TOKEN`, `BROODS_AGENT_ID`, `BROODS_ACCOUNT_ID`, `BROODS_BASE_URL`. Those entries are dropped. The host environment, including any cloud credentials, never reaches a run.
 
+When a tool prints the value of a secret `envVars` entry, Broods replaces it with `[redacted]` before the model sees it, so it stays out of the reply and the stored conversation too. An entry is secret when its name says so, such as `API_TOKEN` or `DB_PASSWORD`, and its value has at least 8 characters. While an agent has such an entry, Broods keys in tool results are replaced as well.
+
+This stops accidents, not a determined prompt. The value still gets through when its name does not say it is secret (`DATABASE_URL`), when a command encodes it, when the `read` tool or Anthropic's text editor opens a file that holds it, or when a [harness](../agents.md) runs its own built-in tools.
+
 Every command that blocks also receives that run identity: `BROODS_RUN_TOKEN` is a short-lived bearer that reads this agent's runs, `BROODS_AGENT_ID` and `BROODS_ACCOUNT_ID` say who it is, and `BROODS_BASE_URL` is the API base when the deployment publishes one. See [Calling the API from a sandbox](../../reference/http-api.md#calling-the-api-from-a-sandbox).
 
 A call that blocks is capped at 600 seconds on every provider. Background jobs are not bound by the call timeout.
