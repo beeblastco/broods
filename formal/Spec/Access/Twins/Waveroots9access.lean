@@ -61,6 +61,12 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
         (if (historyOnly && isTruthy range) || sandboxId == Twin.undefinedJson then Json.null
          else sandboxId)
     else cleaned
+  let wantsHistory := (!isTruthy sandboxId || isTruthy range) && isPositiveNumber backfill
+  let turns ←
+    if stream == "traces" && wantsHistory && !historyOnly && !isTruthy sandboxId then
+      Prog.effect "new TraceTurns"
+    else
+      pure undefinedResult
   let live ←
     if historyOnly && (!isTruthy sandboxId || isTruthy range) then
       pure (Json.mkObj [("unsubscribe", Json.mkObj [("$fn", toJson "unsubscribe")])])
@@ -71,7 +77,7 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     else
       Prog.effect "startLiveSubscription"
         [socket, scope, streamJson, current, run, Twin.callArg call 4, Twin.callArg call 6,
-         Twin.callArg call 10]
+         Twin.callArg call 10, turns]
   if !isTruthy live then
     return ← Prog.unsupported "a null subscription may mean superseded, which is not recorded"
   let sealed ← Prog.effect "sealedSeq" [socket, field live "cursor"]
@@ -79,9 +85,9 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     (if isTruthy agentId then [("agentId", agentId)] else []) ++
     (match sealed with | .obj kvs => kvs.toList | _ => []))
   let _ ← Prog.effect "sendObs" [socket, ready]
-  if (!isTruthy sandboxId || isTruthy range) && isPositiveNumber backfill then
+  if wantsHistory then
     Prog.spawn "sendBackfill"
-      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId]
+      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId, turns]
   return undefinedResult
 
 /-- This file's twins. -/
