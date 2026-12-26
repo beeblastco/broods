@@ -1,7 +1,7 @@
 name: Validate
 
 # Lint, types, the core compile and every unit test, side by side. Called by ci.yaml for its
-# required `validate` check and by deploy.yaml before a dev deploy.
+# required `validate` check and by deploy.yaml before a manual deploy off main.
 on:
   workflow_call:
 

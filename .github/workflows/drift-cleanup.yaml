@@ -9,8 +9,8 @@
 # groups, deprecated Lambda functions).
 #
 # Code: each stage is checked and reconciled at the commit deploy.yaml last
-# shipped from its branch, never the branch head, which may have failed
-# validation or not be deployed yet.
+# shipped from its branch, never the branch head, whose deploy may have failed
+# or still be running.
 #
 # Refs: the `production` environment only deploys from `main`, and the schedule
 # runs on the default branch (`dev`). So the scheduled run checks the non-
