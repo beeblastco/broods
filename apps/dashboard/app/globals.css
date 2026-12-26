@@ -367,7 +367,7 @@ body {
   --canvas-edge: rgba(0, 0, 0, 0.35);
   --canvas-grid: rgba(0, 0, 0, 0.16);
   --canvas-mount: var(--chart-5);
-  --canvas-bg: transparent;
+  --canvas-bg: var(--muted);
   --run-reasoning: var(--needs-input);
   /* Trace bars, drawn at 70%: 3:1 on the page. */
   --span-task: #233088;
@@ -523,6 +523,11 @@ body {
   svg {
     -webkit-user-drag: none;
   }
+}
+
+/* Cards sit one step above the black canvas, as white cards sit above the grey one. */
+.dark .react-flow {
+  --card: var(--popover);
 }
 
 /* Unlayered, because React Flow's own stylesheet turns the outline off. */

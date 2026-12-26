@@ -66,7 +66,7 @@ private def sliceUnits (text : String) (count : Nat) : String :=
     if acc.2 + width ≤ count then (c :: acc.1, acc.2 + width) else (acc.1, count + 1)
   String.ofList (text.toList.foldl step ([], 0)).1.reverse
 
-/-- `Object.prototype.hasOwnProperty`-style lookup that treats `undefined` as absent. -/
+/-- `typeof value === "string"`. -/
 private def isString (value : Json) : Bool :=
   (str? value).isSome
 
@@ -1390,7 +1390,7 @@ private def slackReact (call : Json) : Prog Json := do
   let _ ← Prog.effect "assertSlackOk" [.str "reactions.add", answer]
   return undef
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (core "telegram-channel" "createTelegramChannel" "parse") telegramParse,
    Twin.traced (core "telegram-channel" "createTelegramChannel" "authenticate") telegramAuthenticate,

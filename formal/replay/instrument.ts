@@ -447,9 +447,6 @@ function callEdits(
         ),
       );
     }
-    const unawaited =
-      (node.type === "UnaryExpression" && node["operator"] === "void") ||
-      node.type === "ExpressionStatement";
     const below = scopeBelow(node, scope, late);
     for (const [key, value] of Object.entries(node)) {
       const waits = below !== "none" && awaitedChild(node, key, awaited);
@@ -461,13 +458,7 @@ function callEdits(
           visit(item, inside, false, waits && quiet, below);
         });
       } else if (isNode(value)) {
-        visit(
-          value,
-          inside,
-          unawaited && value.type === "CallExpression",
-          waits,
-          below,
-        );
+        visit(value, inside, detachedChild(node, key, detached), waits, below);
       }
     }
   };
@@ -670,6 +661,36 @@ function awaitedChild(node: AstNode, key: string, awaited: boolean): boolean {
     object.type === "Identifier" &&
     object["name"] === "Promise" &&
     PROMISE_COMBINATORS.has(name)
+  );
+}
+
+// Whether nothing reads what the call under `key` gives back: `void f()`, a bare `f();`, or the
+// `f()` of a discarded `f().catch(() => {})`, whose handler drops the rejection as well.
+function detachedChild(node: AstNode, key: string, detached: boolean): boolean {
+  if (key === "callee") return detached && dropsRejection(node);
+  if ((node[key] as AstNode).type !== "CallExpression") return false;
+  if (node.type === "MemberExpression") return detached && key === "object";
+
+  return (
+    (node.type === "UnaryExpression" && node["operator"] === "void") ||
+    node.type === "ExpressionStatement"
+  );
+}
+
+// A `.catch` whose only argument is a closure that takes nothing and does nothing.
+function dropsRejection(call: AstNode): boolean {
+  const callee = call["callee"] as AstNode;
+  const [handler, ...rest] = call["arguments"] as AstNode[];
+  if (!handler || rest.length > 0 || !isClosure(handler)) return false;
+  const body = handler["body"] as AstNode;
+
+  return (
+    callee.type === "MemberExpression" &&
+    callee["computed"] !== true &&
+    (callee["property"] as AstNode)["name"] === "catch" &&
+    (handler["params"] as AstNode[]).length === 0 &&
+    body.type === "BlockStatement" &&
+    (body["body"] as AstNode[]).length === 0
   );
 }
 

@@ -7,6 +7,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
 import schema from "../schema";
+import { seedOwnerAccount } from "./ownerAccount.fixture";
 
 const { deleteSkill } = vi.hoisted(() => ({
   deleteSkill: vi.fn(async (): Promise<number> => 1),
@@ -621,35 +622,5 @@ async function recordSkill(tt: T, stage: string, name: string): Promise<void> {
 async function seedAccount(tt: T): Promise<Id<"accounts">> {
   const secretHash = await sha256Hex(SECRET);
 
-  return await tt.run(async (ctx) => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
-      ownerAuthId: "auth_owner",
-      plan: "free",
-      createdAt: now,
-    });
-    const userId = await ctx.db.insert("users", {
-      authId: "auth_owner",
-      email: "owner@example.com",
-      name: "Owner",
-      plan: "free",
-    });
-    await ctx.db.insert("orgMembers", {
-      orgId: orgId,
-      userId: userId,
-      role: "owner",
-      createdAt: now,
-    });
-
-    return await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "beeblast-dev",
-      secretHash: secretHash,
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
+  return await seedOwnerAccount(tt, secretHash, "auth_owner");
 }

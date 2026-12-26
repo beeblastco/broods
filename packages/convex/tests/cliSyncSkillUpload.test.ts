@@ -259,7 +259,7 @@ test("a stage-scoped key gets the fence for a wrong and an exact guess of a fore
 
   expect([wrong.status, exact.status]).toEqual([409, 409]);
   const answers = [await wrong.text(), await exact.text()];
-  expect(answers[0]).toContain("managed by another stage");
+  expect(answers[0]).toContain("Managed by another stage");
   expect(answers[1]).toBe(answers[0]);
   expect(writes.count).toBe(written);
   expect(await syncs()).toEqual(before);

@@ -499,11 +499,6 @@ private def scheduledFireTime (call : Json) : Prog Json := do
   | some timestamp => pure (obj [("$date", toJson timestamp)])
   | none => Prog.unsupported "Date parsing outside UTC ISO instants"
 
-private def outcomeOr (fallback : Json) : Outcome → Prog Json
-  | .ok value => pure value
-  | .threw error _ => throw error
-  | .pending => pure fallback
-
 private def subjectIdOk (value : String) : Bool :=
   value != "" && value.toList.all fun c => !Access.Js.isSpace c && c != '.' && c != '*' && c != '>'
 

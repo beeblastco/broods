@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign3/agent3a.tsv`.
--/
-
 namespace Spec.Agent.Waveagent3a
 
 open Lean Spec
@@ -22,19 +18,6 @@ private def num (v : Json) : Float :=
   match v.getNum? with
   | .ok n => n.toFloat
   | _ => 0
-private def isBig (v : Json) : Bool := (v.getObjVal? "$big").toOption.isSome
-
-/-- `Object.entries` order: the recorded `$keys`, else the sorted keys the recorder left implicit. -/
-private def entries (v : Json) : List (String × Json) :=
-  match v with
-  | .obj kvs =>
-    let order : List String := match v.getObjVal? "$keys" with
-      | .ok (.arr keys) => keys.toList.filterMap fun key => key.getStr?.toOption
-      | _ => kvs.toList.map (·.1)
-    order.filterMap fun key =>
-      if key == "$keys" || key == "$fields" then none
-      else (v.getObjVal? key).toOption.map fun item => (key, item)
-  | _ => []
 
 /-- `Map.get` on a recorded `{"$map": [[key, value], ...]}`. -/
 private def mapGet (m : Json) (key : Json) : Option Json :=
@@ -47,11 +30,6 @@ private def mapSet (m key value : Json) : Json :=
     pairs.map (fun p => if Twin.arg p 0 == key then pair else p)
     else pairs ++ [pair]
   Json.mkObj [("$map", Json.arr next.toArray)]
-
-/-- The spread `{...base, ...over}`, for records whose keys are compared sorted. -/
-private def spread (base over : Json) : Json :=
-  let later := entries over
-  obj ((entries base).filter (fun p => !later.any (·.1 == p.1)) ++ later)
 
 private def dedupe (xs : List Json) : List Json :=
   (xs.foldl (fun seen x => if seen.contains x then seen else x :: seen) []).reverse
@@ -71,74 +49,6 @@ private def currentWindow (call : Json) : Prog Json := do
     Prog.setState "module.windows"
       (mapSet (Twin.moduleValue call "windows") (Twin.callArg call 0) fresh)
   return fresh
-
-/-- The capture of `/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/`. -/
-private def frontmatterCapture (markdown : String) : Option String :=
-  let closes (rest : List Char) : Bool :=
-    let afterBreak := match rest with
-      | '\r' :: '\n' :: tail => some tail
-      | '\n' :: tail => some tail
-      | _ => none
-    match afterBreak with
-    | some ('-' :: '-' :: '-' :: tail) =>
-      match tail with
-      | [] | '\n' :: _ | '\r' :: '\n' :: _ => true
-      | _ => false
-    | _ => false
-  let rec scan (rest taken : List Char) : Option String :=
-    if closes rest then some (String.ofList taken.reverse)
-    else match rest with
-      | [] => none
-      | c :: tail => scan tail (c :: taken)
-  let body := match markdown.toList with
-    | '-' :: '-' :: '-' :: '\r' :: '\n' :: tail => some tail
-    | '-' :: '-' :: '-' :: '\n' :: tail => some tail
-    | _ => none
-  body.bind fun rest => scan rest []
-
-private def parseSkillMarkdown (call : Json) : Prog Json := do
-  let markdown := Twin.callArg call 0
-  if isBig markdown then
-    return ← Prog.unsupported "markdown too big to record"
-  match frontmatterCapture (str markdown) with
-  | none | some "" => Prog.throwError "Error" "SKILL.md must start with YAML frontmatter"
-  | some capture =>
-    let frontmatter ← Prog.effect "parseSimpleYamlFrontmatter" [toJson capture]
-    let name := field frontmatter "name"
-    let description := field frontmatter "description"
-    let _ ← Prog.effect "validateSkillName" [name]
-    let _ ← Prog.effect "validateSkillDescription" [description]
-    return obj [("name", name), ("description", description)]
-
-private def base64Value (c : Char) : Option Nat :=
-  if 'A' ≤ c && c ≤ 'Z' then some (c.toNat - 'A'.toNat)
-  else if 'a' ≤ c && c ≤ 'z' then some (c.toNat - 'a'.toNat + 26)
-  else if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat + 52)
-  else if c == '+' then some 62
-  else if c == '/' then some 63
-  else none
-
-/-- Whether base64 text decodes to bytes containing a zero. -/
-private def base64HasZero (text : String) : Bool :=
-  let sextets := text.toList.filterMap base64Value
-  let rec go : List Nat → Bool
-    | a :: b :: c :: d :: tail =>
-      (a * 4 + b / 16) == 0 || ((b % 16) * 16 + c / 4) == 0 ||
-        ((c % 4) * 64 + d) == 0 || go tail
-    | [a, b, c] => (a * 4 + b / 16) == 0 || ((b % 16) * 16 + c / 4) == 0
-    | [a, b] => (a * 4 + b / 16) == 0
-    | _ => false
-  go sextets
-
-private def isSupportedTextFile (call : Json) : Prog Json := do
-  let extension ← Prog.effect "path.extname" [Twin.callArg call 0]
-  let allowed := arr (field (Twin.moduleValue call "TEXT_EXTENSIONS") "$set")
-  if !allowed.contains (toJson (str extension).toLower) then
-    return toJson false
-  let bytes := field (Twin.callArg call 1) "$bytes"
-  if undef bytes then
-    return ← Prog.unsupported "bytes not recorded"
-  return toJson (!base64HasZero (str bytes))
 
 private def budgetTtlMs : Float := 30000
 
@@ -170,33 +80,6 @@ private def ownedSkillPaths (call : Json) : Prog Json := do
     let _ ← Prog.effect "parseOwnedSkillPath" [Twin.callArg call 0, skillPath]
   return .arr used.toArray
 
-private def hookArgs (call : Json) : Prog Json := do
-  let schema ← Prog.effect "asSchema" [field (Twin.callArg call 0) "inputSchema"]
-  if undef (field schema "validate") then
-    return Twin.callArg call 2
-  let result ← Prog.effect "validate" [Twin.callArg call 2]
-  if !truth (field result "success") then
-    let body := field (field result "error") "$error"
-    if undef (field body "message") then
-      return ← Prog.unsupported "ZodError.message is an accessor the recorder does not read"
-    let message := str (field body "message")
-    return ← Prog.throwError "Error"
-      s!"Tool \"{str (Twin.callArg call 1)}\" got invalid args from hook: {message}"
-  return field result "value"
-
-private def planRefusalResponse (call : Json) : Prog Json := do
-  let refusal := Twin.callArg call 0
-  let message := field refusal "message"
-  if field refusal "kind" == toJson "budget" then
-    return ← Prog.effect "errorResponse"
-      [toJson (402 : Nat), message, obj [("code", toJson "budget_exhausted")]]
-  let orElse (v d : Json) : Json := if undef v || v == Json.null then d else v
-  let headers ← Prog.effect "rateLimitHeaders"
-    [orElse (field refusal "limit") (toJson (0 : Nat)),
-     orElse (field refusal "retryAfterSeconds") (toJson (1 : Nat))]
-  Prog.effect "errorResponse"
-    [toJson (429 : Nat), message, obj [("code", toJson "plan_limit_exceeded")], headers]
-
 private def listConfiguredSkillMetadata (call : Json) : Prog Json := do
   let skills := field (Twin.callArg call 1) "skills"
   if field skills "enabled" != toJson true || !truth (Twin.callArg call 0) then
@@ -204,19 +87,6 @@ private def listConfiguredSkillMetadata (call : Json) : Prog Json := do
   let allowed := field skills "allowed"
   Prog.effect "listSkillMetadataForConfig"
     [Twin.callArg call 0, if undef allowed || allowed == Json.null then .arr #[] else allowed]
-
-private def toChannelRuntimeAgentConfig (call : Json) : Prog Json := do
-  let config := Twin.callArg call 0
-  let runtime ← Prog.effect "toRuntimeAgentConfig" [config]
-  let channels := field config "channels"
-  if !truth (field channels (str (Twin.callArg call 1))) then
-    return runtime
-  return spread runtime (obj [("channels", channels)])
-
-private def channelPartitionOf (call : Json) : Prog Json := do
-  let channel := field (field (Twin.callArg call 0) "channels") (str (Twin.callArg call 1))
-  let parsed ← Prog.effect "parseOr" [Json.mkObj [("$opaque", toJson "ZodMiniObject")], channel]
-  return field parsed "partition"
 
 /-- A float as JSON. Only integral values have a text that surely equals the JavaScript one. -/
 private def integral (x : Float) : Option Json :=
@@ -288,19 +158,12 @@ private def providerApiKeyEnvName (call : Json) : Prog Json :=
 
 private def core (path : String) : String := s!"apps/core/src/{path}"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [ Twin.traced (core "harness/plan-limits.ts#currentWindow") currentWindow,
     Twin.traced (core "harness/plan-limits.ts#budgetFor") budgetFor,
-    Twin.traced (core "shared/skills.ts#parseSkillMarkdown") parseSkillMarkdown,
-    Twin.traced (core "shared/skills.ts#isSupportedTextFile") isSupportedTextFile,
     Twin.traced (core "harness/skills.ts#ownedSkillPaths") ownedSkillPaths,
-    Twin.traced (core "harness/hook-dispatcher.ts#hookArgs") hookArgs,
-    Twin.traced (core "harness/plan-limits.ts#planRefusalResponse") planRefusalResponse,
     Twin.traced (core "harness/skills.ts#listConfiguredSkillMetadata") listConfiguredSkillMetadata,
-    Twin.traced (core "shared/domain/agent-config.ts#toChannelRuntimeAgentConfig")
-      toChannelRuntimeAgentConfig,
-    Twin.traced (core "shared/domain/agent-config.ts#channelPartitionOf") channelPartitionOf,
     Twin.traced "packages/convex/model/modelPricing.ts#estimateModelTokenCost" estimateModelTokenCost,
     Twin.traced "packages/convex/model/modelPricing.ts#normalizeModelId" normalizeModelId,
     Twin.traced "packages/convex/model/modelPricing.ts#priceLookupIds" priceLookupIds,
