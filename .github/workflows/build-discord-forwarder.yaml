@@ -60,6 +60,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # A ticked run can ship a branch no pull request has checked, prod included.
+      - name: Install dependencies
+        if: inputs.rollout
+        uses: ./.github/actions/bun-install
+        with:
+          args: --ignore-scripts --no-save
+
+      - name: Type-check discord forwarder
+        if: inputs.rollout
+        run: bun run --filter @broods/discord-forwarder check
+
+      - name: Test discord forwarder
+        if: inputs.rollout
+        run: bun run --filter @broods/discord-forwarder test
+
       - name: Build and push image
         # No layer cache: node_modules takes longer to unpack and upload than to install.
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -75,7 +90,7 @@ jobs:
             ${{ (github.ref_name == 'dev' || github.ref_name == 'main') && format('{0}:{1}', env.IMAGE_NAME, github.ref_name) || '' }}
 
   # One release, not one per stage: it serves every config plane, prod included.
-  # So a push to `dev` builds and tests without shipping, and the roll happens on
+  # So a push to `dev` builds without shipping, and the roll happens on
   # `main`, which promote.yaml dispatches once it fast-forwards. A manual
   # dispatch with `rollout` ticked rolls whatever branch it ran on, to try a
   # change before promote. That serves prod traffic too.
