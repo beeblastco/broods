@@ -24,6 +24,8 @@ if (RUNTIME_EGRESS_IPS_RAW && RUNTIME_EGRESS_IPS.length === 0) {
 
 // A new role's trust policy is not assumable at once: the connector create failed 8s after it.
 const IAM_PROPAGATION_SECONDS = 45;
+// The privacy policy promises this number, the same as for database backups.
+const DELETED_FILE_RETENTION_DAYS = 30;
 
 interface NetworkConnectorProperties {
   Arn: string;
@@ -346,6 +348,32 @@ export default $config({
           },
         })
       : null;
+
+    // A delete on a versioned bucket only hides the file; this is what removes its bytes.
+    for (const [bucketName, bucket] of Object.entries({
+      Filesystem: filesystemBucket,
+      Skills: skillsBucket,
+      ToolBundles: toolBundlesBucket,
+      ...(microvmArtifactsBucket && {
+        MicrovmArtifacts: microvmArtifactsBucket,
+      }),
+    })) {
+      new aws.s3.BucketLifecycleConfiguration(`${bucketName}Lifecycle`, {
+        bucket: bucket.name,
+        rules: [
+          {
+            id: "expire-deleted-files",
+            status: "Enabled",
+            filter: {},
+            abortIncompleteMultipartUpload: { daysAfterInitiation: 7 },
+            expiration: { expiredObjectDeleteMarker: true },
+            noncurrentVersionExpiration: {
+              noncurrentDays: DELETED_FILE_RETENTION_DAYS,
+            },
+          },
+        ],
+      });
+    }
 
     const microvmRoleTrustPolicy = JSON.stringify({
       Version: "2012-10-17",

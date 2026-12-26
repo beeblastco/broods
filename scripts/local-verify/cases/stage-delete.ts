@@ -8,6 +8,7 @@ import {
   assertStep,
   cliLogin,
   convexResult,
+  pollUntil,
   SELF_HOST_IDENTITY,
   type VerifyContext,
 } from "../harness.ts";
@@ -24,7 +25,10 @@ const CLI = join(
   "index.ts",
 );
 
-/** `broods stage delete` through the edge: a cloned stage goes, the default stage is refused. */
+/**
+ * `broods stage delete` through the edge: a cloned stage goes, the default stage is refused.
+ * Deleting the org then has core remove its account.
+ */
 export async function stageDelete(context: VerifyContext): Promise<void> {
   const asAdmin = (fn: string, args: Record<string, unknown>): unknown =>
     convexResult(
@@ -117,6 +121,29 @@ export async function stageDelete(context: VerifyContext): Promise<void> {
   } finally {
     rmSync(cwd, { recursive: true, force: true });
     if (previous) asAdmin("org/orgs:setActive", { orgId: previous._id });
+    const account = convexResult<{ _id: string }>(
+      context,
+      "account/accounts:getByOrgId",
+      { orgId: orgId },
+      "read the org's account",
+    );
     asAdmin("org/orgs:remove", { orgId: orgId });
+    const removed = await pollUntil(
+      { initialIntervalMs: 250, maxIntervalMs: 2_000, timeoutMs: 30_000 },
+      async (): Promise<true | null> =>
+        convexResult(
+          context,
+          "account/accounts:getById",
+          { accountId: account._id },
+          "read the deleted org's account",
+        ) === null
+          ? true
+          : null,
+    );
+    assertStep(
+      "core removes a deleted org's account",
+      removed === true,
+      "the account is still there after 30 seconds",
+    );
   }
 }

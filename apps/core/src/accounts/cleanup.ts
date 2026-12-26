@@ -1,17 +1,12 @@
 import { ClientError } from "@broods/convex/model/clientError";
-import {
-  resolveS3ReadTarget,
-  workspaceReadContext,
-} from "../harness/sandbox/s3-mount.ts";
 import type { ReservedSandbox } from "../harness/sandbox/types.ts";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";
-import type { WorkspaceStorageConfig } from "../shared/domain/workspace-config.ts";
-import { optionalEnv, requireEnv } from "../shared/env.ts";
+import { optionalEnv } from "../shared/env.ts";
+import { logWarn } from "../shared/log.ts";
 import { attachmentStorePrefix } from "../shared/media-ticket.ts";
 import { deleteS3Prefix } from "../shared/s3.ts";
 import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
-import { skillsBucketName } from "../shared/skills.ts";
 import { getStorage } from "../shared/storage.ts";
 import { workspaceNamespace } from "../shared/workspaces.ts";
 
@@ -36,18 +31,18 @@ interface SandboxReservationPage {
 export async function deleteAccountAttachments(
   accountId: string,
 ): Promise<number> {
-  const bucket = optionalEnv("FILESYSTEM_BUCKET_NAME");
-  if (!bucket) return 0;
-
-  return deleteS3Prefix(bucket, attachmentStorePrefix(accountId));
+  return deletePlatformPrefix(
+    "FILESYSTEM_BUCKET_NAME",
+    attachmentStorePrefix(accountId),
+  );
 }
 
 export async function deleteAccountBundles(accountId: string): Promise<number> {
-  const bucket = requireEnv("TOOL_BUNDLES_BUCKET_NAME");
+  const bucket = "TOOL_BUNDLES_BUCKET_NAME";
   const encodedAccountId = encodeURIComponent(accountId);
   const [hooks, mcp] = await Promise.all([
-    deleteS3Prefix(bucket, `account-hooks/${encodedAccountId}/`),
-    deleteS3Prefix(bucket, `account-mcp/${encodedAccountId}/`),
+    deletePlatformPrefix(bucket, `account-hooks/${encodedAccountId}/`),
+    deletePlatformPrefix(bucket, `account-mcp/${encodedAccountId}/`),
   ]);
 
   return hooks + mcp;
@@ -91,7 +86,7 @@ export async function deleteAccountRuntimeData(
 }
 
 export async function deleteAccountSkills(accountId: string): Promise<number> {
-  return deleteS3Prefix(skillsBucketName(), `${accountId}/`);
+  return deletePlatformPrefix("SKILLS_BUCKET_NAME", `${accountId}/`);
 }
 
 async function deleteConvexRuntimeRows(
@@ -131,33 +126,37 @@ async function deleteConvexRuntimeRows(
   );
 }
 
-async function deleteWorkspaceFilesystem(
-  accountId: string,
-  workspaceId: string,
-  storage: WorkspaceStorageConfig | undefined,
+// A local stack has no buckets, and nothing was ever stored in one that is not set.
+async function deletePlatformPrefix(
+  bucketEnv: string,
+  prefix: string,
 ): Promise<number> {
-  if (!storage?.bucket && !optionalEnv("FILESYSTEM_BUCKET_NAME")) return 0;
-  const target = await resolveS3ReadTarget(
-    workspaceReadContext(storage, workspaceNamespace(accountId, workspaceId)),
-  );
+  const bucket = optionalEnv(bucketEnv);
+  if (!bucket) {
+    logWarn("Account files skipped: bucket is not set", {
+      bucket: bucketEnv,
+      prefix: prefix,
+    });
 
-  return deleteS3Prefix(target.bucket, target.prefix, target.access);
+    return 0;
+  }
+
+  return deleteS3Prefix(bucket, prefix);
 }
 
+// Clears only the platform bucket, so files in a customer's own bucket stay. Every workspace is
+// cleared there: one that moved to its own bucket or disk can have older files left behind.
 async function deleteWorkspaceFilesystems(
   accountId: string,
-  workspaces: Array<{
-    workspaceId: string;
-    config: { storage?: WorkspaceStorageConfig };
-  }>,
+  workspaces: Array<{ workspaceId: string }>,
 ): Promise<number> {
   let deleted = 0;
-  for (const workspace of workspaces)
-    deleted += await deleteWorkspaceFilesystem(
-      accountId,
-      workspace.workspaceId,
-      workspace.config.storage,
+  for (const { workspaceId } of workspaces) {
+    deleted += await deletePlatformPrefix(
+      "FILESYSTEM_BUCKET_NAME",
+      `${workspaceNamespace(accountId, workspaceId)}/`,
     );
+  }
 
   return deleted;
 }
