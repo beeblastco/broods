@@ -35,6 +35,11 @@ test("a dream covers the chats since the last finished one, never a subagent's o
   const due = (): Promise<boolean> =>
     t.query(internal.agent.dreams.isDue, { agentId: ids.agentId });
   expect(await due()).toBe(true);
+  const setStatus = (status: "active" | "disabled"): Promise<void> =>
+    t.run((ctx) => ctx.db.patch(ids.accountId, { status: status }));
+  await setStatus("disabled");
+  expect(await due()).toBe(false);
+  await setStatus("active");
   const first = await t.mutation(internal.agent.dreams.begin, ids);
   expect(first?.conversationKeys).toEqual([key("api:chat-1")]);
   // One at a time: a second start while it runs does nothing.

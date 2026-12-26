@@ -261,13 +261,15 @@ export const filesToUndo = internalQuery({
   },
 });
 
-/** Whether tonight has work for this agent: dreaming still on, and a chat nobody read yet. */
+/** Whether tonight has work: the account active, dreaming still on, and a chat nobody read yet. */
 export const isDue = internalQuery({
   args: { agentId: v.id("agents") },
   returns: v.boolean(),
   handler: async (ctx, { agentId }): Promise<boolean> => {
     const agent = await ctx.db.get(agentId);
     if (!agent?.dreaming) return false;
+    const account = await ctx.db.get(agent.accountId);
+    if (account?.status !== "active") return false;
     const recent = await recentDreams(ctx, agent.accountId, agentId);
 
     return (await chatsSince(ctx, agent, windowStart(recent))).length > 0;
