@@ -64,7 +64,8 @@ def apply (store : Resource → Resource) : Step → Server → Server
   | .main m p, s => { s with main := sync store (mainPart m) p s.main }
 
 /-- One PUT, in `handleManifestSync` order: the record prunes only after the main
-sync succeeded. -/
+sync succeeded. A PUT whose external writes fail part way commits only a first record,
+of the resources it wrote. -/
 def put (m : Manifest) (prune : Bool) : List Step :=
   [.record m false, .main m prune] ++ if prune then [.record m true] else []
 

@@ -5651,6 +5651,12 @@ export declare const internal: {
           path: string;
         }
       >;
+      existing: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; names: Array<string> },
+        Array<string>
+      >;
       get: FunctionReference<
         "action",
         "internal",

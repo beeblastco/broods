@@ -5,7 +5,7 @@ import type { Doc } from "../../../packages/convex/_generated/dataModel.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { sealApplyTicket } from "../../../packages/convex/model/applyTicket.ts";
 import { OK_AGENT, assertStep, type VerifyContext } from "../harness.ts";
-import { seedMember } from "./trace-reveal.ts";
+import { importRow, seedMember } from "./trace-reveal.ts";
 
 // The compile sandbox's credential: it deploys one stage as the member who applied, nothing else.
 export async function applyTicket(context: VerifyContext): Promise<void> {
@@ -114,6 +114,48 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
         synced === "synced" &&
         byOwner === "synced",
       JSON.stringify({ refused: refused, synced: synced, byOwner: byOwner }),
+    );
+    const hookName = `shared-${context.runId}`;
+    importRow(context, dir, "accountHooks", "name", {
+      accountId: first.deployment?.accountId ?? "",
+      name: hookName,
+      events: ["agent.finished"],
+      bundleStorageKey: `account-hooks/${hookName}.mjs`,
+      sha256: hookName,
+      status: "active",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const base = manifest("v5");
+    const shared = await (
+      await as(await ticket(`local-${context.runId}`))
+    )
+      .putManifest(
+        {
+          ...base,
+          resources: [
+            ...base.resources,
+            {
+              kind: "hook",
+              name: hookName,
+              config: {
+                events: ["agent.finished"],
+                bundle: "export default {};",
+              },
+            },
+          ],
+        },
+        true,
+      )
+      .then(
+        (): string => "synced",
+        (error: unknown): string => String(error),
+      );
+    assertStep(
+      "an apply ticket keeps a hook its stage did not deploy",
+      shared.includes("409") &&
+        shared.includes(`hook:${hookName} already exists in this account`),
+      shared,
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
