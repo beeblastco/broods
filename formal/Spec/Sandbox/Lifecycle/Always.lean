@@ -113,8 +113,12 @@ theorem step_inv (inv : Inv w s) (i : Input) : Inv w (step {} w s i).1 := by
     · exact inv
   | drop => simp only [step]; split; · exact of_none rfl
             · exact inv
-  | expire => simp only [step]; split; · exact of_none rfl
-              · exact inv
+  | expire =>
+    simp only [step]; split
+    · split
+      · exact of_none rfl
+      · exact inv
+    · exact inv
   | serverExpire d =>
     simp only [step]; split
     · rename_i x h _

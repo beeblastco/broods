@@ -30,7 +30,8 @@ A11. The file server keeps its word. A create with an import is answered only af
     is there, in its trash too, and does nothing for a lower one. An undelete ends every token stamped up
     to its `before` for good, a purged disk never comes back, and a branch onto a disk that is there fails.
 A12. The file server keeps a disk in its trash at least as long as Convex keeps the workspace's row there:
-    its `--trash-days` is 7 or more, and it deletes nothing else by itself.
+    its `--trash-days` is 8 or more, and it deletes nothing else by itself. A restore that failed keeps the
+    row for 7 more days, and the next one refuses when a disk is gone by then.
 -/
 
 namespace Spec

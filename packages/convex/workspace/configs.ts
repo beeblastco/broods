@@ -517,13 +517,13 @@ export const giveUp = internalMutation({
   },
 });
 
-// `deletedAt` pins the delete it was scheduled for, so a restore and a second delete keep it.
+// `fence` pins the delete it was scheduled for, so a restore and a second delete keep the row.
 export const expireTrashed = internalMutation({
-  args: { workspaceId: v.id("workspaceConfigs"), deletedAt: v.number() },
+  args: { workspaceId: v.id("workspaceConfigs"), fence: v.number() },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const doc = await ctx.db.get(args.workspaceId);
-    if (doc && inTrash(doc) && doc.deletedAt === args.deletedAt)
+    if (doc && inTrash(doc) && fenceOf(doc) === args.fence)
       await ctx.db.delete(args.workspaceId);
 
     return null;
@@ -651,19 +651,13 @@ export async function trashWorkspace(
 ): Promise<number> {
   const now = Date.now();
   await markMountTokensRevoked(ctx, ownerOf(doc), now);
-  const fence = await schedulePasses(
+
+  return await schedulePasses(
     ctx,
     doc,
     { deletedAt: now, updatedAt: now },
     firstPassMs,
   );
-  await ctx.scheduler.runAfter(
-    WORKSPACE_TRASH_MS,
-    internal.workspace.configs.expireTrashed,
-    { workspaceId: doc._id, deletedAt: now },
-  );
-
-  return fence;
 }
 
 function forkName(doc: Doc<"workspaceConfigs">): string {
@@ -688,7 +682,8 @@ async function purgeWorkspace(
   );
 }
 
-// The fence rises in the mutation that changes the state, and the passes carry it.
+// The fence rises in the mutation that changes the state, and the passes carry it. So does the end
+// of the days in the trash: a restore that began outlives it, and one that failed starts them anew.
 async function schedulePasses(
   ctx: MutationCtx,
   doc: Doc<"workspaceConfigs">,
@@ -708,6 +703,12 @@ async function schedulePasses(
       ...(change.pending ? { purge: true } : {}),
     },
   );
+  if (!change.pending)
+    await ctx.scheduler.runAfter(
+      WORKSPACE_TRASH_MS,
+      internal.workspace.configs.expireTrashed,
+      { workspaceId: doc._id, fence: fence },
+    );
 
   return fence;
 }

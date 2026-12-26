@@ -24,6 +24,11 @@ theorem upload_lost_by_later_purge (w : World) (before later : List Input) (i : 
     .purge ∈ later ∨ .expire ∈ later :=
   Proofs.lost_only w before later i d f told lost
 
+/-- The end of the 7 days takes nothing from a restore that began: the workspace stays for it to finish. -/
+theorem expiry_spares_a_restore (w : World) (s : State) (row : Row) (there : s.row = some row)
+    (trying : row.trying = true) : step {} w s .expire = (s, []) := by
+  simp [step, there, trying]
+
 /-- Nothing after a purge brings the workspace back: no read, write, mount or restore of it is let
 through, so its files from before the file server never show again either. -/
 theorem purge_is_final (w : World) (trace later : List Input)

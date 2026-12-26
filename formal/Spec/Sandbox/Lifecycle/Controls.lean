@@ -108,6 +108,14 @@ theorem restored_after_a_crash :
     seen {} {} (deleting ++ [.restore 1, .list 1, .deliver 3, .abandon 1, .pass 2, .list 2, .claim 2, .deliver 4, .deliver 2,
       .restore 3, .list 3, .deliver 5, .publish 3, .deliver 3, .deliver 4]) 0 = (some .live, some [1]) := by decide
 
+/-- The 7 days end while the disk answers a restore. -/
+def lastMinute : List Input := deleting ++ [.restore 1, .list 1, .expire, .deliver 3, .publish 1]
+
+theorem restore_begun_in_time_comes_through : seen {} {} lastMinute 0 = (some .live, some [1]) := by decide
+
+/-- Without its row the workspace is gone, though its disk came back. -/
+theorem expiry_takes_a_restore : seen { sparesRestores := false } {} lastMinute 0 = (none, none) := by decide
+
 /-- A fork comes through with its checkpoint. -/
 theorem forked : seen {} fork ([.deliver 0, .publish 0] ++ upload 0 1) 0 = (some .live, some [2, 7]) := by decide
 

@@ -144,7 +144,7 @@ export const scratch = defineWorkspace({
 | GitHub issue or pull request                                                                                | closed                    | yes            |
 | Slack, Discord, Telegram, Pancake, Zalo, Linear, WhatsApp, Teams, Google Chat, Twilio, Messenger, Instagram | never, threads do not end | no             |
 
-Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The folder is deleted for good, with its checkpoints, and a reopened conversation starts with an empty one. The dashboard Files view and the files API show the shared files and each child folder that exists, at the path it has under the root.
+Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The folder is deleted for good, with its checkpoints, and a reopened conversation starts with an empty one. A folder that a new message is already using again is kept. The dashboard Files view and the files API show the shared files and each child folder that exists, at the path it has under the root.
 
 ## Several runs writing at once
 
@@ -516,6 +516,7 @@ Deleting a workspace, also by taking it off the canvas or with `broods deploy --
 Gotchas:
 
 - A restore answers 409 when a live workspace in the same stage, or in the account when it belongs to no stage, took the name meanwhile: rename that one first.
+- A restored workspace that your code does not declare goes back to the trash at the next `broods deploy --prune`.
 - Mount tokens issued before the delete stay revoked after a restore. A sandbox mounts the restored workspace with a new one.
 - A restore answers 409 when any of the files are gone from the trash already, says how many disks are missing, and the workspace stays there.
 - A delete is done for you as soon as it answers. With `filesPending: true` the file server did not answer yet, and Broods deletes the files as soon as it does. A run that was already working on the workspace may write a little longer; what it still makes is deleted within two hours.

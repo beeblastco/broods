@@ -81,6 +81,8 @@ structure Rules where
   strict : Bool := true
   /-- A restore looks at the stamps of the tokens it ends, as another machine's clock may be ahead. -/
   stamps : Bool := true
+  /-- The end of the 7 days leaves a row alone while a restore of it is under way. -/
+  sparesRestores : Bool := true
   /-- The list calls a token revoked only when the file server ended its session. -/
   serverFirst : Bool := true
 
@@ -294,7 +296,13 @@ def step (R : Rules) (w : World) (s : State) : Input → State × List Effect
       else (s.call id none, [])
     | _, _ => (s, [])
   | .drop => if s.phase = some .purging then ({ s with row := none }, []) else (s, [])
-  | .expire => if s.phase = some .trash then ({ s with row := none, asked := true }, []) else (s, [])
+  | .expire =>
+    match s.row with
+    | some row =>
+      if row.phase = .trash ∧ (row.trying = false ∨ R.sparesRestores = false) then
+        ({ s with row := none, asked := true }, [])
+      else (s, [])
+    | none => (s, [])
   -- A12: the row's 7 days are over before the disk's.
   | .serverExpire d =>
     match s.phase, s.slots d with

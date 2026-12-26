@@ -437,7 +437,7 @@ In production:
 - A disk does not record which deployment made it, so the orphan sweep (`FILE_SYSTEM_SWEEP_ORPHAN_DISKS`) cannot tell another deployment's disks from its own. Leave it off on a file server two deployments share: each would trash the other's workspaces.
 - Nothing caps how many checkpoints a workspace holds, and each keeps its files' old data. Start the server with `--max-snapshots <n>` to cap them per disk (off by default); past it a checkpoint is refused until one is deleted. Leave room for the 20 automatic ones.
 - `--allow-private-endpoints` is for the whole server: it turns the guard against private addresses off for every tenant's own bucket, not only for yours. Leave it off when people you do not trust can create workspaces.
-- Leave `--trash-days` at 7 or more. Broods offers a restore for 7 days (`WORKSPACE_TRASH_MS`), and a shorter trash makes one fail with 409 because its disks are gone.
+- Set `--trash-days` to 8 or more. Broods offers a restore for 7 days (`WORKSPACE_TRASH_MS`), one that begins in the last minutes needs its disks a little longer, and a shorter trash makes one fail with 409 because its disks are gone.
 - Put `--data-dir` on a persistent volume. It holds writes the store does not have yet.
 - Update by stopping the old server before the new one starts (`strategy: Recreate` on Kubernetes), never side by side.
 - Expose the mount port publicly only over TLS: start the server with `--tls-cert` and `--tls-key` and set `FILE_SYSTEM_MOUNT_ADDRESS=tls://host:port`. Keep the admin port internal.

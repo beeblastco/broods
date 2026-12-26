@@ -14,7 +14,10 @@ import {
   pruneWorkspaceResources,
 } from "../model/cliSyncResources";
 import { fileSystemDisk } from "../model/fileSystem";
-import { workspaceNamespace } from "../model/workspaceRules";
+import {
+  WORKSPACE_TRASH_MS,
+  workspaceNamespace,
+} from "../model/workspaceRules";
 import schema from "../schema";
 import {
   bytes,
@@ -28,6 +31,8 @@ import {
 
 const modules = import.meta.glob("../**/*.ts");
 const HOUR = 60 * 60 * 1000;
+// The fake timers replace the global one.
+const realImmediate = setImmediate;
 
 let fileSystem: FakeFileSystemServer;
 let t: T;
@@ -89,7 +94,7 @@ test("a purge whose call dies is finished by its passes and never comes back ove
   const late = hold("GET", "/v1/disks?");
   void call(t, "DELETE", `${path}?purge=1`);
   await late.reached;
-  await passes(5 * 60_000);
+  await passes(HOUR);
 
   expect(fileSystem.disks.size).toBe(0);
   expect((await call(t, "POST", `${path}/undelete`)).status).toBe(404);
@@ -189,6 +194,46 @@ test("a restore whose call dies leaves the workspace in the trash, whole", async
   expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
   await passes(3 * HOUR);
   expect(files(seeded.disk)).toEqual(["kept.txt"]);
+});
+
+test("the end of the 7 days waits for a restore that began in time, and for the next one when that dies", async () => {
+  await call(t, "DELETE", path);
+  await passes(3 * HOUR);
+  await vi.advanceTimersByTimeAsync(WORKSPACE_TRASH_MS - 3 * HOUR - 30_000);
+  const slow = hold("POST", `/v1/disks/${seeded.disk}/undelete`);
+  const restoring = call(t, "POST", `${path}/undelete`);
+  await slow.reached;
+  await passes(60_000);
+  slow.release();
+
+  expect((await restoring).status).toBe(200);
+  expect((await call(t, "GET", path)).status).toBe(200);
+  expect(files(seeded.disk)).toEqual(["kept.txt"]);
+
+  await call(t, "DELETE", path);
+  await passes(3 * HOUR);
+  await vi.advanceTimersByTimeAsync(WORKSPACE_TRASH_MS - 3 * HOUR - 30_000);
+  const dead = hold("POST", `/v1/disks/${seeded.disk}/undelete`);
+  void call(t, "POST", `${path}/undelete`);
+  await dead.reached;
+  await passes(30 * 60_000);
+
+  expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+  expect(files(seeded.disk)).toEqual(["kept.txt"]);
+});
+
+test("a restore that died gives the workspace 7 more days in the trash, and no longer", async () => {
+  await call(t, "DELETE", path);
+  const dead = hold("POST", `/v1/disks/${seeded.disk}/undelete`);
+  void call(t, "POST", `${path}/undelete`);
+  await dead.reached;
+  await passes(4 * HOUR);
+
+  await vi.advanceTimersByTimeAsync(WORKSPACE_TRASH_MS - 4 * HOUR);
+  expect(await trash()).toEqual(["docs"]);
+  await vi.advanceTimersByTimeAsync(HOUR);
+  await settle();
+  expect(await row(seeded.workspaceId)).toBeNull();
 });
 
 test("a pass that lists the disks only after a restore leaves the ones made since", async () => {
@@ -351,7 +396,12 @@ async function row(
 
 /** Long enough for every call under way to end or to wait for a held request. */
 async function settle(): Promise<void> {
-  for (let turn = 0; turn < 40; turn++) await vi.advanceTimersByTimeAsync(1);
+  for (let turn = 0; turn < 40; turn++) {
+    await vi.advanceTimersByTimeAsync(1);
+    await new Promise((resolve): void => {
+      realImmediate(resolve);
+    });
+  }
 }
 
 async function tokens(): Promise<string[]> {

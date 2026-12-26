@@ -70,7 +70,7 @@ const PROVIDER_AUTH_TYPES = {
 export const DOWNLOAD_ROUTE_PREFIX = "/v1/downloads/";
 export const UPLOAD_ROUTE_PREFIX = "/v1/uploads/";
 export const MAX_WORKSPACE_FILE_BYTES = 512 * 1024;
-// The file server's default `--trash-days`: a deleted workspace can come back for this long.
+// How long a deleted workspace can come back; the file server's `--trash-days` is a day more.
 export const WORKSPACE_TRASH_MS = 7 * 24 * 60 * 60 * 1000;
 /** How long after a workspace's delete its disks are first looked for again. */
 export const PURGE_FIRST_RETRY_MS = 60_000;

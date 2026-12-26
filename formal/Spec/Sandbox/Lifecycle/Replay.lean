@@ -221,7 +221,9 @@ def directed : List (String × World × List Input) :=
         .restore 3, .list 3, .deliver 5, .publish 3, .deliver 3, .deliver 4, .read 0]),
     ("an upload under way when the workspace is deleted", {},
       Controls.used ++ [.upload 0 2, .trash 5, .pass 0, .list 0, .claim 0, .deliver 4, .deliver 3]),
-    ("the 7 days run out during a restore", {}, Controls.deleting ++ [.restore 1, .list 1, .expire, .deliver 3, .publish 1])]
+    ("the 7 days run out during a restore", {}, Controls.lastMinute ++ [.read 0]),
+    ("the 7 days run out after a restore that crashed", {},
+      Controls.deleting ++ [.restore 1, .list 1, .deliver 3, .abandon 1, .expire, .restore 2])]
 
 /-- `spec-replay sandbox lifecycle <count> <length> <seed>`. -/
 def run (count length seed : Nat) : IO Unit := do

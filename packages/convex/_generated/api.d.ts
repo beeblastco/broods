@@ -10772,7 +10772,7 @@ export declare const internal: {
       expireTrashed: FunctionReference<
         "mutation",
         "internal",
-        { deletedAt: number; workspaceId: Id<"workspaceConfigs"> },
+        { fence: number; workspaceId: Id<"workspaceConfigs"> },
         null
       >;
       finishPurge: FunctionReference<

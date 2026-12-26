@@ -83,6 +83,12 @@ export const suite: Suite = {
       replace: "if (!doc?.deletedAt)",
     },
     {
+      name: "the 7 days end a restore that is under way",
+      file: CONFIGS,
+      find: "if (doc && inTrash(doc) && fenceOf(doc) === args.fence)",
+      replace: "if (doc && inTrash(doc))",
+    },
+    {
       name: "the row goes though a later call has it",
       file: CONFIGS,
       find: "return doc && fenceOf(doc) === attempt.fence ? doc : null;",
@@ -97,8 +103,8 @@ export const suite: Suite = {
     {
       name: "a delete leaves the tokens listed as active",
       file: CONFIGS,
-      find: "  const now = Date.now();\n  await markMountTokensRevoked(ctx, ownerOf(doc), now);\n  const fence",
-      replace: "  const now = Date.now();\n  const fence",
+      find: "  await markMountTokensRevoked(ctx, ownerOf(doc), now);\n\n  return await schedulePasses(",
+      replace: "  return await schedulePasses(",
     },
     {
       name: "a token is stamped below what the disk takes",
