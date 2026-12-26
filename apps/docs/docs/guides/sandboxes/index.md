@@ -29,7 +29,7 @@ Only `provider` is required. Without a workspace every `bash` call gets a fresh 
 | ------------ | -------------------------- | --------------- | --------------------- | ----------------------- | ------------------------------ |
 | `sandbox`    | Self-hosted Firecracker VM | yes             | yes, pause and resume | yes, with logs and stop | all modes, domain + CIDR lists |
 | `lambda`     | AWS Lambda MicroVM         | yes             | yes, 8 h max per VM   | yes, with logs and stop | `allow-all` or no internet     |
-| `daytona`    | Daytona sandbox            | yes             | yes, native auto-stop | yes, with logs and stop | all modes, CIDR lists only     |
+| `daytona`    | Daytona sandbox            | yes             | yes, native auto-stop | yes, with logs and stop | all modes, domain + CIDR lists |
 | `e2b`        | E2B template               | no              | yes, pause on timeout | yes, no logs or stop    | `allow-all` only               |
 | `vercel`     | Vercel Sandbox             | yes             | yes, named sandbox    | yes, with logs and stop | all modes, domain + CIDR lists |
 | `cloudflare` | Cloudflare Container       | no              | yes, while warm       | no                      | `allow-all` or no internet     |
@@ -119,17 +119,17 @@ network: {
 },
 ```
 
-| Provider     | `allow-all` | `deny-all` | `restricted`                                                 |
-| ------------ | ----------- | ---------- | ------------------------------------------------------------ |
-| `sandbox`    | allowed     | denied     | domain and CIDR allowlist                                    |
-| `lambda`     | allowed     | denied     | same as `deny-all`. Allowlists are rejected at validation    |
-| `daytona`    | allowed     | denied     | CIDR allowlist only. Domain lists are ignored with a warning |
-| `vercel`     | allowed     | denied     | domain and CIDR allowlist                                    |
-| `cloudflare` | allowed     | denied     | rejected                                                     |
-| `worker`     | allowed     | denied     | rejected                                                     |
-| `e2b`        | allowed     | rejected   | rejected                                                     |
-| `machine`    | allowed     | rejected   | rejected                                                     |
-| `custom`     | allowed     | rejected   | rejected                                                     |
+| Provider     | `allow-all` | `deny-all` | `restricted`                                              |
+| ------------ | ----------- | ---------- | --------------------------------------------------------- |
+| `sandbox`    | allowed     | denied     | domain and CIDR allowlist                                 |
+| `lambda`     | allowed     | denied     | same as `deny-all`. Allowlists are rejected at validation |
+| `daytona`    | allowed     | denied     | domain and CIDR allowlist, CIDR only with an S3 mount     |
+| `vercel`     | allowed     | denied     | domain and CIDR allowlist                                 |
+| `cloudflare` | allowed     | denied     | rejected                                                  |
+| `worker`     | allowed     | denied     | rejected                                                  |
+| `e2b`        | allowed     | rejected   | rejected                                                  |
+| `machine`    | allowed     | rejected   | rejected                                                  |
+| `custom`     | allowed     | rejected   | rejected                                                  |
 
 A provider that cannot enforce a mode rejects the config instead of quietly granting more access. Background jobs report back to the platform over the network, so under `deny-all` a job still runs but its result has to be polled. See [Persistent sandboxes](persistent.md#background-jobs).
 
