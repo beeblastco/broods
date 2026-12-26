@@ -1846,6 +1846,7 @@ export async function runAgentLoop(
         broodsSession: session,
         nativeSession: activeHarnessSession,
         sandboxSession: harnessTurn.sandboxSession,
+        machine: harnessTurn.machine,
         reservationKey: harnessTurn.reservationKey,
         openApprovals: harnessStream?.openApprovals() ?? [],
         settled: settled,
