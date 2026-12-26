@@ -415,10 +415,10 @@ body {
   --sidebar-primary: #fff;
   --sidebar-primary-foreground: #0f0c1c;
   --sidebar-accent: #262a3d;
-  --sidebar-accent-foreground: var(--selected);
+  --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
-  --success: #3ecf8e;
+  --success: #5ee6a8;
   --warning: var(--color-ink-amber);
   --usage-other-orgs: oklch(0.467 0 0);
   --needs-input: #c792ea;

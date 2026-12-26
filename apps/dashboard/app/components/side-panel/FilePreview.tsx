@@ -205,7 +205,7 @@ export function FilePreview({
               className={cn(
                 "group relative flex shrink-0 items-center border-r border-border",
                 isActive
-                  ? "bg-background text-foreground after:absolute after:inset-x-0 after:bottom-0 after:border-b-2 after:border-foreground"
+                  ? "bg-background text-foreground after:absolute after:inset-x-0 after:bottom-0 after:border-b-2 after:border-selected"
                   : "bg-muted/30 text-muted-foreground",
               )}
             >
