@@ -212,7 +212,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
           externalId,
           e2bApiOptions(this.#config),
         );
-        await saveSandboxInstance(
+        void saveSandboxInstance(
           "e2b",
           ns,
           externalId,
