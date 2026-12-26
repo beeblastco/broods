@@ -335,7 +335,7 @@ jobs:
           restore-keys: dashboard-next-${{ hashFiles('bun.lock') }}-
 
       - name: Dashboard specs that need this pull request's Convex
-        # The @rollout specs: app-surfaces skips them, because the dev backend
+        # The @rollout specs: the signed-in suite skips them, because the dev backend
         # only has these functions after the merge.
         run: |
           set -o pipefail

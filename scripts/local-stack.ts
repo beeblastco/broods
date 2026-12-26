@@ -450,7 +450,7 @@ function shardOf(args: readonly string[]): { index: number; total: number } {
   const value = args.find((arg) => arg.startsWith("--shard="))?.slice(8);
   if (value === undefined) return { index: 1, total: 1 };
   const [index = 0, total = 0] = value.split("/").map(Number);
-  if (!(Number.isInteger(index) && index >= 1 && index <= total)) {
+  if (![index, total].every(Number.isInteger) || index < 1 || index > total) {
     console.error(`--shard takes 1/3, 2/3 or 3/3, not ${value}`);
     process.exit(2);
   }
