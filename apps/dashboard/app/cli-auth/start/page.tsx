@@ -1,8 +1,9 @@
 // `broods login`'s browser step: the terminal prints a code and waits, and the approval
 // here is what it collects.
 
+import { PaintingPage } from "@/app/components/PaintingPage";
 import { Private } from "@/app/components/Private";
-import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
+import { StatusFacts } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { approveCliLogin } from "@/app/cli-auth/start/actions";
 import { selfHosted } from "@/app/lib/selfHostSession";
@@ -20,8 +21,8 @@ const DEVICE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const LOGIN_CODE_PATTERN = /^[A-Z]{4}-[A-Z]{4}$/;
 const OUTCOMES = {
   approved: {
-    title: "Approved",
-    description: "Return to your terminal. You can close this tab.",
+    title: "You're in",
+    description: "Go back to your terminal. You can close this tab.",
   },
   cancelled: {
     title: "Sign-in cancelled",
@@ -44,13 +45,12 @@ export default async function CliAuthStartPage({
   const outcome = firstParam(params.outcome);
   if (outcome === "approved" || outcome === "cancelled") {
     return (
-      <StatusPage
+      <PaintingPage
         label="broods login"
         title={OUTCOMES[outcome].title}
         description={OUTCOMES[outcome].description}
-      >
-        {null}
-      </StatusPage>
+        whole={outcome === "approved"}
+      />
     );
   }
   if (outcome) {
@@ -90,24 +90,18 @@ export default async function CliAuthStartPage({
   const device = named && DEVICE_PATTERN.test(named) ? named : undefined;
 
   return (
-    <StatusPage label="broods login" title="One last check">
+    <PaintingPage label="broods login" title="One last check">
       <form
         action={approveCliLogin}
-        className="flex w-72 flex-col items-center gap-3"
+        className="flex max-w-md flex-col items-start gap-5"
       >
         <input type="hidden" name="code_challenge" value={codeChallenge} />
         <input type="hidden" name="org" value={org.slug} />
-        <p className="text-sm text-warning">
-          Approve only if you ran broods login yourself. Whoever sent you this
-          link gets your access.
-        </p>
         <div>
           <p className="font-mono text-2xl tracking-widest text-foreground">
             {code}
           </p>
-          <p className="text-sm text-muted-foreground">
-            Must match your terminal
-          </p>
+          <p className="text-sm text-foreground">Must match your terminal</p>
         </div>
         <StatusFacts
           facts={[
@@ -116,7 +110,11 @@ export default async function CliAuthStartPage({
             ["Device", device && <span className="font-mono">{device}</span>],
           ]}
         />
-        <div className="flex justify-center gap-2">
+        <p className="text-sm text-foreground">
+          Approve only if you ran broods login yourself. Whoever sent you this
+          link gets your access.
+        </p>
+        <div className="flex gap-2">
           <Button type="submit" className="cursor-pointer">
             Approve
           </Button>
@@ -130,24 +128,25 @@ export default async function CliAuthStartPage({
           </Button>
         </div>
       </form>
-    </StatusPage>
+    </PaintingPage>
   );
 }
 
 function Failure({ description }: { description: string }): React.JSX.Element {
   return (
-    <StatusPage
+    <PaintingPage
+      label="error"
       title="broods login failed"
       description={description}
-      error={true}
+      isError={true}
     >
       <Button
         nativeButton={false}
         render={<Link href="/" />}
-        className="cursor-pointer"
+        className="w-fit cursor-pointer"
       >
         Open dashboard
       </Button>
-    </StatusPage>
+    </PaintingPage>
   );
 }
