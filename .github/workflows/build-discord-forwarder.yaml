@@ -1,6 +1,7 @@
 name: Build Discord Forwarder Image
 
 on:
+  pull_request:
   push:
     branches:
       - main
@@ -75,7 +76,7 @@ jobs:
         with:
           context: .
           file: apps/discord-forwarder/Dockerfile
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           # The floating branch tag only for dev and main: a feature branch's
           # name has a slash, which no image tag may hold, so a manual dispatch
           # from one ships by sha alone.

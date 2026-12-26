@@ -1,6 +1,7 @@
 name: Build Core Image
 
 on:
+  pull_request:
   push:
     branches:
       - main
@@ -69,7 +70,7 @@ jobs:
         with:
           context: .
           file: apps/core/Dockerfile
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
           # The floating branch tag only for dev and main: a feature branch's
           # name has a slash, which no image tag may hold, so a manual dispatch
           # to test a branch on the dev stage ships by sha alone.
