@@ -73,36 +73,51 @@ const skillNodeFile = v.object({
   sizeBytes: v.number(),
 });
 
+// All at once, but the first error is thrown only once no S3 write is still in flight.
 export const createSkill = internalAction({
   args: {
     accountId: v.id("accounts"),
-    input: v.any(),
-    expectedName: v.optional(v.string()),
-    filesStorageId: v.optional(v.id("_storage")),
+    skills: v.array(
+      v.object({
+        input: v.any(),
+        expectedName: v.optional(v.string()),
+        filesStorageId: v.optional(v.id("_storage")),
+      }),
+    ),
   },
-  returns: storedSkill,
-  handler: async (ctx, args): Promise<StoredSkill> => {
-    const files = await validatedSkillFiles(
-      ctx,
-      args.input,
-      args.expectedName,
-      args.filesStorageId,
-    );
-    // A rewrite takes SKILL.md away for a moment, and a turn starting then fails.
-    // An upload is always written: only that stamps the hash the held check reads.
-    const stored =
-      args.filesStorageId === undefined
-        ? await identicalStoredSkill(args.accountId, files)
-        : null;
-    if (stored) return stored;
+  returns: v.array(storedSkill),
+  handler: async (ctx, args): Promise<StoredSkill[]> => {
+    const settled = await Promise.allSettled(
+      args.skills.map(async (skill): Promise<StoredSkill> => {
+        const files = await validatedSkillFiles(
+          ctx,
+          skill.input,
+          skill.expectedName,
+          skill.filesStorageId,
+        );
+        // A rewrite takes SKILL.md away for a moment, and a turn starting then fails.
+        // An upload is always written: only that stamps the hash the held check reads.
+        const stored =
+          skill.filesStorageId === undefined
+            ? await identicalStoredSkill(args.accountId, files)
+            : null;
+        if (stored) return stored;
 
-    return await createOrReplaceSkill(
-      args.accountId,
-      files,
-      // Only an upload's hashes were checked against its bytes.
-      args.filesStorageId === undefined
-        ? undefined
-        : contentHash(parseInput(UPLOADED_SKILL, args.input, "").files),
+        return await createOrReplaceSkill(
+          args.accountId,
+          files,
+          // Only an upload's hashes were checked against its bytes.
+          skill.filesStorageId === undefined
+            ? undefined
+            : contentHash(parseInput(UPLOADED_SKILL, skill.input, "").files),
+        );
+      }),
+    );
+    const failed = settled.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+
+    return settled.flatMap((result) =>
+      result.status === "fulfilled" ? [result.value] : [],
     );
   },
 });
