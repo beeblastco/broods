@@ -828,6 +828,7 @@ export function UiGallery(): React.JSX.Element {
         {onboardingOpen && (
           <OnboardingDialog
             secret="fixture-account-secret-not-a-real-credential"
+            selfHosted
             onDone={() => setOnboardingOpen(false)}
           />
         )}
@@ -1151,9 +1152,12 @@ function CanvasFramesFixture({
       canWrite: true,
       expandedMemberId: expandedMemberId,
       lastDeployOf: (kind, name) =>
-        ["agent support", "agent coder", "mcp search"].includes(
-          `${kind} ${name}`,
-        )
+        [
+          "agent support",
+          "agent coder",
+          "agent reviewer",
+          "mcp search",
+        ].includes(`${kind} ${name}`)
           ? FRAME_DEPLOY
           : undefined,
       machineConnections: [

@@ -14,7 +14,7 @@ test("an unknown sandbox size is a ? that says why on hover", async ({
   await expect(disk).toHaveText("?");
 
   await disk.hover();
-  await expect(page.locator('[data-slot="tooltip-content"]')).toHaveText(
+  await expect(page.getByRole("dialog")).toHaveText(
     "E2B does not report a sandbox's disk size.",
   );
 

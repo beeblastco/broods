@@ -19,6 +19,7 @@ import { toErrorMessage } from "../../shared/errors.ts";
 import {
   errorResponse,
   jsonResponse,
+  methodNotAllowed,
   publicHostFetch,
   type CoreRequest,
 } from "../../shared/http.ts";
@@ -102,7 +103,7 @@ export async function handleMcpConnectionRequest(
     return jsonResponse(200, { deleted: deleted });
   }
 
-  return errorResponse(405, "Use POST, GET or DELETE");
+  return methodNotAllowed(["GET", "POST", "DELETE"]);
 }
 
 /** Sends a connected row's token, refreshing it ahead of expiry and once on a 401. */
@@ -371,69 +372,64 @@ export async function mcpSignInLink(record: McpRecord): Promise<string> {
   if (!base) throw new Error("PUBLIC_BASE_URL is not configured");
   const url = record.url!;
   const redirectUri = `${base}${PATH_PREFIX}${CALLBACK_SEGMENT}`;
-  {
-    const protectedResource = await discoverOAuthProtectedResourceMetadata(
-      url,
-      undefined,
-      publicHostFetch,
-    ).catch((): undefined => undefined);
-    const issuer =
-      protectedResource?.authorization_servers?.[0] ?? new URL("/", url).href;
-    const metadata = await discoverAuthorizationServerMetadata(issuer, {
-      fetchFn: publicHostFetch,
-    });
-    if (!metadata?.registration_endpoint) {
-      throw new SignInUnsupportedError(
-        `${record.name} offers no OAuth sign-in Broods can register with. Give it an Authorization header instead.`,
-      );
-    }
-    if (new URL(metadata.token_endpoint).protocol !== "https:") {
-      throw new SignInUnsupportedError(
-        `${record.name} has a non-https token endpoint`,
-      );
-    }
-    const client = await registerClient(issuer, {
-      metadata: metadata,
-      fetchFn: publicHostFetch,
-      clientMetadata: {
-        client_name: "Broods",
-        redirect_uris: [redirectUri],
-        grant_types: ["authorization_code", "refresh_token"],
-        response_types: ["code"],
-        token_endpoint_auth_method: "none",
-      },
-    });
-    const resource = new URL(protectedResource?.resource ?? url);
-    const scope = protectedResource?.scopes_supported?.join(" ");
-    const { authorizationUrl, codeVerifier } = await startAuthorization(
-      issuer,
-      {
-        metadata: metadata,
-        clientInformation: client,
-        redirectUrl: redirectUri,
-        resource: resource,
-        ...(scope ? { scope: scope } : {}),
-      },
+  const protectedResource = await discoverOAuthProtectedResourceMetadata(
+    url,
+    undefined,
+    publicHostFetch,
+  ).catch((): undefined => undefined);
+  const issuer =
+    protectedResource?.authorization_servers?.[0] ?? new URL("/", url).href;
+  const metadata = await discoverAuthorizationServerMetadata(issuer, {
+    fetchFn: publicHostFetch,
+  });
+  if (!metadata?.registration_endpoint) {
+    throw new SignInUnsupportedError(
+      `${record.name} offers no OAuth sign-in Broods can register with. Give it an Authorization header instead.`,
     );
-    authorizationUrl.searchParams.set(
-      "state",
-      await sealState({
-        accountId: record.accountId,
-        serverId: record.serverId,
-        url: url,
-        tokenUrl: String(metadata.token_endpoint),
-        clientId: client.client_id,
-        ...(client.client_secret ? { clientSecret: client.client_secret } : {}),
-        provider: new URL(String(metadata.authorization_endpoint)).host,
-        resource: resource.href,
-        redirectUri: redirectUri,
-        verifier: codeVerifier,
-        expiresAt: Date.now() + STATE_TTL_MS,
-      }),
-    );
-
-    return authorizationUrl.href;
   }
+  if (new URL(metadata.token_endpoint).protocol !== "https:") {
+    throw new SignInUnsupportedError(
+      `${record.name} has a non-https token endpoint`,
+    );
+  }
+  const client = await registerClient(issuer, {
+    metadata: metadata,
+    fetchFn: publicHostFetch,
+    clientMetadata: {
+      client_name: "Broods",
+      redirect_uris: [redirectUri],
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    },
+  });
+  const resource = new URL(protectedResource?.resource ?? url);
+  const scope = protectedResource?.scopes_supported?.join(" ");
+  const { authorizationUrl, codeVerifier } = await startAuthorization(issuer, {
+    metadata: metadata,
+    clientInformation: client,
+    redirectUrl: redirectUri,
+    resource: resource,
+    ...(scope ? { scope: scope } : {}),
+  });
+  authorizationUrl.searchParams.set(
+    "state",
+    await sealState({
+      accountId: record.accountId,
+      serverId: record.serverId,
+      url: url,
+      tokenUrl: String(metadata.token_endpoint),
+      clientId: client.client_id,
+      ...(client.client_secret ? { clientSecret: client.client_secret } : {}),
+      provider: new URL(String(metadata.authorization_endpoint)).host,
+      resource: resource.href,
+      redirectUri: redirectUri,
+      verifier: codeVerifier,
+      expiresAt: Date.now() + STATE_TTL_MS,
+    }),
+  );
+
+  return authorizationUrl.href;
 }
 
 // Derived per purpose, so a sealed sign-in, a confirm tag and a media ticket never open each other.

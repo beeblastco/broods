@@ -34,6 +34,7 @@ import {
   BroodsClient,
   BroodsWebSocketClient,
   defineAgent,
+  definePolicy,
   env,
 } from "broods";
 import { BroodsAccountClient as AccountClient } from "broods/account";
@@ -46,6 +47,11 @@ export const agent = defineAgent({
 });
 // @ts-expect-error A missing name must fail, or the shipped types are `any`.
 defineAgent({ agent: { system: "No name." } });
+definePolicy({
+  name: "smoke",
+  // @ts-expect-error A misspelled effect must fail, or the policy types are `any`.
+  rules: [{ id: "typo", effect: "alow", actions: ["tool:call"], resources: {} }],
+});
 export const clients: unknown[] = [
   BroodsClient,
   BroodsWebSocketClient,

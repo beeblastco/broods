@@ -26,12 +26,16 @@ To create an agent, add a `defineAgent` to the project and sync. Talk to it with
 Use the SDK, not raw HTTP. `broods dev` generates `broods/_generated/api`, typed references to your deployed resources, and `BroodsClient` from the `broods` package takes them:
 
 ```ts
-import { BroodsClient } from "broods";
+import { BroodsClient, signUserToken } from "broods";
 import { api } from "./broods/_generated/api";
 
-const client = new BroodsClient();
+const client = new BroodsClient({
+  userToken: await signUserToken({ userId: "me" }),
+});
 const result = await client.run(api.agents.myAgent, { input: "..." });
 ```
+
+The runtime key reaches only an agent with `publicAccess: true`; any other answers `403 public_access_disabled`. A new agent also needs a user token, or it answers `403 user_token_required`. On a real site, sign one per signed-in user on the server and never ship the signing secret to a browser. `signUserToken` reads `BROODS_USER_TOKEN_SECRET` from the environment. Bun loads it from `.env.local`; with Node, run `npx tsx --env-file=.env.local <file>`.
 
 `client.stream(...)` and `client.runAsync(...)` cover streaming and async runs. `_generated/` is empty until a sync has run at least once. https://docs.broods.app/reference/sdk has the full client, including account operations through `BroodsAccountClient`.
 

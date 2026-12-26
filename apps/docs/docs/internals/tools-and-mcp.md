@@ -89,7 +89,7 @@ Two tools return a status id at once and settle outside the model step: `bash` w
 
 ## MCP servers
 
-Core is a stateless MCP client over Streamable HTTP only (`src/harness/mcp/client.ts`). As a client, core and the `broods machine --mcp` host negotiate: 2026-07-28 when the server offers it, else the older `initialize` handshake, since nobody here controls third-party servers. A hosted row stays pinned to 2026-07-28. An older server's verdict is cached so it is probed once. As a server, Broods speaks only `MCP_PROTOCOL_VERSION` (`src/shared/mcp-protocol.ts`): `/mcp`, `broods mcp` and hosted templates all pass `legacy: "reject"`. The MicroVM host behind `mcp/sandbox.ts` lives in `lambda-sanbdox` and still speaks 2025-06-18 until it moves there. Each run lists tools (cached per row for the listing's `ttlMs`; an expired list up to a day old still answers the run while one background fetch replaces it, and a failed fetch drops it) and registers them as `<server>__<tool>`. Against a 2026-07-28 server every `tools/call` is one POST with no session; an older server gets its `initialize` handshake first. The row's transport decides where that POST goes:
+Core is a stateless MCP client over Streamable HTTP only (`src/harness/mcp/client.ts`). As a client, core and the `broods machine --mcp` host negotiate: 2026-07-28 when the server offers it, else the older `initialize` handshake, since nobody here controls third-party servers. A hosted row stays pinned to 2026-07-28. An older server's verdict is cached so it is probed once. As a server, Broods speaks only `MCP_PROTOCOL_VERSION` (`src/shared/mcp-protocol.ts`): `/mcp`, `broods mcp` and hosted templates all pass `legacy: "reject"`. The MicroVM host behind `mcp/sandbox.ts` lives in `lambda-sanbdox` and still speaks 2025-06-18 until it moves there. Each run lists tools (cached per row for the listing's `ttlMs`; an expired list up to a day old still answers the run while one background fetch replaces it, and a failed fetch drops it; when a run itself waited more than 5 s for a hosted or HTTP list that then failed, the failure is remembered for as long as it took, so turns close together do not each wait on a server that hangs) and registers them as `<server>__<tool>`. Against a 2026-07-28 server every `tools/call` is one POST with no session; an older server gets its `initialize` handshake first. The row's transport decides where that POST goes:
 
 ```mermaid
 flowchart LR
@@ -258,9 +258,16 @@ stateDiagram-v2
   Serving --> Warm: clean end frame
   Warm --> Serving: same key, under 64 batches,<br/>idle under 300 s
   Warm --> Retired: other key, or a bound reached
+  Warm --> Spawning: child retired itself<br/>before reading the batch
   Serving --> Retired: error frame, timeout, crash,<br/>output over 16 MiB
   Retired --> [*]: process group SIGKILLed
 ```
+
+Answers leave the child on their own pipe, fd 4. What a bundle prints to stdout is dropped, and its stderr shows up only in the error of a batch the child died in.
+
+An unhandled rejection retires the child. Between batches it exits with code 113, which tells the handler that a waiting batch never started, so that batch goes to a new child. Both children share the batch's 30 s. Before it calls the bundle's fetch handler for a batch, the child writes a start marker (one newline) to fd 4, which the handler removes. A batch with a marker is never rerun, whatever the exit code, because a tool may have acted; neither is one that ended with any other code.
+
+A warm child whose pipe has ended is not reused, even if its exit is not reported yet.
 
 Before every spawn the handler also kills every other process of its user (`reapStrays`), so a bundle that escaped its group never sits next to the next child. It does so only inside Lambda (`LAMBDA_TASK_ROOT` set): on a dev box or CI runner that user owns the shell and everything else. `MCP_CHILD_MAX_CALLS` and `MCP_CHILD_IDLE_SECONDS` set the bounds, and `MCP_CHILD_REUSE=0` makes every child one-shot. The isolation model is in [security](security.md#hosted-mcp-servers).
 

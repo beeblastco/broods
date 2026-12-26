@@ -455,8 +455,9 @@ export const update = internalMutation({
 
     await ctx.db.patch(normalized, {
       ...(patch.name !== undefined && { name: patch.name }),
+      // Routes clear with an empty string: an undefined argument never arrives.
       ...(patch.description !== undefined && {
-        description: patch.description,
+        description: patch.description || undefined,
       }),
       ...(patch.encryptedConfig !== undefined && {
         encryptedConfig: patch.encryptedConfig,

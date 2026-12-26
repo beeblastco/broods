@@ -1,4 +1,5 @@
 {
+  "canvas-drag.rendersPerFrame": 79,
   "chat-stream.blockingMs": 0,
   "chat-stream.commits": 272,
   "chat-stream.longTasks": 0,

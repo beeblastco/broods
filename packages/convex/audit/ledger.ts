@@ -107,19 +107,8 @@ export const record = internalMutation({
     detailsJson: v.optional(v.string()),
   },
   returns: v.id("auditEvents"),
-  handler: async (ctx, args): Promise<Id<"auditEvents">> => {
-    return await appendAuditEvent(ctx.db, {
-      accountId: args.accountId,
-      projectId: args.projectId,
-      stageId: args.stageId,
-      traceId: args.traceId,
-      actor: args.actor,
-      action: args.action,
-      resource: args.resource,
-      summary: args.summary,
-      detailsJson: args.detailsJson,
-    });
-  },
+  handler: async (ctx, args): Promise<Id<"auditEvents">> =>
+    await appendAuditEvent(ctx.db, args),
 });
 
 // Decides a trace reveal and writes its row in the same commit: no reveal or refusal goes

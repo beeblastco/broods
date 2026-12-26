@@ -19,8 +19,7 @@ COPY packages/convex/package.json ./packages/convex/
 COPY packages/broods/package.json ./packages/broods/
 RUN bun install --frozen-lockfile --ignore-scripts
 
-FROM ${BUN_IMAGE} AS builder
-WORKDIR /app
+FROM deps AS builder
 ENV NEXT_TELEMETRY_DISABLED=1
 ARG DASHBOARD_ASSET_ORIGIN
 ARG NEXT_PUBLIC_BROODS_BASE_URL
@@ -36,13 +35,6 @@ ENV NEXT_PUBLIC_POSTHOG_HOST=$NEXT_PUBLIC_POSTHOG_HOST
 ENV NEXT_PUBLIC_POSTHOG_KEY=$NEXT_PUBLIC_POSTHOG_KEY
 ENV NEXT_PUBLIC_POSTHOG_UI_HOST=$NEXT_PUBLIC_POSTHOG_UI_HOST
 ENV NEXT_PUBLIC_WORKOS_REDIRECT_URI=$NEXT_PUBLIC_WORKOS_REDIRECT_URI
-# Installs are isolated per workspace, so every source tree the app compiles
-# needs its own node_modules: the SDK contracts resolve `ai` from packages/broods.
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/dashboard/node_modules ./apps/dashboard/node_modules
-COPY --from=deps /app/packages/broods/node_modules ./packages/broods/node_modules
-COPY --from=deps /app/packages/convex/node_modules ./packages/convex/node_modules
-COPY package.json bun.lock ./
 COPY packages/convex/ ./packages/convex/
 COPY packages/broods/ ./packages/broods/
 COPY apps/dashboard/ ./apps/dashboard/

@@ -28,7 +28,7 @@ broods run support "Hi there"    # chat with it in the terminal
 ## What you get
 
 - Agents with any AI SDK model provider, streaming, structured output, and reasoning.
-- Sandboxes where the agent runs `bash`, Python and Node. They run on Broods-hosted Firecracker VMs, AWS Lambda MicroVMs, Daytona, E2B, Vercel, or your own computer.
+- Sandboxes where the agent runs `bash`, Python and Node. They run on AWS Lambda MicroVMs, Daytona, E2B, Vercel, or your own computer, and on Firecracker VMs when you self-host.
 - Workspaces with persistent files and memory. They survive between runs and several agents can share one.
 - Channels for Telegram, Slack, Discord, GitHub, Linear, Pancake, Zalo, WhatsApp, Teams, Google Chat, Twilio SMS, Messenger and Instagram, each on its own webhook URL under the account.
 - Tools from your model provider or any MCP server, including servers Broods hosts for you.

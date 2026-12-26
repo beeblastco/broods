@@ -40,6 +40,7 @@ export async function guardedFetch(url, init, opts = {}) {
     ? Math.max(0, Number(opts.timeoutMs))
     : FETCH_TIMEOUT_MS;
   const controller = new AbortController();
+  const deadlineAt = Date.now() + timeoutMs;
   let timeout;
   const timeoutPromise = new Promise((_, reject) => {
     timeout = setTimeout(() => {
@@ -52,7 +53,7 @@ export async function guardedFetch(url, init, opts = {}) {
       guardedFetchWithDeadline(url, sanitizeFetchInit(init), {
         ...opts,
         signal: controller.signal,
-        deadlineAt: Date.now() + timeoutMs,
+        deadlineAt: deadlineAt,
         redirectLimit: Number.isInteger(opts.redirectLimit)
           ? Math.max(0, opts.redirectLimit)
           : REDIRECT_LIMIT,
@@ -61,7 +62,8 @@ export async function guardedFetch(url, init, opts = {}) {
       timeoutPromise,
     ]);
   } catch (error) {
-    if (controller.signal.aborted) {
+    // Whichever clock fires first, socket or deadline, a caller sees one kind of timeout.
+    if (controller.signal.aborted || Date.now() >= deadlineAt) {
       throw new DOMException("timed out", "TimeoutError");
     }
     throw error;
@@ -181,7 +183,7 @@ function requestPinned(parsed, pinned, init, state) {
       },
     );
     request.on("timeout", () => {
-      request.destroy(new Error("timed out"));
+      request.destroy(new DOMException("timed out", "TimeoutError"));
     });
     request.on("error", reject);
     try {

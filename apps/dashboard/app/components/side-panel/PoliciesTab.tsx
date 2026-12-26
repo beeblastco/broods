@@ -99,7 +99,7 @@ export function PoliciesTab({
           <p className="text-sm text-muted-foreground">Loading…</p>
         ) : attached.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Without a policy the agent can only answer.
+            Without a policy, nothing is checked.
           </p>
         ) : (
           <DataTable>

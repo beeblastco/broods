@@ -1012,6 +1012,8 @@ export const runtimeHarnessSessionsFields = {
   // The sealed session file `harnessCheckpoints.save` stored.
   checkpointId: v.optional(v.id("_storage")),
   reservationKey: v.optional(v.string()),
+  // Which machine holds the session's files. Unset in rows from before it was kept.
+  machine: v.optional(v.string()),
   // No longer written; rows of older Pi sessions carry it.
   lastSequence: v.optional(v.number()),
   updatedAt: v.number(),
@@ -1734,6 +1736,11 @@ export default defineSchema({
       "accountId",
       "projectId",
       "stageId",
+    ])
+    .index("by_accountId_and_status_and_lastUsedAt", [
+      "accountId",
+      "status",
+      "lastUsedAt",
     ])
     .index("by_externalId", ["externalId"])
     .index("by_lastUsedAt", ["lastUsedAt"])

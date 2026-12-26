@@ -65,49 +65,6 @@ export const create = internalMutation({
   },
 });
 
-export const getByExternalId = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    platform: v.string(),
-    externalId: v.string(),
-  },
-  returns: v.union(channelRecordDoc, v.null()),
-  handler: async (ctx, args): Promise<Doc<"channelRecords"> | null> => {
-    // status in the index key, not a filter: every inbound message runs this, and a
-    // rebound place keeps its tombstones.
-    return await ctx.db
-      .query("channelRecords")
-      .withIndex("by_accountId_platform_external", (q) =>
-        q
-          .eq("accountId", args.accountId)
-          .eq("platform", args.platform)
-          .eq("externalId", args.externalId)
-          .eq("status", "active"),
-      )
-      .first();
-  },
-});
-
-// v.string(), not v.id: a foreign id resolves to null instead of throwing at the adapter.
-export const getById = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    channelRecordId: v.string(),
-  },
-  returns: v.union(channelRecordDoc, v.null()),
-  handler: async (ctx, args): Promise<Doc<"channelRecords"> | null> => {
-    const normalized = ctx.db.normalizeId(
-      "channelRecords",
-      args.channelRecordId,
-    );
-    if (!normalized) return null;
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) return null;
-
-    return doc;
-  },
-});
-
 // Includes tombstones: core's removeAllForAccount must see the dead rows.
 export const list = internalQuery({
   args: { accountId: v.id("accounts") },
@@ -189,7 +146,7 @@ export const update = internalMutation({
   handler: async (ctx, args): Promise<null> => {
     const { accountId, channelRecordId, ...patch } = args;
     const doc = await loadOwnedRecord(ctx, accountId, channelRecordId);
-    // Re-check create's one-active-row invariant, or getByExternalId picks an arbitrary row.
+    // Re-check create's one-active-row invariant, or channelRecordByExternalId picks any row.
     if (patch.status === "active" && doc.status !== "active") {
       const active = (
         await ctx.db

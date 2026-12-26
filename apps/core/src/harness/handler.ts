@@ -2671,12 +2671,27 @@ export async function dispatchAppliedIngress(
   };
   let pendingResultCreated = false;
   try {
-    event.agentConfig = await loadAppliedIngressConfig({
-      accountId: base.accountId,
-      agentId: base.agentId,
-      conversationKey: event.conversationKey,
-      configRef: next.configRef,
-    });
+    // A run recovered after a restart brings no stage, so its agent's deployment names it.
+    const [deployment, agentConfig] = await Promise.all([
+      base.endpointId
+        ? undefined
+        : getStorage().agentDeployments.getByAgentId?.(
+            base.accountId,
+            base.agentId,
+          ),
+      loadAppliedIngressConfig({
+        accountId: base.accountId,
+        agentId: base.agentId,
+        conversationKey: event.conversationKey,
+        configRef: next.configRef,
+      }),
+    ]);
+    event.agentConfig = agentConfig;
+    if (deployment) {
+      event.endpointId = deployment.endpointId;
+      event.projectSlug = deployment.projectSlug;
+      event.stageSlug = deployment.stageSlug;
+    }
     if (delivery.kind === "websocket") {
       await invokeNatsWorker(event);
     } else {

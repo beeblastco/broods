@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { requestBodyText } from "./helpers/http.ts";
+import { requestBodyText, stubPublicDns } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
 import type { SandboxSnapshotRecord } from "../src/shared/convex/sandbox-snapshots.ts";
@@ -102,11 +102,9 @@ function isMountCheck(body: Record<string, unknown> | undefined): boolean {
 }
 
 function jsonResponse(payload: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
+  return new Response(payload === undefined ? null : JSON.stringify(payload), {
     status: status,
-    text: async () => (payload === undefined ? "" : JSON.stringify(payload)),
-  } as unknown as Response;
+  });
 }
 
 const fetchMock = mock(
@@ -226,6 +224,7 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
 // mock.module replaces the whole module: a missing export the executor or the microvm
 // executor imports is a SyntaxError at import time.
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: mock(async (): Promise<void> => {}),
   upsertSandboxInstance: upsertSandboxInstanceMock,
   setSandboxInstanceStatus: mock(async (): Promise<void> => {}),
@@ -311,8 +310,11 @@ async function newExecutor(
   return new WorkdirSandboxExecutor(safeConfig as never);
 }
 
+let restoreDns: () => void;
+
 beforeEach(() => {
   globalThis.fetch = fetchMock as unknown as typeof fetch;
+  restoreDns = stubPublicDns();
   fetchCalls = [];
   reconnectState = "running";
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
@@ -346,6 +348,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  restoreDns();
   setSystemTime();
 });
 
@@ -955,6 +958,59 @@ describe("WorkdirSandboxExecutor.run", () => {
         region: "us-east-1",
       },
     ]);
+  });
+
+  it("gives two sandbox configs on one workspace a machine each, with the workspace at one path", async (): Promise<void> => {
+    const rows = new Map<string, string>();
+    const claim = claimSandboxInstanceMock.getMockImplementation();
+    const record = getSandboxReservationRecordMock.getMockImplementation();
+    claimSandboxInstanceMock.mockImplementation(async (_provider, key, id) => {
+      rows.set(key, id);
+
+      return true;
+    });
+    getSandboxReservationRecordMock.mockImplementation(async (_provider, key) =>
+      rows.has(key)
+        ? { externalId: rows.get(key)!, claimedAt: Date.now() }
+        : null,
+    );
+    const run = async (config: string, image: string): Promise<void> => {
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        snapshot: image,
+        onCreate: ["echo made"],
+        options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
+        controlPlane: {
+          accountId: "acct_1",
+          sandboxConfigId: config,
+          name: config,
+        },
+      });
+      await executor.run({
+        code: "ls",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+    };
+    try {
+      await run("cfg_open", "img-open");
+      await run("cfg_shut", "img-shut");
+      await run("cfg_open", "img-open");
+    } finally {
+      claimSandboxInstanceMock.mockImplementation(claim!);
+      getSandboxReservationRecordMock.mockImplementation(record!);
+    }
+
+    const created = fetchCalls
+      .filter((c) => c.method === "POST" && c.path === "/v1/sandboxes")
+      .map((c) => c.body?.image);
+    expect(created).toEqual(["img-open", "img-shut"]);
+    expect([...rows.keys()]).toEqual([`${NS}@cfg_open`, `${NS}@cfg_shut`]);
+    expect(execCommands().some((cmd) => cmd.includes("echo made"))).toBe(true);
+    expect(execCommands().some((cmd) => cmd.includes("@cfg"))).toBe(false);
   });
 
   it("skips mounting for namespace-less runs when nothing opts in", async () => {

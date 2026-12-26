@@ -101,7 +101,8 @@ test("an unexpected CLI failure answers a generic 500", async () => {
 
   expect(response.status).toBe(500);
   expect(await errorOf(response)).toEqual({
-    message: "CLI request failed",
+    message:
+      "The server hit an unexpected error. Try again. On a self-hosted server, the Convex logs have the cause.",
     type: "api_error",
     code: "internal_error",
   });

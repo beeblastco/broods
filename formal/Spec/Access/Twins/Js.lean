@@ -26,10 +26,6 @@ def truthy : Json → Bool
   | .num number => number.mantissa != 0
   | _ => true
 
-/-- Truthiness of a property read. -/
-def truthyProp (value : Json) (key : String) : Bool :=
-  (prop value key).any truthy
-
 /-- `typeof value === "object"` for a value that is not null: an object or an array. -/
 def isObjectLike : Json → Bool
   | .obj _ => true

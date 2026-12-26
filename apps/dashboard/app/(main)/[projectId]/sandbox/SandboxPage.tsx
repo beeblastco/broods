@@ -6,7 +6,7 @@ import { pickTab, SANDBOX_TABS } from "@/app/lib/navigation";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
-import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { Id } from "@broods/convex/_generated/dataModel";
 import type { CanvasNode } from "@broods/convex/model/canvasShapes";
 import { useQuery } from "convex/react";
 import { useParams, useSearchParams } from "next/navigation";
@@ -22,9 +22,6 @@ export function SandboxPage(): React.JSX.Element {
   const params = useParams<{ projectId: string }>();
   const projectId = params.projectId as Id<"projects">;
   const { stageId: activeStageId, stageArgs } = useStage();
-  const stages = useQuery(api.dashboardReads.stages, {
-    projectId: projectId,
-  }) as Doc<"stages">[] | undefined;
   const instances = useQuery(
     api.sandbox.instances.listForActiveOrg,
     activeStageId ? { projectId: projectId, stageId: activeStageId } : "skip",
@@ -45,14 +42,37 @@ export function SandboxPage(): React.JSX.Element {
   const tab = pickTab(SANDBOX_TABS, searchParams.get("tab"));
   const view = tab.id;
 
-  const loading =
-    stages === undefined ||
-    instances === undefined ||
-    machines === undefined ||
-    layout === undefined ||
-    snapshots === undefined ||
-    account === undefined;
-  const flush = !loading && Boolean(account);
+  // Undefined until the open tab's own data lands: the other tabs' data never holds it up.
+  let table: React.JSX.Element | undefined;
+  if (view === "snapshots") {
+    if (snapshots) {
+      table = (
+        <SandboxSnapshotsTable projectId={projectId} snapshots={snapshots} />
+      );
+    }
+  } else if (instances && layout !== undefined) {
+    if (view !== "instances") {
+      table = (
+        <SandboxPolicyTable
+          instances={instances}
+          dimension={view}
+          nodes={layout?.nodes ?? []}
+        />
+      );
+    } else if (machines && snapshots) {
+      table = (
+        <SandboxInstancesTable
+          instances={instances}
+          machines={machines}
+          configured={configuredSandboxes(layout?.nodes ?? [])}
+          agents={agents ?? []}
+          snapshots={snapshots}
+          projectId={projectId}
+          observability={observability}
+        />
+      );
+    }
+  }
 
   return (
     <div className="flex h-full min-w-0 flex-col overflow-auto">
@@ -60,36 +80,20 @@ export function SandboxPage(): React.JSX.Element {
       <div
         className={cn(
           "mx-auto flex min-h-0 w-full flex-1 flex-col",
-          flush ? "max-w-none" : "max-w-6xl gap-4 px-6 pt-6 pb-12",
+          account && table ? "max-w-none" : "max-w-6xl gap-4 px-6 pt-6 pb-12",
         )}
       >
-        {loading ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
-        ) : !account ? (
+        {account === null ? (
           <div className="rounded-lg border border-border bg-card px-4 py-8 text-center">
             <p className="text-sm text-muted-foreground">
               Your organization is not provisioned yet. Provision the broods
               account in settings before using sandboxes.
             </p>
           </div>
-        ) : view === "instances" ? (
-          <SandboxInstancesTable
-            instances={instances}
-            machines={machines}
-            configured={configuredSandboxes(layout?.nodes ?? [])}
-            agents={agents ?? []}
-            snapshots={snapshots}
-            projectId={projectId}
-            observability={observability}
-          />
-        ) : view === "snapshots" ? (
-          <SandboxSnapshotsTable projectId={projectId} snapshots={snapshots} />
+        ) : account && table ? (
+          table
         ) : (
-          <SandboxPolicyTable
-            instances={instances}
-            dimension={view}
-            nodes={layout?.nodes ?? []}
-          />
+          <p className="text-sm text-muted-foreground">Loading…</p>
         )}
       </div>
     </div>

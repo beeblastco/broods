@@ -18,14 +18,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// The child aborts CHILD_GRACE_MS before this SIGKILL; the Lambda timeout sits above both.
+// A child aborts CHILD_GRACE_MS before this, except in a rerun; the Lambda timeout is above both.
 const RUN_TIMEOUT_MS = 30_000;
+const TIMED_OUT = "mcp server run timed out";
 const CHILD_GRACE_MS = 2_000;
 // Far below Lambda's 200 MB stream cap: every byte lands in core's memory and agent context.
 const OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024;
 
 const DEFAULT_MAX_CHILD_CALLS = 64;
 const DEFAULT_CHILD_IDLE_SECONDS = 300;
+
+const IDLE_EXIT_CODE = 113;
+const NOT_STARTED = Symbol("not started");
+const FRAMES_FD = 4;
+const START_MARKER = 0x0a;
 
 // Matched on line prefixes so big frames are never parsed; an id-less error ends the batch.
 const END_PREFIX = Buffer.from('{"t":"end"', "latin1");
@@ -51,21 +57,27 @@ export const handler = streamifyResponse(async (event, responseStream) => {
   let home = null;
   let state = null;
   try {
+    const deadline = Date.now() + RUN_TIMEOUT_MS;
     const key = reuseKey(event);
-    state = matchesWarm(key) ? warm : null;
-    if (warm && !state) retire(warm);
-    if (!state) {
+    let keep = NOT_STARTED;
+    if (matchesWarm(key)) {
+      state = warm;
+      home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
+      keep = await runRequest(state, event, home, responseStream, deadline);
+    }
+    if (keep === NOT_STARTED) {
+      if (warm) retire(warm);
+      if (home) rmSync(home, { recursive: true, force: true });
       reapStrays();
       emptyTmp();
-    }
-    home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
-    if (!state) {
+      if (Date.now() >= deadline) throw new Error(TIMED_OUT);
+      home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
       const bundle = readBundleSource(event);
       bundle.catch(() => {});
       state = spawnChild(key, home, bundle);
+      keep = await runRequest(state, event, home, responseStream, deadline);
     }
-    const keep = await runRequest(state, event, home, responseStream);
-    if (keep && key !== null && state.dead !== true) {
+    if (keep && key !== null && !state.dead && !state.drained) {
       state.callsServed += 1;
       state.lastUsedAt = Date.now();
       warm = state;
@@ -97,13 +109,13 @@ async function readBundleSource(event) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-async function runRequest(state, event, home, responseStream) {
+async function runRequest(state, event, home, responseStream, deadline) {
   return await new Promise((resolve) => {
-    const child = state.child;
+    const { child, frames } = state;
+    state.stderr = "";
+    let started = false;
     let forwardedBytes = 0;
-    let stopReason;
     let terminal = null;
-    let drained = false;
     let settled = false;
     const linePrefix = Buffer.alloc(TERMINAL_PREFIX_BYTES);
     let linePrefixLen = 0;
@@ -111,45 +123,46 @@ async function runRequest(state, event, home, responseStream) {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      child.stdout.removeListener("data", onStdout);
-      child.stdout.removeListener("end", onStdoutEnd);
+      frames.removeListener("data", onFrames);
       state.onExit = null;
       if (error) endWithError(responseStream, error);
-      else responseStream.end();
-      resolve(keep === true && !error);
+      else if (keep !== NOT_STARTED) responseStream.end();
+      resolve(keep);
     };
-    // Waits for both exit and stdout end: exit can beat buffered output, and end never comes
-    // while a detached grandchild holds the pipe, which killGroup releases.
+    // Exit can beat buffered output, so a run waits for the frames to end, unless it was stopped:
+    // a detached grandchild that was handed the pipe holds it open.
     const settleDead = () => {
-      if (!state.dead || !drained) return;
+      if (!state.dead || !(state.drained || state.stopReason)) return;
       if (terminal !== null) {
         finish(undefined, false);
-      } else if (stopReason) {
-        finish(stopReason);
+      } else if (state.stopReason) {
+        finish(state.stopReason, false);
       } else if (forwardedBytes === 0) {
-        finish(
-          state.stderr.trim() ||
-            (state.exit?.signal
-              ? `signal ${state.exit.signal}`
-              : `exit ${state.exit?.code ?? "unknown"}`),
-        );
+        const reused = state.callsServed > 0;
+        if (reused && !started && state.exit?.code === IDLE_EXIT_CODE)
+          finish(undefined, NOT_STARTED);
+        else finish(deathReason(state), false);
       } else {
         finish(undefined, false);
       }
     };
-    // A paused stdout never ends, so the run would never settle.
     const stopForwarding = (reason) => {
-      stopReason = reason;
-      child.stdout.resume();
+      if (settled) return;
+      state.stopReason ??= reason;
       killGroup(child);
+      settleDead();
     };
     const timeout = setTimeout(
-      () => stopForwarding("mcp server run timed out"),
-      RUN_TIMEOUT_MS,
+      () => stopForwarding(TIMED_OUT),
+      Math.max(0, deadline - Date.now()),
     );
 
-    const onStdout = (chunk) => {
-      if (stopReason || terminal !== null) return;
+    const onFrames = (data) => {
+      if (state.stopReason || terminal !== null) return;
+      const chunk =
+        !started && data[0] === START_MARKER ? data.subarray(1) : data;
+      started = true;
+      if (chunk.length === 0) return;
       let cut = chunk.length;
       let index = 0;
       while (index < chunk.length) {
@@ -193,19 +206,14 @@ async function runRequest(state, event, home, responseStream) {
         return;
       }
       if (!flushed) {
-        child.stdout.pause();
-        responseStream.once("drain", () => child.stdout.resume());
+        frames.pause();
+        responseStream.once("drain", () => frames.resume());
       }
     };
-    const onStdoutEnd = () => {
-      drained = true;
-      settleDead();
-    };
-    child.stdout.on("data", onStdout);
-    child.stdout.once("end", onStdoutEnd);
+    frames.on("data", onFrames);
     state.onExit = () => settleDead();
     if (state.dead) {
-      drained = true;
+      state.drained = true;
       settleDead();
 
       return;
@@ -235,7 +243,7 @@ async function runRequest(state, event, home, responseStream) {
 
 function spawnChild(key, home, bundle) {
   const child = spawn(process.execPath, [childRunnerPath()], {
-    stdio: ["pipe", "pipe", "pipe", "pipe"],
+    stdio: ["pipe", "ignore", "pipe", "pipe", "pipe"],
     env: scrubbedEnv(home),
     detached: true,
   });
@@ -244,10 +252,13 @@ function spawnChild(key, home, bundle) {
     child: child,
     bundle: bundle,
     bundleStream: child.stdio[3],
+    frames: child.stdio[FRAMES_FD],
     callsServed: 0,
     lastUsedAt: Date.now(),
     stderr: "",
     dead: false,
+    drained: false,
+    stopReason: null,
     exit: null,
     onExit: null,
   };
@@ -267,6 +278,11 @@ function spawnChild(key, home, bundle) {
     state.exit = { code: code, signal: signal };
     if (warm === state) warm = null;
     killGroup(child);
+    state.onExit?.();
+  });
+  // Can come before `exit`, between two calls: matchesWarm must see it.
+  state.frames.once("end", () => {
+    state.drained = true;
     state.onExit?.();
   });
   // EPIPE from a child that exited early must not crash the handler.
@@ -309,6 +325,20 @@ function childTimeoutSeconds() {
       : graceBound;
 
   return String(Math.max(1, seconds));
+}
+
+function deathReason({ exit, stderr }) {
+  const logged = stderr.trim();
+  if (exit?.signal) {
+    const reason = `mcp server process was killed by ${exit.signal} before it answered, not by the time or output limit`;
+
+    return logged ? `${reason}: ${logged}` : reason;
+  }
+
+  return (
+    logged ||
+    `mcp server process exited with code ${exit?.code ?? "unknown"} before it answered`
+  );
 }
 
 // Empties the working directory against a hostile bundle: names are read as bytes and a folder
@@ -375,7 +405,7 @@ function lineStartsWith(linePrefix, linePrefixLen, prefix) {
 }
 
 function matchesWarm(key) {
-  if (!warm || warm.dead || warm.key !== key) return false;
+  if (!warm || warm.dead || warm.drained || warm.key !== key) return false;
   if (
     warm.callsServed >=
     positiveEnvInt("MCP_CHILD_MAX_CALLS", DEFAULT_MAX_CHILD_CALLS)
@@ -421,6 +451,7 @@ function reapStrays() {
 function retire(state) {
   if (warm === state) warm = null;
   killGroup(state.child);
+  state.frames.destroy();
 }
 
 function reuseKey(event) {

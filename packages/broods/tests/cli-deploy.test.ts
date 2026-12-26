@@ -406,6 +406,89 @@ export const search = defineMcp({
   expect(await readFile(imports, "utf8")).toBe("xx");
 });
 
+test("dev reads the env values and the manifest together, and the manifest again after a push", async (): Promise<void> => {
+  const cwd = await projectDir(['PROVIDER_KEY="local"']);
+  await writeFile(
+    join(cwd, "broods", "agents.ts"),
+    `
+import { defineAgent, env } from "${RESOURCES_MODULE}";
+
+export const support = defineAgent({
+  name: "support",
+  model: { provider: "openai", modelId: "gpt-5-mini" },
+  provider: { openai: { apiKey: env("PROVIDER_KEY") } },
+});
+`,
+  );
+  const calls: string[] = [];
+  let variables: object[] = [];
+  let manifestRead = Promise.withResolvers<void>();
+  const server = Bun.serve({
+    port: 0,
+    fetch: async (request): Promise<Response> => {
+      const call = `${request.method} ${new URL(request.url).pathname.split("/").pop()}`;
+      calls.push(call);
+      if (call === "PUT PROVIDER_KEY") return Response.json({ ok: true });
+      if (call === "GET env") {
+        // Answers once the manifest read arrives, or after a second without one.
+        await Promise.race([manifestRead.promise, Bun.sleep(1_000)]);
+        calls.push("env answered");
+
+        return Response.json({ variables: variables });
+      }
+      if (call === "GET manifest") manifestRead.resolve();
+
+      return Response.json({
+        manifest: {
+          version: 1,
+          project: "demo-app",
+          stage: "x",
+          resources: [],
+        },
+        revision: 1,
+        ids: { agents: { support: "agent_1" } },
+        deployment: null,
+      });
+    },
+  });
+  servers.push(server);
+  const syncOnce = async (): Promise<string[]> => {
+    calls.length = 0;
+    manifestRead = Promise.withResolvers<void>();
+    const result = await runDeploy(
+      cwd,
+      `http://127.0.0.1:${server.port}`,
+      {},
+      [],
+      ["dev", "--once"],
+    );
+    expect(result.exitCode).toBe(0);
+
+    return calls.filter((call): boolean => call !== "GET env");
+  };
+
+  expect(await syncOnce()).toEqual([
+    "GET manifest",
+    "env answered",
+    "PUT PROVIDER_KEY",
+    "GET manifest",
+    "PUT manifest",
+  ]);
+
+  variables = [
+    {
+      name: "PROVIDER_KEY",
+      updatedAt: 1,
+      valueDigest: new Bun.CryptoHasher("sha256").update("local").digest("hex"),
+    },
+  ];
+  expect(await syncOnce()).toEqual([
+    "GET manifest",
+    "env answered",
+    "PUT manifest",
+  ]);
+});
+
 test("deploy stops when the stage is too old to check for hand changes", async (): Promise<void> => {
   const backend = serveBackend({
     stageKind: "production",

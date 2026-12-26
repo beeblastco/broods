@@ -64,18 +64,18 @@ export function assertBrowserSandboxes(resources: CliResource[]): void {
       .map((entry) => [entry.name, entry]),
   );
   for (const agent of resources.filter((entry) => entry.kind === "agent")) {
-    const config = plainRecord(agent.config);
-    if (plainRecord(config.browser).enabled !== true) continue;
+    const config = parseOr(configObject, agent.config, {});
+    if (parseOr(configObject, config.browser, {}).enabled !== true) continue;
     const name = defaultSandboxOf(config);
     const sandbox = name === undefined ? undefined : sandboxes.get(name);
     // Core checks a sandbox this manifest does not declare at run start.
     if (name !== undefined && sandbox === undefined) continue;
-    const sandboxConfig = plainRecord(sandbox?.config);
+    const sandboxConfig = parseOr(configObject, sandbox?.config, {});
     const problem = browserSandboxRefusal(
       sandbox && {
         provider: sandboxProvider(sandbox),
         image: sandboxConfig.image,
-        network: plainRecord(sandboxConfig.network),
+        network: parseOr(configObject, sandboxConfig.network, {}),
       },
     );
     if (problem) throw new ClientError(`Agent "${agent.name}": ${problem}`);
@@ -157,12 +157,12 @@ export function assertSupportedWorkspaceSandboxMounts(
       .map((entry) => [entry.name, entry]),
   );
   for (const agent of resources.filter((entry) => entry.kind === "agent")) {
-    const config = plainRecord(agent.config);
+    const config = parseOr(configObject, agent.config, {});
     const workspaces = config.workspaces;
     if (!Array.isArray(workspaces)) continue;
     const defaultSandbox = defaultSandboxOf(config);
     for (const ref of workspaces) {
-      const workspace = plainRecord(ref);
+      const workspace = parseOr(configObject, ref, {});
       const sandboxName =
         workspace.sandbox === null
           ? undefined
@@ -170,15 +170,19 @@ export function assertSupportedWorkspaceSandboxMounts(
             ? workspace.sandbox
             : defaultSandbox;
       const sandbox = sandboxName ? sandboxes.get(sandboxName) : undefined;
-      const storage = plainRecord(
-        plainRecord(
+      const storage = parseOr(
+        configObject,
+        parseOr(
+          configObject,
           workspaceResources.get(
             String(workspace.workspaceId ?? workspace.name),
           )?.config,
+          {},
         ).storage,
+        {},
       ).provider;
       if (storage === "disk") {
-        const sandboxConfig = plainRecord(sandbox?.config);
+        const sandboxConfig = parseOr(configObject, sandbox?.config, {});
         if (
           sandbox &&
           sandboxHoldsWorkspace("disk", {
@@ -196,7 +200,11 @@ export function assertSupportedWorkspaceSandboxMounts(
         !sandbox ||
         supportsS3WorkspaceMount(
           sandboxProvider(sandbox),
-          plainRecord(plainRecord(sandbox.config).options),
+          parseOr(
+            configObject,
+            parseOr(configObject, sandbox.config, {}).options,
+            {},
+          ),
         )
       )
         continue;
@@ -216,8 +224,8 @@ export function assertSupportedWorkspaceSandboxMounts(
 }
 
 export function assertSupportedWorkspaceStorage(resource: CliResource): void {
-  const config = plainRecord(resource.config);
-  const storage = plainRecord(config.storage);
+  const config = parseOr(configObject, resource.config, {});
+  const storage = parseOr(configObject, config.storage, {});
   const provider = storage.provider;
   if (provider === undefined || provider === "s3" || provider === "disk")
     return;
@@ -477,12 +485,6 @@ export async function manifestRevision(
   return (await stageSyncRow(ctx, stageId))?.revision ?? 0;
 }
 
-export function plainRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 export function renameComparableAgent(agent: Doc<"agentConfigs">): unknown {
   return renameComparableResource(
     agent.description,
@@ -543,6 +545,31 @@ export function rewriteEnvRefs(
   return rewriteEnvRefsValue(value, envNames) as Record<string, unknown>;
 }
 
+function remapWorkspaceRefs(
+  list: unknown[],
+  workspaceTable: Record<string, string>,
+  sandboxTable: Record<string, string>,
+): unknown[] {
+  return list.map((entry) => {
+    const ref = parseOr(configObject, entry);
+    if (!ref) return entry;
+    const workspaceId =
+      typeof ref.workspaceId === "string" && workspaceTable[ref.workspaceId]
+        ? workspaceTable[ref.workspaceId]
+        : ref.workspaceId;
+    const sandbox =
+      typeof ref.sandbox === "string" && sandboxTable[ref.sandbox]
+        ? sandboxTable[ref.sandbox]
+        : ref.sandbox;
+
+    return {
+      ...ref,
+      workspaceId: workspaceId,
+      ...(ref.sandbox !== undefined ? { sandbox: sandbox } : {}),
+    };
+  });
+}
+
 export function rewriteIdsToNames(
   config: Record<string, unknown>,
   names: {
@@ -569,24 +596,11 @@ export function rewriteIdsToNames(
     result.sandboxes = rewriteRefList(result.sandboxes, sandboxNames);
   }
   if (Array.isArray(result.workspaces)) {
-    result.workspaces = result.workspaces.map((entry) => {
-      const ref = parseOr(configObject, entry);
-      if (!ref) return entry;
-      const workspaceId =
-        typeof ref.workspaceId === "string" && workspaceNames[ref.workspaceId]
-          ? workspaceNames[ref.workspaceId]
-          : ref.workspaceId;
-      const sandbox =
-        typeof ref.sandbox === "string" && sandboxNames[ref.sandbox]
-          ? sandboxNames[ref.sandbox]
-          : ref.sandbox;
-
-      return {
-        ...ref,
-        workspaceId: workspaceId,
-        ...(ref.sandbox !== undefined ? { sandbox: sandbox } : {}),
-      };
-    });
+    result.workspaces = remapWorkspaceRefs(
+      result.workspaces,
+      workspaceNames,
+      sandboxNames,
+    );
   }
   const subagent = parseOr(configObject, result.subagent);
   if (subagent && Array.isArray(subagent.allowed)) {
@@ -657,24 +671,11 @@ export function rewriteResourceRefs(
     result.sandboxes = rewriteRefList(result.sandboxes, sandboxIds);
   }
   if (Array.isArray(result.workspaces)) {
-    result.workspaces = result.workspaces.map((entry) => {
-      const ref = parseOr(configObject, entry);
-      if (!ref) return entry;
-      const workspaceId =
-        typeof entry.workspaceId === "string" && workspaceIds[entry.workspaceId]
-          ? workspaceIds[entry.workspaceId]
-          : entry.workspaceId;
-      const sandbox =
-        typeof entry.sandbox === "string" && sandboxIds[entry.sandbox]
-          ? sandboxIds[entry.sandbox]
-          : entry.sandbox;
-
-      return {
-        ...entry,
-        workspaceId: workspaceId,
-        ...(entry.sandbox !== undefined ? { sandbox: sandbox } : {}),
-      };
-    });
+    result.workspaces = remapWorkspaceRefs(
+      result.workspaces,
+      workspaceIds,
+      sandboxIds,
+    );
   }
   if (Array.isArray(result.policies)) {
     result.policies = rewriteRefList(result.policies, policyIds);
@@ -759,7 +760,7 @@ function rewriteRefList(
 }
 
 function sandboxProvider(sandbox: CliResource): string {
-  const provider = plainRecord(sandbox.config).provider;
+  const provider = parseOr(configObject, sandbox.config, {}).provider;
 
   return typeof provider === "string" ? provider : DEFAULT_SANDBOX_PROVIDER;
 }

@@ -11,6 +11,12 @@ import { toErrorMessage } from "@/app/lib/errors";
 
 const EMPTY_DEFAULT = "{}";
 
+/** Unsaved text, and the saved value it was typed over: null after a refusal, until read again. */
+interface Edit {
+  base: string | null;
+  text: string;
+}
+
 /** `locked`: set in code, so the JSON reads as a code-set row and never saves. */
 export function BranchEditor({
   title,
@@ -32,20 +38,23 @@ export function BranchEditor({
     [value],
   );
 
-  const [draft, setDraft] = useState(serialized);
+  const [edit, setEdit] = useState<Edit | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const [syncedSource, setSyncedSource] = useState(serialized);
   const errorId = useId();
 
-  if (serialized !== syncedSource) {
-    setSyncedSource(serialized);
-    setDraft(serialized);
-    setError(null);
-    setSaved(false);
+  // Adjusted during render: someone else's save ends the edit, a refused save keeps it.
+  if (edit && !isSaving && edit.base !== serialized) {
+    if (edit.base === null) {
+      setEdit({ base: serialized, text: edit.text });
+    } else {
+      setEdit(null);
+      setError(null);
+    }
   }
 
+  const draft = edit?.text ?? serialized;
   const dirty = draft !== serialized;
 
   async function handleSave(): Promise<void> {
@@ -62,9 +71,11 @@ export function BranchEditor({
     setIsSaving(true);
     try {
       await onSave(parsed);
+      setEdit(null);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
+      setEdit({ base: null, text: draft });
       setError(toErrorMessage(e));
     } finally {
       setIsSaving(false);
@@ -79,7 +90,7 @@ export function BranchEditor({
           variant="code"
           value={draft}
           onChange={(e) => {
-            setDraft(e.target.value);
+            setEdit({ base: serialized, text: e.target.value });
             setError(null);
             setSaved(false);
           }}
@@ -89,7 +100,7 @@ export function BranchEditor({
           aria-describedby={error !== null ? errorId : undefined}
           rows={8}
           className="min-h-32 resize-y"
-          readOnly={!editable}
+          readOnly={!editable || isSaving}
         />
       </CodeSetRow>
       {error && (

@@ -8,7 +8,14 @@ A Slack app puts your agent in channels, private groups and DMs.
 
 ## Setup
 
-1. Create a Slack app at [api.slack.com/apps](https://api.slack.com/apps). Install it to your workspace and copy the Bot User OAuth Token and the Signing Secret.
+1. Create a Slack app at [api.slack.com/apps](https://api.slack.com/apps). Under OAuth & Permissions, add these bot token scopes:
+   - `app_mentions:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history` to receive messages
+   - `chat:write` and `reactions:write` to answer and to mark accepted messages
+   - `files:read` and `files:write` to read and send files
+   - `commands` for slash commands
+
+   Install the app to your workspace and copy the Bot User OAuth Token and the Signing Secret. After you change a scope, install it again.
+
 2. Store both:
 
    ```bash
@@ -50,6 +57,7 @@ A Slack app puts your agent in channels, private groups and DMs.
    - `message.groups`
    - `message.im`
    - `message.mpim`
+6. For direct messages, open App Home in the Slack app settings, turn on the Messages Tab, and allow users to send slash commands and messages from it.
 
 The agent answers in the declared channels only. Set `allowedChannelIds: ["*"]` on the connection to answer in every room the app can see.
 

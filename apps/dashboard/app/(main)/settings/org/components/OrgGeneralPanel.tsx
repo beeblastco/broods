@@ -10,6 +10,7 @@ import {
 } from "@/app/components/SettingRow";
 import { Badge } from "@/app/components/ui/badge";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { useSession } from "@/app/lib/session";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc } from "@broods/convex/_generated/dataModel";
 import { useMutation } from "convex/react";
@@ -20,6 +21,8 @@ interface Props {
 
 export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
   const { canWrite } = useOrgRole();
+  // A self-hosted install has no plans.
+  const { selfHosted } = useSession();
   const updateOrg = useMutation(api.org.orgs.update).withOptimisticUpdate(
     (localStore, args) => {
       const active = localStore.getQuery(api.dashboardReads.activeOrg, {});
@@ -47,9 +50,11 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
         <SettingRow label="Slug">
           <CopyValue value={org.slug} label="slug" />
         </SettingRow>
-        <SettingRow label="Plan">
-          <Badge variant="secondary">{PLAN_CONFIGS[org.plan].label}</Badge>
-        </SettingRow>
+        {!selfHosted && (
+          <SettingRow label="Plan">
+            <Badge variant="secondary">{PLAN_CONFIGS[org.plan].label}</Badge>
+          </SettingRow>
+        )}
       </SettingRows>
     </Section>
   );

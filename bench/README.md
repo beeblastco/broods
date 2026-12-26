@@ -93,6 +93,11 @@ the suite the same way. Only the ceilings catch that; keep them honest.
   only cost that is wanted gets absorbed. Then re-baseline from recent runner
   numbers (measured divided by the run's machine ratio, median over many runs),
   not by widening its allowance.
+- When green runs show a machine ratio far from 1, the baselines come from another
+  host class. Refresh every case at once from the plain median over many runs.
+  Dividing by the ratio would keep the old host's scale, and since a case must
+  also be slower by the raw clock, a slow host's scale hides regressions. First
+  name the cases that got slower by the adjusted clock, as above.
 - `bundle-budgets.json` follows the same rules for payload sizes, with a 10%
   growth allowance and a 1.5x ceiling.
 

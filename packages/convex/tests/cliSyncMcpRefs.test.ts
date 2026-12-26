@@ -13,6 +13,7 @@ import {
   redactConfigSecrets,
 } from "../model/configValues";
 import schema from "../schema";
+import { seedOwnerAccount } from "./ownerAccount.fixture";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -35,37 +36,7 @@ const t = (): TestConvex<typeof schema> => convexTest(schema, modules);
 type T = ReturnType<typeof t>;
 
 async function seedAccount(tt: T): Promise<Id<"accounts">> {
-  return await tt.run(async (ctx) => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
-      ownerAuthId: "auth_owner@example.com",
-      plan: "free" as const,
-      createdAt: now,
-    });
-    const userId = await ctx.db.insert("users", {
-      authId: "auth_owner@example.com",
-      email: "owner@example.com",
-      name: "Owner",
-      plan: "free" as const,
-    });
-    await ctx.db.insert("orgMembers", {
-      orgId: orgId,
-      userId: userId,
-      role: "owner" as const,
-      createdAt: now,
-    });
-
-    return await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "beeblast-dev",
-      secretHash: SECRET_HASH,
-      status: "active" as const,
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
+  return await seedOwnerAccount(tt, SECRET_HASH, "auth_owner@example.com");
 }
 
 async function seedMcpServer(
