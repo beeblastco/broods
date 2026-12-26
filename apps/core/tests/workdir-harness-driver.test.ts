@@ -15,6 +15,12 @@ import {
   SandboxFileTooLargeError,
   SandboxOutputTooLargeError,
 } from "../src/shared/errors.ts";
+import {
+  type FakeHarnessProcess,
+  harnessLookOutput,
+  harnessLookWaits,
+  isHarnessLook,
+} from "./helpers/harness-look.ts";
 
 const encoder = new TextEncoder();
 
@@ -441,15 +447,7 @@ function fakeWorkdir(
 } {
   const files = new Map<string, Uint8Array>();
   const temporaryFiles = new Map<string, string>();
-  const processes = new Map<
-    string,
-    {
-      stdout: Uint8Array;
-      stderr: Uint8Array;
-      exitCode: number;
-      running: boolean;
-    }
-  >();
+  const processes = new Map<string, FakeHarnessProcess>();
   const launchEnvs: Array<Record<string, string> | undefined> = [];
   const launchCommands: string[] = [];
   let killCalls = 0;
@@ -499,6 +497,12 @@ function fakeWorkdir(
         return result();
       }
 
+      if (isHarnessLook(command) && processRoot) {
+        expect(harnessLookWaits(command)).toBe(true);
+
+        return result(harnessLookOutput(command, processes.get(processRoot)));
+      }
+
       const chunk = command.match(/tail -c \+(\d+) .* head -c (\d+)/);
       if (chunk && processRoot) {
         const process = processes.get(processRoot);
@@ -512,15 +516,6 @@ function fakeWorkdir(
           `${stream.byteLength} 1 0\n${Buffer.from(
             stream.slice(start, start + Number(chunk[2])),
           ).toString("base64")}`,
-        );
-      }
-
-      if (command.includes('echo "done $(cat') && processRoot) {
-        const process = processes.get(processRoot);
-        if (!process) return result("unknown\n");
-
-        return result(
-          process.running ? "running\n" : `done ${process.exitCode}\n`,
         );
       }
 

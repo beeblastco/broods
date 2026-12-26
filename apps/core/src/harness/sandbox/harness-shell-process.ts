@@ -6,6 +6,10 @@ import { shellQuote } from "./utils.ts";
 // Base64 grows a chunk to 240 KB, under the 256 KB of stdout one MicroVM exec returns.
 const FILE_CHUNK_BYTES = 180 * 1024;
 const PROCESS_POLL_INTERVAL_MS = 25;
+// Half a chunk, because one look carries both streams under the same MicroVM limit.
+const LOOK_STREAM_BYTES = FILE_CHUNK_BYTES / 2;
+// Half a second: longer saves little, and a dropped request leaves its shell waiting this long.
+const LOOK_WAIT_TICKS = 20;
 // Under the 64 KB a FIFO holds, so a write never waits on more than the reader's last chunk.
 const STDIN_CHUNK_BYTES = 48 * 1024;
 const PROCESS_FILES = [
@@ -23,6 +27,8 @@ export const HARNESS_FILE_MAX_BYTES = 25 * 1024 * 1024;
 export const HARNESS_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 
 export interface HarnessShellExecutor {
+  /** Set when the guest runs execs side by side; only then may one wait for output. */
+  readonly parallel?: boolean;
   exec(
     command: string,
     options?: {
@@ -67,25 +73,32 @@ interface HarnessShellProcessOptions {
   stdin?: boolean;
 }
 
+interface ProcessLook {
+  state: "running" | "done" | "unknown";
+  exitCode: number;
+  stdout: Uint8Array;
+  stderr: Uint8Array;
+}
+
+interface ProcessOutput {
+  readonly stream: ReadableStream<Uint8Array>;
+  close(): void;
+  fail(error: unknown): void;
+  /** Where the next look reads from; a cancelled stream has nothing more to read. */
+  next(): { path: string; offset: number };
+  /** Hands `bytes` on, then reads what did not fit in the look: all of it once `ended`. */
+  take(bytes: Uint8Array, ended: boolean): Promise<void>;
+}
+
 export class HarnessShellProcess {
   readonly #executor: HarnessShellExecutor;
   readonly #root: string;
-  readonly #stdoutDone: Promise<void>;
-  readonly #stderrDone: Promise<void>;
+  readonly #stdout: ProcessOutput;
+  readonly #stderr: ProcessOutput;
+  readonly #ended: Promise<{ exitCode: number }>;
   readonly #abortSignal: AbortSignal | undefined;
   #waitPromise: Promise<{ exitCode: number }> | undefined;
   #killPromise: Promise<void> | undefined;
-  #statusInFlight:
-    | Promise<
-        | { state: "running" }
-        | { state: "done"; exitCode: number }
-        | { state: "unknown" }
-      >
-    | undefined;
-  #terminalStatus:
-    | { state: "done"; exitCode: number }
-    | { state: "unknown" }
-    | undefined;
 
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
@@ -100,22 +113,13 @@ export class HarnessShellProcess {
     this.#root = root;
     this.#abortSignal = options.abortSignal;
     if (options.stdin) this.stdin = processInputStream(executor, root);
-    const stdout = processFileStream(
-      executor,
-      `${root}.stdout`,
-      () => this.#status(),
-      () => this.#terminalStatus !== undefined,
-    );
-    const stderr = processFileStream(
-      executor,
-      `${root}.stderr`,
-      () => this.#status(),
-      () => this.#terminalStatus !== undefined,
-    );
-    this.stdout = stdout.stream;
-    this.stderr = stderr.stream;
-    this.#stdoutDone = stdout.done;
-    this.#stderrDone = stderr.done;
+    this.#stdout = processOutput(executor, `${root}.stdout`);
+    this.#stderr = processOutput(executor, `${root}.stderr`);
+    this.stdout = this.#stdout.stream;
+    this.stderr = this.#stderr.stream;
+    this.#ended = this.#follow();
+    // A caller may read only the streams, which carry the same failure.
+    void this.#ended.catch(() => {});
   }
 
   static async start(
@@ -216,24 +220,40 @@ export class HarnessShellProcess {
   }
 
   async #waitForExit(): Promise<{ exitCode: number }> {
-    for (;;) {
-      const status = await this.#status();
-      if (status.state !== "running") {
-        const result = {
-          exitCode: status.state === "done" ? status.exitCode : 1,
-        };
-        await Promise.all([this.#stdoutDone, this.#stderrDone]);
-        await this.#executor
-          .exec(
-            `rm -f ${PROCESS_FILES.map((extension) =>
-              shellQuote(`${this.#root}.${extension}`),
-            ).join(" ")}`,
-          )
-          .catch(() => {});
+    const result = await this.#ended;
+    // A kill still running would write its exit file again after the cleanup.
+    await this.#killPromise?.catch(() => {});
+    await this.#executor
+      .exec(
+        `rm -f ${PROCESS_FILES.map((extension) =>
+          shellQuote(`${this.#root}.${extension}`),
+        ).join(" ")}`,
+      )
+      .catch(() => {});
 
-        return result;
+    return result;
+  }
+
+  async #follow(): Promise<{ exitCode: number }> {
+    const outputs = [this.#stdout, this.#stderr];
+    try {
+      for (;;) {
+        const look = await this.#look();
+        const ended = look.state !== "running";
+        await Promise.all([
+          this.#stdout.take(look.stdout, ended),
+          this.#stderr.take(look.stderr, ended),
+        ]);
+        if (ended) {
+          for (const output of outputs) output.close();
+
+          return { exitCode: look.exitCode };
+        }
+        await delay(PROCESS_POLL_INTERVAL_MS);
       }
-      await delay(PROCESS_POLL_INTERVAL_MS);
+    } catch (error) {
+      for (const output of outputs) output.fail(error);
+      throw error;
     }
   }
 
@@ -251,64 +271,60 @@ export class HarnessShellProcess {
     }
   }
 
-  #status(): Promise<
-    | { state: "running" }
-    | { state: "done"; exitCode: number }
-    | { state: "unknown" }
-  > {
-    if (this.#terminalStatus) {
-      return Promise.resolve(this.#terminalStatus);
-    }
-    if (this.#statusInFlight) {
-      return this.#statusInFlight;
-    }
-    const probe = this.#probeStatus().finally(() => {
-      if (this.#statusInFlight === probe) {
-        this.#statusInFlight = undefined;
-      }
-    });
-    this.#statusInFlight = probe;
-
-    return probe;
-  }
-
-  async #probeStatus(): Promise<
-    | { state: "running" }
-    | { state: "done"; exitCode: number }
-    | { state: "unknown" }
-  > {
+  /** One exec that waits for news where it may. It only reads, so a lost one is sent again. */
+  async #look(): Promise<ProcessLook> {
     const q = shellQuote;
-    const result = await this.#executor.exec(
-      [
-        // The exit code lands before `.running` goes, so it is read last and never while empty.
-        `if [ ! -s ${q(`${this.#root}.exit`)} ] && [ -f ${q(`${this.#root}.running`)} ] && { [ ! -f ${q(`${this.#root}.pid`)} ] || kill -0 "$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null; }; then echo running`,
-        `elif [ -s ${q(`${this.#root}.exit`)} ]; then echo "done $(cat ${q(`${this.#root}.exit`)})"`,
-        "else echo unknown",
-        "fi",
-      ].join("; "),
-    );
+    const exit = q(`${this.#root}.exit`);
+    const outputs = [
+      { fd: 5, ...this.#stdout.next() },
+      { fd: 6, ...this.#stderr.next() },
+    ];
+    const tick = PROCESS_POLL_INTERVAL_MS / 1000;
+    const waitTicks = this.#executor.parallel ? LOOK_WAIT_TICKS : 0;
+    const script = [
+      ...(waitTicks > 0 ? ["exec 9<> <(:)"] : []),
+      ...outputs.flatMap(({ fd, path, offset }) => [
+        `exec ${fd}< ${path}`,
+        ...(offset > 0 ? [`dd bs=1 skip=${offset} count=0 <&${fd}`] : []),
+      ]),
+      `[ -s ${q(`${this.#root}.pid`)} ] && read -r pid < ${q(`${this.#root}.pid`)}`,
+      // Whether a stream has a byte past its offset; asking takes that byte, so a yes is kept.
+      `has() { [ -n "\${new[$1]}" ] || { IFS= read -r -d '' -n 1 -u "$1" && new[$1]=1; }; }`,
+      "ticks=0",
+      "while",
+      // The exit code lands before `.running` goes, so it is read last and never while empty.
+      `  if [ ! -s ${exit} ] && [ -f ${q(`${this.#root}.running`)} ] && { [ -z "$pid" ] || kill -0 "$pid"; }; then state=running`,
+      `  elif [ -s ${exit} ]; then read -r code < ${exit}; state="done $code"`,
+      "  else state=unknown; fi",
+      `  [ "$state" = running ] && [ "$ticks" -lt ${waitTicks} ] && ! has 5 && ! has 6`,
+      "do",
+      "  ticks=$((ticks + 1))",
+      // Past 128 is the timeout; anything else means this shell cannot wait on its own.
+      `  read -t ${tick} -u 9; [ $? -gt 128 ] || sleep ${tick}`,
+      "done",
+      'echo "$state"',
+      ...outputs.map(
+        ({ fd, path, offset }) =>
+          `if has ${fd}; then tail -c +${offset + 1} ${path} | head -c ${LOOK_STREAM_BYTES} | base64 | tr -d '\\n'; fi; echo`,
+      ),
+    ].join("\n");
+    const command = `bash -c ${q(script)} 2>/dev/null`;
+    const result = await this.#executor
+      .exec(command)
+      .catch(() => this.#executor.exec(command));
     if (result.exitCode !== 0) {
       throw shellProcessError("inspect command", result);
     }
-    const status = result.stdout.trim();
-    if (status === "running") return { state: "running" };
-    if (status.startsWith("done ")) {
-      const rawCode = status.slice(5).trim();
-      const exitCode = rawCode.length > 0 ? Number(rawCode) : Number.NaN;
-      if (Number.isFinite(exitCode)) {
-        const done = {
-          state: "done" as const,
-          exitCode: exitCode,
-        };
-        this.#terminalStatus = done;
+    const [status = "", stdout = "", stderr = ""] = result.stdout.split("\n");
+    const [state, code = ""] = status.trim().split(" ");
+    const exitCode = Number.parseInt(code, 10);
 
-        return done;
-      }
-
-      return { state: "done", exitCode: 1 };
-    }
-
-    return { state: "unknown" };
+    return {
+      state: state === "running" || state === "done" ? state : "unknown",
+      exitCode: Number.isFinite(exitCode) ? exitCode : 1,
+      stdout: new Uint8Array(Buffer.from(stdout, "base64")),
+      stderr: new Uint8Array(Buffer.from(stderr, "base64")),
+    };
   }
 }
 
@@ -343,64 +359,46 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function processFileStream(
+/** Hands one spooled output file on as a stream, from the bytes each look brings back. */
+function processOutput(
   executor: HarnessShellExecutor,
   path: string,
-  status: () => Promise<
-    { state: "running" | "unknown" } | { state: "done"; exitCode: number }
-  >,
-  isAlreadyFinished: () => boolean,
-): { stream: ReadableStream<Uint8Array>; done: Promise<void> } {
-  let cancelled = false;
-  const completed = Promise.withResolvers<void>();
+): ProcessOutput {
+  // Unset once the reader cancels; from then on nothing is read or kept.
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let offset = 0;
+  const push = (bytes: Uint8Array): void => {
+    if (bytes.byteLength === 0) return;
+    controller?.enqueue(bytes);
+    offset += bytes.byteLength;
+  };
   const stream = new ReadableStream<Uint8Array>({
-    start: function (controller) {
-      void (async () => {
-        let offset = 0;
-        try {
-          for (;;) {
-            if (cancelled) break;
-            const finishedBeforeRead = isAlreadyFinished();
-            const chunk =
-              (await readFileChunk(executor, path, offset))?.bytes ??
-              new Uint8Array();
-            if (chunk.byteLength > 0) {
-              controller.enqueue(chunk);
-              offset += chunk.byteLength;
-            }
-            const current = await status();
-            if (current.state !== "running") {
-              if (!finishedBeforeRead || chunk.byteLength >= FILE_CHUNK_BYTES) {
-                for (;;) {
-                  const finalChunk =
-                    (await readFileChunk(executor, path, offset))?.bytes ??
-                    new Uint8Array();
-                  if (finalChunk.byteLength === 0) break;
-                  controller.enqueue(finalChunk);
-                  offset += finalChunk.byteLength;
-                  if (finalChunk.byteLength < FILE_CHUNK_BYTES) break;
-                }
-              }
-              controller.close();
-              completed.resolve();
-
-              return;
-            }
-            await delay(PROCESS_POLL_INTERVAL_MS);
-          }
-        } catch (error) {
-          if (!cancelled) controller.error(error);
-          completed.resolve();
-        }
-      })();
+    start: function (started) {
+      controller = started;
     },
     cancel: function () {
-      cancelled = true;
-      completed.resolve();
+      controller = undefined;
     },
   });
 
-  return { stream: stream, done: completed.promise };
+  return {
+    stream: stream,
+    close: () => controller?.close(),
+    fail: (error) => controller?.error(error),
+    next: () => ({
+      path: shellQuote(controller ? path : "/dev/null"),
+      offset: offset,
+    }),
+    take: async (bytes, ended): Promise<void> => {
+      push(bytes);
+      let full = bytes.byteLength === LOOK_STREAM_BYTES;
+      while (full && controller) {
+        const chunk = await readFileChunk(executor, path, offset);
+        push(chunk?.bytes ?? new Uint8Array());
+        full = ended && chunk?.bytes.byteLength === FILE_CHUNK_BYTES;
+      }
+    },
+  };
 }
 
 function processInputStream(

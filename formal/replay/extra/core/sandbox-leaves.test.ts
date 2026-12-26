@@ -168,7 +168,7 @@ describe("HarnessShellProcess", (): void => {
     let polls = 0;
     const executor = {
       exec: async (script: string): Promise<ShellResult> => {
-        if (script.includes("echo running")) {
+        if (script.includes("state=running")) {
           polls += 1;
 
           return {

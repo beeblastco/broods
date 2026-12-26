@@ -225,6 +225,7 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
       createAuthToken: (microvmId, port) =>
         this.#executor.createHarnessAuthToken(microvmId, port),
     });
+    // Not `parallel`: the guest server runs one exec at a time.
     this.#shell = {
       exec: (command, shellOptions) =>
         this.#executor.runHarnessCommand({
