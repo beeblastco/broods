@@ -1,12 +1,74 @@
-# broods
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.svg" width="420">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/logo-light.svg" width="420">
+    <img alt="Broods" src=".github/assets/logo-light.svg" width="420">
+  </picture>
+</p>
 
-[![License: FSL-1.1-Apache-2.0](https://img.shields.io/badge/License-FSL--1.1--Apache--2.0-blue.svg)](LICENSE.md)
-[![Bun](https://img.shields.io/badge/runtime-Bun-000000?logo=bun)](https://bun.sh/)
-[![SST](https://img.shields.io/badge/infra-SST%20v4-e27152)](https://sst.dev/)
+<h3 align="center">The cloud for you and your agents</h3>
 
-Broods runs agents in a Bun container behind a gateway, with Convex for configuration and persistence. Connect agents to Telegram, Discord, Slack, GitHub, and other channels, and run them with your own model keys.
+<p align="center">
+  <a href="https://broods.app">Website</a> ·
+  <a href="https://docs.broods.app/quickstart">Quickstart</a> ·
+  <a href="https://docs.broods.app">Docs</a> ·
+  <a href="https://dashboard.broods.app">Dashboard</a>
+</p>
 
-This is the source-available engine behind [Broods](https://github.com/beeblastco). The whole stack is self-hostable, so the data, the AWS account, and the API keys stay yours.
+<p align="center">
+  <a href="https://www.npmjs.com/package/broods"><img alt="npm version" src="https://img.shields.io/npm/v/broods"></a>
+  <a href="LICENSE.md"><img alt="License: FSL-1.1-Apache-2.0" src="https://img.shields.io/badge/License-FSL--1.1--Apache--2.0-blue.svg"></a>
+</p>
+
+<p align="center">
+  <a href="https://broods.app"><img alt="Broods dashboard with sample data: an agent's canvas, a Slack question running step by step in Tracing, the output of a command it ran, and the file it wrote" src=".github/assets/demo.gif"></a>
+</p>
+
+## What is Broods?
+
+[Broods](https://broods.app) is a cloud that runs AI agents. Write an agent in TypeScript, or let your coding agent do it. Run it in our cloud or yours, approve its calls and see every step.
+
+An AI agent is a model that does work: it reads a request, calls tools, runs commands, and answers. To run one for real you also need a place to run its commands, files that last, a way to reach it from Slack or your app, schedules, secrets, and a record of what it did. Broods gives you all of that, so you only describe the agent:
+
+```ts
+import { defineAgent, defineCron, defineSandbox, env } from "broods";
+
+// Where the agent runs commands. It has no internet access unless you allow it.
+export const box = defineSandbox({
+  name: "box",
+  provider: "lambda",
+  network: { mode: "deny-all" },
+});
+
+export const support = defineAgent({
+  name: "support",
+  provider: { openai: { apiKey: env("OPENAI_API_KEY") } },
+  model: { provider: "openai", modelId: "gpt-5.5" },
+  agent: { system: "You answer customer questions about our product." },
+  sandboxes: [box],
+});
+
+export const refundCheck = defineCron({
+  name: "refund-check",
+  agent: support,
+  input: "Check which refunds are still open.",
+  scheduleExpression: "cron(0 9 * * ? *)",
+});
+```
+
+`broods dev` syncs this to your development stage each time you save, and `broods deploy` puts it in production.
+
+```mermaid
+flowchart LR
+  Caller["Your app, CLI,<br/>chat app, or schedule"] --> Broods["Broods"]
+  Broods --> Run["Agent run"]
+  Run --> Model["Your model provider"]
+  Run --> Tools["Sandbox, MCP tools,<br/>skills, subagents"]
+  Run --> Files["Files and memory"]
+  Run --> Trace["Trace and cost<br/>in the dashboard"]
+```
+
+[Read the concepts](apps/docs/docs/concepts.md) to learn more.
 
 > [!WARNING]
 > **Pre-release.**
@@ -15,51 +77,61 @@ This is the source-available engine behind [Broods](https://github.com/beeblastc
 
 ---
 
-## What it is
+## Quick start
 
-- **Container agent runtime.** One Bun container handles account management, streaming agent execution, webhooks, async work, and cron runs behind the gateway.
-- **Multi-tenant.** Each account has its own encrypted config, hashed API secret, and isolated data.
-- **Bring your own model.** Google, OpenAI, AWS Bedrock, Vercel AI Gateway, or custom providers via the Vercel AI SDK.
-- **Multi-channel.** Telegram, Discord, Slack, GitHub, Linear, Pancake, Zalo, WhatsApp, Microsoft Teams, Google Chat, Twilio SMS, Facebook Messenger and Instagram DMs are built in.
-- **Extensible.** Skills, subagents, workspaces, sandboxes, cron jobs, async tools, and hosted MCP servers.
+Teach your coding tool to build Broods agents:
+
+```bash
+npx skills add https://github.com/beeblastco/broods/tree/main/packages/broods/skills/broods
+```
+
+Or start in your own terminal (Bun 1.2+ or Node 22.15+):
+
+```bash
+mkdir my-agents && cd my-agents
+npm install -g broods && broods dev
+```
+
+`broods dev` creates a starter agent, prints a link to log in, asks for your OpenAI key, then keeps running and syncs each change you save. To use another model provider, edit `broods/index.ts`. Chat with the agent from a second terminal:
+
+```bash
+cd my-agents && broods run my-agent "Hello!"
+```
+
+See the [Quickstart](apps/docs/docs/quickstart.md) for the full walkthrough, and the [CLI reference](apps/docs/docs/reference/cli.md) for every command.
 
 ---
 
-## Quick start
+## Built for both you and your agent
 
-The fastest way to get running is the managed service via the Broods CLI and SDK:
+Your coding agent writes, tests and deploys with the CLI. You see what it did in the dashboard.
 
-```bash
-# 1. Install the CLI (Bun 1.2+ or Node 22.15+)
-bun add -g broods   # or: npm install -g broods
+| You                                                                                              | Your agent                                                                                     |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| [Dashboard](https://dashboard.broods.app): see your agents and edit the ones you create there.   | [CLI](apps/docs/docs/reference/cli.md): for your terminal and any coding tool.                 |
+| [Traces](apps/docs/docs/guides/observability.md): every step of a run and what it cost.          | [MCP server](apps/docs/docs/guides/mcp-server.md): call your Broods agents from another agent. |
+| [Policies](apps/docs/docs/guides/policies.md): allow or deny tools, files, skills and subagents. | [Plain text docs](https://docs.broods.app/llms.txt): every docs page as Markdown.              |
 
-# 2. Initialize your project
-mkdir my-agents && cd my-agents
-broods init
+## What an agent gets
 
-# 3. Log in and set your model key
-broods login
-broods env set OPENAI_API_KEY
+- [Schedules](apps/docs/docs/guides/scheduling.md): cron jobs in code, or made by the agent when you allow it.
+- [Sandboxes](apps/docs/docs/guides/sandboxes/index.md): a place to run commands. Outbound internet is off by default.
+- [Files](apps/docs/docs/guides/workspaces.md): kept between runs, in your own S3 bucket if you want.
+- [Tools](apps/docs/docs/guides/tools.md): connected over MCP. A tool call from the API or terminal can wait until a person approves it.
+- [Skills](apps/docs/docs/guides/skills.md): instructions and scripts, loaded only when needed.
+- [Subagents](apps/docs/docs/guides/subagents.md): an agent can start up to 10 subagents at once and keep working.
+- [Your own computer](apps/docs/docs/guides/sandboxes/machine.md): agents run commands on your Mac or your Linux computer.
 
-# 4. Sync to the cloud and run your first agent
-broods dev
-broods run my-agent "Hello!"
-```
+## Connect what you already use
 
-Check what a command will act on, and switch organization or stage:
+- **Channels:** Slack, Teams, Discord, Telegram, WhatsApp, GitHub, Linear, Google Chat, Messenger, Instagram, Twilio SMS, Zalo and Pancake.
+- **Sandboxes:** your computer, your server, AWS Lambda, Daytona, E2B, Vercel, Cloudflare and Firecracker (self-hosted).
+- **Harnesses:** Broods, Claude Code, Codex, OpenCode, Deep Agents and Pi.
+- **Models:** Anthropic, OpenAI, Google, Bedrock, OpenRouter and other AI SDK providers, with your own keys.
 
-```bash
-broods whoami                              # login, org, plan, project, stage
-broods org list                            # organizations you can select
-broods org use my-team                     # switch org, repoint BROODS_API_KEY
-broods stage create staging --from development   # clone a stage to work on
-broods stage use staging
-```
+## Self-host
 
-See the [Quickstart](apps/docs/docs/quickstart.md) for the full walkthrough,
-and the [CLI reference](apps/docs/docs/reference/cli.md) for every command.
-
-For self-hosted deployments, see the [Self-hosting guide](apps/docs/docs/internals/self-hosting.md).
+Self-hosting is free: you pay only for your own infrastructure. You can run Broods and change it, but not sell it as a competing service. You need an AWS account, Convex, Kubernetes or Docker, Traefik, NATS and OPA. Follow the [self-hosting guide](apps/docs/docs/internals/self-hosting.md).
 
 ---
 
