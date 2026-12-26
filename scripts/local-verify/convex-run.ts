@@ -7,7 +7,7 @@ import { parseArgs } from "node:util";
 /** What the backend answers, with status 560 when the function itself threw. */
 type FunctionResponse =
   | { status: "success"; value: unknown }
-  | { errorMessage: string; status: "error" };
+  | { errorMessage: string; logLines?: string[]; status: "error" };
 
 const FUNCTION_FAILED = 560;
 
@@ -39,6 +39,7 @@ if (!response.ok && response.status !== FUNCTION_FAILED) {
 }
 const result = (await response.json()) as FunctionResponse;
 if (result.status === "error") {
+  for (const line of result.logLines ?? []) console.error(line);
   console.error(`Failed to run function "${path}":\n${result.errorMessage}`);
   process.exitCode = 1;
 } else if (result.value !== null) {
