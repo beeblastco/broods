@@ -510,17 +510,20 @@ describe("fileOperationScript", () => {
     const { fileOperationScript } =
       await import("../src/harness/tools/file-operation.ts");
     const dir = mkdtempSync(join(tmpdir(), "apply-patch-"));
-    const apply = (
+    // Async: under four-way load Bun.spawnSync has hung here past any timeout.
+    const apply = async (
       operation: Parameters<typeof fileOperationScript>[0],
-    ): void => {
-      const result = Bun.spawnSync(["bash", "-s"], {
+    ): Promise<void> => {
+      const child = Bun.spawn(["bash", "-s"], {
         cwd: dir,
         stdin: Buffer.from(fileOperationScript(operation)),
+        stderr: "pipe",
       });
-      if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+      const stderr = await new Response(child.stderr).text();
+      if ((await child.exited) !== 0) throw new Error(stderr);
     };
     try {
-      apply({
+      await apply({
         type: "create_file",
         path: "src/a.py",
         diff: "+def f():\n+    return 1\n",
@@ -528,7 +531,7 @@ describe("fileOperationScript", () => {
       expect(readFileSync(join(dir, "src/a.py"), "utf8")).toBe(
         "def f():\n    return 1\n",
       );
-      apply({
+      await apply({
         type: "update_file",
         path: "src/a.py",
         diff: "@@ def f():\n-    return 1\n+    return 2\n",
@@ -537,36 +540,36 @@ describe("fileOperationScript", () => {
         "def f():\n    return 2\n",
       );
       writeFileSync(join(dir, "b.txt"), "one\ntwo\nthree\n");
-      expect(() =>
+      await expect(
         apply({ type: "update_file", path: "b.txt", diff: "-four\n+4\n" }),
-      ).toThrow(/patch does not match/);
-      apply({ type: "update_file", path: "b.txt", diff: "+four\n" });
+      ).rejects.toThrow(/patch does not match/);
+      await apply({ type: "update_file", path: "b.txt", diff: "+four\n" });
       expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe(
         "one\ntwo\nthree\nfour\n",
       );
-      apply({
+      await apply({
         type: "create_file",
         path: "big.txt",
         diff: `+${"x".repeat(200_000)}\n`,
       });
       expect(readFileSync(join(dir, "big.txt"), "utf8").length).toBe(200_001);
       writeFileSync(join(dir, "c.txt"), "\tkeep  \nold\n");
-      apply({
+      await apply({
         type: "update_file",
         path: "c.txt",
         diff: " keep\n-old\n+new\n",
       });
       expect(readFileSync(join(dir, "c.txt"), "utf8")).toBe("\tkeep  \nnew\n");
       writeFileSync(join(dir, "b.txt"), "one\ntwo\nthree\n");
-      apply({ type: "insert", path: "b.txt", line: 0, text: "zero" });
-      apply({ type: "insert", path: "b.txt", line: 2, text: "1.5\n" });
+      await apply({ type: "insert", path: "b.txt", line: 0, text: "zero" });
+      await apply({ type: "insert", path: "b.txt", line: 2, text: "1.5\n" });
       expect(readFileSync(join(dir, "b.txt"), "utf8")).toBe(
         "zero\none\n1.5\ntwo\nthree\n",
       );
-      expect(() =>
+      await expect(
         apply({ type: "insert", path: "b.txt", line: 9, text: "x" }),
-      ).toThrow(/insert_line 9 is outside 0\.\.5/);
-      apply({ type: "delete_file", path: "b.txt" });
+      ).rejects.toThrow(/insert_line 9 is outside 0\.\.5/);
+      await apply({ type: "delete_file", path: "b.txt" });
       expect(() => readFileSync(join(dir, "b.txt"))).toThrow();
       expect(() =>
         fileOperationScript({ type: "delete_file", path: "../x" }),
