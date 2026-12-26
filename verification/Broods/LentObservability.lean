@@ -192,13 +192,6 @@ theorem writes_after_logs_only_in_flight {s s' : State} {c : Nat} (hr : Reachabl
   have frozen := admissions_frozen_after_logs hs ho
   omega
 
-/-- A login re-minted for that conversation later still cannot write. -/
-theorem remint_stays_read_only {s s' : State} {l : Login} (hs : Steps s s')
-    (ho : s.observed l.conv = true) : s'.observed l.conv = true := by
-  induction hs with
-  | refl => exact ho
-  | step hab _ ih => exact ih (observed_persists hab ho)
-
 /-- A ticket's expiry is within the login's and within the TTL. -/
 theorem ticketExpiry_bounded (now loginExpiresAt : Nat) :
     ticketExpiry now loginExpiresAt ≤ loginExpiresAt ∧
