@@ -221,6 +221,7 @@ export function resolveConfiguredModel(
         ...(STORED_ITEM_PROVIDERS.has(providerName)
           ? [retryWithoutStoredItemsMiddleware]
           : []),
+        ...(providerName === "bedrock" ? [cacheLatestMessageMiddleware] : []),
       ],
     }),
   };
@@ -287,6 +288,20 @@ export function providerOptionsFromModelConfig(
   if (providerName === "custom") {
     return customCacheOptions(agentConfig, conversationKey);
   }
+  if (providerName === "bedrock") {
+    return CLAUDE_MODEL_PATTERN.test(agentConfig.model?.modelId ?? "")
+      ? withDefaultOption(configured, "bedrock", "cachePoint", {
+          type: "default",
+        })
+      : configured;
+  }
+  if (providerName === "openrouter") {
+    return agentConfig.model?.modelId?.startsWith("anthropic/")
+      ? withDefaultOption(configured, "openrouter", "cacheControl", {
+          type: "ephemeral",
+        })
+      : configured;
+  }
   if (!STORED_ITEM_PROVIDERS.has(providerName) && providerName !== "chatgpt") {
     return configured;
   }
@@ -319,6 +334,17 @@ export function cacheBreakpointFromProviderOptions(
     takesPromptCacheBreakpoints(agentConfig.model.modelId)
   ) {
     return { openai: { promptCacheBreakpoint: { mode: "explicit" } } };
+  }
+  const cachePoint = providerOptions?.bedrock?.cachePoint;
+  if (agentConfig.model?.provider === "bedrock" && cachePoint !== undefined) {
+    return { bedrock: { cachePoint: cachePoint } };
+  }
+  const openRouterCacheControl = providerOptions?.openrouter?.cacheControl;
+  if (
+    agentConfig.model?.provider === "openrouter" &&
+    openRouterCacheControl !== undefined
+  ) {
+    return { openrouter: { cacheControl: openRouterCacheControl } };
   }
   const cacheControl = providerOptions?.anthropic?.cacheControl;
 
@@ -422,22 +448,30 @@ export const mergeSystemMessagesMiddleware: LanguageModelMiddleware = {
   },
 };
 
-// Claude behind a proxy caches only marked blocks, and nothing marks the latest one for it.
+// Claude behind a proxy or on Bedrock caches only marked blocks, and nothing marks the latest.
+// Bedrock copies unknown call options into the Converse body, so its cachePoint comes off.
 export const cacheLatestMessageMiddleware: LanguageModelMiddleware = {
   transformParams: async ({ params }): Promise<LanguageModelV4CallOptions> => {
     const cacheControl =
       params.providerOptions?.[CUSTOM_CACHE_PROVIDER]?.[CUSTOM_CACHE_FIELD];
+    const { cachePoint, ...bedrock } = params.providerOptions?.bedrock ?? {};
+    const breakpoint =
+      cacheControl !== undefined
+        ? customCacheBreakpoint(cacheControl)
+        : cachePoint !== undefined
+          ? { bedrock: { cachePoint: cachePoint } }
+          : undefined;
     const latest = params.prompt.at(-1);
-    if (cacheControl === undefined || latest === undefined) {
+    if (breakpoint === undefined || latest === undefined) {
       return params;
     }
 
     return {
       ...params,
-      prompt: params.prompt.with(
-        -1,
-        withLatestPartMarked(latest, customCacheBreakpoint(cacheControl)),
-      ),
+      ...(cachePoint !== undefined
+        ? { providerOptions: { ...params.providerOptions, bedrock: bedrock } }
+        : {}),
+      prompt: params.prompt.with(-1, withLatestPartMarked(latest, breakpoint)),
     };
   },
 };
