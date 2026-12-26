@@ -185,6 +185,17 @@ test("sandbox verbs print JSON when piped and text on request", async (): Promis
   expect(keyless.stderr).toContain("Missing --key");
 });
 
+test("sandbox takes ls and rm like the other commands", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const listed = await runCli(baseUrl, ["sandbox", "ls"]);
+  const removed = await runCli(baseUrl, ["sandbox", "rm", "box"]);
+
+  expect(JSON.parse(listed.stdout).sandboxes[0].sandboxId).toBe("sb_1");
+  expect(removed.stderr).toContain("Pass --yes");
+  expect(calls).not.toContain("DELETE /v1/sandboxes/sb_1");
+});
+
 test("a bad --output is refused before anything changes", async (): Promise<void> => {
   const { baseUrl, calls } = serveBackend();
 
@@ -238,6 +249,23 @@ test("--verbose traces requests without the download token, --quiet drops notice
   expect(quiet.stderr).toContain("Pass --yes");
 });
 
+test("an option the command does not have stops it, before anything is deleted", async (): Promise<void> => {
+  const { baseUrl, calls } = serveBackend();
+
+  const refused = await runCli(baseUrl, [
+    "workspace",
+    "delete",
+    "docs",
+    "--",
+    "--yes",
+    "--dry-run",
+  ]);
+
+  expect(refused.exitCode).toBe(1);
+  expect(refused.stderr).toContain("Unknown option --dry-run");
+  expect(calls).toEqual([]);
+});
+
 test("bash completion offers commands, then the command's verbs", async (): Promise<void> => {
   const script = await runCli("http://127.0.0.1:1", ["completion", "bash"]);
   const complete = async (line: string): Promise<string> => {
@@ -256,5 +284,6 @@ test("bash completion offers commands, then the command's verbs", async (): Prom
 
   expect(await complete("broods work")).toBe("workspace");
   expect(await complete("broods sandbox s")).toBe("suspend snapshot");
+  expect(await complete("broods machine n")).toBe("no-sleep");
   expect(await complete("broods deploy --verb")).toBe("--verbose");
 });

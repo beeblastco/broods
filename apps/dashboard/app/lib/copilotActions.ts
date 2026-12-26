@@ -187,6 +187,30 @@ const CREATING_COMMANDS: ReadonlySet<ShortcutId> = new Set(
   Object.values(NODE_TYPE_SHORTCUTS),
 );
 
+/** Commands that change the canvas, which a member may only read. */
+const CANVAS_WRITE_COMMANDS: ReadonlySet<ShortcutId> = new Set([
+  ...CREATING_COMMANDS,
+  "canvas.delete",
+  "canvas.group",
+  "canvas.makeDefault",
+  "canvas.rename",
+  "canvas.tidy",
+]);
+
+/** The step changes the canvas, so it needs the right to. */
+export function changesCanvas(action: CopilotAction): boolean {
+  switch (action.type) {
+    case "addMcp":
+    case "addNode":
+    case "connectNodes":
+      return true;
+    case "command":
+      return CANVAS_WRITE_COMMANDS.has(action.commandId);
+    default:
+      return false;
+  }
+}
+
 export function actionTier(action: CopilotAction): CopilotTier {
   if (action.type === "command" && CREATING_COMMANDS.has(action.commandId)) {
     return "approval";

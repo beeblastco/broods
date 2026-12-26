@@ -182,6 +182,8 @@ describe("dock trace", () => {
     expect(navigatePath({ path: "/\\evil.test" })).toBeNull();
     expect(navigatePath({ path: "javascript:alert(1)" })).toBeNull();
     expect(navigatePath({ path: "https://evil.test/" })).toBeNull();
+    expect(navigatePath({ path: "/p1/..//scheduler" })).toBeNull();
+    expect(navigatePath({ path: "//[invalid" })).toBeNull();
     expect(navigatePath({ path: 3 })).toBeNull();
   });
 
@@ -210,6 +212,11 @@ describe("sameOriginPath", () => {
       "/\t/evil.test",
       "https://evil.test/p1",
       "javascript:alert(1)",
+      "/.//p1/scheduler",
+      "//",
+      "//[invalid",
+      "http://[bad",
+      "blob:https://app.broods.test/p1",
     ]) {
       expect(sameOriginPath(href, base), href).toBeNull();
     }

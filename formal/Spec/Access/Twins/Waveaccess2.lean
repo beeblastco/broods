@@ -1187,7 +1187,7 @@ private def followAttachedExecution (call : Json) : Prog Json := do
   let _ ← Prog.drain (fun _ _ => pure ()) 4096
   let outcome ← Prog.attempt "followExecution"
     [socket, obj [("$signal", .bool false)], obj
-      ([("connection", Twin.callArg call 5),
+      ([("backpressureBytes", Twin.callArg call 9), ("connection", Twin.callArg call 5),
         ("scope", obj [("accountId", field (sockData socket) "accountId"), ("agentId", field message "agentId"),
           ("conversationKey", field active "publicConversationKey")]),
         ("eventId", field active "publicEventId"), ("eventKey", Twin.callArg call 8), ("snapshot", snapshot)] ++
@@ -1263,7 +1263,8 @@ private def attachBody (call socket message active timer statusUrl : Json) : Pro
       ("status", state), ("statusUrl", statusUrl)] ++ from_ ++ through)]
   let _ ← Prog.effect "clearTimeout" [timer]
   let _ ← Prog.effect "followAttachedExecution"
-    [socket, active, message, statusUrl, status, connection, snapshot, replayFrom, eventKey]
+    [socket, active, message, statusUrl, status, connection, snapshot, replayFrom, eventKey,
+     field (Twin.callArg call 2) "backpressureBytes"]
   return ()
 
 /-- The catch's read of `abort.signal.aborted`, the last one the call made. -/
