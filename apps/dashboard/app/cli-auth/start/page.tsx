@@ -110,7 +110,7 @@ export default async function CliAuthStartPage({
             ["Device", device && <span className="font-mono">{device}</span>],
           ]}
         />
-        <p className="text-sm text-foreground">
+        <p className="text-base font-semibold text-pretty text-foreground">
           Approve only if you ran broods login yourself. Whoever sent you this
           link gets your access.
         </p>

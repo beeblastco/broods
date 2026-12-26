@@ -291,22 +291,37 @@
   }
 }
 
-/* A painting in dots, as on the website, seen through discs that cover it at 142%.
+/* A painting in dots, as on the website, seen through 14 discs a row that cover it at 142%.
    One pixel of the file is one dot of whole screen pixels, so the pattern stays even. */
 @utility painting {
   --disc: 86%;
-  container-type: size;
+  --px: 1px;
+  container-type: inline-size;
   position: relative;
-  mask: radial-gradient(
-      circle closest-side,
-      #000 var(--disc),
-      transparent calc(var(--disc) + 4%)
-    )
-    0 0 / calc(100cqw / 14) calc(100cqw / 14);
-  transition: --disc 900ms var(--ease-snappy);
+
+  @media (resolution >= 2dppx) {
+    --px: 0.5px;
+  }
 
   &[data-whole] {
     --disc: 142%;
+  }
+
+  & > div {
+    /* Whole pixels, and centered: WebKit rounds a tile and would show a sliver of a 15th disc. */
+    --tile: round(up, 100cqw / 14, 1px);
+    container-type: size;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    mask: radial-gradient(
+        circle closest-side,
+        #000 var(--disc),
+        transparent calc(var(--disc) + 2%)
+      )
+      calc((100cqw - 14 * var(--tile)) / 2) 0 / var(--tile) var(--tile) repeat
+      round;
+    transition: --disc 900ms var(--ease-snappy);
 
     @starting-style {
       --disc: 86%;
@@ -314,10 +329,10 @@
   }
 
   & img {
-    --dot: round(up, max(100cqw / 240, 100cqh / 290), 0.5px);
+    --dot: round(up, max(100cqw / 240, 100cqh / 290), var(--px));
     position: absolute;
-    left: calc((100cqw - 240 * var(--dot)) / 2);
-    top: calc((100cqh - 290 * var(--dot)) * 0.2);
+    left: round((100cqw - 240 * var(--dot)) / 2, var(--px));
+    top: round((100cqh - 290 * var(--dot)) * 0.2, var(--px));
     width: calc(240 * var(--dot));
     max-width: none;
     height: calc(290 * var(--dot));

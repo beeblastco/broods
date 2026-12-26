@@ -18,8 +18,8 @@ export function PaintingPage({
   whole?: boolean;
 }): React.JSX.Element {
   return (
-    <main className="flex min-h-full w-full flex-col-reverse justify-end bg-background md:grid md:grid-cols-2">
-      <div className="flex flex-col justify-center gap-5 px-5 py-8 md:px-12">
+    <main className="flex min-h-full w-full flex-col-reverse bg-background lg:grid lg:grid-cols-2">
+      <div className="flex flex-col justify-center gap-5 px-5 py-8 lg:px-12">
         <p
           className={cn(
             "font-mono text-mono",
@@ -38,18 +38,17 @@ export function PaintingPage({
         )}
         {children}
       </div>
-      <div
-        data-whole={whole || undefined}
-        className="painting h-72 overflow-hidden md:h-auto"
-      >
-        <Image
-          src="/assets/geographer.png"
-          alt="Johannes Vermeer, The Geographer, 1669"
-          width={240}
-          height={290}
-          unoptimized
-          preload
-        />
+      <div data-whole={whole || undefined} className="painting min-h-56 grow">
+        <div>
+          <Image
+            src="/assets/geographer.png"
+            alt="Johannes Vermeer, The Geographer, 1669"
+            width={240}
+            height={290}
+            unoptimized
+            preload
+          />
+        </div>
       </div>
     </main>
   );

@@ -23,7 +23,7 @@ People keep this open all day and feel every dropped frame and every wait. If a 
 
 Give every text a role from the table below. `ui` primitives already carry theirs; set no size on them. No `uppercase`, no `tracking-*`. Body is 14px and nothing is below 12px, except canvas cards, whose saved layout fixes `text-2xs` and `text-3xs`.
 
-Exceptions: Input and Textarea are `text-base` below `md` so mobile browsers do not zoom, the CLI device code uses `tracking-widest`, and the `broods login` pages set their one title in `text-title` beside the painting.
+Exceptions: Input and Textarea are `text-base` below `md` so mobile browsers do not zoom, the CLI device code uses `tracking-widest`, and the `broods login` pages set their one title in `text-title` beside the painting, with the warning before Approve in the heading style.
 
 | Role           | Classes                               | Where                                             |
 | -------------- | ------------------------------------- | ------------------------------------------------- |
@@ -38,6 +38,7 @@ Exceptions: Input and Textarea are `text-base` below `md` so mobile browsers do 
 ## Motion
 
 - Only `opacity`, `translate` and `scale` move; colors and shadows may fade. Never transition width, height, insets, margin, padding or `all`: a layout transition relays out the canvas every frame. `tests/motion.test.ts` fails on a new one.
+- One exception: the `painting` discs on the `broods login` pages open once, after approval.
 - Use the tokens in `globals.css` (`duration-fast`, `duration-base`, `duration-slow`, `ease-snappy`, `motion-*`); a timer that waits one out reads `MOTION_MS`.
 - Widths snap, content moves. Nothing waits for motion: content renders in the same commit and an exiting element is `inert`.
 - No continuously repainting animation (spinners on live streams, pulses, shimmer) and no blur over moving content.
