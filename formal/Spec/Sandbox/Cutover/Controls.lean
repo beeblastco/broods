@@ -129,6 +129,14 @@ theorem no_look_at_end_brings_back :
       shows R forgotten (ends 1 ++ [.configure .core { legacy := .right }]) 3 = true ∧
       said {} forgotten (ends 1) = [.cleanupFailed 0] := by decide
 
+/-- What a crash of core between the two parts of an end leaves: no old object, and the disk with the files
+it had copied, which a later run shows. The cleanup is over and said nothing. -/
+theorem crash_between_keeps_the_disk :
+    let trace := whole .core .mount 4 ++ [.copy []] ++ ends 3 ++ [.restart .core]
+    let s := after {} during trace
+    said {} during trace = [.answered 0 [] [plan] []] ∧ s.cleanups 0 = none ∧ s.bucket = [] ∧
+      shows {} during trace 2 = true := by decide
+
 /-- No theorem covers what is written while the end still runs: it goes with the disk. -/
 theorem written_before_the_end_goes :
     let trace := whole .core .mount 4 ++ ends 3 ++ [.edit [] [.name 7] false] ++ whole .core .list 2
