@@ -1,0 +1,72 @@
+name: Formal cutover
+
+# Runs the code that moves and keeps workspace files through the same steps as its Lean model, on
+# PRs that touch that code: the nightly formal-spec run would show a difference only after the merge.
+# A PR on formal/ gets all of it from formal-spec.yaml, the proofs too.
+on:
+  pull_request:
+    paths:
+      - "apps/core/src/harness/sandbox/byeol-mount.ts"
+      - "apps/core/src/harness/sandbox/byeol-session.ts"
+      - "apps/core/src/harness/sandbox/release-drain.ts"
+      - "apps/core/src/harness/sandbox/s3-mount.ts"
+      - "apps/core/src/shared/legacy-import.ts"
+      - "apps/core/src/shared/s3.ts"
+      - "apps/core/tests/helpers/fake-byeol.ts"
+      - "packages/convex/model/aws.ts"
+      - "packages/convex/model/byeol.ts"
+      - "packages/convex/model/s3.ts"
+      - "packages/convex/workspace/legacyImport.ts"
+      - ".github/workflows/formal-cutover.yaml"
+
+permissions: {}
+
+concurrency:
+  group: formal-cutover-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install dependencies
+        uses: ./.github/actions/bun-install
+
+      - name: Restore the Lean toolchain and build of formal-spec.yaml
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.elan
+            formal/.lake/build
+            formal/.lake/packages
+          key: formal-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}-${{ hashFiles('formal/lake-manifest.json') }}-${{ hashFiles('formal/**/*.lean', 'formal/lakefile.toml') }}
+          restore-keys: |
+            formal-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}-${{ hashFiles('formal/lake-manifest.json') }}-
+            formal-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain') }}-
+
+      # The same pinned installer as formal-spec.yaml.
+      - name: Install elan
+        run: |
+          if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/227caca133724d5516bee25c2aeb3e609478f2d8/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build the model
+        working-directory: formal
+        run: lake build spec-replay Spec.Sandbox.Cutover.All
+
+      - name: Compare the code with the model
+        run: bun test formal/replay/cutover.test.ts
+
+      - name: Show the comparison notices each injected fault
+        env:
+          SPEC_CUTOVER_COUNT: "60"
+        run: bun formal/scripts/controls.ts cutover
