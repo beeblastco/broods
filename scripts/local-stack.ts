@@ -126,7 +126,7 @@ switch (command) {
     await status(flags.has("--key"));
     break;
   case "verify":
-    await verify();
+    await verify(shardOf(process.argv.slice(3)));
     break;
   case "perf":
     await perf(flags.has("--record"));
@@ -139,7 +139,7 @@ switch (command) {
     break;
   default:
     console.error(
-      "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--key|--record]",
+      "Usage: bun scripts/local-stack.ts <up|down|status|verify|perf|crash|convex> [--fresh|--purge|--perf|--dashboard|--key|--record|--shard=1/3]",
     );
     process.exit(2);
 }
@@ -445,7 +445,20 @@ async function perfStack(
   return { context: context, state: state };
 }
 
-async function verify(): Promise<void> {
+// `verify --shard=2/3` runs every third case, in order, so a case that must run last still does.
+function shardOf(args: readonly string[]): { index: number; total: number } {
+  const value = args.find((arg) => arg.startsWith("--shard="))?.slice(8);
+  if (value === undefined) return { index: 1, total: 1 };
+  const [index = 0, total = 0] = value.split("/").map(Number);
+  if (!(Number.isInteger(index) && index >= 1 && index <= total)) {
+    console.error(`--shard takes 1/3, 2/3 or 3/3, not ${value}`);
+    process.exit(2);
+  }
+
+  return { index: index, total: total };
+}
+
+async function verify(shard: { index: number; total: number }): Promise<void> {
   const state = loadState(currentInstanceId());
   if (!state) {
     console.error("no local stack for this worktree. Run `up` first");
@@ -479,7 +492,10 @@ async function verify(): Promise<void> {
       async (): Promise<string> => createManifestAccount(state, runId),
     );
     const context = verifyContext(state, accountSecret, runId, measure);
-    for (const verifyCase of verifyCases) {
+    const cases = verifyCases.filter(
+      (_, position) => position % shard.total === shard.index - 1,
+    );
+    for (const verifyCase of cases) {
       currentCase = verifyCase.name;
       currentStep = currentCase;
       console.log(`\n${verifyCase.name}`);
