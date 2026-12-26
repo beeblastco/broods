@@ -1118,9 +1118,7 @@ async function startLiveSubscription(
           if (isCurrent()) sendObs(socket, LIVE_UNAVAILABLE);
         });
     } else await relay();
-    if (!isCurrent()) return null;
-
-    return {
+    const live: LiveSubscription = {
       unsubscribe: (): void => {
         messages?.stop();
         turns?.releaseReplay();
@@ -1128,6 +1126,13 @@ async function startLiveSubscription(
       },
       cursor: cursor,
     };
+    if (!isCurrent()) {
+      live.unsubscribe();
+
+      return null;
+    }
+
+    return live;
   } catch {
     return null;
   }

@@ -2959,6 +2959,7 @@ test("two traces subscribes in a row keep only the newer one", async () => {
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
 test("trace history goes out before the replay and closes after it, with no row lost", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -3008,6 +3009,7 @@ test("trace history goes out before the replay and closes after it, with no row 
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
 test.each([
   {
     name: "in the history",
@@ -3080,6 +3082,7 @@ test.each([
     }
   },
 );
+
 test("a quiet stage shows its running task without waiting for the history", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -3103,6 +3106,7 @@ test("a quiet stage shows its running task without waiting for the history", asy
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
 test("a hanging Tempo holds a running task's live rows for one second", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
@@ -3135,6 +3139,7 @@ test("a hanging Tempo holds a running task's live rows for one second", async ()
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
 test("history that Tempo answers late still goes ahead of the live rows left", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
@@ -3190,6 +3195,7 @@ test("history that Tempo answers late still goes ahead of the live rows left", a
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
 test("two logs subscribes in a row keep only the newer one", async () => {
   const { socket, sent } = observabilitySocket();
   const { nats, opened, stopped } = countingNats();
@@ -3423,6 +3429,7 @@ test("a traces subscribe whose transport fails after it was replaced stays silen
     cleanupObservabilitySocket(socket);
   }
 });
+
 test("a traces subscribe whose first read fails after it was replaced stays silent", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -3462,6 +3469,42 @@ test("a traces subscribe whose first read fails after it was replaced stays sile
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
+test("a logs subscribe replaced just as its stream opens stops that stream", async () => {
+  const { socket } = observabilitySocket();
+  let stops = 0;
+  // Reading starts in the step after `consume()` resolves, before the subscribe hears about it.
+  const replacedOnRead = async (): Promise<NatsConnection> =>
+    zeroBufferConnection(async () => ({
+      [Symbol.asyncIterator]: (): AsyncIterator<never> => {
+        void handleObservabilityMessage(
+          socket,
+          JSON.stringify({ type: "unsubscribe", stream: "logs" }),
+          idleNats,
+        );
+
+        return (async function* () {})();
+      },
+      close: async () => {},
+      stop: () => {
+        stops += 1;
+      },
+    })) as unknown as NatsConnection;
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "logs" }),
+      replacedOnRead,
+    );
+
+    expect(stops).toBe(1);
+  } finally {
+    cleanupObservabilitySocket(socket);
+  }
+});
+
 test("a traces backfill stops asking Tempo once the socket is gone", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
