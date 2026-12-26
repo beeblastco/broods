@@ -5,9 +5,9 @@
 name: CI
 
 on:
-  # No path filter on pull requests: `validate` and `app-surfaces` are required
-  # checks on `dev`, and a workflow a path filter skips never reports them, so a
-  # docs-only pull request would wait forever on a check that cannot arrive.
+  # No path filter here: `validate` and `app-surfaces` are required checks on
+  # `dev`, and a workflow a path filter skips never reports them. The `changes`
+  # job skips single jobs instead, which GitHub reports as passed.
   pull_request:
   # dev only: a branch push is already tested by its pull request. No path
   # filter either: promote.yaml waits on these checks on dev's head, so a
@@ -31,6 +31,56 @@ env:
   ISOLATED_VM_VERSION: 7.0.0
 
 jobs:
+  changes:
+    # Which jobs a pull request can skip. A dev push leaves the outputs empty,
+    # and only "false" skips, so a push or a failure here runs everything.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      app: ${{ steps.app.outputs.changed }}
+      docs: ${{ steps.docs.outputs.changed }}
+      performance: ${{ steps.performance.outputs.changed }}
+      stack: ${{ steps.stack.outputs.changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The merge commit and its base parent, enough to diff the pull request.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: app
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/ci.yaml apps/dashboard bench/bundles.ts
+            bench/bundle-budgets.json packages/broods packages/convex
+
+      - id: docs
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/changed
+        with:
+          paths: .github/workflows/ci.yaml apps/docs
+
+      - id: performance
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/ci.yaml apps/cloudflare-sandbox apps/cloudflare-worker apps/core
+            apps/gateway bench packages/ai-sdk-sandbox packages/broods packages/convex
+
+      - id: stack
+        if: github.event_name == 'pull_request'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/ci.yaml apps/cloudflare-sandbox apps/cloudflare-worker apps/core apps/dashboard
+            apps/edge apps/gateway bench/fixtures packages/ai-sdk-sandbox packages/broods packages/convex scripts
+
   validate:
     runs-on: ubuntu-24.04
     permissions:
@@ -172,6 +222,8 @@ jobs:
     # per-line hot paths. Absolute product ceilings block on any runner; drift
     # against bench/baselines.json blocks only once those baselines have been
     # recorded on this runner class (see bench/README.md).
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.performance != 'false' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -240,7 +292,8 @@ jobs:
     # Convex and Traefik in docker plus core and gateway, driven through the
     # Traefik edge by scripts/local-verify. Pull requests only, so one push
     # runs it once. Traefik's access log lands in the uploaded logs.
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.stack != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -338,6 +391,8 @@ jobs:
           retention-days: 14
 
   app-surfaces:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -455,9 +510,8 @@ jobs:
     # Builds the docs on a pull request that touches them or the dependencies,
     # so a broken link (`onBrokenLinks: "throw"`) or a duplicated Docusaurus
     # package fails here and not in the promote to main.
-    # Not a required check: on a pull request without docs changes it skips
-    # the build and still reports.
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.docs != 'false' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -465,23 +519,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The merge commit and its base parent, enough to diff the pull request.
-          fetch-depth: 2
           persist-credentials: false
 
-      - name: Check for docs changes
-        id: changed
-        run: |
-          if git diff --quiet HEAD^1 HEAD -- apps/docs package.json bun.lock .bun-version; then
-            echo "docs=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "docs=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Install dependencies
-        if: steps.changed.outputs.docs == 'true'
         uses: ./.github/actions/bun-install
 
       - name: Build docs
-        if: steps.changed.outputs.docs == 'true'
         run: bun run docs:build
