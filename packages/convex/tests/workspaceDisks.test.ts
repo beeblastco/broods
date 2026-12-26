@@ -545,6 +545,14 @@ test("the import gives each private folder's old files to its own disk alone, an
   });
   expect(byeol.bucket.size).toBe(before);
 
+  const reports = await t.action(internal.workspace.legacyImport.verify, ids);
+  expect(reports).toHaveLength(6);
+  expect(reports[0]).toMatchObject({
+    verified: true,
+    left_out: [{ key: "gone.md", reason: "no file reads it" }],
+    left_out_count: 1,
+  });
+
   // Verified, the sources go disk by disk; what no disk took stays.
   const deleted = await t.action(
     internal.workspace.legacyImport.deleteSource,
@@ -556,11 +564,12 @@ test("the import gives each private folder's old files to its own disk alone, an
   );
 });
 
-test("the import's status names each old object it cannot copy, and why", async () => {
+test("the import's status names each old object it cannot copy or left out, and why", async () => {
   const t = convexTest(schema, modules);
   const { ids, base } = await seedCutover(t);
   await t.action(internal.workspace.legacyImport.start, ids);
   const errors = [{ key: "plan.md", reason: "changed since the listing" }];
+  const leftOut = [{ key: "gone.md", reason: "no file reads it" }];
   byeol.before = (method, path): Response | undefined =>
     method === "GET" && path === `/v1/disks/${base}`
       ? Response.json({
@@ -572,6 +581,8 @@ test("the import's status names each old object it cannot copy, and why", async 
             bytes_done: 4,
             error_count: 1,
             errors: errors,
+            left_out_count: 1,
+            left_out: leftOut,
           },
         })
       : undefined;
@@ -586,6 +597,8 @@ test("the import's status names each old object it cannot copy, and why", async 
     bytesDone: 4,
     errorCount: 1,
     errors: errors,
+    leftOutCount: 1,
+    leftOut: leftOut,
   });
 });
 

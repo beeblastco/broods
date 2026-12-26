@@ -146,6 +146,18 @@ export interface ByeolImportReport {
   matched: number;
   mismatched: ByeolSkipped[];
   mismatched_count: number;
+  /** Never copied, so not among `files`: no file reads them any more. At most 1,000. */
+  left_out?: ByeolSkipped[];
+  left_out_count?: number;
+}
+
+/** The old objects an import did not copy, and why. Byeol names at most 1,000 of each count. */
+export interface ByeolImportSkips {
+  /** Changed or gone before the copy, and a file still reads them: the import cannot end. */
+  errors: ByeolSkipped[];
+  /** The same, but no file reads them any more. */
+  leftOut: ByeolSkipped[];
+  leftOutCount: number;
 }
 
 export interface ByeolDiskListing {
@@ -253,6 +265,8 @@ interface ByeolDiskStatus {
     bytes_done: number;
     error_count: number;
     errors?: ByeolSkipped[];
+    left_out?: ByeolSkipped[];
+    left_out_count?: number;
     verified_at?: number;
     source_deleted?: number;
   };
@@ -756,9 +770,15 @@ export class ByeolDisk {
     return { folders: folders, count: plain?.hidden_count ?? folders.length };
   }
 
-  /** The old objects an import cannot copy, and why. Byeol names at most 1,000 of `errorCount`. */
-  async importErrors(): Promise<ByeolSkipped[]> {
-    return (await this.#status())?.import?.errors ?? [];
+  /** What the disk's import did not copy; empty when it imports nothing. */
+  async importSkips(): Promise<ByeolImportSkips> {
+    const copy = (await this.#status())?.import;
+
+    return {
+      errors: copy?.errors ?? [],
+      leftOut: copy?.left_out ?? [],
+      leftOutCount: copy?.left_out_count ?? 0,
+    };
   }
 
   /** Bytes the disk holds; null when it was never made. */

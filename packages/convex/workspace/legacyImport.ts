@@ -24,7 +24,7 @@ import {
   workspaceDiskIds,
   type ByeolImportProgress,
   type ByeolImportReport,
-  type ByeolSkipped,
+  type ByeolImportSkips,
 } from "../model/byeol";
 import { partitionAlias } from "../model/channelRules";
 import { ClientError } from "../model/clientError";
@@ -64,7 +64,7 @@ interface ImportStatus {
   disks: {
     disk: string;
     folder: string | null;
-    import: (ByeolImportProgress & { errors: ByeolSkipped[] }) | null;
+    import: (ByeolImportProgress & ByeolImportSkips) | null;
   }[];
   waiting: string[];
   unowned: string[];
@@ -79,6 +79,8 @@ const reportValidator = v.object({
   matched: v.number(),
   mismatched: v.array(skipped),
   mismatched_count: v.number(),
+  left_out: v.optional(v.array(skipped)),
+  left_out_count: v.optional(v.number()),
 });
 
 /**
@@ -166,6 +168,8 @@ export const status = internalAction({
             bytesDone: v.number(),
             errorCount: v.number(),
             errors: v.array(skipped),
+            leftOut: v.array(skipped),
+            leftOutCount: v.number(),
             verifiedAt: v.optional(v.string()),
             sourceDeleted: v.optional(v.number()),
           }),
@@ -211,9 +215,7 @@ export const status = internalAction({
           return {
             disk: disk.id,
             folder: labels[disk.id]?.replace(/\/$/, "") ?? null,
-            import: copy
-              ? { ...copy, errors: await disk.importErrors() }
-              : null,
+            import: copy ? { ...copy, ...(await disk.importSkips()) } : null,
           };
         }),
       ),

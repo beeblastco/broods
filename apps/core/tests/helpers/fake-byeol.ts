@@ -384,6 +384,8 @@ function importRoute(
     matched: keys.length,
     mismatched: [],
     mismatched_count: 0,
+    left_out: [{ key: "gone.md", reason: "no file reads it" }],
+    left_out_count: 1,
   });
 }
 

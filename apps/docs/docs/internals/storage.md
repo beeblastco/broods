@@ -135,11 +135,12 @@ Two deletes take the old objects with them, each only those under the namespace 
        npx convex run workspace/legacyImport:status \
          "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null |
          jq -c --arg workspace "$workspace" '{workspace: $workspace, waiting, unowned,
-           disks: [.disks[] | {folder, state: .import.state, errors: .import.errors}]}'
+           disks: [.disks[] | {folder, state: .import.state, errors: .import.errors,
+             leftOut: .import.leftOut}]}'
      done
    ```
 
-   `unowned` folders belong to nobody and stay in the bucket. `errors` names each old object that changed or went away before its copy; its file reads as an error and the disk stays at `copying`.
+   `unowned` folders belong to nobody and stay in the bucket. `errors` names each old object that changed or went away before its copy: its file reads as an error (EIO) and the disk stays at `copying`. Copy the newer object in by hand as in step 8, which writes the whole file, or delete the file; a file written only in part stays an error. The disk then reaches `complete` by itself within about a minute and names the object in `leftOut`. The old object is never deleted, also not by step 10. A checkpoint made before still holds the file that cannot be read.
 
 8. List what was written to the old bucket after core stopped. The import does not know it:
 
