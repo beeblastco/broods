@@ -108,6 +108,9 @@ function LastDream({
           </Button>
         )}
       </div>
+      {dream.error && (
+        <p className="text-sm break-words text-destructive">{dream.error}</p>
+      )}
       {open && (
         <ExpandBlock>
           <ul id={listId} className="flex flex-col gap-1.5 text-sm">
@@ -152,8 +155,7 @@ function LastDream({
 function dreamSummary(dream: Dream): string {
   const when = formatDateTime(Date.parse(dream.startedAt));
   if (dream.status === "running") return `${when}: dreaming now`;
-  if (dream.status === "failed")
-    return `${when}: ${dream.error ?? "did not finish"}`;
+  if (dream.status === "failed") return `${when}: did not finish`;
   const chats = `${dream.chatsRead} ${dream.chatsRead === 1 ? "chat" : "chats"} read`;
   const counts = (Object.keys(CHANGE_LABELS) as ChangeKind[]).flatMap(
     (kind): string[] => {
@@ -167,6 +169,5 @@ function dreamSummary(dream: Dream): string {
     `${when}: ${chats}`,
     ...(counts.length > 0 ? counts : ["nothing to change"]),
     ...(dream.undoneAt ? ["undone"] : []),
-    ...(dream.error ? [dream.error] : []),
   ].join(", ");
 }
