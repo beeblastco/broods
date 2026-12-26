@@ -197,6 +197,7 @@ const spies = [
 ];
 afterAll((): void => {
   for (const spy of spies) spy.mockRestore();
+  cleanups.end();
   globalThis.fetch = before.fetch;
   for (const name of Object.keys(process.env))
     if (!(name in before.env)) delete process.env[name];
