@@ -92,6 +92,7 @@ async function seedConfig(
   args: {
     agentId: Id<"agents">;
     config: NestedAgentConfig;
+    name?: string;
     source?: NestedAgentConfig;
   },
 ): Promise<null> {
@@ -111,6 +112,7 @@ async function seedConfig(
   return await tt.mutation(internal.agent.agents.update, {
     accountId: accountId,
     agentId: args.agentId,
+    ...(args.name !== undefined ? { name: args.name } : {}),
     encryptedConfig: resolved.ciphertext,
     encryptionIv: resolved.iv,
     encryptionTag: resolved.tag,
@@ -684,6 +686,114 @@ describe("pushEncryptedConfigToAgentRow", () => {
     await push("first", { system: "One." }, false);
 
     expect(await digests()).toEqual([]);
+  });
+});
+
+describe("channel projection after an API agent write", () => {
+  const withBot = (token: string, system = "One."): NestedAgentConfig => ({
+    agent: { system: system },
+    channels: { discord: { botToken: token } },
+  });
+
+  test("an update rebuilds it when the resolved channels or the name change, never otherwise", async () => {
+    const { agentId, clear, digests, tt } = await seedDeployedAgent();
+    const write = (config: NestedAgentConfig, name?: string): Promise<null> =>
+      seedConfig(tt, {
+        agentId: agentId,
+        config: config,
+        name: name,
+        source: withBot("${BOT}"),
+      });
+
+    await write(withBot("first"));
+    const [first] = await digests();
+    expect(first).toBeDefined();
+    // Same `${BOT}` source, new value.
+    await write(withBot("second"));
+    const [second] = await digests();
+    expect(second).not.toBe(first);
+    await write(withBot("second"), "renamed");
+    const [renamed] = await digests();
+    expect(renamed).not.toBe(second);
+
+    // A cleared projection shows whether the write rebuilt it.
+    await clear();
+    await write(withBot("second", "Two."), "renamed");
+    expect(await digests()).toEqual([]);
+    await write(withBot("third", "Two."));
+    expect(await digests()).toHaveLength(1);
+    await write({ agent: { system: "Two." } });
+    expect(await digests()).toEqual([]);
+  });
+
+  test.each(["not-decodable", undefined])(
+    "an update rebuilds it over a stored config that is %s",
+    async (stored) => {
+      const { agentId, digests, tt } = await seedDeployedAgent();
+      await seedConfig(tt, { agentId: agentId, config: withBot("first") });
+      await tt.run(async (ctx): Promise<void> => {
+        await ctx.db.patch(agentId, { encryptedConfig: stored });
+      });
+
+      await seedConfig(tt, { agentId: agentId, config: {} });
+
+      expect(await digests()).toEqual([]);
+    },
+  );
+
+  test("a create rebuilds it only for an agent with channels", async () => {
+    const { agentId, clear, digests, tt } = await seedDeployedAgent();
+    await seedConfig(tt, { agentId: agentId, config: withBot("first") });
+    const { accountId } = (await tt.run((ctx) => ctx.db.get(agentId)))!;
+    const create = async (
+      name: string,
+      config: NestedAgentConfig,
+    ): Promise<void> => {
+      const blob = await tt.run(async (ctx) =>
+        (await accountCipherForWrite(ctx, accountId)).encrypt(
+          "agents:encryptedConfig",
+          config,
+        ),
+      );
+      await tt.mutation(internal.agent.agents.create, {
+        accountId: accountId,
+        name: name,
+        encryptedConfig: blob.ciphertext,
+        encryptionIv: blob.iv,
+        encryptionTag: blob.tag,
+      });
+    };
+
+    await clear();
+    await create("plain", { agent: { system: "One." } });
+    expect(await digests()).toEqual([]);
+    await create("with-bot", withBot("other"));
+    expect(await digests()).toHaveLength(2);
+  });
+
+  test("channels saved before the stage is deployed are routed by the deploy", async () => {
+    const { agentId, digests, tt } = await seedDeployedAgent();
+    const deployment = await tt.run(async (ctx) => {
+      const row = (await ctx.db.query("agentDeployments").first())!;
+      await ctx.db.delete(row._id);
+
+      return row;
+    });
+    await seedConfig(tt, { agentId: agentId, config: withBot("first") });
+    expect(await digests()).toEqual([]);
+
+    await tt.run(async (ctx): Promise<void> => {
+      await ensureStageDeployment(ctx, {
+        authId: deployment.authId,
+        accountId: deployment.accountId,
+        projectId: deployment.projectId,
+        stageId: deployment.stageId,
+        projectSlug: deployment.projectSlug,
+        stageSlug: deployment.stageSlug,
+      });
+    });
+
+    expect(await digests()).toHaveLength(1);
   });
 });
 
