@@ -230,10 +230,12 @@ def positiveEnvInt (call : Json) : Prog Json := do
   else
     pure (Twin.callArg call 1)
 
-/-- `matchesWarm`: same key, under the call cap, and not idle past its limit. -/
+/-- `matchesWarm`: alive with its frames open, same key, under the call cap, and not idle past
+its limit. -/
 def matchesWarm (call : Json) : Prog Json := do
   let warm := Twin.moduleValue call "warm"
-  if nullish warm || isTrue (field warm "dead") || field warm "key" != Twin.callArg call 0 then
+  if nullish warm || isTrue (field warm "dead") || isTrue (field warm "drained") ||
+      field warm "key" != Twin.callArg call 0 then
     return toJson false
   let maxCalls ← Prog.effect "positiveEnvInt" [toJson "MCP_CHILD_MAX_CALLS", toJson (64 : Nat)]
   if intOf (field warm "callsServed") ≥ intOf maxCalls then
@@ -287,6 +289,7 @@ def retire (call : Json) : Prog Json := do
   if Twin.moduleValue call "warm" == Twin.callArg call 0 then
     Prog.setState "module.warm" .null
   let _ ← Prog.effect "killGroup" [field (Twin.callArg call 0) "child"]
+  let _ ← Prog.effect "state.frames.destroy"
   undefinedResult
 
 private def responseOk (response : Json) : Bool :=

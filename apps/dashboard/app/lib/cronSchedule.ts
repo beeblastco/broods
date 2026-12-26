@@ -1,5 +1,5 @@
 import { translateScheduleExpression } from "@broods/convex/model/cronRules";
-import { parseExpression } from "cron-parser";
+import { CronExpressionParser } from "cron-parser";
 
 const DAY_NAMES: Record<string, string> = {
   SUN: "Sundays",
@@ -112,9 +112,9 @@ export function nextFireAt(cron: Scheduled, now: number): number | null {
     return anchor + fires * schedule.ms;
   }
   try {
-    return parseExpression(schedule.cronspec, {
+    return CronExpressionParser.parse(schedule.cronspec, {
       currentDate: new Date(now),
-      ...(schedule.tz ? { tz: schedule.tz } : { utc: true }),
+      tz: schedule.tz ?? "UTC",
     })
       .next()
       .getTime();

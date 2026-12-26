@@ -508,23 +508,27 @@ describe("mcp-runner response delivery", () => {
     expect(body.pad).toHaveLength(600_000);
   }, 30_000);
 
-  it("settles promptly when a grandchild inherits the stdout pipe", async () => {
-    // The grandchild holds the stdout write end open: unless the group is reaped first, the run
-    // waits for the 30s kill.
+  it("settles promptly when the child dies and a grandchild holds the frames pipe", async () => {
+    // Unless the group is killed with the child, the pipe stays open until the 30s limit.
     const bundle = [
       `import { spawn } from "node:child_process";`,
       `export default () => {`,
       `  spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], {`,
-      `    stdio: "inherit",`,
+      `    stdio: ["ignore", "ignore", "ignore", "ignore", 4],`,
       `  });`,
-      `  return new Response(JSON.stringify({ spawned: true }));`,
+      `  process.exit(3);`,
       `};`,
     ].join("\n");
 
     const startedAt = Date.now();
     const result = await invokeHandler(bundle);
 
-    expect(finalBody(result.stdout)).toEqual({ spawned: true });
+    expect(parseFrames(result.stdout)).toEqual([
+      {
+        t: "error",
+        error: "mcp server process exited with code 3 before it answered",
+      },
+    ]);
     expect(Date.now() - startedAt).toBeLessThan(15_000);
   }, 40_000);
 });

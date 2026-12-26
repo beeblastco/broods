@@ -244,20 +244,26 @@ private def isExecResponse (args : Json) : Json :=
     | .bool _, "boolean" | .str _, "string" | .num _, "number" => true
     | _, _ => false)
 
-/-- `daytonaNetworkPolicy`: CIDRs only, so a workspace sandbox adds the file server host's addresses. -/
+/-- `daytonaNetworkPolicy`: a workspace sandbox adds the file server host's addresses, and its name to a
+domain list. -/
 private def daytonaNetworkPolicy (call : Json) : Prog Json := do
   let network := get (Twin.callArg call 0) "network"
+  let mounts := truthy (Twin.callArg call 1)
   let mode := if nullish network then toJson "deny-all" else get network "mode"
   if mode == toJson "allow-all" then return Json.mkObj [("blockAll", toJson false)]
-  let fileSystemCidrs ← if truthy (Twin.callArg call 1) then
-      items <$> Prog.effect "fileSystemMountCidrs" []
-    else pure []
+  let serverCidrs ← if mounts then items <$> Prog.effect "fileSystemMountCidrs" [] else pure []
   if mode == toJson "deny-all" then
     return Json.mkObj ([("blockAll", toJson true)] ++
-      if fileSystemCidrs.isEmpty then [] else [("allowCidrs", toJson fileSystemCidrs)])
-  let cidrs := items (get network "allowCidrs") ++ fileSystemCidrs
+      if serverCidrs.isEmpty then [] else [("allowCidrs", toJson serverCidrs)])
+  let named ← if mounts then
+      (fun host => if truthy (get host "ip") then [] else [get host "host"]) <$>
+        Prog.effect "fileSystemMountHost" []
+    else pure []
+  let cidrs := items (get network "allowCidrs") ++ serverCidrs
+  let domains := items (get network "allowDomains")
   return Json.mkObj ([("blockAll", toJson true)] ++
-    if cidrs.isEmpty then [] else [("allowCidrs", toJson cidrs)])
+    (if cidrs.isEmpty then [] else [("allowCidrs", toJson cidrs)]) ++
+    (if domains.isEmpty then [] else [("allowDomains", toJson (domains ++ named))]))
 
 /-- `exitedCleanly`: the process exited by itself with code 0. -/
 private def exitedCleanly (args : Json) : Json :=

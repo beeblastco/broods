@@ -38,7 +38,8 @@ export function SettingsPage(): React.JSX.Element {
   const params = useParams<{ projectId: string }>();
   const searchParams = useSearchParams();
   const projectId = params.projectId as Id<"projects">;
-  const { stageId: activeStageId } = useStage();
+  const { isLoading, stageId: activeStageId } = useStage();
+  const loadedStageId = isLoading ? undefined : activeStageId;
 
   const tab = pickTab(SETTINGS_TABS, searchParams.get("tab"));
 
@@ -52,15 +53,15 @@ export function SettingsPage(): React.JSX.Element {
         return (
           <EnvironmentVariablesPanel
             projectId={projectId}
-            stageId={activeStageId}
+            stageId={loadedStageId}
           />
         );
       case "keys":
         return <KeysPanel projectId={projectId} stageId={activeStageId} />;
       case "webhooks":
-        return <WebhooksPanel projectId={projectId} stageId={activeStageId} />;
+        return <WebhooksPanel projectId={projectId} stageId={loadedStageId} />;
       case "policies":
-        return <PoliciesPanel projectId={projectId} stageId={activeStageId} />;
+        return <PoliciesPanel projectId={projectId} stageId={loadedStageId} />;
       case "danger":
         return <DangerPanel projectId={projectId} stageId={activeStageId} />;
       default:

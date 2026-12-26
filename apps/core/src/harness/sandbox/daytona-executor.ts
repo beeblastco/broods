@@ -38,6 +38,7 @@ import {
 } from "./jobs.ts";
 import {
   fileSystemMountCidrs,
+  fileSystemMountHost,
   revokeSandboxTokens,
 } from "./file-system-mount.ts";
 import {
@@ -775,7 +776,6 @@ async function daytonaCreateOptions(
   };
 }
 
-// Daytona enforces CIDRs only, so a workspace sandbox gets the file server host's addresses.
 async function daytonaNetworkPolicy(
   config: SandboxExecutorConfig,
   mounts: boolean,
@@ -790,20 +790,17 @@ async function daytonaNetworkPolicy(
       ? { blockAll: true, allowCidrs: fileSystemCidrs }
       : { blockAll: true };
   }
-  if ((network.allowDomains?.length ?? 0) > 0) {
-    logWarn(
-      "daytona sandbox ignores restricted network domain allowlist; only CIDRs are enforced",
-      {
-        allowDomains: network.allowDomains?.length ?? 0,
-      },
-    );
-  }
-
+  // Under a domain list Daytona resolves only listed names, so the file server's joins it.
+  const { host, ip } = mounts ? fileSystemMountHost() : { host: "", ip: true };
   const allowCidrs = [...(network.allowCidrs ?? []), ...fileSystemCidrs];
+  const allowDomains = network.allowDomains ?? [];
 
   return {
     blockAll: true,
     ...(allowCidrs.length > 0 ? { allowCidrs: allowCidrs } : {}),
+    ...(allowDomains.length > 0
+      ? { allowDomains: ip ? allowDomains : [...allowDomains, host] }
+      : {}),
   };
 }
 
