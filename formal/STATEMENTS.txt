@@ -707,8 +707,8 @@ Spec.Top.delegationBounded
                           p.subagents = some allowed ∧ (c.configAgent ∈ allowed ∨ c.configAgent = p.configAgent)
 
 Spec.Top.fairSlots
-  ∀ {s : Spec.Workers.State} {x n : Spec.Workers.RunId} {slot : Nat},
-  Spec.Workers.Effect.started n slot ∈ (Spec.Workers.release s x).snd →
+  ∀ {L : Spec.Workers.Limits} {s : Spec.Workers.State} {x n : Spec.Workers.RunId} {slot : Nat},
+  Spec.Workers.Effect.started n slot ∈ (Spec.Workers.release L s x).snd →
     ∀ (w : Spec.Workers.RunId), w ∈ s.pending → (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account
 
 Spec.Top.noStarvation
@@ -842,9 +842,15 @@ Spec.Workers.enqueue_refuses
   Spec.Workers.Effect.refused x ∈ (Spec.Workers.enqueue L t q used shed).snd → x = q ∧ shed = true
 
 Spec.Workers.freed_slot_goes_to_fewest
-  ∀ {s : Spec.Workers.State} {x n : Spec.Workers.RunId} {slot : Nat},
-  Spec.Workers.Effect.started n slot ∈ (Spec.Workers.release s x).snd →
+  ∀ {L : Spec.Workers.Limits} {s : Spec.Workers.State} {x n : Spec.Workers.RunId} {slot : Nat},
+  Spec.Workers.Effect.started n slot ∈ (Spec.Workers.release L s x).snd →
     ∀ (w : Spec.Workers.RunId), w ∈ s.pending → (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account
+
+Spec.Workers.no_account_fills_the_pod
+  ∀ {L : Spec.Workers.Limits},
+  0 < L.maxSlots →
+    2 ≤ L.maxWorkers →
+      Spec.Always (Spec.Workers.system L) fun s => ∀ (a : Nat), Spec.Workers.State.slotsHeld s a < L.maxWorkers
 
 Spec.Workers.no_starvation
   ∀ {L : Spec.Workers.Limits},
@@ -874,7 +880,7 @@ Spec.Workers.progress
 Spec.Workers.release_effects
   ∀ {L : Spec.Workers.Limits} {s : Spec.Workers.State} {r x : Spec.Workers.RunId} {slot : Nat},
   Spec.Workers.Inv L s →
-    Spec.Workers.Effect.started x slot ∈ (Spec.Workers.release s r).snd → 1 ≤ slot ∧ slot ≤ L.maxSlots
+    Spec.Workers.Effect.started x slot ∈ (Spec.Workers.release L s r).snd → 1 ≤ slot ∧ slot ≤ L.maxSlots
 
 Spec.Workers.release_moves_forward
   ∀ {L : Spec.Workers.Limits} {s : Spec.Workers.State} {x r : Spec.Workers.RunId} {n u k : Nat},
@@ -883,7 +889,7 @@ Spec.Workers.release_moves_forward
       s.phase r = Spec.Workers.Phase.waiting u →
         r ∈ s.pending →
           List.idxOf r s.pending ≤ k →
-            have after := (Spec.Workers.release s x).fst;
+            have after := (Spec.Workers.release L s x).fst;
             have served := (s.free x).slotsHeld r.account = 0;
             after.phase r = Spec.Workers.Phase.running (u + 1) ∨
               r ∈ after.pending ∧
@@ -891,7 +897,8 @@ Spec.Workers.release_moves_forward
                   List.idxOf r after.pending ≤ k ∧ (served → List.idxOf r after.pending + 1 ≤ k)
 
 Spec.Workers.release_never_refuses
-  ∀ (t : Spec.Workers.State) (r x : Spec.Workers.RunId), ¬Spec.Workers.Effect.refused x ∈ (Spec.Workers.release t r).snd
+  ∀ {L : Spec.Workers.Limits} (t : Spec.Workers.State) (r x : Spec.Workers.RunId),
+  ¬Spec.Workers.Effect.refused x ∈ (Spec.Workers.release L t r).snd
 
 Spec.Workers.shed_only_unplaced_first_dispatch
   ∀ {L : Spec.Workers.Limits} (s : Spec.Workers.State) (i : Spec.Workers.Input) (x : Spec.Workers.RunId),
@@ -948,5 +955,8 @@ Spec.Workers.waiting_step
 
 Spec.Workers.work_conserving
   ∀ {L : Spec.Workers.Limits},
-  0 < L.maxSlots → Spec.Always (Spec.Workers.system L) fun s => s.pending ≠ [] → s.active = L.maxWorkers
+  0 < L.maxSlots →
+    Spec.Always (Spec.Workers.system L) fun s =>
+      ∀ (w : Spec.Workers.RunId),
+        w ∈ s.pending → s.active < L.maxWorkers → L.accountSlots ≤ Spec.Workers.State.slotsHeld s w.account
 

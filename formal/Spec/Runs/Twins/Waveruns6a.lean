@@ -72,7 +72,8 @@ def dispatchInProcessWorker (call : Json) : Prog Json := do
       (toJson (nat (Twin.moduleValue call "heldQueuePlaces") - 1))
   let _ ← Prog.effect "enqueueWorker" [.arr #[kind, anon, lease, account], toJson !placed]
   let active := nat (Twin.moduleValue call "activeInProcessWorkers")
-  if active >= maxInProcessWorkers then
+  if active >= maxInProcessWorkers ||
+      !Waveruns3a.accountHasRoom (Twin.moduleValue call "activeByAccount") account then
     return Twin.undefinedJson
   Prog.setState "module.activeInProcessWorkers" (toJson (active + 1))
   Prog.setState "module.activeByAccount"

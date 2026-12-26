@@ -23,17 +23,31 @@ theorem counter_exact (hSlots : 0 < L.maxSlots) :
     let h := (inductive_inv hSlots).always s reach
     ⟨h.activeEq, h.runningNodup⟩
 
-/-- No slot sits idle while a run waits. -/
+/-- A slot sits idle while a run waits only if that run's account already holds all it may. -/
 theorem work_conserving (hSlots : 0 < L.maxSlots) :
-    Spec.Always (system L) (fun s => s.pending ≠ [] → s.active = L.maxWorkers) :=
+    Spec.Always (system L)
+      (fun s => ∀ w ∈ s.pending, s.active < L.maxWorkers → L.accountSlots ≤ s.slotsHeld w.account) :=
   fun s reach => ((inductive_inv hSlots).always s reach).conserving
+
+/-- On a pod with two slots or more, no account ever holds them all. -/
+theorem no_account_fills_the_pod (hSlots : 0 < L.maxSlots) (two : 2 ≤ L.maxWorkers) :
+    Spec.Always (system L) (fun s => ∀ a, s.slotsHeld a < L.maxWorkers) :=
+  fun s reach a => by
+    have := ((inductive_inv hSlots).always s reach).accountLe a
+    unfold Limits.accountSlots at this
+    omega
 
 /-- Active runs, waiting runs and held places together stay below the queue's capacity plus one
 pod of slots. The slack exists because a free slot starts a run without a fullness check. -/
 theorem capacity_bounded (hSlots : 0 < L.maxSlots) :
     Spec.Always (system L)
       (fun s => s.active + s.pending.length + s.held ≤ cap L + L.maxWorkers) :=
-  fun s reach => ((inductive_inv hSlots).always s reach).totalLe
+  fun s reach => by
+    have h := (inductive_inv hSlots).always s reach
+    have := h.activeLe
+    have := h.waitLe
+    show s.active + s.pending.length + s.held ≤ cap L + L.maxWorkers
+    omega
 
 /-- `started` keeps the slot number its `start` call computed. By definition of `start` (L22); a
 lemma `slot_numbers_bounded` uses. -/
@@ -43,23 +57,22 @@ theorem start_effects {s : State} {r : RunId} {used : Nat} {e : Effect}
 
 /-- Any effect `release` emits starts a waiting run, one past the slots it has used. -/
 theorem release_effects {L : Limits} {s : State} {r x : RunId} {slot : Nat}
-    (h : Inv L s) (he : Effect.started x slot ∈ (release s r).2) : 1 ≤ slot ∧ slot ≤ L.maxSlots := by
+    (h : Inv L s) (he : Effect.started x slot ∈ (release L s r).2) : 1 ≤ slot ∧ slot ≤ L.maxSlots := by
   unfold release at he
   cases hp : fairest (s.free r) s.pending with
   | none => simp [hp] at he
   | some next =>
     simp only [hp] at he
-    cases hu : s.phase next with
-    | waiting used =>
-      simp only [hu] at he
-      have heq := start_effects he
-      injection heq with _ hslot
-      have := h.waitingSlots next used hu
-      omega
-    | absent => simp [hu] at he
-    | running _ => simp [hu] at he
-    | finished => simp [hu] at he
-    | refused => simp [hu] at he
+    split at he
+    · cases hu : s.phase next with
+      | waiting used =>
+        simp only [hu] at he
+        have heq := start_effects he
+        injection heq with _ hslot
+        have := h.waitingSlots next used hu
+        omega
+      | _ => simp [hu] at he
+    · simp at he
 
 /-- Any `started` effect `enqueue` emits is one past the slots the run has used. Close to the
 definition of `enqueue` (L22); a lemma `slot_numbers_bounded` uses. -/
@@ -136,13 +149,15 @@ theorem enqueue_refuses {L : Limits} {t : State} {q x : RunId} {used : Nat} {she
     · simp at h
 
 /-- `release` never refuses. -/
-theorem release_never_refuses (t : State) (r x : RunId) : Effect.refused x ∉ (release t r).2 := by
+theorem release_never_refuses (t : State) (r x : RunId) : Effect.refused x ∉ (release L t r).2 := by
   unfold release
   cases fairest (t.free r) t.pending with
   | none => simp
   | some next =>
     simp only
-    cases t.phase next <;> simp [start]
+    split
+    · cases t.phase next <;> simp [start]
+    · simp
 
 /-- Every `refused` effect, from any input, is the first dispatch of that run, holding no place. A
 yield, a placed dispatch, a place, a settle or an overrun never sheds a run. A first dispatch can
@@ -216,7 +231,7 @@ def turnsServed (L : Limits) (r : RunId) : State → List Input → Nat
 
 /-- The run a freed slot goes to: none waits of an account that holds fewer slots. -/
 theorem freed_slot_goes_to_fewest {s : State} {x n : RunId} {slot : Nat}
-    (he : Effect.started n slot ∈ (release s x).2) :
+    (he : Effect.started n slot ∈ (release L s x).2) :
     ∀ w ∈ s.pending,
       (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account := by
   unfold release at he
@@ -224,14 +239,16 @@ theorem freed_slot_goes_to_fewest {s : State} {x n : RunId} {slot : Nat}
   | none => simp [hp] at he
   | some next =>
     simp only [hp] at he
-    cases hu : s.phase next with
-    | waiting used =>
-      simp only [hu] at he
-      have heq := start_effects he
-      injection heq with hn _
-      subst hn
-      exact fairest_least hp
-    | _ => simp [hu] at he
+    split at he
+    · cases hu : s.phase next with
+      | waiting used =>
+        simp only [hu] at he
+        have heq := start_effects he
+        injection heq with hn _
+        subst hn
+        exact fairest_least hp
+      | _ => simp [hu] at he
+    · simp at he
 
 /-- While one account alone waits, its runs start in the order they came. -/
 theorem alone_is_first_come {s : State} {next : RunId} {rest : List RunId}
@@ -259,7 +276,7 @@ then holds no slot. -/
 theorem release_moves_forward {L : Limits} {s : State} {x r : RunId} {n u k : Nat}
     (h : Inv L s) (hx : s.phase x = .running n) (hr : s.phase r = .waiting u)
     (member : r ∈ s.pending) (position : s.pending.idxOf r ≤ k) :
-    let after := (release s x).1
+    let after := (release L s x).1
     let served := (s.free x).slotsHeld r.account = 0
     after.phase r = .running (u + 1) ∨
       (r ∈ after.pending ∧ after.phase r = .waiting u ∧ after.pending.idxOf r ≤ k ∧
@@ -276,6 +293,12 @@ theorem release_moves_forward {L : Limits} {s : State} {x r : RunId} {n u k : Na
   | some next =>
     obtain ⟨used, hUsed⟩ := (h.pendingIff next).1 (fairest_mem hf)
     simp only [hUsed]
+    split
+    case isFalse full =>
+      refine .inr ⟨member, by simp [State.free, rNeX, hr], position, fun served => ?_⟩
+      have least := fairest_least hf r member
+      have := accountSlots_pos L
+      omega
     by_cases hn : r = next
     · subst hn
       rw [hr] at hUsed
@@ -314,7 +337,7 @@ theorem enqueue_keeps_waiting {L : Limits} {t : State} {q r : RunId} {used u k :
 theorem started_step {L : Limits} (s : State) (i : Input) (r : RunId) (u : Nat)
     (h : started u (s.phase r) = true) : started u ((step L s i).1.phase r) = true := by
   have viaRelease : ∀ (t : State) (x : RunId), started u (t.phase r) = true →
-      started u ((release t x).1.phase r) = true := by
+      started u ((release L t x).1.phase r) = true := by
     intro t x ht
     unfold release
     cases fairest (t.free x) t.pending with
@@ -324,6 +347,11 @@ theorem started_step {L : Limits} (s : State) (i : Input) (r : RunId) (u : Nat)
       · simpa [State.free, hx] using ht
     | some next =>
       simp only
+      split
+      case isFalse =>
+        by_cases hx : r = x
+        · simp [State.free, hx, started]
+        · simpa [State.free, hx] using ht
       cases hn : t.phase next with
       | waiting used =>
         by_cases hx : r = x
@@ -435,11 +463,11 @@ theorem waiting_step {L : Limits} {s : State} {r : RunId} {u k : Nat} (h : Inv L
     rw [same]
     exact Or.inr ⟨member, hr, position, by simp [idle]⟩
   have ends : ∀ x n, s.phase x = .running n →
-      started u ((release s x).1.phase r) = true ∨
-        (r ∈ (release s x).1.pending ∧ (release s x).1.phase r = .waiting u ∧
-          (release s x).1.pending.idxOf r ≤ k ∧
+      started u ((release L s x).1.phase r) = true ∨
+        (r ∈ (release L s x).1.pending ∧ (release L s x).1.phase r = .waiting u ∧
+          (release L s x).1.pending.idxOf r ≤ k ∧
           ((s.free x).slotsHeld r.account = 0 →
-            (release s x).1.pending.idxOf r + 1 ≤ k)) := by
+            (release L s x).1.pending.idxOf r + 1 ≤ k)) := by
     intro x n hx
     rcases release_moves_forward h hx hr member position with run | wait
     · left; simp [run, started]
@@ -556,7 +584,8 @@ theorem started_run_can_wait_again :
 theorem non_vacuous (hWorkers : 0 < L.maxWorkers) :
     Spec.NonVacuous (system L) (fun _ => True) (fun e => ∃ r slot, e = .started r slot) := by
   refine ⟨[.dispatch 0 none], trivial, .started 0 1, ?_, 0, 1, rfl⟩
-  simp [System.effects, System.runFrom, system, step, State.empty, enqueue, start, hWorkers]
+  simp [System.effects, System.runFrom, system, step, State.empty, enqueue, start, hWorkers,
+    State.slotsHeld, accountSlots_pos]
   exact List.mem_append_left _ (List.mem_singleton.2 rfl)
 
 end Spec.Workers

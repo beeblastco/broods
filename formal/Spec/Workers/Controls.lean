@@ -23,6 +23,20 @@ theorem no_limit_breaks_slots_bounded :
   have broken := holds _ ⟨[.dispatch 0 none, .dispatch 1 none], rfl⟩
   exact absurd broken (by decide)
 
+/-- A queue whose dispatch checks the pod's slots and not the account's. -/
+def noAccountLimitStep (L : Limits) (s : State) : Input → State × List Effect
+  | .dispatch r _ => if s.active < L.maxWorkers then start s r 0 else (s, [])
+  | i => step L s i
+
+/-- `no_account_fills_the_pod` fails without the account's limit: one account takes both slots. -/
+theorem no_account_limit_breaks_no_account_fills_the_pod :
+    ¬ Spec.Always { system { tiny with maxWorkers := 2 } with
+        step := noAccountLimitStep { tiny with maxWorkers := 2 } }
+      (fun s => ∀ a, s.slotsHeld a < 2) := by
+  intro holds
+  have broken := holds _ ⟨[.dispatch 0 none, .dispatch 1 none], rfl⟩
+  exact absurd (broken 0) (by decide)
+
 /-- A queue whose release forgets to hand the slot to the next run. -/
 def noHandoffStep (L : Limits) (s : State) : Input → State × List Effect
   | .settle r =>
@@ -34,10 +48,11 @@ def noHandoffStep (L : Limits) (s : State) : Input → State × List Effect
 /-- `work_conserving` fails without the hand-off: the run in the queue stalls with a free slot. -/
 theorem no_handoff_breaks_work_conserving :
     ¬ Spec.Always { system tiny with step := noHandoffStep tiny }
-      (fun s => s.pending ≠ [] → s.active = tiny.maxWorkers) := by
+      (fun s => ∀ w ∈ s.pending, s.active < tiny.maxWorkers →
+        tiny.accountSlots ≤ s.slotsHeld w.account) := by
   intro holds
   have broken := holds _ ⟨[.dispatch 0 none, .dispatch 1 none, .settle 0], rfl⟩
-  exact absurd (broken (by decide)) (by decide)
+  exact absurd (broken 1 (by decide) (by decide)) (by decide)
 
 /-- `release` in arrival order, whoever holds the slots. -/
 def fifoRelease (s : State) (r : RunId) : State × List Effect :=
@@ -48,16 +63,17 @@ def fifoRelease (s : State) (r : RunId) : State × List Effect :=
     | .waiting used => start ((s.free r).withPending rest) next used
     | _ => ((s.free r).withPending rest, [])
 
-/-- `freed_slot_goes_to_fewest` fails in arrival order: account 0 holds one of two slots and gets the
-freed one too, while run 3 of account 1, which holds none, waits. -/
+/-- `freed_slot_goes_to_fewest` fails in arrival order: account 0 still holds one slot and gets the
+freed one too, while run 4 of account 2, which holds none, waits. -/
 theorem fifo_breaks_freed_slot_goes_to_fewest :
     ¬ ∀ (s : State) (x n : RunId) (slot : Nat), Effect.started n slot ∈ (fifoRelease s x).2 →
       ∀ w ∈ s.pending, (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account := by
   intro holds
-  let L : Limits := { maxWorkers := 2, maxPending := 2, maxSlots := 1 }
+  let L : Limits := { maxWorkers := 3, maxPending := 2, maxSlots := 1 }
   have broken := holds ((system L).final
-    [.dispatch 0 none, .dispatch 1 none, .dispatch 2 none, .dispatch { id := 3, account := 1 } none]) 0 2 1
-    (by decide) { id := 3, account := 1 } (by decide)
+    [.dispatch 0 none, .dispatch 1 none, .dispatch 2 none, .dispatch { id := 3, account := 1 } none,
+      .dispatch { id := 4, account := 2 } none]) 0 2 1
+    (by decide) { id := 4, account := 2 } (by decide)
   exact absurd broken (by decide)
 
 /-- A queue that treats a yielding run as sheddable. -/
@@ -65,7 +81,7 @@ def shedOnYieldStep (L : Limits) (s : State) : Input → State × List Effect
   | .yieldSlot r =>
     match s.phase r with
     | .running used =>
-      let freed := release s r
+      let freed := release L s r
       let queued := enqueue L freed.1 r used true
       (queued.1, freed.2 ++ queued.2)
     | _ => (s, [])

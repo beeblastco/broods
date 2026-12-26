@@ -13,7 +13,7 @@ open Lean
 /-- The limits the replay runs at. `MAX_PENDING_WORKER_RUNS` is a constant in the code; the other
 two are set through the environment by the test command. -/
 def limits : Limits :=
-  { maxWorkers := 2, maxPending := 1000, maxSlots := 3 }
+  { maxWorkers := 3, maxPending := 1000, maxSlots := 3 }
 
 /-- An input as JSON. -/
 def inputJson : Input → Json
@@ -111,6 +111,10 @@ def yieldInSlack (L : Limits) : List Input :=
 def yieldAfterOverrun (L : Limits) : List Input :=
   drained L [.dispatch 0 none, .dispatch 1 none, .dispatch 2 none, .overrun 0, .yieldSlot 0]
 
+/-- A run yields until it has used every slot it may; the next yield does nothing. -/
+def yieldToLimit (L : Limits) : List Input :=
+  drained L (.dispatch 0 none :: List.replicate L.maxSlots (.yieldSlot 0))
+
 /-- One account fills the queue, then others arrive: each freed slot goes to them first. -/
 def busyAccount (L : Limits) : List Input :=
   drained L (fill (L.maxWorkers + 4) ++
@@ -121,7 +125,8 @@ def busyAccount (L : Limits) : List Input :=
 def directed (L : Limits) : List (String × List Input) :=
   [("flood", floodVector L), ("placed-at-capacity", placedAtCapacity L),
     ("places-at-capacity", placesAtCapacity L), ("yield-in-slack", yieldInSlack L),
-    ("yield-after-overrun", yieldAfterOverrun L), ("busy-account", busyAccount L)]
+    ("yield-after-overrun", yieldAfterOverrun L), ("busy-account", busyAccount L),
+    ("yield-to-limit", yieldToLimit L)]
 
 /-- A trace as one line of JSON, carrying the model's effects for each input. -/
 def vectorJson (L : Limits) (name : String) (inputs : List Input) : Json :=

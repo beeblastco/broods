@@ -34,6 +34,7 @@ import {
   type ObservabilityContext,
 } from "../src/shared/otel.ts";
 import { getStorage, resetStorageForTests } from "../src/shared/storage.ts";
+import { fillerLease } from "./helpers/filler-lease.ts";
 import { coreRequest } from "./helpers/http.ts";
 
 const {
@@ -138,7 +139,7 @@ describe("in-process worker dispatch", () => {
     };
 
     for (let i = 0; i < 10; i += 1) {
-      dispatchInProcessWorker("test-worker", run(i));
+      dispatchInProcessWorker("test-worker", run(i), fillerLease(i));
     }
     await waitForStarted(8);
     expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
@@ -173,6 +174,7 @@ describe("in-process worker dispatch", () => {
             new Promise<void>((resolve) => {
               releases.push(resolve);
             }),
+          fillerLease(i),
         );
       }
       dispatchInProcessWorker(
@@ -214,6 +216,7 @@ describe("in-process worker dispatch", () => {
             new Promise<void>((resolve) => {
               releases.push(resolve);
             }),
+          fillerLease(i),
         );
       }
       dispatchInProcessWorker(
@@ -253,6 +256,7 @@ describe("in-process worker dispatch", () => {
             new Promise<void>((resolve) => {
               releases.push(resolve);
             }),
+          fillerLease(i),
         );
       }
       for (let i = 0; i < 20; i += 1) {
@@ -318,18 +322,26 @@ describe("in-process worker dispatch", () => {
       });
     let firstDeadline = 0;
     let resumedDeadline = 0;
-    dispatchInProcessWorker("test-worker", async (context): Promise<void> => {
-      started.push("yielder");
-      firstDeadline = context.deadlineMs;
-      await blocked();
-      await context.yieldSlot!(undefined);
-      resumedDeadline = context.deadlineMs;
-    });
-    for (let i = 0; i < 7; i += 1) {
-      dispatchInProcessWorker("test-worker", async (): Promise<void> => {
-        started.push(`busy-${i}`);
+    dispatchInProcessWorker(
+      "test-worker",
+      async (context): Promise<void> => {
+        started.push("yielder");
+        firstDeadline = context.deadlineMs;
         await blocked();
-      });
+        await context.yieldSlot!(undefined);
+        resumedDeadline = context.deadlineMs;
+      },
+      fillerLease(0),
+    );
+    for (let i = 0; i < 7; i += 1) {
+      dispatchInProcessWorker(
+        "test-worker",
+        async (): Promise<void> => {
+          started.push(`busy-${i}`);
+          await blocked();
+        },
+        fillerLease(i + 1),
+      );
     }
     dispatchInProcessWorker("test-worker", async (): Promise<void> => {
       started.push("queued");
@@ -352,41 +364,56 @@ describe("in-process worker dispatch", () => {
     await drainInProcessWorkers();
   });
 
+  it("keeps the last slot free for another account", async (): Promise<void> => {
+    const pod = heldRuns();
+    for (let i = 0; i < WORKER_SLOTS; i += 1) pod.dispatch(`busy-${i}`, "busy");
+    expect(pod.started).toHaveLength(WORKER_SLOTS - 1);
+
+    pod.dispatch("other", "other");
+    expect(pod.started.at(-1)).toBe("other");
+    await pod.release("other");
+    expect(pod.started).not.toContain("busy-7");
+
+    await pod.release("busy-0");
+    expect(pod.started.at(-1)).toBe("busy-7");
+  });
+
   it("gives a freed slot to a waiting account before the one that fills the pod", async (): Promise<void> => {
     const pod = heldRuns();
     for (let i = 0; i < 12; i += 1) pod.dispatch(`busy-${i}`, "busy");
-    pod.dispatch("other-0", "other");
-    pod.dispatch("other-1", "other");
-    expect(pod.started).toHaveLength(WORKER_SLOTS);
+    for (let i = 0; i < 3; i += 1) pod.dispatch(`other-${i}`, "other");
+    expect(pod.started.slice(WORKER_SLOTS - 1)).toEqual(["other-0"]);
 
     for (let i = 0; i < 3; i += 1) await pod.release(`busy-${i}`);
     expect(pod.started.slice(WORKER_SLOTS)).toEqual([
-      "other-0",
       "other-1",
-      "busy-8",
+      "other-2",
+      "busy-7",
     ]);
   });
 
   it("starts a waiting run of the busy account while others keep arriving", async (): Promise<void> => {
     const pod = heldRuns();
-    for (let i = 0; i < 9; i += 1) pod.dispatch(`busy-${i}`, "busy");
-    for (let i = 0; i < WORKER_SLOTS - 1; i += 1) {
+    for (let i = 0; i < WORKER_SLOTS; i += 1) pod.dispatch(`busy-${i}`, "busy");
+    pod.dispatch("first", "first");
+    for (let i = 0; i < WORKER_SLOTS - 2; i += 1) {
       pod.dispatch(`new-${i}`, `account-${i}`);
       await pod.release(`busy-${i}`);
     }
-    expect(pod.started).not.toContain("busy-8");
+    expect(pod.started).not.toContain("busy-7");
 
     pod.dispatch("late", "late");
-    await pod.release("busy-7");
-    expect(pod.started.at(-1)).toBe("busy-8");
+    await pod.release("busy-6");
+    expect(pod.started.at(-1)).toBe("busy-7");
   });
 
   it("resumes a yielded run after the other accounts that wait", async (): Promise<void> => {
     const pod = heldRuns();
-    for (let i = 0; i < 9; i += 1) pod.dispatch(`busy-${i}`, "busy");
+    for (let i = 0; i < WORKER_SLOTS; i += 1) pod.dispatch(`busy-${i}`, "busy");
+    pod.dispatch("first", "first");
     const resumed = pod.yieldSlot("busy-0");
     await flushMicrotasks();
-    expect(pod.started.at(-1)).toBe("busy-8");
+    expect(pod.started.at(-1)).toBe("busy-7");
 
     pod.dispatch("other", "other");
     await pod.release("busy-1");
@@ -468,6 +495,7 @@ describe("streamed runs", (): void => {
           new Promise<void>((resolve): void => {
             releases.push(resolve);
           }),
+        fillerLease(slot),
       );
     }
   });

@@ -14,6 +14,8 @@ import {
 } from "./ingress.ts";
 
 const MAX_INPROCESS_WORKERS = positiveIntegerEnv("MAX_INPROCESS_WORKERS", 8);
+// One account never holds the last slot, so it alone cannot make another account wait.
+const MAX_ACCOUNT_SLOTS = Math.max(1, MAX_INPROCESS_WORKERS - 1);
 const WORKER_SLOT_GRACE_MS = 5_000;
 const MAX_PENDING_WORKER_RUNS = 1000;
 export const WORKER_QUEUE_FULL = "In-process worker queue is full";
@@ -216,7 +218,10 @@ export function workerQueueFull(): boolean {
 }
 
 function enqueueWorker(entry: PendingWorkerRun, loadShed = true): void {
-  if (activeInProcessWorkers < MAX_INPROCESS_WORKERS) {
+  if (
+    activeInProcessWorkers < MAX_INPROCESS_WORKERS &&
+    (activeByAccount.get(entry[3]) ?? 0) < MAX_ACCOUNT_SLOTS
+  ) {
     entry[1]();
 
     return;
@@ -235,7 +240,9 @@ function enqueueWorker(entry: PendingWorkerRun, loadShed = true): void {
 }
 
 function startNextWorker(): void {
-  const [next] = pendingWorkerRuns.splice(fairestPendingRun(), 1);
+  const place = fairestPendingRun();
+  if (place < 0) return;
+  const [next] = pendingWorkerRuns.splice(place, 1);
   if (pendingWorkerRuns.length === 0 && queuedLeaseTimer) {
     clearInterval(queuedLeaseTimer);
     queuedLeaseTimer = undefined;
@@ -243,11 +250,11 @@ function startNextWorker(): void {
   next?.[1]();
 }
 
-// The longest-waiting run of the account with the fewest slots, so no account fills the pod while
-// another waits, and one alone still gets every slot in arrival order.
+// The longest-waiting run of the account with the fewest slots, or -1 when no waiting account may
+// take one more.
 function fairestPendingRun(): number {
-  let fairest = 0;
-  let fewest = Number.POSITIVE_INFINITY;
+  let fairest = -1;
+  let fewest = MAX_ACCOUNT_SLOTS;
   for (const [index, [, , , account]] of pendingWorkerRuns.entries()) {
     const active = activeByAccount.get(account) ?? 0;
     if (active >= fewest) continue;

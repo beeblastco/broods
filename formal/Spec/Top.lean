@@ -132,8 +132,8 @@ theorem noStarvation {L : Workers.Limits} (hSlots : 0 < L.maxSlots) (r : Workers
 
 /-- **Fair slots.** A freed slot never goes to a run whose account holds more slots than the account
 of another waiting run, so one account cannot keep every slot while others wait. -/
-theorem fairSlots {s : Workers.State} {x n : Workers.RunId} {slot : Nat}
-    (he : Workers.Effect.started n slot ∈ (Workers.release s x).2) :
+theorem fairSlots {L : Workers.Limits} {s : Workers.State} {x n : Workers.RunId} {slot : Nat}
+    (he : Workers.Effect.started n slot ∈ (Workers.release L s x).2) :
     ∀ w ∈ s.pending,
       (s.free x).slotsHeld n.account ≤ (s.free x).slotsHeld w.account :=
   Workers.freed_slot_goes_to_fewest he
