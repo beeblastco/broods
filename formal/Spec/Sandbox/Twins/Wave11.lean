@@ -395,7 +395,7 @@ private def release (call : Json) : Prog Json := do
 private def snapshotTimeoutSeconds : Nat := 300
 
 /-- `snapshot`'s capture: the image is taken, and deleted when it does not become ready. -/
-private def capture (sandbox name : Json) : Prog Unit := do
+private def capture (name : Json) : Prog Unit := do
   let image ← Prog.effect "sandbox.captureImage" [Json.mkObj [("name", name)]]
   let read ← Prog.attempt "client.images .get"
     [field image "id",
@@ -427,7 +427,7 @@ private def snapshot (call : Json) : Prog Json := do
     (do
       let _ ← Prog.effect "daytonaSessions"
         [sandbox, jsStr (Wavesandbox4a.rootInCallback cfg), mountRoot])
-    (capture sandbox name)
+    (capture name)
     (fun imageId => do
       let _ ← Prog.effect "client.images.delete" [imageId]) "capture"
   return Json.mkObj [("snapshotId", name)]
