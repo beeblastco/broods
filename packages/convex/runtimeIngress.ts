@@ -25,6 +25,7 @@ import {
   ingressModeValidator,
   ingressStatusValidator,
   publicDeploymentIngressValidator,
+  runtimeAsyncAgentResultsFields,
   runtimeHarnessSessionsFields,
   systemModelMessageValidator,
 } from "./schema";
@@ -656,13 +657,7 @@ export const getStatusWithResult = internalQuery({
         v.object({
           eventId: v.string(),
           conversationKey: v.string(),
-          status: v.union(
-            v.literal("processing"),
-            v.literal("awaiting_approval"),
-            v.literal("awaiting_input"),
-            v.literal("completed"),
-            v.literal("failed"),
-          ),
+          status: runtimeAsyncAgentResultsFields.status,
           response: v.optional(v.any()),
           approvals: v.optional(v.array(v.any())),
           questions: v.optional(v.array(v.any())),
