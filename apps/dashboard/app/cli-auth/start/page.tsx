@@ -59,7 +59,7 @@ export default async function CliAuthStartPage({
   }
   if (firstParam(params.callback) || firstParam(params.code)) {
     return (
-      <Failure description="This link is from an older broods CLI. Update it with npm i -g broods@latest, then run broods login again." />
+      <Failure description="This link is from an older broods CLI. Update broods, then run broods login again." />
     );
   }
   if (!codeChallenge) {
@@ -133,9 +133,8 @@ export default async function CliAuthStartPage({
           ]}
         />
         <p className="text-sm font-medium text-balance text-foreground">
-          Approve only if you ran{" "}
-          <span className="whitespace-nowrap">broods login</span> yourself.
-          Whoever sent you this link gets your access.
+          Approve only if you started this yourself. Whoever sent you this link
+          gets your access.
         </p>
         <div className="flex justify-center gap-2">
           <Button type="submit" className="cursor-pointer">

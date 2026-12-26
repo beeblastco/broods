@@ -118,7 +118,7 @@ Authenticates through the dashboard in your browser and stores the token in `~/.
 broods login [--region <region>]
 ```
 
-It prints a link and a short code, then waits. Open the link on any device, type the code from your terminal on the page, and approve: the terminal logs in by itself. Never type a code that someone sent you. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
+It prints a link and a short code, then waits. Open the link on any device, type the code from your terminal on the page, and approve: the terminal logs in by itself. Never type a code from a login you did not start. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
 
 The hand-off uses PKCE, so only the CLI that started the login can collect it. Any org member can log in; the token is re-checked against their membership and role on every request. Owners and admins get every command. Another member gets only what their role allows (see [Security](../guides/security.md)). Remove the user and it stops working.
 
