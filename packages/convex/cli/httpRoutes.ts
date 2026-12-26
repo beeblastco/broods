@@ -143,27 +143,18 @@ type PreparedExternal = {
         filesStorageId: Id<"_storage">;
       }
   >;
-  hooks: Array<{ name: string; upload: RequiredAccountHookUpload }>;
+  hooks: RequiredAccountHookUpload[];
   mcp: Array<{ name: string; input: McpInput }>;
 };
+
+// Hook name to the row this stage alone recorded.
+type OwnedHooks = ReadonlyMap<string, string>;
 
 // owned: names only this stage records, to the row it recorded; the only rows a prune removes.
 type ExternalOwnership = {
   foreign: ForeignExternalResources;
   owned: Record<ExternalResourceKind, ReadonlyMap<string, string>>;
 };
-
-export function assertNotForeign(
-  foreign: ForeignExternalResources,
-  kind: "skill" | "hook",
-  name: string,
-): void {
-  if (!foreign.has(`${kind}:${name}`)) return;
-  throw new ClientError(
-    `${kind}:${name} is managed by another stage of this account and cannot be changed from this one`,
-    "conflict",
-  );
-}
 
 export async function handleEnvListRoute(
   ctx: ActionCtx,
@@ -484,6 +475,67 @@ export function stageCronByName<T extends { name: string; agentId: string }>(
   );
 }
 
+// Refuses a name another stage manages, or one the account holds that this stage did not deploy.
+// Returns the hook rows this stage deployed: the only ones a fenced deploy may update.
+async function assertExternalNamesAllowed(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  route: Extract<RouteParts, { kind: "manifest" }>,
+  manifest: CliManifest,
+): Promise<OwnedHooks> {
+  const declared = (kind: "skill" | "hook"): string[] => [
+    ...new Set(
+      manifest.resources
+        .filter((entry) => entry.kind === kind)
+        .map((entry) => resourceName(entry.name)),
+    ),
+  ];
+  const skills = declared("skill");
+  const hooks = declared("hook");
+  if (skills.length === 0 && hooks.length === 0) return new Map();
+  const { foreign, owned } = await externalOwnership(ctx, accountId, route);
+  const managed = [
+    ...skills.map((name) => `skill:${name}`),
+    ...hooks.map((name) => `hook:${name}`),
+  ].filter((key) => foreign.has(key));
+  if (managed.length > 0)
+    throw new ClientError(
+      `Managed by another stage of this account: ${managed.join(", ")}. A project key or an Apply cannot change these names from this stage, even if it deployed them too. Rename them in this stage's code, or have an org owner or admin deploy it with \`broods login\``,
+      "conflict",
+    );
+  const unowned = skills.filter((name) => !owned.skill.has(name));
+  const [rows, stored] = await Promise.all([
+    hooks.length > 0
+      ? ctx.runQuery(internal.account.hooks.list, { accountId: accountId })
+      : [],
+    unowned.length > 0
+      ? ctx.runAction(internal.aws.skills.existing, {
+          accountId: accountId,
+          names: unowned,
+        })
+      : [],
+  ]);
+  // By row id: a hook made again under a recorded name is not the one this stage deployed.
+  const otherHooks = hooks.filter((name) => {
+    const named = rows.filter((row) => row.name === name);
+
+    return (
+      named.length > 0 && !named.some((row) => row._id === owned.hook.get(name))
+    );
+  });
+  const taken = [
+    ...stored.map((name) => `skill:${name}`),
+    ...otherHooks.map((name) => `hook:${name}`),
+  ];
+  if (taken.length > 0)
+    throw new ClientError(
+      `Already in this account and not deployed by this stage: ${taken.join(", ")}. A project key or an Apply cannot replace these. Rename them in this stage's code, or have an org owner or admin run \`broods login\` and deploy this stage once to take them over`,
+      "conflict",
+    );
+
+  return owned.hook;
+}
+
 function asOptionalRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 
@@ -727,17 +779,12 @@ async function handleManifestSync(
   const originalManifest = manifest as CliManifest;
   const skills = parseSkills(originalManifest);
   // The account key and a login token may move an account-wide name between stages
-  // (dev, then deploy); only a stage-scoped project key is fenced.
+  // (dev, then deploy); only a project key and an apply ticket are fenced.
   const fenced = "deployKeyId" in auth || "applyAuthId" in auth;
-  const foreign =
-    fenced &&
-    originalManifest.resources.some((entry) =>
-      isExternalResourceKind(entry.kind),
-    )
-      ? (await externalOwnership(ctx, accountId, route)).foreign
-      : new Set<string>();
-  // Before the held check, so a fenced key learns nothing of another stage's skill files.
-  for (const skill of skills) assertNotForeign(foreign, "skill", skill.name);
+  // Before the held check, so a fenced key learns only that a name is taken, nothing of its files.
+  const ownedHooks = fenced
+    ? await assertExternalNamesAllowed(ctx, accountId, route, originalManifest)
+    : undefined;
   const held = skills.filter((skill) => "held" in skill);
   const refuseUnheld = async (): Promise<Response | null> => {
     const stale =
@@ -821,27 +868,42 @@ async function handleManifestSync(
     const external = await prepareExternalResources(
       ctx,
       originalManifest,
-      foreign,
       skills,
       claimed,
     );
     await validateManifest(ctx, scope, originalManifest);
-    const externalIds = await syncExternalResources(
-      ctx,
-      accountId,
-      scope,
-      external,
-    );
-    const recordExternal = (pruneRecords: boolean): Promise<null> =>
+    const externalIds: ExternalIds = { skills: {}, hooks: {}, mcp: {} };
+    const recordExternal = (
+      pruneRecords: boolean,
+      resources = originalManifest.resources,
+    ): Promise<null> =>
       ctx.runMutation(internal.cli.sync.recordExternalResourcesBySecretHash, {
         secretHash: secretHash,
         project: route.project,
         stage: route.stage,
-        resources: originalManifest.resources as never,
+        resources: resources as never,
         ids: externalIds,
         prune: pruneRecords,
         pruneOnly: pruneOnly,
       });
+    try {
+      await syncExternalResources(
+        ctx,
+        accountId,
+        scope,
+        external,
+        externalIds,
+        ownedHooks,
+      );
+    } catch (error) {
+      // Or the fence refuses the retry. An unfenced deploy may have reached another stage's names.
+      const written = writtenResources(originalManifest.resources, externalIds);
+      if (fenced && written.length > 0)
+        await recordExternal(false, written).catch((cause: unknown): void =>
+          console.error("written resources not recorded", cause),
+        );
+      throw error;
+    }
     await recordExternal(false);
     const syncManifest = rewriteExternalResourceRefs(
       originalManifest,
@@ -983,10 +1045,9 @@ async function handleManifestSync(
 }
 
 function manifestMatchesRoute(
-  manifest: unknown,
+  manifest: object,
   route: Extract<RouteParts, { kind: "manifest" }>,
 ): boolean {
-  if (!manifest || typeof manifest !== "object") return false;
   const candidate = manifest as { project?: unknown; stage?: unknown };
 
   return candidate.project === route.project && candidate.stage === route.stage;
@@ -1068,14 +1129,11 @@ function rewriteExternalConfigRefs(
   ids: ExternalIds,
 ): Record<string, unknown> {
   const result = { ...config };
-  if (
-    asOptionalRecord(result.skills) &&
-    Array.isArray(asOptionalRecord(result.skills)?.allowed)
-  ) {
-    const skills = asOptionalRecord(result.skills)!;
+  const skills = asOptionalRecord(result.skills);
+  if (skills && Array.isArray(skills.allowed)) {
     result.skills = {
       ...skills,
-      allowed: (skills.allowed as unknown[]).map((entry) =>
+      allowed: skills.allowed.map((entry) =>
         typeof entry === "string" && ids.skills[entry]
           ? ids.skills[entry]
           : entry,
@@ -1086,16 +1144,13 @@ function rewriteExternalConfigRefs(
   if (mcp) {
     result.mcp = remapKeys(mcp, ids.mcp);
   }
-  if (
-    asOptionalRecord(result.hooks) &&
-    Array.isArray(asOptionalRecord(result.hooks)?.code)
-  ) {
-    const hooks = asOptionalRecord(result.hooks)!;
+  const hooks = asOptionalRecord(result.hooks);
+  if (hooks && Array.isArray(hooks.code)) {
     result.hooks = {
       ...hooks,
-      code: (hooks.code as unknown[]).map((entry) => {
-        if (!asOptionalRecord(entry)) return entry;
-        const hook = asOptionalRecord(entry)!;
+      code: hooks.code.map((entry) => {
+        const hook = asOptionalRecord(entry);
+        if (!hook) return entry;
         const hookId =
           typeof hook.hookId === "string" && ids.hooks[hook.hookId]
             ? ids.hooks[hook.hookId]
@@ -1255,33 +1310,46 @@ async function upsertDeclaredCron(
   return created.cronId;
 }
 
+// Fills `ids` as it writes, so a failure part way still tells what was written.
 async function syncExternalResources(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   scope: ProjectStageScope,
   external: PreparedExternal,
-): Promise<ExternalIds> {
-  const skills = await syncSkillResources(ctx, accountId, external.skills);
-  const hooks = await syncHookResources(ctx, accountId, external.hooks);
-  const mcp = await syncMcpResources(ctx, accountId, scope, external.mcp);
-
-  return { skills: skills, hooks: hooks, mcp: mcp };
+  ids: ExternalIds,
+  ownedHooks: OwnedHooks | undefined,
+): Promise<void> {
+  await syncSkillResources(ctx, accountId, external.skills, ids.skills);
+  await syncHookResources(
+    ctx,
+    accountId,
+    external.hooks,
+    ids.hooks,
+    ownedHooks,
+  );
+  await syncMcpResources(ctx, accountId, scope, external.mcp, ids.mcp);
 }
 
 async function syncHookResources(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   desired: PreparedExternal["hooks"],
-): Promise<Record<string, string>> {
-  if (desired.length === 0) return {};
+  ids: Record<string, string>,
+  owned: OwnedHooks | undefined,
+): Promise<void> {
+  if (desired.length === 0) return;
   const existingHooks = await ctx.runQuery(internal.account.hooks.list, {
     accountId: accountId,
   });
-  const existing = new Map(existingHooks.map((hook) => [hook.name, hook]));
-  const ids: Record<string, string> = {};
+  // Fenced, a hook made since the check is not in here, and the create below refuses its name.
+  const existing = new Map(
+    existingHooks
+      .filter((hook) => !owned || owned.get(hook.name) === hook._id)
+      .map((hook) => [hook.name, hook]),
+  );
 
-  for (const { name, upload } of desired) {
-    const current = existing.get(name);
+  for (const upload of desired) {
+    const current = existing.get(upload.name);
     const bundleStorageKey =
       current?.sha256 === upload.sha256
         ? current.bundleStorageKey
@@ -1290,43 +1358,42 @@ async function syncHookResources(
             sha256: upload.sha256,
             bundle: upload.bundle,
           });
+    const fields = {
+      accountId: accountId,
+      name: upload.name,
+      ...(upload.description !== undefined
+        ? { description: upload.description }
+        : {}),
+      events: upload.events,
+      bundleStorageKey: bundleStorageKey,
+      sha256: upload.sha256,
+    };
     if (current) {
       await ctx.runMutation(internal.account.hooks.update, {
-        accountId: accountId,
+        ...fields,
         hookId: current._id,
-        name: upload.name,
-        ...(upload.description !== undefined
-          ? { description: upload.description }
-          : {}),
-        events: upload.events,
-        bundleStorageKey: bundleStorageKey,
-        sha256: upload.sha256,
       });
-      ids[name] = current._id;
+      ids[upload.name] = current._id;
     } else {
-      const hookId = await ctx.runMutation(internal.account.hooks.create, {
-        accountId: accountId,
-        name: upload.name,
-        ...(upload.description !== undefined
-          ? { description: upload.description }
-          : {}),
-        events: upload.events,
-        bundleStorageKey: bundleStorageKey,
-        sha256: upload.sha256,
+      ids[upload.name] = await ctx.runMutation(internal.account.hooks.create, {
+        ...fields,
+        nameMustBeFree: owned !== undefined,
       });
-      ids[name] = hookId;
     }
   }
-
-  return ids;
 }
 
 function parseSkills(manifest: CliManifest): PreparedExternal["skills"] {
   const blobs = new Set<string>();
+  const names = new Set<string>();
 
   return manifest.resources
     .filter((entry) => entry.kind === "skill")
     .map((resource): PreparedExternal["skills"][number] => {
+      if (names.has(resource.name)) {
+        throw new ClientError(`skill:${resource.name} is declared twice`);
+      }
+      names.add(resource.name);
       const config = asRecord(resource.config, `skill:${resource.name}`);
       const files = config.files;
       if (!Array.isArray(files))
@@ -1372,7 +1439,6 @@ function parseSkills(manifest: CliManifest): PreparedExternal["skills"] {
 async function prepareExternalResources(
   ctx: ActionCtx,
   manifest: CliManifest,
-  foreign: ForeignExternalResources,
   skills: PreparedExternal["skills"],
   claimed: Array<Id<"_storage">>,
 ): Promise<PreparedExternal> {
@@ -1394,7 +1460,6 @@ async function prepareExternalResources(
   for (const resource of manifest.resources.filter(
     (entry) => entry.kind === "hook",
   )) {
-    assertNotForeign(foreign, "hook", resource.name);
     const config = asRecord(resource.config, `hook:${resource.name}`);
     const events = config.events;
     if (!Array.isArray(events))
@@ -1416,7 +1481,7 @@ async function prepareExternalResources(
       },
       { requireBundle: true },
     );
-    hooks.push({ name: resource.name, upload: upload });
+    hooks.push(upload);
   }
   const mcp: PreparedExternal["mcp"] = [];
   for (const resource of manifest.resources.filter(
@@ -1449,8 +1514,9 @@ async function syncMcpResources(
   accountId: Id<"accounts">,
   scope: ProjectStageScope,
   desired: PreparedExternal["mcp"],
-): Promise<Record<string, string>> {
-  if (desired.length === 0) return {};
+  ids: Record<string, string>,
+): Promise<void> {
+  if (desired.length === 0) return;
   const existingServers = await ctx.runQuery(
     internal.account.mcp.listForStage,
     {
@@ -1460,7 +1526,6 @@ async function syncMcpResources(
   const existing = new Map(
     existingServers.map((server) => [server.name, server]),
   );
-  const ids: Record<string, string> = {};
 
   for (const { name, input } of desired) {
     const current = existing.get(name);
@@ -1521,8 +1586,6 @@ async function syncMcpResources(
       ids[name] = serverId;
     }
   }
-
-  return ids;
 }
 
 async function syncSkillNodeFiles(
@@ -1532,27 +1595,32 @@ async function syncSkillNodeFiles(
     skills: PreparedExternal["skills"];
   },
 ): Promise<void> {
-  for (const skill of options.skills) {
-    if ("held" in skill) continue;
-    if (
-      !("filesStorageId" in skill) &&
-      !(await ctx.runQuery(internal.cli.sync.staleSkillNode, {
-        accountId: options.accountId,
-        project: options.project,
-        stage: options.stage,
-        name: skill.name,
-        // Of the bytes sent: nothing checks the sha256 an inline file declares.
-        files: await Promise.all(
-          skill.files.map(async (entry) => {
-            const { path, bytes } = skillNodeFile(entry, skill.name);
-            const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const sent = options.skills.filter((skill) => !("held" in skill));
+  const stale = await Promise.all(
+    sent.map(
+      async (skill): Promise<boolean> =>
+        "filesStorageId" in skill ||
+        (await ctx.runQuery(internal.cli.sync.staleSkillNode, {
+          accountId: options.accountId,
+          project: options.project,
+          stage: options.stage,
+          name: skill.name,
+          // Of the bytes sent: nothing checks the sha256 an inline file declares.
+          files: await Promise.all(
+            skill.files.map(async (entry) => {
+              const { path, bytes } = skillNodeFile(entry, skill.name);
+              const digest = await crypto.subtle.digest("SHA-256", bytes);
 
-            return { path: path, sha256: hexFromBytes(new Uint8Array(digest)) };
-          }),
-        ),
-      }))
-    )
-      continue;
+              return {
+                path: path,
+                sha256: hexFromBytes(new Uint8Array(digest)),
+              };
+            }),
+          ),
+        })),
+    ),
+  );
+  for (const skill of sent.filter((_skill, index) => stale[index])) {
     const storedFiles =
       "filesStorageId" in skill
         ? await ctx.runAction(internal.aws.skills.storeUploadedFiles, {
@@ -1594,25 +1662,46 @@ async function syncSkillResources(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   desired: PreparedExternal["skills"],
-): Promise<Record<string, string>> {
-  const ids: Record<string, string> = {};
+  ids: Record<string, string>,
+): Promise<void> {
   for (const skill of desired) {
-    if ("held" in skill) {
-      ids[skill.name] = `${accountId}/${skill.name}`;
-      continue;
-    }
-    const created = await ctx.runAction(internal.aws.skills.createSkill, {
-      accountId: accountId,
-      expectedName: skill.name,
-      input: { source: "files", files: skill.files },
-      ...("filesStorageId" in skill
-        ? { filesStorageId: skill.filesStorageId }
-        : {}),
-    });
-    ids[skill.name] = created.path;
+    if ("held" in skill) ids[skill.name] = `${accountId}/${skill.name}`;
   }
-
-  return ids;
+  // Inline skills fit one action's arguments; an upload of up to 30 MiB gets an action of its own.
+  const inline = desired.filter(
+    (skill) => !("held" in skill) && !("filesStorageId" in skill),
+  );
+  const batches = [
+    ...(inline.length > 0 ? [inline] : []),
+    ...desired
+      .filter((skill) => "filesStorageId" in skill)
+      .map((skill) => [skill]),
+  ];
+  for (const batch of batches) {
+    try {
+      const created = await ctx.runAction(internal.aws.skills.createSkill, {
+        accountId: accountId,
+        skills: batch.map((skill) => ({
+          expectedName: skill.name,
+          input: { source: "files", files: skill.files },
+          ...("filesStorageId" in skill
+            ? { filesStorageId: skill.filesStorageId }
+            : {}),
+        })),
+      });
+      for (const skill of created) ids[skill.name] = skill.path;
+    } catch (error) {
+      // One skill that failed leaves the rest of its batch written.
+      const written = await ctx
+        .runAction(internal.aws.skills.existing, {
+          accountId: accountId,
+          names: batch.map((skill) => skill.name),
+        })
+        .catch((): string[] => []);
+      for (const name of written) ids[name] = `${accountId}/${name}`;
+      throw error;
+    }
+  }
 }
 
 // Before the rows go: core loads the sandbox config by id and finds a workspace via its row.
@@ -1645,7 +1734,7 @@ async function validateManifest(
   const names = (kind: CliManifest["resources"][number]["kind"]): string[] =>
     manifest.resources
       .filter((entry) => entry.kind === kind)
-      .map((entry) => entry.name);
+      .map((entry) => resourceName(entry.name));
   await ctx.runQuery(internal.cli.sync.validateManifestForStage, {
     projectId: scope.projectId,
     stageId: scope.stageId,
@@ -1655,8 +1744,7 @@ async function validateManifest(
       mcp: placeholderIds(names("mcp")),
     }),
   });
-  const agentNames = names("agent").map((name) => resourceName(name));
-  for (const job of desiredCrons(manifest, placeholderIds(agentNames))) {
+  for (const job of desiredCrons(manifest, placeholderIds(names("agent")))) {
     assertCronContext(normalizeCreateCronInput(job));
   }
 }
@@ -1674,4 +1762,21 @@ async function recordStageSync(
     manifestHash: hash,
     sourceRevision: await storeStageSync(ctx, stageId, hash, source, "cli"),
   };
+}
+
+function writtenResources(
+  resources: CliManifest["resources"],
+  ids: ExternalIds,
+): CliManifest["resources"] {
+  const written: Record<ExternalResourceKind, Record<string, string>> = {
+    skill: ids.skills,
+    hook: ids.hooks,
+    mcp: ids.mcp,
+  };
+
+  return resources.filter(
+    ({ kind, name }) =>
+      isExternalResourceKind(kind) &&
+      written[kind][resourceName(name)] !== undefined,
+  );
 }

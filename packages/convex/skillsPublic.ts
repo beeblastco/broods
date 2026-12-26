@@ -32,11 +32,6 @@ export const createFromGithub = action({
   ): Promise<{ name: string; path: string; description: string }> => {
     const { bearerToken, githubUrl } = args;
 
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
-
     const account = await requireAccountForToken(ctx, bearerToken);
     const files = await fetchGitHubSkillFiles(githubUrl);
     const skill = await createOrReplaceSkill(account._id, files);
@@ -66,11 +61,6 @@ export const createFromJson = action({
     args,
   ): Promise<{ name: string; path: string; description: string }> => {
     const { bearerToken, name, description, content } = args;
-
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
 
     const account = await requireAccountForToken(ctx, bearerToken);
     const skill = await createOrReplaceSkill(
@@ -108,11 +98,6 @@ export const publishSkill = action({
     sizeBytes: number;
   }> => {
     const { projectId, nodeId, bearerToken } = args;
-
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
 
     const account = await requireAccountForToken(ctx, bearerToken);
 
@@ -173,6 +158,10 @@ async function requireAccountForToken(
   ctx: ActionCtx,
   bearerToken: string,
 ): Promise<Doc<"accounts">> {
+  const user = await authKit.getAuthUser(ctx);
+  if (!user) {
+    throw new Error("User not found or not authenticated");
+  }
   if (!bearerToken.startsWith(ACCOUNT_KEY_PREFIX)) {
     throw new Error("Invalid Bearer token.");
   }

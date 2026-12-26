@@ -117,22 +117,35 @@ export async function recordRuntimeAction(
   });
 }
 
+type AuditEvent = Doc<"sandboxAuditEvents">;
+
+type AuditHead = Pick<
+  AuditEvent,
+  "accountId" | "reservationKey" | "provider" | "action" | "result"
+>;
+
+type AuditTail = Pick<AuditEvent, "actorSource"> &
+  Partial<
+    Pick<
+      AuditEvent,
+      | "actorId"
+      | "actorEmail"
+      | "actorName"
+      | "traceId"
+      | "taskId"
+      | "errorMessage"
+      | "exitCode"
+      | "durationMs"
+      | "truncated"
+    >
+  >;
+
 function auditEventHeadFields(
-  args: Pick<
-    Doc<"sandboxAuditEvents">,
-    "accountId" | "reservationKey" | "provider" | "action" | "result"
-  > &
-    Partial<Pick<Doc<"sandboxAuditEvents">, "sandboxConfigId" | "status">>,
+  args: AuditHead & Partial<Pick<AuditEvent, "sandboxConfigId" | "status">>,
   instance: SandboxInstanceRow | null,
-): Partial<
-  Pick<
-    Doc<"sandboxAuditEvents">,
-    "projectId" | "stageId" | "sandboxConfigId" | "status"
-  >
-> &
-  Pick<
-    Doc<"sandboxAuditEvents">,
-    "accountId" | "reservationKey" | "provider" | "action" | "result"
+): AuditHead &
+  Partial<
+    Pick<AuditEvent, "projectId" | "stageId" | "sandboxConfigId" | "status">
   > {
   const sandboxConfigId = args.sandboxConfigId ?? instance?.sandboxConfigId;
   const status = args.status ?? instance?.status;
@@ -151,37 +164,9 @@ function auditEventHeadFields(
 }
 
 function auditEventTailFields(
-  args: Pick<Doc<"sandboxAuditEvents">, "actorSource"> &
-    Partial<
-      Pick<
-        Doc<"sandboxAuditEvents">,
-        | "actorId"
-        | "actorEmail"
-        | "actorName"
-        | "traceId"
-        | "taskId"
-        | "errorMessage"
-        | "exitCode"
-        | "durationMs"
-        | "truncated"
-      >
-    >,
+  args: AuditTail,
   instance: SandboxInstanceRow | null,
-): Pick<Doc<"sandboxAuditEvents">, "actorSource"> &
-  Partial<
-    Pick<
-      Doc<"sandboxAuditEvents">,
-      | "actorId"
-      | "actorEmail"
-      | "actorName"
-      | "traceId"
-      | "taskId"
-      | "errorMessage"
-      | "exitCode"
-      | "durationMs"
-      | "truncated"
-    >
-  > {
+): AuditTail {
   const traceId = args.traceId ?? instance?.lastUsedTraceId;
   const taskId = args.taskId ?? instance?.lastUsedTaskId;
 

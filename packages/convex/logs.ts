@@ -1,14 +1,17 @@
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internalQuery, query, type QueryCtx } from "./_generated/server";
-import { activeDeployment } from "./agent/deployments";
-import { authKit } from "./auth";
+import { requireAuthUser } from "./model/authUser";
 import { getCallerActiveOrgId, listProjects } from "./dashboardReads";
 import { estimateModelTokenCost, priceLookupIds } from "./model/modelPricing";
 import { forecastAmount, monthPace } from "./model/monthForecast";
 import { getProjectStage } from "./model/ownership/stage";
 import { resolveProjectStage } from "./model/projectScope";
-import { projectEndpoints, type UsageEndpoint } from "./model/usageEndpoints";
+import {
+  activeDeployment,
+  projectEndpoints,
+  type UsageEndpoint,
+} from "./model/usageEndpoints";
 import { modelPricesFields } from "./schema";
 import { taskIdParts, type UsageGrain } from "./usage";
 
@@ -147,10 +150,7 @@ export const fetchModelRates = query({
   args: { models: v.array(modelRef) },
   returns: v.array(usageModelRates),
   handler: async (ctx, args) => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    await requireAuthUser(ctx);
 
     return await modelRates(ctx, args.models);
   },
@@ -164,10 +164,7 @@ export const fetchAgentNames = query({
   },
   returns: v.array(v.object({ agentId: v.string(), name: v.string() })),
   handler: async (ctx, { projectId, stageId }) => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     const stage = await getProjectStage(ctx, authUser.id, projectId, stageId);
     if (!stage) return [];
@@ -202,10 +199,7 @@ export const fetchAgentRuns = query({
     }),
   ),
   handler: async (ctx, { projectId, stageId, since }) => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     const stage = await getProjectStage(ctx, authUser.id, projectId, stageId);
     if (!stage) return [];
@@ -245,10 +239,7 @@ export const fetchProjectRuns = query({
     v.object({ projectId: v.id("projects"), hours: v.array(runHour) }),
   ),
   handler: async (ctx, { since }) => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     const projects = await listProjects(
       ctx,
@@ -280,10 +271,7 @@ export const fetchUsageStats = query({
   handler: async (ctx, args) => {
     const { projectId, stageId, range } = args;
 
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     return await usageForEndpoints(
       ctx,
@@ -327,10 +315,7 @@ export const fetchMonthCost = query({
   },
   returns: monthCost,
   handler: async (ctx, args) => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     return await monthCostForEndpoints(
       ctx,
@@ -445,10 +430,7 @@ export const fetchUsageTasks = query({
     truncated: v.boolean(),
   }),
   handler: async (ctx, args) => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     const endpoints = await projectEndpoints(
       ctx,

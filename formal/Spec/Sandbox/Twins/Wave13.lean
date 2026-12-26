@@ -813,14 +813,10 @@ private def acquire (call cfg request : Json) : M Acquired := do
   if truthy existing then
     let reconnected ← attemptM (do
       let target ← reconnect cfg existing
-      -- The save is not awaited, so the sizes are read while it is still running.
-      match ← liftP (Prog.all
-          [("saveSandboxInstance",
-            [provider, keyJson, existing, accountOf cfg,
-             field (field cfg "controlPlane") "releaseAfterIdleSeconds"]),
-           ("configuredSandboxSpecs", [cfg])]) with
-      | [_, .ok specs] => queueUpsertWith cfg keyJson existing (field request "metadata") specs []
-      | _ => unsupported "the sizes could not be read"
+      rawSpawn "saveSandboxInstance"
+        [provider, keyJson, existing, accountOf cfg,
+         field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
+      queueUpsert cfg keyJson existing (field request "metadata") []
       cacheTarget cfg key target.1 target.2
       return target)
     match reconnected with
@@ -1093,121 +1089,6 @@ def postReserved (call : Json) : Prog Json :=
 
 /-! ## Snapshots -/
 
-/-- `CAPTURE_PY` in `microvm-snapshot.ts`, with its two limits filled in. -/
-private def capturePython : String :=
-  r###"
-import json, os, shutil, sys, tarfile, tempfile, time, urllib.request, zipfile
-
-started = float(os.environ["BROODS_STARTED_AT"]) - float(os.environ["BROODS_START_SLACK"])
-skew = abs(time.time() - float(os.environ["BROODS_NOW"]))
-if skew > 300:
-    sys.exit("the VM clock is %ds off, so a snapshot could miss changed files" % skew)
-skipped = json.loads(os.environ["BROODS_SKIPPED"])
-top = os.environ["BROODS_ROOT"]
-limit = int(os.environ["BROODS_MAX_BYTES"])
-name = os.environ["BROODS_TAR_NAME"]
-
-
-def inside(path):
-    """Return the path as the VM sees it, from the capture root."""
-    rel = os.path.relpath(path, top)
-    return "/" if rel == "." else "/" + rel
-
-
-def is_skipped(path):
-    """Return whether the path sits under a root a snapshot never carries."""
-    rel = inside(path)
-    return any(rel == root or rel.startswith(root + "/") for root in skipped)
-
-
-def capture(work):
-    """Tar the changes, rebuild the image zip around them and upload it."""
-    tar_path = os.path.join(work, name)
-    root_dev = os.lstat(top).st_dev
-    files = 0
-    size = 0
-    with tarfile.open(tar_path, "w") as tar:
-        for here, dirs, names in os.walk(top, topdown=True):
-            dirs[:] = [d for d in dirs if not is_skipped(os.path.join(here, d))]
-            for entry in dirs + names:
-                path = os.path.join(here, entry)
-                try:
-                    st = os.lstat(path)
-                except FileNotFoundError:
-                    continue
-                if st.st_dev != root_dev:
-                    continue
-                if max(st.st_mtime, st.st_ctime) <= started:
-                    continue
-                tar.add(path, arcname=inside(path).lstrip("/"), recursive=False)
-                files += 1
-                size += st.st_size
-                if size > limit:
-                    sys.exit("the changes pass %d bytes, too large to snapshot" % limit)
-    source = os.path.join(work, "source.zip")
-    urllib.request.urlretrieve(os.environ["BROODS_SOURCE_URL"], source)
-    out = os.path.join(work, "out.zip")
-    with zipfile.ZipFile(source) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            data = zin.read(item.filename)
-            if item.filename == "Dockerfile":
-                data += ("\nADD %s /\n" % name).encode()
-            zout.writestr(item, data)
-        zout.write(tar_path, name, compress_type=zipfile.ZIP_STORED)
-    length = os.path.getsize(out)
-    if length > 5368709120:
-        sys.exit("the image zip is %d bytes, past the 5 GiB upload limit" % length)
-    with open(out, "rb") as body:
-        request = urllib.request.Request(
-            os.environ["BROODS_UPLOAD_URL"],
-            data=body,
-            method="PUT",
-            headers={"Content-Length": str(length)},
-        )
-        urllib.request.urlopen(request).close()
-    return {"files": files, "bytes": length}
-
-
-# Each capture works in its own directory, removed however the capture ends.
-work = tempfile.mkdtemp(prefix="broods-snapshot-")
-try:
-    print(json.dumps(capture(work)))
-finally:
-    shutil.rmtree(work, ignore_errors=True)
-"###
-
-/-- `String(ms / 1000)`: whole seconds, or the milliseconds as a decimal fraction. -/
-private def jsSeconds (ms : Int) : String :=
-  let whole := ms / 1000
-  let frac := (ms % 1000).toNat
-  if frac == 0 then toString whole
-  else
-    let digits := (toString frac).toList
-    let padded := List.replicate (3 - digits.length) '0' ++ digits
-    toString whole ++ "." ++ String.ofList (padded.reverse.dropWhile (· == '0')).reverse
-
-/-- `SKIPPED_ROOTS` in `microvm-snapshot.ts`. -/
-private def skippedRoots : List String :=
-  ["/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp", "/var/run", "/mnt", "/lost+found"]
-
-/-- `snapshotCapture`: the script a VM runs to capture its changes, and its environment. -/
-def snapshotCapture (call : Json) : Prog Json := do
-  let input := Twin.callArg call 0
-  let quoted ← Prog.effect "shellQuote" [toJson capturePython]
-  let now ← Prog.effect "Date.now"
-  let startedMs := intOf (field (field input "startedAt") "$date")
-  let id := field input "snapshotId"
-  let roots := skippedRoots.map toJson ++ [field input "workspaceRoot"]
-  return Json.mkObj
-    [("script", toJson s!"python3 -c {str quoted}"),
-     ("env", ordered
-       [("BROODS_ROOT", toJson "/"), ("BROODS_STARTED_AT", toJson (jsSeconds startedMs)),
-        ("BROODS_START_SLACK", toJson "60"), ("BROODS_NOW", toJson (jsSeconds (intOf now))),
-        ("BROODS_SKIPPED", toJson (Json.arr roots.toArray).compress),
-        ("BROODS_MAX_BYTES", toJson "4294967296"),
-        ("BROODS_TAR_NAME", toJson s!"broods-snapshot-{jsText id}.tar"),
-        ("BROODS_SOURCE_URL", field input "sourceUrl"), ("BROODS_UPLOAD_URL", field input "uploadUrl")])]
-
 private def snapshotStagingPrefix : String := "sandbox-snapshots/"
 private def snapshotArtifactPrefix : String := "microvm-images/broods-snapshots/"
 private def snapshotImagePrefix : String := "broods-snapshot-"
@@ -1394,7 +1275,6 @@ def twins : List Spec.Twin :=
    Twin.traced (microvm "jobLogs") jobLogs,
    Twin.traced (microvm "stopJob") stopJob,
    Twin.traced (microvm "postReserved") postReserved,
-   Twin.traced (microvm "snapshot") snapshot,
-   Twin.traced "apps/core/src/harness/sandbox/microvm-snapshot.ts#snapshotCapture" snapshotCapture]
+   Twin.traced (microvm "snapshot") snapshot]
 
 end Spec.Sandbox.Wave13

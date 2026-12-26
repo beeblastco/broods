@@ -312,7 +312,7 @@ private def acquire (cfg request : Json) : Prog Json := do
       catching
         (do
           let sandbox ← reconnect cfg externalId (← jobsDir cfg (str ns))
-          ignoring "saveSandboxInstance" [daytona, ns, externalId, account]
+          Prog.spawn "saveSandboxInstance" [daytona, ns, externalId, account]
           specsUpsert cfg request sandbox ns externalId
           pure (some sandbox))
         fun error => do
@@ -635,49 +635,13 @@ private def wdStopJob (call : Json) : Prog Json := do
   let stdout ← wdShell script
   Prog.effect "parseJobStatus" [field request "jobId", stdout]
 
-private def cfSource (name : String) : String :=
-  "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor." ++ name
-
-private def cfLabel : Json := jsStr "cloudflare sandbox bridge"
-
-/-- `CLOUDFLARE_INSTANCE_TYPES[size].name`. -/
-private def cfInstance : String → Option String
-  | "tiny" | "xsmall" => some "standard-1"
-  | "small" => some "standard-2"
-  | "medium" => some "standard-3"
-  | "large" => some "standard-4"
-  | _ => none
-
-/-- `#exec` for the warm-up command: reserved, 30 second timeout, 1 KiB of output. -/
-private def cfWarmExec (cfg id : Json) : Prog Unit := do
-  let connection ← Prog.effect "cloudflareConnection"
-  let env ← Prog.effect "mergeSandboxEnv" [field cfg "envVars"]
-  let lifecycle ← Prog.effect "resolveSandboxLifecycle" [field cfg "lifecycle"]
-  let size := match field cfg "size" with
-    | .str name => name
-    | _ => "xsmall"
-  let instanceName ← match cfInstance size with
-    | some name => pure name
-    | none => Prog.unsupported "an unknown size"
-  let _ ← Prog.effect "callPlatformWorker"
-    [connection, cfLabel, jsStr s!"/v1/sandboxes/{str id}/exec", jsStr "POST",
-     Json.mkObj
-       [("argv", .arr #[jsStr "true"]), ("env", env), ("timeoutMs", toJson (30000 : Nat)),
-        ("outputLimitBytes", toJson (1024 : Nat)),
-        ("idleTimeoutSeconds", field lifecycle "idleTimeoutSeconds"),
-        ("enableInternet", toJson (field (field cfg "network") "mode" == jsStr "allow-all")),
-        ("instance", jsStr instanceName)],
-     toJson (90000 : Nat)]
-  let text ← Prog.effect "response.text"
-  let _ ← Prog.effect "parseExecResponse" [text, cfLabel]
-
 private def source (name : String) : String :=
   "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor." ++ name
 
 private def wdSource (name : String) : String :=
   "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor." ++ name
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/sandbox/daytona-executor.ts#staticAwsKeys" staticAwsKeys,
    Twin.traced (source "run") run,

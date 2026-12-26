@@ -16,7 +16,15 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { stripVTControlCharacters } from "node:util";
-import { collectEnvRefNames, compileProject } from "../manifest.ts";
+import {
+  collectEnvRefNames,
+  compileProject,
+  outlineProject,
+  type CompiledProject,
+  type CompileOptions,
+  type ManifestOutline,
+  type ProjectOutline,
+} from "../manifest.ts";
 import type {
   CliManifest,
   CliPruneTarget,
@@ -1740,7 +1748,7 @@ async function deploy(args: string[]): Promise<void> {
 }
 
 async function deploys(args: string[]): Promise<void> {
-  const { manifest, config } = await compileProject({
+  const { manifest, config } = await outlineProject({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "deploy",
@@ -1868,7 +1876,7 @@ async function dev(args: string[]): Promise<void> {
     BROODS_RELOAD_ENV: "1",
   };
 
-  const { compiled, auth } = await loadDevTarget(args);
+  const { compiled, auth } = await loadDevTarget(args, outlineProject);
   printDevTarget(args, compiled, auth);
   await warnOnOutdatedCli();
 
@@ -2486,7 +2494,7 @@ async function syncDev(
   args: string[],
   showTarget: boolean,
 ): Promise<RemoteManifestResponse> {
-  const { compiled, auth } = await loadDevTarget(args);
+  const { compiled, auth } = await loadDevTarget(args, compileProject);
   if (showTarget) {
     printDevTarget(args, compiled, auth);
     await warnOnOutdatedCli();
@@ -2530,7 +2538,7 @@ async function syncDev(
 
 async function syncDevOnce(
   client: BroodsSyncClient,
-  compiled: Awaited<ReturnType<typeof compileProject>>,
+  compiled: CompiledProject,
   remote: RemoteManifestResponse | null,
 ): Promise<RemoteManifestResponse> {
   const { manifest, resourceAliases, channels } = compiled;
@@ -2618,7 +2626,7 @@ async function syncDevOnce(
 }
 
 function printChannelEndpoints(
-  channels: Awaited<ReturnType<typeof compileProject>>["channels"],
+  channels: CompiledProject["channels"],
   result: RemoteManifestResponse,
 ): void {
   const deployment = result.deployment;
@@ -2659,7 +2667,7 @@ interface EnvRef {
 // `BROODS_*` configure the CLI itself and never belong in a stage's variable store.
 async function inspectEnvRefs(
   client: BroodsSyncClient,
-  manifest: CliManifest,
+  manifest: ManifestOutline,
 ): Promise<EnvRef[]> {
   const names = collectEnvRefNames(manifest).filter(
     (name): boolean => !name.startsWith("BROODS_"),
@@ -2699,7 +2707,7 @@ async function askForUnresolvedEnv(refs: EnvRef[]): Promise<EnvRef[]> {
 
 async function pushLocalEnvVars(
   client: BroodsSyncClient,
-  manifest: CliManifest,
+  manifest: ManifestOutline,
   refs: EnvRef[],
 ): Promise<string[]> {
   const pushable = refs
@@ -2747,11 +2755,14 @@ function namesInState(refs: EnvRef[], state: EnvRefState): string[] {
     .map((ref): string => ref.name);
 }
 
-async function loadDevTarget(args: string[]): Promise<{
-  compiled: Awaited<ReturnType<typeof compileProject>>;
+async function loadDevTarget<Project extends ProjectOutline>(
+  args: string[],
+  load: (options: CompileOptions) => Promise<Project>,
+): Promise<{
+  compiled: Project;
   auth: Awaited<ReturnType<typeof requireAuth>>;
 }> {
-  const compiled = await compileProject({
+  const compiled = await load({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "dev",
@@ -2765,7 +2776,7 @@ async function loadDevTarget(args: string[]): Promise<{
 
 function printDevTarget(
   args: string[],
-  { manifest, config }: Awaited<ReturnType<typeof compileProject>>,
+  { manifest, config }: ProjectOutline,
   auth: Awaited<ReturnType<typeof requireAuth>>,
 ): void {
   const runtime = loadBroodsRuntimeConfig();
@@ -2823,7 +2834,7 @@ async function envCommand(args: string[]): Promise<void> {
     );
   }
 
-  const { manifest, config } = await compileProject({
+  const { manifest, config } = await outlineProject({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "dev",
@@ -2901,7 +2912,7 @@ async function addSandbox(args: string[]): Promise<void> {
 
 async function syncEnvFromLocal(
   client: BroodsSyncClient,
-  manifest: CliManifest,
+  manifest: ManifestOutline,
   target: string,
 ): Promise<void> {
   const refs = await inspectEnvRefs(client, manifest);
@@ -3663,10 +3674,10 @@ interface AgentWithId {
 }
 
 async function loadAgentsWithIds(args: string[]): Promise<{
-  manifest: CliManifest;
+  manifest: ManifestOutline;
   agents: AgentWithId[];
 }> {
-  const { manifest, config } = await compileProject({
+  const { manifest, config } = await outlineProject({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "dev",
@@ -3689,7 +3700,7 @@ async function loadAgentsWithIds(args: string[]): Promise<{
   return { manifest: manifest, agents: agents };
 }
 
-function unknownAgentError(name: string, manifest: CliManifest): Error {
+function unknownAgentError(name: string, manifest: ManifestOutline): Error {
   const names = manifest.resources
     .filter((resource): boolean => resource.kind === "agent")
     .map((resource): string => resource.name);
@@ -3812,7 +3823,7 @@ async function run(args: string[]): Promise<void> {
       "A prompt is required when output is redirected: broods run <agent> <prompt>. Run it in a terminal to chat without one.",
     );
   }
-  const { manifest, config } = await compileProject({
+  const { manifest, config } = await outlineProject({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "dev",

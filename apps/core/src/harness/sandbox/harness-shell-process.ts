@@ -157,7 +157,8 @@ export class HarnessShellProcess {
       `setsid bash -c "$(printf %s ${q(wrapperBase64)} | base64 -d)" < /dev/null > /dev/null 2>&1 &`,
       "__attempt=0",
       `while [ ! -s ${q(`${root}.pid`)} ] && [ "$__attempt" -lt 100 ]; do sleep 0.01; __attempt=$((__attempt + 1)); done`,
-      `[ -s ${q(`${root}.pid`)} ]`,
+      // The wrapper goes first, so a launch reported as failed can no longer start its command.
+      `[ -s ${q(`${root}.pid`)} ] || { { kill -KILL "$!" -"$!"; wait "$!"; } 2>/dev/null; rm -f ${q(root)}.*; exit 1; }`,
     ].join("\n");
     const result = await options.executor.exec(launch, {
       ...(options.env ? { env: options.env } : {}),

@@ -1152,9 +1152,12 @@ function CanvasFramesFixture({
       canWrite: true,
       expandedMemberId: expandedMemberId,
       lastDeployOf: (kind, name) =>
-        ["agent support", "agent coder", "mcp search"].includes(
-          `${kind} ${name}`,
-        )
+        [
+          "agent support",
+          "agent coder",
+          "agent reviewer",
+          "mcp search",
+        ].includes(`${kind} ${name}`)
           ? FRAME_DEPLOY
           : undefined,
       machineConnections: [

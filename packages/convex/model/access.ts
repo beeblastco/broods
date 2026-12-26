@@ -102,9 +102,7 @@ export function memberRolePrincipal(
       policy.document.rules.filter(
         (rule) =>
           rule.effect === "deny" ||
-          (!policy.projectId &&
-            !policy.stageId &&
-            (rule.conditions ?? []).length === 0) ||
+          orgWideUnconditional(policy, rule) ||
           (scope !== null &&
             scopeHolds(policy, scope) &&
             ruleApplies(rule, scope)),
@@ -319,6 +317,12 @@ function ruleVerdict(
   return verdict;
 }
 
+function orgWideUnconditional(policy: ScopedPolicy, rule: PolicyRule): boolean {
+  return (
+    !policy.projectId && !policy.stageId && (rule.conditions ?? []).length === 0
+  );
+}
+
 function allowCovers(
   policy: ScopedPolicy,
   rule: PolicyRule,
@@ -331,13 +335,7 @@ function allowCovers(
     ids.includes("*") ||
     (resource.id !== undefined && ids.includes(resource.id));
   if (!coversResource) return false;
-  if (scope === null) {
-    return (
-      !policy.projectId &&
-      !policy.stageId &&
-      (rule.conditions ?? []).length === 0
-    );
-  }
+  if (scope === null) return orgWideUnconditional(policy, rule);
 
   return scopeHolds(policy, scope) && ruleApplies(rule, scope);
 }

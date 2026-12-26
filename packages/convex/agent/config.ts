@@ -221,7 +221,10 @@ export const getById = query({
     if (!authUser) throw new Error("User not found or not authenticated");
 
     const config = await ctx.db.get(configId);
-    if (!config || !(await canAccessAgentConfig(ctx, authUser.id, config)))
+    if (
+      !config ||
+      !(await getProjectForRole(ctx, authUser.id, config.projectId))
+    )
       return null;
     const masked = maskRuntimeVariables(config);
     if (await getProjectForRole(ctx, authUser.id, config.projectId, "admin")) {
@@ -622,7 +625,7 @@ export const userTokenRequirement = query({
     }
 
     const config = await ctx.db.get(configId);
-    if (!config || !(await canAccessAgentConfig(ctx, user.id, config))) {
+    if (!config || !(await getProjectForRole(ctx, user.id, config.projectId))) {
       return null;
     }
     const agent = await linkedAgentRow(ctx, config);
@@ -707,14 +710,6 @@ async function bindStageEnvRefs(
     })),
   );
   await ctx.db.patch(configId, { runtimeVariables: runtimeVariables });
-}
-
-async function canAccessAgentConfig(
-  ctx: Parameters<typeof getProjectForRole>[0],
-  authId: string,
-  config: { projectId: Id<"projects"> },
-): Promise<boolean> {
-  return Boolean(await getProjectForRole(ctx, authId, config.projectId));
 }
 
 // Names only: reads one row per distinct name to learn it exists, never its value.

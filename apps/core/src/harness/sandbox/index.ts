@@ -1,3 +1,4 @@
+import { EXTERNAL_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { CloudflareSandboxExecutor } from "./cloudflare-executor.ts";
 import { DaytonaSandboxExecutor } from "./daytona-executor.ts";
 import { E2BSandboxExecutor } from "./e2b-executor.ts";
@@ -5,12 +6,16 @@ import { HttpSandboxExecutor } from "./http-executor.ts";
 import { WorkerSandboxExecutor } from "./worker-executor.ts";
 import { MachineSandboxExecutor } from "./machine-executor.ts";
 import { assertSandboxBudget } from "../plan-limits.ts";
+import { holdSandbox } from "./account-limit.ts";
 import { MicrovmSandboxExecutor } from "./microvm-executor.ts";
 import type {
   SandboxExecutor,
   SandboxExecutorConfig,
+  SandboxJobRead,
   SandboxProvider,
+  SandboxReservationRef,
 } from "./types.ts";
+import { sandboxReservationKey } from "./utils.ts";
 import { VercelSandboxExecutor } from "./vercel-executor.ts";
 import { WorkdirSandboxExecutor } from "./workdir-executor.ts";
 
@@ -31,53 +36,70 @@ const EXECUTORS: Record<SandboxProvider, SandboxExecutorFactory> = {
   worker: (config): SandboxExecutor => new WorkerSandboxExecutor(config),
 };
 
-// Budget checked per call: a run admitted just before it ran out cannot keep launching machines.
+// Checked per call: a run admitted just before its budget ran out cannot keep launching machines.
 export function createSandboxExecutor(
   config: SandboxExecutorConfig,
 ): SandboxExecutor {
   const executor = providerExecutor(config);
   const accountId = config.controlPlane?.accountId;
   if (!accountId || config.controlPlane?.ownCredentials) return executor;
-  executor.run = budgeted(accountId, executor.run.bind(executor));
+  executor.run = budgeted(accountId, config, executor.run.bind(executor));
   if (executor.runBackground) {
     executor.runBackground = budgeted(
       accountId,
+      config,
       executor.runBackground.bind(executor),
     );
   }
   if (executor.readJob) {
-    executor.readJob = budgeted(accountId, executor.readJob.bind(executor));
+    const readJob = executor.readJob.bind(executor);
+    // It never starts a machine, so it does not count against the account's sandbox limit.
+    executor.readJob = async (request): Promise<SandboxJobRead> => {
+      await assertSandboxBudget(accountId);
+
+      return readJob(request);
+    };
   }
   if (executor.resume) {
-    executor.resume = budgeted(accountId, executor.resume.bind(executor));
+    executor.resume = budgeted(
+      accountId,
+      config,
+      executor.resume.bind(executor),
+    );
   }
   if (executor.postReserved) {
     executor.postReserved = budgeted(
       accountId,
+      config,
       executor.postReserved.bind(executor),
     );
   }
   if (executor instanceof MicrovmSandboxExecutor) {
     executor.acquireHarnessReservation = budgeted(
       accountId,
+      config,
       executor.acquireHarnessReservation.bind(executor),
     );
     executor.resumeHarnessReservation = budgeted(
       accountId,
+      config,
       executor.resumeHarnessReservation.bind(executor),
     );
     executor.runHarnessCommand = budgeted(
       accountId,
+      config,
       executor.runHarnessCommand.bind(executor),
     );
   }
   if (executor instanceof WorkdirSandboxExecutor) {
     executor.acquireHarnessReservation = budgeted(
       accountId,
+      config,
       executor.acquireHarnessReservation.bind(executor),
     );
     executor.resumeHarnessReservation = budgeted(
       accountId,
+      config,
       executor.resumeHarnessReservation.bind(executor),
     );
   }
@@ -96,13 +118,22 @@ export function providerExecutor(
   return EXECUTORS[config.provider](config);
 }
 
-function budgeted<Request, Result>(
+function budgeted<Request extends SandboxReservationRef, Result>(
   accountId: string,
+  config: SandboxExecutorConfig,
   call: (request: Request) => Promise<Result>,
 ): (request: Request) => Promise<Result> {
   return async (request: Request): Promise<Result> => {
     await assertSandboxBudget(accountId);
-
-    return call(request);
+    if (EXTERNAL_SANDBOX_PROVIDERS.has(config.provider)) return call(request);
+    const end = await holdSandbox(
+      accountId,
+      config.persistent ? sandboxReservationKey(request, config) : undefined,
+    );
+    try {
+      return await call(request);
+    } finally {
+      end();
+    }
   };
 }

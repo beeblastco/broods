@@ -314,7 +314,7 @@ async function revealAsMembers(
 }
 
 // A member of the org, as an accepted invitation leaves one, with a custom role when given.
-function seedMember(
+export function seedMember(
   context: VerifyContext,
   dir: string,
   orgId: string,
@@ -386,7 +386,7 @@ function memberLogin(
 }
 
 // Appends one row and returns its id, found again by a field unique to this run.
-function importRow(
+export function importRow(
   context: VerifyContext,
   dir: string,
   table: string,
