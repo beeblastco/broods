@@ -5640,16 +5640,18 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
-          expectedName?: string;
-          filesStorageId?: Id<"_storage">;
-          input: any;
+          skills: Array<{
+            expectedName?: string;
+            filesStorageId?: Id<"_storage">;
+            input: any;
+          }>;
         },
-        {
+        Array<{
           description: string;
           files: Array<{ path: string; size?: number }>;
           name: string;
           path: string;
-        }
+        }>
       >;
       get: FunctionReference<
         "action",
