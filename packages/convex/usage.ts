@@ -11,10 +11,8 @@ const TASK_USAGE_PRUNE_BATCH_SIZE = 100;
 const TASK_USAGE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const AGENT_RUN_HOURS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
-export const USAGE_BIN_MS = 5 * 60 * 1000;
-
-export const USAGE_GRAIN_MS: Record<UsageGrain, number> = {
-  "5m": USAGE_BIN_MS,
+const USAGE_GRAIN_MS: Record<UsageGrain, number> = {
+  "5m": 5 * 60 * 1000,
   hour: 60 * 60 * 1000,
   day: 24 * 60 * 60 * 1000,
 };
@@ -130,7 +128,6 @@ export const recordTaskUsageBatch = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    if (args.items.length === 0) return null;
     await recordAccountTaskUsageItems(ctx, args.accountId, args.items);
 
     return null;
@@ -218,7 +215,6 @@ async function recordAccountTaskUsageItems(
   accountId: Id<"accounts">,
   items: readonly TaskUsageItem[],
 ): Promise<void> {
-  // Check duplicates in parallel; also deduplicate within the batch itself.
   const seen = new Set<string>();
   const uniqueItems: TaskUsageItem[] = [];
   for (const item of items) {
@@ -411,7 +407,7 @@ async function recordAccountTaskUsageItems(
   }
 }
 
-export async function foldRollupBucket(
+async function foldRollupBucket(
   ctx: MutationCtx,
   target: {
     accountId: Id<"accounts">;

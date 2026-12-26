@@ -32,11 +32,6 @@ def num? : Json → Option JsonNumber
   | .num number => some number
   | _ => none
 
-/-- The value when it is an array. -/
-def arr? : Json → Option (List Json)
-  | .arr items => some items.toList
-  | _ => none
-
 /-- The array's items, or nothing when it is not an array. -/
 def items : Json → List Json
   | .arr items => items.toList
@@ -149,14 +144,6 @@ def take (text : String) (count : Nat) : String :=
 def drop (text : String) (count : Nat) : String :=
   String.ofList (dropUnits text.toList count)
 
-/-- `text.slice(start, stop)` for non-negative bounds. -/
-def slice (text : String) (start stop : Nat) : String :=
-  take (drop text start) (stop - start)
-
-/-- `text.slice(-count)`. -/
-def takeLast (text : String) (count : Nat) : String :=
-  drop text (length text - count)
-
 /-- ECMAScript TrimString WhiteSpace and LineTerminator code points. -/
 def isSpace (c : Char) : Bool :=
   [9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197,
@@ -185,21 +172,6 @@ def endsWith (text suffix : String) : Bool :=
 /-- `text.includes(part)`. -/
 def includes (text part : String) : Bool :=
   (text.splitOn part).length > 1 || part.isEmpty
-
-/-- `text.indexOf(part)` counted in characters. -/
-def indexOf? (text part : String) : Option Nat :=
-  let rec go : List Char → Nat → Option Nat
-    | [], at_ => if part.isEmpty then some at_ else none
-    | c :: rest, at_ =>
-      if part.toList.isPrefixOf (c :: rest) then some at_ else go rest (at_ + 1)
-  go text.toList 0
-
-/-- `text.replaceAll(part, replacement)`. -/
-def replaceAll (text part replacement : String) : String :=
-  String.intercalate replacement (text.splitOn part)
-
-private def hexDigit (value : Nat) : Char :=
-  if value < 10 then Char.ofNat (48 + value) else Char.ofNat (87 + value)
 
 /-- `value` as lowercase hex, padded to `width` digits. -/
 def hexPad (width value : Nat) : String :=
@@ -262,27 +234,6 @@ def template (value : Json) : String :=
   match value with
   | .null => "undefined"
   | other => primitiveText other
-
-/-- `JSON.stringify(value)` up to `fuel` levels, with object keys in sorted order. -/
-def stringify : Nat → Json → String
-  | 0, _ => "null"
-  | _ + 1, .null => "null"
-  | _ + 1, .bool flag => if flag then "true" else "false"
-  | _ + 1, .num number => numText number
-  | _ + 1, .str text => quote text
-  | fuel + 1, .arr values =>
-    "[" ++ String.intercalate "," (values.toList.map (stringify fuel)) ++ "]"
-  | fuel + 1, .obj fields =>
-    "{" ++ String.intercalate ","
-      (fields.toList.map fun entry => quote entry.fst ++ ":" ++ stringify fuel entry.snd) ++ "}"
-
-/-- Whether an object anywhere in the value has at least two keys, so that their order is lost. -/
-def orderLost : Nat → Json → Bool
-  | 0, _ => true
-  | fuel + 1, .arr values => values.toList.any (orderLost fuel)
-  | fuel + 1, .obj fields =>
-    fields.toList.length > 1 || fields.toList.any fun entry => orderLost fuel entry.snd
-  | _ + 1, _ => false
 
 /-! SHA-256, for the functions whose results are content hashes. -/
 
