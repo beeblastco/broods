@@ -536,6 +536,34 @@ test("one disk the import cannot make does not stop the others, and is reported"
   ).toBe(false);
 });
 
+test("the import makes no disk for a workspace that went away after it was listed", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const other = await t.mutation(internal.workspace.configs.create, {
+    accountId: seeded.accountId,
+    name: "other",
+    config: {},
+  });
+  startCutover();
+  const first = fileSystem.before;
+  fileSystem.before = async (method, path): Promise<Response | undefined> => {
+    if (method === "PUT" && path.startsWith(`/v1/disks/${seeded.disk}?`))
+      await t.run((ctx) => ctx.db.delete(other));
+
+    return await first?.(method, path);
+  };
+
+  const run = await t.action(internal.workspace.legacyImport.start, {});
+
+  expect(run).toEqual({
+    done: 1,
+    failed: [{ name: other, reason: "Workspace not found" }],
+  });
+  expect(
+    fileSystem.disks.has(await workspaceNamespace(seeded.accountId, other)),
+  ).toBe(false);
+});
+
 test("the import gives each private folder's old files to its own disk alone, and lists those nobody owns", async () => {
   vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
   const t = convexTest(schema, modules);

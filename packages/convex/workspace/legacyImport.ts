@@ -301,11 +301,8 @@ async function createDisk(
   folder?: string,
 ): Promise<void> {
   const namespace = await workspaceNamespace(accountId, workspaceId);
-  const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
-    accountId: accountId,
-    workspaceId: workspaceId,
-  });
-  const config = workspace?.config as Partial<WorkspaceConfig> | undefined;
+  const workspace = await workspaceRow(ctx, accountId, workspaceId);
+  const config = workspace.config as Partial<WorkspaceConfig> | undefined;
   const disk = await fileSystemDisk(
     folder === undefined ? namespace : `${namespace}/${folder}`,
     undefined,
