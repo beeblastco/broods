@@ -242,6 +242,11 @@ function fakeStorage(): Storage {
       completeRun: async () => undefined,
       failRun: async () => undefined,
     },
+    dreams: {
+      begin: none,
+      finish: async () => undefined,
+      saveFiles: async () => undefined,
+    },
     machineConnections: {
       connected: async () => undefined,
       disconnected: async () => undefined,
