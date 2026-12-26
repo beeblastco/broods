@@ -115,6 +115,8 @@ sequenceDiagram
 
 ### Child budget
 
+An account runs at most `MAX_ACCOUNT_SUBAGENTS` (50) children at once, across all its parent runs. The next ones wait in order in `subagent-slots.ts`, after admission, so a parent has their task ids at once and can message or stop them. A waiting child renews its lease, its budget starts when it gets a slot, and a parent that stops waiting detaches it like any other child. A child holds a slot only while its turn runs: it gives it back when it answers, fails, asks its parent or runs past its budget. A parent never holds one, and a child cannot start children, so waiting cannot deadlock.
+
 Each child turn runs with `deadlineMs` 15 minutes out (`SUBAGENT_BUDGET_MS`) and no `canYield`: a child holds no worker slot, so instead of yielding, the loop's wind-down gives it one tools-off step `DEADLINE_WIND_DOWN_MS` before the end, and its instructions name the budget so it can pace itself. A timer aborts the turn `DEADLINE_WIND_DOWN_MS` past the budget, for a tool call that never reaches a step boundary. `stopChildren` aborts every child with the user-stop error, so nothing is injected for them. A parent pass that ends in a user stop calls it, and so does `waitForIdle` when a heartbeat's lease renewal answers `stopped`, since no step boundary runs while the parent waits. A message waiting for a stopped child's next turn is dropped.
 
 ## Context and reasoning

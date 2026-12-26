@@ -135,6 +135,7 @@ const removeSandboxInstanceMock = mock(
   ): Promise<void> => {},
 );
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: mock(async (): Promise<void> => {}),
   sandboxInstanceIsControllable: mock(async () => registryOwnsReservation),
   setSandboxInstanceStatus: mock(async () => {}),

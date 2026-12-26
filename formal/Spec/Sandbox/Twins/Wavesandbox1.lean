@@ -1413,17 +1413,34 @@ private def createSandboxExecutor (call : Json) : Prog Json := do
   | some methods =>
     for method in "run" :: methods do
       let bound ← Prog.effect s!"executor.{method}.bind" [executor]
-      let _ ← Prog.effect "budgeted" [accountId, bound]
+      let _ ← Prog.effect "budgeted" [accountId, config, bound]
     return executor
 
 /-- `budgeted`: hands back the wrapper; what it does is `budgeted/return`. -/
 private def budgeted (_call : Json) : Prog Json :=
   pure (Json.mkObj [("$fn", toJson "")])
 
-/-- The wrapper `budgeted` returns: checks the account's budget, then makes the call. -/
+/-- `EXTERNAL_PROVIDERS`: machines this deployment does not start. -/
+private def externalProviders : List String := ["custom", "machine", "worker"]
+
+/-- The wrapper `budgeted` returns: checks the account's budget, holds the sandbox against the
+account's limit while the call runs, then makes the call. -/
 private def budgetedCall (call : Json) : Prog Json := do
-  let _ ← Prog.effect "assertSandboxBudget" [Twin.moduleValue call "accountId"]
-  Prog.effect "call" [Twin.callArg call 0]
+  let accountId := Twin.moduleValue call "accountId"
+  let config := Twin.moduleValue call "config"
+  let request := Twin.callArg call 0
+  let _ ← Prog.effect "assertSandboxBudget" [accountId]
+  if externalProviders.contains (text (get config "provider")) then
+    return ← Prog.effect "call" [request]
+  let key ← if truthy (get config "persistent") then
+    Prog.effect "sandboxReservationKey" [request] else pure Twin.undefinedJson
+  let _ ← Prog.effect "holdSandbox" [accountId, key]
+  let result ← Prog.attempt "call" [request]
+  let _ ← Prog.effect "end"
+  match result with
+  | .ok value => return value
+  | .threw error _ => throw error
+  | .pending => Prog.unsupported "unfinished call"
 
 private def workdirConnection (call : Json) : Prog Json := do
   let options := get (Twin.callArg call 0) "options"

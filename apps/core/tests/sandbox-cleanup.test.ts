@@ -106,6 +106,7 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
   deleteSandboxInstance: deleteSandboxInstanceMock,
 }));
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: mock(async (): Promise<void> => {}),
   recordSandboxBurst: mock(async () => true),
   removeSandboxInstance: removeSandboxInstanceMock,

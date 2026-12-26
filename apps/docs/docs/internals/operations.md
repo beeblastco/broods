@@ -85,11 +85,15 @@ flowchart TB
 | Knob                                                     | Default | Effect                                                                              |
 | -------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
 | `MAX_INPROCESS_WORKERS`                                  | 8       | Runs in flight per pod, streamed runs too. The rest queue, with their lease renewed |
+| `MAX_ACCOUNT_SUBAGENTS`                                  | 50      | Subagents one account runs at once per pod. The rest wait their turn in order       |
+| `MAX_ACCOUNT_SANDBOXES`                                  | 200     | Sandboxes one account runs at once. One more is refused with an error that says so  |
 | `WORKER_TIMEOUT_BUDGET_MS`                               | 600000  | A run still going 5 s past this loses its slot and fails                            |
 | `MODEL_FIRST_CHUNK_TIMEOUT_MS`, `MODEL_CHUNK_TIMEOUT_MS` | 300000  | No text, reasoning, tool input or file from the model for this long fails the run   |
 | `REQUEST_TIMEOUT_BUDGET_MS`                              | 600000  | Work deadline of one request                                                        |
 | `SHUTDOWN_DEADLINE_MS`                                   | 25000   | Drain time on `SIGTERM` before live runs are failed                                 |
 | `SANDBOX_SWEEP_INTERVAL_SECONDS`                         | 3600    | How often core releases reserved sandboxes whose conversation never came back       |
+
+Both `MAX_ACCOUNT_*` ceilings are the same for every plan and keep one account from taking the whole deployment. They count per account, not per pod: size the pod for the accounts you expect to be busy together.
 
 Time inside a tool call does not count toward the chunk timeouts, except a tool the model provider runs itself (such as its web search).
 
