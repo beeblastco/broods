@@ -4,7 +4,7 @@ import workspaceCheckpointToolSet from "../src/harness/tools/workspace-checkpoin
 import {
   AUTOMATIC_CHECKPOINTS_KEPT,
   fileSystemDiskId,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import { takeTurnCheckpoints } from "../src/harness/workspace-checkpoints.ts";
 
 const seen: string[] = [];

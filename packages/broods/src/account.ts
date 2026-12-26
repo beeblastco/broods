@@ -39,7 +39,7 @@ import type {
   ConnectionStartResult,
   ConnectionType,
 } from "../../convex/model/connections.ts";
-import type { FileSystemDiskSummary } from "../../convex/model/file-system.ts";
+import type { FileSystemDiskSummary } from "../../convex/model/fileSystem.ts";
 
 export { BroodsApiError };
 

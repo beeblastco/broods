@@ -13,7 +13,7 @@ import { editScript } from "../../../apps/core/src/harness/tools/edit.tool.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import type { AsyncStatus } from "../../../packages/broods/src/types.ts";
 import { signUserToken } from "../../../packages/broods/src/user-token.ts";
-import { FileSystemDisk } from "../../../packages/convex/model/file-system.ts";
+import { FileSystemDisk } from "../../../packages/convex/model/fileSystem.ts";
 import { WORKSPACE_SANDBOX_HINT } from "../../../packages/convex/model/sandboxProviders.ts";
 import { USER_TOKEN_HEADER } from "../../../packages/convex/model/userToken.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";

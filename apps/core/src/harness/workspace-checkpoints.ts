@@ -7,7 +7,7 @@ import type { ResolvedWorkspace } from "../shared/workspaces.ts";
 import {
   isolatedFolder,
   type FileSystemDisk,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import { workspaceDisk } from "./sandbox/file-system-mount.ts";
 
 // The file server's snapshot names; the API refuses any other.

@@ -22,7 +22,7 @@ import {
   type FileSystemLimits,
   type FileSystemFile,
   type FileSystemPlainStore,
-} from "./file-system";
+} from "./fileSystem";
 import {
   DOWNLOAD_ROUTE_PREFIX,
   MAX_WORKSPACE_FILE_BYTES,

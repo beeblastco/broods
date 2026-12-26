@@ -6,7 +6,7 @@ import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import {
   fileSystemDisk,
   type FileSystemDiskSummary,
-} from "../../model/file-system";
+} from "../../model/fileSystem";
 import { reservedBy } from "../../model/cliSyncResources";
 import { ClientError } from "../../model/clientError";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";

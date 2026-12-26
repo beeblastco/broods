@@ -10,7 +10,7 @@ import {
   type MutationCtx,
 } from "../_generated/server";
 import { ClientError } from "../model/clientError";
-import { fileSystemDisk } from "../model/file-system";
+import { fileSystemDisk } from "../model/fileSystem";
 
 const REVOKE_ATTEMPTS = 8;
 const REVOKE_FIRST_RETRY_MS = 5_000;

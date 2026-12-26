@@ -6,7 +6,7 @@ import {
   FileSystemFileTooLargeError,
   WORKSPACE_UNREACHABLE,
   type FileSystemWriteOptions,
-} from "../../../packages/convex/model/file-system.ts";
+} from "../../../packages/convex/model/fileSystem.ts";
 import { ClientError } from "../../../packages/convex/model/clientError.ts";
 import { bearerMatches } from "../../cloudflare-sandbox/src/bearer.ts";
 import type { SandboxExecAnswer } from "../../core/src/shared/domain/sandbox-config.ts";

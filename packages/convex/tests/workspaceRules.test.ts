@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { fileSystemDiskId } from "../model/file-system";
+import { fileSystemDiskId } from "../model/fileSystem";
 import { sandboxHoldsWorkspace } from "../model/sandboxProviders";
 import { convexTest } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";

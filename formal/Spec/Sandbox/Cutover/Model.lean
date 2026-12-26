@@ -3,7 +3,7 @@ import Spec.Statements
 /-!
 The switch of one managed workspace from objects in the platform bucket to file system disks: each request
 a process sends is one step, so two calls interleave in every order. Mirrors `FileSystemDisk` in
-`packages/convex/model/file-system.ts`, `workspace/legacyImport.ts`, core's `shared/legacy-import.ts` and the
+`packages/convex/model/fileSystem.ts`, `workspace/legacyImport.ts`, core's `shared/legacy-import.ts` and the
 two that delete files for good: `cleanupChannelPartitions` and `accounts/cleanup.ts`.
 -/
 

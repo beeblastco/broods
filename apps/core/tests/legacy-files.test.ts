@@ -5,7 +5,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { fileSystemDisk } from "@broods/convex/model/file-system";
+import { fileSystemDisk } from "@broods/convex/model/fileSystem";
 import { deleteAccountRuntimeData } from "../src/accounts/cleanup.ts";
 import { createIncomingEventRouter } from "../src/harness/integrations.ts";
 import { fileSystemDiskToken } from "../src/harness/sandbox/file-system-mount.ts";

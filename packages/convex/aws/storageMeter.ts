@@ -11,7 +11,7 @@ import {
   fileSystemServer,
   listFileSystemDisks,
   workspaceDiskBase,
-} from "../model/file-system";
+} from "../model/fileSystem";
 import { DAYS_PER_MONTH } from "../model/pricing";
 import { listS3Prefix } from "../model/s3";
 import { skillsBucketName } from "../model/skills";

@@ -9,7 +9,7 @@ import {
 } from "bun:test";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
-import { importLegacyFilesWith } from "@broods/convex/model/file-system";
+import { importLegacyFilesWith } from "@broods/convex/model/fileSystem";
 import { handleWorkspaceFilesRequest } from "../src/workspace-files.ts";
 
 const CREATED = "2026-01-01T00:00:00.000Z";

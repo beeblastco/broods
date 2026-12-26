@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { FileSystemDisk, importLegacyFilesWith } from "../model/file-system";
+import { FileSystemDisk, importLegacyFilesWith } from "../model/fileSystem";
 import { clientErrorData } from "../model/clientError";
 
 const SERVER = { url: "http://file-system.test", bearer: "admin-secret" };
@@ -313,7 +313,7 @@ test("the old bucket's setting works in a process that started without it", asyn
 test("a process without the old bucket's keys never makes an old workspace's first disk", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.resetModules();
-  const keyless = await import("../model/file-system");
+  const keyless = await import("../model/fileSystem");
   const disk = new keyless.FileSystemDisk(
     SERVER,
     "fs-first",
@@ -380,7 +380,7 @@ test.each<[string, (() => Promise<string[]>) | undefined]>([
 
 test("a new installation asks for old files once, and then makes its disks as ever", async () => {
   vi.resetModules();
-  const fresh = await import("../model/file-system");
+  const fresh = await import("../model/fileSystem");
   vi.stubEnv("LEGACY_WORKSPACE_BUCKET", "");
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "platform-files");
   const folders = vi.fn(async () => ["fs-notes/", `fs-${"a".repeat(41)}/`]);

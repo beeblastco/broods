@@ -8,7 +8,7 @@ import {
   renameWorkspacePath,
   uploadWorkspaceFile,
 } from "../model/workspaceFs";
-import { fileSystemDiskId } from "../model/file-system";
+import { fileSystemDiskId } from "../model/fileSystem";
 import { workspaceNamespace } from "../model/workspaceRules";
 import {
   fakeFileSystemServer,

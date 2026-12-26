@@ -7,7 +7,7 @@ import type { SandboxConfig } from "../../../packages/broods/src/contracts.ts";
 import {
   FileSystemChangedError,
   FileSystemDisk,
-} from "../../../packages/convex/model/file-system.ts";
+} from "../../../packages/convex/model/fileSystem.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { signUserToken } from "../../../packages/broods/src/user-token.ts";
 import { USER_TOKEN_HEADER } from "../../../packages/convex/model/userToken.ts";

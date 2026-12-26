@@ -3,7 +3,7 @@ import {
   FileSystemDisk,
   fileSystemDiskId,
   type FileSystemPlainStore,
-} from "../../../packages/convex/model/file-system.ts";
+} from "../../../packages/convex/model/fileSystem.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import { assertStep, pollUntil, type VerifyContext } from "../harness.ts";
 import { ensureBucket, listKeys, s3Request } from "../s3.ts";

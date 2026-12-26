@@ -3,7 +3,7 @@ import {
   PERMISSION_DENIED,
   WORKSPACE_UNREACHABLE,
   type FileSystemFile,
-} from "../../../packages/convex/model/file-system.ts";
+} from "../../../packages/convex/model/fileSystem.ts";
 import {
   InMemoryFs,
   type CpOptions,

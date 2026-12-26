@@ -48,4 +48,4 @@ Three Workers that core calls over bearer-authenticated HTTP. Route shapes: `app
 - A call with `workspace` mounts that file system disk at `workspace.path` for one command (`src/remote-fs.ts`). The isolate never sees the token or the network for it: the host passes an RPC target (`DiskFiles` in `index.ts`) and makes every call. Only the in-memory disk outside the mount goes to R2.
 - just-bash reads any failed fs call as a missing file, so the runtime lists the mount's root before the command, and a bad token fails the call with a 500 and the file server's message.
 - Other sandboxes write the same disk meanwhile, so never decide from a listing what a write may destroy: `rm` without `-r` is one file server delete that refuses a folder with entries, and a write to an existing file sends no mode.
-- `index.ts` imports `packages/convex/model/file-system.ts`, so its imports are in the deploy's source list too.
+- `index.ts` imports `packages/convex/model/fileSystem.ts`, so its imports are in the deploy's source list too.

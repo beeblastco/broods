@@ -14,7 +14,7 @@ import {
 import { deleteSaved } from "../../apps/core/src/harness/sandbox/release-drain.ts";
 import { WorkspaceUnsavedError } from "../../apps/core/src/harness/sandbox/utils.ts";
 import { ClientError } from "../../packages/convex/model/clientError.ts";
-import type * as FileSystem from "../../packages/convex/model/file-system.ts";
+import type * as FileSystem from "../../packages/convex/model/fileSystem.ts";
 import {
   normalizeFilesystemNamespace,
   workspaceNamespace,
@@ -129,7 +129,7 @@ const ACCOUNT = "account1";
 const WORKSPACE = "workspace1";
 const AGENT_OF_1 = "agent1";
 const SOURCE = {
-  fileSystem: require.resolve("../../packages/convex/model/file-system.ts"),
+  fileSystem: require.resolve("../../packages/convex/model/fileSystem.ts"),
   core: require.resolve("../../apps/core/src/shared/legacy-import.ts"),
   convex: require.resolve("../../packages/convex/workspace/legacyImport.ts"),
   integrations: require.resolve("../../apps/core/src/harness/integrations.ts"),
@@ -616,7 +616,7 @@ function answered(
 
 async function diskId(folder: string): Promise<string> {
   const { fileSystemDiskId } =
-    await import("../../packages/convex/model/file-system.ts");
+    await import("../../packages/convex/model/fileSystem.ts");
 
   return await fileSystemDiskId(namespaceOf(folder));
 }

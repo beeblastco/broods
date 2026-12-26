@@ -7,7 +7,7 @@ import {
   FileSystemDisk,
   fileSystemDiskId,
   orphanWorkspaceDisks,
-} from "../model/file-system";
+} from "../model/fileSystem";
 import { clientErrorData } from "../model/clientError";
 
 const SERVER = { url: "http://file-system.test", bearer: "admin-secret" };

@@ -1,5 +1,5 @@
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
-import { listFileSystemDisks } from "../../../packages/convex/model/file-system.ts";
+import { listFileSystemDisks } from "../../../packages/convex/model/fileSystem.ts";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

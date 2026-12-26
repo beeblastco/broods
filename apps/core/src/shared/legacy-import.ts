@@ -4,7 +4,7 @@ import {
   legacyStore,
   staticPlatformKeys,
   type FileSystemS3Keys,
-} from "@broods/convex/model/file-system";
+} from "@broods/convex/model/fileSystem";
 import { assumeScopedMountCredentials } from "../harness/sandbox/s3-mount.ts";
 import { optionalEnv } from "./env.ts";
 import { deleteS3Prefix, listS3Folders } from "./s3.ts";

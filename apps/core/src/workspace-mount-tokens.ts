@@ -3,7 +3,7 @@
 
 import { clientErrorResponse } from "@broods/convex/model/clientError";
 import { nonEmptyString, parseInput } from "@broods/convex/model/inputSchema";
-import { fileSystemDisk } from "@broods/convex/model/file-system";
+import { fileSystemDisk } from "@broods/convex/model/fileSystem";
 import { z } from "zod/mini";
 import {
   mintFileSystemToken,

@@ -18,7 +18,7 @@ import {
   fileSystemServer,
   importLegacyFilesWith,
   type FileSystemS3Keys,
-} from "../model/file-system";
+} from "../model/fileSystem";
 import type { PolicyDocument } from "../model/policyRules";
 import { listS3Folders } from "../model/s3";
 import {
