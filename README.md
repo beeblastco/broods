@@ -1,13 +1,74 @@
-# Broods
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/logo-dark.svg" width="420">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/logo-light.svg" width="420">
+    <img alt="Broods" src=".github/assets/logo-light.svg" width="420">
+  </picture>
+</p>
 
-**The cloud for you and your agents.** Write an AI agent in TypeScript, or let your coding agent do it. Run it in our cloud or yours, approve its calls and see every step.
+<h3 align="center">The cloud for you and your agents</h3>
 
-[![Broods dashboard with sample data: an agent's canvas, a Slack question running step by step in Tracing, and the file the agent wrote](.github/assets/demo.gif)](https://broods.app)
+<p align="center">
+  <a href="https://broods.app">Website</a> ·
+  <a href="https://docs.broods.app/quickstart">Quickstart</a> ·
+  <a href="https://docs.broods.app">Docs</a> ·
+  <a href="https://dashboard.broods.app">Dashboard</a>
+</p>
 
-[Website](https://broods.app) · [Quickstart](https://docs.broods.app/quickstart) · [Docs](https://docs.broods.app) · [Dashboard](https://dashboard.broods.app)
+<p align="center">
+  <a href="https://www.npmjs.com/package/broods"><img alt="npm version" src="https://img.shields.io/npm/v/broods"></a>
+  <a href="LICENSE.md"><img alt="License: FSL-1.1-Apache-2.0" src="https://img.shields.io/badge/License-FSL--1.1--Apache--2.0-blue.svg"></a>
+</p>
 
-[![License: FSL-1.1-Apache-2.0](https://img.shields.io/badge/License-FSL--1.1--Apache--2.0-blue.svg)](LICENSE.md)
-[![npm](https://img.shields.io/npm/v/broods)](https://www.npmjs.com/package/broods)
+<p align="center">
+  <a href="https://broods.app"><img alt="Broods dashboard with sample data: an agent's canvas, a Slack question running step by step in Tracing, the output of a command it ran, and the file it wrote" src=".github/assets/demo.gif"></a>
+</p>
+
+## What is Broods?
+
+[Broods](https://broods.app) is a cloud that runs AI agents. Write an agent in TypeScript, or let your coding agent do it. Run it in our cloud or yours, approve its calls and see every step.
+
+An AI agent is a model that does work: it reads a request, calls tools, runs commands, and answers. To run one for real you also need a place to run its commands, files that last, a way to reach it from Slack or your app, schedules, secrets, and a record of what it did. Broods gives you all of that, so you only describe the agent:
+
+```ts
+import { defineAgent, defineCron, defineSandbox, env } from "broods";
+
+// Where the agent runs commands. It has no internet access unless you allow it.
+export const box = defineSandbox({
+  name: "box",
+  provider: "lambda",
+  network: { mode: "deny-all" },
+});
+
+export const support = defineAgent({
+  name: "support",
+  provider: { openai: { apiKey: env("OPENAI_API_KEY") } },
+  model: { provider: "openai", modelId: "gpt-5.5" },
+  agent: { system: "You answer customer questions about our product." },
+  sandboxes: [box],
+});
+
+export const refundCheck = defineCron({
+  name: "refund-check",
+  agent: support,
+  input: "Check which refunds are still open.",
+  scheduleExpression: "cron(0 9 * * ? *)",
+});
+```
+
+`broods dev` syncs this to your development stage each time you save, and `broods deploy` puts it in production.
+
+```mermaid
+flowchart LR
+  Caller["Your app, CLI,<br/>chat app, or schedule"] --> Broods["Broods"]
+  Broods --> Run["Agent run"]
+  Run --> Model["Your model provider"]
+  Run --> Tools["Sandbox, MCP tools,<br/>skills, subagents"]
+  Run --> Files["Files and memory"]
+  Run --> Trace["Trace and cost<br/>in the dashboard"]
+```
+
+[Read the concepts](apps/docs/docs/concepts.md) to learn more.
 
 > [!WARNING]
 > **Pre-release.**
@@ -21,7 +82,7 @@
 Teach your coding tool to build Broods agents:
 
 ```bash
-npx skills add beeblastco/broods#main --skill broods
+npx skills add https://github.com/beeblastco/broods/tree/main/packages/broods/skills/broods
 ```
 
 Or start in your own terminal (Bun 1.2+ or Node 22.15+):
@@ -31,10 +92,10 @@ mkdir my-agents && cd my-agents
 npm install -g broods && broods dev
 ```
 
-`broods dev` creates a starter agent, prints a link to log in, asks for your model key, then keeps running and syncs each change you save. Chat with the agent from a second terminal:
+`broods dev` creates a starter agent, prints a link to log in, asks for your OpenAI key, then keeps running and syncs each change you save. To use another model provider, edit `broods/index.ts`. Chat with the agent from a second terminal:
 
 ```bash
-broods run my-agent "Hello!"
+cd my-agents && broods run my-agent "Hello!"
 ```
 
 See the [Quickstart](apps/docs/docs/quickstart.md) for the full walkthrough, and the [CLI reference](apps/docs/docs/reference/cli.md) for every command.
@@ -47,7 +108,7 @@ Your coding agent writes, tests and deploys with the CLI. You see what it did in
 
 | You                                                                                              | Your agent                                                                                     |
 | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| [Dashboard](https://dashboard.broods.app): see your agents and change their settings.            | [CLI](apps/docs/docs/reference/cli.md): for your terminal and any coding tool.                 |
+| [Dashboard](https://dashboard.broods.app): see your agents and edit the ones you create there.   | [CLI](apps/docs/docs/reference/cli.md): for your terminal and any coding tool.                 |
 | [Traces](apps/docs/docs/guides/observability.md): every step of a run and what it cost.          | [MCP server](apps/docs/docs/guides/mcp-server.md): call your Broods agents from another agent. |
 | [Policies](apps/docs/docs/guides/policies.md): allow or deny tools, files, skills and subagents. | [Plain text docs](https://docs.broods.app/llms.txt): every docs page as Markdown.              |
 
@@ -70,7 +131,7 @@ Your coding agent writes, tests and deploys with the CLI. You see what it did in
 
 ## Self-host
 
-Self-hosting is free: you pay only for your own infrastructure. You need an AWS account, Convex, Kubernetes or Docker, Traefik, NATS and OPA. Follow the [self-hosting guide](apps/docs/docs/internals/self-hosting.md).
+Self-hosting is free: you pay only for your own infrastructure. You can run Broods and change it, but not sell it as a competing service. You need an AWS account, Convex, Kubernetes or Docker, Traefik, NATS and OPA. Follow the [self-hosting guide](apps/docs/docs/internals/self-hosting.md).
 
 ---
 
