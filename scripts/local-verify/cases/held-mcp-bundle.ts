@@ -20,7 +20,7 @@ export async function heldMcpBundle(context: VerifyContext): Promise<void> {
         const response = await fetch(input, init);
         if (init?.method === "PUT") {
           puts.push({
-            bytes: String(init.body).length,
+            bytes: (init.body as string).length,
             status: response.status,
           });
         }

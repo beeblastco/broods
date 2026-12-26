@@ -826,12 +826,9 @@ async function handleManifestSync(
                 ...staleSkills.map((name) => `skill ${name}`),
                 ...staleMcp.map((name) => `MCP server ${name}`),
               ].join(", ")}; upload them`,
-              {
-                code:
-                  staleSkills.length > 0
-                    ? "skill_upload_required"
-                    : "mcp_upload_required",
-              },
+              staleSkills.length > 0
+                ? { code: "skill_upload_required" }
+                : { code: "mcp_upload_required" },
             ),
             skills: staleSkills,
             mcp: staleMcp,

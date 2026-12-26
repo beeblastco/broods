@@ -164,6 +164,7 @@ test("a row replaced after the first check is refused under the claim", async ()
   const manifest = await mcpManifest("v1");
   expect((await put(tt, manifest)).status).toBe(200);
   const before = await servers(tt);
+  const { revision } = await read(tt);
   heldReads.left = 1;
 
   const response = await put(tt, held(manifest));
@@ -174,6 +175,7 @@ test("a row replaced after the first check is refused under the claim", async ()
     async (ctx) => await ctx.db.query("stageSyncs").first(),
   );
   expect(sync?.activeUntil).toBeUndefined();
+  expect(sync?.revision).toBe(revision + 1);
 });
 
 test("a connection dropped mid-upload or before the retry leaves the stage as it was", async (): Promise<void> => {

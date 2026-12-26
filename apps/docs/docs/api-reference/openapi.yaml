@@ -5857,7 +5857,7 @@ components:
                 | `job_result_not_found` | 404 | Unknown background job result, or its completion token does not match. |
                 | `job_result_settled` | 409 | The background job result was already completed. |
                 | `manifest_conflict` | 409 | The stage changed since the CLI read it. Re-read and retry the sync. |
-                | `mcp_upload_required` | 409 | A CLI sync named a hosted MCP server's bundle by `sha256` alone, and the stage does not hold that bundle. Nothing was changed. The body lists those servers in `mcp`. Send their bundles and retry the sync. |
+                | `mcp_upload_required` | 409 | A CLI sync named a hosted MCP server's bundle by `sha256` alone, and the stage does not hold that bundle. No resource was changed, but the stage's revision may have moved, and a retry with the old one then gets `manifest_conflict`. The body lists those servers in `mcp`. Send their bundles and retry the sync. |
                 | `method_not_allowed` | 405 | Default for a 405. `Allow` lists the methods the path takes. |
                 | `missing_scope` | 502 | The Slack app lacks a scope needed to list channels. |
                 | `not_configured` | 409 | The channel credential the request needs is not configured on the agent. |

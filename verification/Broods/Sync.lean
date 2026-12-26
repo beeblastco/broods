@@ -207,8 +207,10 @@ def retryHeld (large : Nat → Bool) (held holds : Resource → Bool) (m : Manif
   fun r => held r && !(refused large held holds m).contains r.key
 
 /-- `BroodsSyncClient.putManifest`: send; on a refusal, send once more with the named
-skills and bundles whole. A refusal writes nothing, so the retry meets the same state and the
-same `holds`; a second refusal fails the sync (`none`). -/
+skills and bundles whole. Only the check before the claim is modeled: it writes nothing, so the
+retry meets the same state and the same `holds`; a second refusal fails the sync (`none`). The
+server checks again under the stage lock, and a refusal there has moved the revision
+(`Broods.SyncConcurrency`, `putCheckedAt`). -/
 def putManifest (large : Nat → Bool) (held holds : Resource → Bool)
     (normalize : Resource → Resource) (m : Manifest) (prune : Bool) (s : State) :
     Option State :=
