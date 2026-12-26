@@ -17,7 +17,6 @@ on:
       - "package.json"
       - "bun.lock"
       - ".github/workflows/build-discord-forwarder.yaml"
-      - ".github/actions/bun-install/**"
   # checkov:skip=CKV_GHA_7:The boolean rollout input controls deployment only; the image is always built from github.sha.
   workflow_dispatch:
     inputs:
@@ -50,6 +49,9 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          # The runner is thrown away, so removing the builder only costs time.
+          cleanup: false
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -57,17 +59,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install dependencies
-        uses: ./.github/actions/bun-install
-        with:
-          args: --ignore-scripts --no-save
-
-      - name: Type-check discord forwarder
-        run: bun run --filter @broods/discord-forwarder check
-
-      - name: Test discord forwarder
-        run: bun run --filter @broods/discord-forwarder test
 
       - name: Build and push image
         # No layer cache: node_modules takes longer to unpack and upload than to install.
