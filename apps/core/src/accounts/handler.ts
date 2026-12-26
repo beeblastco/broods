@@ -1,4 +1,7 @@
-import { LIVE_TERMINAL_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
+import {
+  LIVE_TERMINAL_SANDBOX_PROVIDERS,
+  RETIRED_DISK_FILES,
+} from "@broods/convex/model/sandboxProviders";
 import { isUnreachableError } from "../shared/errors.ts";
 import {
   roleDenial,
@@ -71,6 +74,7 @@ import {
 import { logDebug, logError, logWarn } from "../shared/log.ts";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { runWithObservabilityScope } from "../shared/otel.ts";
+import { retiredDiskKeys } from "../shared/sandbox-cleanup.ts";
 import { workspaceSandboxLimits } from "../shared/sandbox.ts";
 import { getStorage } from "../shared/storage.ts";
 import {
@@ -722,6 +726,11 @@ async function terminateSandbox(
 ): Promise<Response> {
   if (!context.executor.release) {
     return unsupportedSandboxAction(context, "terminate");
+  }
+  if ((await retiredDiskKeys(context.accountId, [context])).length > 0) {
+    await context.audit("error", { errorMessage: RETIRED_DISK_FILES });
+
+    return errorResponse(409, RETIRED_DISK_FILES);
   }
   await auditedSandboxCall(context, async () => {
     await context.executor.release?.(context.ref);

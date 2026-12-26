@@ -24,6 +24,9 @@ import {
   type AuditActor,
   type AuditResource,
 } from "../../model/auditEvents";
+import { reservedBy } from "../../model/cliSyncResources";
+import { RETIRED_DISK_FILES } from "../../model/sandboxProviders";
+import { isRetiredDisk, workspaceNamespace } from "../../model/workspaceRules";
 import { RUN_TOKEN_PREFIX } from "../../model/principal";
 import { ROLE_SESSION_TOKEN_PREFIX } from "../../model/roleRules";
 import { VIA_GATEWAY_HEADER } from "../../model/serviceBridge";
@@ -322,7 +325,8 @@ export function runTokenRefusal(req: Request): Response | null {
 }
 
 // Through core, which holds the provider credentials. Best effort, but for a sandbox core kept
-// because its workspace's last writes are not saved: that throws, so its records stay too.
+// because its workspace's last writes are not saved: that throws, so its records stay too. One with
+// a retired `disk` workspace's only files throws before any is ended.
 // Ephemeral rows are removed by their own call; `error` rows are still tried.
 export async function terminateReservedInstances(
   ctx: ActionCtx,
@@ -339,38 +343,38 @@ export async function terminateReservedInstances(
       accountId: accountId,
     },
   );
+  const doomed = instances.filter(
+    (instance) =>
+      instance.sandboxConfigId !== undefined &&
+      instance.status !== "terminating" &&
+      instance.ephemeral !== true &&
+      matches(instance),
+  );
+  await assertNoRetiredDisk(ctx, accountId, doomed);
   const baseUrl = url.replace(/\/+$/, "");
   const refusals = await Promise.all(
-    instances
-      .filter(
-        (instance) =>
-          instance.sandboxConfigId !== undefined &&
-          instance.status !== "terminating" &&
-          instance.ephemeral !== true &&
-          matches(instance),
-      )
-      .map(async (instance) => {
-        const response = await fetch(
-          `${baseUrl}/v1/sandboxes/${encodeURIComponent(instance.sandboxConfigId as string)}/terminate`,
-          {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${secret}`,
-              "X-Account-Id": accountId,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ reservationKey: instance.reservationKey }),
+    doomed.map(async (instance) => {
+      const response = await fetch(
+        `${baseUrl}/v1/sandboxes/${encodeURIComponent(instance.sandboxConfigId as string)}/terminate`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${secret}`,
+            "X-Account-Id": accountId,
+            "Content-Type": "application/json",
           },
-        ).catch(() => undefined);
-        if (response?.status !== CLIENT_ERROR_STATUS.workspace_unsaved) return;
-        const body = (await response.json().catch(() => null)) as {
-          error?: { code?: string; message?: string };
-        } | null;
+          body: JSON.stringify({ reservationKey: instance.reservationKey }),
+        },
+      ).catch(() => undefined);
+      if (response?.status !== CLIENT_ERROR_STATUS.workspace_unsaved) return;
+      const body = (await response.json().catch(() => null)) as {
+        error?: { code?: string; message?: string };
+      } | null;
 
-        return body?.error?.code === "workspace_unsaved"
-          ? body.error.message
-          : undefined;
-      }),
+      return body?.error?.code === "workspace_unsaved"
+        ? body.error.message
+        : undefined;
+    }),
   );
   const refusal = refusals.find((message) => message !== undefined);
   if (refusal) throw new ClientError(refusal, "workspace_unsaved");
@@ -731,5 +735,26 @@ export async function assertRefsInPin(
         .map((ref) => `${ref.type} ${ref.id}`)
         .join(", ")}`,
     );
+  }
+}
+
+// Before any is ended, so a refused delete has changed nothing. A purge has its workspace in the
+// trash by now, which the list leaves out.
+async function assertNoRetiredDisk(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  instances: Doc<"sandboxInstances">[],
+): Promise<void> {
+  const workers = instances.filter(({ provider }) => provider === "worker");
+  if (workers.length === 0) return;
+  const workspaces: Doc<"workspaceConfigs">[] = await ctx.runQuery(
+    internal.workspace.configs.list,
+    { accountId: accountId },
+  );
+  for (const { _id, config } of workspaces) {
+    if (!isRetiredDisk(config)) continue;
+    const namespace = await workspaceNamespace(accountId, _id);
+    if (workers.some((worker) => reservedBy(worker, { namespace: namespace })))
+      throw new ClientError(RETIRED_DISK_FILES, "conflict");
   }
 }

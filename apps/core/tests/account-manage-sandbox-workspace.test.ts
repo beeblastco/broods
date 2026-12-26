@@ -5,6 +5,7 @@ import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
 import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
 import {
+  getStorage,
   resetStorageForTests,
   setStorageForTests,
 } from "../src/shared/storage.ts";
@@ -25,6 +26,7 @@ import {
   openTerminalTicket,
   TERMINAL_WEBSOCKET_PATH,
 } from "../src/shared/terminal-ticket.ts";
+import { workspaceNamespace } from "../src/shared/workspaces.ts";
 import { verifyTerminalToken } from "../../cloudflare-sandbox/src/terminal-token.ts";
 
 const ACCOUNT_ID = "acct_test";
@@ -209,6 +211,8 @@ await mock.module("@aws-sdk/client-lambda-microvms", () => ({
 }));
 
 const { handler } = await import("../src/accounts/handler.ts");
+const { WorkerSandboxExecutor } =
+  await import("../src/harness/sandbox/worker-executor.ts");
 const { WorkdirSandboxExecutor } =
   await import("../src/harness/sandbox/workdir-executor.ts");
 
@@ -384,6 +388,52 @@ describe("account-manage sandbox endpoints", () => {
         code: "bad_gateway",
       },
     });
+  });
+
+  it("never ends the worker sandbox that holds a retired disk workspace's only files, until that is purged", async () => {
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    const release = spyOn(
+      WorkerSandboxExecutor.prototype,
+      "release",
+    ).mockResolvedValue();
+    const { sandboxId } = await seedSandbox({ provider: "worker" });
+    let live = [
+      { workspaceId: "ws_old", config: { storage: { provider: "disk" } } },
+    ];
+    spyOn(getStorage().workspaceConfigs, "list").mockImplementation(
+      async () => live as never,
+    );
+    const own = workspaceNamespace(ACCOUNT_ID, "ws_old");
+    const terminate = async (key: string): Promise<[number, string]> => {
+      const response = await handler(
+        createEvent(
+          "POST",
+          `/v1/sandboxes/${sandboxId}/terminate`,
+          {
+            authorization: "Bearer service-secret",
+            "x-account-id": ACCOUNT_ID,
+          },
+          { reservationKey: key },
+        ),
+      );
+
+      return [response.status, JSON.stringify(await responseJson(response))];
+    };
+
+    for (const key of [own, `${own}/agent/fs-${"a".repeat(40)}`]) {
+      const [status, body] = await terminate(key);
+      expect(status).toBe(409);
+      expect(body).toContain("only files");
+      expect(body).toContain("purge");
+    }
+    expect(release).not.toHaveBeenCalled();
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    expect((await terminate(`${own.slice(0, -1)}x`))[0]).toBe(200);
+
+    // A purge has the workspace in the trash, so no longer listed, before it ends the sandbox.
+    live = [];
+    expect((await terminate(own))[0]).toBe(200);
+    expect(release).toHaveBeenCalledTimes(2);
   });
 
   it("terminate drops the reservation row the config-built executor cannot", async () => {

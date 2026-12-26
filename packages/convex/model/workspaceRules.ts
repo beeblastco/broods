@@ -415,6 +415,13 @@ export function normalizeUpdateWorkspaceConfigInput(
   };
 }
 
+/** Whether the workspace's only files sit in its old worker sandbox: only a purge deletes it. */
+export function isRetiredDisk(
+  config: { storage?: { provider: string } } | undefined,
+): boolean {
+  return config?.storage?.provider === "disk";
+}
+
 // Platform credentials only ever reach the managed bucket: a named bucket brings its own.
 // Runs on save and on every resolve, so a stored row that breaks the rule fails closed.
 export function workspaceStorageOwnAuth(

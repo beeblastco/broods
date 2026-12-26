@@ -3,6 +3,7 @@ import {
   SANDBOX_PROVIDERS,
   STATELESS_SANDBOX_PROVIDERS,
 } from "@broods/convex/model/sandboxRules";
+import { isRetiredDisk } from "@broods/convex/model/workspaceRules";
 import { revokeSandboxTokens } from "../harness/sandbox/byeol-mount.ts";
 import { providerExecutor } from "../harness/sandbox/index.ts";
 import {
@@ -88,14 +89,13 @@ export async function releaseExpiredSandboxes(
     return [];
   }
   const configs = await sandboxConfigs(accountId);
-  const diskNamespaces = await retiredDiskNamespaces(accountId, reservations);
+  const diskKeys = await retiredDiskKeys(accountId, reservations);
 
   const released: ReservedSandbox[] = [];
   const removals: Promise<void>[] = [];
   for (const reservation of reservations) {
     const key = reservation.reservationKey;
-    if (diskNamespaces.some((own) => key === own || key.startsWith(`${own}/`)))
-      continue;
+    if (diskKeys.includes(key)) continue;
     const taken = await deleteSandboxInstance(
       reservation.provider,
       key,
@@ -155,6 +155,24 @@ export async function releaseExpiredSandboxes(
   await Promise.all(removals);
 
   return released;
+}
+
+/** The keys of the reservations that hold a live, retired `disk` workspace's only files. */
+export async function retiredDiskKeys(
+  accountId: string,
+  reservations: Pick<ReservedSandbox, "provider" | "reservationKey">[],
+): Promise<string[]> {
+  if (!reservations.some(({ provider }) => provider === "worker")) return [];
+  const workspaces = await getStorage().workspaceConfigs.list(accountId);
+  const namespaces = workspaces
+    .filter(({ config }) => isRetiredDisk(config))
+    .map(({ workspaceId }) => workspaceNamespace(accountId, workspaceId));
+
+  return reservations
+    .map(({ reservationKey }) => reservationKey)
+    .filter((key) =>
+      namespaces.some((own) => key === own || key.startsWith(`${own}/`)),
+    );
 }
 
 // For keys whose workspace files are deleted next, so what their mounts hold is not saved first.
@@ -366,21 +384,4 @@ async function sandboxConfigs(
 
       return [];
     });
-}
-
-// The keys that hold the only copy of a retired `disk` workspace's files, until it is deleted.
-async function retiredDiskNamespaces(
-  accountId: string,
-  reservations: ReservedSandbox[],
-): Promise<string[]> {
-  if (!reservations.some(({ provider }) => provider === "worker")) return [];
-  const workspaces = await getStorage().workspaceConfigs.list(accountId);
-
-  return workspaces
-    .filter(({ config }): boolean => {
-      const provider: string = config.storage.provider;
-
-      return provider === "disk";
-    })
-    .map(({ workspaceId }) => workspaceNamespace(accountId, workspaceId));
 }

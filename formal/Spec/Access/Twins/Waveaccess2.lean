@@ -1076,10 +1076,17 @@ private def refreshSandboxStatus (call : Json) : Prog Json := do
     auditThen context (if status == .str "error" then "error" else "ok") [("status", status), ("errorMessage", errorMessage)]
   Prog.effect "jsonResponse" [toJson (200 : Nat), defined [("status", status), ("externalId", field info "externalId")]]
 
+/-- `RETIRED_DISK_FILES`. -/
+private def retiredDiskFiles : String :=
+  "An old worker sandbox holds the only files of this workspace, whose storage \"disk\" was removed. Have them copied out first, then delete the workspace with purge"
+
 private def terminateSandbox (call : Json) : Prog Json := do
   let context := Twin.callArg call 0
   if !executorHas (field context "executor") "release" then
     return ← Prog.effect "unsupportedSandboxAction" [context, .str "terminate"]
+  if !(items (← Prog.effect "retiredDiskKeys" [field context "accountId", .arr #[context]])).isEmpty then
+    auditThen context "error" [("errorMessage", .str retiredDiskFiles)]
+    return ← Prog.effect "errorResponse" [toJson (409 : Nat), .str retiredDiskFiles]
   let account := field context "accountId"
   let key := field context "reservationKey"
   let provider := field context "provider"

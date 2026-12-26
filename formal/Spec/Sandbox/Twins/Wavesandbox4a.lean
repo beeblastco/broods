@@ -1176,19 +1176,24 @@ def resolveImages (call : Json) : Prog Json := do
         [("type", toJson "image"), ("url", url), ("name", name), ("mimeType", mimeType)]]
     return .arr images.toArray
 
-/-- `retiredDiskNamespaces`: the namespaces whose worker sandbox holds a retired `disk` workspace's
+/-- `retiredDiskKeys`: the reservation keys whose worker sandbox holds a retired `disk` workspace's
 only copy, looked up when a worker is among the reservations. -/
-def retiredDiskNamespaces (call : Json) : Prog Json := do
+def retiredDiskKeys (call : Json) : Prog Json := do
   let accountId := Twin.callArg call 0
   if !(items (Twin.callArg call 1)).any (field · "provider" == toJson "worker") then
     return .arr #[]
   let _ ← Prog.effect "getStorage"
   let workspaces ← Prog.effect "getStorage().workspaceConfigs.list" [accountId]
-  let mut own : List Json := []
+  let mut retired : List Json := []
   for workspace in items workspaces do
-    if field (field (field workspace "config") "storage") "provider" == toJson "disk" then
-      own := own ++ [← Prog.effect "workspaceNamespace" [accountId, field workspace "workspaceId"]]
-  return .arr own.toArray
+    if truthy (← Prog.effect "isRetiredDisk" [field workspace "config"]) then
+      retired := retired ++ [workspace]
+  let mut own : List Json := []
+  for workspace in retired do
+    own := own ++ [← Prog.effect "workspaceNamespace" [accountId, field workspace "workspaceId"]]
+  let keys := (items (Twin.callArg call 1)).map (field · "reservationKey")
+  return .arr (keys.filter fun key =>
+    own.any fun namespace_ => key == namespace_ || (str key).startsWith (str namespace_ ++ "/")).toArray
 
 /-- `releaseExpiredSandboxes`: a retired `disk` workspace's sandbox is left alone. -/
 def releaseExpiredSandboxes (call : Json) : Prog Json := do
@@ -1196,15 +1201,13 @@ def releaseExpiredSandboxes (call : Json) : Prog Json := do
   let reservations := items (Twin.callArg call 1)
   if reservations.isEmpty then return .arr #[]
   let configs ← Prog.effect "sandboxConfigs" [accountId]
-  let diskNamespaces ← Prog.effect "retiredDiskNamespaces" [accountId, .arr reservations.toArray]
+  let diskKeys ← Prog.effect "retiredDiskKeys" [accountId, .arr reservations.toArray]
   let mut released : List Json := []
   for reservation in reservations do
     let provider := field reservation "provider"
     let key := field reservation "reservationKey"
     let externalId := field reservation "externalId"
-    if (items diskNamespaces).any fun own =>
-        key == own || (str key).startsWith (str own ++ "/") then
-      continue
+    if (items diskKeys).contains key then continue
     let takenOutcome ← Prog.attempt "deleteSandboxInstance"
       [provider, key, accountId, externalId, toJson true]
     let taken ←
@@ -1372,7 +1375,7 @@ def twins : List Spec.Twin :=
    Twin.traced (tools ++ "runSandboxOn") runSandboxOn,
    Twin.traced (tools ++ "runSandbox") runSandbox,
    Twin.traced "apps/core/src/harness/tools/channel.tool.ts#resolveImages" resolveImages,
-   Twin.traced (cleanup ++ "retiredDiskNamespaces") retiredDiskNamespaces,
+   Twin.traced (cleanup ++ "retiredDiskKeys") retiredDiskKeys,
    Twin.traced (cleanup ++ "releaseExpiredSandboxes") releaseExpiredSandboxes,
    Twin.traced (cleanup ++ "accountReservationKeys") accountReservationKeys,
    Twin.traced (cleanup ++ "releaseReservedSandboxes") releaseReservedSandboxes,
