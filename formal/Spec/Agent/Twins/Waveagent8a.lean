@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign8/agent8a.tsv`.
--/
-
 namespace Spec.Agent.Waveagent8a
 
 open Lean Spec
@@ -409,7 +405,7 @@ private def loadConfiguredHarnessSkills (call : Json) : Prog Json := do
       out := out ++ [← buildHarnessSkill path (items files) skillText]
   return arr out
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   let runtime := "apps/core/src/harness/ai-sdk-harness/runtime.ts#"
   let sandbox := "apps/core/src/harness/ai-sdk-harness/sandbox.ts#"

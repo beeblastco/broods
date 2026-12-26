@@ -218,9 +218,6 @@ private def resolveAgentTwin : Spec.Twin where
         | none => .null
     | _ => Spec.Twin.unsupported "agentBindings is not an array"
 
-private def accountProviders : List String :=
-  ["alibaba", "anthropic", "azure"]
-
 /-- `channelRuntimeAgentConfig` for an agent whose runtime branches are absent or a checked `model`:
 the full `AGENT_CONFIG` schema belongs to the config subsystem, so any other branch is left out. -/
 private def runtimeConfigTwin : Spec.Twin where
