@@ -81,7 +81,7 @@ def byeolMountHost (_call : Json) : Prog Json := do
   let family ← Prog.effect "isIP" [.str host]
   return Json.mkObj [("host", .str host), ("port", toJson port), ("ip", .bool (!same family (toJson (0 : Nat))))]
 
-/-- `byeolMountCidrs`: an IP host as itself, a name as every address it resolves to. -/
+/-- `byeolMountCidrs`: an IP host as itself, a name as every address it resolves to, IPv4 only. -/
 def byeolMountCidrs (_call : Json) : Prog Json := do
   let mount ← Prog.effect "byeolMountHost"
   let host := field mount "host"
@@ -89,8 +89,11 @@ def byeolMountCidrs (_call : Json) : Prog Json := do
       let family ← Prog.effect "isIP" [host]
       pure [Json.mkObj [("address", host), ("family", family)]]
     else items <$> Prog.effect "lookup" [host, Json.mkObj [("all", .bool true)]]
-  return toJson (addresses.map fun entry =>
-    Json.str s!"{str (field entry "address")}/{if same (field entry "family") (toJson (6 : Nat)) then 128 else 32}")
+  let cidrs := (addresses.filter fun entry => same (field entry "family") (toJson (4 : Nat))).map
+    fun entry => Json.str s!"{str (field entry "address")}/32"
+  if cidrs.isEmpty then
+    Prog.throwError "Error" s!"Daytona needs an IPv4 address for the workspace file server, and {str host} has none"
+  else return toJson cidrs
 
 /-- `WRITES_LOST_EXIT`: how a session command ends once no retry can save the writes. -/
 def writesLostExit : Nat := 3

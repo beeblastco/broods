@@ -1342,6 +1342,15 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return { ...ingress, egressNetworkConnectors: [egress] };
   }
 
+  // The closed egress connector may have no route to Byeol, which the guest sees as a dead mount.
+  #closedNetworkHint(): string {
+    const mode = this.#config.network?.mode ?? "deny-all";
+
+    return mode === "allow-all"
+      ? ""
+      : `. This sandbox's network (${mode}) may have no way to the workspace file server: use network: { mode: "allow-all" } or another sandbox provider`;
+  }
+
   #execPayload(
     request: SandboxRunRequest,
     { mountRoot }: MicrovmTarget,
@@ -1491,7 +1500,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     const text = await boundedText(res, request.path);
     if (res.status === 409 && text.includes('"error":"workspace_')) {
       const why = parseExecResponse(text, "MicroVM exec").stderr;
-      const message = `the MicroVM's workspace could not be mounted, so nothing was run: ${why}`;
+      const message = `the MicroVM's workspace could not be mounted, so nothing was run: ${why}${this.#closedNetworkHint()}`;
       throw text.includes('"workspace_unmounted"')
         ? new WorkspaceUnmountedError(message, target.microvmId)
         : new Error(message);
@@ -1637,7 +1646,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     }
 
     throw new Error(
-      `MicroVM workspace mount is not live at ${workDir}; the sandbox would write to local disk instead of its Byeol disk`,
+      `MicroVM workspace mount is not live at ${workDir}; the sandbox would write to local disk instead of its Byeol disk${this.#closedNetworkHint()}`,
     );
   }
 

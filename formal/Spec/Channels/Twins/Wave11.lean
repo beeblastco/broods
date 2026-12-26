@@ -60,7 +60,9 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
     if !own then
       match ← Prog.attempt "deleteLegacyFiles" [isolated] with
       | .ok gone => deleted := deleted + number gone
-      | .threw _ _ => continue
+      | .threw error _ =>
+        let _ ← Prog.effect "toErrorMessage" [error]
+        continue
       | .pending => return ← Prog.unsupported "the delete never settled"
     let _ ← Prog.effect "workspaceDisk" [member config "storage", isolated]
     if own then

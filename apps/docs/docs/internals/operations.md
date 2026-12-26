@@ -257,6 +257,17 @@ Core and Convex need a Byeol build that knows `exclude_patterns`, on `plain` and
 
 A server does not read the store of a Byeol from before `byeol session`: start it with an empty data dir and store.
 
+## A closed `lambda` network
+
+A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` runs behind `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`. The connector `apps/core/sst.config.ts` makes reaches the managed bucket and nothing else, so such a sandbox runs but cannot use a workspace. To allow that, give the connector's subnets a route to the Byeol host, and its security group egress to that host on the port of `BYEOL_MOUNT_ADDRESS`. Open nothing else of Byeol: its API port takes the admin secret and no sandbox needs it.
+
+This read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show:
+
+```bash
+npx convex data sandboxInstances --limit 8000 --format jsonl | jq -r 'select(.provider == "lambda" and
+  (.egress // "deny-all") != "allow-all" and .workspaceName != null) | .accountId' | sort | uniq -c
+```
+
 ## Runbooks
 
 | Symptom                                                        | Fix                                                                                             |

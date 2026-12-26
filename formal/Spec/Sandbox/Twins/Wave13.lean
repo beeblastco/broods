@@ -440,8 +440,14 @@ inductive Warm where
   | done (response : Json)
   | retry (status : Json)
 
+/-- `#closedNetworkHint`: what a dead mount may mean on the closed egress connector. -/
+private def closedNetworkHint (cfg : Json) : String :=
+  let mode := orElse (field (field cfg "network") "mode") (toJson "deny-all")
+  if mode == toJson "allow-all" then ""
+  else s!". This sandbox's network ({str mode}) may have no way to the workspace file server: use network: \{ mode: \"allow-all\" } or another sandbox provider"
+
 /-- `#post`. `parse` runs on the body text and the response headers. -/
-private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs : Int) (abort : Json)
+private def post (cfg id endpoint : Json) (path : String) (body : Json) (timeoutMs : Int) (abort : Json)
     (warming : Bool) (parse : Json → Json → M Json) : M Warm := do
   let token ← authToken id proxyPort
   let deadline ← effect "AbortSignal.timeout" [toJson (timeoutMs + execGraceMs)]
@@ -465,7 +471,7 @@ private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs :
     if status == 409 && (str text).contains "\"workspace_unmounted\"" then
       let answer ← effect "parseExecResponse" [text, toJson "MicroVM exec"]
       let error ← effect "new WorkspaceUnmountedError"
-        [toJson s!"the MicroVM's workspace could not be mounted, so nothing was run: {str (field answer "stderr")}",
+        [toJson s!"the MicroVM's workspace could not be mounted, so nothing was run: {str (field answer "stderr")}{closedNetworkHint cfg}",
          id]
       return ← raise error
     if status < 200 || status > 299 then
@@ -517,7 +523,7 @@ private def reportBurst (cfg id burst : Json) : M Unit := do
 private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudgetMs) : M Json := do
   let timeoutMs := intOf (field payload "timeout_ms")
   let response ← whileWarming id budgetMs
-    (post id endpoint "/exec" payload timeoutMs undef true fun text _ =>
+    (post cfg id endpoint "/exec" payload timeoutMs undef true fun text _ =>
       effect "parseExecResponse" [text, toJson "MicroVM exec"])
   reportBurst cfg id (field response "burst")
   return response

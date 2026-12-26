@@ -502,13 +502,13 @@ export default $config({
       });
     }
 
-    // Deliberately NAT-less: deny-all / restricted sandboxes keep only the workspace S3 mount,
-    // over the free gateway endpoint. A NAT costs per AZ and gives back the internet they remove.
+    // Deliberately NAT-less: deny-all / restricted sandboxes reach only the managed bucket, over
+    // the free gateway endpoint, and not Byeol. A NAT costs per AZ and gives back the internet.
     const sandboxNetwork = enableMicrovmPrereqs
       ? new sst.aws.Vpc("SandboxNetwork", { az: 2 })
       : null;
 
-    // Managed bucket only: a deny-all sandbox on a bring-your-own bucket cannot reach its mount.
+    // Managed bucket only.
     if (sandboxNetwork) {
       new aws.ec2.VpcEndpoint("SandboxS3Endpoint", {
         vpcId: sandboxNetwork.id,

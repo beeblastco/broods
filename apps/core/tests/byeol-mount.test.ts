@@ -3,6 +3,7 @@ import {
   beforeEach,
   describe,
   expect,
+  mock,
   setSystemTime,
   spyOn,
   test,
@@ -211,9 +212,25 @@ describe("byeol mount", () => {
       port: 7443,
       ip: false,
     });
-    expect(await byeolMountCidrs()).toContain("127.0.0.1/32");
+    expect(await byeolMountCidrs()).toEqual(["127.0.0.1/32"]);
+  });
+
+  test("gives Daytona the host's IPv4 addresses, and refuses a host without one", async () => {
+    const v4 = { address: "203.0.113.7", family: 4 };
+    const v6 = { address: "2001:db8::7", family: 6 };
+    let addresses = [v6, v4];
+    await mock.module("node:dns/promises", () => ({
+      lookup: async (): Promise<typeof addresses> => addresses,
+    }));
+    process.env.BYEOL_MOUNT_ADDRESS = "tls://byeol.test:7443";
+    expect(await byeolMountCidrs()).toEqual(["203.0.113.7/32"]);
+
+    addresses = [v6];
+    const refusal =
+      "Daytona needs an IPv4 address for the workspace file server";
+    await expect(byeolMountCidrs()).rejects.toThrow(refusal);
     process.env.BYEOL_MOUNT_ADDRESS = "[::1]:7001";
-    expect(await byeolMountCidrs()).toEqual(["::1/128"]);
+    await expect(byeolMountCidrs()).rejects.toThrow(refusal);
   });
 });
 

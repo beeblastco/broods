@@ -128,16 +128,21 @@ export async function byeolDiskToken(
   };
 }
 
-/** The Byeol host's addresses as CIDRs, for an allow-list that takes no host names. */
+/** The Byeol host's IPv4 addresses as CIDRs, for Daytona, whose allow-list takes nothing else. */
 export async function byeolMountCidrs(): Promise<string[]> {
   const { host, ip } = byeolMountHost();
   const addresses = ip
     ? [{ address: host, family: isIP(host) }]
     : await lookup(host, { all: true });
+  const cidrs = addresses
+    .filter(({ family }): boolean => family === 4)
+    .map(({ address }): string => `${address}/32`);
+  if (cidrs.length === 0)
+    throw new Error(
+      `Daytona needs an IPv4 address for the workspace file server, and ${host} has none`,
+    );
 
-  return addresses.map(
-    ({ address, family }): string => `${address}/${family === 6 ? 128 : 32}`,
-  );
+  return cidrs;
 }
 
 /** The Byeol host as an allow-list entry, when its address is an IP. */

@@ -2731,6 +2731,44 @@ describe("createSandboxExecutor", () => {
     ]);
   });
 
+  it.each([
+    { network: undefined, named: "network (deny-all)" },
+    { network: { mode: "restricted" }, named: "network (restricted)" },
+    { network: { mode: "allow-all" }, named: undefined },
+  ])(
+    "names a closed network when the workspace does not mount: $network",
+    async ({ network, named }) => {
+      jest.useFakeTimers();
+      storedSandboxExternalId = null;
+      microvmMountLive = false;
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const executor = createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        network: network,
+      });
+
+      const failure = await settleOnFakeClock(
+        executor.run({
+          code: "echo ok",
+          namespace: microvmNamespace(),
+          workspaceRoot: "/mnt/workspaces",
+          timeoutSeconds: 30,
+          outputLimitBytes: 4096,
+        }),
+      ).then(
+        (): string => "resolved",
+        (error: Error): string => error.message,
+      );
+
+      expect(failure).toContain("mount is not live");
+      expect(failure.includes('network: { mode: "allow-all" }')).toBe(!!named);
+      if (named) expect(failure).toContain(named);
+    },
+  );
+
   it("recreates the reserved MicroVM when its reservation points at a terminated one", async () => {
     const ns = microvmNamespace();
     storedSandboxExternalId = "microvm-dead";
