@@ -79,7 +79,7 @@ export default async function McpAuthStartPage({
   if (orgs.length === 0) return <NotAdmin />;
 
   return (
-    <StatusPage label="mcp" title="One last check">
+    <StatusPage label="mcp" title="Connect your MCP client?">
       <OrgPicker
         email={user.email}
         externalAuthId={externalAuthId}
@@ -147,12 +147,8 @@ function OrgPicker({
   return (
     <form action={connectMcpClient} className="flex w-72 flex-col gap-3">
       <input type="hidden" name="external_auth_id" value={externalAuthId} />
-      <p className="text-sm text-warning">
-        Connect only if you started this from your MCP client. It works in the
-        organization you pick until you connect again.
-      </p>
       <StatusFacts facts={[["Account", <Private>{email}</Private>]]} />
-      <fieldset className="flex max-h-52 flex-col overflow-y-auto rounded-md border text-left">
+      <fieldset className="flex max-h-52 min-w-0 flex-col overflow-y-auto rounded-md border text-left">
         <legend className="sr-only">Organization</legend>
         {orgs.map((org, index) => (
           <label
@@ -168,21 +164,28 @@ function OrgPicker({
               className="cursor-pointer accent-primary"
             />
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-sm font-medium text-foreground">
+              <span className="text-sm font-medium wrap-anywhere text-foreground">
                 {org.name}
               </span>
-              <span className="font-mono text-xs text-muted-foreground">
+              <span className="font-mono text-xs wrap-anywhere text-muted-foreground">
                 {org.slug}
               </span>
             </span>
-            <span className="flex flex-col items-end text-sm text-muted-foreground">
+            <span className="flex shrink-0 flex-col items-end text-sm text-muted-foreground">
               {roleLabel(org.role)}
               {org.selected && <span className="text-xs">Selected now</span>}
             </span>
           </label>
         ))}
       </fieldset>
+      <p className="text-sm font-medium text-balance text-foreground">
+        Connect only if you started this yourself. Whoever sent you this link
+        gets access to the organization you pick.
+      </p>
       <div className="flex justify-center gap-2">
+        <Button type="submit" className="cursor-pointer">
+          Connect
+        </Button>
         <Button
           variant="outline"
           nativeButton={false}
@@ -190,9 +193,6 @@ function OrgPicker({
           className="cursor-pointer"
         >
           Cancel
-        </Button>
-        <Button type="submit" className="cursor-pointer">
-          Connect
         </Button>
       </div>
     </form>

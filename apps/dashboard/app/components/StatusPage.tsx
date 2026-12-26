@@ -26,7 +26,7 @@ export function StatusPage({
       : null;
 
   return (
-    <main className="flex h-full w-full flex-col items-center justify-center gap-2 bg-background text-center">
+    <main className="flex h-full w-full flex-col items-center justify-center-safe gap-2 bg-background p-4 text-center">
       <p
         className={cn(
           "font-mono text-mono",
@@ -63,7 +63,7 @@ export function StatusFacts({
         .map(([label, value]): React.JSX.Element => (
           <div key={label} className="contents">
             <dt className="text-muted-foreground">{label}</dt>
-            <dd className="min-w-0 truncate text-foreground">{value}</dd>
+            <dd className="min-w-0 wrap-anywhere text-foreground">{value}</dd>
           </div>
         ))}
     </dl>
