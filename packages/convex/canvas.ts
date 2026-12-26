@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { internalMutation, mutation, query } from "./_generated/server";
 import { authKit } from "./auth";
 import { ClientError } from "./model/clientError";
@@ -47,6 +47,7 @@ import {
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
 } from "./model/workspaceRules";
+import { configObject, parseOr } from "./model/storedJson";
 
 const saveLayoutResult = v.object({
   layoutId: v.id("canvasLayouts"),
@@ -89,17 +90,8 @@ export const cliManagedResourceNames = query({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    const project = await getProjectForRole(ctx, authUser.id, projectId);
-    if (!project) return empty;
-
-    const stage = await getOwnedStage(ctx, authUser.id, stageId);
-    if (!stage || stage.projectId !== projectId) return empty;
-
-    const account = await ctx.db
-      .query("accounts")
-      .withIndex("by_orgId", (q) => q.eq("orgId", project.orgId))
-      .unique();
-    if (!account) return empty;
+    const rows = await accountStageRows(ctx, authUser.id, projectId, stageId);
+    if (!rows) return empty;
 
     const agents = await ctx.db
       .query("agentConfigs")
@@ -107,29 +99,15 @@ export const cliManagedResourceNames = query({
         q.eq("projectId", projectId).eq("stageId", stageId),
       )
       .collect();
-    const workspaces = await ctx.db
-      .query("workspaceConfigs")
-      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
-      .collect();
-    const sandboxes = await ctx.db
-      .query("sandboxConfigs")
-      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
-      .collect();
+    const cliNames = (
+      list: Array<{ managedBy?: string; name: string }>,
+    ): string[] =>
+      list.filter((row) => row.managedBy === "cli").map((row) => row.name);
 
     return {
-      agent: agents
-        .filter((row) => row.managedBy === "cli")
-        .map((row) => row.name),
-      workspace: workspaces
-        .filter(
-          (row) => row.accountId === account._id && row.managedBy === "cli",
-        )
-        .map((row) => row.name),
-      sandbox: sandboxes
-        .filter(
-          (row) => row.accountId === account._id && row.managedBy === "cli",
-        )
-        .map((row) => row.name),
+      agent: cliNames(agents),
+      workspace: cliNames(rows.workspaces),
+      sandbox: cliNames(rows.sandboxes),
     };
   },
 });
@@ -197,30 +175,11 @@ export const resourceOwnership = query({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    const project = await getProjectForRole(ctx, authUser.id, projectId);
-    if (!project) return {};
-
-    const stage = await getOwnedStage(ctx, authUser.id, stageId);
-    if (!stage || stage.projectId !== projectId) return {};
-
-    const account = await ctx.db
-      .query("accounts")
-      .withIndex("by_orgId", (q) => q.eq("orgId", project.orgId))
-      .unique();
-    if (!account) return {};
-
-    const workspaces = await ctx.db
-      .query("workspaceConfigs")
-      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
-      .collect();
-    const sandboxes = await ctx.db
-      .query("sandboxConfigs")
-      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
-      .collect();
+    const rows = await accountStageRows(ctx, authUser.id, projectId, stageId);
+    if (!rows) return {};
 
     const ownership: Record<string, "cli" | "dashboard" | "api"> = {};
-    for (const row of [...workspaces, ...sandboxes]) {
-      if (row.accountId !== account._id) continue;
+    for (const row of [...rows.workspaces, ...rows.sandboxes]) {
       ownership[row._id] =
         row.managedBy === "cli" || row.managedBy === "api"
           ? row.managedBy
@@ -673,12 +632,6 @@ function freeCardPosition(nodes: CanvasNode[]): CanvasNode["position"] {
   );
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 /** Null without the encryption secret: the row is stored config-less, the save goes on. */
 async function encryptSandboxConfigFields(
   ctx: MutationCtx,
@@ -721,7 +674,7 @@ async function materializeRuntimeNodes(
       continue;
     }
 
-    const data = asRecord(node.data);
+    const data = parseOr(configObject, node.data, {});
     const name = nodeName(data) || node.type;
     const description =
       typeof data.description === "string" ? data.description : undefined;
@@ -737,7 +690,11 @@ async function materializeRuntimeNodes(
       continue;
     }
     const now = Date.now();
-    const previousData = asRecord(previousById.get(node.id)?.data);
+    const previousData = parseOr(
+      configObject,
+      previousById.get(node.id)?.data,
+      {},
+    );
     const changed = resourceFieldsChanged(data, previousData);
 
     const materialize =
@@ -771,7 +728,7 @@ async function materializeSandboxNode(
   const { account, projectId, stageId, node, data, name, description } =
     options;
   const { resourceId, changed, now, previousData } = options;
-  const sandboxConfig = asRecord(data.config);
+  const sandboxConfig = parseOr(configObject, data.config, {});
   const hasConfig = Object.keys(sandboxConfig).length > 0;
   const encrypted =
     changed && hasConfig
@@ -961,7 +918,7 @@ export async function pruneOrphanedDashboardRows(
 
   const referenced = new Set(
     persistedNodes
-      .map((node) => asRecord(node.data).resourceId)
+      .map((node) => parseOr(configObject, node.data, {}).resourceId)
       .filter((id): id is string => typeof id === "string" && id.length > 0),
   );
 
@@ -1008,7 +965,7 @@ export async function pruneReleasedDashboardSandbox(
     .unique();
   if (!layout) return;
   const referenced = layout.nodes.some(
-    (node) => asRecord(node.data).resourceId === config._id,
+    (node) => parseOr(configObject, node.data, {}).resourceId === config._id,
   );
   if (!referenced) await ctx.db.delete(config._id);
 }
@@ -1027,7 +984,7 @@ function resourceFieldsChanged(
 
 function resourceReferenceSignature(nodes: CanvasNode[]): string {
   return nodes
-    .map((node) => asRecord(node.data).resourceId)
+    .map((node) => parseOr(configObject, node.data, {}).resourceId)
     .filter((id): id is string => typeof id === "string" && id.length > 0)
     .sort()
     .join("\n");
@@ -1062,4 +1019,38 @@ function sandboxLayoutNode(
       ...(Object.keys(display).length > 0 ? { config: display } : {}),
     },
   };
+}
+
+async function accountStageRows(
+  ctx: QueryCtx,
+  authId: string,
+  projectId: Id<"projects">,
+  stageId: Id<"stages">,
+): Promise<{
+  workspaces: Doc<"workspaceConfigs">[];
+  sandboxes: Doc<"sandboxConfigs">[];
+} | null> {
+  const project = await getProjectForRole(ctx, authId, projectId);
+  if (!project) return null;
+  const stage = await getOwnedStage(ctx, authId, stageId);
+  if (!stage || stage.projectId !== projectId) return null;
+  const account = await ctx.db
+    .query("accounts")
+    .withIndex("by_orgId", (q) => q.eq("orgId", project.orgId))
+    .unique();
+  if (!account) return null;
+  const [workspaces, sandboxes] = await Promise.all([
+    ctx.db
+      .query("workspaceConfigs")
+      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+      .collect(),
+    ctx.db
+      .query("sandboxConfigs")
+      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+      .collect(),
+  ]);
+  const owned = <T extends { accountId: Id<"accounts"> }>(list: T[]): T[] =>
+    list.filter((row) => row.accountId === account._id);
+
+  return { workspaces: owned(workspaces), sandboxes: owned(sandboxes) };
 }

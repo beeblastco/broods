@@ -1,17 +1,22 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Doc } from "../../../packages/convex/_generated/dataModel.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { sealApplyTicket } from "../../../packages/convex/model/applyTicket.ts";
 import { OK_AGENT, assertStep, type VerifyContext } from "../harness.ts";
+import { seedMember } from "./trace-reveal.ts";
 
 // The compile sandbox's credential: it deploys one stage as the member who applied, nothing else.
 export async function applyTicket(context: VerifyContext): Promise<void> {
   const project = `apply-${context.runId}`;
   const manifest = (
     system: string,
+    stage = "development",
   ): Parameters<BroodsSyncClient["putManifest"]>[0] => ({
     version: 1,
     project: project,
-    stage: "development",
+    stage: stage,
     resources: [
       {
         kind: "agent",
@@ -25,6 +30,7 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
     token: context.accountSecret,
   });
   const first = await owner.putManifest(manifest("v1"), true);
+  await owner.putManifest(manifest("v1", "production"), true);
   const rows = <T>(table: string): T[] => {
     const cli = context.convex([
       "data",
@@ -40,17 +46,17 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
   const projectDoc = rows<Doc<"projects">>("projects").find(
     (row): boolean => row.slug === first.deployment?.projectSlug,
   );
-  const stageDoc = rows<Doc<"stages">>("stages").find(
-    (row): boolean =>
-      row.projectId === projectDoc?._id &&
-      row.name.toLowerCase() === "development",
+  const stages = rows<Doc<"stages">>("stages").filter(
+    (row): boolean => row.projectId === projectDoc?._id,
   );
-  const ticket = (authId: string): Promise<string> =>
+  const ticket = (authId: string, stage = "development"): Promise<string> =>
     sealApplyTicket(
       {
         accountId: first.deployment?.accountId ?? "",
         projectId: projectDoc?._id ?? "",
-        stageId: stageDoc?._id ?? "",
+        stageId:
+          stages.find((row): boolean => row.name.toLowerCase() === stage)
+            ?._id ?? "",
         authId: authId,
       },
       context.stageTicketSecret,
@@ -83,6 +89,35 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
       after?.manifestHash === applied.manifestHash,
     JSON.stringify({ keyRead: keyRead, stranger: stranger }),
   );
+  const dir = mkdtempSync(join(tmpdir(), "broods-apply-ticket-"));
+  try {
+    const plain = seedMember(
+      context,
+      dir,
+      projectDoc?.orgId ?? "",
+      "apply-member",
+    );
+    const applyAs = async (authId: string, stage: string): Promise<string> =>
+      (await as(await ticket(authId, stage)))
+        .putManifest(manifest("v4", stage), true)
+        .then(
+          (): string => "synced",
+          (error: unknown): string => String(error),
+        );
+    const refused = await applyAs(plain, "production");
+    const synced = await applyAs(plain, "development");
+    const byOwner = await applyAs(`local-${context.runId}`, "production");
+    assertStep(
+      "a member deploys development, and only an owner or admin production",
+      refused.includes("403") &&
+        refused.includes("org owner or admin") &&
+        synced === "synced" &&
+        byOwner === "synced",
+      JSON.stringify({ refused: refused, synced: synced, byOwner: byOwner }),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   const proxied = await fetch(`${context.edgeUrl}/v1/apply-runs`, {
     method: "POST",
     headers: { Authorization: `Bearer ${context.serviceSecret}` },

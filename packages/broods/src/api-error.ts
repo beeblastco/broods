@@ -22,7 +22,7 @@ export class BroodsApiError extends Error {
   readonly serverMessage: string;
   readonly body: string;
 
-  // The code stays in the text: callers matched it in the raw body the message used to carry.
+  // Callers match the code in the message text.
   constructor(prefix: string, status: number, body: string) {
     const envelope = errorEnvelope(body);
     const serverMessage = envelope.message ?? body;

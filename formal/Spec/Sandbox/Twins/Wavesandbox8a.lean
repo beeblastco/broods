@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign8/sandbox8a.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox8a
 
 open Lean Spec
@@ -44,10 +40,6 @@ private def promiseRef : Json := Json.mkObj [("$opaque", toJson "Promise")]
 private def objWhen (entries : List (String × Json × Bool)) : Json :=
   Json.mkObj (entries.filterMap fun (key, value, keep) => if keep then some (key, value) else none)
 
-/-- JSON drops a key whose value is `undefined`. -/
-private def present (entries : List (String × Json)) : Json :=
-  Json.mkObj (entries.filter fun entry => !isUndef entry.2)
-
 private def config (call : Json) : Json := Twin.field (Twin.self call) "#config"
 
 private def options (call : Json) : Json := orElse (field (config call) "options") (Json.mkObj [])
@@ -77,7 +69,7 @@ private def errorMessage (error : Json) : String := str (field (errorInfo error)
 /-- `#persistent`: the key is only computed for a persistent config. -/
 def persistent (call request : Json) : Prog Bool := do
   if !isTrue (field (config call) "persistent") then return false
-  return truthy (← Prog.effect "sandboxReservationKey" [request])
+  return truthy (← Prog.effect "sandboxReservationKey" [request, config call])
 
 /-- `#s3MountStrategy`. -/
 private def mountStrategy (call request : Json) : Prog String := do
@@ -93,7 +85,7 @@ private def workspaceRoot (call : Json) : Prog Json := do
   Prog.effect "stripTrailingSlashes" [orElse configured (toJson "/mnt/workspaces")]
 
 private def workDir (call : Json) (key : Json) : Prog String := do
-  return s!"{str (← workspaceRoot call)}/{str key}"
+  return s!"{str (← workspaceRoot call)}/{str (← Prog.effect "keyNamespace" [key])}"
 
 /-- `#mountPath`. The regex is inline, so a root from the request has no effect to record. -/
 private def mountPath (call request : Json) : Prog String := do
@@ -291,7 +283,7 @@ def acquireWithState (call request : Json) : Prog (Json × Bool) := do
   if !(← persistent call request) then
     let opts ← createOptions call request false
     return (← create call opts, true)
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config call]
   let reserved ← Prog.effect "getSandboxReservationRecord" [toJson "sandbox", key]
   let expired ← if same reserved Json.null then pure false else do
     let lifecycle ← Prog.effect "resolveSandboxLifecycle" [field (config call) "lifecycle"]
@@ -441,7 +433,7 @@ private def runGuarded (call request sandbox : Json) (isPersistent isFirstCreate
     (minted : Option Outcome) (startedAt : Int) : Prog Json := do
   if execMount then ensureS3Mount call request isFirstCreate minted
   if isPersistent then
-    let key ← Prog.effect "sandboxReservationKey" [request]
+    let key ← Prog.effect "sandboxReservationKey" [request, config call]
     runLifecycle call (← workDir call key)
   runCommand call request sandbox startedAt
 
@@ -504,7 +496,7 @@ def workdirRun (call : Json) : Prog Json := do
 private def requirePersistent (call request : Json) : Prog Json := do
   if !(← persistent call request) then
     Prog.throwError "Error" "background jobs require a persistent workdir sandbox reservation key"
-  Prog.effect "sandboxReservationKey" [request]
+  Prog.effect "sandboxReservationKey" [request, config call]
 
 /-- `WorkdirSandboxExecutor.runBackground`. -/
 def workdirRunBackground (call : Json) : Prog Json := do
@@ -515,7 +507,7 @@ def workdirRunBackground (call : Json) : Prog Json := do
     ensureS3Mount call request isFirstCreate none
   runLifecycle call (← workDir call key)
   let jobId := field request "jobId"
-  let jobsDir := s!"{str (← workspaceRoot call)}/.fp-jobs/{str key}"
+  let jobsDir := s!"{str (← workspaceRoot call)}/.fp-jobs/{str (← Prog.effect "keyNamespace" [key])}"
   let dir ← workDir call key
   let callback := field request "callback"
   let script ← Prog.effect "launchScript"
@@ -554,7 +546,7 @@ def workdirAcquireHarness (call : Json) : Prog Json := do
     Prog.fail error
   return Json.mkObj [("sandbox", sandbox), ("isFirstCreate", toJson isFirstCreate)]
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.run" workdirRun,
    Twin.traced "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.runBackground" workdirRunBackground,

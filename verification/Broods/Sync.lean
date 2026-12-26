@@ -502,8 +502,7 @@ example :
   decide
 
 /-- `broods dev` prunes only what the user confirmed: a declined agent survives
-the prune that removes the one they said yes to. `prune: true`, the only prune it
-used to send after asking once, removes both. -/
+the prune that removes the one they said yes to. `prune: true` removes both. -/
 example :
     let a : Resource := ⟨.agent, 1, ⟨7, none, none⟩⟩
     let b : Resource := ⟨.agent, 2, ⟨8, none, none⟩⟩
@@ -511,10 +510,10 @@ example :
       read (sync id [] true [⟨a, true⟩, ⟨b, true⟩]) = [] := by
   decide
 
-/-- A cron an agent scheduled on its CLI agent survives `deploy --prune`, as
-91798774f intends, and `GET /manifest` no longer lists it, so the next diff is
-empty. Listing every cron, as `resourcesForStage` did before, shows a delete no
-prune performs, and `broods dev` asked to delete it after every sync. -/
+/-- A cron an agent scheduled on its CLI agent survives `deploy --prune`, and
+`GET /manifest` no longer lists it, so the next diff is empty. Listing every cron
+would show a delete no prune performs, so `broods dev` would ask to delete it after
+every sync. -/
 example :
     let agent : Resource := ⟨.agent, 1, ⟨7, none, none⟩⟩
     let own : Resource := ⟨.cron, 5, ⟨0, none, none⟩⟩

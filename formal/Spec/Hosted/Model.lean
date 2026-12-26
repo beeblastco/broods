@@ -15,11 +15,6 @@ structure TenantKey where
 
 def loaderKey (k : TenantKey) : String := k.tenant ++ ":" ++ k.digest
 
-def tenantId (account : String) (agent : Option String) : String :=
-  match agent with
-  | some a => if a.isEmpty then account else account ++ ":" ++ a
-  | none => account
-
 /-- Ordered JSON grammar: tag, request id if present, payload, optional CPU stamp. -/
 inductive Frame where
   | final (id : String) (result : Json)
@@ -28,15 +23,6 @@ inductive Frame where
   | failedBatch (message : String) (cpu : Option Nat)
   | chunk (output : Json)
   | log (level message : String)
-
-def fields : Frame → List (String × Json)
-  | .final id result => [("t", "final"), ("id", toJson id), ("result", result)]
-  | .error id message => [("t", "error"), ("id", toJson id), ("error", toJson message)]
-  | .endBatch cpu => [("t", Json.str "end")] ++ cpu.toList.map (fun n => ("cpuUsec", toJson n))
-  | .failedBatch message cpu => [("t", Json.str "error"), ("error", toJson message)] ++
-      cpu.toList.map (fun n => ("cpuUsec", toJson n))
-  | .chunk output => [("t", "chunk"), ("output", output)]
-  | .log level message => [("t", "log"), ("level", toJson level), ("message", toJson message)]
 
 /-- Fixed prefixes preserve the actual emitters' insertion order. -/
 def encode (f : Frame) : String :=
@@ -110,14 +96,6 @@ def pinUntil (now : Nat) : Failure → Option Nat
   | .nothingRan 422 => some (now + 600000)
   | _ => none
 
-def useWorker (now : Nat) (pin : Option Nat) (lambda compatible key url : Bool) : Bool :=
-  !(pin.any (fun expiry => now < expiry)) && !lambda && compatible && key && url
-
-def batchKey (tenant route digest : String) : String := tenant ++ ":" ++ route ++ ":" ++ digest
-
-def batchFlush (age count : Nat) (window : Nat := 10) (maximum : Nat := 8) : Bool :=
-  decide (window ≤ age ∨ maximum ≤ count)
-
 inductive Outcome where
   | response (status : Nat) (body : String) | failure (message : String)
   deriving DecidableEq, Repr
@@ -177,28 +155,6 @@ def workerStep (w : Worker) : PoolEvent → Worker
   | .release t now => if w.phase == .busy then
       { phase := .idle, tenants := t :: w.tenants, idleAt := now } else w
   | .die => { w with phase := .dead }
-
-/-- acquireWorker retries startup three times, 100/200ms; death after ready does not count. -/
-def startupResult (failures : Nat) (ready alive : Bool) : String :=
-  if alive then "acquired" else if ready then "replace"
-  else if failures + 1 ≥ 3 then "failed" else "backoff"
-
-def reapable (size now ttl : Nat) (w : Worker) : Bool :=
-  size > 1 && w.phase != .busy && ttl ≤ now && w.idleAt + ttl ≤ now
-
-/-- runner.mjs cache LRU, default cap two; execution failure or watchdog poisons this entry. -/
-def isolateCache (cache : List String) (tenant : String) (cap : Nat) (poisoned : Bool) : List String :=
-  let touched := (cache.filter (fun t => t != tenant)) ++ [tenant]
-  let trimmed := touched.drop (touched.length - cap)
-  if poisoned then trimmed.filter (fun t => t != tenant) else trimmed
-
-structure Listing where
-  key : String
-  expiresAt : Nat
-  deriving Repr
-
-def listingHit (now : Nat) (uncached machineWithoutSandbox : Bool) (entry : Option Listing) : Bool :=
-  !uncached && !machineWithoutSandbox && entry.any (fun e => now < e.expiresAt)
 
 def listingTtl (asked : Option Nat) : Nat :=
   min (match asked with | some n => if n > 0 then n else 300000 | none => 300000) 3600000
@@ -281,11 +237,6 @@ def taskStatus (status : RunStatus) (stopped : Bool) : String × Bool :=
   | .expired => ("completed", true)
   | .other => ("working", false)
 
-def completedError (responsePresent errorPresent : Bool) : Bool := !responsePresent && errorPresent
-
-def writeAccepted (ok : Bool) (status : Nat) (settledOnConflict : Bool) : Bool :=
-  ok || (settledOnConflict && status == 409)
-
 /-- All deliberate side channels, including listing cache and shared host scheduling, are public. -/
 structure Observation where
   host : Nat
@@ -300,22 +251,11 @@ structure World where
 
 def observe (w : World) : Observation := w.visible
 
-def observationSystem : Spec.System where
-  State := World
-  Input := World
-  Effect := Observation
-  init := ⟨⟨0, false, 0, ""⟩, ""⟩
-  step := fun _ w => (w, [observe w])
-
 /-- Skill paths reject traversal and empty segments, but permit a literal dot segment. -/
 def skillPath (path : String) : Bool :=
   let s := path.trimAscii.toString
   !s.isEmpty && !s.startsWith "/" && !s.contains '\\' && !s.contains '\x00' &&
     !(s.splitOn "/").any (fun part => part == ".." || part == "")
-
-def skillName (s : String) : Bool :=
-  !s.isEmpty && s.length ≤ 64 && s.toList.all (fun c => (c ≥ 'a' && c ≤ 'z') || (c ≥ '0' && c ≤ '9') || c == '-') &&
-    !(s.splitOn "anthropic").length > 1 && !(s.splitOn "claude").length > 1
 
 /-- MCP row cross-field rules, after field syntax normalization. -/
 def validMcpRow (machine hosted sandbox command headers runtime oauth https authorization : Bool) : Bool :=

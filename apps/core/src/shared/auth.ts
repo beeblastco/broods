@@ -109,6 +109,19 @@ export function extractBearerToken(
   return token;
 }
 
+/** Whether the bearer token is one core knows, for callers that need no more than that. */
+export async function holdsCredential(
+  headers: Record<string, string>,
+): Promise<boolean> {
+  const token = extractBearerToken(headers.authorization);
+  if (!token) return false;
+
+  return (
+    isServiceToken(headers, token) ||
+    (await resolveBearerAuth(headers)) !== null
+  );
+}
+
 /** The service token is in-cluster only: never valid on a request through the public door. */
 export function isServiceToken(
   headers: Record<string, string>,

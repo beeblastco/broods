@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Config.Model
 import Spec.Sandbox.Model
 
 /-!
@@ -472,17 +473,9 @@ def isPrivateHostname (hostname : String) : Bool :=
     if isQuad then
       let a := digitsValue (parts.getD 0 "").toList
       let b := digitsValue (parts.getD 1 "").toList
-      a == 0 || a == 10 || a == 127 || (a == 100 && 64 ≤ b && b ≤ 127) || (a == 169 && b == 254) ||
-        (a == 172 && 16 ≤ b && b ≤ 31) || (a == 192 && b == 168)
-    else if includes host ":" then
-      let chars := host.toList
-      host == "::" || host == "::1" || host.startsWith "::ffff:" ||
-        (match chars with
-         | 'f' :: c :: _ => c == 'c' || c == 'd'
-         | _ => false) ||
-        (match chars with
-         | 'f' :: 'e' :: c :: _ => ['8', '9', 'a', 'b'].contains c
-         | _ => false)
+      let c := digitsValue (parts.getD 2 "").toList
+      Spec.Config.privateIpv4 a b c
+    else if includes host ":" then Spec.Config.privateIpv6 host
     else false
 
 /-- `publicHttpsUrlProblem`: the reason a value is no public https URL. -/

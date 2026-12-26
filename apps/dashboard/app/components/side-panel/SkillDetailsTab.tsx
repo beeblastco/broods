@@ -104,10 +104,6 @@ export function SkillDetailsTab({
     );
   }
 
-  function handleSuccess(returnedPath: string): void {
-    onUpdateSkillPath(returnedPath);
-  }
-
   if (!skillSource) {
     return (
       <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
@@ -215,7 +211,7 @@ export function SkillDetailsTab({
             </div>
           )}
 
-          <GithubForm onSuccess={handleSuccess} />
+          <GithubForm onSuccess={onUpdateSkillPath} />
         </div>
       )}
 
@@ -241,7 +237,7 @@ export function SkillDetailsTab({
 
           <JsonForm
             existingPath={path || undefined}
-            onSuccess={handleSuccess}
+            onSuccess={onUpdateSkillPath}
           />
         </div>
       )}

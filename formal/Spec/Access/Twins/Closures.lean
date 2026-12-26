@@ -21,10 +21,6 @@ private def prop (value : Json) (key : String) : Json :=
 private def text (value : Json) : String := value.getStr?.toOption.getD ""
 private def named (name : String) : Json := Json.mkObj [("$fn", toJson name)]
 
-/-- An object literal. The recorder drops `undefined` values from plain objects. -/
-private def obj (entries : List (String × Json)) : Json :=
-  Json.mkObj (entries.filter fun entry => entry.2 != Twin.undefinedJson)
-
 /-- The path of a request URL, `new URL(url).pathname`, for `scheme://host[/path][?query]`. -/
 private def pathname (url : String) : String :=
   let rest := (url.splitOn "://").getLast?.getD url
@@ -61,7 +57,7 @@ def createRouteReturn (call : Json) : Prog Json := do
     let id ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
     return ← Prog.effect "withRequestId" [ready, id]
   let requestId ← Prog.effect "resolveRequestId" [headerValue request "x-request-id"]
-  let body ← Prog.effect "readBody" [request]
+  let body ← Prog.effect "readBody" [request, Json.mkObj [("$fn", toJson "")]]
   if field body "refused" != Twin.undefinedJson then
     let refusal ← if field body "refused" == toJson 503 then
         Prog.effect "errorResponse" [toJson 503, toJson "Core is busy", Json.mkObj [],

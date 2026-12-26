@@ -68,7 +68,7 @@ cd packages/demos/basic-stream && bun run start
 
 ## CI
 
-`.github/workflows/ci.yaml` runs `check`, `test`, and `build` on every PR, including docs-only changes. It also checks dependency advisories and performance budgets, builds the dashboard, and runs its browser fixtures. The docs build runs when docs or dependencies change.
+`.github/workflows/ci.yaml` runs `check`, `test`, and `build` on every PR, including docs-only changes. It also checks dependency advisories on every PR. Performance budgets, the local stack, the dashboard build with its browser tests, and the docs build run when the PR touches something they depend on.
 
 ## Community
 

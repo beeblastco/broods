@@ -109,14 +109,7 @@ const onboardingContextValidator = v.object({
   user: onboardingUserValidator,
 });
 
-type OnboardingOrg = {
-  id: Id<"orgs">;
-  name: string;
-  slug: string;
-  role: "owner" | "admin" | "member";
-  plan: Doc<"orgs">["plan"];
-  accountStatus: "active" | "disabled" | "missing";
-};
+type OnboardingOrg = Infer<typeof onboardingOrgValidator>;
 
 // The approve page's click. PKCE: only the CLI holding the verifier can collect it.
 export const approveLogin = mutation({
