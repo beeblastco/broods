@@ -32,6 +32,7 @@ import { refreshAccountChannelEndpoints } from "../model/channelEndpoints";
 import { userByAuthId } from "../model/ownership/org";
 import { getOwnedStage, getStageForWrite } from "../model/ownership/stage";
 import { getProjectForWrite } from "../model/ownership/project";
+import { activeDeployment } from "../model/usageEndpoints";
 import { USER_TOKEN_SECRET_PREFIX } from "../model/userToken";
 import {
   sealStageSessionTicket,
@@ -740,22 +741,6 @@ async function runtimeKeyFields(
     apiKeyIv: blob.iv,
     apiKeyTag: blob.tag,
   };
-}
-
-export async function activeDeployment(
-  ctx: QueryCtx,
-  projectId: Id<"projects">,
-  stageId: Id<"stages">,
-): Promise<Doc<"agentDeployments"> | null> {
-  return await ctx.db
-    .query("agentDeployments")
-    .withIndex("by_projectId_and_stageId_and_status", (q) =>
-      q
-        .eq("projectId", projectId)
-        .eq("stageId", stageId)
-        .eq("status", "active"),
-    )
-    .first();
 }
 
 function endpointIdForStage(stageId: Id<"stages">): string {
