@@ -1,5 +1,5 @@
 import { processEvent } from "@convex-dev/stripe";
-import { httpRouter } from "convex/server";
+import { httpRouter, ROUTABLE_HTTP_METHODS } from "convex/server";
 import Stripe from "stripe";
 import { components } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
@@ -20,6 +20,8 @@ import {
 } from "./cli/stages";
 import { handle as configHttp } from "./config/http";
 import { cli as githubCli, webhook as githubWebhook } from "./github";
+import { methodNotAllowed } from "./model/httpJson";
+import { resolveRequestId, withRequestId } from "./model/requestId";
 import { authProvider } from "./model/selfHostAuth";
 import { reconcileSubscription } from "./stripe";
 
@@ -362,6 +364,30 @@ http.route({ path: "/v1/usage", method: "GET", handler: configHttp });
 http.route({ pathPrefix: "/v1/audit/", method: "GET", handler: configHttp });
 http.route({ pathPrefix: "/v1/audit/", method: "PUT", handler: configHttp });
 http.route({ pathPrefix: "/v1/audit/", method: "DELETE", handler: configHttp });
+
+// The router answers an unmounted method with a plain 404, so mount the rest of each path as a 405.
+for (const [path, mounted] of http.exactRoutes) {
+  const allowed = [...mounted.keys()];
+  const refuse = httpAction(async (_ctx, req) =>
+    withRequestId(
+      methodNotAllowed(allowed),
+      resolveRequestId(req.headers.get("x-request-id")),
+    ),
+  );
+  for (const method of ROUTABLE_HTTP_METHODS) {
+    if (!allowed.includes(method))
+      http.route({ path: path, method: method, handler: refuse });
+  }
+}
+// A prefix holds several routes, and its handler knows which methods each one takes.
+for (const [pathPrefix, handler] of [...http.prefixRoutes.values()].flatMap(
+  (prefixes) => [...prefixes],
+)) {
+  for (const method of ROUTABLE_HTTP_METHODS) {
+    if (!http.prefixRoutes.get(method)?.has(pathPrefix))
+      http.route({ pathPrefix: pathPrefix, method: method, handler: handler });
+  }
+}
 
 export default http;
 

@@ -48,9 +48,12 @@ export interface NatsStreamEvent {
 
 const RESPONSE_STREAM_STORAGE = StorageType.File;
 const NANOS_PER_MS = 1_000_000;
-const RESPONSE_STREAM_MAX_AGE_MS = 3 * 60 * 1000;
+export const RESPONSE_STREAM_MAX_AGE_MS = 3 * 60 * 1000;
 const RESPONSE_STREAM_MAX_MSGS_PER_SUBJECT = 2_000;
 const RESPONSE_STREAM_DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
+// Per reader, on a connection all readers share: NATS drops it with 64 MB unread. Not `max_bytes`,
+// because nats.js stops delivering once a frame is over about a quarter of that.
+const READER_MAX_MESSAGES = 16;
 
 // A span publishes once per state (running, ok): distinct messages, so no duplicate_window.
 const OBSERVABILITY_STREAM_STORAGE = StorageType.File;
@@ -303,7 +306,9 @@ export async function readConversationStream(options: {
     ...consumerStartPolicy(options.startSequence, options.startTime),
   });
 
-  const messages = await consumer.consume();
+  const messages = await consumer.consume({
+    max_messages: READER_MAX_MESSAGES,
+  });
   // nats.js leaves an ordered consumer on the server for 5 minutes after its reader stops.
   void messages
     .closed()

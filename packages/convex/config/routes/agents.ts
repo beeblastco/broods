@@ -365,9 +365,8 @@ async function patchAgentConfigRoute(
     accountId: accountId,
     agentId: agentId,
     ...(patch.name !== undefined ? { name: patch.name } : {}),
-    // Null is dropped: PATCH {description: null} is a no-op for agents (policies clear on null).
     ...(patch.description !== undefined
-      ? { description: patch.description ?? undefined }
+      ? { description: patch.description ?? "" }
       : {}),
     encryptedConfig: config.encrypted.ciphertext,
     encryptionIv: config.encrypted.iv,

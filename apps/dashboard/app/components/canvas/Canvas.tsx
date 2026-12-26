@@ -112,7 +112,7 @@ import {
   connectionRefusal,
   type ConnectionGraph,
 } from "@/app/lib/canvasConnections";
-import { onCanvasAction } from "@/app/lib/canvasActions";
+import { canvasRefusal, onCanvasAction } from "@/app/lib/canvasActions";
 import { toErrorMessage } from "@/app/lib/errors";
 import { MOTION_MS, prefersReducedMotion } from "@/app/lib/motion";
 import { reportPerf } from "@/app/lib/perfReport";
@@ -165,8 +165,9 @@ import {
   type OnNodeDrag,
   type OnNodesChange,
 } from "@xyflow/react";
+import type { OptimisticLocalStore } from "convex/browser";
 import { useAction, useMutation, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Group } from "lucide-react";
 import { useTheme } from "next-themes";
 import dynamic from "next/dynamic";
@@ -352,6 +353,33 @@ function hydrateEncodedHandleEdge(
   }
 
   return edge;
+}
+
+function applyLayoutSave(
+  localStore: OptimisticLocalStore,
+  args: FunctionArgs<typeof api.canvas.saveLayout>,
+): void {
+  // A bare URL reads the stage-less entry, which mirrors only the default stage.
+  const layout = {
+    nodes: args.nodes,
+    edges: args.edges,
+    updatedAt: args.seen ?? 0,
+  };
+  localStore.setQuery(
+    api.canvas.getByProject,
+    { projectId: args.projectId, stageId: args.stageId },
+    layout,
+  );
+  const stages = localStore.getQuery(api.dashboardReads.stages, {
+    projectId: args.projectId,
+  });
+  if (stages && defaultStage(stages)?._id === args.stageId) {
+    localStore.setQuery(
+      api.canvas.getByProject,
+      { projectId: args.projectId },
+      layout,
+    );
+  }
 }
 
 function hydrateMountEdge(edge: Edge): Edge {
@@ -588,7 +616,8 @@ function CanvasInner({
   // The live canvas sits under a past deploy's view: nothing edits what is not on screen.
   const pastShown =
     deploys.picked !== null && deploys.picked.status !== "failed";
-  const canWrite = useOrgRole().canWrite && !pastShown;
+  const refusedWrite = canvasRefusal(useOrgRole().role, pastShown);
+  const canWrite = refusedWrite === null;
   const nextId = useRef(1);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const lastRightClick = useRef<FlowPosition | null>(null);
@@ -644,31 +673,12 @@ function CanvasInner({
     },
     [collapsedFrames, collapsedKey],
   );
-  const saveLayoutMutation = useMutation(
-    api.canvas.saveLayout,
-  ).withOptimisticUpdate((localStore, args) => {
-    // A bare URL reads the stage-less entry, which mirrors only the default stage.
-    const layout = {
-      nodes: args.nodes,
-      edges: args.edges,
-      updatedAt: args.seen ?? 0,
-    };
-    localStore.setQuery(
-      api.canvas.getByProject,
-      { projectId: args.projectId, stageId: args.stageId },
-      layout,
-    );
-    const stages = localStore.getQuery(api.dashboardReads.stages, {
-      projectId: args.projectId,
-    });
-    if (stages && defaultStage(stages)?._id === args.stageId) {
-      localStore.setQuery(
-        api.canvas.getByProject,
-        { projectId: args.projectId },
-        layout,
-      );
-    }
-  });
+  const saveLayout = useMutation(api.canvas.saveLayout);
+  // One function for the page's life: every card reads callbacks built on it.
+  const saveLayoutMutation = useMemo(
+    () => saveLayout.withOptimisticUpdate(applyLayoutSave),
+    [saveLayout],
+  );
   const updateRuntimeRefs = useMutation(api.agent.config.updateRuntimeRefs);
   const updateSubagentRefs = useMutation(api.agent.config.updateSubagentRefs);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1333,8 +1343,8 @@ function CanvasInner({
     setDeleteOpen(true);
   }, []);
 
-  const onNodeClick: NodeMouseHandler = useCallback(
-    (_event, node) => {
+  const pickNode = useCallback(
+    (node: Node): void => {
       clearRefusal();
       if (node.type === "frame") {
         setSelectedNode(null);
@@ -1345,6 +1355,10 @@ function CanvasInner({
       openNode(node.id);
     },
     [clearRefusal, openNode],
+  );
+  const onNodeClick: NodeMouseHandler = useCallback(
+    (_event, node) => pickNode(node),
+    [pickNode],
   );
 
   const onPaneClick = useCallback(() => {
@@ -1410,7 +1424,8 @@ function CanvasInner({
   useEffect(
     () =>
       onCanvasAction(async (action): Promise<string | undefined> => {
-        if (!canWrite) return "Members read the canvas but cannot change it.";
+        if (refusedWrite) return refusedWrite;
+        if (action.kind === "checkWrite") return undefined;
         if (action.kind === "connect") {
           const connection = dockConnection(nodesRef.current, action);
           if (typeof connection === "string") return connection;
@@ -1462,11 +1477,11 @@ function CanvasInner({
       }),
     [
       addNode,
-      canWrite,
       editGraph,
       getConnectionGraph,
       onConnect,
       projectId,
+      refusedWrite,
       saveMcp,
       stageId,
     ],
@@ -1782,6 +1797,19 @@ function CanvasInner({
     });
   }, [framedGraph.edges, litIds]);
 
+  // A focused card opens as a click opens it. Once open, Enter is left to rename.
+  function onCardKeyDown(event: React.KeyboardEvent<HTMLElement>): void {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!(event.target instanceof HTMLElement)) return;
+    if (!event.target.matches(".react-flow__node")) return;
+    const id = event.target.dataset.id;
+    const node = displayNodes.find((item) => item.id === id);
+    if (!node || node.id === selectedNode?.id) return;
+    event.preventDefault();
+    pickNode(node);
+  }
+
   const proposed = useProposedNodes();
   const drawn = useMemo(
     () =>
@@ -1805,6 +1833,7 @@ function CanvasInner({
       onNodesDelete={onNodesDelete}
       onEdgesDelete={onEdgesDeleteHandler}
       onNodeClick={onNodeClick}
+      onKeyDown={onCardKeyDown}
       onPaneClick={onPaneClick}
       onMoveStart={(event) => {
         if (event) window.clearTimeout(recenterTimer.current);
@@ -2004,6 +2033,7 @@ function CanvasInner({
             {(state) =>
               state && (
                 <DeploysPanel
+                  closing={!deploys.open}
                   projectId={projectId}
                   stageId={stageId}
                   state={state}
