@@ -9,6 +9,9 @@ name: Agent context budget
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - "apps/core/tests/agent-context-budget.json"
+      - ".github/workflows/agent-context-budget.yaml"
 
 # A label change or a new push replaces the run before it.
 concurrency:

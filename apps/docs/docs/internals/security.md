@@ -231,6 +231,7 @@ Inline [code hooks](../guides/hooks.md) run in a V8 `isolated-vm` isolate. Bun c
 ## Sandboxes
 
 - Runs start from a cleared env: declared `envVars` plus the image's reserved vars. No account key enters a sandbox; background jobs call back with a per-job token.
+- `wrapToolsWithSecretMask` (`harness/tool-execute.ts`) masks secret-named `envVars` values of 8 characters or more in tool results and errors, after the `onToolResult` hook. `read` and the Anthropic text editor are left out: an agent that writes back what it read would put the mask in the file.
 - Workspace mounts get one-hour STS credentials whose session policy allows only the workspace prefix. The session carries the agent or account in its name and, on the platform role, `SourceIdentity` and session tags, so CloudTrail attributes every S3 call. See [sandboxes](sandboxes.md#isolation-levels) and [storage](storage.md#bring-your-own-bucket).
 - `isolation: "agent"` gives each agent its own namespace, sandbox and mount credentials.
 - File tools normalize paths and reject traversal before a provider sees the command.

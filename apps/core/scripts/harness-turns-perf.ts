@@ -151,6 +151,7 @@ async function runConversation(): Promise<TurnMetrics[]> {
     const opened = await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
       agent: agent,
+      machine: "perf",
       sandbox: sandbox,
       stored: stored,
       type: "pi",
@@ -175,6 +176,7 @@ async function runConversation(): Promise<TurnMetrics[]> {
       ...opened,
       agent: agent,
       broodsSession: broodsSession,
+      machine: "perf",
       reservationKey: "perf",
       openApprovals: openApprovals(),
       settled: await settled(),

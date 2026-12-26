@@ -539,6 +539,7 @@ export const saveHarnessSession = internalMutation({
     resumeState: v.optional(v.any()),
     checkpointId: v.optional(v.id("_storage")),
     reservationKey: v.optional(v.string()),
+    machine: v.optional(v.string()),
     // Ignored. The core before harness-v2 still sends both while a deploy rolls out.
     entries: v.optional(v.any()),
     afterSequence: v.optional(v.number()),
@@ -570,6 +571,7 @@ export const saveHarnessSession = internalMutation({
       resumeState: args.resumeState,
       checkpointId: args.checkpointId,
       reservationKey: args.reservationKey,
+      machine: args.machine,
       updatedAt: Date.now(),
     };
     if (existing) {

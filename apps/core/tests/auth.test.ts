@@ -28,6 +28,7 @@ import {
 import {
   claimLastUsedWrite,
   extractBearerToken,
+  holdsCredential,
   isServiceToken,
   resolveBearerAuth,
 } from "../src/shared/auth.ts";
@@ -149,6 +150,19 @@ describe("extractBearerToken", () => {
     expect(extractBearerToken("Bearer")).toBeNull();
     expect(extractBearerToken("Bearer a b")).toBeNull();
     expect(extractBearerToken("Basic abc")).toBeNull();
+  });
+});
+
+describe("holdsCredential", () => {
+  it.each([
+    ["an account key", "Bearer bask_known-secret", true],
+    ["a runtime key", `Bearer ${DEPLOYMENT_API_KEY}`, true],
+    ["the service token, with no account named", "Bearer service-secret", true],
+    ["a made-up account key", "Bearer bask_made-up", false],
+    ["a made-up token", "Bearer made-up", false],
+    ["another scheme", "Basic bask_known-secret", false],
+  ])("%s: %s is %p", async (_name, authorization, known) => {
+    expect(await holdsCredential({ authorization: authorization })).toBe(known);
   });
 });
 

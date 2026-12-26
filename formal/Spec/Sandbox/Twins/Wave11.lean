@@ -53,7 +53,7 @@ private def maxConcurrentJobs : Nat := 10
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def persistent (cfg request : Json) : Prog Bool := do
   if field cfg "persistent" != toJson true then return false
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   return truthy key
 
 /-- `CAPACITY_ERROR_CODES`. -/
@@ -202,10 +202,10 @@ private def workspaceRoot (cfg : Json) : Prog String := do
   return String.ofList (chosen.toList.reverse.dropWhile (· == '/')).reverse
 
 private def workDir (cfg : Json) (ns : String) : Prog String := do
-  return (← workspaceRoot cfg) ++ "/" ++ ns
+  return (← workspaceRoot cfg) ++ "/" ++ str (← Prog.effect "keyNamespace" [jsStr ns])
 
 private def jobsDir (cfg : Json) (ns : String) : Prog String := do
-  return (← workspaceRoot cfg) ++ "/.fp-jobs/" ++ ns
+  return (← workspaceRoot cfg) ++ "/.fp-jobs/" ++ str (← Prog.effect "keyNamespace" [jsStr ns])
 
 /-- `#shell`. -/
 private def shell (code : Json) : Prog Json := do
@@ -304,7 +304,7 @@ private def acquire (cfg request : Json) : Prog Json := do
   if !(← persistent cfg request) then
     let options ← Prog.effect "daytonaCreateOptions" [cfg, request, toJson false]
     return ← create client options
-  let ns ← Prog.effect "sandboxReservationKey" [request]
+  let ns ← Prog.effect "sandboxReservationKey" [request, cfg]
   let externalId ← Prog.effect "getSandboxExternalId" [daytona, ns]
   let account := accountOf cfg
   let reused : Option Json ←
@@ -357,7 +357,7 @@ private def runLifecycle (cfg sandbox : Json) (dir : String) : Prog Unit := do
 
 /-- `#reserved`: the reservation's sandbox, reconnected, and its jobs directory. -/
 private def reserved (cfg request : Json) : Prog (Json × String) := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   if !truthy key then
     return ← Prog.fail (← Prog.effect "new ClientError"
       [jsStr "a persistent sandbox reservation key is required"])
@@ -416,7 +416,7 @@ private def runBackground (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   if !(← persistent cfg request) then
     return ← fail "background jobs require a persistent daytona sandbox reservation key"
-  let ns := str (← Prog.effect "sandboxReservationKey" [request])
+  let ns := str (← Prog.effect "sandboxReservationKey" [request, cfg])
   let sandbox ← acquire cfg request
   let _ ← Prog.effect "mountAwsS3Buckets" [sandbox, request, cfg]
   runLifecycle cfg sandbox (← workDir cfg ns)
@@ -460,7 +460,7 @@ private def isEmptyObject (value : Json) : Bool :=
 private def execute (cfg request sandbox startedAt : Json) (isPersistent : Bool) : Prog Json := do
   let _ ← Prog.effect "mountAwsS3Buckets" [sandbox, request, cfg]
   if isPersistent then
-    let key ← Prog.effect "sandboxReservationKey" [request]
+    let key ← Prog.effect "sandboxReservationKey" [request, cfg]
     runLifecycle cfg sandbox (← workDir cfg (str key))
   let cwd ← Prog.effect "workspacePath" [request]
   let env ← Prog.effect "mergeSandboxEnv"
@@ -518,7 +518,7 @@ gone sandbox is forgotten. The row goes either way. -/
 private def release (call : Json) : Prog Json := do
   let cfg := config call
   let request := Twin.callArg call 0
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return nothing
   let expected := field request "expectedExternalId"
   let externalId ← if nullish expected then Prog.effect "getSandboxExternalId" [daytona, key]
@@ -591,13 +591,13 @@ private def wdRoot (cfg : Json) : Prog String := do
 
 /-- `#jobContext`. -/
 private def wdJobContext (call request : Json) : Prog (Json × String) := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config call]
   if !truthy key then
     return ← fail "job operations require a persistent sandbox reservation key"
   let externalId ← Prog.effect "getSandboxExternalId" [jsStr "sandbox", key]
   if !truthy externalId then return ← fail "no reserved workdir sandbox for this workspace"
   let sandbox ← Wavesandbox8a.reconnect call externalId
-  return (sandbox, (← wdRoot (config call)) ++ "/.fp-jobs/" ++ str key)
+  return (sandbox, (← wdRoot (config call)) ++ "/.fp-jobs/" ++ str (← Prog.effect "keyNamespace" [key]))
 
 /-- `#shell` of the workdir executor. -/
 private def wdShell (cmd : Json) : Prog Json := do

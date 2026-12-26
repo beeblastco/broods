@@ -957,6 +957,59 @@ describe("WorkdirSandboxExecutor.run", () => {
     ]);
   });
 
+  it("gives two sandbox configs on one workspace a machine each, with the workspace at one path", async (): Promise<void> => {
+    const rows = new Map<string, string>();
+    const claim = claimSandboxInstanceMock.getMockImplementation();
+    const record = getSandboxReservationRecordMock.getMockImplementation();
+    claimSandboxInstanceMock.mockImplementation(async (_provider, key, id) => {
+      rows.set(key, id);
+
+      return true;
+    });
+    getSandboxReservationRecordMock.mockImplementation(async (_provider, key) =>
+      rows.has(key)
+        ? { externalId: rows.get(key)!, claimedAt: Date.now() }
+        : null,
+    );
+    const run = async (config: string, image: string): Promise<void> => {
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        snapshot: image,
+        onCreate: ["echo made"],
+        options: { workdirUrl: BASE, workspaceRoot: "/mnt/workspaces" },
+        controlPlane: {
+          accountId: "acct_1",
+          sandboxConfigId: config,
+          name: config,
+        },
+      });
+      await executor.run({
+        code: "ls",
+        namespace: NS,
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+    };
+    try {
+      await run("cfg_open", "img-open");
+      await run("cfg_shut", "img-shut");
+      await run("cfg_open", "img-open");
+    } finally {
+      claimSandboxInstanceMock.mockImplementation(claim!);
+      getSandboxReservationRecordMock.mockImplementation(record!);
+    }
+
+    const created = fetchCalls
+      .filter((c) => c.method === "POST" && c.path === "/v1/sandboxes")
+      .map((c) => c.body?.image);
+    expect(created).toEqual(["img-open", "img-shut"]);
+    expect([...rows.keys()]).toEqual([`${NS}@cfg_open`, `${NS}@cfg_shut`]);
+    expect(execCommands().some((cmd) => cmd.includes("echo made"))).toBe(true);
+    expect(execCommands().some((cmd) => cmd.includes("@cfg"))).toBe(false);
+  });
+
   it("skips mounting for namespace-less runs when nothing opts in", async () => {
     const executor = await newExecutor({
       provider: "sandbox",
