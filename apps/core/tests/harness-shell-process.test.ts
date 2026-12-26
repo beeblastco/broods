@@ -90,14 +90,17 @@ describe("harness shell process", () => {
   test("reports the exit code of a command checked while that code is being written", async () => {
     const process = await HarnessShellProcess.start({
       executor: {
-        exec: function (command) {
+        exec: async function (command) {
           const root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+          if (command.includes("setsid")) {
+            return bash.exec(`: > ${root}.running; : > ${root}.exit`);
+          }
+          const result = await bash.exec(command);
+          if (command.includes("echo unknown")) {
+            await bash.exec(`echo 7 > ${root}.exit; rm -f ${root}.running`);
+          }
 
-          return bash.exec(
-            command.includes("setsid")
-              ? `: > ${root}.running; : > ${root}.exit; bash -c 'sleep 0.2; echo 7 > ${root}.exit; rm ${root}.running' > /dev/null 2>&1 & echo $! > ${root}.pid`
-              : command,
-          );
+          return result;
         },
       },
       command: "exit 7",
