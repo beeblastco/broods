@@ -8,6 +8,9 @@ import {
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
 
+// Past this, "3 of 41 failed" would cut a one-word status beside it on a card.
+const FAILED_COUNTS_MAX_CHARS = 8;
+
 const IDLE_COLOR = "bg-muted-foreground";
 
 const LEVEL_RANK: Record<MemberLevel, number> = {
@@ -92,6 +95,13 @@ export function enabledMemberStatus(enabled: boolean): MemberStatus {
 }
 
 /** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
+/** A card's failed-runs line: the total goes when the counts run long. */
+export function failedRunsLabel(failed: number, total: number): string {
+  const counts = `${failed} of ${total}`;
+
+  return `${counts.length > FAILED_COUNTS_MAX_CHARS ? failed : counts} failed`;
+}
+
 export function mcpMemberStatus(
   server: { disabled?: boolean; sandbox?: string | null } | null | undefined,
   machine: MachineState | undefined,
