@@ -304,9 +304,8 @@ export async function workspacePathDisk(
   return { disk: await workspaceDisk(ref), path: path };
 }
 
-// The file server has no presigned URL: the link is a download token the config plane redeems
-// itself.
-export async function workspaceFileDownloadUrl(
+/** A five-minute link to one file, as a path: only the caller knows the API's public address. */
+export async function workspaceFileDownloadPath(
   ctx: ActionCtx,
   ref: WorkspaceFsRef & {
     accountId: Id<"accounts">;
@@ -316,7 +315,7 @@ export async function workspaceFileDownloadUrl(
 ): Promise<string> {
   const token = await workspaceFileLink(ctx, ref, rawPath, DOWNLOAD_URL_TTL_MS);
 
-  return `${process.env.CONVEX_SITE_URL}${DOWNLOAD_ROUTE_PREFIX}${token}`;
+  return `${DOWNLOAD_ROUTE_PREFIX}${token}`;
 }
 
 /** A download token for an existing file; the caller joins it to the URL that redeems it. */

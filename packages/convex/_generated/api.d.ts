@@ -2707,7 +2707,7 @@ export declare const api: {
         { name: string; projectId: Id<"projects">; workspaceId: string },
         boolean
       >;
-      downloadUrl: FunctionReference<
+      downloadPath: FunctionReference<
         "action",
         "public",
         { path: string; projectId: Id<"projects">; workspaceId: string },
@@ -5858,7 +5858,7 @@ export declare const internal: {
         },
         boolean
       >;
-      downloadUrl: FunctionReference<
+      downloadPath: FunctionReference<
         "action",
         "internal",
         {

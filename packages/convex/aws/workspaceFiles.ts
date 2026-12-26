@@ -29,7 +29,7 @@ import {
   withStorageAccess,
   workspaceDisk,
   workspacePathDisk,
-  workspaceFileDownloadUrl,
+  workspaceFileDownloadPath,
   type WorkspaceFileEntry,
 } from "../model/workspaceFs";
 
@@ -133,11 +133,11 @@ export const upload = internalAction({
   },
 });
 
-export const downloadUrl = internalAction({
+export const downloadPath = internalAction({
   args: { ...workspaceRef, path: v.string() },
   returns: v.string(),
   handler: async (ctx, args): Promise<string> => {
-    return await workspaceFileDownloadUrl(
+    return await workspaceFileDownloadPath(
       ctx,
       await withStorageAccess(ctx, args),
       args.path,

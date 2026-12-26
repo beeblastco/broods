@@ -108,6 +108,9 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
   const admin = adminClient(fileSystem);
   const download = async (path: string): Promise<string> => {
     const url = await context.account.getWorkspaceFileUrl(workspaceId, path);
+    // Only the API's address serves links in a real deployment; here the config plane does too.
+    if (url && !url.startsWith(`${context.edgeUrl}/v1/downloads/`))
+      return `the link is not on the API's address: ${new URL(url).origin}`;
 
     return url ? await (await fetch(url)).text() : "";
   };

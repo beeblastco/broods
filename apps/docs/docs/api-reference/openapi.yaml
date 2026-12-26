@@ -3536,7 +3536,7 @@ paths:
     get:
       tags: [Workspaces]
       summary: List workspace files or create a download URL
-      description: Lists the workspace's files, the same ones every sandbox mount sees. With no paging parameter it answers every file; with `limit` it answers one page sorted by path and a `nextCursor` while more remain. `prefix` keeps the paths under it and `delimiter=/` keeps one level, folders included. When you supply `path`, returns a download URL for that file that lasts 5 minutes, a one-file link on the config plane that serves files up to 20 MiB; use `GET .../file` or a download link for larger ones. While a sandbox has the workspace mounted, an upload, rename or delete waits for the mount to share the disk and then applies, and the mount sees it within seconds; it answers 503 `service_unavailable` when the mount has not shared within 45 seconds, so retry.
+      description: Lists the workspace's files, the same ones every sandbox mount sees. With no paging parameter it answers every file; with `limit` it answers one page sorted by path and a `nextCursor` while more remain. `prefix` keeps the paths under it and `delimiter=/` keeps one level, folders included. When you supply `path`, returns `downloadPath`, a link to that file that anyone holding it can use for 5 minutes. Join it to the same base URL you called here; it serves a file of any size and honours `Range`. While a sandbox has the workspace mounted, an upload, rename or delete waits for the mount to share the disk and then applies, and the mount sees it within seconds; it answers 503 `service_unavailable` when the mount has not shared within 45 seconds, so retry.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -3592,9 +3592,10 @@ paths:
                             updatedAt: { type: string, format: date-time }
                       nextCursor: { type: string }
                   - type: object
-                    required: [url]
+                    required: [downloadPath]
                     properties:
-                      url: { type: string }
+                      downloadPath:
+                        { type: string, example: /v1/downloads/abc123 }
         "400": { description: "An invalid `delimiter` or `limit`" }
         "404": { description: Workspace or file not found }
     post:
@@ -4203,7 +4204,7 @@ paths:
       summary: Create a shareable download link for a workspace file
       description: |
         Mints a capability token for one file and returns the path to redeem it.
-        Prefer this over the URL from `GET .../files?path=`, which expires in five
+        Prefer this over the link from `GET .../files?path=`, which expires in five
         minutes. A download link is short, URL-safe and lives as long as you ask for.
         It serves a file of any size and honours `Range`. With `inline: true` the
         browser shows the file instead of saving it, under a sandboxing

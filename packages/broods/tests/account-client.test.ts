@@ -404,7 +404,7 @@ test("workspace files: upload unwraps the file, rename and delete return object 
     },
     { status: 200, body: { renamed: 1 } },
     { status: 200, body: { deleted: 1 } },
-    { status: 200, body: { url: "https://s3.example.com/signed" } },
+    { status: 200, body: { downloadPath: "/v1/downloads/tok_1" } },
   ]);
 
   const file = await client.uploadWorkspaceFile("ws_1", {
@@ -427,7 +427,7 @@ test("workspace files: upload unwraps the file, rename and delete return object 
   expect(calls[2]?.method).toBe("DELETE");
 
   expect(await client.getWorkspaceFileUrl("ws_1", "memory/renamed.md")).toBe(
-    "https://s3.example.com/signed",
+    "https://gateway.example.com/v1/downloads/tok_1",
   );
   expect(calls[3]?.url).toBe(
     "https://gateway.example.com/v1/workspaces/ws_1/files?path=memory%2Frenamed.md",

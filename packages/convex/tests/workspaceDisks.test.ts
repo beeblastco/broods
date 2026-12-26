@@ -372,6 +372,26 @@ test("a workspace with forks is not purged and names them, a failed fork leaves 
   }
 });
 
+test("a file's five-minute link is a path on the API, whatever host the config plane has", async () => {
+  vi.stubEnv("CONVEX_SITE_URL", "https://site.test");
+  const t = convexTest(schema, modules);
+  const { workspaceId } = await seed(t);
+  const { status, body } = await call(
+    t,
+    "GET",
+    `/v1/workspaces/${workspaceId}/files?path=kept.txt`,
+  );
+  const [row] = await t.run((ctx) =>
+    ctx.db.query("workspaceDownloadTokens").collect(),
+  );
+
+  expect(status).toBe(200);
+  expect(body).toEqual({
+    downloadPath: expect.stringMatching(/^\/v1\/downloads\/[\w-]{16,128}$/),
+  });
+  expect(row?.expiresAt).toBe(Date.now() + 300_000);
+});
+
 test("a disabled account's download links stop answering", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);

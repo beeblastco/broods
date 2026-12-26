@@ -1475,17 +1475,18 @@ export class BroodsAccountClient {
     return result.results;
   }
 
+  /** A link to one file that anyone holding it can download for five minutes. Null when missing. */
   async getWorkspaceFileUrl(
     workspaceId: string,
     path: string,
   ): Promise<string | null> {
     const query = `?path=${encodeURIComponent(path)}`;
-    const result = await this.request<{ url: string }>(
+    const result = await this.request<{ downloadPath: string }>(
       "GET",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/files${query}`,
     );
 
-    return result?.url ?? null;
+    return result ? `${this.baseUrl}${result.downloadPath}` : null;
   }
 
   /**

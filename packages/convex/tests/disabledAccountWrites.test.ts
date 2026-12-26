@@ -196,6 +196,12 @@ test("a disabled account cannot reach workspace storage or MCP servers", async (
     });
   // The link is public for a day, so a member who may only read cannot make one.
   await setRole("member");
+  expect(
+    await caller.action(api.workspace.filesPublic.downloadPath, {
+      ...workspace,
+      path: "notes.md",
+    }),
+  ).toMatch(/^\/v1\/downloads\/[\w-]{16,128}$/);
   await expect(share()).rejects.toThrow("by an org admin");
   await setRole("owner");
   await share();

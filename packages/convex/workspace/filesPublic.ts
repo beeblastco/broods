@@ -28,7 +28,7 @@ import {
   renameWorkspacePath,
   uploadWorkspaceFile,
   withStorageAccess,
-  workspaceFileDownloadUrl,
+  workspaceFileDownloadPath,
   workspaceFileLink,
   type WorkspaceFileEntry,
   type WorkspaceFsRef,
@@ -145,7 +145,8 @@ export const deleteCheckpoint = action({
   },
 });
 
-export const downloadUrl = action({
+/** A five-minute link to one file; the dashboard adds the gateway. */
+export const downloadPath = action({
   args: {
     projectId: v.id("projects"),
     workspaceId: v.string(),
@@ -155,7 +156,7 @@ export const downloadUrl = action({
   handler: async (ctx, args): Promise<string> => {
     const workspace = await resolveWorkspace(ctx, args);
 
-    return await workspaceFileDownloadUrl(ctx, workspace, args.path);
+    return await workspaceFileDownloadPath(ctx, workspace, args.path);
   },
 });
 

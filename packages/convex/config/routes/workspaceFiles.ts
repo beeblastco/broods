@@ -193,10 +193,10 @@ export async function handleWorkspaceFilesRoute(
     const path = new URL(req.url).searchParams.get("path");
     if (path) {
       return json({
-        url: await ctx.runAction(internal.aws.workspaceFiles.downloadUrl, {
-          ...target,
-          path: path,
-        }),
+        downloadPath: await ctx.runAction(
+          internal.aws.workspaceFiles.downloadPath,
+          { ...target, path: path },
+        ),
       });
     }
 

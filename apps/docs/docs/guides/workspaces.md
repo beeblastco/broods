@@ -362,7 +362,7 @@ It returns a short `downloadPath` such as `/v1/downloads/K3n8…`. Join it to th
 
 `POST /v1/workspaces/{id}/upload-links` mints the other way round: a `/v1/uploads/…` path anyone holding it can `PUT` one file's bytes to, up to 64 MiB, until it expires. Mounted sandboxes see the file at once.
 
-`GET /v1/workspaces/{id}/files?path=…` returns a link that expires in five minutes and serves up to 20 MiB, for machine fetches you make right away.
+`GET /v1/workspaces/{id}/files?path=…` returns such a `downloadPath` that expires in five minutes, for machine fetches you make right away.
 
 ### Files API
 
