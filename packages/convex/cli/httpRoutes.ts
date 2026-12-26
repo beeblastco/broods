@@ -983,10 +983,9 @@ async function handleManifestSync(
 }
 
 function manifestMatchesRoute(
-  manifest: unknown,
+  manifest: object,
   route: Extract<RouteParts, { kind: "manifest" }>,
 ): boolean {
-  if (!manifest || typeof manifest !== "object") return false;
   const candidate = manifest as { project?: unknown; stage?: unknown };
 
   return candidate.project === route.project && candidate.stage === route.stage;
@@ -1068,14 +1067,11 @@ function rewriteExternalConfigRefs(
   ids: ExternalIds,
 ): Record<string, unknown> {
   const result = { ...config };
-  if (
-    asOptionalRecord(result.skills) &&
-    Array.isArray(asOptionalRecord(result.skills)?.allowed)
-  ) {
-    const skills = asOptionalRecord(result.skills)!;
+  const skills = asOptionalRecord(result.skills);
+  if (skills && Array.isArray(skills.allowed)) {
     result.skills = {
       ...skills,
-      allowed: (skills.allowed as unknown[]).map((entry) =>
+      allowed: skills.allowed.map((entry) =>
         typeof entry === "string" && ids.skills[entry]
           ? ids.skills[entry]
           : entry,
@@ -1086,16 +1082,13 @@ function rewriteExternalConfigRefs(
   if (mcp) {
     result.mcp = remapKeys(mcp, ids.mcp);
   }
-  if (
-    asOptionalRecord(result.hooks) &&
-    Array.isArray(asOptionalRecord(result.hooks)?.code)
-  ) {
-    const hooks = asOptionalRecord(result.hooks)!;
+  const hooks = asOptionalRecord(result.hooks);
+  if (hooks && Array.isArray(hooks.code)) {
     result.hooks = {
       ...hooks,
-      code: (hooks.code as unknown[]).map((entry) => {
-        if (!asOptionalRecord(entry)) return entry;
-        const hook = asOptionalRecord(entry)!;
+      code: hooks.code.map((entry) => {
+        const hook = asOptionalRecord(entry);
+        if (!hook) return entry;
         const hookId =
           typeof hook.hookId === "string" && ids.hooks[hook.hookId]
             ? ids.hooks[hook.hookId]
@@ -1290,31 +1283,24 @@ async function syncHookResources(
             sha256: upload.sha256,
             bundle: upload.bundle,
           });
+    const fields = {
+      accountId: accountId,
+      name: upload.name,
+      ...(upload.description !== undefined
+        ? { description: upload.description }
+        : {}),
+      events: upload.events,
+      bundleStorageKey: bundleStorageKey,
+      sha256: upload.sha256,
+    };
     if (current) {
       await ctx.runMutation(internal.account.hooks.update, {
-        accountId: accountId,
+        ...fields,
         hookId: current._id,
-        name: upload.name,
-        ...(upload.description !== undefined
-          ? { description: upload.description }
-          : {}),
-        events: upload.events,
-        bundleStorageKey: bundleStorageKey,
-        sha256: upload.sha256,
       });
       ids[name] = current._id;
     } else {
-      const hookId = await ctx.runMutation(internal.account.hooks.create, {
-        accountId: accountId,
-        name: upload.name,
-        ...(upload.description !== undefined
-          ? { description: upload.description }
-          : {}),
-        events: upload.events,
-        bundleStorageKey: bundleStorageKey,
-        sha256: upload.sha256,
-      });
-      ids[name] = hookId;
+      ids[name] = await ctx.runMutation(internal.account.hooks.create, fields);
     }
   }
 
@@ -1323,10 +1309,15 @@ async function syncHookResources(
 
 function parseSkills(manifest: CliManifest): PreparedExternal["skills"] {
   const blobs = new Set<string>();
+  const names = new Set<string>();
 
   return manifest.resources
     .filter((entry) => entry.kind === "skill")
     .map((resource): PreparedExternal["skills"][number] => {
+      if (names.has(resource.name)) {
+        throw new ClientError(`skill:${resource.name} is declared twice`);
+      }
+      names.add(resource.name);
       const config = asRecord(resource.config, `skill:${resource.name}`);
       const files = config.files;
       if (!Array.isArray(files))
@@ -1532,27 +1523,32 @@ async function syncSkillNodeFiles(
     skills: PreparedExternal["skills"];
   },
 ): Promise<void> {
-  for (const skill of options.skills) {
-    if ("held" in skill) continue;
-    if (
-      !("filesStorageId" in skill) &&
-      !(await ctx.runQuery(internal.cli.sync.staleSkillNode, {
-        accountId: options.accountId,
-        project: options.project,
-        stage: options.stage,
-        name: skill.name,
-        // Of the bytes sent: nothing checks the sha256 an inline file declares.
-        files: await Promise.all(
-          skill.files.map(async (entry) => {
-            const { path, bytes } = skillNodeFile(entry, skill.name);
-            const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const sent = options.skills.filter((skill) => !("held" in skill));
+  const stale = await Promise.all(
+    sent.map(
+      async (skill): Promise<boolean> =>
+        "filesStorageId" in skill ||
+        (await ctx.runQuery(internal.cli.sync.staleSkillNode, {
+          accountId: options.accountId,
+          project: options.project,
+          stage: options.stage,
+          name: skill.name,
+          // Of the bytes sent: nothing checks the sha256 an inline file declares.
+          files: await Promise.all(
+            skill.files.map(async (entry) => {
+              const { path, bytes } = skillNodeFile(entry, skill.name);
+              const digest = await crypto.subtle.digest("SHA-256", bytes);
 
-            return { path: path, sha256: hexFromBytes(new Uint8Array(digest)) };
-          }),
-        ),
-      }))
-    )
-      continue;
+              return {
+                path: path,
+                sha256: hexFromBytes(new Uint8Array(digest)),
+              };
+            }),
+          ),
+        })),
+    ),
+  );
+  for (const skill of sent.filter((_skill, index) => stale[index])) {
     const storedFiles =
       "filesStorageId" in skill
         ? await ctx.runAction(internal.aws.skills.storeUploadedFiles, {
@@ -1597,19 +1593,30 @@ async function syncSkillResources(
 ): Promise<Record<string, string>> {
   const ids: Record<string, string> = {};
   for (const skill of desired) {
-    if ("held" in skill) {
-      ids[skill.name] = `${accountId}/${skill.name}`;
-      continue;
-    }
+    if ("held" in skill) ids[skill.name] = `${accountId}/${skill.name}`;
+  }
+  // Inline skills fit one action's arguments; an upload of up to 30 MiB gets an action of its own.
+  const inline = desired.filter(
+    (skill) => !("held" in skill) && !("filesStorageId" in skill),
+  );
+  const batches = [
+    ...(inline.length > 0 ? [inline] : []),
+    ...desired
+      .filter((skill) => "filesStorageId" in skill)
+      .map((skill) => [skill]),
+  ];
+  for (const batch of batches) {
     const created = await ctx.runAction(internal.aws.skills.createSkill, {
       accountId: accountId,
-      expectedName: skill.name,
-      input: { source: "files", files: skill.files },
-      ...("filesStorageId" in skill
-        ? { filesStorageId: skill.filesStorageId }
-        : {}),
+      skills: batch.map((skill) => ({
+        expectedName: skill.name,
+        input: { source: "files", files: skill.files },
+        ...("filesStorageId" in skill
+          ? { filesStorageId: skill.filesStorageId }
+          : {}),
+      })),
     });
-    ids[skill.name] = created.path;
+    for (const skill of created) ids[skill.name] = skill.path;
   }
 
   return ids;

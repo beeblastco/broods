@@ -82,7 +82,9 @@ export const box = defineSandbox({
 - Set `options.mountAwsS3Buckets: true` for workspace tools. The image must include `mount-s3`.
 - `snapshot` names the Daytona image to boot, by name or `img_` id. `options.image` instead pulls a registry image when the sandbox is created. Set one or the other.
 - The Snapshot action captures a reserved sandbox's filesystem as a new Daytona image, see [Images](index.md#images).
-- `network.mode` maps to Daytona's network policy. `restricted` applies the CIDR allowlist only; domain lists are ignored with a warning.
+- `network.mode` maps to Daytona's network policy. `restricted` applies the domain and CIDR allowlists. With `mountAwsS3Buckets: true` the domain list is ignored with a warning. A reserved sandbox keeps the policy it was created with.
+- Under a domain list Daytona resolves only the listed names and checks ports 80 and 443 by name, so `allowCidrs` no longer opens web requests. It decrypts HTTPS to do that, so a client that pins certificates, trusts only its own store or speaks only HTTP/2 fails. List your Broods host too if background jobs should report back.
+- Daytona takes at most 128 domains and CIDRs together. It refuses private and IPv6 ranges, IPs in `allowDomains`, single names like `localhost` and `*.com`, among others ([formats](https://www.daytona.com/docs/network-limits)), and the sandbox is not created.
 - Idle maps to Daytona's idle timeout, which stops the sandbox and keeps its disk. Daytona also stops a sandbox 24 h after it starts; each call re-arms that once half of it is spent, so a sandbox that keeps getting calls keeps running. A background job longer than 24 h needs a call (such as a status check) more often than every 12 hours. `maxLifetimeSeconds` is not mapped. Broods deletes the sandbox when it releases it.
 - `size` does nothing here. The dashboard shows the vCPU (Daytona cores times two), memory and disk Daytona reports for the sandbox.
 - TypeScript files are not transpiled. Run compiled JavaScript, and call `python3` explicitly.

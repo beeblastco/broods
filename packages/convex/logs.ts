@@ -1,14 +1,17 @@
 import { v, type Infer } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { internalQuery, query, type QueryCtx } from "./_generated/server";
-import { activeDeployment } from "./agent/deployments";
 import { authKit } from "./auth";
 import { getCallerActiveOrgId, listProjects } from "./dashboardReads";
 import { estimateModelTokenCost, priceLookupIds } from "./model/modelPricing";
 import { forecastAmount, monthPace } from "./model/monthForecast";
 import { getProjectStage } from "./model/ownership/stage";
 import { resolveProjectStage } from "./model/projectScope";
-import { projectEndpoints, type UsageEndpoint } from "./model/usageEndpoints";
+import {
+  activeDeployment,
+  projectEndpoints,
+  type UsageEndpoint,
+} from "./model/usageEndpoints";
 import { modelPricesFields } from "./schema";
 import { taskIdParts, type UsageGrain } from "./usage";
 

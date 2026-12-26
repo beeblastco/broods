@@ -1,10 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Sandbox } from "@mv37/workdir";
 
 import {
   WorkdirHarnessDriver,
   type WorkdirHarnessDriverOptions,
 } from "../../../../apps/core/src/harness/sandbox/workdir-harness-driver.ts";
+import { stubPublicDns } from "../../../../apps/core/tests/helpers/http.ts";
+
+let restoreDns: () => void;
+
+beforeAll((): void => {
+  restoreDns = stubPublicDns();
+});
+
+afterAll((): void => {
+  restoreDns();
+});
 
 interface FakeExec {
   exit_code: number;

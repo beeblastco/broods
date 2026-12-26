@@ -37,7 +37,6 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
   if member partition "by" != toJson "conversation" then
     return Twin.undefinedJson
   let _ ← Prog.effect "getStorage"
-  let mut deleted : Nat := 0
   for ref in items (member (member options "agentConfig") "workspaces") do
     let record ← Prog.effect "storage.workspaceConfigs.getById" [accountId, member ref "workspaceId"]
     let config := member record "config"
@@ -51,12 +50,12 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
       [base, toJson "conversation",
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
-    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, .arr #[isolated]]
+    let keys ← Prog.effect "accountReservationKeys" [accountId, isolated]
+    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, keys]
     let context ← Prog.effect "workspaceReadContext" [member config "storage", isolated]
     let target ← Prog.effect "resolveS3ReadTarget" [context]
-    let removed ← Prog.effect "deleteS3Prefix"
+    let _ ← Prog.effect "deleteS3Prefix"
       [member target "bucket", member target "prefix", member target "access"]
-    deleted := deleted + number removed
   return Twin.undefinedJson
 
 /-- `setLogService`: later log lines carry this service name. -/

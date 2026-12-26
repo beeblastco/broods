@@ -1,8 +1,6 @@
-/**
- * The GitHub half of a linked repo: the Broods GitHub App's credentials, its REST calls, the deploy
- * workflow Broods commits and the sealed repo secrets. A push runs that workflow in the user's own
- * Actions (`broods deploy`), so Broods builds nothing. Plain fetch and Web Crypto, for Convex.
- */
+// The GitHub half of a linked repo: the Broods GitHub App's credentials, REST calls, the deploy
+// workflow Broods commits and sealed repo secrets. A push runs it in the user's own Actions
+// (`broods deploy`), so Broods builds nothing. Plain fetch and Web Crypto, for Convex.
 
 import { blake2b } from "@noble/hashes/blake2.js";
 import nacl from "tweetnacl";
@@ -61,7 +59,6 @@ const RUN: Record<PackageManager, string> = {
   yarn: "npx --yes",
 };
 
-/** Lockfiles in the order a monorepo's own beats a stray one. */
 const AGENT_FILE_LIMIT = 40;
 const AGENT_BYTES_LIMIT = 300_000;
 
@@ -76,6 +73,7 @@ export interface CommitFile {
   path: string;
 }
 
+/** Lockfiles in the order a monorepo's own beats a stray one. */
 const LOCKFILES: ReadonlyArray<{ file: string; manager: PackageManager }> = [
   { file: "bun.lock", manager: "bun" },
   { file: "bun.lockb", manager: "bun" },
@@ -770,16 +768,11 @@ export async function createBranch(
   branch: string,
   reset = false,
 ): Promise<void> {
-  const head = await githubRequest<{ object: { sha: string } }>(
-    app,
-    token,
-    "GET",
-    `/repos/${fullName}/git/ref/heads/${encodeURIComponent(from)}`,
-  );
+  const sha = await branchHead(app, token, fullName, from);
   try {
     await githubRequest(app, token, "POST", `/repos/${fullName}/git/refs`, {
       ref: `refs/heads/${branch}`,
-      sha: head.object.sha,
+      sha: sha,
     });
   } catch (error) {
     if (!(error instanceof GitHubApiError) || error.status !== 422) throw error;
@@ -789,7 +782,7 @@ export async function createBranch(
       token,
       "PATCH",
       `/repos/${fullName}/git/refs/heads/${encodeURIComponent(branch)}`,
-      { sha: head.object.sha, force: true },
+      { sha: sha, force: true },
     );
   }
 }
@@ -893,50 +886,23 @@ export async function startRepo(
       `/user/installations/${repo.installationId}/repositories/${repo.repoId}`,
     );
   }
-  const branch = encodeURIComponent(repo.defaultBranch);
-  const head = await githubRequest<{ object: { sha: string } }>(
+  const head = await branchHead(app, token, repo.fullName, repo.defaultBranch);
+  const commit = await commitOn(
     app,
     token,
-    "GET",
-    `/repos/${repo.fullName}/git/ref/heads/${branch}`,
-  );
-  const parent = await githubRequest<{ tree: { sha: string } }>(
-    app,
-    token,
-    "GET",
-    `/repos/${repo.fullName}/git/commits/${head.object.sha}`,
-  );
-  const tree = await githubRequest<{ sha: string }>(
-    app,
-    token,
-    "POST",
-    `/repos/${repo.fullName}/git/trees`,
-    {
-      base_tree: parent.tree.sha,
-      tree: Object.entries(files).map(([path, content]) => ({
-        path: path,
-        mode: "100644",
-        type: "blob",
-        content: content,
-      })),
-    },
-  );
-  const commit = await githubRequest<{ sha: string }>(
-    app,
-    token,
-    "POST",
-    `/repos/${repo.fullName}/git/commits`,
-    {
-      message: "feat: start a Broods project",
-      tree: tree.sha,
-      parents: [head.object.sha],
-    },
+    repo.fullName,
+    head,
+    Object.entries(files).map(([path, content]) => ({
+      path: path,
+      content: content,
+    })),
+    "feat: start a Broods project",
   );
   await githubRequest(
     app,
     token,
     "PATCH",
-    `/repos/${repo.fullName}/git/refs/heads/${branch}`,
+    `/repos/${repo.fullName}/git/refs/heads/${encodeURIComponent(repo.defaultBranch)}`,
     { sha: commit.sha },
   );
 }

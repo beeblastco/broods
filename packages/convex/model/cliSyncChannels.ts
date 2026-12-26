@@ -46,17 +46,7 @@ export function channelRecordManifestConfig(
       : {}),
     ...(Array.isArray(workspaces)
       ? {
-          workspaces: workspaces.map((entry) => {
-            const ref = parseOr(storedWorkspaceRef, entry);
-
-            return ref
-              ? {
-                  ...ref,
-                  workspaceId:
-                    names.workspaceNames[ref.workspaceId] ?? ref.workspaceId,
-                }
-              : entry;
-          }),
+          workspaces: remapWorkspaceIds(workspaces, names.workspaceNames),
         }
       : {}),
   };
@@ -275,19 +265,22 @@ function resolveChannelRecordRefs(
         : {}),
       ...(Array.isArray(workspaces)
         ? {
-            workspaces: workspaces.map((entry) => {
-              const ref = parseOr(storedWorkspaceRef, entry);
-
-              return ref
-                ? {
-                    ...ref,
-                    workspaceId:
-                      ids.workspaceIds[ref.workspaceId] ?? ref.workspaceId,
-                  }
-                : entry;
-            }),
+            workspaces: remapWorkspaceIds(workspaces, ids.workspaceIds),
           }
         : {}),
     },
   };
+}
+
+function remapWorkspaceIds(
+  workspaces: unknown[],
+  table: Record<string, string>,
+): unknown[] {
+  return workspaces.map((entry) => {
+    const ref = parseOr(storedWorkspaceRef, entry);
+
+    return ref
+      ? { ...ref, workspaceId: table[ref.workspaceId] ?? ref.workspaceId }
+      : entry;
+  });
 }

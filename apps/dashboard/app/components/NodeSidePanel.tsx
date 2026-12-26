@@ -203,13 +203,12 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   ).withOptimisticUpdate(applyAgentConfigUpdate);
   const ensureDeployment = useMutation(api.agent.deployments.ensureForStage);
 
-  const activeDeployment =
-    useQuery(
-      api.agent.deployments.getForStage,
-      isAgent && projectId && stageId
-        ? { projectId: projectId, stageId: stageId }
-        : "skip",
-    ) ?? undefined;
+  const activeDeployment = useQuery(
+    api.agent.deployments.getForStage,
+    isAgent && projectId && stageId
+      ? { projectId: projectId, stageId: stageId }
+      : "skip",
+  );
   const stageSession = useStageSession(
     projectId,
     isAgent && projectId && stageId ? stageId : null,

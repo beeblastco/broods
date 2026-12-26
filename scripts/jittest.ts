@@ -53,6 +53,10 @@ const WORKSPACES: Record<string, Workspace> = {
   "packages/convex": { run: ["bun", "x", "vitest", "run"] },
 };
 
+const RUNNERS = Object.entries(WORKSPACES)
+  .map(([path, workspace]) => `- ${path}: \`${workspace.run.join(" ")}\``)
+  .join("\n");
+
 const NOT_SOURCE =
   /(?:^|\/)(?:tests?|e2e|scripts|_generated)\/|\.test\.|\.d\.ts$/;
 const TEST_FILE = /\/tests\/jittest\/[\w.-]+\.test\.ts$/;
@@ -738,10 +742,6 @@ function fold(title: string, language: string, text: string): string[] {
 }
 
 function generatorPrompt(files: string[]): string {
-  const runners = Object.entries(WORKSPACES)
-    .map(([path, workspace]) => `- ${path}: \`${workspace.run.join(" ")}\``)
-    .join("\n");
-
   return `ROLE
 You generate just-in-time catching tests for one code change, following Meta's method (arXiv 2601.22832). A catching test is written for this change only, is never committed, and exists to fail on the change if the change breaks existing behavior.
 
@@ -781,7 +781,7 @@ SCOPE
 - A harness re-runs every test on the parent, on its mutant and on the child. A test that does not hold there is dropped, so report only what you ran.
 
 RUNNERS
-${runners}
+${RUNNERS}
 
 CHANGED FILES
 ${files.map((file) => `- ${file}`).join("\n")}
@@ -992,10 +992,6 @@ function reproduce(test: ReproTest, tree: string, head: string): Repro {
 }
 
 function reproPrompt(): string {
-  const runners = Object.entries(WORKSPACES)
-    .map(([path, workspace]) => `- ${path}: \`${workspace.run.join(" ")}\``)
-    .join("\n");
-
   return `ROLE
 You reproduce one bug report with a failing test. This applies the catching-test idea of Meta's just-in-time testing (arXiv 2601.22832) to a bug that already landed: the test you write is later run on older revisions to find the change that broke it.
 
@@ -1021,7 +1017,7 @@ SCOPE
 - A harness re-runs every test twice on this checkout and drops one that passes, so report only what you ran.
 
 RUNNERS, from the workspace directory, plus the path \`tests/jittest/<name>.test.ts\`
-${runners}
+${RUNNERS}
 
 OUTPUT
 The manifest. \`cause\` is from step 1. For each test: \`file\` is relative to the repository root, \`behavior\` is the expected behavior it asserts in one sentence, \`suspects\` are the source files, relative to the repository root, where the bug most likely lives.`;

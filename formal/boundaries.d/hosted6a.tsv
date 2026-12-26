@@ -32,3 +32,4 @@ opaque	WritableStreamDefaultWriter	Only called through checked writer effects.
 opaque	ReadableStreamDefaultReader	Only called through checked reader effects.
 opaque	ReadableStream	Only handed to the checked reader effects.
 opaque	TenantOutbound	The receiver; the twin reads only the egress blocklist from its props.
+external	^state\.frames\.destroy$	Closes the answer pipe of a retired child; it returns nothing the function reads.

@@ -82,15 +82,20 @@ export function launchScript(
   ].join("\n");
 }
 
+/**
+ * `onCreate` once per machine, then `onResume`. Machines share a mounted workspace, so there the
+ * marker and the lock lie on the machine's own disk.
+ */
 export function lifecycleScript(
   workDir: string,
   onCreate?: string[],
   onResume?: string[],
 ): string | undefined {
   if (!onCreate?.length && !onResume?.length) return undefined;
-  const marker = shellQuote(`${workDir}/.fp-setup-done`);
+  const ownDir = `/var/tmp/fp-setup${workDir.replaceAll("/", "-")}`;
+  const marker = '"$__setup/.fp-setup-done"';
   // Runs sharing a machine run onCreate once; a lock held 10 minutes was left by a killed run.
-  const lock = shellQuote(`${workDir}/.fp-setup-lock`);
+  const lock = '"$__setup/.fp-setup-lock"';
 
   return [
     "set -e",
@@ -98,6 +103,8 @@ export function lifecycleScript(
     `cd ${shellQuote(workDir)}`,
     ...(onCreate?.length
       ? [
+          `__setup=${shellQuote(workDir)}`,
+          `if mountpoint ${shellQuote(workDir)} >/dev/null 2>&1; then __setup=${shellQuote(ownDir)}; mkdir -p "$__setup"; fi`,
           `if [ ! -f ${marker} ]; then`,
           "  __waited=0",
           `  until mkdir ${lock} 2>/dev/null; do`,
@@ -153,16 +160,19 @@ export function statusScript(jobsDir: string, jobId: string): string {
   const f = (ext: string): string => shellQuote(`${jobsDir}/${jobId}.${ext}`);
 
   // A boot-id mismatch (sandbox recreated) or a dead pid with no exit means the job was killed.
+  // A job writes its exit code before it goes, so the code is read last and never while empty.
   return [
-    `if [ -f ${f("exit")} ]; then echo "done $(cat ${f("exit")})";`,
-    `elif [ -f ${f("running")} ]; then`,
+    `state=unknown;`,
+    `if [ -f ${f("exit")} ]; then state=done; fi;`,
+    `if [ -f ${f("running")} ]; then`,
+    `  if [ -f ${f("pid")} ] && [ ! -s ${f("pid")} ]; then sleep 1; fi;`,
     `  stored=$(cat ${f("running")} 2>/dev/null);`,
     `  current=$(cat ${shellQuote(BOOT_ID_FILE)} 2>/dev/null);`,
-    `  if [ -n "$current" ] && [ -n "$stored" ] && [ "$stored" != "$current" ]; then echo "done 137";`,
-    `  elif [ -f ${f("pid")} ] && kill -0 "$(cat ${f("pid")})" 2>/dev/null; then echo running;`,
-    `  elif [ -f ${f("pid")} ]; then echo "done 137";`,
-    `  else echo running; fi;`,
-    `else echo unknown; fi`,
+    `  if [ -n "$current" ] && [ -n "$stored" ] && [ "$stored" != "$current" ]; then state="done 137";`,
+    `  elif [ -f ${f("pid")} ] && ! kill -0 "$(cat ${f("pid")})" 2>/dev/null; then state="done 137";`,
+    `  else state=running; fi;`,
+    `fi;`,
+    `if [ -s ${f("exit")} ]; then echo "done $(cat ${f("exit")})"; else echo "$state"; fi`,
   ].join("\n");
 }
 

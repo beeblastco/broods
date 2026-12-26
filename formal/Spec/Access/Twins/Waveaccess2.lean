@@ -580,25 +580,12 @@ private def settled (outcomes : List Outcome) : Prog (List Json) := do
   | _ :: _ :: _ => Prog.unsupported "several rejections race"
   | [] => pure (outcomes.filterMap fun | .ok v => some v | _ => none)
 
-private def dedupe (values : List Json) : List Json :=
-  values.foldl (fun seen v => if seen.contains v then seen else seen ++ [v]) []
-
-private def reservationKeys (account : Json) : Nat → Json → List Json → Prog (List Json)
-  | 0, _, _ => Prog.unsupported "more reservation pages than the model allows"
-  | fuel + 1, cursor, keys => do
-    let page ← Prog.effect "runtime.query"
-      [.str "listAccountSandboxReservations", obj [("accountId", account), ("cursor", cursor)]]
-    let keys := keys ++ (items (field page "page")).map (field · "reservationKey")
-    let next := if truth (field page "isDone") then Json.null else field page "cursor"
-    if next == .null then return keys
-    reservationKeys account fuel next keys
-
 private def deleteAccountRuntimeData (call : Json) : Prog Json := do
   let account := field (Twin.callArg call 0) "accountId"
   let _ ← Prog.effect "getStorage"
   let workspaces ← Prog.effect "getStorage().workspaceConfigs.list" [account]
-  let keys ← reservationKeys account 256 .null []
-  let released ← Prog.effect "releaseReservedSandboxes" [account, .arr (dedupe keys).toArray]
+  let keys ← Prog.effect "accountReservationKeys" [account]
+  let released ← Prog.effect "releaseReservedSandboxes" [account, keys]
   let results ← settled (← Prog.all
     [("deleteConvexRuntimeRows", [account]), ("deleteWorkspaceFilesystems", [account, workspaces])])
   let _ ← Prog.effect "getStorage"
@@ -650,6 +637,13 @@ private def compressMappedIpv4 (host : String) : Option String :=
 private def urlSafe (c : Char) : Bool :=
   c.isAlphanum || "-._~/:%".toList.contains c
 
+/-- A host the parser reads as an IPv4 number and may respell, such as `0x7f.1` or `127.0.0.1.`. -/
+private def respelledIpv4 (host : String) : Bool :=
+  let labels := host.splitOn "."
+  let quad := labels.length == 4 && labels.all fun label => label.toNat?.isSome
+  let last := ((labels.reverse.dropWhile String.isEmpty).headD "").toList
+  !quad && last.head?.any Char.isDigit
+
 /-- `new URL(value)` over the shapes the model covers: `scheme://host[:port][/path]`. -/
 private inductive ParsedUrl where
   | invalid
@@ -675,6 +669,7 @@ private def parseUrl (value : String) : ParsedUrl :=
         | [h, p] => (h, ":" ++ p)
         | _ => (lower, "")
     if port == ":443" || port == ":80" || port == ":21" then .other "default port" else
+    if respelledIpv4 hostRaw then .other "an IPv4 number in another spelling" else
     let hostname :=
       if startsWith hostRaw "[" then
         match compressMappedIpv4 (String.ofList (hostRaw.toList.drop 1).dropLast) with

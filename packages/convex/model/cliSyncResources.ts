@@ -137,11 +137,7 @@ export async function pruneAgents(
   resources: CliResource[],
   pruneOnly?: readonly string[],
 ): Promise<void> {
-  const declared = new Set(
-    resources
-      .filter((entry) => entry.kind === "agent")
-      .map((entry) => resourceName(entry.name)),
-  );
+  const declared = new Set(namesOf(resources, "agent"));
   const existing = await ctx.db
     .query("agentConfigs")
     .withIndex("by_projectId_and_stageId", (q) =>
@@ -166,11 +162,7 @@ export async function prunePolicyResources(
   resources: CliResource[],
   pruneOnly?: readonly string[],
 ): Promise<void> {
-  const declared = new Set(
-    resources
-      .filter((entry) => entry.kind === "policy")
-      .map((entry) => resourceName(entry.name)),
-  );
+  const declared = new Set(namesOf(resources, "policy"));
   const existing = await ctx.db
     .query("agentPolicies")
     .withIndex("by_stageId_and_status_and_name", (q) =>
@@ -248,7 +240,8 @@ export function reservedBy(
 
   return (
     instance.reservationKey === holder.namespace ||
-    instance.reservationKey.startsWith(`${holder.namespace}/`)
+    instance.reservationKey.startsWith(`${holder.namespace}/`) ||
+    instance.reservationKey.startsWith(`${holder.namespace}@`)
   );
 }
 
@@ -810,11 +803,7 @@ export async function undeclaredSandboxConfigs(
   resources: CliResource[],
   pruneOnly?: readonly string[],
 ): Promise<Doc<"sandboxConfigs">[]> {
-  const declared = new Set(
-    resources
-      .filter((entry) => entry.kind === "sandbox")
-      .map((entry) => resourceName(entry.name)),
-  );
+  const declared = new Set(namesOf(resources, "sandbox"));
   const existing = await ctx.db
     .query("sandboxConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
@@ -834,11 +823,7 @@ export async function undeclaredWorkspaceConfigs(
   resources: CliResource[],
   pruneOnly?: readonly string[],
 ): Promise<Doc<"workspaceConfigs">[]> {
-  const declared = new Set(
-    resources
-      .filter((entry) => entry.kind === "workspace")
-      .map((entry) => resourceName(entry.name)),
-  );
+  const declared = new Set(namesOf(resources, "workspace"));
   const existing = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))

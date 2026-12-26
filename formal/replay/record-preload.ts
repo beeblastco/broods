@@ -1,6 +1,13 @@
 import { afterAll } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { join, relative } from "node:path";
 import { types } from "node:util";
 import { plugin } from "bun";
@@ -10,6 +17,7 @@ import { instrument } from "./instrument.ts";
 const CORPUS = process.env.SPEC_CORPUS ?? "";
 const TRACES = process.env.SPEC_TRACES ?? "";
 const SOURCES = process.env.SPEC_RECORD_SOURCES ?? "";
+const INSTRUMENTED = process.env.SPEC_INSTRUMENTED ?? "";
 const FAULT_FILE = process.env.SPEC_FAULT_FILE ?? "";
 const FAULT_FIND = process.env.SPEC_FAULT_FIND ?? "";
 const FAULT_REPLACE = process.env.SPEC_FAULT_REPLACE ?? "";
@@ -241,10 +249,32 @@ if (CORPUS && SOURCES) {
             ? original.replace(FAULT_FIND, FAULT_REPLACE)
             : original;
 
-        return { contents: instrument(file, source, wanted), loader: loader };
+        return { contents: instrumented(file, source, wanted), loader: loader };
       });
     },
   });
+}
+
+// `--isolate` loads every module again for each test file. SPEC_INSTRUMENTED names a folder that
+// belongs to one list of wanted functions, so a file is instrumented once per recording.
+function instrumented(
+  file: string,
+  source: string,
+  wanted: Set<string>,
+): string {
+  if (!INSTRUMENTED) return instrument(file, source, wanted);
+  const path = join(
+    INSTRUMENTED,
+    `${Bun.hash(source)}-${encodeURIComponent(file)}`,
+  );
+  if (existsSync(path)) return readFileSync(path, "utf8");
+  const contents = instrument(file, source, wanted);
+  // Renamed into place, so a run beside this one never reads half a file.
+  const partial = `${path}.${process.pid}`;
+  writeFileSync(partial, contents);
+  renameSync(partial, path);
+
+  return contents;
 }
 
 // A plain function, with the name, length, prototype and properties of the one it stands in for.

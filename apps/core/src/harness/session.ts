@@ -256,6 +256,8 @@ export interface StoredHarnessSession {
   resumeState?: HarnessAgentResumeSessionState | null;
   // The base key, before the adapter version is appended.
   reservationKey?: string;
+  // Where the adapter left the session's files.
+  machine?: string;
 }
 
 type StoredContentPart =

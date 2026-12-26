@@ -1,7 +1,7 @@
 "use client";
 
 import { api } from "@broods/convex/_generated/api";
-import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { Id } from "@broods/convex/_generated/dataModel";
 import { defaultStage } from "@broods/convex/model/defaultStage";
 import { useQuery } from "convex/react";
 import { useParams, usePathname, useSearchParams } from "next/navigation";
@@ -12,6 +12,7 @@ type StageArgs = { projectId: Id<"projects">; stageId?: Id<"stages"> } | "skip";
 const STAGE_SCOPED_PARAMS = ["trace", "sel"];
 
 export function useStage(): {
+  isLoading: boolean;
   stageId: Id<"stages"> | null;
   stageArgs: StageArgs;
   setStageId: (id: Id<"stages"> | null) => void;
@@ -23,7 +24,7 @@ export function useStage(): {
   const stages = useQuery(
     api.dashboardReads.stages,
     projectId ? { projectId: projectId } : "skip",
-  ) as Doc<"stages">[] | undefined;
+  );
 
   const stageParam = searchParams.get("stage");
   const defaultStageId = defaultStage(stages ?? [])?._id ?? null;
@@ -55,6 +56,7 @@ export function useStage(): {
   );
 
   return {
+    isLoading: projectId !== undefined && stages === undefined,
     stageId: stageId,
     stageArgs: stageQueryArgs(projectId, readsDefault, stageId),
     setStageId: setStageId,
