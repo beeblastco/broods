@@ -51,7 +51,8 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
       [base, toJson "conversation",
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
-    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, .arr #[isolated]]
+    let keys ← Prog.effect "accountReservationKeys" [accountId, isolated]
+    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, keys]
     let context ← Prog.effect "workspaceReadContext" [member config "storage", isolated]
     let target ← Prog.effect "resolveS3ReadTarget" [context]
     let removed ← Prog.effect "deleteS3Prefix"

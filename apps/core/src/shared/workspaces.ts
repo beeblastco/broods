@@ -88,7 +88,7 @@ export function agentSandboxReservation(
   }
   const pinned = sandbox.options?.reservationKey;
   if (typeof pinned === "string" && pinned.trim().length > 0) {
-    return pinnedSandboxReservationKey(accountId, pinned.trim());
+    return pinnedSandboxReservationKey(accountId, sandboxId, pinned.trim());
   }
   if (!agentId) {
     return undefined;
@@ -126,9 +126,12 @@ export function isolatedWorkspaceNamespace(
 // reconnect to another account's reserved machine.
 export function pinnedSandboxReservationKey(
   accountId: string,
+  sandboxId: string,
   reservationKey: string,
 ): string {
-  return normalizeFilesystemNamespace(`${accountId}:pinned:${reservationKey}`);
+  return normalizeFilesystemNamespace(
+    `${accountId}:${sandboxId}:pinned:${reservationKey}`,
+  );
 }
 
 export async function resolveAgentRuntime(
