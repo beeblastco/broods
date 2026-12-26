@@ -59,7 +59,7 @@ private def createActions (call : Json) : Prog Json := do
   let source := Twin.callArg call 2
   let key ← Prog.effect "normalizePrivateKey" [Twin.callArg call 1]
   let logger ← childLogger
-  let _ ← Prog.effect "new GitHubAdapter" [Json.mkObj (present
+  let _ ← Prog.effect "new BroodsGitHubAdapter" [Json.mkObj (present
     [("apiUrl", Twin.callArg call 3), ("appId", Twin.callArg call 0),
      ("installationId", get source "installationId"), ("privateKey", key), ("logger", logger),
      ("webhookSecret", .str "not-used-for-outbound-actions")])]

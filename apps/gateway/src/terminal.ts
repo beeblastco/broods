@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { connect, type AddressInfo } from "node:net";
+import { pipeline } from "node:stream";
 import { NatsError as NatsTcpError } from "nats";
 import {
   Empty,
@@ -16,6 +20,7 @@ import {
   MACHINE_CLOSE,
   MACHINE_MAX_FRAME_BYTES,
 } from "../../core/src/shared/machine-socket.ts";
+import { publicHostAddress } from "../../core/src/shared/http.ts";
 import { natsNames } from "../../core/src/shared/nats.ts";
 import type { RateLimiter } from "./rate-limiter.ts";
 import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
@@ -24,6 +29,7 @@ export const MAX_PENDING_TERMINAL_BYTES = 64 * 1024;
 // Two of the largest machine frames, so one still in flight never trips it.
 const MAX_UPSTREAM_BUFFERED_BYTES = 2 * MACHINE_MAX_FRAME_BYTES;
 const KV_KEY_EXISTS = 10071;
+const PINNED_PROXY_UNUSED_MS = 30_000;
 
 export type TerminalGatewayData = {
   kind: "terminal";
@@ -34,7 +40,10 @@ export type MachineGatewayData = {
   kind: "machine";
   authFailureLimiter: RateLimiter;
   ip: string;
-  ticket: Pick<TerminalTicket, "url" | "authorization" | "authorizationHeader">;
+  ticket: Pick<
+    TerminalTicket,
+    "url" | "authorization" | "authorizationHeader" | "customHost"
+  >;
 };
 
 export type RelayGatewayData = MachineGatewayData | TerminalGatewayData;
@@ -162,7 +171,26 @@ export function openTerminalUpstream(
     pendingBytes: 0,
   };
   terminalState.set(socket, state);
+  if (!ticket.customHost) {
+    connectUpstream(socket, state, ticket);
 
+    return;
+  }
+  pinnedProxy(new URL(ticket.url)).then(
+    (proxy): void => {
+      if (terminalState.get(socket) === state)
+        connectUpstream(socket, state, ticket, proxy);
+    },
+    (): void => socket.close(1011, "failed to reach the sandbox terminal"),
+  );
+}
+
+function connectUpstream(
+  socket: Bun.ServerWebSocket<RelayGatewayData>,
+  state: TerminalSocketState,
+  ticket: MachineGatewayData["ticket"],
+  proxy?: string,
+): void {
   let upstream: WebSocket;
   try {
     upstream = new WebSocket(ticket.url, {
@@ -172,6 +200,7 @@ export function openTerminalUpstream(
           ? { [VIA_GATEWAY_HEADER]: "1" }
           : {}),
       },
+      ...(proxy ? { proxy: proxy } : {}),
     } as unknown as string[]);
   } catch {
     socket.close(1011, "failed to reach the sandbox terminal");
@@ -285,6 +314,27 @@ export function cleanupTerminalSocket(
       return;
     }
   }
+}
+
+// Bun's WebSocket cannot be told which address to dial, only which proxy: this one-use loopback
+// hop dials the checked address, and TLS still verifies the name end to end.
+async function pinnedProxy(url: URL): Promise<string> {
+  const { address } = await publicHostAddress(url.hostname);
+  const hop = createServer();
+  hop.once("connect", (_request, client, head): void => {
+    hop.close();
+    const upstream = connect(Number(url.port || 443), address, (): void => {
+      client.write("HTTP/1.1 200 OK\r\n\r\n");
+    });
+    upstream.write(head);
+    pipeline(client, upstream, client, (): void => {});
+  });
+  hop.listen(0, "127.0.0.1").unref();
+  await once(hop, "listening");
+  // A browser that left before the dial never uses the hop.
+  setTimeout((): void => void hop.close(), PINNED_PROXY_UNUSED_MS).unref();
+
+  return `http://127.0.0.1:${(hop.address() as AddressInfo).port}`;
 }
 
 // A close frame can only carry 1000 or 4000-4999; the daemon retries on 1011.
