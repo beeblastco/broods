@@ -90,7 +90,7 @@ export default async function CliAuthStartPage({
   const device = named && DEVICE_PATTERN.test(named) ? named : undefined;
 
   return (
-    <PaintingPage label="broods login" title="One last check">
+    <PaintingPage label="broods login" title="Sign in the broods CLI?">
       <form action={approveCliLogin} className="flex max-w-md flex-col gap-5">
         <input type="hidden" name="code_challenge" value={codeChallenge} />
         <input type="hidden" name="org" value={org.slug} />
@@ -98,7 +98,7 @@ export default async function CliAuthStartPage({
           <p className="font-mono text-4xl tracking-widest sm:text-5xl text-foreground">
             {code}
           </p>
-          <p className="text-sm text-foreground">Must match your terminal</p>
+          <p className="text-lg text-foreground">Must match your terminal</p>
         </div>
         <StatusFacts
           facts={[
@@ -112,7 +112,11 @@ export default async function CliAuthStartPage({
           link gets your access.
         </p>
         <div className="grid gap-2 md:grid-cols-2 md:gap-x-6">
-          <Button type="submit" size="lg" className="cursor-pointer">
+          <Button
+            type="submit"
+            size="lg"
+            className="cursor-pointer max-md:h-11"
+          >
             Approve
           </Button>
           <Button
@@ -120,7 +124,7 @@ export default async function CliAuthStartPage({
             size="lg"
             nativeButton={false}
             render={<Link href="/cli-auth/start?outcome=cancelled" />}
-            className="cursor-pointer"
+            className="cursor-pointer max-md:h-11"
           >
             Cancel
           </Button>
@@ -141,7 +145,7 @@ function Failure({ description }: { description: string }): React.JSX.Element {
         size="lg"
         nativeButton={false}
         render={<Link href="/" />}
-        className="cursor-pointer md:w-53"
+        className="cursor-pointer max-md:h-11 md:w-53"
       >
         Open dashboard
       </Button>

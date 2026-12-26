@@ -1,3 +1,4 @@
+import { BroodsMark } from "@/app/components/BroodsMark";
 import Image from "next/image";
 
 const PAINTING = "Johannes Vermeer, The Geographer, 1669";
@@ -19,7 +20,10 @@ export function PaintingPage({
   return (
     <main className="group dark relative flex min-h-full w-full flex-col-reverse bg-background max-md:justify-center text-foreground md:grid md:grid-cols-2">
       <div className="flex flex-col justify-center gap-5 px-5 py-6 md:px-8 md:py-16 lg:px-12">
-        <p className="font-mono text-mono">{label}</p>
+        <p className="flex items-center gap-2.5 font-mono text-mono">
+          <BroodsMark className="size-6" />
+          {label}
+        </p>
         <h1 className="text-title font-semibold text-balance">{title}</h1>
         {description && (
           <p className="max-w-md text-lg text-balance">{description}</p>

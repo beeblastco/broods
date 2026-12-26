@@ -42,7 +42,7 @@ export default async function McpAuthStartPage({
   if (firstParam(params.cancelled)) {
     return (
       <PaintingPage
-        label="MCP sign-in"
+        label="Broods MCP sign-in"
         title="Connection cancelled"
         description="Your MCP client is not connected. You can close this tab."
       />
@@ -78,7 +78,7 @@ export default async function McpAuthStartPage({
   if (orgs.length === 0) return <NotAdmin />;
 
   return (
-    <PaintingPage label="MCP sign-in" title="One last check">
+    <PaintingPage label="Broods MCP sign-in" title="Connect your MCP client?">
       <OrgPicker
         email={user.email}
         externalAuthId={externalAuthId}
@@ -91,9 +91,9 @@ export default async function McpAuthStartPage({
 function Continue({ url }: { url: string }): React.JSX.Element {
   return (
     <PaintingPage
-      label="MCP sign-in"
+      label="Broods MCP sign-in"
       title="Connecting your MCP client"
-      description="Taking you back to sign-in."
+      description="Taking you back to your MCP client."
       whole={true}
     >
       <meta httpEquiv="refresh" content={`0;url=${url}`} />
@@ -101,7 +101,7 @@ function Continue({ url }: { url: string }): React.JSX.Element {
         size="lg"
         nativeButton={false}
         render={<a href={url}>Continue</a>}
-        className="cursor-pointer md:w-53"
+        className="cursor-pointer max-md:h-11 md:w-53"
       />
     </PaintingPage>
   );
@@ -115,12 +115,16 @@ function Failure({
   title: string;
 }): React.JSX.Element {
   return (
-    <PaintingPage label="MCP sign-in" title={title} description={description}>
+    <PaintingPage
+      label="Broods MCP sign-in"
+      title={title}
+      description={description}
+    >
       <Button
         size="lg"
         nativeButton={false}
         render={<Link href="/" />}
-        className="cursor-pointer md:w-53"
+        className="cursor-pointer max-md:h-11 md:w-53"
       >
         Open dashboard
       </Button>
@@ -147,12 +151,12 @@ function OrgPicker({
   orgs: (McpSignInOrg & { role: OrgRole; selected: boolean })[];
 }): React.JSX.Element {
   return (
-    <form action={connectMcpClient} className="flex max-w-md flex-col gap-5">
+    <form
+      action={connectMcpClient}
+      className="flex max-w-md flex-col gap-4 md:gap-5"
+    >
       <input type="hidden" name="external_auth_id" value={externalAuthId} />
       <StatusFacts facts={[["Account", <Private>{email}</Private>]]} />
-      <p className="text-sm text-pretty text-foreground">
-        The client works in the organization you pick until you connect again.
-      </p>
       <fieldset className="flex max-h-52 min-w-0 flex-col overflow-y-auto rounded-md border text-left">
         <legend className="sr-only">Organization</legend>
         {orgs.map((org, index) => (
@@ -186,10 +190,11 @@ function OrgPicker({
         ))}
       </fieldset>
       <p className="text-lg font-semibold text-balance text-foreground">
-        Connect only if you started this from your MCP client.
+        Connect only if you started this yourself. Whoever did can act in the
+        organization you pick.
       </p>
       <div className="grid gap-2 md:grid-cols-2 md:gap-x-6">
-        <Button type="submit" size="lg" className="cursor-pointer">
+        <Button type="submit" size="lg" className="cursor-pointer max-md:h-11">
           Connect
         </Button>
         <Button
@@ -197,7 +202,7 @@ function OrgPicker({
           size="lg"
           nativeButton={false}
           render={<Link href={`${MCP_SIGN_IN_PATH}?cancelled=1`} />}
-          className="cursor-pointer"
+          className="cursor-pointer max-md:h-11"
         >
           Cancel
         </Button>
