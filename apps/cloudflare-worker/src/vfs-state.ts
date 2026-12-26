@@ -118,11 +118,11 @@ export function samePacked(
   b: Uint8Array | null,
 ): boolean {
   if (a === null || b === null) return a === b;
+  if (a.byteLength !== b.byteLength) return false;
+  // A loop, not every(): the disk can be 24 MiB and a callback per byte is several times slower.
+  for (let i = 0; i < a.byteLength; i += 1) if (a[i] !== b[i]) return false;
 
-  return (
-    a.byteLength === b.byteLength &&
-    a.every((byte, index): boolean => byte === b[index])
-  );
+  return true;
 }
 
 function defaultPaths(): ReadonlySet<string> {

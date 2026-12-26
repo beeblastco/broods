@@ -14,6 +14,8 @@ const SANDBOX_PATH =
 const TERMINAL_SIZE = { cols: 120, rows: 32 };
 const PROMPT_UNSAFE = /[^A-Za-z0-9_.-]+/g;
 const KILL_GRACE_SECONDS = 5;
+// The exec answer can trail the command's start by a moment.
+const LAUNCH_SLACK_MS = 1000;
 const STDIN_EXIT_WAIT_MS = 1000;
 const BACKSTOP_GRACE_MS = (KILL_GRACE_SECONDS + 5) * 1000;
 const LAUNCH_KEY = "launch";
@@ -48,8 +50,6 @@ interface Env {
   SANDBOX_API_KEY: string;
 }
 
-export type ExecResult = SandboxExecAnswer;
-
 export class Sandbox extends DurableObject<Env> {
   #starting: Promise<Instance> | null = null;
   #instance: Instance | null = null;
@@ -75,7 +75,7 @@ export class Sandbox extends DurableObject<Env> {
   }
 
   // GNU timeout kills the command's whole process group; the abort only backstops a wedged exec.
-  async exec(request: ExecRequest): Promise<ExecResult> {
+  async exec(request: ExecRequest): Promise<SandboxExecAnswer> {
     const startedAt = Date.now();
     const container = this.#container();
     const instance = await this.#ensureRunning(container, request);
@@ -104,13 +104,16 @@ export class Sandbox extends DurableObject<Env> {
         .finally((): void => {
           instance.up = true;
         });
+      // Taken once exec answers, so a cold Container's boot never counts as the command's time.
+      const launchedAt = Date.now();
       const [stdout, stderr] = await Promise.all([
         readCapped(process.stdout, request.outputLimitBytes, backstop.signal),
         readCapped(process.stderr, request.outputLimitBytes, backstop.signal),
       ]);
       const finished = await process.exitCode.catch((): null => null);
       // 124/137 are timeout's TERM/KILL, but before the deadline the command's own exit or an OOM.
-      const pastDeadline = Date.now() - startedAt >= request.timeoutMs;
+      const pastDeadline =
+        Date.now() - launchedAt + LAUNCH_SLACK_MS >= request.timeoutMs;
       const timedOut =
         backstop.signal.aborted ||
         (pastDeadline && (finished === 124 || finished === 137));
@@ -136,7 +139,7 @@ export class Sandbox extends DurableObject<Env> {
       await container.destroy();
   }
 
-  async fetch(request: Request): Promise<Response> {
+  override async fetch(request: Request): Promise<Response> {
     const container = this.#container();
     if (request.headers.get("Upgrade") !== "websocket")
       return new Response("Expected a WebSocket upgrade", { status: 426 });
@@ -186,9 +189,10 @@ export class Sandbox extends DurableObject<Env> {
     });
     // Aborting an exited process throws.
     let exited = false;
-    void shell.exitCode.finally((): void => {
+    const markExited = (): void => {
       exited = true;
-    });
+    };
+    shell.exitCode.then(markExited, markExited);
     server.addEventListener("close", (): void => {
       if (!exited) abort.abort();
     });

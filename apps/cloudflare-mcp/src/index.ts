@@ -132,8 +132,10 @@ export default {
           await readBounded(request.body, { remaining: MAX_REQUEST_BYTES }),
         ),
       );
-    } catch {
-      return new Response("invalid or oversized MCP batch", { status: 400 });
+    } catch (error) {
+      return new Response(boundedMessage("invalid MCP batch", error), {
+        status: 400,
+      });
     }
     const bundleOrigin = new URL(env.BUNDLE_ORIGIN);
     if (new URL(batch.bundleUrl).origin !== bundleOrigin.origin) {

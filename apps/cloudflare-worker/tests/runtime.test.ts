@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, expect, it } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { buildRuntime } from "../scripts/build-runtime.ts";
 import type { SandboxExecAnswer } from "../../core/src/shared/domain/sandbox-config.ts";
 import type { WorkerExecRequest } from "../src/contract.ts";
+import { compressState, emptyFs, packState } from "../src/vfs-state.ts";
 
 const API_KEY = "local-key";
 
@@ -138,6 +140,24 @@ it("keeps what a command wrote before it timed out", async (): Promise<void> => 
   });
   expect(files.stdout).toBe("kept\n");
 });
+
+it("answers 413 and says nothing was kept when a command leaves a disk past the cap", async (): Promise<void> => {
+  const bucket = await runtime.getR2Bucket("STATE");
+  const fs = emptyFs();
+  await fs.writeFile("/workspace/big", randomBytes(15 * 1024 * 1024));
+  const packed = await packState(fs, "/workspace");
+  await bucket.put("sandboxes/sb-cap", compressState(packed!));
+
+  const response = await send("sb-cap", {
+    script: "head -c 2000000 big | base64 > more; ls",
+    persist: true,
+  });
+
+  expect(response.status).toBe(413);
+  expect(await response.text()).toContain("none of its changes were kept");
+  const files = await exec("sb-cap", { script: "ls", persist: true });
+  expect(files.stdout).toBe("big\n");
+}, 20_000);
 
 it("answers a runtime failure with its message", async (): Promise<void> => {
   const bucket = await runtime.getR2Bucket("STATE");
