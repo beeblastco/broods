@@ -128,7 +128,15 @@ export default async function CliAuthStartPage({
         <StatusFacts
           facts={[
             ["Account", email ? <Private>{email}</Private> : null],
-            ["Organization", org.name],
+            [
+              "Organization",
+              <>
+                {org.name}
+                <span className="block font-mono text-xs text-muted-foreground">
+                  {org.slug}
+                </span>
+              </>,
+            ],
             ["Device", device && <span className="font-mono">{device}</span>],
           ]}
         />
