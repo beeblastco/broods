@@ -36,6 +36,7 @@ import {
   runCrashRecovery,
   type CrashCase,
 } from "./local-verify/crash-recovery.ts";
+import { LOCAL_MICROVM } from "./local-verify/fake-microvm.ts";
 import { runPerf } from "./local-verify/perf.ts";
 import { ensureBucket } from "./local-verify/s3.ts";
 import { startLimitedEdge } from "./local-verify/limited-edge.ts";
@@ -78,7 +79,7 @@ interface InstancePorts {
   gateway: number;
   /** The fake GitHub the `github-repo` verify case serves while it runs. */
   github: number;
-  /** The fake workdir host the `workdir-sandbox` verify case serves while it runs. */
+  /** The fake workdir or MicroVM host the case that needs one serves while it runs. */
   workdir: number;
 }
 
@@ -1011,6 +1012,9 @@ function startCore(state: InstanceState): void {
       // Pinned over the shell's: the perf fake answers only this host; a gateway would bill.
       ANTHROPIC_BASE_URL: "https://api.anthropic.com/v1",
       ...storageEnv(state),
+      // The host `workdir-sandbox` and `closed-lambda-workspace` serve in turn.
+      AWS_ENDPOINT_URL_LAMBDA_MICROVMS: `http://127.0.0.1:${ports(state).workdir}`,
+      FILE_SYSTEM_CLOSED_MOUNT_ADDRESS: `[::1]:${LOCAL_MICROVM.mountPort}`,
       FILE_SYSTEM_ADMIN_SECRET: state.secrets.fileSystemAdmin ?? "",
       FILE_SYSTEM_MOUNT_ADDRESS: `127.0.0.1:${ports(state).fileSystemMount}`,
       // A deployment exposes its mount port only by choice; the local one is this host's own.
@@ -1021,6 +1025,10 @@ function startCore(state: InstanceState): void {
       CONVEX_URL: `http://127.0.0.1:${ports(state).convexApi}`,
       IDLE_COMPACTION_MAX_DELAY_MS: "2000",
       MEDIA_TICKET_SECRET: state.secrets.mediaTicket,
+      MICROVM_EGRESS_NETWORK_CONNECTOR_ARN: LOCAL_MICROVM.closedConnector,
+      MICROVM_IMAGE_IDENTIFIER: LOCAL_MICROVM.image,
+      MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN:
+        LOCAL_MICROVM.workspaceConnector,
       PORT: String(ports(state).core),
       PUBLIC_BASE_URL: `http://127.0.0.1:${ports(state).edge}`,
       SERVICE_AUTH_SECRET: state.secrets.serviceAuth,

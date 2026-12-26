@@ -8,6 +8,7 @@ import { autoCompaction } from "./auto-compaction.ts";
 import { bashTimeout } from "./bash-timeout.ts";
 import { bodyBudget } from "./body-budget.ts";
 import { browserSandbox } from "./browser-sandbox.ts";
+import { closedLambdaWorkspace } from "./closed-lambda-workspace.ts";
 import { cloudflareSandbox } from "./cloudflare-sandbox.ts";
 import { connections } from "./connections.ts";
 import { conversationFiles } from "./conversation-files.ts";
@@ -123,6 +124,7 @@ export const verifyCases: readonly VerifyCase[] = [
   conversationFiles,
   vercelSandbox,
   workdirSandbox,
+  closedLambdaWorkspace,
   trailingSlash,
   edgeHeaders,
   credentialPrefixes,

@@ -12,6 +12,8 @@ const HELD_RESULT = /async_tool_(resume|read|child)hold_[0-9a-f-]{36}/;
 const DELIVERED = "CRASHPAYLOAD-";
 /** A provider key with it gets this model on every stack, and no answer from a real one. */
 export const FAKE_MODEL_KEY = "fake-model";
+// Where `fake-microvm.ts` says its VMs are; AWS serves them on https, the stand-in on its port.
+const MICROVM_ENDPOINT = /^https:\/\/([\w-]+)\.microvm\.localhost(\/.*)$/;
 const ASKED = /ASK_TOOL:(\w+):([\w+/=]+)/;
 // `ASYNC_STATUS:<ms>:<id>` reads a result after <ms>; `SUBAGENT:<agentId>:<prompt>` delegates.
 const STATUS_READ = /ASYNC_STATUS:(\d+):(async_tool_[\w-]+)/;
@@ -72,6 +74,12 @@ globalThis.fetch = Object.assign(
 
       return fakeModel(request);
     }
+    const vm = MICROVM_ENDPOINT.exec(url);
+    if (vm)
+      return realFetch(
+        `${process.env.AWS_ENDPOINT_URL_LAMBDA_MICROVMS}/guest/${vm[1]}${vm[2]}`,
+        init,
+      );
     if (TRACE_PATH && CONVEX_URL && url.startsWith(CONVEX_URL)) {
       const fn = /"path":"([^"]+)"/.exec(body)?.[1] ?? new URL(url).pathname;
       appendFileSync(

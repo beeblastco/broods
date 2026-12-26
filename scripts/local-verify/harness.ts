@@ -135,7 +135,7 @@ export interface VerifyContext {
   /** The edge with the per-address limits a cluster has; the case stops it. */
   startLimitedEdge: () => Promise<LimitedEdge>;
   stageTicketSecret: string;
-  /** Where core looks for its workdir host: a case serves the fake one there. */
+  /** Where core looks for its workdir and MicroVM hosts: a case serves the fake one there. */
   workdirPort: number;
 }
 
