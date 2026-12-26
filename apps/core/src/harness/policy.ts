@@ -57,6 +57,13 @@ const CALLER_ATTRIBUTES: ReadonlySet<string> = new Set([
   "userRoles",
 ]);
 
+// A read rule can hide a workspace, which moves the chat's saves to the next one.
+const WORKSPACE_ACTIONS: ReadonlySet<string> = new Set([
+  "*",
+  "workspace.read",
+  "workspace.write",
+]);
+
 // httpPolicyClient has no timeout, and a hung OPA would stall every gated tool call.
 const OPA_EVALUATE_TIMEOUT_MS = 3000;
 
@@ -633,8 +640,8 @@ export function policyInputForTool(
   return { action: "tool.call", ...base };
 }
 
-/** Whether a policy denies writes by who is asking, which a dream over old chats cannot tell. */
-export async function deniesWritesByCaller(
+/** Whether who is asking decides about a workspace, which a dream over old chats cannot tell. */
+export async function judgesWorkspacesByCaller(
   accountId: string,
   policyIds: string[],
 ): Promise<boolean> {
@@ -645,10 +652,12 @@ export async function deniesWritesByCaller(
       mode === "enforce" &&
       rules.some(
         ({ actions, conditions, effect }) =>
-          effect === "deny" &&
-          (actions.includes("workspace.write") || actions.includes("*")) &&
+          actions.some((action) => WORKSPACE_ACTIONS.has(action)) &&
           conditions?.some(({ attribute }) =>
-            CALLER_ATTRIBUTES.has(attribute.split(".")[0]!),
+            // A dream carries no caller, so such an allow never matches; its trigger is a guess.
+            effect === "deny"
+              ? CALLER_ATTRIBUTES.has(attribute.split(".")[0]!)
+              : attribute === "trigger",
           ),
       ),
   );

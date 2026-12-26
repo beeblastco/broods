@@ -26,6 +26,7 @@ let answer = (_prompt: string): string => "{}";
 let finished: DreamOutcome | undefined;
 let saved: DreamFile[] = [];
 let failWrites = Infinity;
+let failIndex = false;
 
 await mock.module("ai", () => ({
   ...actualAi,
@@ -61,6 +62,8 @@ await mock.module("../src/shared/s3.ts", () => ({
   ): Promise<number> => {
     if (!key.endsWith("/MEMORY.md") && --failWrites < 0)
       throw new Error("storage is down");
+    if (failIndex && key.endsWith("/MEMORY.md"))
+      throw new Error("storage is down");
     objects.set(key, body);
 
     return body.length;
@@ -82,6 +85,7 @@ await mock.module("../src/shared/convex/runtime.ts", () => ({
 
 const { applyEdits, chatTranscript, runDream, undoDream } =
   await import("../src/harness/dream.ts");
+const { judgesWorkspacesByCaller } = await import("../src/harness/policy.ts");
 
 function key(file: string, namespace = SHARED): string {
   return `${namespace}/memory/${file}`;
@@ -139,6 +143,7 @@ beforeEach((): void => {
   finished = undefined;
   saved = [];
   failWrites = Infinity;
+  failIndex = false;
   answer = (): string => "{}";
   process.env.FILESYSTEM_BUCKET_NAME = "bucket";
   setStorageForTests({
@@ -243,6 +248,13 @@ describe("a dream", () => {
     expect(objects.has(key("code.md"))).toBe(false);
   });
 
+  it("is done with chats that hold nothing it may read", async () => {
+    const outcome = await dream([chat("a", [["user", " "]])]);
+
+    expect(prompts).toHaveLength(0);
+    expect(outcome).toMatchObject({ status: "completed", chatsRead: 0 });
+  });
+
   it("settles its row as failed when the model never returns edits", async () => {
     answer = (): string => "I could not do that.";
 
@@ -253,6 +265,41 @@ describe("a dream", () => {
     expect(outcome.inputTokens).toBe(20);
     expect(objects.size).toBe(0);
   });
+});
+
+it("skips chats when a policy hides a workspace by role, or allows it by trigger", async () => {
+  const judged = async (
+    effect: "allow" | "deny",
+    attribute: string,
+  ): Promise<boolean> => {
+    setStorageForTests({
+      agentPolicies: {
+        getById: async (): Promise<unknown> => ({
+          document: {
+            version: 1,
+            mode: "enforce",
+            rules: [
+              {
+                id: "r",
+                effect: effect,
+                actions: ["workspace.read"],
+                conditions: [
+                  { attribute: attribute, operator: "notIn", value: ["x"] },
+                ],
+              },
+            ],
+          },
+        }),
+      },
+    } as unknown as Storage);
+
+    return await judgesWorkspacesByCaller(ACCOUNT, ["policy-1"]);
+  };
+
+  expect(await judged("deny", "userRoles")).toBe(true);
+  expect(await judged("allow", "trigger")).toBe(true);
+  expect(await judged("allow", "userRoles")).toBe(false);
+  expect(await judged("deny", "stage")).toBe(false);
 });
 
 describe("applyEdits", () => {
@@ -328,7 +375,11 @@ describe("applyEdits", () => {
     expect(objects.get(key("MEMORY.md"))).toContain("](new.md)");
 
     failWrites = Infinity;
+    failIndex = true;
+    await expect(undoDream(ACCOUNT, saved)).rejects.toThrow("storage is down");
+    failIndex = false;
     await undoDream(ACCOUNT, saved);
+    expect(objects.get(key("MEMORY.md"))).toBe("# Memory Index\n");
     expect(objects.get(key("new.md"))).toBe(before.get(key("new.md")));
     expect(objects.get(key("old.md"))).toBe("other fact");
   });

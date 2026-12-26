@@ -1155,10 +1155,7 @@ export class Session {
   }> {
     const { workspaces } = await this.ensureResolvedRuntime();
     const workspace = workspaces.find(
-      ({ config, sandbox }) =>
-        sandbox &&
-        config.storage.provider !== "disk" &&
-        workspaceMemoryHarnessEnabled(config),
+      ({ config, sandbox }) => sandbox && workspaceMemoryHarnessEnabled(config),
     );
 
     return {

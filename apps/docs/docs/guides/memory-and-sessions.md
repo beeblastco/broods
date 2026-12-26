@@ -46,7 +46,7 @@ export const support = defineAgent({
 The same switch is on the agent's Details tab in the dashboard. Nobody has to approve anything. Under the switch you see what the last dream changed and what it cost, and **Undo last dream** puts the memory back. From a terminal:
 
 ```bash
-broods dreams start support   # dream now instead of tonight
+broods dreams start support   # dream now, also with the switch off
 broods dreams list support    # what each night read, changed and cost
 broods dreams undo support    # take the newest one back
 ```
@@ -58,7 +58,7 @@ What to know:
 - It runs on the agent's own model and your model key, and shows up in Usage.
 - With [partitioning](workspaces.md#partitioning), or a signed user token, each folder is corrected only from the chats that use that folder. One person's facts never reach another person's folder. A signed user token gives each conversation its own folder, so a dream does not carry a fact from one of that user's conversations to the next. Agents without partitioning share one memory between everyone who talks to them, dreaming or not. On a public agent, anyone who chats can shape that shared memory, so partition it or turn memory off.
 - Messages stored after a [sensitive tool](observability.md#sensitive-tools) returned something are never read, and neither are subagent chats or scheduled jobs that inherit a conversation.
-- Turning dreaming on is your approval for these writes, also when the sandbox asks before edits. A policy that denies the write still stops it, and so does `denyTools: ["memory_save"]`. With `denyTools: ["memory_delete"]` it only adds and fixes. When a policy denies writes by person, role, channel or trigger, the dream skips the chats under it, because it cannot tell who was asking.
+- Turning dreaming on is your approval for these writes, also when the sandbox asks before edits. A policy that denies the write still stops it, and so does `denyTools: ["memory_save"]`. With `denyTools: ["memory_delete"]` it only adds and fixes. When a policy denies writes or hides a workspace by person, role, channel or trigger, the dream skips the chats under it, because it cannot tell who was asking.
 - A memory the agent changes while the dream runs is left alone, and undo leaves alone what changed after the dream. Only the newest dream that changed something can be undone. History is kept for 30 days.
 
 ### Turn it off

@@ -40,7 +40,10 @@ import {
 } from "../shared/workspaces.ts";
 import type { ReentryTarget } from "./integrations.ts";
 import { admitRun, planRefusalResponse } from "./plan-limits.ts";
-import { createPolicyToolApproval, deniesWritesByCaller } from "./policy.ts";
+import {
+  createPolicyToolApproval,
+  judgesWorkspacesByCaller,
+} from "./policy.ts";
 import {
   modelSettingsFromModelConfig,
   providerOptionsFromModelConfig,
@@ -95,8 +98,6 @@ const INDEX_LINES = 200;
 const MEMORY_FILE_NAME = /^[A-Za-z0-9._-]+\.md$/;
 const NO_MEMORY_ERROR =
   "This agent has no workspace it can write memory to. Attach one with memory on.";
-const NOTHING_READABLE_ERROR =
-  "The new chats hold nothing dreaming may read: they are empty, sensitive, or may not save memory.";
 const NOT_LOADED_ERROR = "The new chats could not be loaded.";
 const PROMPT_LIMIT_ERROR =
   "The dream reached its reading limit before every memory folder was done.";
@@ -300,7 +301,7 @@ export async function runDream(
 
   try {
     const { folders, reason } = await loadFolders(dream, loadTarget);
-    if (folders.length === 0) throw new Error(reason);
+    if (reason) throw new Error(reason);
     for (const folder of folders) {
       const [{ session }] = folder.chats as [DreamChat];
       endpointId ??= session.endpointId;
@@ -344,7 +345,8 @@ export async function runDream(
   }
 
   // One failing folder must not make the others pay again; out of time, the rest goes unread.
-  const status = chatsRead > 0 && !abortSignal.aborted ? "completed" : "failed";
+  const status =
+    (chatsRead > 0 || !error) && !abortSignal.aborted ? "completed" : "failed";
   await getStorage().dreams.finish({
     dreamId: dream.dreamId,
     status: status,
@@ -396,8 +398,12 @@ export async function undoDream(
     const target = await folderTarget(record.config.storage, namespace);
     const lines = new Map<string, string | undefined>();
     for (const { file, before, after, beforeLine } of group) {
-      if ((await readMemoryText(target, file)) !== after) continue;
-      await writeMemoryText(target, file, before);
+      const current = await readMemoryText(target, file);
+      // Already back: an undo that failed halfway still owes this file its index line.
+      if (current !== before) {
+        if (current !== after) continue;
+        await writeMemoryText(target, file, before);
+      }
       lines.set(file, beforeLine);
     }
     await rewriteIndex(target, lines);
@@ -637,7 +643,7 @@ function indexedFile(line: string): string | undefined {
 async function loadFolders(
   dream: Dream,
   loadTarget: LoadTarget,
-): Promise<{ folders: MemoryFolder[]; reason: string }> {
+): Promise<{ folders: MemoryFolder[]; reason?: string }> {
   const since = new Date(dream.since - WINDOW_OVERLAP_MS).toISOString();
   const folders = new Map<string, MemoryFolder>();
   let sawFolder = false;
@@ -690,13 +696,13 @@ async function loadFolders(
     else folders.set(namespace, { chats: [chat], workspace: chat.workspace });
   }
 
+  // Chats that hold nothing a dream may read are done with, not read again every night.
+  if (folders.size > 0 || (sawFolder && failedLoads === 0))
+    return { folders: [...folders.values()] };
+
   return {
-    folders: [...folders.values()],
-    reason: failedLoads
-      ? NOT_LOADED_ERROR
-      : sawFolder
-        ? NOTHING_READABLE_ERROR
-        : NO_MEMORY_ERROR,
+    folders: [],
+    reason: failedLoads > 0 ? NOT_LOADED_ERROR : NO_MEMORY_ERROR,
   };
 }
 
@@ -778,7 +784,7 @@ async function memoryWriteCheck(
   workspace: ResolvedWorkspace,
 ): Promise<MayWrite> {
   const { denyTools = [], policies = [] } = session.agentConfig;
-  const byCaller = await deniesWritesByCaller(accountId, policies);
+  const byCaller = await judgesWorkspacesByCaller(accountId, policies);
   const approval = await createPolicyToolApproval(
     session.agentConfig,
     () => session.policyContext(),
