@@ -419,7 +419,7 @@ private def zaloParse (call : Json) : Prog Json := do
     | _ => "missing"
   let missingReason := get (mod call "ZALO_MESSAGE_EVENTS") eventName
   let ignore := fun (reason : String) =>
-    Prog.effect "ignoreZaloUpdate" [update, .str reason]
+    Prog.effect "ignoreZaloUpdate" [.str reason]
   if !isTruthy missingReason then return ← ignore s!"unsupported_event:{eventName}"
   let message := get update "message"
   let media ← Prog.effect "zaloMessageMedia" [.str eventName, message]
