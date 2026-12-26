@@ -8,20 +8,44 @@ const MUTATIONS: readonly Mutation[] = [
   {
     name: "one slot too many",
     file: WORKER_FILE,
-    find: "if (activeInProcessWorkers < MAX_INPROCESS_WORKERS) {",
-    replace: "if (activeInProcessWorkers <= MAX_INPROCESS_WORKERS) {",
+    find: "activeInProcessWorkers < MAX_INPROCESS_WORKERS &&",
+    replace: "activeInProcessWorkers <= MAX_INPROCESS_WORKERS &&",
+  },
+  {
+    name: "one account can take the last slot",
+    file: WORKER_FILE,
+    find: "Math.max(1, MAX_INPROCESS_WORKERS - 1)",
+    replace: "MAX_INPROCESS_WORKERS",
+  },
+  {
+    name: "a freed slot can go to an account at its limit",
+    file: WORKER_FILE,
+    find: "let fewest = MAX_ACCOUNT_SLOTS;",
+    replace: "let fewest = MAX_INPROCESS_WORKERS;",
   },
   {
     name: "release does not start the next run",
     file: WORKER_FILE,
-    find: "activeInProcessWorkers -= 1;\n      startNextWorker();",
-    replace: "activeInProcessWorkers -= 1;",
+    find: "else activeByAccount.delete(account);\n      startNextWorker();",
+    replace: "else activeByAccount.delete(account);",
   },
   {
-    name: "queue is last in, first out",
+    name: "a freed slot goes to the oldest run of any account",
     file: WORKER_FILE,
-    find: "const next = pendingWorkerRuns.shift();",
-    replace: "const next = pendingWorkerRuns.pop();",
+    find: "pendingWorkerRuns.splice(place, 1)",
+    replace: "pendingWorkerRuns.splice(0, 1)",
+  },
+  {
+    name: "a tie goes to the newest run",
+    file: WORKER_FILE,
+    find: "if (active >= fewest) continue;",
+    replace: "if (active > fewest) continue;",
+  },
+  {
+    name: "a freed slot still counts for its account",
+    file: WORKER_FILE,
+    find: "const active = (activeByAccount.get(account) ?? 1) - 1;",
+    replace: "const active = activeByAccount.get(account) ?? 1;",
   },
   {
     name: "run can yield past its slot limit",
@@ -70,6 +94,6 @@ const MUTATIONS: readonly Mutation[] = [
 export const suite: Suite = {
   name: "workers",
   tests: ["formal/replay/workers.test.ts"],
-  env: { MAX_INPROCESS_WORKERS: "2", MAX_RUN_SLOTS: "3" },
+  env: { MAX_INPROCESS_WORKERS: "3", MAX_RUN_SLOTS: "3" },
   mutations: MUTATIONS,
 };
