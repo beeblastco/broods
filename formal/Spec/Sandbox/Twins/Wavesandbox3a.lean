@@ -245,7 +245,9 @@ private def workdirSuspend (call : Json) : Prog Json := do
         [sandbox, toJson root, mountRoot]]
       let code := field flushed "exitCode"
       if code != toJson (0 : Nat) && code != toJson (3 : Nat) then
-        let _ ← Prog.throwError (α := Json) "Error" (str (field flushed "output"))
+        let _ ← Prog.fail (α := Json) (← Prog.effect "new ClientError"
+          [.str s!"The sandbox was not suspended, because its workspace is not saved yet. Try again: {str (field flushed "output")}",
+            .str "service_unavailable"])
     let _ ← Prog.effect "sandbox.pause"
   return undef
 

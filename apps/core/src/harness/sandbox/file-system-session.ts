@@ -25,12 +25,13 @@ const BAD_CALL_EXIT = 7;
 // How long a snapshot, a pause or a release waits for the commands that already run.
 const LEAVE_WAIT_MS = 30_000;
 const STOP_USERS_SECONDS = 10;
-/** The `--timeout` of a session command, for each mount: the file server's own default. */
+/** The `--timeout` of `session up`: the file server's own default. */
 export const SESSION_WAIT_SECONDS = 30;
+// The `--timeout` of a `flush` or `down`, for each mount: a burst on a slow line takes a minute. A
+// release may need it twice and `LEAVE_WAIT_MS`, before core's server drops the call at 255 s.
+const SAVE_WAIT_SECONDS = 90;
 // What a sandbox may take past that to run the command and answer.
 const ANSWER_SLACK_SECONDS = 15;
-// Under one root: the workspace, and what a user mounted there.
-const MOUNTS_MAX = 4;
 const TOLD_MAX = 10_000;
 
 // The newest notice a reader got per sandbox: its next `up` acknowledges it. Lost with core, past
@@ -213,7 +214,7 @@ export async function mountWorkspace(
     session(
       shell,
       `exec file-system session up --json --server ${shellQuote(server)}${tls ? " --tls" : ""}${ackFlag(mount)} ${path}`,
-      1,
+      SESSION_WAIT_SECONDS,
       { FILE_SYSTEM_TOKEN: token },
     );
   let answer = await up();
@@ -253,7 +254,11 @@ export async function endSessions(
       sessions,
       `down --stop-users ${STOP_USERS_SECONDS}`,
     );
-  const { exitCode, mounts } = await session(sessions.end, "", MOUNTS_MAX);
+  const { exitCode, mounts } = await session(
+    sessions.end,
+    "",
+    SAVE_WAIT_SECONDS,
+  );
 
   return { exitCode: exitCode, output: sessionText(mounts) };
 }
@@ -357,10 +362,10 @@ function nothingWithoutFileSystem(root: string): string {
 async function session(
   shell: SandboxShell,
   script: string,
-  mountCount: number,
+  waitSeconds: number,
   env?: Record<string, string>,
 ): Promise<{ exitCode: number; mounts: SessionAnswer[] }> {
-  const seconds = SESSION_WAIT_SECONDS * mountCount + ANSWER_SLACK_SECONDS;
+  const seconds = waitSeconds + ANSWER_SLACK_SECONDS;
   const { exitCode, stdout, stderr } = await Promise.race([
     shell(script, env),
     answerAfter<ShellResult>(seconds * 1000, {
@@ -382,7 +387,10 @@ async function session(
   }
   const why = stderr.trim();
   if (typeof exitCode !== "number")
-    throw new Error(`the workspace did not answer in time: ${why}`);
+    throw new ClientError(
+      `the workspace did not answer in time and may still finish, so try again: ${why}`,
+      "service_unavailable",
+    );
   if (exitCode === BAD_CALL_EXIT) throw new ClientError(why, "conflict");
   throw new Error(
     `this sandbox has no file-system that knows "file-system session", so it cannot hold a workspace: put a current file-system and fusermount3 in its image (exit ${exitCode}: ${why})`,
@@ -395,8 +403,8 @@ async function sessionEnd(
 ): Promise<SessionEnd> {
   const { exitCode, mounts } = await session(
     shell,
-    `${nothingWithoutFileSystem(root)}exec file-system session ${command} --json --all ${shellQuote(root)}`,
-    MOUNTS_MAX,
+    `${nothingWithoutFileSystem(root)}exec file-system session ${command} --timeout ${SAVE_WAIT_SECONDS} --json --all ${shellQuote(root)}`,
+    SAVE_WAIT_SECONDS,
   );
 
   return { exitCode: exitCode, output: sessionText(mounts) };
@@ -422,7 +430,7 @@ async function thenEnd<T>(
     ({ exitCode, output }): string => (exitCode === 0 ? "" : output),
     toErrorMessage,
   );
-  const why = `the workspace's last writes may not be saved: ${unsaved}`;
+  const why = `the workspace's last writes may not be saved, so look before you run this again: ${unsaved}`;
   if (ran.status === "fulfilled") {
     if (unsaved) throw new Error(why);
 

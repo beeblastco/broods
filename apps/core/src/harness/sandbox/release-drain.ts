@@ -164,7 +164,7 @@ async function drain(
       actor: { source: "service" },
       errorMessage:
         kept?.message ??
-        `Deleted with workspace writes that were not saved, which are lost (${lost ? "they were gone before the release, or lay outside the workspace and are deleted with the sandbox" : canShip ? "saving them failed for an hour" : "the workspace's disk or the sandbox's access to it is gone"}): ${reason}`,
+        `Deleted with workspace writes that were not saved, which are lost (${lost ? "they were gone before the release, or lay outside the workspace and are deleted with the sandbox" : canShip ? "they were not saved within an hour" : "the workspace's disk or the sandbox's access to it is gone"}): ${reason}`,
     });
   if (kept) throw kept;
   oweNotice(

@@ -387,7 +387,10 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           workdirSessions(sandbox, this.#workspaceRoot(), reserved.mountRoot),
         );
         if (flushed.exitCode !== 0 && flushed.exitCode !== WRITES_LOST_EXIT)
-          throw new Error(flushed.output);
+          throw new ClientError(
+            `The sandbox was not suspended, because its workspace is not saved yet. Try again: ${flushed.output}`,
+            "service_unavailable",
+          );
       }
       await sandbox.pause();
     });

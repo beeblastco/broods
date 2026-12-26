@@ -148,7 +148,7 @@ const LOG_STREAM_MAC_LENGTH = 16;
 // a push rewrites that file as often as a mount script would, so a VM in use stays ahead of expiry.
 const MOUNT_TOKEN_REFRESH_MS = MOUNT_TOKEN_REWRITE_SECONDS * 1000;
 const MOUNT_TOKEN_PATH = "/workspace/token";
-// Over what ending one mount takes: stopping its users and `SESSION_WAIT_SECONDS`.
+// Over what the image waits: 33 s for a command that still mounts, then 30 s for the save.
 const DRAIN_TIMEOUT_SECONDS = 70;
 
 const MOUNT_ASSERT_BUDGET_MS = 30_000;

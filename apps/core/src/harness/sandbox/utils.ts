@@ -85,13 +85,13 @@ export class SandboxCapacityError extends Error {}
 
 export class SandboxGoneError extends Error {}
 
-/** A sandbox kept because its mount holds writes that could not be saved, `since` (Unix ms). */
+/** A sandbox kept because its mount holds writes that are not saved yet, `since` (Unix ms). */
 export class WorkspaceUnsavedError extends ClientError {
   readonly since: number;
 
   constructor(reason: string, since: number) {
     super(
-      `The sandbox was kept, because its workspace's last writes could not be saved: ${reason.trim() || "the mount did not say why"}. Release it again: an hour after the first try it is deleted without them`,
+      `The sandbox was kept, because its workspace's last writes are not saved yet: ${reason.trim() || "the mount did not say why"}. Release it again: an hour after the first try it is deleted without them`,
       "workspace_unsaved",
     );
     this.since = since;

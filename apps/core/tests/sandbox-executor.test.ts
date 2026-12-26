@@ -3768,7 +3768,7 @@ describe("createSandboxExecutor", () => {
 
     expect(String(error)).toContain("daytona exec lost");
     expect(String(error)).toContain(
-      "the workspace's last writes may not be saved: /ws: NOT SHIPPED",
+      "the workspace's last writes may not be saved, so look before you run this again: /ws: NOT SHIPPED",
     );
     expect(daytonaDeleteMock).toHaveBeenCalledTimes(1);
     await drainInFlight();
@@ -5840,7 +5840,7 @@ describe("a release whose workspace cannot be saved", () => {
       failDrain(provider);
 
       await expect(release(provider)).rejects.toThrow(
-        "its workspace's last writes could not be saved: /ws: the server does not answer",
+        "its workspace's last writes are not saved yet: /ws: the server does not answer",
       );
       expect(deletes()).toBe(0);
       expect(revokeSpy).not.toHaveBeenCalled();
@@ -5958,7 +5958,7 @@ describe("a release whose workspace cannot be saved", () => {
       daytonaStartMock.mockRejectedValue(new Error("no capacity"));
       try {
         await expect(release("daytona")).rejects.toThrow(
-          "could not be saved: no capacity",
+          "are not saved yet: no capacity",
         );
         expect(deletes()).toBe(0);
 
@@ -5990,12 +5990,12 @@ describe("a release whose workspace cannot be saved", () => {
 
   it("writes an audit event for a failure no API caller sees", async () => {
     failDrain("daytona");
-    await expect(release("daytona")).rejects.toThrow("could not be saved");
+    await expect(release("daytona")).rejects.toThrow("are not saved yet");
     expect(auditSpy).not.toHaveBeenCalled();
 
     failDrain("daytona");
     await expect(release("daytona", { accountId: "acct_1" })).rejects.toThrow(
-      "could not be saved",
+      "are not saved yet",
     );
     expect(auditSpy.mock.calls[0]?.[0]).toMatchObject({
       reservationKey: NS,

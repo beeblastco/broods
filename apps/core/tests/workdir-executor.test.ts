@@ -443,7 +443,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(String(command!.body?.cmd)).toContain("file-system session exec ");
     // The mount ships and stops before the sandbox is deleted.
     expect(String(drain!.body?.cmd)).toEndWith(
-      "exec file-system session down --stop-users 10 --json --all '/mnt/workspaces'",
+      "exec file-system session down --stop-users 10 --timeout 90 --json --all '/mnt/workspaces'",
     );
     const deleted = fetchCalls.findIndex((c) => c.method === "DELETE");
     expect(deleted).toBeGreaterThan(fetchCalls.indexOf(drain!));
@@ -493,7 +493,7 @@ describe("WorkdirSandboxExecutor.run", () => {
 
     expect(String(error)).toContain("exec lost");
     expect(String(error)).toContain(
-      "the workspace's last writes may not be saved: /ws: workspace changes were not saved",
+      "the workspace's last writes may not be saved, so look before you run this again: /ws: workspace changes were not saved",
     );
     expect(execCommands().at(-1)).toContain("file-system session down ");
     await tick();
@@ -1365,7 +1365,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     drainError = "the server is away";
 
     await expect(executor.release({ namespace: NS })).rejects.toThrow(
-      "its workspace's last writes could not be saved: /ws: the server is away",
+      "its workspace's last writes are not saved yet: /ws: the server is away",
     );
     expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
     expect(fileSystemCalls).not.toContain(`POST /v1/disks/${NS}/revoke`);

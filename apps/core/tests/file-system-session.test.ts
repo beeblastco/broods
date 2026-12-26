@@ -7,6 +7,7 @@ import {
   clearSessions,
   closeSandbox,
   endSessions,
+  flushSessions,
   inSandbox,
   inWorkspace,
   mountWorkspace,
@@ -114,12 +115,43 @@ test("a sandbox that never answers does not hold its caller", async () => {
       shell: () => new Promise((): void => {}),
       root: "/ws",
     }).catch((error: Error) => error.message);
-    jest.advanceTimersByTime(135_000);
+    jest.advanceTimersByTime(105_000);
 
-    expect(await ended).toContain("no answer within 135 s");
+    expect(await ended).toBe(
+      "the workspace did not answer in time and may still finish, so try again: no answer within 105 s",
+    );
   } finally {
     jest.useRealTimers();
   }
+});
+
+test("a save gets the time a burst takes on a slow line, a mount does not", async () => {
+  const fileSystem = startFakeFileSystem();
+  const scripts: string[] = [];
+  const sessions = {
+    shell: async (script: string): Promise<ShellResult> => {
+      scripts.push(script.slice(script.indexOf("exec ")));
+
+      return { exitCode: 0, stdout: sessionStdout(script), stderr: "" };
+    },
+    root: "/ws",
+  };
+  try {
+    await mountWorkspace(sessions, {}, { namespace: NS }, "s");
+    await flushSessions(sessions);
+    await endSessions(sessions);
+    await clearSessions(sessions);
+  } finally {
+    fileSystem.stop();
+  }
+
+  const save = "--timeout 90 --json --all '/ws'";
+  expect(scripts[0]).not.toContain("--timeout");
+  expect(scripts.slice(1)).toEqual([
+    `exec file-system session flush ${save}`,
+    `exec file-system session down --stop-users 10 ${save}`,
+    `exec file-system session down --clear ${save}`,
+  ]);
 });
 
 test("a snapshot the binary refuses is the caller's to solve, not a fault of the server", async () => {

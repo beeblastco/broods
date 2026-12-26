@@ -136,8 +136,8 @@ def sessionText (call : Json) : Prog Json :=
     ([field mount "error", field (field mount "notice") "text"].filter truthy).map fun text =>
       s!"{str (field mount "mount")}: {str text}"))
 
-/-- `MOUNTS_MAX`: what the deadline of a command for every mount allows for. -/
-def mountsMax : Nat := 4
+/-- `SAVE_WAIT_SECONDS`: what a `flush` or `down` may take for each mount. -/
+def saveWaitSeconds : Nat := 90
 
 /-- `flushSessions` and `clearSessions` differ in the command they send. -/
 def flushSessions (call : Json) : Prog Json :=
@@ -148,7 +148,7 @@ def endSessions (call : Json) : Prog Json := do
   let sessions := Twin.callArg call 0
   if !truthy (field sessions "end") then
     return ← Prog.effect "sessionEnd" [sessions, .str "down --stop-users 10"]
-  let ended ← Prog.effect "session" [field sessions "end", .str "", toJson mountsMax]
+  let ended ← Prog.effect "session" [field sessions "end", .str "", toJson saveWaitSeconds]
   let text ← Prog.effect "sessionText" [field ended "mounts"]
   return Json.mkObj [("exitCode", field ended "exitCode"), ("output", text)]
 
@@ -174,8 +174,8 @@ def sessionEnd (call : Json) : Prog Json := do
   let unlessNothing ← Prog.effect "nothingWithoutFileSystem" [field sessions "root"]
   let root ← Prog.effect "shellQuote" [field sessions "root"]
   let ended ← Prog.effect "session" [field sessions "shell",
-    .str s!"{str unlessNothing}exec file-system session {str (Twin.callArg call 1)} --json --all {str root}",
-    toJson mountsMax]
+    .str s!"{str unlessNothing}exec file-system session {str (Twin.callArg call 1)} --timeout {saveWaitSeconds} --json --all {str root}",
+    toJson saveWaitSeconds]
   let text ← Prog.effect "sessionText" [field ended "mounts"]
   return Json.mkObj [("exitCode", field ended "exitCode"), ("output", text)]
 
@@ -599,7 +599,7 @@ def drainBeforeDelete (call : Json) : Prog Json := do
   let accountId := orElse (field request "accountId") (if within then undef else Twin.callArg call 4)
   if truthy accountId then
     let why := if lost then "they were gone before the release, or lay outside the workspace and are deleted with the sandbox"
-      else if canShip then "saving them failed for an hour"
+      else if canShip then "they were not saved within an hour"
       else "the workspace's disk or the sandbox's access to it is gone"
     let message := if within then field (field kept "$error") "message"
       else .str s!"Deleted with workspace writes that were not saved, which are lost ({why}): {str reason}"
