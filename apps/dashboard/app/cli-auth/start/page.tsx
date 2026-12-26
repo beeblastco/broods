@@ -1,9 +1,10 @@
-// `broods login`'s browser step: the terminal prints a code and waits, and the approval
-// here is what it collects.
+// `broods login`'s browser step: the terminal prints a code and waits. Typing that code
+// here and approving is what it collects.
 
 import { Private } from "@/app/components/Private";
 import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
+import { Input } from "@/app/components/ui/input";
 import { approveCliLogin } from "@/app/cli-auth/start/actions";
 import { selfHosted } from "@/app/lib/selfHostSession";
 import {
@@ -17,7 +18,6 @@ import Link from "next/link";
 
 // A host name only: the link picks this text, and it sits beside the approve button.
 const DEVICE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
-const LOGIN_CODE_PATTERN = /^[A-Z]{4}-[A-Z]{4}$/;
 const OUTCOMES = {
   approved: {
     title: "Approved",
@@ -40,7 +40,6 @@ export default async function CliAuthStartPage({
   const accessToken = await signedInAccessToken();
   const params = await searchParams;
   const codeChallenge = firstParam(params.code_challenge);
-  const code = firstParam(params.code);
   const outcome = firstParam(params.outcome);
   if (outcome === "approved" || outcome === "cancelled") {
     return (
@@ -58,12 +57,12 @@ export default async function CliAuthStartPage({
       <Failure description="The sign-in could not be approved. Press Ctrl+C in the terminal, then run broods login again." />
     );
   }
-  if (firstParam(params.callback)) {
+  if (firstParam(params.callback) || firstParam(params.code)) {
     return (
       <Failure description="This link is from an older broods CLI. Update it with npm i -g broods@latest, then run broods login again." />
     );
   }
-  if (!codeChallenge || !code || !LOGIN_CODE_PATTERN.test(code)) {
+  if (!codeChallenge) {
     return (
       <Failure description="This login link is incomplete. Run broods login again." />
     );
@@ -88,6 +87,7 @@ export default async function CliAuthStartPage({
   const email = selfHosted ? undefined : (await withAuth()).user?.email;
   const named = firstParam(params.device);
   const device = named && DEVICE_PATTERN.test(named) ? named : undefined;
+  const wrong = Boolean(firstParam(params.wrong));
 
   return (
     <StatusPage label="broods login" title="Approve broods login?">
@@ -97,12 +97,31 @@ export default async function CliAuthStartPage({
       >
         <input type="hidden" name="code_challenge" value={codeChallenge} />
         <input type="hidden" name="org" value={org.slug} />
-        <div>
-          <p className="font-mono text-2xl tracking-widest text-foreground">
-            {code}
-          </p>
-          <p className="text-sm text-muted-foreground">
-            Must match your terminal
+        {device && <input type="hidden" name="device" value={device} />}
+        <div className="flex flex-col items-center gap-1">
+          <Input
+            name="code"
+            aria-label="Code from your terminal"
+            aria-invalid={wrong || undefined}
+            autoCapitalize="characters"
+            autoComplete="off"
+            maxLength={9}
+            pattern="[A-Za-z]{4}-?[A-Za-z]{4}"
+            placeholder="XXXX-XXXX"
+            required
+            spellCheck={false}
+            className="h-11 w-48 text-center font-mono text-xl tracking-widest uppercase md:text-xl"
+          />
+          <p
+            className={
+              wrong
+                ? "text-sm text-destructive"
+                : "text-sm text-muted-foreground"
+            }
+          >
+            {wrong
+              ? "Not the code in your terminal"
+              : "Code from your terminal"}
           </p>
         </div>
         <StatusFacts

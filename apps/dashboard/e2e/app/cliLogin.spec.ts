@@ -1,5 +1,6 @@
 import { expect, test, type APIResponse } from "@playwright/test";
 import { createHash, randomBytes } from "node:crypto";
+import { loginCode } from "../../app/lib/loginCode";
 import { hasProbe, MISSING_PROBE } from "../lib/session";
 
 test.skip(!hasProbe(), MISSING_PROBE);
@@ -18,18 +19,26 @@ test("approving broods login hands the waiting CLI its login @rollout", async ({
     });
   expect((await poll()).status()).toBe(202);
 
-  await page.goto(
-    `/cli-auth/start?${new URLSearchParams({
-      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-      code: "BCDF-GHJK",
-      device: "e2e",
-    })}`,
-  );
-  await expect(page.getByText("BCDF-GHJK")).toBeVisible();
-  expect((await poll()).status(), "opening the link approves nothing").toBe(
-    202,
-  );
-  await page.getByRole("button", { name: "Approve" }).click();
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  const link = (extra: Record<string, string>): string =>
+    `/cli-auth/start?${new URLSearchParams({ code_challenge: challenge, device: "e2e", ...extra })}`;
+  const code = page.getByLabel("Code from your terminal");
+  const approve = page.getByRole("button", { name: "Approve" });
+
+  await page.goto(link({ code: loginCode(challenge) }));
+  await expect(
+    page.getByText("This link is from an older broods CLI"),
+  ).toBeVisible();
+
+  await page.goto(link({}));
+  await expect(page.getByText(loginCode(challenge))).toHaveCount(0);
+  await code.fill("BBBB-BBBB");
+  await approve.click();
+  await expect(page.getByText("Not the code in your terminal")).toBeVisible();
+  expect((await poll()).status(), "a wrong code approves nothing").toBe(202);
+
+  await code.fill(loginCode(challenge));
+  await approve.click();
   await expect(page.getByRole("heading", { name: "Approved" })).toBeVisible();
 
   const collected = await poll();

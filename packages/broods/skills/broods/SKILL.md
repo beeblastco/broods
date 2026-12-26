@@ -9,7 +9,7 @@ The `broods` CLI does the interaction: sign-in, project sync, env, logs, running
 
 ## Onboard
 
-`scripts/onboard.sh` installs the CLI if missing, prints `broods whoami`, and starts `broods login` when nobody is signed in. Login opens a browser and only the user can finish it, so run the script where they can see it and wait. Never hunt for a credential in dotfiles or CI config instead.
+`scripts/onboard.sh` installs the CLI if missing, prints `broods whoami`, and starts `broods login` when nobody is signed in. Login opens a browser and only the user can finish it: they type the code the terminal prints. Run the script where they can see it, or tell them the code, and wait. Never hunt for a credential in dotfiles or CI config instead.
 
 `broods whoami` also answers "where am I pointed": org, project, stage, and whether the runtime key in `.env.local` matches. Check it before syncing anywhere shared.
 

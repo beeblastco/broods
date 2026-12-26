@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   browserCommand,
   hasFlag,
+  loginCode,
   loginWithBrowser,
   optionNames,
   optionValue,
@@ -77,7 +78,7 @@ test("broods login waits through a failed poll, then collects the approved login
     port: 0,
     fetch: async (request: Request): Promise<Response> => {
       if (new URL(request.url).pathname === "/cli-auth/config") {
-        return Response.json({ base_url: server.url.origin });
+        return Response.json({ base_url: server.url.origin, typed_code: true });
       }
       polls += 1;
       verifier = ((await request.json()) as { code_verifier: string })
@@ -116,7 +117,12 @@ test("broods login waits through a failed poll, then collects the approved login
     expect(verifier).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(link.pathname).toBe("/cli-auth/start");
     expect(link.searchParams.has("callback")).toBe(false);
-    expect(stdout).toContain(`Your code is ${link.searchParams.get("code")}`);
+    expect(link.searchParams.has("code"), "the person types the code").toBe(
+      false,
+    );
+    expect(stdout).toContain(
+      `Your code is ${loginCode(link.searchParams.get("code_challenge")!)}`,
+    );
     expect(
       readFileSync(join(home, ".broods", "config.json"), "utf8"),
     ).toContain("bcli_test");
@@ -126,7 +132,13 @@ test("broods login waits through a failed poll, then collects the approved login
   }
 });
 
-test("loginWithBrowser stops with the server's reason when the login is refused", async (): Promise<void> => {
+test("loginCode is the code the dashboard works out of the same link", (): void => {
+  expect(loginCode("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")).toBe(
+    "SFFQ-PVXM",
+  );
+});
+
+test("loginWithBrowser puts the code in the link for a dashboard that cannot ask for it, and stops with the server's reason when the login is refused", async (): Promise<void> => {
   const path = process.env.PATH;
   process.env.PATH = "/nonexistent";
   const server = Bun.serve({
@@ -140,9 +152,16 @@ test("loginWithBrowser stops with the server's reason when the login is refused"
           ),
   });
   try {
-    await expect(loginWithBrowser(server.url.origin)).rejects.toThrow(
+    const printed: string[] = [];
+    await expect(
+      loginWithBrowser(server.url.origin, (line: string): void => {
+        printed.push(line);
+      }),
+    ).rejects.toThrow(
       "Login failed: 400 Login code is invalid or expired\nRun `broods login` again.",
     );
+    const link = new URL(printed[0]!.match(/^ {2}(http\S+)$/m)![1]!);
+    expect(printed[1]).toBe(`Your code is ${link.searchParams.get("code")}`);
   } finally {
     await server.stop(true);
     process.env.PATH = path;
