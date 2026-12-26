@@ -1,14 +1,18 @@
+import { OpenTelemetry } from "@ai-sdk/otel";
 import { SpanStatusCode } from "@opentelemetry/api";
 import {
   BasicTracerProvider,
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
+import { generateText } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   AnonymousSpanProcessor,
   analyticsSessionTag,
+  enrichAnalyticsSpan,
 } from "../src/shared/otel.ts";
 
 describe("PostHog anonymity", () => {
@@ -68,5 +72,51 @@ describe("PostHog anonymity", () => {
       if (previous === undefined) delete process.env.ANALYTICS_ID_SECRET;
       else process.env.ANALYTICS_ID_SECRET = previous;
     }
+  });
+
+  it("marks only chat spans as reporting cache tokens inside input tokens", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [
+        new AnonymousSpanProcessor(new SimpleSpanProcessor(exporter)),
+      ],
+    });
+    await generateText({
+      model: new MockLanguageModelV4({
+        provider: "anthropic.messages",
+        modelId: "claude-sonnet",
+        doGenerate: {
+          content: [{ type: "text", text: "Done" }],
+          finishReason: { unified: "stop", raw: "end_turn" },
+          usage: {
+            inputTokens: {
+              total: 1000,
+              noCache: 100,
+              cacheRead: 700,
+              cacheWrite: 200,
+            },
+            outputTokens: { total: 10, text: 10, reasoning: undefined },
+          },
+          warnings: [],
+        },
+      }),
+      prompt: "hi",
+      telemetry: {
+        integrations: new OpenTelemetry({
+          tracer: provider.getTracer("test"),
+          enrichSpan: enrichAnalyticsSpan,
+        }),
+      },
+    });
+
+    const spans = exporter.getFinishedSpans();
+    const chat = spans.find((span): boolean => span.name.startsWith("chat "));
+    expect(chat?.attributes["$ai_cache_reporting_exclusive"]).toBe(false);
+    expect(chat?.attributes["gen_ai.usage.input_tokens"]).toBe(1000);
+    expect(
+      spans.filter(
+        (span): boolean => "$ai_cache_reporting_exclusive" in span.attributes,
+      ),
+    ).toHaveLength(1);
   });
 });
