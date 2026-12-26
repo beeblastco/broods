@@ -29,6 +29,9 @@ export interface S3Access {
   endpoint?: string;
 }
 
+// Keyed by the object that carries the credentials, so new credentials always get a new client.
+const clients = new WeakMap<object, S3Client>();
+
 let cached: { credentials: AssumedCredentials; expiresAt: number } | null =
   null;
 
@@ -91,14 +94,21 @@ export async function assumeScopedS3Credentials(params: {
 }
 
 export async function s3Client(access?: S3Access): Promise<S3Client> {
-  return new S3Client({
+  const credentials = access ? access.credentials : await assumeCredentials();
+  const key = access ?? credentials;
+  const existing = clients.get(key);
+  if (existing) return existing;
+  const client = new S3Client({
     region: access?.region ?? awsAccess().region,
-    credentials: access ? access.credentials : await assumeCredentials(),
+    credentials: credentials,
     // A non-AWS S3 endpoint rarely resolves virtual-hosted bucket subdomains.
     ...(access?.endpoint
       ? { endpoint: access.endpoint, forcePathStyle: true }
       : {}),
   });
+  clients.set(key, client);
+
+  return client;
 }
 
 async function assumeCredentials(): Promise<AssumedCredentials> {

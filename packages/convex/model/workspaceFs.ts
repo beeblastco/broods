@@ -9,6 +9,7 @@ import {
   deleteS3Object,
   deleteS3Prefix,
   ensureS3DirectoryMarkers,
+  forEachS3,
   getS3ObjectUrl,
   listS3Prefix,
   readS3Bytes,
@@ -172,41 +173,37 @@ export async function renameWorkspacePath(
   if (!exact && descendants.length === 0)
     throw new ClientError("Workspace path not found", "not_found");
 
-  if (exact) {
-    await ensureS3DirectoryMarkers(
-      target.bucket,
-      destinationKey,
-      target.access,
-    );
-    await copyS3Object(
-      target.bucket,
-      sourceKey,
-      target.bucket,
-      destinationKey,
-      {},
-      target.access,
-    );
-  }
-  for (const object of descendants) {
-    const moved = `${destinationKey}${object.key.slice(sourceKey.length)}`;
-    await ensureS3DirectoryMarkers(target.bucket, moved, target.access);
-    await copyS3Object(
-      target.bucket,
-      object.key,
-      target.bucket,
-      moved,
-      {},
-      target.access,
-    );
-  }
-  await Promise.all(
-    descendants.map((object) =>
-      deleteS3Object(target.bucket, object.key, target.access),
+  const moves = [
+    ...(exact ? [{ from: sourceKey, to: destinationKey }] : []),
+    ...descendants.map(({ key }) => ({
+      from: key,
+      to: `${destinationKey}${key.slice(sourceKey.length)}`,
+    })),
+  ];
+  const markers = await ensureS3DirectoryMarkers(
+    target.bucket,
+    moves.map(({ to }) => to),
+    target.access,
+  );
+  // Moving a folder up into its own parent can copy onto a key still to be read: keep the order.
+  const sources = new Set(moves.map(({ from }) => from));
+  const overlaps = moves.some(({ to }) => sources.has(to));
+  await forEachS3(
+    moves.filter(({ to }) => !markers.has(to)),
+    ({ from, to }) =>
+      copyS3Object(target.bucket, from, target.bucket, to, {}, target.access),
+    overlaps ? 1 : undefined,
+  );
+  // One refused delete must not leave the other sources behind.
+  const refused: unknown[] = [];
+  await forEachS3(moves, ({ from }) =>
+    deleteS3Object(target.bucket, from, target.access).catch((error) =>
+      refused.push(error),
     ),
   );
-  if (exact) await deleteS3Object(target.bucket, sourceKey, target.access);
+  if (refused.length > 0) throw refused[0];
 
-  return descendants.length + (exact ? 1 : 0);
+  return moves.length;
 }
 
 export async function uploadWorkspaceFile(
@@ -221,7 +218,7 @@ export async function uploadWorkspaceFile(
     throw new ClientError("Workspace uploads must not exceed 512 KiB");
   const target = await resolveTarget(ref);
   const key = `${target.prefix}${path}`;
-  await ensureS3DirectoryMarkers(target.bucket, key, target.access);
+  await ensureS3DirectoryMarkers(target.bucket, [key], target.access);
   await writeS3Object(
     target.bucket,
     key,

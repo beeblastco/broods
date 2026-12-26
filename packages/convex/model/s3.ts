@@ -22,6 +22,8 @@ const RETRYABLE_DELETE_CODES = new Set([
   "SlowDown",
 ]);
 const DELETE_ATTEMPTS = 3;
+// Under the SDK's 50 sockets per client and far under S3's 3,500 writes a second per prefix.
+const S3_CONCURRENCY = 16;
 
 export interface S3ObjectInfo {
   key: string;
@@ -116,25 +118,54 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
+// Writes every parent folder of `keys` once and returns the marker keys it wrote.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
-  key: string,
+  keys: string[],
   access?: S3Access,
-): Promise<void> {
-  const parts = key.split("/").filter(Boolean);
-  parts.pop();
-
-  let prefix = "";
-  for (const part of parts) {
-    prefix = prefix ? `${prefix}/${part}` : part;
-    await writeS3Object(
+): Promise<Set<string>> {
+  const markers = new Set<string>();
+  for (const key of keys) {
+    const parts = key.split("/").filter(Boolean);
+    parts.pop();
+    let marker = "";
+    for (const part of parts) {
+      marker += `${part}/`;
+      markers.add(marker);
+    }
+  }
+  await forEachS3([...markers], (marker) =>
+    writeS3Object(
       bucket,
-      `${prefix}/`,
+      marker,
       "",
       { contentType: "application/x-directory" },
       access,
-    );
-  }
+    ),
+  );
+
+  return markers;
+}
+
+// Runs a few calls at a time. After a failure it starts no more and rejects once none is running.
+export async function forEachS3<T>(
+  items: T[],
+  run: (item: T) => Promise<unknown>,
+  concurrency = S3_CONCURRENCY,
+): Promise<void> {
+  const errors: unknown[] = [];
+  let next = 0;
+  const work = async (): Promise<void> => {
+    while (next < items.length && errors.length === 0) {
+      try {
+        await run(items[next++]!);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, work));
+  if (errors.length > 0) throw errors[0];
 }
 
 export async function getS3ObjectUrl(
