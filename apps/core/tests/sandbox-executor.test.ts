@@ -4280,6 +4280,49 @@ describe("background job scripts", () => {
     expect(status).toContain("done 137");
     expect(status).toContain("kill -0");
   });
+
+  it("reports the exit code of a job checked while it is ending", async (): Promise<void> => {
+    const { parseJobStatus, statusScript } =
+      await import("../src/harness/sandbox/jobs.ts");
+    const dir = await mkdtemp(join(tmpdir(), "job-status-"));
+    try {
+      const file = (ext: string): string => join(dir, `job_x.${ext}`);
+      const check = async (setup: string): Promise<unknown> =>
+        parseJobStatus(
+          "job_x",
+          await Bun.$`bash -c ${`${setup}\n${statusScript(dir, "job_x")}`}`.text(),
+        );
+      await writeFile(file("running"), "");
+      await writeFile(file("exit"), "");
+      await writeFile(file("pid"), `${process.pid}`);
+      const running = { jobId: "job_x", state: "running" };
+
+      expect(await check("")).toEqual(running);
+
+      // An empty pid file gets a moment to fill; one that stays empty is a dead job.
+      await rm(file("exit"));
+      await writeFile(file("pid"), "");
+      const fills = `sleep() { echo ${process.pid} > ${file("pid")}; }`;
+      expect(await check(fills)).toEqual(running);
+      await writeFile(file("pid"), "");
+      expect(await check("sleep() { :; }")).toEqual({
+        jobId: "job_x",
+        state: "failed",
+        exitCode: 137,
+      });
+
+      // The job writes its code and is gone by the time the check looks for its process.
+      await writeFile(file("pid"), "1");
+      const ends = `kill() { echo 0 > ${file("exit")}; rm ${file("running")}; return 1; }`;
+      expect(await check(ends)).toEqual({
+        jobId: "job_x",
+        state: "completed",
+        exitCode: 0,
+      });
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
 });
 
 describe("lifecycle script", () => {

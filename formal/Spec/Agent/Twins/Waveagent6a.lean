@@ -781,7 +781,9 @@ def runAgentLoop (call : Json) : Prog Json := do
   let built ← setupStep c startedAt "createTools" [toolArgs, agentConfig]
   let hooked ← Prog.effect "wrapToolsWithHooks"
     [obj (entries built), hooks, emptyMap, get (get agentConfig "runTools") "requireHook"]
-  let fenced ← Prog.effect "wrapToolsWithOwnerFence" [hooked, session]
+  let masked ← Prog.effect "wrapToolsWithSecretMask"
+    [hooked, Json.arr (listOf sandboxes ++ listOf workspaces).toArray, emptyMap]
+  let fenced ← Prog.effect "wrapToolsWithOwnerFence" [masked, session]
   let serialized ← Prog.effect "serializeToolCalls" [fenced, obj [("$set", toJson [computerToolName])]]
   let tools := get serialized "tools"
   Prog.drain (fun _ _ => do let _ ← Prog.effect "session.policyContext") maxCallbacks
