@@ -14,6 +14,7 @@ import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Who } from "@/app/components/Who";
 import { useListState } from "@/app/hooks/useListState";
 import type { SortKey } from "@/app/lib/tableState";
+import type { Id } from "@broods/convex/_generated/dataModel";
 
 const FIELDS = ["agent", "status"] as const;
 
@@ -92,7 +93,7 @@ export function DataTableStandIn(): React.JSX.Element {
                   actor={{
                     kind: "agent",
                     name: row.agent,
-                    agentId: row.agent as never,
+                    agentId: row.agent as Id<"agents">,
                   }}
                 />
               </DataTableCell>

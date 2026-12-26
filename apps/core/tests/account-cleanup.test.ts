@@ -13,6 +13,7 @@ import {
   setStorageForTests,
 } from "../src/shared/storage.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
+import { accountReservationKeys } from "../src/shared/sandbox-cleanup.ts";
 
 const originalRuntimeMutate = runtime.mutate.bind(runtime);
 const originalRuntimeQuery = runtime.query.bind(runtime);
@@ -195,6 +196,25 @@ it("releases a live reservation without the expiry condition before the cascade"
     "deleteAccountRuntimeData",
   ]);
   expect(takes.some((args): boolean => args.onlyExpired === true)).toBe(false);
+});
+
+it("finds a closed folder's machine under every sandbox config, and no other folder's", async () => {
+  const folder = "fs-0123456789abcdef0123456789abcdef01234567/team@a/fs-1";
+  const pages = [
+    [folder, `${folder}@sbx_1`, `${folder}2@sbx_1`],
+    [`${folder}@sbx_2`, folder.split("/")[0]!, "acct:agent:mail:me@sbx_1"],
+  ];
+  runtime.query = (async (_name: string, args: { cursor: string | null }) => ({
+    page: pages[Number(args.cursor)]!.map((key) => ({ reservationKey: key })),
+    cursor: "1",
+    isDone: args.cursor === "1",
+  })) as never;
+
+  expect(await accountReservationKeys("acct_test", folder)).toEqual([
+    folder,
+    `${folder}@sbx_1`,
+    `${folder}@sbx_2`,
+  ]);
 });
 
 // Types check args and result, not which function is named: only this catches a rewire.

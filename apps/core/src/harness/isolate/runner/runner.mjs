@@ -144,7 +144,7 @@ async function handlePoolRun(request, cache, cacheCap) {
     clearTimeout(watchdog);
     watchdog = undefined;
 
-    const cpuNow = readCpuTimeNs(isolate);
+    const cpuNow = isolate.cpuTime;
     const cpuMs = Number(cpuNow - entry.lastCpu) / 1e6;
     entry.lastCpu = cpuNow;
     writeFrame({
@@ -451,16 +451,6 @@ async function runIsolateJob(
       context.release();
     } catch {}
   }
-}
-
-// isolated-vm v7 reports bigint ns; older builds report [seconds, nanoseconds].
-function readCpuTimeNs(isolate) {
-  const value = isolate.cpuTime;
-  if (typeof value === "bigint") return value;
-  if (Array.isArray(value))
-    return BigInt(value[0]) * 1_000_000_000n + BigInt(value[1]);
-
-  return 0n;
 }
 
 async function* readLines(stream) {

@@ -26,7 +26,6 @@ import { Button } from "@/app/components/ui/button";
 import { Switch } from "@/app/components/ui/switch";
 import { SUSPEND_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { Who } from "@/app/components/Who";
-import { useEverTrue } from "@/app/hooks/useEverTrue";
 import { useListState } from "@/app/hooks/useListState";
 import { useNow } from "@/app/hooks/useNow";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
@@ -200,7 +199,6 @@ export function SandboxInstancesTable({
   };
   const [confirming, setConfirming] = useState<Instance | null>(null);
   const [adding, setAdding] = useState(false);
-  const addWanted = useEverTrue(adding);
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -388,7 +386,7 @@ export function SandboxInstancesTable({
       Add sandbox
     </Button>
   );
-  const addDialog = addWanted && adding && (
+  const addDialog = adding && (
     <AddSandboxDialog
       projectId={projectId}
       defaultName={freeName(configured)}

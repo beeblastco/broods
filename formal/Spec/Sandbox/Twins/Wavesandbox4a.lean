@@ -275,11 +275,21 @@ private def vercelAuth (config : Json) : Prog (List (String × Json)) := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
   return spread auth
 
+/-- `keyNamespace` (`utils.ts`): what a `fs-` key names before its last `@`, the sandbox config after it. -/
+def namespaceOfKey (key : String) : String :=
+  match (key.splitOn "@").reverse with
+  | config :: before@(_ :: _) =>
+    let name := "@".intercalate before.reverse
+    if key.startsWith "fs-" && name.length > 3 && !config.isEmpty && !config.contains '/'
+        && !name.any (['\n', '\r', '\u2028', '\u2029'].contains ·)
+      then name else key
+  | _ => key
+
 /-- `VercelSandboxExecutor.release`. -/
 def vercelRelease (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then return undef
   let expected := field request "expectedExternalId"
   let name ←
@@ -306,7 +316,7 @@ def vercelSnapshot (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
   let body : Prog Json := do
-    let key ← Prog.effect "sandboxReservationKey" [request]
+    let key ← Prog.effect "sandboxReservationKey" [request, config]
     if !truthy key then
       return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
     let name ← Prog.effect "getSandboxExternalId" [toJson "vercel", key]
@@ -320,6 +330,7 @@ def vercelSnapshot (call : Json) : Prog Json := do
     if !isUndef (field sandbox "expiresAt") then
       return ← Prog.unsupported "keep-alive path has no recording"
     let _ ← Prog.effect "configString" [field (field config "options") "workspaceRoot"]
+    let _ ← Prog.effect "keyNamespace" [key]
     let snapshot ← Prog.effect "sandbox.snapshot" [Json.mkObj [("expiration", toJson (0 : Nat))]]
     if field snapshot "status" != toJson "created" then
       return ← Prog.throwError "Error"
@@ -328,6 +339,13 @@ def vercelSnapshot (call : Json) : Prog Json := do
   Prog.catchFail body (rethrowingUnsupported fun error => do
     let classified ← Prog.effect "classifyVercelError" [error]
     Prog.fail classified)
+
+/-- `publicEndpointOnly`: the client dials only checked public addresses, or as it likes. -/
+def publicEndpointOnly (call : Json) : Prog Json := do
+  if Twin.env call "ALLOW_PRIVATE_STORAGE_ENDPOINTS" == toJson "true" then return Json.mkObj []
+  let _ ← Prog.effect "assertPublicHttpsUrl" [Twin.callArg call 0, toJson "storage endpoint"]
+  return Json.mkObj [("requestHandler", Json.mkObj [("httpsAgent",
+    Json.mkObj [("lookup", Json.mkObj [("$fn", toJson "publicHostLookup")])])])]
 
 /-- `awsClient`: a client per access object, or the module's default one. -/
 def awsClient (call : Json) : Prog Json := do
@@ -339,10 +357,14 @@ def awsClient (call : Json) : Prog Json := do
     let existing ← Prog.effect "accessClients.get" [access]
     if truthy existing then return existing
     let region := if isNullish (field access "region") then envRegion else field access "region"
+    let endpoint := field access "endpoint"
+    let guard ← if truthy endpoint then Prog.effect "publicEndpointOnly" [endpoint]
+      else pure (Json.mkObj [])
+    let handler := field guard "requestHandler"
     let client ← Prog.effect "new AwsS3Client"
       [options region
-        ((if truthy (field access "endpoint") then
-            [("endpoint", field access "endpoint"), ("forcePathStyle", toJson true)] else []) ++
+        ((if truthy endpoint then [("endpoint", endpoint), ("forcePathStyle", toJson true)] else []) ++
+          (if isUndef handler then [] else [("requestHandler", handler)]) ++
           (if truthy (field access "credentials") then
             [("credentials", field access "credentials")] else []))]
     let _ ← Prog.effect "accessClients.set" [access, client]
@@ -435,7 +457,7 @@ private def stateDropped (call : Json) (name : String) (drop : String → Bool) 
 def microvmRelease (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then return undef
   let expected := field request "expectedExternalId"
   let microvmId ←
@@ -463,7 +485,8 @@ def microvmRelease (call : Json) : Prog Json := do
 
 /-- `MicrovmSandboxExecutor.getInstanceInfo`. -/
 def microvmInstanceInfo (call : Json) : Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [Twin.callArg call 0]
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   let microvmId ←
     if truthy key then Prog.effect "getSandboxExternalId" [toJson "lambda", key]
     else pure Json.null
@@ -483,7 +506,8 @@ def microvmInstanceInfo (call : Json) : Prog Json := do
 
 /-- `CloudflareSandboxExecutor.getInstanceInfo`. -/
 def cloudflareInstanceInfo (call : Json) : Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [Twin.callArg call 0]
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   let id ←
     if truthy key then Prog.effect "getSandboxExternalId" [toJson "cloudflare", key]
     else pure Json.null
@@ -1092,6 +1116,7 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxDir ++ "utils.ts#isSandboxGoneError") isSandboxGoneError,
    Twin.traced (vercel ++ "release") vercelRelease,
    Twin.traced (vercel ++ "snapshot") vercelSnapshot,
+   Twin.traced "apps/core/src/shared/s3.ts#publicEndpointOnly" publicEndpointOnly,
    Twin.traced "apps/core/src/shared/s3.ts#awsClient" awsClient,
    Twin.traced (sandboxDir ++ "harness-shell-process.ts#HarnessShellProcess.kill") harnessKill,
    Twin.traced (session ++ "spawnCommand") spawnCommand,

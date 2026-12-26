@@ -8,12 +8,14 @@ const TENANT_SOURCE = `export default async function (request) {
   if (text === "quotes") return new Response('"'.repeat(3_000_000));
   if (text === "slow") await fetch("https://slow.example.com/");
   if (text === "slow" || text === "fast") return new Response(text);
-  const blocked = await fetch("${BUNDLE_ORIGIN}/other.mjs");
+  const blocked = await Promise.all(
+    ["", ".", ":8443"].map((suffix) => fetch("${BUNDLE_ORIGIN}" + suffix + "/other.mjs")),
+  );
   const outside = await fetch("https://api.example.com/data");
   return Response.json({
     body: text,
     env: JSON.stringify(globalThis.process?.env ?? {}),
-    blocked: blocked.status,
+    blocked: blocked.map((response) => response.status),
     outside: await outside.text(),
   });
 }`;
@@ -107,7 +109,7 @@ it("runs a verified bundle with no secrets in reach and no path to the bundle st
   expect(JSON.parse(frames[0]!.result!.body)).toEqual({
     body: "{}",
     env: "{}",
-    blocked: 403,
+    blocked: [403, 403, 403],
     outside: "public-ok",
   });
   await send(batch("acct-a"));

@@ -179,7 +179,8 @@ async function agentSandboxCandidate(
     return undefined;
   }
   const target = sandboxMcpTarget(record, runtime);
-  const key = target && sandboxReservationKey(target.reservation);
+  const key =
+    target && sandboxReservationKey(target.reservation, target.config);
   if (!target || !key) return undefined;
   const reservation = await getSandboxReservationRecord(
     target.config.provider,

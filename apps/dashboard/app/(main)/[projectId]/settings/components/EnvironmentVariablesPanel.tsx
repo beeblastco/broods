@@ -51,7 +51,7 @@ const SORT_KEY: Record<Column, (variable: EnvironmentVariable) => SortKey> = {
 
 interface Props {
   projectId: Id<"projects">;
-  stageId: Id<"stages"> | null;
+  stageId: Id<"stages"> | null | undefined;
 }
 
 export function EnvironmentVariablesPanel({
@@ -140,7 +140,7 @@ export function EnvironmentVariablesPanel({
     }
   }
 
-  if (variables === undefined && stageId) {
+  if (variables === undefined && stageId !== null) {
     return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   const total = variables?.length ?? 0;

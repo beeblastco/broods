@@ -118,12 +118,16 @@ private def provider : Json := toJson "vercel"
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def vercelPersistent (config request : Json) : Prog Bool := do
   if field config "persistent" != toJson true then return false
-  return truthy (← Prog.effect "sandboxReservationKey" [request])
+  return truthy (← Prog.effect "sandboxReservationKey" [request, config])
 
 private def vercelWorkspaceRoot (config : Json) : Prog String := do
   let options := field config "options"
   let root ← Prog.effect "configString" [field options "workspaceRoot"]
   return stripTrailingSlashes (if isUndef root || root == .null then "/mnt/workspaces" else string root)
+
+/-- `keyNamespace`: the folder a reservation key names. -/
+private def folderOf (key : String) : Prog String := do
+  return string (← Prog.effect "keyNamespace" [toJson key])
 
 /-- `#shell`: a failed setup command throws what `commandError` renders. -/
 private def vercelShell (config _sandbox : Json) (code : String)
@@ -155,8 +159,8 @@ private def vercelLifecycle (config sandbox : Json) (key : String) : Prog Unit :
   let onCreate := (field config "onCreate").getArr?.toOption.getD #[]
   let onResume := (field config "onResume").getArr?.toOption.getD #[]
   if onCreate.isEmpty && onResume.isEmpty then return
-  let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ key
-  let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ key
+  let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ (← folderOf key)
+  let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ (← folderOf key)
   let marker := jobsDir ++ "/.fp-lifecycle-created"
   let quote := fun (text : String) => do
     return string (← Prog.effect "shellQuote" [toJson text])
@@ -259,7 +263,7 @@ private def vercelAcquire (self config request : Json) : Prog Json :=
         [field config "controlPlane", field config "snapshot"]
       let options ← Prog.effect "vercelCreateOptions" [config, request, toJson false]
       return ← Prog.effect "Sandbox.create" [options]
-    let key ← Prog.effect "sandboxReservationKey" [request]
+    let key ← Prog.effect "sandboxReservationKey" [request, config]
     let storedName ← Prog.effect "getSandboxExternalId" [provider, key]
     if truthy storedName then
       if let some sandbox ← vercelReattach self config request key storedName then
@@ -291,8 +295,8 @@ private def vercelRun (call : Json) : Prog Json := do
       | .ok _ => let _ ← Prog.effect "endMeter"
       | _ => pure ()
   let cwd ← if persistent then do
-      let key ← Prog.effect "sandboxReservationKey" [request]
-      pure (toJson ((← vercelWorkspaceRoot config) ++ "/" ++ string key))
+      let key ← Prog.effect "sandboxReservationKey" [request, config]
+      pure (toJson ((← vercelWorkspaceRoot config) ++ "/" ++ (← folderOf (string key))))
     else Prog.effect "workspacePath" [request]
   let body : Prog Json := do
     vercelEnsureMount self config sandbox request persistent
@@ -301,7 +305,7 @@ private def vercelRun (call : Json) : Prog Json := do
       let _ ← vercelShell config sandbox ("mkdir -p " ++ string quoted) (some "/") []
     if persistent && truthy cwd then
       vercelKeepAlive self sandbox seconds
-      let key ← Prog.effect "sandboxReservationKey" [request]
+      let key ← Prog.effect "sandboxReservationKey" [request, config]
       vercelLifecycle config sandbox (string key)
       vercelKeepAlive self sandbox seconds
     let env ← Prog.effect "mergeSandboxEnv"
@@ -341,7 +345,7 @@ private def maxConcurrentBackgroundJobs : Nat := 10
 
 /-- `#reserved`: finds the reservation's sandbox and keeps it alive for the call. -/
 private def vercelReserved (self config request : Json) : Prog (Json × String) := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then
     return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
   let name ← Prog.effect "getSandboxExternalId" [provider, key]
@@ -353,7 +357,7 @@ private def vercelReserved (self config request : Json) : Prog (Json × String) 
   let auth ← Prog.effect "vercelAuthOptions" [config]
   let sandbox ← Prog.effect "Sandbox.get" [merged (Json.mkObj [("name", name)]) (spread auth)]
   vercelKeepAlive self sandbox 0
-  return (sandbox, (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ string key)
+  return (sandbox, (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ (← folderOf (string key)))
 
 private def vercelJobStatus (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -396,11 +400,11 @@ private def vercelRunBackground (call : Json) : Prog Json := do
   let seconds := intOf (field request "timeoutSeconds")
   if !(← vercelPersistent config request) then
     return ← Prog.throwError "Error" "background jobs require a persistent vercel sandbox reservation key"
-  let ns := string (← Prog.effect "sandboxReservationKey" [request])
+  let ns := string (← Prog.effect "sandboxReservationKey" [request, config])
   if isUndef (Twin.field self "#sandboxClass") then
     Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
   let sandbox ← vercelAcquire self config request
-  let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ ns
+  let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ (← folderOf ns)
   vercelEnsureMount self config sandbox request true
   let quoted ← Prog.effect "shellQuote" [toJson workDir]
   let _ ← vercelShell config sandbox ("mkdir -p " ++ string quoted) (some "/") []
@@ -408,7 +412,7 @@ private def vercelRunBackground (call : Json) : Prog Json := do
   vercelKeepAlive self sandbox seconds
   vercelLifecycle config sandbox ns
   vercelKeepAlive self sandbox seconds
-  let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ ns
+  let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ (← folderOf ns)
   let callback := field request "callback"
   let script ← Prog.effect "launchScript"
     [toJson jobsDir, jobId, toJson workDir, field request "code", Json.mkObj

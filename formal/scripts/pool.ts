@@ -25,6 +25,8 @@ export function launch(
     input?: string;
     timeout?: number;
     quiet?: boolean;
+    /** Adds what the child prints on stderr to `stdout`: `bun test` reports there. */
+    withStderr?: boolean;
   },
 ): Promise<Finished> {
   return new Promise((resolve): void => {
@@ -36,13 +38,15 @@ export function launch(
       stdio: [
         "pipe",
         options.quiet ? "ignore" : "pipe",
-        options.quiet ? "ignore" : "inherit",
+        options.quiet ? "ignore" : options.withStderr ? "pipe" : "inherit",
       ],
     });
     const chunks: Buffer[] = [];
-    child.stdout?.on("data", (chunk: Buffer): void => {
+    const keep = (chunk: Buffer): void => {
       chunks.push(chunk);
-    });
+    };
+    child.stdout?.on("data", keep);
+    child.stderr?.on("data", keep);
     child.on("error", (): void => {
       resolve({ status: null, stdout: "" });
     });

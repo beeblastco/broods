@@ -94,7 +94,7 @@ export function DashboardPage(): React.JSX.Element {
     projects === undefined
       ? undefined
       : (projects.find((candidate) => candidate._id === projectId) ?? null);
-  const { stageId: activeStageId } = useStage();
+  const { isLoading: stagesLoading, stageId: activeStageId } = useStage();
   const tab = pickTab(DASHBOARD_TABS, searchParams.get("tab"));
   const activeTab = tab.id;
   useWarmPanel(DASHBOARD_PANELS[activeTab]);
@@ -223,10 +223,7 @@ export function DashboardPage(): React.JSX.Element {
         ? "max-w-none"
         : "max-w-6xl";
 
-  const keyResolving =
-    Boolean(activeStageId) &&
-    stageSession === undefined &&
-    !observabilityApiKey;
+  const keyResolving = stagesLoading || stageSession === undefined;
   const observabilityFallback = keyResolving ? (
     <ObservabilityLoading />
   ) : (
@@ -289,27 +286,14 @@ export function DashboardPage(): React.JSX.Element {
             onRotate={rotateViewingKey}
             projectId={projectId}
             stageId={activeStageId ?? undefined}
-            projectSlug={projectSlug}
-            stageSlug={stageSlug}
           />
-        ) : activeStageId && activeDeployment === undefined ? (
+        ) : (stagesLoading || activeStageId) &&
+          activeDeployment === undefined ? (
           <ColumnLoading />
         ) : observabilityApiKey ? (
           <EmptyState
             title="No permission"
             detail="Only an organization admin can reveal the runtime key."
-          />
-        ) : (
-          observabilityFallback
-        );
-      default:
-        return observabilityApiKey ? (
-          <MonitoringPanel
-            projectSlug={projectSlug}
-            stageSlug={stageSlug}
-            apiKey={observabilityApiKey}
-            agents={stageAgents}
-            onAgentsWanted={wantAgents}
           />
         ) : (
           observabilityFallback
