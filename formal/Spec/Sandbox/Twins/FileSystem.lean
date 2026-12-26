@@ -327,6 +327,22 @@ def destroy (call : Json) : Prog Json := do
     let _ ← Prog.effect "new Promise" [Json.mkObj [("$fn", .str "")]]
   Prog.unsupported "a disk still held past the retries this bound allows"
 
+/-- `FileSystemDisk.isWrittenSince`: whether a mount is left once every token from before `since` is ended and
+their mounts had the grace to go. -/
+def isWrittenSince (call : Json) : Prog Json := do
+  let clock : Prog Int := do
+    let some now := (← Prog.effect "Date.now").getInt?.toOption
+      | Prog.unsupported "a clock that is not an integer"
+    return now
+  let _ ← Prog.effect "this.revoke" [Twin.callArg call 0]
+  let started ← clock
+  -- At least one look every `DESTROY_RETRY_MS` inside `WRITER_GRACE_MS`, so this bound is loose.
+  for _ in List.range (writerGraceMs / destroyRetryMs + 2) do
+    if !truthy (field (← Prog.effect "this.summary") "writers") then return .bool false
+    if (← clock) ≥ started + writerGraceMs then return .bool true
+    let _ ← Prog.effect "new Promise" [Json.mkObj [("$fn", .str "")]]
+  Prog.unsupported "a disk still written past the looks this bound allows"
+
 /-- `new Date(mtime_ns / 1e6).toISOString()`: the time value truncates to whole milliseconds. -/
 private def isoOfNanos (nanos : Json) : Option String :=
   match nanos.getNat? with
@@ -1139,6 +1155,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "FileSystemDisk.tokensFrom") tokensFrom,
    Twin.traced (model "FileSystemDisk.revocation") revocation,
    Twin.traced (model "FileSystemDisk.entries") entries,
+   Twin.traced (model "FileSystemDisk.isWrittenSince") isWrittenSince,
    Twin.traced (model "FileSystemDisk.list") list,
    Twin.traced (model "listedFile") listedFile,
    Twin.traced (model "FileSystemDisk.open") openFile,

@@ -22,6 +22,8 @@ interface FakeDisk {
   fence?: number;
   /** The first `iat_ms` the disk takes. */
   tokensFrom?: number;
+  /** The `iat_ms` of its writable mount's token; the mount is gone once the disk refuses that. */
+  writerFrom?: number;
 }
 
 export interface FakeFileSystemServer {
@@ -309,6 +311,8 @@ async function diskRoute(
     if (!files && !(trashed && (purge || query.has("fence")))) return missing();
     const fenced = takeFence(fake, id, query);
     if (fenced) return fenced;
+    if (isWritten(settingsOf(fake, id)))
+      return refuse(409, "a writer is connected");
     endTokens(fake, id, Date.now() + 1);
     fake.disks.delete(id);
     if (purge) {
@@ -524,6 +528,12 @@ function endTokens(fake: FakeFileSystemServer, id: string, from: number): void {
   settings.tokensFrom = Math.max(settings.tokensFrom ?? 0, from);
 }
 
+function isWritten(disk: Omit<FakeDisk, "files">): boolean {
+  return (
+    disk.writerFrom !== undefined && disk.writerFrom >= (disk.tokensFrom ?? 0)
+  );
+}
+
 function missing(): Response {
   return refuse(404, "no such file or directory");
 }
@@ -618,7 +628,7 @@ function status(
     inodes: disk.files.size + 1,
     in_store: true,
     lease_holder: null,
-    writers: 0,
+    writers: isWritten(disk) ? 1 : 0,
     tokens_from: disk.tokensFrom ?? 0,
     revoked: {
       before: 0,

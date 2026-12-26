@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  mock,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { createHmac } from "node:crypto";
 
 interface SentCommand {
@@ -92,6 +99,7 @@ afterEach((): void => {
   mutate.mockClear();
   adminMutation.mockClear();
   setStorageForTests(null);
+  setSystemTime();
 });
 
 function agentConfig(partition: unknown): Record<string, unknown> {
@@ -261,6 +269,8 @@ describe("channel partition cleanup", (): void => {
       expect(disk.startsWith(`${base}-`)).toBe(true);
       expect(fileSystem.requests).toEqual([
         `POST /v1/disks/${disk}/revoke`,
+        `GET /v1/disks/${disk}`,
+        `POST /v1/disks/${disk}/revoke`,
         `DELETE /v1/disks/${disk}`,
       ]);
       // Purged, not in the trash: an issue that opens again gets an empty disk, not a 409.
@@ -282,6 +292,38 @@ describe("channel partition cleanup", (): void => {
         "FILE_SYSTEM_MOUNT_ADDRESS",
       ])
         delete process.env[name];
+    }
+  });
+
+  test("a closed issue keeps a folder that a new message is using again", async (): Promise<void> => {
+    install([]);
+    const fileSystem = startFakeFileSystem();
+    const closedAt = Date.now();
+    setSystemTime(closedAt);
+    fileSystem.before = (method, path): undefined => {
+      const id = path.split("/")[3]?.split("?")[0] ?? "";
+      if (method !== "POST" || fileSystem.disks.has(id)) {
+        setSystemTime(Date.now() + 20_000);
+
+        return;
+      }
+      fileSystem.disks.set(id, new Map([["notes/a.txt", new Uint8Array(1)]]));
+      fileSystem.settings.set(id, {
+        snapshots: new Map(),
+        revokedSubs: [],
+        writerFrom: closedAt,
+      });
+    };
+    try {
+      await closeIssue(agentConfig({ by: "conversation", alias: "issue" }));
+
+      expect([...fileSystem.disks.values()].map((files) => files.size)).toEqual(
+        [1],
+      );
+      expect(query).not.toHaveBeenCalled();
+      expect(mutate).not.toHaveBeenCalled();
+    } finally {
+      fileSystem.stop();
     }
   });
 

@@ -481,6 +481,23 @@ export class FileSystemDisk {
     return response;
   }
 
+  /**
+   * Whether a mount that got its token at `since` (Unix ms) or later still writes to the disk. Ends
+   * the older tokens first and waits for their mounts to go.
+   */
+  async isWrittenSince(since: number): Promise<boolean> {
+    await this.revoke(since);
+    const deadline = Date.now() + WRITER_GRACE_MS;
+    while ((await this.summary())?.writers) {
+      if (Date.now() >= deadline) return true;
+      await new Promise((resolve): void => {
+        setTimeout(resolve, DESTROY_RETRY_MS);
+      });
+    }
+
+    return false;
+  }
+
   /** Null when there is no file. Past `maxBytes` it throws, by the header or by what came. */
   async read(path: string, maxBytes?: number): Promise<Uint8Array | null> {
     return (await this.readVersioned(path, maxBytes))?.bytes ?? null;

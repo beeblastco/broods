@@ -1772,6 +1772,7 @@ async function cleanupChannelPartitions(options: {
   channelName: string;
   conversationKey: string;
 }): Promise<void> {
+  const closedAt = Date.now();
   const partition = channelPartitionOf(
     options.agentConfig,
     options.channelName,
@@ -1813,6 +1814,16 @@ async function cleanupChannelPartitions(options: {
         partition: partition,
       },
     );
+    const disk = await workspaceDisk(record.config.storage, namespace);
+    // A message that came after the close has the folder again.
+    if (await disk.isWrittenSince(closedAt)) {
+      logWarn("Channel cleanup left a conversation's folder in use again", {
+        accountId: options.accountId,
+        workspaceId: ref.workspaceId,
+        namespace: namespace,
+      });
+      continue;
+    }
     reservedSandboxesReleased += await releaseReservedSandboxes(
       options.accountId,
       await accountReservationKeys(options.accountId, namespace),
@@ -1834,11 +1845,10 @@ async function cleanupChannelPartitions(options: {
       }
     // A plain disk's files are objects in the customer's bucket: delete them, then the disk. A
     // purge, as a conversation that opens again gets an empty disk and not one in the trash.
-    const disk = await workspaceDisk(record.config.storage, namespace);
     if (record.config.storage?.bucket)
       for (const entry of await disk.entries())
         deleted += await disk.remove(entry.path);
-    await disk.destroy({ purge: true });
+    await disk.destroy({ purge: true, before: closedAt });
   }
 
   logInfo("Channel workspace scoped cleanup completed", {
