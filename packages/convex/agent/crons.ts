@@ -401,18 +401,16 @@ export const openFire = internalMutation({
   ): Promise<"gone" | "ready" | "skipped"> => {
     const cron = await getOwned(ctx, accountId, cronId);
     if (!cron) return "gone";
+    if (cron.status !== "active") return "skipped";
     const account = await ctx.db.get(accountId);
     if (account?.status === "active") return "ready";
-    if (cron.status !== "active") return "skipped";
+    const next =
+      cron.scheduledRunId && (await ctx.db.system.get(cron.scheduledRunId));
+    // Rescheduled after this fire began: the new one is still to come.
+    if (next?.state.kind === "pending") return "skipped";
     const now = Date.now();
-    const schedule = translateScheduleExpression(
-      cron.scheduleExpression,
-      cron.timezone,
-    );
-    // Moved to a later time after this fire began: that fire is still to come.
-    if (schedule.kind === "at" && schedule.timestamp > now) return "skipped";
     await ctx.db.patch(cronId, {
-      ...(schedule.kind === "at"
+      ...(isOneTimeSchedule(cron.scheduleExpression)
         ? { status: "paused", scheduledRunId: undefined }
         : {}),
       lastRunId: undefined,

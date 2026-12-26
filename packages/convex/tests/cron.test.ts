@@ -378,7 +378,7 @@ describe("one-time jobs", () => {
     }
   });
 
-  test("a late fire leaves alone a job moved to a later time, or already paused", async (): Promise<void> => {
+  test("a late fire leaves alone a job that was rescheduled, or already paused", async (): Promise<void> => {
     vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
     try {
       const tt = t();
