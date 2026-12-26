@@ -330,6 +330,31 @@ test("leaves an idle job's machine alone until it is used or resumed", async () 
   await until(() => lines.includes("after resume"));
 });
 
+test("two idle jobs on one machine both leave it alone", async () => {
+  const execs: string[] = [];
+  start(async (request): Promise<SandboxJobRead> => {
+    if (request.machineOnly)
+      return { state: "running", chunk: Buffer.alloc(0) };
+    execs.push(request.jobId);
+
+    return runningRead("", request, 0.1);
+  });
+  launch()?.start();
+  await skip(8 * 60_000);
+  launch({ jobId: "job_2" })?.start();
+  await until(() => execs.includes("job_2"));
+  await skip(16 * 60_000);
+  await skip(31_000);
+  await until(
+    () => checkpoints.at(-1)?.watches.filter((row) => row.resting).length === 2,
+  );
+  execs.length = 0;
+  await skip(14 * 60_000);
+  await skip(31_000);
+
+  expect(execs).toEqual([]);
+});
+
 test.each([
   ["uses CPU", (read: number) => ({ cpu: read * 10, output: "" })],
   ["prints", (read: number) => ({ cpu: 0, output: "x\n".repeat(read) })],
@@ -491,7 +516,7 @@ function watch(
 }
 
 function launch(
-  options: { isSensitive?: boolean } = {},
+  options: { isSensitive?: boolean; jobId?: string } = {},
 ): ReturnType<typeof watchLaunchedJob> {
   return runWithObservabilityScope(() => {
     setObservabilityContext({
@@ -503,8 +528,8 @@ function launch(
     } as unknown as Parameters<typeof setObservabilityContext>[0]);
 
     return watchLaunchedJob({
-      resultId: "job_1",
-      jobId: "job_1",
+      resultId: options.jobId ?? "job_1",
+      jobId: options.jobId ?? "job_1",
       command: "make",
       sandboxName: "files",
       config: config,

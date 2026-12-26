@@ -316,6 +316,7 @@ async function follow(watch: JobWatch): Promise<void> {
   }
   if (isLeftAlone) {
     watch.waitMs = RETRY_MAX_MS;
+    watch.isFailing = false;
 
     return;
   }

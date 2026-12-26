@@ -771,9 +771,17 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const externalId = await getSandboxExternalId("sandbox", key);
     if (!externalId)
       throw new Error("no reserved workdir sandbox for this workspace");
+    const sandbox = await this.#reconnect(externalId);
+    void saveSandboxInstance(
+      "sandbox",
+      key,
+      externalId,
+      this.#config.controlPlane?.accountId,
+      this.#config.controlPlane?.releaseAfterIdleSeconds,
+    ).catch(() => {});
 
     return {
-      sandbox: await this.#reconnect(externalId),
+      sandbox: sandbox,
       jobsDir: this.#jobsDir(key),
     };
   }

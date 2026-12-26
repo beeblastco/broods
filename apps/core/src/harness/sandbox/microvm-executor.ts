@@ -1684,6 +1684,13 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     const microvmId = await getSandboxExternalId(PROVIDER, key);
     if (!microvmId) throw new Error("no reserved MicroVM for this workspace");
     const { endpoint } = await this.#reconnect(microvmId);
+    void saveSandboxInstance(
+      PROVIDER,
+      key,
+      microvmId,
+      this.#config.controlPlane?.accountId,
+      this.#config.controlPlane?.releaseAfterIdleSeconds,
+    ).catch(() => {});
 
     return {
       microvmId: microvmId,
