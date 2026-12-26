@@ -250,7 +250,7 @@ describe("telegram bot api", () => {
     );
     expect(calls[0]!.init).toMatchObject({
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
     });
     const headers = new Headers(calls[0]!.init?.headers);
     expect(headers.get("host")).toBe("bot-api.example");

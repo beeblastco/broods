@@ -33,11 +33,12 @@ internal	apps/discord-forwarder/src/socket.ts#GatewaySocket.reserveIdentify	The 
 internal	apps/discord-forwarder/src/socket.ts#GatewaySocket.handleClose	Whether the closed socket is this.socket is object identity the recorder cannot carry; the caller ignores the result.
 internal	apps/discord-forwarder/src/socket.ts#GatewaySocket.identifyPayload	The bot token lives in non-scalar options the recorder drops; the caller forwards the payload unchanged to send.
 internal	apps/discord-forwarder/src/socket.ts#GatewaySocket.resumePayload	The bot token lives in non-scalar options the recorder drops; the caller forwards the payload unchanged to send.
-external	^new (ConsoleLogger|TwilioAdapter|TeamsAdapter|LinearWebhookClient|BroodsLinearAdapter|BroodsMessengerAdapter)$	SDK constructors only store the exact options the twin checks; their internals are not read by these factories.
+external	^new (ConsoleLogger|TwilioAdapter|TeamsAdapter|BroodsTeamsAdapter|LinearWebhookClient|BroodsLinearAdapter|BroodsMessengerAdapter)$	SDK constructors only store the exact options the twin checks; their internals are not read by these factories.
 external	^new ConsoleLogger\("error"\)\.child$	The SDK derives a named logger; the twin checks the channel name and forwards the logger.
 external	^fetch$	The provider answers over HTTP; the twin checks the URL and exact request body, then computes failure handling.
 opaque	_ConsoleLogger	A logger is only forwarded to an SDK constructor.
 opaque	TwilioAdapter	The adapter is built and retained by closures the factory does not run.
+opaque	BroodsTeamsAdapter	The adapter is built and retained by closures the factory does not run.
 opaque	TeamsAdapter	The adapter is built and retained by closures the factory does not run.
 opaque	LinearWebhookClient	The client is retained by closures the factory does not run.
 external	^(createSign|createSign\("RSA-SHA256"\) \.update|createSign\("RSA-SHA256"\) \.update\(unsigned\) \.end|createSign\("RSA-SHA256"\) \.update\(unsigned\) \.end\(\) \.sign)$	Node crypto signs; the twin checks the algorithm, the exact signing input and the normalized key.
@@ -56,3 +57,4 @@ external	^options\.transport\.parseMessage$	The chat SDK parses the provider eve
 internal	apps/core/src/harness/integrations.ts#cachedChannelAgentList	A hit depends on a module-level Map no argument reveals; callers only forward the list it resolves to.
 internal	apps/core/src/harness/integrations.ts#dropAgedChannelAgentList	The answer depends on a module-level Map no argument reveals; the caller only branches on the boolean.
 external	^new Direct(NotFound|Forbidden)Error$	The error constructors store the exact message and init the twin checks; the caller throws the constructed error unchanged.
+opaque	AxiosHeaders	The Teams SDK builds and reads its own request headers; the twin checks the message handed to it.

@@ -47,7 +47,11 @@ import {
   type ChannelParseResult,
 } from "./channels.ts";
 import { parseCommand } from "./commands.ts";
-import { channelApiFetch } from "./http.ts";
+import {
+  channelApiFetch,
+  PUBLIC_HOST_FETCH,
+  withPublicHostFetch,
+} from "./http.ts";
 import { logWarn } from "./log.ts";
 import {
   SLACK_COMMAND_INTEGRATION_PREFIX,
@@ -371,6 +375,9 @@ export function createSlackChannel(
     signingSecret: signingSecret,
     mode: "webhook",
     logger: new ConsoleLogger("error").child("slack"),
+    ...(apiUrl
+      ? { webClientOptions: { requestInterceptor: withPublicHostFetch } }
+      : {}),
   });
 
   return {
@@ -659,11 +666,15 @@ async function sendSlackWebhookResponse(
   blocks?: unknown[],
 ): Promise<void> {
   try {
-    await sendSlackResponseUrl(url, {
-      text: text,
-      ...(blocks ? { blocks: blocks } : {}),
-      responseType: "in_channel",
-    });
+    await sendSlackResponseUrl(
+      url,
+      {
+        text: text,
+        ...(blocks ? { blocks: blocks } : {}),
+        responseType: "in_channel",
+      },
+      { fetch: PUBLIC_HOST_FETCH },
+    );
   } catch (err) {
     if (err instanceof SlackApiError) {
       throw new Error(`Slack response_url failed (${err.status ?? 0})`);
@@ -1176,15 +1187,19 @@ function parseQuestionClick(
     return { kind: "ignore", reason: "not allowed" };
   }
   if (payload.responseUrl) {
-    void sendSlackResponseUrl(payload.responseUrl, {
-      replaceOriginal: true,
-      text: action.label ?? "Answered",
-      blocks: answeredSlackInputBlocks({
-        answer: action.label ?? "Answered",
-        promptBlock: payload.messagePromptBlock,
-        userId: payload.userId,
-      }),
-    }).catch((err: unknown): void => {
+    void sendSlackResponseUrl(
+      payload.responseUrl,
+      {
+        replaceOriginal: true,
+        text: action.label ?? "Answered",
+        blocks: answeredSlackInputBlocks({
+          answer: action.label ?? "Answered",
+          promptBlock: payload.messagePromptBlock,
+          userId: payload.userId,
+        }),
+      },
+      { fetch: PUBLIC_HOST_FETCH },
+    ).catch((err: unknown): void => {
       logWarn("Slack question answer update failed", {
         error: err instanceof Error ? err.message : String(err),
       });

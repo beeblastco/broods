@@ -5512,6 +5512,14 @@ export declare const internal: {
         }
       >;
     };
+    sinkPost: {
+      post: FunctionReference<
+        "action",
+        "internal",
+        { body: string; signature: string; url: string },
+        number
+      >;
+    };
     sinks: {
       exportDue: FunctionReference<"action", "internal", {}, null>;
       get: FunctionReference<
