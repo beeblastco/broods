@@ -3,6 +3,7 @@
 
 import { Private } from "@/app/components/Private";
 import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
+import { SubmitButton } from "@/app/components/SubmitButton";
 import { Button } from "@/app/components/ui/button";
 import { connectMcpClient } from "@/app/mcp-auth/start/actions";
 import {
@@ -182,9 +183,7 @@ function OrgPicker({
         gets access to the organization you pick.
       </p>
       <div className="flex justify-center gap-2">
-        <Button type="submit" className="cursor-pointer">
-          Connect
-        </Button>
+        <SubmitButton>Connect</SubmitButton>
         <Button
           variant="outline"
           nativeButton={false}

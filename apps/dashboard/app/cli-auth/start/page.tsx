@@ -3,6 +3,7 @@
 
 import { Private } from "@/app/components/Private";
 import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
+import { SubmitButton } from "@/app/components/SubmitButton";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { approveCliLogin } from "@/app/cli-auth/start/actions";
@@ -147,9 +148,7 @@ export default async function CliAuthStartPage({
           gets your access.
         </p>
         <div className="flex justify-center gap-2">
-          <Button type="submit" className="cursor-pointer">
-            Approve
-          </Button>
+          <SubmitButton>Approve</SubmitButton>
           <Button
             variant="outline"
             nativeButton={false}
