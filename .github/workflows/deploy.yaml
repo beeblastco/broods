@@ -71,6 +71,9 @@ jobs:
       PROJECT_NAME: ${{ vars.PROJECT_NAME }}
       PROJECT_OWNER_EMAIL: ${{ vars.PROJECT_OWNER_EMAIL }}
       RUNTIME_EGRESS_IPS: ${{ vars.RUNTIME_EGRESS_IPS }}
+      # Set per GitHub environment. deploy.yaml and drift-cleanup.yaml must agree, or the
+      # nightly run deletes the network this creates.
+      FILE_SYSTEM_MOUNT_IPV6: ${{ vars.FILE_SYSTEM_MOUNT_IPV6 }}
       INPUT_STAGE: ${{ inputs.stage }}
       CI: "true"
       # Create the image-based sandbox Lambdas only after the arm64 image is in a target's
