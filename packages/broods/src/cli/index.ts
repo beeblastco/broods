@@ -198,13 +198,14 @@ const COMMAND_GROUPS = `Commands
   Develop   dev  diff  run  logs  stream
   Ship      deploy  deploys  env  stage  github
   Resources workspace  sandbox
-  Inspect   agent  runs  trace  audit  usage  whoami
+  Inspect   agent  dreams  runs  trace  audit  usage  whoami
   Account   login  logout  connect  disconnect  org  project  keys
   Tools     init  machine  mcp  update  completion`;
 // Verbs shell completion offers after each command; the rest take free arguments.
 const COMMAND_VERBS: Record<string, readonly string[]> = {
   agent: ["list", "get"],
   completion: COMPLETION_SHELLS,
+  dreams: ["list", "start", "undo"],
   env: ["set", "get", "list", "rm", "sync"],
   github: ["status", "repos", "link", "unlink", "connect"],
   keys: KEYS_VERBS,
@@ -236,6 +237,7 @@ const STAGE_SCOPED_COMMANDS = new Set([
   "deploys",
   "dev",
   "diff",
+  "dreams",
   "env",
   "keys",
   "logs",
@@ -550,6 +552,20 @@ Options:
   --json                Print them as JSON
 
 ${GLOBAL_OPTIONS}`,
+  dreams: `Usage: broods dreams <list|start|undo> <agent> [--json]
+
+An agent with \`dreaming: true\` rereads its new chats every night and corrects its
+memory. Takes an agent name or id. Authenticates with your \`broods login\`.
+
+Subcommands:
+  list <agent>         What each night read, changed and cost, newest first
+  start <agent>        Dream now, on the agent's own model key
+  undo <agent>         Put the memory back as it was before the newest dream
+
+Options:
+  --json               Print as JSON
+
+${GLOBAL_OPTIONS}`,
   runs: `Usage: broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
 
 Prints the stage's recent runs, newest first, with the trace id \`broods trace\`
@@ -751,6 +767,10 @@ async function main(): Promise<void> {
       return;
     case "audit":
       await audit(args);
+
+      return;
+    case "dreams":
+      await dreams(args);
 
       return;
     case "runs":
@@ -3383,6 +3403,62 @@ async function runs(args: string[]): Promise<void> {
           ?.trimEnd() ?? "",
       ),
     );
+}
+
+async function dreams(args: string[]): Promise<void> {
+  const [verb, agent] = positionalArgs(args);
+  if (!agent || !["list", "start", "undo"].includes(verb ?? ""))
+    throw new Error(commandHelp("dreams"));
+  const configured = resolveProjectStage(args);
+  const auth = await accountAuth(args);
+  const client = new BroodsAccountClient({
+    baseUrl: auth.baseUrl,
+    sessionToken: auth.token,
+  });
+  const agentId = await deployedAgentId(auth, configured, agent);
+  if (verb === "start") {
+    const started = await client.startDream(agentId);
+    console.log(
+      hasFlag(args, "--json")
+        ? JSON.stringify({ started: started })
+        : started
+          ? `Dreaming. See it with: broods dreams list ${agent}`
+          : "Nothing to do: no new chats, or a dream is already running.",
+    );
+
+    return;
+  }
+  const found = await client.listDreams(agentId);
+  if (verb === "undo") {
+    const dream = found.find(({ canUndo }): boolean => canUndo);
+    if (!dream) throw new Error("No dream left to undo.");
+    await client.undoDream(agentId, dream.dreamId);
+    console.log(
+      hasFlag(args, "--json")
+        ? JSON.stringify({ undone: dream.dreamId })
+        : `Undid the dream of ${dream.startedAt}.`,
+    );
+
+    return;
+  }
+  if (hasFlag(args, "--json")) {
+    console.log(JSON.stringify({ dreams: found }, null, 2));
+
+    return;
+  }
+  if (found.length === 0) console.log("No dreams yet.");
+  for (const dream of found) {
+    const cost =
+      dream.costUsd === undefined ? "" : `, $${dream.costUsd.toFixed(4)}`;
+    const state = dream.undoneAt ? "undone" : (dream.error ?? dream.status);
+    console.log(
+      stripVTControlCharacters(
+        `${dream.startedAt} ${dream.chatsRead} chats read, ${dream.changes.length} changes${cost} (${state})`,
+      ),
+    );
+    for (const { kind, note } of dream.changes)
+      console.log(stripVTControlCharacters(`  ${kind.padEnd(8)} ${note}`));
+  }
 }
 
 // The stage's manifest maps an agent's name to its deployed id; anything else is an id already,

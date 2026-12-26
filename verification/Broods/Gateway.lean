@@ -95,7 +95,9 @@ where
     rootOrItem "policies" p ||
     rootOrItem "roles" p || rootOrItem "channels" p || rootOrItem "crons" p ||
     shape [.lit "v1", .lit "workspaces", .any, .lit "files"] p ||
-    shape [.lit "v1", .lit "crons", .any, .lit "runs"] p
+    shape [.lit "v1", .lit "crons", .any, .lit "runs"] p ||
+    shape [.lit "v1", .lit "agents", .any, .lit "dreams"] p ||
+    shape [.lit "v1", .lit "agents", .any, .lit "dreams", .any, .lit "undo"] p
   /-- The `webhooks`, `media` and `core` routers: `/v1` or anything under `/v1/`,
   core's MCP Tasks server at `/mcp`, and its OAuth protected-resource metadata. -/
   isCore : Path → Bool

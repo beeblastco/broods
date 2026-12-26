@@ -1,6 +1,7 @@
 import { applyRunOverrides } from "../shared/domain/agent-config.ts";
 import { evaluateChannelInvoke, refusesInvocation } from "./policy.ts";
 import { APPLY_RUN_PATH, handleApplyRunRequest } from "./apply-runs.ts";
+import { DREAMS_PATH, handleDreamRequest } from "./dream.ts";
 import type {
   JSONValue,
   SystemModelMessage,
@@ -387,6 +388,9 @@ async function handleRequest(
 
   if (event.path === "/v1/cron-runs") {
     return handleCronHttpRequest(event);
+  }
+  if (event.path === DREAMS_PATH) {
+    return handleDreamRequest(event, loadReentryTarget);
   }
   if (event.path === APPLY_RUN_PATH) {
     return handleApplyRunRequest(event);

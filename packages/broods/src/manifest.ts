@@ -516,6 +516,7 @@ const KNOWN_AGENT_CONFIG_KEYS = new Set([
   "policies",
   "publicAccess",
   "allowRunOverrides",
+  "dreaming",
 ]);
 
 const AGENT_KEY_SUGGESTIONS: Record<string, string> = {

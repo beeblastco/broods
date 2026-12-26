@@ -82,6 +82,8 @@ export interface AgentConfig {
   /** Opens the runtime-key path; account keys, cron and channel webhooks never need it. */
   publicAccess?: boolean;
   allowRunOverrides?: boolean;
+  /** Learns from its chats every night: core rewrites its memory (`harness/dream.ts`). */
+  dreaming?: boolean;
   runTools?: RunOverrides["tools"];
   [key: string]: unknown;
 }

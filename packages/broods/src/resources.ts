@@ -742,6 +742,8 @@ export type AgentDefinitionConfig = EnvRefString<
   publicAccess?: boolean;
   /** Accept `system`, `model` and `tools` overrides from runtime and scoped keys. */
   allowRunOverrides?: boolean;
+  /** Learn from its chats every night and keep its workspace memory current. Off by default. */
+  dreaming?: boolean;
 };
 
 export type CronDefinitionConfig = Omit<CreateCronInput, "agentId" | "name"> & {

@@ -273,6 +273,7 @@ async function handleAgentCollectionRoute(
         encryptedConfig: config.encrypted.ciphertext,
         encryptionIv: config.encrypted.iv,
         encryptionTag: config.encrypted.tag,
+        dreaming: input.config?.dreaming === true,
         ...(config.source
           ? {
               encryptedSourceConfig: config.source.ciphertext,
@@ -371,6 +372,7 @@ async function patchAgentConfigRoute(
     encryptedConfig: config.encrypted.ciphertext,
     encryptionIv: config.encrypted.iv,
     encryptionTag: config.encrypted.tag,
+    dreaming: patch.config.dreaming === true,
     ...(config.source
       ? {
           encryptedSourceConfig: config.source.ciphertext,

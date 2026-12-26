@@ -54,6 +54,8 @@ const CASES: [string, string, Upstream | null][] = [
   ["DELETE", "/v1/agents/agent_1", "config"],
   ["POST", "/v1/agents/agent_1", "core"],
   ["GET", "/v1/agents/agent_1/channels/slack/directory", "config"],
+  ["POST", "/v1/agents/agent_1/dreams", "config"],
+  ["POST", "/v1/agents/agent_1/dreams/dream_1/undo", "config"],
   ["POST", "/v1/agents/agent_1/channels/slack/directory", "core"],
   ["GET", "/v1/env", "config"],
   ["PUT", "/v1/env", "core"],

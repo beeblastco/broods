@@ -553,6 +553,8 @@ export const agentsFields = {
   sourceEncryptionTag: v.optional(v.string()),
   // Outside the config so a config sync never flips it; unset (older rows) means off.
   requireUserToken: v.optional(v.boolean()),
+  // Copy of the sealed config's `dreaming`, so the nightly sweep can index it.
+  dreaming: v.optional(v.boolean()),
   createdAt: v.number(),
   updatedAt: v.number(),
 };
@@ -1384,6 +1386,53 @@ export const cronRunsFields = {
   completedAt: v.optional(v.number()),
 };
 
+export const dreamStatusValidator = v.union(
+  v.literal("running"),
+  v.literal("completed"),
+  v.literal("failed"),
+);
+
+export const dreamChangeValidator = v.object({
+  kind: v.union(
+    v.literal("learned"),
+    v.literal("fixed"),
+    v.literal("merged"),
+    v.literal("removed"),
+  ),
+  note: v.string(),
+});
+
+export const dreamsFields = {
+  accountId: v.id("accounts"),
+  agentId: v.id("agents"),
+  status: dreamStatusValidator,
+  startedAt: v.number(),
+  finishedAt: v.optional(v.number()),
+  chatsRead: v.number(),
+  changes: v.array(dreamChangeValidator),
+  modelProvider: v.optional(v.string()),
+  modelId: v.optional(v.string()),
+  inputTokens: v.number(),
+  outputTokens: v.number(),
+  cachedInputTokens: v.number(),
+  cacheWriteTokens: v.number(),
+  error: v.optional(v.string()),
+  undoneAt: v.optional(v.number()),
+};
+
+// What undo needs: one memory file and its index line. An absent `before` or `after` means no
+// file. One row per file, so a night's copies never meet the document size limit.
+export const dreamFilesFields = {
+  accountId: v.id("accounts"),
+  dreamId: v.id("dreams"),
+  workspaceId: v.id("workspaceConfigs"),
+  namespace: v.string(),
+  file: v.string(),
+  before: v.optional(v.string()),
+  after: v.optional(v.string()),
+  beforeLine: v.optional(v.string()),
+};
+
 export const cronRunWaitsFields = {
   conversationKey: v.string(),
   promptId: v.string(),
@@ -1683,10 +1732,9 @@ export default defineSchema({
   accountKeys: defineTable(accountKeysFields).index("by_accountId", [
     "accountId",
   ]),
-  agents: defineTable(agentsFields).index("by_accountId_and_name", [
-    "accountId",
-    "name",
-  ]),
+  agents: defineTable(agentsFields)
+    .index("by_accountId_and_name", ["accountId", "name"])
+    .index("by_dreaming", ["dreaming"]),
   accountHooks: defineTable(accountHooksFields).index(
     "by_accountId_and_status",
     ["accountId", "status"],
@@ -1901,6 +1949,13 @@ export default defineSchema({
     "accountId",
     "agentId",
   ]),
+  dreams: defineTable(dreamsFields).index(
+    "by_accountId_and_agentId_and_startedAt",
+    ["accountId", "agentId", "startedAt"],
+  ),
+  dreamFiles: defineTable(dreamFilesFields)
+    .index("by_dreamId", ["dreamId"])
+    .index("by_accountId", ["accountId"]),
   cronRuns: defineTable(cronRunsFields)
     .index("by_accountId_and_cronId_and_startedAt", [
       "accountId",
@@ -1918,6 +1973,11 @@ export default defineSchema({
     .index("by_conversationKey_and_promptId", ["conversationKey", "promptId"])
     .index("by_runId", ["runId"]),
   taskUsage: defineTable(taskUsageFields)
+    .index("by_accountId_and_agentId_and_finishedAt", [
+      "accountId",
+      "agentId",
+      "finishedAt",
+    ])
     .index("by_accountId_and_taskId", ["accountId", "taskId"])
     .index("by_accountId_and_endpointId_and_finishedAt", [
       "accountId",

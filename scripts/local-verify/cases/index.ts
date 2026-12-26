@@ -1,6 +1,7 @@
 import type { VerifyCase } from "../harness.ts";
 import { agentRun } from "./agent-run.ts";
 import { cronInheritedContext, cronRun } from "./cron-run.ts";
+import { dreaming } from "./dreaming.ts";
 import { asyncToolHandback } from "./async-tool-handback.ts";
 import { auditLedger } from "./audit-ledger.ts";
 import { authFailures } from "./auth-failures.ts";
@@ -75,6 +76,7 @@ import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
   cronRun,
+  dreaming,
   cronInheritedContext,
   websocketAttachAbort,
   websocketRuntimeKey,

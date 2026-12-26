@@ -18,6 +18,7 @@ metadata:
   node_type: memory
   type: feedback
   originSessionId: slack:T0A6U9DLZV2:C0BGCKWF3PZ
+  modified: 2026-12-26T09:14:03.512Z
 ---
 
 Keep replies to a few sentences unless asked for detail.
@@ -28,6 +29,37 @@ Saving again under the same title replaces that memory. `memory_delete` removes 
 `originSessionId` records the conversation the fact came from, so agents that share a workspace across channels can tell where a memory was learned. A `<memory>` block in the prompt gives the agent the current conversation and two rules. The index holds summaries only, and current instructions always outrank memory. Today's date comes from the `<environment>` block every run gets.
 
 A workspace without a sandbox still loads `memory/MEMORY.md` into the prompt, but the agent cannot save or delete.
+
+### Dreaming
+
+Saving in the middle of a chat misses things, and old memories go stale. Turn on dreaming and the agent rereads its new chats every night at 03:00 UTC and corrects its memory: it fixes what the chats show to be wrong, merges notes that say the same thing, and adds lasting facts it missed.
+
+```ts
+export const support = defineAgent({
+  name: "support",
+  workspaces: [notes],
+  sandboxes: [runner],
+  dreaming: true,
+});
+```
+
+The same switch is on the agent's Details tab in the dashboard. Nobody has to approve anything. Under the switch you see what the last dream changed and what it cost, and **Undo last dream** puts the memory back. From a terminal:
+
+```bash
+broods dreams start support   # dream now instead of tonight
+broods dreams list support    # what each night read, changed and cost
+broods dreams undo support    # take the newest one back
+```
+
+What to know:
+
+- It needs a workspace the agent can write memory to: memory on, a sandbox behind it, not on disk. With several such workspaces, it corrects the first.
+- A dream reads the chats since the last finished dream, at most the 100 newest and about 150,000 tokens, or 300,000 with the memories it reads along. The first one goes back 14 days. A night with no new chat costs nothing.
+- It runs on the agent's own model and your model key, and shows up in Usage.
+- With [partitioning](workspaces.md#partitioning), or a signed user token, each folder is corrected only from the chats that use that folder. One person's facts never reach another person's folder. A signed user token gives each conversation its own folder, so a dream does not carry a fact from one of that user's conversations to the next. Agents without partitioning share one memory between everyone who talks to them, dreaming or not. On a public agent, anyone who chats can shape that shared memory, so partition it or turn memory off.
+- Messages stored after a [sensitive tool](observability.md#sensitive-tools) returned something are never read, and neither are subagent chats or scheduled jobs that inherit a conversation.
+- Turning dreaming on is your approval for these writes, also when the sandbox asks before edits. A policy that denies the write still stops it, and so does `denyTools: ["memory_save"]`. With `denyTools: ["memory_delete"]` it only adds and fixes. When a policy denies writes by person, role, channel or trigger, the dream skips the chats under it, because it cannot tell who was asking.
+- A memory the agent changes while the dream runs is left alone, and undo leaves alone what changed after the dream. Only the newest dream that changed something can be undone. History is kept for 30 days.
 
 ### Turn it off
 

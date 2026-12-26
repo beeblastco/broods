@@ -45,6 +45,7 @@ export const create = internalMutation({
     encryptedSourceConfig: v.optional(v.string()),
     sourceEncryptionIv: v.optional(v.string()),
     sourceEncryptionTag: v.optional(v.string()),
+    dreaming: v.optional(v.boolean()),
   },
   returns: v.id("agents"),
   handler: async (ctx, args): Promise<Id<"agents">> => {
@@ -83,6 +84,7 @@ export const create = internalMutation({
       sourceEncryptionIv: args.sourceEncryptionIv,
       sourceEncryptionTag: args.sourceEncryptionTag,
       requireUserToken: true,
+      dreaming: args.dreaming,
       createdAt: now,
       updatedAt: now,
     });
@@ -421,6 +423,7 @@ export const update = internalMutation({
     sourceEncryptionIv: v.optional(v.string()),
     sourceEncryptionTag: v.optional(v.string()),
     clearSourceConfig: v.optional(v.boolean()),
+    dreaming: v.optional(v.boolean()),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
@@ -468,6 +471,7 @@ export const update = internalMutation({
       ...(patch.encryptionTag !== undefined && {
         encryptionTag: patch.encryptionTag,
       }),
+      ...(patch.dreaming !== undefined && { dreaming: patch.dreaming }),
       ...(patch.encryptedSourceConfig !== undefined && {
         encryptedSourceConfig: patch.encryptedSourceConfig,
       }),

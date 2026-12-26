@@ -125,6 +125,23 @@ test("account env vars: list, set, and delete use write-only config-plane routes
   expect(JSON.parse(calls[1]?.body ?? "{}")).toEqual({ value: "secret-value" });
 });
 
+test("dreams: list, start and undo go to the agent's own routes", async (): Promise<void> => {
+  const { client, calls } = mockClient([
+    { status: 200, body: { dreams: [{ dreamId: "d1" }] } },
+    { status: 200, body: { started: false } },
+    { status: 200, body: { undone: true } },
+  ]);
+
+  expect((await client.listDreams("agent_1"))[0]?.dreamId).toBe("d1");
+  expect(await client.startDream("agent_1")).toBe(false);
+  await client.undoDream("agent_1", "d1");
+  expect(calls.map((call): string[] => [call.method, call.url])).toEqual([
+    ["GET", "https://gateway.example.com/v1/agents/agent_1/dreams"],
+    ["POST", "https://gateway.example.com/v1/agents/agent_1/dreams"],
+    ["POST", "https://gateway.example.com/v1/agents/agent_1/dreams/d1/undo"],
+  ]);
+});
+
 test("envPlaceholder validates account env-var names", (): void => {
   expect(envPlaceholder("OVH_API_KEY")).toBe("${OVH_API_KEY}");
   expect((): string => envPlaceholder("lowercase")).toThrow();

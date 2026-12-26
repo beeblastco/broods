@@ -563,6 +563,33 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
   );
 
   server.registerTool(
+    "dreams",
+    {
+      description:
+        "Dreaming rereads an agent's recent chats and corrects its memory, every night when the agent sets dreaming: true. list shows each night's changes, newest first. start dreams now, on the agent's own model key. undo needs dreamId and puts the memory back.",
+      inputSchema: {
+        action: z.enum(["list", "start", "undo"]),
+        agentId: z.string().min(1),
+        dreamId: z.string().min(1).optional(),
+      },
+    },
+    async ({ action, agentId, dreamId }): Promise<CallToolResult> =>
+      await attempt(async (): Promise<unknown> => {
+        switch (action) {
+          case "list":
+            return await client.listDreams(agentId);
+          case "start":
+            return { started: await client.startDream(agentId) };
+          case "undo":
+            if (!dreamId) throw new Error("undo needs the dreamId from list");
+            await client.undoDream(agentId, dreamId);
+
+            return { undone: true };
+        }
+      }),
+  );
+
+  server.registerTool(
     "sandbox-action",
     {
       description:
