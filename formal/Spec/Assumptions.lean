@@ -25,7 +25,12 @@ A10. Release of a sandbox with a workspace: it is not a `discard`, the sandbox r
 A11. The file server keeps its word. A create with an import is answered only after one whole listing; a disk
     still listing serves no file; a second create keeps what is there; a verify answers yes only when
     each copy is as its object; `delete-source` verifies again and takes only what was copied; and
-    `file-system session down` answers 0 only when every write is in the file system.
+    `file-system session down` answers 0 only when every write is in the file system. It runs the deletes
+    and undeletes of one disk one at a time, remembers the highest fence of either for as long as the disk
+    is there, in its trash too, and does nothing for a lower one. An undelete ends every token stamped up
+    to its `before` for good, a purged disk never comes back, and a branch onto a disk that is there fails.
+A12. The file server keeps a disk in its trash at least as long as Convex keeps the workspace's row there:
+    its `--trash-days` is 7 or more, and it deletes nothing else by itself.
 -/
 
 namespace Spec
@@ -43,6 +48,7 @@ inductive Assumption where
   | purgeAlone
   | sandboxOnRecord
   | fileSystemContract
+  | trashOutlivesRow
   deriving DecidableEq, Repr
 
 end Spec
