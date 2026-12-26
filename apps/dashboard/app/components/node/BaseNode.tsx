@@ -275,7 +275,9 @@ export function BaseNode({
             />
           )}
         </div>
-        {runs && <FailedRuns runs={runs} />}
+        {runs && (
+          <FailedRuns runs={runs} statusChars={status?.label.length ?? 0} />
+        )}
       </div>
     </div>
   );
@@ -358,10 +360,16 @@ function stateLine(state: WorkspaceSandboxState | undefined): string | null {
   );
 }
 
-function FailedRuns({ runs }: { runs: AgentRuns }): React.JSX.Element | null {
+function FailedRuns({
+  runs,
+  statusChars,
+}: {
+  runs: AgentRuns;
+  statusChars: number;
+}): React.JSX.Element | null {
   const { runs: total, failed } = runTotals(runs.hours);
   if (failed === 0) return null;
-  const summary = `${failed} of ${total} runs failed in the last 24 hours`;
+  const summary = `${failed} of ${total} ${total === 1 ? "run" : "runs"} failed in the last 24 hours`;
 
   return (
     <span
@@ -373,7 +381,7 @@ function FailedRuns({ runs }: { runs: AgentRuns }): React.JSX.Element | null {
       }
       className="shrink-0 cursor-help text-xs leading-4 text-destructive tabular-nums"
     >
-      {failedRunsLabel(failed, total)}
+      {failedRunsLabel(failed, total, statusChars)}
       <span className="sr-only"> runs in the last 24 hours</span>
     </span>
   );
