@@ -47,7 +47,7 @@ beforeAll(async (): Promise<void> => {
   runtime = new Miniflare(
     convertV4MiniflareOptions({
       modules: true,
-      script: await build.outputs[0]!.text(),
+      script: shortenBundleTimeout(await build.outputs[0]!.text()),
       compatibilityDate: "2026-09-29",
       workerLoaders: { LOADER: {} },
       r2Buckets: ["BUNDLES"],
@@ -71,6 +71,14 @@ beforeAll(async (): Promise<void> => {
   // Bun's fetch, not dispatchFetch: Bun ignores the undici dispatcher it relies on.
   runtimeUrl = new URL("/mcp", await runtime.ready);
 });
+
+// The hung-bundle case would otherwise wait out the real 10 s download timeout.
+function shortenBundleTimeout(script: string): string {
+  const declaration = "var BUNDLE_FETCH_TIMEOUT_MS = 1e4;";
+  if (!script.includes(declaration))
+    throw new Error("bundle timeout declaration moved");
+  return script.replace(declaration, "var BUNDLE_FETCH_TIMEOUT_MS = 300;");
+}
 
 afterAll(async (): Promise<void> => {
   await runtime.dispose();
@@ -150,7 +158,7 @@ it("answers 504, not 422, when the bundle download times out", async (): Promise
 
   expect(response.status).toBe(504);
   expect(response.headers.get("x-broods-nothing-ran")).toBe("1");
-}, 20_000);
+});
 
 it("answers 422 before running anything when the bundle has no fetch handler", async (): Promise<void> => {
   const response = await send(batch("acct-c", ["{}"], BROKEN_SHA256));
