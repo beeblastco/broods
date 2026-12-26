@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest } from "convex-test";
 import { beforeEach, expect, test, vi } from "vitest";
+import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import schema from "../schema";
 
@@ -50,6 +51,46 @@ test("an uninstalled App still unlinks the repo and revokes its keys", async () 
     key: await ctx.db.get(deployKeyId),
   }));
   expect(state).toEqual({ repo: undefined, key: null });
+});
+
+test("a sign-in returns to a dashboard path, or to no page", async () => {
+  const t = suspendTest();
+  await seed(t);
+  const orgId = await t.run(async (ctx) => {
+    await ctx.db.insert("users", {
+      authId: "auth_owner",
+      email: "owner@example.com",
+      name: "Owner",
+      plan: "free",
+    });
+
+    return (await ctx.db.query("orgs").first())!._id;
+  });
+  const returnedTo = async (returnTo: string): Promise<string | null> => {
+    await t.mutation(internal.github.beginFor, {
+      authId: "auth_owner",
+      orgId: orgId,
+      returnTo: returnTo,
+    });
+
+    return await t.run(
+      async (ctx) =>
+        (await ctx.db.query("githubSignIns").order("desc").first())?.returnTo ??
+        null,
+    );
+  };
+
+  expect(await returnedTo("/p1/../p2/settings?tab=git#repo")).toBe(
+    "/p2/settings?tab=git#repo",
+  );
+  for (const path of [
+    "/.//p1",
+    "//other.test",
+    "/\\other.test",
+    "//[invalid",
+  ]) {
+    expect(await returnedTo(path), path).toBeNull();
+  }
 });
 
 async function installationEvent(t: T, action: string): Promise<Response> {
