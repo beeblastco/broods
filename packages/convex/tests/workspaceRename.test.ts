@@ -107,11 +107,13 @@ test("a folder moved up into its parent ends the same on every run", async () =>
   await renameWorkspacePath(REF, "a/b", "a");
 
   const files = [...fake.objects].filter(([key]) => !key.endsWith("/"));
-  expect(files.sort()).toEqual(
-    Array.from({ length: 10 }, (_, index) => [
-      `${ROOT}a/f${index}`,
-      `inner ${index}`,
-    ]),
+  expect(Object.fromEntries(files)).toEqual(
+    Object.fromEntries(
+      Array.from({ length: 10 }, (_, index) => [
+        `${ROOT}a/f${index}`,
+        `inner ${index}`,
+      ]),
+    ),
   );
 });
 
