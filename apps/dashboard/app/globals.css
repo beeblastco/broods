@@ -308,31 +308,25 @@
     --disc: 142%;
   }
 
+  /* The rows start at the words of a phone, or at the top beside them, and run off the screen. */
   & > div {
+    /* Whole pixels, because WebKit rounds a tile and would show a sliver of a 15th disc. */
+    --tile: round(100cqw / 14, 1px);
+    --side: calc((100cqw - 14 * var(--tile)) / 2);
     container-type: size;
     position: absolute;
     inset: 0;
-    overflow: hidden;
-  }
-
-  /* Only whole rows above the words of a phone. Beside them the last row runs off the edge. */
-  & > div > div {
-    /* Whole pixels, and centered: WebKit rounds a tile and would show a sliver of a 15th disc. */
-    --tile: round(up, 100cqw / 14, 1px);
-    container-type: size;
-    position: relative;
-    height: round(down, 100cqh, var(--tile));
     overflow: hidden;
     mask: radial-gradient(
         circle closest-side,
         #000 var(--disc),
         transparent calc(var(--disc) + 2%)
       )
-      calc((100cqw - 14 * var(--tile)) / 2) 0 / var(--tile) var(--tile);
+      var(--side) 100% / var(--tile) var(--tile);
     transition: --disc 900ms var(--ease-snappy);
 
     @media (width >= 48rem) {
-      height: round(up, 100cqh, var(--tile));
+      mask-position: var(--side) 0;
     }
 
     @starting-style {

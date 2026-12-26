@@ -17,8 +17,8 @@ export function PaintingPage({
   whole?: boolean;
 }): React.JSX.Element {
   return (
-    <main className="dark flex min-h-full w-full flex-col-reverse bg-background text-foreground md:grid md:grid-cols-2">
-      <div className="flex flex-col justify-center gap-5 px-5 py-8 md:px-8 lg:px-12">
+    <main className="group dark relative flex min-h-full w-full flex-col-reverse bg-background text-foreground md:grid md:grid-cols-2">
+      <div className="flex flex-col justify-center gap-5 px-5 py-6 md:px-8 md:py-16 lg:px-12">
         <p className="font-mono text-mono">{label}</p>
         <h1 className="text-title font-semibold text-balance">{title}</h1>
         {description && (
@@ -26,22 +26,21 @@ export function PaintingPage({
         )}
         {children}
       </div>
-      <figure className="flex grow flex-col">
+      {/* A phone too short for both shows the form alone. */}
+      <figure className="flex grow flex-col max-md:group-has-[form]:[@media(height<700px)]:hidden">
         <div data-whole={whole || undefined} className="painting min-h-40 grow">
           <div>
-            <div>
-              <Image
-                src="/assets/geographer.png"
-                alt={PAINTING}
-                width={240}
-                height={290}
-                unoptimized
-                preload
-              />
-            </div>
+            <Image
+              src="/assets/geographer.png"
+              alt={PAINTING}
+              width={240}
+              height={290}
+              unoptimized
+              preload
+            />
           </div>
         </div>
-        <figcaption className="px-5 pt-2.5 text-xs text-muted-foreground md:pb-2.5 md:text-right">
+        <figcaption className="px-5 pt-2.5 text-xs text-muted-foreground md:absolute md:bottom-6 md:left-0 md:px-8 lg:px-12">
           {PAINTING}
         </figcaption>
       </figure>

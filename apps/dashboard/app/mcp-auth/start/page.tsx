@@ -101,7 +101,7 @@ function Continue({ url }: { url: string }): React.JSX.Element {
         size="lg"
         nativeButton={false}
         render={<a href={url}>Continue</a>}
-        className="cursor-pointer md:w-fit"
+        className="cursor-pointer md:w-51"
       />
     </PaintingPage>
   );
@@ -115,12 +115,12 @@ function Failure({
   title: string;
 }): React.JSX.Element {
   return (
-    <PaintingPage label="error" title={title} description={description}>
+    <PaintingPage label="MCP sign-in" title={title} description={description}>
       <Button
         size="lg"
         nativeButton={false}
         render={<Link href="/" />}
-        className="cursor-pointer md:w-fit"
+        className="cursor-pointer md:w-51"
       >
         Open dashboard
       </Button>
@@ -178,7 +178,9 @@ function OrgPicker({
             </span>
             <span className="flex flex-col items-end text-sm text-muted-foreground">
               {roleLabel(org.role)}
-              {org.selected && <span className="text-xs">Selected now</span>}
+              {org.selected && (
+                <span className="text-xs">Open in dashboard</span>
+              )}
             </span>
           </label>
         ))}
@@ -186,7 +188,7 @@ function OrgPicker({
       <p className="text-lg font-semibold text-pretty text-foreground">
         Connect only if you started this from your MCP client.
       </p>
-      <div className="grid gap-2 md:flex">
+      <div className="grid gap-2 md:grid-cols-2 md:gap-x-6">
         <Button type="submit" size="lg" className="cursor-pointer">
           Connect
         </Button>

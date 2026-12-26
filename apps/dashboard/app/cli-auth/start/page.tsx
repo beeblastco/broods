@@ -27,7 +27,7 @@ const OUTCOMES = {
   cancelled: {
     title: "Sign-in cancelled",
     description:
-      "The broods CLI is not signed in. Press Ctrl-C in the terminal, then close this tab.",
+      "The broods CLI is not signed in. Press Ctrl+C in the terminal, then close this tab.",
   },
 };
 
@@ -55,7 +55,7 @@ export default async function CliAuthStartPage({
   }
   if (outcome) {
     return (
-      <Failure description="The sign-in could not be approved. Press Ctrl-C in the terminal, then run broods login again." />
+      <Failure description="The sign-in could not be approved. Press Ctrl+C in the terminal, then run broods login again." />
     );
   }
   if (firstParam(params.callback)) {
@@ -75,13 +75,13 @@ export default async function CliAuthStartPage({
   );
   if (!org) {
     return (
-      <Failure description="Signing in the CLI needs membership in your current organization. Press Ctrl-C in the terminal, switch organizations in the dashboard, then run broods login again." />
+      <Failure description="Signing in the CLI needs membership in your current organization. Press Ctrl+C in the terminal, switch organizations in the dashboard, then run broods login again." />
     );
   }
   if (!org.provisioned) {
     return (
       <Failure
-        description={`${org.name} has no active API account. Press Ctrl-C in the terminal, set it up under Organization > API Access, then run broods login again.`}
+        description={`${org.name} has no active API account. Press Ctrl+C in the terminal, set it up under Organization > API Access, then run broods login again.`}
       />
     );
   }
@@ -111,7 +111,7 @@ export default async function CliAuthStartPage({
           Approve only if you ran broods login yourself. Whoever sent you this
           link gets your access.
         </p>
-        <div className="grid gap-2 md:flex">
+        <div className="grid gap-2 md:grid-cols-2 md:gap-x-6">
           <Button type="submit" size="lg" className="cursor-pointer">
             Approve
           </Button>
@@ -133,7 +133,7 @@ export default async function CliAuthStartPage({
 function Failure({ description }: { description: string }): React.JSX.Element {
   return (
     <PaintingPage
-      label="error"
+      label="broods login"
       title="broods login failed"
       description={description}
     >
@@ -141,7 +141,7 @@ function Failure({ description }: { description: string }): React.JSX.Element {
         size="lg"
         nativeButton={false}
         render={<Link href="/" />}
-        className="cursor-pointer md:w-fit"
+        className="cursor-pointer md:w-51"
       >
         Open dashboard
       </Button>
