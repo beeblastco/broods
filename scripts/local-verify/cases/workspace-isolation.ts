@@ -16,6 +16,7 @@ export async function workspaceIsolation(
     (): Promise<AccountWorkspace> =>
       context.account.createWorkspace({
         name: `${key}-agent`,
+        description: "Cleared below",
         config: { storage: { provider: "s3" }, isolation: "agent" },
       }),
   );
@@ -24,6 +25,16 @@ export async function workspaceIsolation(
     'isolation "agent" is stored as sent',
     perAgent?.config.isolation === "agent",
     JSON.stringify(perAgent),
+  );
+  const cleared = await context.account.updateWorkspace(created.workspaceId, {
+    description: null,
+  });
+  assertStep(
+    "a null description clears the stored one",
+    perAgent?.description === "Cleared below" &&
+      cleared !== null &&
+      cleared.description === undefined,
+    JSON.stringify(cleared),
   );
   // A raw request: the SDK type does not let a boolean through.
   const boolean = await fetch(`${context.edgeUrl}/v1/workspaces`, {
