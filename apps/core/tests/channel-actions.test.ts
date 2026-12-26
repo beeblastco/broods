@@ -1,19 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { TextStreamPart, ToolSet } from "ai";
-import { formDataText, requestBodyText, requestUrl } from "./helpers/http.ts";
+import {
+  formDataText,
+  installFetchMock,
+  requestBodyText,
+  requestUrl,
+} from "./helpers/http.ts";
 import { finishStep, streamParts, textDelta } from "./helpers/stream.ts";
 import { createDiscordChannel } from "../src/shared/discord-channel.ts";
 import { createPancakeChannel } from "../src/shared/pancake-channel.ts";
 import { createSlackChannel } from "../src/shared/slack-channel.ts";
 import { createTelegramChannel } from "../src/shared/telegram-channel.ts";
 import { createZaloChannel } from "../src/shared/zalo-channel.ts";
-
-type FetchInput = string | URL | Request;
-
-interface FetchCall {
-  input: FetchInput;
-  init?: RequestInit;
-}
 
 const originalFetch = globalThis.fetch;
 const TEST_DISCORD_PUBLIC_KEY = "0".repeat(64);
@@ -1313,23 +1311,6 @@ function createMessage(source: Record<string, unknown>): {
     content: [],
     source: source,
   };
-}
-
-function installFetchMock(): { calls: FetchCall[]; responses: Response[] } {
-  const calls: FetchCall[] = [];
-  const responses: Response[] = [];
-
-  globalThis.fetch = (async (input: FetchInput, init?: RequestInit) => {
-    calls.push({ input: input, init: init });
-    const response = responses.shift();
-    if (!response) {
-      throw new Error(`Unexpected fetch: ${requestUrl(input)}`);
-    }
-
-    return response;
-  }) as unknown as typeof fetch;
-
-  return { calls: calls, responses: responses };
 }
 
 function jsonResponse(body: Record<string, unknown>, status = 200): Response {

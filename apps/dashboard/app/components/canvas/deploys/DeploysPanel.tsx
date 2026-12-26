@@ -8,6 +8,7 @@ import {
   DataTableSub,
 } from "@/app/components/DataTable";
 import { IconTooltip } from "@/app/components/IconTooltip";
+import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusDot, type StatusTone } from "@/app/components/StatusDot";
 import { Button } from "@/app/components/ui/button";
 import { useNow } from "@/app/hooks/useNow";
@@ -18,6 +19,7 @@ import {
   type StageDeploy,
 } from "@/app/lib/deploys";
 import { relativeTime } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useQuery } from "convex/react";
@@ -32,10 +34,12 @@ const TONE: Record<StageDeploy["status"], StatusTone> = {
 
 /** The stage's deploys, newest first; a picked row shows what it changed or why it failed. */
 export function DeploysPanel({
+  closing,
   projectId,
   stageId,
   state,
 }: {
+  closing: boolean;
   projectId: Id<"projects">;
   stageId: Id<"stages">;
   state: DeploysState;
@@ -50,6 +54,8 @@ export function DeploysPanel({
     ? `${git.webUrl ?? "https://github.com"}/${git.repo.fullName}`
     : null;
   const rows = deploysOf(state.deploys, state.filter);
+
+  useShortcut("panel.toggle", closing ? null : state.close);
 
   return (
     <div className="flex h-full w-full flex-col border-l border-border bg-card">
@@ -210,14 +216,14 @@ function DeployRow({
               </p>
             )}
             {deploy.commitSha && repoUrl && (
-              <a
-                href={`${repoUrl}/commit/${deploy.commitSha}`}
-                target="_blank"
-                rel="noreferrer"
-                className="block cursor-pointer text-muted-foreground underline hover:text-foreground"
-              >
-                Commit {deploy.commitSha.slice(0, 7)} on GitHub
-              </a>
+              <p className="text-muted-foreground">
+                <ExternalLink
+                  inline
+                  href={`${repoUrl}/commit/${deploy.commitSha}`}
+                >
+                  Commit {deploy.commitSha.slice(0, 7)} on GitHub
+                </ExternalLink>
+              </p>
             )}
             {deploy.dirty && (
               <p className="text-muted-foreground">

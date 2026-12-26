@@ -14,13 +14,23 @@ test("the onboarding card keeps its command block inside its edges", async ({
   const command = dialog.locator("pre");
   await expect(command).toContainText("npm install -g broods");
 
+  await expect(command).toContainText(
+    `broods login --dashboard-url ${new URL(page.url()).origin}`,
+  );
+
   const dialogBox = (await dialog.boundingBox())!;
   const commandBox = (await command.boundingBox())!;
+  const copyBox = (await dialog
+    .getByRole("button", { name: "Copy commands" })
+    .boundingBox())!;
   const doneBox = (await dialog
     .getByRole("button", { name: "Done" })
     .boundingBox())!;
   expect(commandBox.x + commandBox.width).toBeLessThanOrEqual(
     dialogBox.x + dialogBox.width,
+  );
+  expect(copyBox.x, "Copy sits beside the commands").toBeGreaterThanOrEqual(
+    commandBox.x + commandBox.width,
   );
   expect(doneBox.x + doneBox.width).toBeLessThanOrEqual(
     dialogBox.x + dialogBox.width,

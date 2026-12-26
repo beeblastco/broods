@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { stdin as input, stdout as output } from "node:process";
 import type { Interface, ReadLineOptions } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { errorEnvelope } from "../api-error.ts";
 import {
   gatewayUrlForDashboard,
   readStoredAuth,
@@ -20,27 +21,46 @@ const LOGIN_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
 const LOGIN_CODE_ALPHABET = "BCDFGHJKMNPQRSTVWXZ";
 const LOGIN_POLL_MS = 2000;
 
+export const DEFAULT_DASHBOARD_URL = "https://dashboard.broods.app";
+export const GLOBAL_OPTIONS = `Global options:
+  --project <name>      Project name override (default: package name or folder)
+  --stage <name>        Target stage override (BROODS_STAGE otherwise)
+  --base-url <url>      broods API base URL for sync/env calls (default: discovered at login)
+  --dashboard-url <url> Dashboard base URL for login and deep links (default: ${DEFAULT_DASHBOARD_URL})
+  --quiet               Print only results and errors
+  --verbose             Also print each HTTP request with its status and time
+  -h, --help            Show this help`;
+
 const VALUE_OPTIONS = new Set([
+  "--action",
   "--agent",
   "--agents",
+  "--allow-apps",
   "--base-url",
   "--cwd",
   "--dashboard-url",
+  "--deny-apps",
+  "--description",
   "--development-branch",
+  "--example",
   "--expires",
   "--folder",
   "--production-branch",
   "--stage",
   "--from",
+  "--key",
   "--level",
   "--limit",
   "--mcp",
   "--name",
+  "--output",
   "--project",
+  "--range",
   "--region",
   "--resource",
   "--sandbox",
   "--service",
+  "--status",
   "--to",
   "-n",
 ]);
@@ -92,6 +112,19 @@ export function optionValue(args: string[], name: string): string | undefined {
   return undefined;
 }
 
+/** The options given, without their values. A flag that takes no value keeps its `=value`. */
+export function optionNames(args: string[]): string[] {
+  const names: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    const name = /^(--?[a-z][\w-]*)(?:=|$)/i.exec(arg)?.[1];
+    if (name) names.push(VALUE_OPTIONS.has(name) ? name : arg);
+    if (VALUE_OPTIONS.has(arg)) index += 1;
+  }
+
+  return names;
+}
+
 export function positionalArgs(args: string[]): string[] {
   const positional: string[] = [];
 
@@ -102,7 +135,7 @@ export function positionalArgs(args: string[]): string[] {
       index += 1;
       continue;
     }
-    if (arg.startsWith("-")) continue;
+    if (arg.startsWith("-") && arg !== "-") continue;
     positional.push(arg);
   }
 
@@ -111,6 +144,7 @@ export function positionalArgs(args: string[]): string[] {
 
 export async function loginWithBrowser(
   dashboardUrl: string,
+  print: (line: string) => void = console.log,
 ): Promise<StoredAuthConfig> {
   const dashboard = stripTrailingSlash(dashboardUrl);
   // PKCE: only this process, holding the verifier, can collect the approved login.
@@ -126,10 +160,10 @@ export async function loginWithBrowser(
       code: code,
       device: hostname().slice(0, 64),
     });
-  console.log(`Open this link on any device to sign in:\n  ${startUrl}`);
-  console.log(`Your code is ${code}`);
+  print(`Open this link on any device to sign in:\n  ${startUrl}`);
+  print(`Your code is ${code}`);
   openBrowser(startUrl);
-  const payload = await pollLogin(baseUrl, codeVerifier);
+  const payload = await pollLogin(baseUrl, codeVerifier, print);
   const auth = {
     baseUrl: baseUrl,
     dashboardUrl: dashboard,
@@ -161,6 +195,97 @@ export async function requireAuth(baseUrl?: string): Promise<StoredAuthConfig> {
   }
 
   return auth;
+}
+
+export async function requireAuthOrLogin(
+  dashboardUrl: string,
+  baseUrl?: string,
+): Promise<StoredAuthConfig> {
+  try {
+    return await requireAuth(baseUrl);
+  } catch (error) {
+    if (!process.stdin.isTTY) throw error;
+    // Not stdout, which may be piped JSON, nor console.error, which --quiet drops.
+    const print = (line: string): void => {
+      process.stderr.write(`${line}\n`);
+    };
+    print("Not signed in yet. Opening your browser to sign in.");
+
+    return await loginWithBrowser(dashboardUrl, print);
+  }
+}
+
+export function resolveProjectStage(args: string[]): {
+  project: string;
+  stage: string;
+} {
+  loadBroodsRuntimeConfig();
+  const project = optionValue(args, "--project") ?? process.env.BROODS_PROJECT;
+  const stage = optionValue(args, "--stage") ?? process.env.BROODS_STAGE;
+  if (!project) {
+    throw new Error(
+      "Project name is required. Pass --project <name> or set BROODS_PROJECT in .env.local.",
+    );
+  }
+  if (!stage) {
+    throw new Error(
+      "Stage name is required. Pass --stage <name> or set BROODS_STAGE in .env.local.",
+    );
+  }
+
+  return { project: project, stage: stage };
+}
+
+// --yes, or a yes at the prompt. A script has no prompt, and must not read "nothing done" as done.
+export async function confirmed(
+  args: string[],
+  question: string,
+): Promise<boolean> {
+  if (hasFlag(args, "--yes")) return true;
+  if (!process.stdin.isTTY)
+    throw new Error(`${question} Pass --yes: there is no terminal to ask.`);
+  if (await promptConfirm(question)) return true;
+  console.log("Left it alone. Pass --yes to skip this prompt.");
+
+  return false;
+}
+
+// An id, or a name only one of the records has.
+export function pickId(
+  kind: string,
+  records: { id: string; name: string }[],
+  needle: string,
+): string {
+  if (records.some((record): boolean => record.id === needle)) return needle;
+  const named = records.filter((record): boolean => record.name === needle);
+  if (named.length === 1 && named[0]) return named[0].id;
+  if (named.length > 1)
+    throw new Error(
+      `${named.length} ${kind}s are named ${needle}. Pass one id: ${named.map((record): string => record.id).join(", ")}.`,
+    );
+
+  throw new Error(
+    `No ${kind} ${needle}. Existing: ${records.map((record): string => `${record.name} (${record.id})`).join(", ") || "none"}.`,
+  );
+}
+
+export function printResult(
+  args: string[],
+  value: unknown,
+  text: string,
+): void {
+  console.log(wantsJson(args) ? JSON.stringify(value, null, 2) : text);
+}
+
+// `--output json|text` wins; otherwise JSON with --json or when stdout is not a terminal.
+export function wantsJson(args: string[]): boolean {
+  const output = optionValue(args, "--output");
+  if (output === "json") return true;
+  if (output === "text") return false;
+  if (output !== undefined)
+    throw new Error(`--output takes json or text, not ${output}`);
+
+  return hasFlag(args, "--json") || !process.stdout.isTTY;
 }
 
 export async function promptConfirm(question: string): Promise<boolean> {
@@ -449,9 +574,10 @@ async function openReadline(options: ReadLineOptions): Promise<Interface> {
 async function pollLogin(
   baseUrl: string,
   codeVerifier: string,
+  print: (line: string) => void,
 ): Promise<LoginExchange> {
   const deadline = Date.now() + LOGIN_APPROVAL_TIMEOUT_MS;
-  console.log("Waiting for approval in the browser (Ctrl-C to stop)...");
+  print("Waiting for approval in the browser (Ctrl-C to stop)...");
   while (Date.now() < deadline) {
     // A dropped connection, a deploy's 5xx or a rate limit must not lose the approval.
     const response = await cliFetch(`${baseUrl}/v1/account/auth/exchange`, {
@@ -468,8 +594,9 @@ async function pollLogin(
       response.status !== 429 &&
       response.status < 500
     ) {
+      const body = await response.text();
       throw new Error(
-        `Login failed: ${response.status} ${await response.text()}`,
+        `Login failed: ${response.status} ${errorEnvelope(body).message ?? body}\nRun \`broods login\` again.`,
       );
     }
     await new Promise(

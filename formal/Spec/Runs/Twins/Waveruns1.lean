@@ -533,7 +533,9 @@ private def readConversationStream (call : Json) : Prog Json := do
   let policy ← Prog.effect "consumerStartPolicy" [field o "startSequence", field o "startTime"]
   let _ ← Prog.effect "js.consumers.get" [.str (Wave12.nameOf n "responseStream"),
     spread (obj [("filterSubjects", subject)]) (Access.Js.entries policy)]
-  Prog.effect "consumer.consume"
+  let messages ← Prog.effect "consumer.consume"
+  Prog.spawn "messages .closed"
+  return messages
 
 /-- `OBSERVABILITY_CURSOR_MAX_AGE_MS`. -/
 private def cursorMaxAgeMs : Int := 30 * 60 * 1000

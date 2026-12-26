@@ -1,4 +1,5 @@
-import { refreshSession } from "@workos-inc/authkit-nextjs";
+import { refreshSession, TokenRefreshError } from "@workos-inc/authkit-nextjs";
+import { OauthException } from "@workos-inc/node";
 import { NextRequest, NextResponse } from "next/server";
 import { parseReturnTo } from "@/app/lib/authConfig";
 import {
@@ -13,11 +14,11 @@ import {
 } from "@/app/lib/selfHostSession";
 
 // The client's Convex token refresh; `null` once signed out. Always a new WorkOS token: Convex
-// times the next refresh as if it was issued now. A failed renewal throws, and the client retries.
+// times the next refresh as if it was issued now.
 export async function GET(): Promise<NextResponse<{ token: string | null }>> {
   const token = selfHosted
     ? (await currentSession())?.token
-    : (await refreshSession()).accessToken;
+    : await renewWorkOSToken();
 
   return NextResponse.json(
     { token: token ?? null },
@@ -59,4 +60,21 @@ export async function DELETE(): Promise<NextResponse> {
   response.cookies.delete(SESSION_COOKIE);
 
   return response;
+}
+
+// Undefined once WorkOS says the session has ended. Any other failure throws, and the client
+// retries.
+async function renewWorkOSToken(): Promise<string | undefined> {
+  try {
+    return (await refreshSession()).accessToken;
+  } catch (error) {
+    if (
+      error instanceof TokenRefreshError &&
+      error.cause instanceof OauthException &&
+      error.cause.error === "invalid_grant"
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
 }

@@ -201,8 +201,10 @@ private def forwardMessageCreate (c : Json) : Prog Json := do
   let body := Twin.jsonStringify 64 (obj
     [("type", .str "GATEWAY_MESSAGE_CREATE"), ("data", merged),
      ("$keys", .arr #[.str "type", .str "data"])])
-  let token ← Prog.effect "discordForwarderToken" [a c 2]
-  let _ ← Prog.all ((items (a c 3)).map fun target => ("post", [target, .str body, token]))
+  let unique := (items (a c 3)).foldl (init := []) fun kept target =>
+    if kept.any fun other => get other "webhookUrl" == get target "webhookUrl" then kept
+    else kept ++ [target]
+  let _ ← Prog.all (unique.map fun target => ("post", [target, .str body, a c 2]))
   return undef
 
 /-! ## `handleHttpRequest` -/

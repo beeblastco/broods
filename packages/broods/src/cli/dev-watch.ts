@@ -3,10 +3,12 @@ import { watch, type FSWatcher } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { GENERATED_DIR } from "../config.ts";
+import { printError } from "./output.ts";
 
 const SYNC_DEBOUNCE_MS = 150;
 
 // `everyFile`: a sync uploads skill files and imports of any extension, not only `.ts`/`.md`.
+// Finder's `.DS_Store` is not source. Other dot files are: agent code can read one.
 export async function collectSourceFiles(
   dir: string,
   files: string[],
@@ -27,7 +29,9 @@ export async function collectSourceFiles(
     }
     if (
       entry.isFile() &&
-      (everyFile || entry.name.endsWith(".ts") || entry.name.endsWith(".md"))
+      ((everyFile && entry.name !== ".DS_Store") ||
+        entry.name.endsWith(".ts") ||
+        entry.name.endsWith(".md"))
     )
       files.push(full);
   }
@@ -66,7 +70,7 @@ export function watchSource(
     syncing = true;
     syncChanged()
       .catch((error: unknown): void =>
-        console.error(error instanceof Error ? error.message : String(error)),
+        printError(error instanceof Error ? error.message : String(error)),
       )
       .finally((): void => {
         syncing = false;

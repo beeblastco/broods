@@ -66,11 +66,11 @@ const PERIODS: ReadonlyArray<{ id: Period; label: string }> = [
 
 // Each region's box on the grid, its width over height, and how many pixels one unit of height is.
 const REGIONS: Record<Resource, RegionLayout> = {
-  sandbox: { className: "col-span-7 h-72", aspect: 2.2, unitPx: 230 },
-  mcp: { className: "col-span-5 h-72", aspect: 1.55, unitPx: 230 },
-  storage: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
-  egress: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
-  ingress: { className: "col-span-4 h-52", aspect: 1.95, unitPx: 150 },
+  sandbox: { className: "h-72 md:col-span-7", aspect: 2.2, unitPx: 230 },
+  mcp: { className: "h-72 md:col-span-5", aspect: 1.55, unitPx: 230 },
+  storage: { className: "h-52 md:col-span-4", aspect: 1.95, unitPx: 150 },
+  egress: { className: "h-52 md:col-span-4", aspect: 1.95, unitPx: 150 },
+  ingress: { className: "h-52 md:col-span-4", aspect: 1.95, unitPx: 150 },
 };
 
 type Period = "month" | "7d" | "1d" | "day";
@@ -316,7 +316,7 @@ export function ResourcesView({
             onBack={(): void => onPins({ service: null })}
           />
         ) : (
-          <div className="grid grid-cols-12 gap-3">
+          <div className="grid gap-3 md:grid-cols-12">
             {RESOURCES.map((info) => (
               <Region
                 key={info.id}
@@ -597,7 +597,7 @@ function DayStrip({
                 "--bar-height": `${max > 0 ? (day.total / max) * 100 : 0}%`,
               }}
               className={cn(
-                "flex h-(--bar-height) min-h-px flex-1 cursor-pointer flex-col-reverse overflow-hidden rounded-t-xs transition-opacity duration-fast ease-snappy hover:opacity-100 focus-visible:outline-1 focus-visible:outline-foreground",
+                "flex h-(--bar-height) min-h-px flex-1 cursor-pointer flex-col-reverse overflow-hidden rounded-t-xs transition-opacity duration-fast ease-snappy hover:opacity-100",
                 (index < view.span.from || index > view.span.to) &&
                   "opacity-30",
               )}
@@ -680,7 +680,7 @@ function Region({
               type="button"
               aria-pressed={selected}
               onClick={onSelect}
-              className="flex min-w-0 cursor-pointer items-center gap-2 text-sm font-medium text-muted-foreground transition-colors duration-fast ease-snappy hover:text-foreground aria-pressed:text-foreground"
+              className="flex min-w-0 cursor-pointer items-center gap-2 rounded-sm text-sm font-medium text-muted-foreground transition-colors duration-fast ease-snappy hover:text-foreground aria-pressed:text-foreground"
             >
               <span className={cn("size-2 shrink-0 rounded-sm", info.tone)} />
               <span className="truncate">{info.label}</span>
@@ -723,7 +723,7 @@ function Region({
       </header>
       <div
         className={cn(
-          "relative min-h-0 flex-1 overflow-hidden rounded-md border bg-card transition-colors duration-fast ease-snappy",
+          "relative min-h-0 flex-1 overflow-hidden rounded-lg border bg-card transition-colors duration-fast ease-snappy",
           selected ? "border-foreground/40" : "border-border",
         )}
         onPointerLeave={() => setReadout(null)}

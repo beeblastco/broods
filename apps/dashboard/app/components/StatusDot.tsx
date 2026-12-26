@@ -9,7 +9,7 @@ export type StatusTone =
   | "running"
   | "ended";
 
-// Tokens, not palette: each holds the 600 shade on light and 400 on dark, the only ones at WCAG AA.
+// Tokens, not palette: each reads at WCAG AA on the light and the dark page.
 export const STATUS_TONE_BG: Record<StatusTone, string> = {
   ok: "bg-success",
   warn: "bg-warning",

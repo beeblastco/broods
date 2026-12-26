@@ -151,7 +151,7 @@ export function UsageChart({
             : "Usage over time. Arrow keys move."
         }
         style={{ "--chart-height": `${height}px` }}
-        className={`block h-(--chart-height) w-full text-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring ${onSelect ? "cursor-pointer" : "cursor-default"}`}
+        className={`block h-(--chart-height) w-full text-xs ${onSelect ? "cursor-pointer" : "cursor-default"}`}
         onKeyDown={(event) => {
           if (event.key === "ArrowLeft") setHover(Math.max(0, active - 1));
           else if (event.key === "ArrowRight")
