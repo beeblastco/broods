@@ -1,4 +1,4 @@
-import { TeamsAdapter } from "@chat-adapter/teams";
+import { TeamsAdapter, type TeamsAdapterConfig } from "@chat-adapter/teams";
 // Not re-exported from the package root; the Chat SDK only reaches it through a full `Chat`.
 import { JwtValidator } from "@microsoft/teams.apps/dist/middleware/index.js";
 import { ConsoleLogger, type Attachment, type Message } from "chat";
@@ -14,6 +14,7 @@ import {
   isAllowedId,
   parseChannelWebhookBody,
 } from "./channels.ts";
+import { withPublicHostFetch } from "./http.ts";
 import { logWarn } from "./log.ts";
 import { TEAMS_INTEGRATION_PREFIX } from "./runtime-keys.ts";
 
@@ -69,12 +70,25 @@ export interface TeamsSource {
   userName?: string;
 }
 
+class BroodsTeamsAdapter extends TeamsAdapter {
+  constructor(config: TeamsAdapterConfig) {
+    super(config);
+    if (config.apiUrl) {
+      for (const client of [this.app.client, this.app.api.http]) {
+        client.use({
+          request: ({ config: request }) => withPublicHostFetch(request),
+        });
+      }
+    }
+  }
+}
+
 export function createTeamsChannel(
   options: TeamsChannelOptions,
 ): ChannelAdapter {
   const tenantId =
     options.appType === "MultiTenant" ? undefined : options.appTenantId;
-  const transport = new TeamsAdapter({
+  const transport = new BroodsTeamsAdapter({
     apiUrl: options.apiUrl,
     appId: options.appId,
     appPassword: options.appPassword,

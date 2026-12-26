@@ -1,6 +1,11 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
-import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
+import {
+  coreRequest,
+  requestBodyText,
+  responseJson,
+  stubPublicDns,
+} from "./helpers/http.ts";
 import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
 import {
   resetStorageForTests,
@@ -189,7 +194,14 @@ await mock.module("@aws-sdk/client-lambda-microvms", () => ({
 
 const { handler } = await import("../src/accounts/handler.ts");
 
+let restoreDns: () => void;
+
+beforeEach((): void => {
+  restoreDns = stubPublicDns();
+});
+
 afterEach(() => {
+  restoreDns();
   if (ORIGINAL_SERVICE_AUTH_SECRET === undefined)
     delete process.env.SERVICE_AUTH_SECRET;
   else process.env.SERVICE_AUTH_SECRET = ORIGINAL_SERVICE_AUTH_SECRET;
@@ -565,6 +577,7 @@ describe("account-manage sandbox endpoints", () => {
     expect(openTerminalTicket(token, "terminal-secret")).toMatchObject({
       url: "wss://own-workdir.example.com/v1/sandboxes/sbx_handler/pty",
       authorization: `Bearer ${PTY_TOKEN}`,
+      customHost: true,
     });
     expect(ptyTokenAuthorizations).toEqual(["Bearer own-key"]);
     expect(ptyTokenRedirects).toEqual(["manual"]);
@@ -876,11 +889,7 @@ function workdirTerminal(
 }
 
 function fetchResponse(payload: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status: status,
-    text: async () => JSON.stringify(payload),
-  } as unknown as Response;
+  return Response.json(payload, { status: status });
 }
 
 function fakeAccount(): {
