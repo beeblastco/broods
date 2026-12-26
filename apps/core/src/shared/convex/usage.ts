@@ -69,39 +69,21 @@ async function writeUsageItems(
   accountId: string,
   items: TaskUsageInput[],
 ): Promise<void> {
-  const payload = items.map(toBatchItem);
   try {
     await adminMutation(internal.usage.recordTaskUsageBatch, {
       accountId: accountId,
-      items: payload,
+      items: items.map(toBatchItem),
     });
 
     return;
   } catch (firstErr) {
-    if (items.length === 1) {
-      try {
-        await adminMutation(internal.usage.recordTaskUsageBatch, {
-          accountId: accountId,
-          items: payload,
-        });
-
-        return;
-      } catch (retryErr) {
-        logError("Usage write failed (convex)", {
-          accountId: accountId,
-          taskId: items[0]!.taskId,
-          error:
-            retryErr instanceof Error ? retryErr.message : String(retryErr),
-        });
-
-        return;
-      }
+    if (items.length > 1) {
+      logError("Usage batch write failed; retrying items individually", {
+        accountId: accountId,
+        batchSize: items.length,
+        error: firstErr instanceof Error ? firstErr.message : String(firstErr),
+      });
     }
-    logError("Usage batch write failed; retrying items individually", {
-      accountId: accountId,
-      batchSize: items.length,
-      error: firstErr instanceof Error ? firstErr.message : String(firstErr),
-    });
     for (const item of items) {
       try {
         await adminMutation(internal.usage.recordTaskUsageBatch, {
