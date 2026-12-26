@@ -14,6 +14,8 @@ const SEALED_TICKET = z.object({
   authorization: z.string(),
   // Defaults to `authorization`; MicroVM shells use `X-aws-proxy-auth`.
   authorizationHeader: z.string().optional(),
+  // The account named the host: the gateway dials it only at a public address.
+  customHost: z.boolean().optional(),
   accountId: z.string(),
   expiresAt: z.number(),
 });

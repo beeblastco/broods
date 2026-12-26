@@ -5,6 +5,7 @@ import {
   installFetchMock,
   requestBodyText,
   requestUrl,
+  stubPublicDns,
 } from "./helpers/http.ts";
 import { finishStep, streamParts, textDelta } from "./helpers/stream.ts";
 import { createDiscordChannel } from "../src/shared/discord-channel.ts";
@@ -14,14 +15,17 @@ import { createTelegramChannel } from "../src/shared/telegram-channel.ts";
 import { createZaloChannel } from "../src/shared/zalo-channel.ts";
 
 const originalFetch = globalThis.fetch;
+let restoreDns: () => void;
 const TEST_DISCORD_PUBLIC_KEY = "0".repeat(64);
 
 beforeEach(() => {
   globalThis.fetch = originalFetch;
+  restoreDns = stubPublicDns();
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  restoreDns();
 });
 
 describe("telegram channel actions", () => {
@@ -781,7 +785,7 @@ describe("slack channel actions", () => {
 
     expect(fetchMock.calls).toHaveLength(1);
     expect(requestUrl(fetchMock.calls[0]!.input)).toBe(
-      "https://hooks.slack.test/response",
+      "https://93.184.216.34/response",
     );
     expect(fetchMock.calls[0]!.init?.method).toBe("POST");
     expect(JSON.parse(requestBodyText(fetchMock.calls[0]!.init?.body))).toEqual(
@@ -822,7 +826,7 @@ describe("slack channel actions", () => {
 
     expect(
       fetchMock.calls.map((call): string => requestUrl(call.input)),
-    ).toEqual([responseUrl, responseUrl, responseUrl]);
+    ).toEqual(Array(3).fill("https://93.184.216.34/response"));
     expect(
       JSON.parse(requestBodyText(fetchMock.calls[0]!.init?.body)),
     ).toMatchObject({

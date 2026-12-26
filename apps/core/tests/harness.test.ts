@@ -3184,6 +3184,12 @@ describe("runAgentLoop", () => {
         },
       }),
     ).rejects.toThrow("config.provider.openai.apiKey is required");
+    await expect(
+      runAgentLoop(session, turn, {
+        provider: { bedrock: { apiKey: "  ", region: "eu-west-1" } },
+        model: { provider: "bedrock", modelId: "anthropic.claude" },
+      }),
+    ).rejects.toThrow("config.provider.bedrock.apiKey is required");
   });
 
   it("creates Bedrock and Vercel providers from agent provider config", async () => {
