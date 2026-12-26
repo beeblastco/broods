@@ -57,7 +57,7 @@ export async function handleChannelRecordRoute(
         },
       );
       const created: Doc<"channelRecords"> | null = await ctx.runQuery(
-        internal.channel.records.getById,
+        internal.runtimeLookups.channelRecordById,
         { accountId: accountId, channelRecordId: createdId },
       );
       if (!created) throw new Error("Failed to fetch created channel record");
@@ -83,7 +83,7 @@ export async function handleChannelRecordRoute(
 
   if (req.method === "GET") {
     const record: Doc<"channelRecords"> | null = await ctx.runQuery(
-      internal.channel.records.getById,
+      internal.runtimeLookups.channelRecordById,
       { accountId: accountId, channelRecordId: channelId },
     );
 
@@ -93,7 +93,7 @@ export async function handleChannelRecordRoute(
   }
   if (req.method === "PATCH") {
     const existing: Doc<"channelRecords"> | null = await ctx.runQuery(
-      internal.channel.records.getById,
+      internal.runtimeLookups.channelRecordById,
       { accountId: accountId, channelRecordId: channelId },
     );
     if (!existing) return jsonError(404, "Channel not found");
@@ -107,18 +107,14 @@ export async function handleChannelRecordRoute(
     await ctx.runMutation(internal.channel.records.update, {
       accountId: accountId,
       channelRecordId: channelId,
-      ...(patch.name !== undefined ? { name: patch.name } : {}),
-      ...(patch.description !== undefined
-        ? { description: patch.description }
-        : {}),
-      ...(patch.workspaceRef !== undefined
-        ? { workspaceRef: patch.workspaceRef }
-        : {}),
-      ...(patch.config !== undefined ? { config: patch.config } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      name: patch.name,
+      description: patch.description,
+      workspaceRef: patch.workspaceRef,
+      config: patch.config,
+      status: patch.status,
     });
     const updated: Doc<"channelRecords"> | null = await ctx.runQuery(
-      internal.channel.records.getById,
+      internal.runtimeLookups.channelRecordById,
       { accountId: accountId, channelRecordId: channelId },
     );
     if (updated) {
@@ -140,7 +136,7 @@ export async function handleChannelRecordRoute(
   }
   if (req.method === "DELETE") {
     const existing: Doc<"channelRecords"> | null = await ctx.runQuery(
-      internal.channel.records.getById,
+      internal.runtimeLookups.channelRecordById,
       { accountId: accountId, channelRecordId: channelId },
     );
     if (!existing) return jsonError(404, "Channel not found");

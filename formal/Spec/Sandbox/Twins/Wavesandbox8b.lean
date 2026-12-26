@@ -96,9 +96,6 @@ private def spread (value : Json) : List (String × Json) :=
 private def merged (value : Json) (extra : List (String × Json)) : Json :=
   Json.mkObj ((spread value).filter (fun entry => !(extra.any (·.1 == entry.1))) ++ extra)
 
-private def present (key : String) (value : Json) : List (String × Json) :=
-  if isUndef value then [] else [(key, value)]
-
 /-- Runs `handler` on a thrown value, passing `Prog.unsupported` through untouched. -/
 private def catching {α : Type} (body : Prog α) (handler : Json → Prog α) : Prog α :=
   Prog.catchFail body fun error =>
@@ -223,7 +220,7 @@ private def vercelReattach (self config request key storedName : Json) : Prog (O
       if field sandbox "networkId" != networkId then
         let target := if isUndef networkId then Json.null else networkId
         let _ ← Prog.effect "sandbox.update" [Json.mkObj [("networkId", target)]]
-      ignoring "saveSandboxInstance"
+      Prog.spawn "saveSandboxInstance"
         [provider, key, storedName, field (field config "controlPlane") "accountId"]
       vercelUpsert config sandbox request key storedName
       return some sandbox

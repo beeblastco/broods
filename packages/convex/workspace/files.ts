@@ -6,7 +6,7 @@ import {
   mutation,
   query,
 } from "../_generated/server";
-import { authKit } from "../auth";
+import { requireAuthUser } from "../model/authUser";
 import { ClientError } from "../model/clientError";
 import { requireActiveAccount } from "../model/activeAccount";
 import { deleteWorkspaceFile } from "../model/cascade";
@@ -98,10 +98,7 @@ export const create = mutation({
     const { projectId, nodeId, path, name, isFolder, storageId, mimeType } =
       args;
 
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const project = await getProjectForWrite(ctx, user.id, projectId, "admin");
     if (!project) throw new ClientError(WORKSPACE_ADMIN_REQUIRED, "forbidden");
@@ -184,10 +181,7 @@ export const generateUploadUrl = mutation({
   args: {},
   returns: v.string(),
   handler: async (ctx): Promise<string> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    await requireAuthUser(ctx);
     const account = await getActiveAccountForUser(ctx, "admin");
     if (!account) throw new ClientError(WORKSPACE_ADMIN_REQUIRED, "forbidden");
 
@@ -208,10 +202,7 @@ export const getFileDownloadUrl = query({
   handler: async (ctx, args): Promise<string | null> => {
     const { projectId, nodeId, path } = args;
 
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const project = await getProjectForRole(ctx, user.id, projectId);
     if (!project) return null;
@@ -238,10 +229,7 @@ export const list = query({
   handler: async (ctx, args): Promise<Doc<"workspaceFiles">[]> => {
     const { projectId, nodeId } = args;
 
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     // Empty, not a throw: a just-deleted project must not crash the panel before it unmounts.
     const project = await getProjectForRole(ctx, user.id, projectId);
@@ -262,10 +250,7 @@ export const remove = mutation({
   handler: async (ctx, args): Promise<null> => {
     const { fileId } = args;
 
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const file = await ctx.db.get(fileId);
     if (!file) throw new ClientError(FILE_NOT_FOUND, "not_found");
@@ -290,10 +275,7 @@ export const removeFolder = mutation({
   handler: async (ctx, args): Promise<null> => {
     const { projectId, nodeId, folderPath } = args;
 
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const project = await getProjectForWrite(ctx, user.id, projectId, "admin");
     if (!project) throw new ClientError(WORKSPACE_ADMIN_REQUIRED, "forbidden");
@@ -328,10 +310,7 @@ export const rename = mutation({
   handler: async (ctx, args): Promise<null> => {
     const { fileId, newName } = args;
 
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const file = await ctx.db.get(fileId);
     if (!file) throw new ClientError(FILE_NOT_FOUND, "not_found");

@@ -3890,7 +3890,8 @@ paths:
         A policy an organization role holds keeps its document and status:
         changing either answers 409, so change it in the dashboard. Setting
         `status: "deleted"` answers 409 while an agent or a channel record
-        still lists the policy, as DELETE does.
+        still lists the policy, as DELETE does. Renaming a stage policy to the
+        name of another active policy in its stage answers 409.
       security: [{ BearerAuth: [] }]
       parameters:
         - { name: policyId, in: path, required: true, schema: { type: string } }
@@ -3907,7 +3908,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AgentPolicy"
         "409":
-          description: Held by an organization role, or still referenced when deleting
+          description: Held by an organization role, still referenced when deleting, or the new name is taken
     delete:
       tags: [Policies]
       summary: Delete agent policy

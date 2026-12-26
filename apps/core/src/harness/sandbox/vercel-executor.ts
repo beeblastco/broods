@@ -394,7 +394,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           !outlivedMaxLifetime(this.#lifecycle, sandbox.createdAt.getTime())
         ) {
           await this.#moveNetwork(sandbox);
-          await saveSandboxInstance(
+          void saveSandboxInstance(
             "vercel",
             key,
             storedName,

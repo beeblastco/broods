@@ -13,6 +13,7 @@ import {
   setStorageForTests,
   type Storage,
 } from "../src/shared/storage.ts";
+import { fillerLease } from "./helpers/filler-lease.ts";
 
 const { handler } = await import("../src/harness/handler.ts");
 
@@ -460,12 +461,15 @@ describe("handleScheduledCron", () => {
       await import("../src/harness/worker-queue.ts");
     const releases: (() => void)[] = [];
     for (let index = 0; index < 1008; index += 1) {
-      dispatchInProcessWorker("busy", (): Promise<void> =>
-        index < 8
-          ? new Promise<void>((resolve): void => {
-              releases.push(resolve);
-            })
-          : Promise.resolve(),
+      dispatchInProcessWorker(
+        "busy",
+        (): Promise<void> =>
+          index < 8
+            ? new Promise<void>((resolve): void => {
+                releases.push(resolve);
+              })
+            : Promise.resolve(),
+        fillerLease(index),
       );
     }
     const mutations: [string, Record<string, unknown>][] = [];

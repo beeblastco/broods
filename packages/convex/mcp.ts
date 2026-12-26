@@ -8,9 +8,9 @@ import {
   type ActionCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { authKit } from "./auth";
+import { requireAuthUser } from "./model/authUser";
 import { mcpDoc, NO_MCP_CONNECTION } from "./account/mcp";
-import { mcpFields } from "./schema";
+import { mcpFields, orgMembersFields } from "./schema";
 import { storeMcpBundle, type StoredMcpBundle } from "./model/bundles";
 import {
   ACCOUNT_ENV_PLACEHOLDER_PATTERN,
@@ -136,8 +136,7 @@ export const getByNode = query({
     ctx,
     { projectId, stageId, nodeId },
   ): Promise<Doc<"mcp"> | null> => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) throw new Error("User not found or not authenticated");
+    const authUser = await requireAuthUser(ctx);
 
     // Soft misses: a deleted project or stage yields null instead of crashing the canvas.
     const project = await getProjectForRole(ctx, authUser.id, projectId);
@@ -181,20 +180,13 @@ export const listByStage = query({
     v.object({
       nodeId: v.string(),
       name: v.string(),
-      transport: v.union(
-        v.literal("http"),
-        v.literal("hosted"),
-        v.literal("machine"),
-      ),
+      transport: mcpFields.transport,
       sandbox: v.union(v.string(), v.null()),
       disabled: v.boolean(),
     }),
   ),
   handler: async (ctx, { projectId, stageId }): Promise<StageServer[]> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const stage = await getProjectStage(ctx, user.id, projectId, stageId);
     if (!stage) return [];
@@ -235,9 +227,7 @@ export const listTools = action({
 export const nodeContext = internalQuery({
   args: {
     ...scopeArgs,
-    requiredRole: v.optional(
-      v.union(v.literal("owner"), v.literal("admin"), v.literal("member")),
-    ),
+    requiredRole: v.optional(orgMembersFields.role),
   },
   returns: v.object({
     accountId: v.id("accounts"),
@@ -247,8 +237,7 @@ export const nodeContext = internalQuery({
     ctx,
     { projectId, stageId, nodeId, requiredRole },
   ): Promise<NodeContext> => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) throw new Error("User not found or not authenticated");
+    const authUser = await requireAuthUser(ctx);
 
     const project = await getProjectForRole(
       ctx,
