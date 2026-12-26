@@ -188,6 +188,8 @@ private def sessionGetPortUrl (call : Json) : Prog Json := do
   let exposed ← Prog.effect "this.#sandbox.exposePort" [field options "port"]
   if truthy (sessionField call "customHost") then
     let _ ← Prog.effect "assertPublicHttpsUrl" [exposed, jsStr "The workdir port URL"]
+    if field options "protocol" == jsStr "http" then
+      return ← fail "A port of the account's own workdir host needs TLS"
     let authority := (((str exposed).splitOn "://").getD 1 "").splitOn "/" |>.headD ""
     let _ ← Prog.effect "publicHostAddress" [jsStr ((authority.splitOn ":").headD "")]
   let parts := (str exposed).splitOn "://"

@@ -358,8 +358,12 @@ private def publicHostAddress (call : Json) : Prog Json := do
   if let some known := old.find? isHost then
     let now ← Prog.effect "Date.now"
     if !lessOrEqual (field (Twin.arg known 1) "expiresAt") now then return Twin.arg known 1
-  let addresses := items (← Prog.effect "lookupUntilAborted" [str hostname, Twin.callArg call 1])
-  let some pinned := addresses.head?
+  let chars := hostname.toList
+  let chars := if chars.head? == some '[' then chars.tail else chars
+  let queried := String.ofList (if chars.getLast? == some ']' then chars.dropLast else chars)
+  let addresses := items (← Prog.effect "lookupUntilAborted" [str queried, Twin.callArg call 1])
+  let ipv4 := addresses.find? fun entry => field entry "family" == toJson (4 : Nat)
+  let some pinned := ipv4.or addresses.head?
     | Prog.throwError "Error" s!"{hostname} did not resolve"
   if ← anyDenied addresses then
     Prog.throwError "Error" s!"{hostname} resolves to a private address"
