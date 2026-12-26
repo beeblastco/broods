@@ -744,10 +744,8 @@ private def lokiLogs (call : Json) : Prog Json := do
       let ns := (s (Twin.arg value 0)).toInt?.getD 0
       let line := Twin.arg value 1
       let ts := Js.floatJson (Float.ofInt (ns.tdiv 1000000))
-      let entry ← if sandbox then
-          pure (Json.mkObj [("ts", ts), ("level", j "INFO"), ("eventType", j "sandbox"),
-            ("message", line), ("accountId", f scope "accountId")])
-        else Prog.effect "lokiLogEntry" [f stream "stream", line, ts, f scope "accountId"]
+      let entry ← Prog.effect (if sandbox then "sandboxLogEntry" else "lokiLogEntry")
+        [f stream "stream", line, ts, f scope "accountId"]
       rows := rows ++ [Json.mkObj [("ns", big ns), ("entry", entry)]]
   pure (toJson rows)
 
