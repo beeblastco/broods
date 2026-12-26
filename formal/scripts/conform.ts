@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { analyzeFile, listFunctions, ROOT } from "./functions.ts";
+import { analyzeFile, type ArmSite, listFunctions, ROOT } from "./functions.ts";
 import { inputsHash, manifestSources, sourcesHash } from "./inputs.ts";
 import { JOBS, launch, pooled } from "./pool.ts";
 
@@ -28,6 +28,7 @@ const TRACES = option("traces") ?? join(OUT, "traces");
 const ONLY = option("only");
 const PRELOAD = join(FORMAL, "replay/record-preload.ts");
 const BASELINE = join(FORMAL, ".lake/conform-baseline");
+const INSTRUMENTED = join(FORMAL, ".lake/conform-instrumented");
 const RUN_LIMIT_MS = 1_500_000;
 const FILES_PER_RUN = 8;
 const TEST_FILES = new Bun.Glob(
@@ -44,6 +45,8 @@ const TEST_DIRS = [
   "packages/convex",
   "apps/cloudflare-sandbox",
 ];
+
+const armsByFile = new Map<string, ArmSite[]>();
 
 // What `captured.json` says about the recording beside it. `shard` is set when it is only a part.
 interface Captured {
@@ -312,6 +315,8 @@ async function record(wanted: string[], shard?: string): Promise<boolean> {
   mkdirSync(TRACES, { recursive: true });
   rmSync(BASELINE, { recursive: true, force: true });
   mkdirSync(BASELINE, { recursive: true });
+  rmSync(INSTRUMENTED, { recursive: true, force: true });
+  mkdirSync(INSTRUMENTED, { recursive: true });
   const sources = join(OUT, "sources.txt");
   writeFileSync(sources, wanted.join("\n"));
   const recorder = {
@@ -319,6 +324,7 @@ async function record(wanted: string[], shard?: string): Promise<boolean> {
     SPEC_CORPUS: CORPUS,
     SPEC_TRACES: TRACES,
     SPEC_RECORD_SOURCES: sources,
+    SPEC_INSTRUMENTED: INSTRUMENTED,
   };
   // Every run goes once with the recorder and once without, and the two are compared file by file.
   const runs = TEST_DIRS.filter((directory) =>
@@ -1166,11 +1172,8 @@ function withBlocks(
 // An `if` with no `else` has no statement for its false path, so that path is known to have run
 // when the `if` ran and its consequent did not, in one call.
 function impliedElse(source: string, sets: number[][]): number[] {
-  const file = source.split("#")[0] ?? "";
-  if (!existsSync(join(ROOT, file))) return [];
-  const arms = analyzeFile(file, readFileSync(join(ROOT, file), "utf8")).arms;
   const credited = new Set<number>();
-  for (const arm of arms) {
+  for (const arm of armsOf(source.split("#")[0] ?? "")) {
     if (!arm.implicit || arm.owner !== source) continue;
     for (const set of sets) {
       if (
@@ -1184,6 +1187,19 @@ function impliedElse(source: string, sets: number[][]): number[] {
   }
 
   return [...credited];
+}
+
+// Kept per file: parsing one again for each of its functions was the largest cost of a comparison.
+function armsOf(file: string): ArmSite[] {
+  const known = armsByFile.get(file);
+  if (known) return known;
+  const path = join(ROOT, file);
+  const arms = existsSync(path)
+    ? analyzeFile(file, readFileSync(path, "utf8")).arms
+    : [];
+  armsByFile.set(file, arms);
+
+  return arms;
 }
 
 function canonical(value: unknown): string {
