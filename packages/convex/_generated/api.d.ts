@@ -3300,6 +3300,7 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          nameMustBeFree?: boolean;
           sha256: string;
         },
         Id<"accountHooks">
@@ -5661,6 +5662,12 @@ export declare const internal: {
           path: string;
         }>
       >;
+      existing: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; names: Array<string> },
+        Array<string>
+      >;
       get: FunctionReference<
         "action",
         "internal",
@@ -6555,6 +6562,12 @@ export declare const internal: {
         "mutation",
         "internal",
         { revision: number; stageId: Id<"stages"> },
+        null
+      >;
+      forgetSkill: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; name: string },
         null
       >;
       getEnvBySecretHash: FunctionReference<
