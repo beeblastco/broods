@@ -11,7 +11,7 @@
   },
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && bun checkStandalone.ts",
     "start": "next start",
     "check": "tsc --noEmit && bun run lint",
     "lint": "bun --bun oxlint -c ../../.oxlintrc.json .",

@@ -17,11 +17,7 @@ COPY packages/convex/package.json ./packages/convex/
 COPY packages/broods/package.json ./packages/broods/
 RUN bun install --frozen-lockfile --ignore-scripts
 
-FROM ${BUN_IMAGE} AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/discord-forwarder/node_modules ./apps/discord-forwarder/node_modules
-COPY package.json bun.lock ./
+FROM deps AS builder
 # The core modules the forwarder imports by relative path. Neither imports
 # another workspace file. Rename one and this build breaks. `packages/convex`
 # is only ever a type import here, so the bundle needs none of it.

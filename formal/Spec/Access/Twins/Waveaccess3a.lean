@@ -335,8 +335,9 @@ private def pinnedHeaders (source : Json) (host : String) : Option Json := do
   let names := given.map fun entry => entry.1.toLower
   if names.eraseDups.length != names.length then none
   let kept := given.filterMap fun entry =>
-    if entry.1.toLower == "host" then none else some (entry.1.toLower, entry.2)
-  let sorted := ((("host", str host) :: kept).toArray.qsort fun a b => a.1 < b.1).toList
+    if ["accept-encoding", "host"].contains entry.1.toLower then none
+    else some (entry.1.toLower, entry.2)
+  let sorted := ((("accept-encoding", str "identity") :: ("host", str host) :: kept).toArray.qsort fun a b => a.1 < b.1).toList
   some (Json.mkObj [("$headers", Json.arr (sorted.map fun entry =>
     Json.arr #[str entry.1, entry.2]).toArray)])
 
@@ -369,6 +370,24 @@ private def pinnedAddress (hostname : String) (cached : Option Json) (signal : J
       | .num n => Json.num (numAdd n (natNum 30000))
       | _ => Json.null
     return (address, some (Json.mkObj [("address", str address), ("expiresAt", expires)]))
+
+/-- A compressed reply is refused, or answered without its body when it is empty or an error. -/
+private def uncompressed (call : Json) : Prog Json := do
+  let response := Twin.callArg call 0
+  let status := (field (field response "$response") "status").getNat?.toOption.getD 0
+  let headers := items (field (field response "$response") "headers")
+  let encoding := headers.find? fun entry => text (Twin.arg entry 0) == "content-encoding"
+  let value := (encoding.map fun entry => text (Twin.arg entry 1)).getD ""
+  let words := value.toLower.splitToList fun c => !(c.isAlphanum || c == '_')
+  if status == 204 || !words.any ["br", "compress", "deflate", "gzip", "zstd"].contains then
+    return response
+  let body ← Prog.effect "readCappedBody" [response, toJson (0 : Nat)]
+  if 200 ≤ status && status < 300 && !truth body then
+    Prog.throwError "Error" s!"{text (Twin.callArg call 1)} sent a compressed reply"
+  let kept := headers.filter fun entry =>
+    !["content-encoding", "content-length"].contains (text (Twin.arg entry 0))
+  return Json.mkObj [("$response", Json.mkObj
+    [("status", toJson status), ("headers", toJson kept), ("body", .null)])]
 
 private def publicHostFetch (call : Json) : Prog Json := do
   let input := Twin.callArg call 0
@@ -403,17 +422,17 @@ private def publicHostFetch (call : Json) : Prog Json := do
       else old ++ [pair]
   let some headers := pinnedHeaders (field init "headers") url.host
     | Prog.unsupported "headers in a form the model does not cover"
-  let overridden := ["headers", "redirect", "tls", "$keys", "$undefined"]
+  let overridden := ["decompress", "headers", "redirect", "tls", "$keys", "$undefined"]
   let passed := (entries init).filter fun entry => !overridden.contains entry.1
   let outcome ← Prog.attempt "fetch"
     [Json.mkObj [("$url", str (url.hrefAt address))],
      Json.mkObj (passed ++
-       [("headers", headers), ("redirect", str "error"),
+       [("decompress", .bool false), ("headers", headers), ("redirect", str "error"),
         ("tls", Json.mkObj [("serverName", str hostname)])])]
   match outcome with
   | .ok response =>
     Waveaccess8a.setModule call "publicHosts" (Json.mkObj [("$map", toJson next)])
-    return response
+    Prog.effect "uncompressed" [response, str hostname]
   | .threw error _ =>
     let next := next.filter (fun entry => Twin.arg entry 0 != str hostname)
     Waveaccess8a.setModule call "publicHosts" (Json.mkObj [("$map", toJson next)])
@@ -645,6 +664,7 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/userToken.ts#openUserToken" openUserToken,
    Twin.traced "packages/convex/model/userToken.ts#sealUserToken" sealUserToken,
    Twin.traced "apps/core/src/shared/http.ts#publicHostFetch" publicHostFetch,
+   Twin.traced "apps/core/src/shared/http.ts#uncompressed" uncompressed,
    Twin.traced "apps/gateway/src/observability.ts#fetchTempoTrace" fetchTempoTrace,
    Twin.traced "apps/gateway/src/observability.ts#sendTrace" sendTrace,
    Twin.traced "apps/gateway/src/agent.ts#sendAgentTest" sendAgentTest,

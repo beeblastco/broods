@@ -73,6 +73,7 @@ jobs:
         run: bun run --filter @broods/gateway test
 
       - name: Build and push image
+        # No layer cache: node_modules takes longer to unpack and upload than to install.
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
@@ -84,8 +85,6 @@ jobs:
           tags: |
             ${{ env.IMAGE_NAME }}:${{ github.sha }}
             ${{ (github.ref_name == 'dev' || github.ref_name == 'main') && format('{0}:{1}', env.IMAGE_NAME, github.ref_name) || '' }}
-          cache-from: type=gha,scope=broods-gateway
-          cache-to: type=gha,mode=max,scope=broods-gateway
 
   rollout:
     needs: build
