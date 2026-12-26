@@ -1822,7 +1822,7 @@ async function cleanupChannelPartitions(options: {
         deleted += await deleteLegacyFiles(namespace);
       } catch (error) {
         logError(
-          "Channel cleanup left a conversation's workspace as it was: its files from before Byeol are not all deleted",
+          "Channel cleanup released a conversation's sandboxes but kept its disk: its files from before Byeol are not all deleted",
           {
             accountId: options.accountId,
             workspaceId: ref.workspaceId,

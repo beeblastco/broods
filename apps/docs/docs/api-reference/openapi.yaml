@@ -3485,7 +3485,7 @@ paths:
           }
         "503":
           {
-            description: "The file server did not answer; or a purge deleted only a part of the files: the workspace stays in the trash. Repeat the purge",
+            description: "The file server did not answer; or a purge did not finish: the workspace stays in the trash, and some of its files may already be gone for good. Repeat the purge",
           }
 
   /v1/workspaces/{workspaceId}/undelete:

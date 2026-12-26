@@ -3,7 +3,10 @@ import {
   SANDBOX_PROVIDERS,
   STATELESS_SANDBOX_PROVIDERS,
 } from "@broods/convex/model/sandboxRules";
-import { isRetiredDisk } from "@broods/convex/model/workspaceRules";
+import {
+  isKeyOfNamespace,
+  isRetiredDisk,
+} from "@broods/convex/model/workspaceRules";
 import { revokeSandboxTokens } from "../harness/sandbox/byeol-mount.ts";
 import { providerExecutor } from "../harness/sandbox/index.ts";
 import {
@@ -170,9 +173,7 @@ export async function retiredDiskKeys(
 
   return reservations
     .map(({ reservationKey }) => reservationKey)
-    .filter((key) =>
-      namespaces.some((own) => key === own || key.startsWith(`${own}/`)),
-    );
+    .filter((key) => namespaces.some((own) => isKeyOfNamespace(key, own)));
 }
 
 // For keys whose workspace files are deleted next, so what their mounts hold is not saved first.

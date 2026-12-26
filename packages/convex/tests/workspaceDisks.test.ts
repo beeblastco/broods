@@ -314,7 +314,9 @@ test("a purge that fails half way keeps the workspace in the trash, unrestorable
   const failed = await call(t, "DELETE", `${path}?purge=1`);
 
   expect(failed.status).toBe(503);
-  expect(JSON.stringify(failed.body)).toContain("Repeat the purge");
+  expect(JSON.stringify(failed.body)).toContain(
+    `Repeat the purge: broods workspace delete ${seeded.workspaceId} --purge`,
+  );
   // The disks left are fewer now: another failure must not make them look like all there were.
   expect((await call(t, "DELETE", `${path}?purge=1`)).status).toBe(503);
   byeol.before = undefined;

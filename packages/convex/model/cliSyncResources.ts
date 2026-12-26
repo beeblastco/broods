@@ -61,6 +61,7 @@ import {
   assertWorkspaceStoreUnchanged,
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
+  isKeyOfNamespace,
   isRetiredDisk,
 } from "./workspaceRules";
 import { RETIRED_DISK_FILES } from "./sandboxProviders";
@@ -253,11 +254,7 @@ export function reservedBy(
     return instance.sandboxConfigId === holder.sandboxConfigId;
   }
 
-  return (
-    instance.reservationKey === holder.namespace ||
-    instance.reservationKey.startsWith(`${holder.namespace}/`) ||
-    instance.reservationKey.startsWith(`${holder.namespace}@`)
-  );
+  return isKeyOfNamespace(instance.reservationKey, holder.namespace);
 }
 
 export async function sandboxConfigByName(

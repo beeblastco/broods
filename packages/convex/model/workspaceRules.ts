@@ -415,6 +415,15 @@ export function normalizeUpdateWorkspaceConfigInput(
   };
 }
 
+/** Whether a reservation key is the workspace's own, one of its folders' or one of its configs'. */
+export function isKeyOfNamespace(key: string, namespace: string): boolean {
+  return (
+    key === namespace ||
+    key.startsWith(`${namespace}/`) ||
+    key.startsWith(`${namespace}@`)
+  );
+}
+
 /** Whether the workspace's only files sit in its old worker sandbox: only a purge deletes it. */
 export function isRetiredDisk(
   config: { storage?: { provider: string } } | undefined,

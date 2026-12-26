@@ -242,7 +242,7 @@ async function deleteWorkspace(
     if (purge && (await lookup(true))?.trashedDisks !== undefined) {
       console.error(`purge of workspace ${existing._id} is unfinished`, error);
       throw new ClientError(
-        "Not all of the workspace's files could be deleted. It stays in the trash, and what is gone cannot be restored. Repeat the purge",
+        `The purge did not finish. The workspace stays in the trash, and some of its files may already be gone for good. Repeat the purge: broods workspace delete ${existing._id} --purge`,
         "service_unavailable",
       );
     }

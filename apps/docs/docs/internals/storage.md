@@ -101,7 +101,7 @@ A subagent opens what core gave it before too: the user conversation's folder, i
 
 A folder has an owner when its name is one core still gives: an agent the account has, `users/`, or the `partition.alias` of an agent's channel or an active channel record. A deleted agent's folder, a renamed alias and the older `channels/fs-…/conversations/fs-…` layout have none. If such a folder is opened again while the import is on, its disk imports it then. An account key still reads every disk through the files API. An own bucket is not imported: its files stay plain objects where they are. The shared disk hides the private folders from the start, owned or not, and the owner's first open makes a plain disk on the same objects. `workspace/legacyImport:status` lists them for an own bucket too, once the workspace was used, from what Byeol answers as `hidden`: `waiting` until their owner opens them, `unowned` for good. Byeol names at most 1,000 per disk; `unnamed` counts the rest. For the old bucket, `status` and `start` search it themselves, names only.
 
-Two deletes take the old objects with them, each only those under the namespace it deletes and with keys scoped to it: the end of a partitioned conversation, whose disk would import them again when it reopens, and an account delete, workspaces in the trash included. The old objects go first, in up to three tries, and a disk goes only when none is left. An account delete that fails is repeated. A conversation keeps its disk, and core logs `Channel cleanup left a conversation's workspace as it was` with the `namespace`; closing the conversation again finishes it, or an operator does: `aws s3 rm "s3://$BUCKET/<namespace>/" --recursive`, then purge that disk (step 6). If core dies between the two, only the disk is left, without a log line. Core takes no webhook before the setting is there, so no conversation ends without it.
+Two deletes take the old objects with them, each only those under the namespace it deletes and with keys scoped to it: the end of a partitioned conversation, whose disk would import them again when it reopens, and an account delete, workspaces in the trash included. The old objects go first, in up to three tries, and a disk goes only when none is left. An account delete that fails is repeated. A conversation keeps its disk, and core logs `Channel cleanup released a conversation's sandboxes but kept its disk` with the `namespace`; what those sandboxes had not saved is dropped, as at any end of a conversation. Closing the conversation again finishes it, or an operator does: `aws s3 rm "s3://$BUCKET/<namespace>/" --recursive`, then purge that disk (step 6). If core dies between the two, only the disk is left, without a log line, and a file its import had not copied yet does not open there. Core takes no webhook before the setting is there, so no conversation ends without it.
 
 Nothing else deletes old objects on its own. A workspace purge (`?purge=1`) while `LEGACY_WORKSPACE_BUCKET` is set does not either: it deletes Byeol's copy, answers `oldFilesKept: true`, and leaves the `<namespace>/` objects for the operator to delete by hand, as the workspace that `deleteSource` needs is gone. The operator actions in `workspace/legacyImport.ts` are internal functions, on no account route. Run the steps in `packages/convex`, with core's in-cluster address in `CORE` and `SERVICE_AUTH_SECRET` set: on core, past the gateway, that secret acts for any account. `broods workspace` reaches only your own.
 
@@ -216,23 +216,24 @@ Going back deletes nothing, but hides files both ways: the old version shows the
 
 1. Copy out what is needed from the new version: `api "$account" "$CORE/v1/workspaces/$workspace/file?path=<path>" > <file>`.
 2. Release every sandbox but the `worker` ones, which hold no mount and may hold a retired `disk` workspace's only files: `release "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "cloudflare daytona e2b lambda sandbox vercel"`.
-3. Bring back the workspaces in the trash, as in step 11 above: the old version has no trash and would show them.
-4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, all but the upload and preview links, which the old version would answer as downloads. The `.all` files are what the tables held; a dashboard change made in those seconds is lost:
+3. Bring back the workspaces in the trash, as in step 11 above: the old version has no trash and would show them. One whose purge stopped half way is refused, as disks of it are gone. The first command of step 11 now lists only those: finish each purge with the last one.
+4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, all but the upload and preview links, which the old version would answer as downloads. The `.all` files are what the tables held; a dashboard change made in those seconds is lost. The first `rewrite` stops them all, before any change, while a workspace is in the trash:
 
    ```bash
-   rewrite() { # rewrite <table> <jq filter>
+   rewrite() { # rewrite <table> <jq filter>; an empty table is left alone
      npx convex data "$1" --limit 8000 --format jsonl | grep '^{' > "$1.all" && [ "$(wc -l < "$1.all")" -lt 8000 ] &&
-       jq -c "$2" "$1.all" > "$1.jsonl" && npx convex import --table "$1" --replace -y "$1.jsonl"
+       jq -cs "map($2)[]" "$1.all" > "$1.jsonl" && npx convex import --table "$1" --replace -y "$1.jsonl"
    }
-   rewrite workspaceConfigs 'del(.forkedFrom, .deletedAt, .trashedDisks)'
-   rewrite sandboxReservations 'del(.mountRoot, .mountSub, .unsavedSince)'
-   rewrite workspaceDownloadTokens 'select(.kind == null)'
-   rewrite runtimeHarnessSessions 'del(.machine)'
+   rewrite workspaceConfigs 'if .deletedAt then error("in the trash: " + ._id) else del(.forkedFrom, .deletedAt, .trashedDisks) end' && {
+     rewrite sandboxReservations 'del(.mountRoot, .mountSub, .unsavedSince)'
+     rewrite workspaceDownloadTokens 'select(.kind == null)'
+     rewrite runtimeHarnessSessions 'del(.machine)'
+   }
    ```
 
 5. Point core back at the old sandbox images, `MICROVM_IMAGE_IDENTIFIER` and `MICROVM_IMAGE_VERSION` first: the new ones refuse the old mount. Keep `$first` from the first cutover for the next step 8. Deploy the old Convex, then the old core.
 
-After the next way forward Broods no longer knows which workspaces are forks. Byeol still does: the purge of a workspace whose forks are left answers "Not all of the workspace's files could be deleted" and leaves it in the trash, and the forks go on working. Purge the forks first, then repeat it.
+After the next way forward Broods no longer knows which workspaces are forks. Byeol still does: the purge of a workspace whose forks are left answers "The purge did not finish" and leaves it in the trash, and the forks go on working. Purge the forks first, then repeat it.
 
 ### Retired disk workspaces
 

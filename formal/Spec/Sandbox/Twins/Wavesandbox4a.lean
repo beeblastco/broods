@@ -1191,9 +1191,14 @@ def retiredDiskKeys (call : Json) : Prog Json := do
   let mut own : List Json := []
   for workspace in retired do
     own := own ++ [← Prog.effect "workspaceNamespace" [accountId, field workspace "workspaceId"]]
-  let keys := (items (Twin.callArg call 1)).map (field · "reservationKey")
-  return .arr (keys.filter fun key =>
-    own.any fun namespace_ => key == namespace_ || (str key).startsWith (str namespace_ ++ "/")).toArray
+  let mut held : List Json := []
+  for reservation in items (Twin.callArg call 1) do
+    let key := field reservation "reservationKey"
+    for namespace_ in own do
+      if truthy (← Prog.effect "isKeyOfNamespace" [key, namespace_]) then
+        held := held ++ [key]
+        break
+  return .arr held.toArray
 
 /-- `releaseExpiredSandboxes`: a retired `disk` workspace's sandbox is left alone. -/
 def releaseExpiredSandboxes (call : Json) : Prog Json := do

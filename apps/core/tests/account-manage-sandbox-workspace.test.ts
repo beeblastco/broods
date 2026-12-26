@@ -420,7 +420,11 @@ describe("account-manage sandbox endpoints", () => {
       return [response.status, JSON.stringify(await responseJson(response))];
     };
 
-    for (const key of [own, `${own}/agent/fs-${"a".repeat(40)}`]) {
+    for (const key of [
+      own,
+      `${own}/agent/fs-${"a".repeat(40)}`,
+      `${own}@cfg_1`,
+    ]) {
       const [status, body] = await terminate(key);
       expect(status).toBe(409);
       expect(body).toContain("only files");
