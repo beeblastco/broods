@@ -5,17 +5,12 @@ import type { SystemModelMessage } from "ai";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
 import { logWarn } from "../shared/log.ts";
 import {
-  copyS3Object,
-  deleteS3Object,
-  ensureS3DirectoryMarkers,
   isMissingS3Error,
   listS3Prefix,
   readS3Bytes,
   readS3TextHead,
-  writeS3Object,
 } from "../shared/s3.ts";
 import {
-  contentTypeForSkillPath,
   isExecutableSkillPath,
   MAX_SKILL_BUNDLE_BYTES,
   MAX_SKILL_FILE_BYTES,
@@ -31,11 +26,7 @@ import {
   type SkillMetadata,
 } from "../shared/skills.ts";
 import type { ResolvedWorkspace } from "../shared/workspaces.ts";
-import {
-  resolveS3ReadTarget,
-  workspaceReadContext,
-  type S3ReadTarget,
-} from "./sandbox/s3-mount.ts";
+import { workspaceDisk } from "./sandbox/byeol-mount.ts";
 
 // Every load_skill re-stages a clean copy from the skills bucket, the source of truth.
 const SKILL_CANONICAL_DIR = ".claude/skills";
@@ -265,32 +256,6 @@ function compareSkillBundlePath(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
-async function deleteStaleStagedSkillFiles(
-  target: S3ReadTarget,
-  destinationPrefix: string,
-  sourcePathSet: Set<string>,
-): Promise<void> {
-  const stagedObjects = await listS3Prefix(
-    target.bucket,
-    destinationPrefix,
-    target.access,
-  );
-  await Promise.all(
-    stagedObjects.map(async (object) => {
-      if (object.key.endsWith("/")) {
-        return;
-      }
-      const relativePath = normalizeBundlePath(
-        object.key.slice(destinationPrefix.length),
-      );
-      if (sourcePathSet.has(relativePath)) {
-        return;
-      }
-      await deleteS3Object(target.bucket, object.key, target.access);
-    }),
-  );
-}
-
 function formatLoadedSkillPrompt(
   loaded: Awaited<ReturnType<typeof loadSkillContent>>,
   staged?: SkillBundleSandboxStage | null,
@@ -388,86 +353,59 @@ function skillReadLimit(): <T>(call: () => Promise<T>) => Promise<T> {
   };
 }
 
-// Staged where the workspace's own files live, so the sandbox mount sees them.
+// Staged on the workspace's disk, so its sandbox mount sees them. The skills bucket holds
+// the source of truth. New files land before stale ones go, so a run reading the skill
+// meanwhile never finds it missing.
 async function stageSkillBundleForSandbox(
   skillPath: string,
   workspace: ResolvedWorkspace,
-): Promise<SkillBundleSandboxStage | null> {
-  if (workspace.config.storage.provider === "disk") return null;
-
+): Promise<SkillBundleSandboxStage> {
   const parsed = parseSkillPath(skillPath);
   if (!parsed) {
     throw new Error(`Invalid skill path: ${skillPath}`);
   }
-
-  const target = await resolveS3ReadTarget(
-    workspaceReadContext(workspace.config.storage, workspace.namespace),
-  );
   const sourceFiles = await listSkillSourceFiles(skillPath);
-  const sourcePathSet = new Set(sourceFiles.map((file) => file.path));
-  const prefixes = [SKILL_CANONICAL_DIR, ...SKILL_MIRROR_DIRS].map(
-    (dir) => `${target.prefix}${dir}/${parsed.skillName}/`,
-  );
-
-  await Promise.all(
-    prefixes.map((prefix) =>
-      stageSkillFiles(target, prefix, sourceFiles, sourcePathSet),
+  const files = await Promise.all(
+    sourceFiles.map(
+      async (file): Promise<{ path: string; bytes: Uint8Array }> => ({
+        path: file.path,
+        bytes: await readS3Bytes(
+          skillsBucketName(),
+          file.key,
+          undefined,
+          MAX_SKILL_FILE_BYTES,
+        ),
+      }),
     ),
   );
+  const disk = await workspaceDisk(
+    workspace.config.storage,
+    workspace.namespace,
+  );
+  for (const dir of [SKILL_CANONICAL_DIR, ...SKILL_MIRROR_DIRS]) {
+    const folder = `${dir}/${parsed.skillName}`;
+    const paths = files.map((file): string => `${folder}/${file.path}`);
+    const wanted = (path: string): boolean =>
+      paths.some((file) => file === path || file.startsWith(`${path}/`));
+    const staged = await disk.list(folder);
+    // A file where a folder goes now, or the other way round, has to go first.
+    for (const entry of staged)
+      if (wanted(entry.path) && entry.isFolder === paths.includes(entry.path))
+        await disk.remove(entry.path);
+    await Promise.all(
+      files.map((file): Promise<void> =>
+        disk.write(`${folder}/${file.path}`, file.bytes, {
+          mode: isExecutableSkillPath(file.path) ? "executable" : "file",
+        }),
+      ),
+    );
+    for (const entry of staged)
+      if (!wanted(entry.path)) await disk.remove(entry.path);
+  }
 
   return {
     stagedPath: canonicalStagedPath(parsed.skillName),
     mirrorPaths: mirrorStagedPaths(parsed.skillName),
     files: sourceFiles.map((file) => file.path).sort(compareSkillBundlePath),
   };
-}
-
-async function stageSkillFiles(
-  target: S3ReadTarget,
-  destinationPrefix: string,
-  sourceFiles: SkillSourceFile[],
-  sourcePathSet: Set<string>,
-): Promise<void> {
-  await ensureS3DirectoryMarkers(
-    target.bucket,
-    destinationPrefix,
-    target.access,
-  );
-  await deleteStaleStagedSkillFiles(target, destinationPrefix, sourcePathSet);
-  await Promise.all(
-    sourceFiles.map(async (file) => {
-      const destinationKey = `${destinationPrefix}${file.path}`;
-      const options = {
-        contentType: contentTypeForSkillPath(file.path),
-        executable: isExecutableSkillPath(file.path),
-      };
-      await ensureS3DirectoryMarkers(
-        target.bucket,
-        destinationKey,
-        target.access,
-      );
-      // A bucket reached with its own credentials cannot read the skills bucket to copy.
-      if (!target.access) {
-        await copyS3Object(
-          skillsBucketName(),
-          file.key,
-          target.bucket,
-          destinationKey,
-          options,
-        );
-
-        return;
-      }
-      const bytes = await readS3Bytes(
-        skillsBucketName(),
-        file.key,
-        undefined,
-        MAX_SKILL_FILE_BYTES,
-      );
-      await writeS3Object(target.bucket, destinationKey, bytes, {
-        ...options,
-        access: target.access,
-      });
-    }),
-  );
 }

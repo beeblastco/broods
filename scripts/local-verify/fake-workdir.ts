@@ -1,0 +1,116 @@
+// The workdir host core's WORKDIR_URL points at on the local stack, served by the case that needs
+// it: every command it gets runs for real, on this machine.
+
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { sandboxByeolEnv, unmountWorkspace } from "./harness.ts";
+
+export interface FakeWorkdir {
+  /** Each sandbox by id. A deleted one stays. */
+  sandboxes: Map<string, { dir: string; state: string }>;
+  /** Every command and how it ended, in order. */
+  ran: { cmd: string; exit_code: number; stdout: string; stderr: string }[];
+  /** The folder sandboxes keep their workspaces under. */
+  root: string;
+  /** Set while the image of every sandbox has no byeol. */
+  withoutByeol: boolean;
+  stop: () => void;
+}
+
+export function startFakeWorkdir(
+  port: number,
+  byeolBin: string,
+  mounts: () => string[],
+): FakeWorkdir {
+  const root = mkdtempSync(join(tmpdir(), "broods-workdir-"));
+  const fake: FakeWorkdir = {
+    sandboxes: new Map(),
+    ran: [],
+    root: root,
+    withoutByeol: false,
+    stop: (): void => {
+      void server.stop(true);
+      for (const mount of mounts().filter((path) => path.startsWith(root)))
+        unmountWorkspace(mount);
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: port,
+    idleTimeout: 0,
+    fetch: async (request: Request): Promise<Response> => {
+      const [, , , id = "", verb] = new URL(request.url).pathname.split("/");
+      if (!id) return Response.json(create(fake));
+      const sandbox = fake.sandboxes.get(id);
+      if (!sandbox) return refusal(404, "not_found");
+      if (verb === "exec" || verb === "snapshot") {
+        if (sandbox.state !== "running") return refusal(409, "not_running");
+        if (verb === "snapshot") return Response.json({ id: `snap-${id}` });
+        const body = (await request.json()) as ExecBody;
+        const result = await exec(
+          sandbox.dir,
+          fake.withoutByeol
+            ? { PATH: "/usr/bin:/bin" }
+            : sandboxByeolEnv(byeolBin),
+          body,
+        );
+        fake.ran.push({ cmd: body.cmd, ...result });
+
+        return Response.json(result);
+      }
+      if (verb === "pause") sandbox.state = "stopped";
+      if (verb === "resume") sandbox.state = "running";
+      if (request.method === "DELETE") sandbox.state = "deleted";
+
+      return Response.json({ id: id, state: sandbox.state });
+    },
+  });
+
+  return fake;
+}
+
+interface ExecBody {
+  cmd: string;
+  env?: Record<string, string>;
+}
+
+function create(fake: FakeWorkdir): {
+  id: string;
+  state: string;
+} {
+  const id = `sbx-${crypto.randomUUID().slice(0, 8)}`;
+  const dir = join(fake.root, id);
+  mkdirSync(dir);
+  fake.sandboxes.set(id, { dir: dir, state: "running" });
+
+  return { id: id, state: "running" };
+}
+
+async function exec(
+  dir: string,
+  machineEnv: Record<string, string>,
+  { cmd, env }: ExecBody,
+): Promise<{ exit_code: number; stdout: string; stderr: string }> {
+  const child = Bun.spawn(["bash", "-c", cmd], {
+    cwd: dir,
+    env: { ...env, HOME: dir, ...machineEnv },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+
+  return { exit_code: await child.exited, stdout: stdout, stderr: stderr };
+}
+
+function refusal(status: number, code: string): Response {
+  return Response.json(
+    { error: { code: code, message: code } },
+    { status: status },
+  );
+}

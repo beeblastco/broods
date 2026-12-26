@@ -2,6 +2,7 @@ import type { GenericValidator } from "convex/values";
 import { validate, ValidationError } from "convex-helpers/validators";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { endMachineMounts } from "../sandbox/machineMounts";
 import { assertSnapshotInScope } from "../sandbox/snapshots";
 import { accountCipherForWrite } from "./accountKeys";
 import { normalizePolicyDocument } from "./policyRules";
@@ -28,7 +29,6 @@ import {
   assertEnvRefsResolved,
   assertNoAccountScopedResourceConflict,
   assertSupportedWorkspaceSandboxMounts,
-  assertSupportedWorkspaceStorage,
   authIdForAccount,
   decryptSandboxConfig,
   placeholderIds,
@@ -58,9 +58,13 @@ import {
   normalizeSandboxConfig,
 } from "./sandboxRules";
 import {
+  assertWorkspaceStoreUnchanged,
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
+  isKeyOfNamespace,
+  isRetiredDisk,
 } from "./workspaceRules";
+import { RETIRED_DISK_FILES } from "./sandboxProviders";
 import { ClientError } from "./clientError";
 
 export type ReservationHolder =
@@ -107,6 +111,7 @@ export async function deleteSandboxResource(
     );
   }
   if (await hasReservation(ctx, sandbox._id)) return true;
+  await endMachineMounts(ctx, sandbox._id);
   await ctx.db.delete(sandbox._id);
 
   return false;
@@ -126,6 +131,8 @@ export async function deleteWorkspaceResource(
       "conflict",
     );
   }
+  if (isRetiredDisk(workspace.config))
+    throw new ClientError(RETIRED_DISK_FILES, "conflict");
   await ctx.db.delete(workspace._id);
 }
 
@@ -214,6 +221,7 @@ export async function pruneSandboxResources(
     if (await hasReservation(ctx, sandbox._id)) {
       kept.push(sandbox.name);
     } else {
+      await endMachineMounts(ctx, sandbox._id);
       await ctx.db.delete(sandbox._id);
     }
   }
@@ -246,10 +254,7 @@ export function reservedBy(
     return instance.sandboxConfigId === holder.sandboxConfigId;
   }
 
-  return (
-    instance.reservationKey === holder.namespace ||
-    instance.reservationKey.startsWith(`${holder.namespace}/`)
-  );
+  return isKeyOfNamespace(instance.reservationKey, holder.namespace);
 }
 
 export async function sandboxConfigByName(
@@ -300,7 +305,6 @@ export function assertManifestResources(
   for (const resource of resources) {
     resourceName(resource.name);
     if (resource.kind === "workspace") {
-      assertSupportedWorkspaceStorage(resource);
       normalizeWorkspaceConfig(rewriteEnvRefs(resource.config, new Set()));
     } else if (resource.kind === "policy") {
       normalizePolicyDocument(resource.config);
@@ -737,6 +741,7 @@ export async function syncWorkspaceResources(
   const existing = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .collect();
   const workspaceResources = resources.filter(
     (entry) => entry.kind === "workspace",
@@ -746,7 +751,6 @@ export async function syncWorkspaceResources(
   );
   const claimed = new Set<Id<"workspaceConfigs">>();
   for (const resource of workspaceResources) {
-    assertSupportedWorkspaceStorage(resource);
     // `env()` R2 keys stay `${NAME}` refs, resolved only when credentials are minted.
     const config = normalizeWorkspaceConfig(
       rewriteEnvRefs(resource.config, new Set()),
@@ -766,6 +770,7 @@ export async function syncWorkspaceResources(
             stableJson(renameComparableResource(resource.description, config)),
       );
     if (target) {
+      assertWorkspaceStoreUnchanged(target.config, config);
       claimed.add(target._id);
       await ctx.db.patch(target._id, {
         accountId: accountId,
@@ -842,11 +847,13 @@ export async function undeclaredWorkspaceConfigs(
   const existing = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .collect();
 
   return existing.filter(
     (workspace) =>
       workspace.managedBy === "cli" &&
+      !isRetiredDisk(workspace.config) &&
       !declared.has(workspace.name) &&
       prunes(pruneOnly, "workspace", workspace.name),
   );
@@ -862,6 +869,7 @@ export async function workspaceConfigByName(
     .withIndex("by_stageId_and_name", (q) =>
       q.eq("stageId", stageId).eq("name", name),
     )
+    .filter((q) => q.eq(q.field("deletedAt"), undefined))
     .unique();
 }
 

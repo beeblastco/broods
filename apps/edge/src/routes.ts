@@ -54,13 +54,24 @@ export const ROUTERS: readonly EdgeRouter[] = [
       },
     ],
   },
-  // Unauthenticated by design: the token in the path is the credential.
+  // A Worker sandbox's file calls, several per command and all from Cloudflare's shared egress
+  // addresses, hence no limit: the disk token core checks on each is the gate.
+  {
+    name: "byeol-files",
+    upstream: "core",
+    limit: "none",
+    rules: [{ path: "/v1/byeol/.*[^/]" }],
+  },
+  // Unauthenticated by design: the token in the path is the credential. Core streams the bytes.
   {
     name: "downloads",
-    upstream: "config",
+    upstream: "core",
     limit: "http",
     secretPath: true,
-    rules: [{ path: `/v1/downloads/${SEGMENT}`, methods: ["GET", "HEAD"] }],
+    rules: [
+      { path: `/v1/downloads/${SEGMENT}`, methods: ["GET", "HEAD"] },
+      { path: `/v1/uploads/${SEGMENT}`, methods: ["PUT"] },
+    ],
   },
   // Method-aware: a method miss falls through to core.
   {
@@ -81,7 +92,14 @@ export const ROUTERS: readonly EdgeRouter[] = [
       },
       { path: "/v1/env", methods: ["GET"] },
       { path: `/v1/env/${SEGMENT}`, methods: ["PUT", "DELETE"] },
-      { path: `/v1/workspaces/${SEGMENT}/download-links`, methods: ["POST"] },
+      {
+        path: `/v1/workspaces/${SEGMENT}/(?:download|upload)-links`,
+        methods: ["POST"],
+      },
+      {
+        path: `/v1/workspaces/${SEGMENT}/(?:undelete|relist)`,
+        methods: ["POST"],
+      },
       { path: "/v1/audit(?:/verify)?", methods: ["GET"] },
       { path: "/v1/usage", methods: ["GET"] },
       { path: "/v1/audit/sink", methods: ["GET", "PUT", "DELETE"] },
@@ -89,6 +107,9 @@ export const ROUTERS: readonly EdgeRouter[] = [
         path: `/v1/(?:skills|mcp|hooks|workspaces|sandboxes|machines|policies|roles|channels|crons)(?:/${SEGMENT})?`,
       },
       { path: `/v1/workspaces/${SEGMENT}/files` },
+      {
+        path: `/v1/workspaces/${SEGMENT}/checkpoints(?:/${SEGMENT}(?:/(?:changes|fork|restore))?)?`,
+      },
       { path: `/v1/crons/${SEGMENT}/runs` },
     ],
   },

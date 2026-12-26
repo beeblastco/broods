@@ -212,7 +212,7 @@ export async function handleSandboxConfigRoute(
       ctx,
       accountId,
       (instance) => instance.sandboxConfigId === existing._id,
-    ).catch(() => undefined);
+    );
     await ctx.runMutation(internal.sandbox.configs.remove, {
       accountId: accountId,
       sandboxId: sandboxId,

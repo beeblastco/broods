@@ -290,7 +290,7 @@ describe("workspace and channel rows", (): void => {
     updatedAt: UPDATED,
   };
 
-  test("only r2 and assumeRole storage learn their owner", async (): Promise<void> => {
+  test("every storage learns its owner", async (): Promise<void> => {
     const owner = { accountId: ACCOUNT, workspaceId: "ws_1" };
     answer("workspace/configs:list", [
       { ...workspace, config: undefined },
@@ -307,8 +307,8 @@ describe("workspace and channel rows", (): void => {
     ]);
     const records = await convexStorage.workspaceConfigs.list(ACCOUNT);
     expect(records.map((record): unknown => record.config)).toEqual([
-      { storage: { provider: "s3" } },
-      { storage: { provider: "s3" } },
+      { storage: { provider: "s3", owner: owner } },
+      { storage: { provider: "s3", owner: owner } },
       { storage: { provider: "s3", auth: { type: "r2" }, owner: owner } },
       {
         storage: { provider: "s3", auth: { type: "assumeRole" }, owner: owner },
@@ -318,7 +318,7 @@ describe("workspace and channel rows", (): void => {
     answer("runtimeLookups:workspaceConfigById", { ...workspace, config: {} });
     expect(
       (await convexStorage.workspaceConfigs.getById(ACCOUNT, "ws_1"))?.config,
-    ).toEqual({ storage: { provider: "s3" } });
+    ).toEqual({ storage: { provider: "s3", owner: owner } });
     answer("runtimeLookups:workspaceConfigById", null);
     expect(
       await convexStorage.workspaceConfigs.getById(ACCOUNT, "none"),

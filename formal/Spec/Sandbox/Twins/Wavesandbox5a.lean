@@ -66,12 +66,7 @@ private def loadWorkspace (accountId agentId scope : Json) (fallback : Option Js
     | _ => fallback
   let config := field record "config"
   let storage := field config "storage"
-  let ownBucket := truthy (field storage "bucket")
-  let onDisk := (field storage "provider").compress == (toJson "disk").compress
-  let _ ← Prog.effect "assertSandboxReachesWorkspace"
-    [name, effective.getD Twin.undefinedJson, toJson ownBucket, toJson onDisk]
-  let readMount :=
-    effective.isNone && chosen != .null && !ownBucket
+  let _ ← Prog.effect "assertSandboxReachesWorkspace" [name, effective.getD Twin.undefinedJson]
   let wsNamespace ← Prog.effect "workspaceNamespace" [accountId, workspaceId]
   let isolated ← Prog.effect "isolatedWorkspaceNamespace"
     [wsNamespace, field config "isolation", spread scope [("agentId", agentId)]]
@@ -81,13 +76,8 @@ private def loadWorkspace (accountId agentId scope : Json) (fallback : Option Js
     (if truthy description then [("description", description)] else []) ++
     (match effective with
       | some sandbox =>
-        [("sandbox",
-          if truthy storage && !onDisk then spread sandbox [("storage", storage)] else sandbox)]
-      | none => []) ++
-    (if readMount then
-      [("readMount", Json.mkObj
-        [("provider", toJson "lambda"), ("network", Json.mkObj [("mode", toJson "deny-all")])])]
-     else [])
+        [("sandbox", spread sandbox (if truthy storage then [("storage", storage)] else []))]
+      | none => [])
   return Json.mkObj entries
 
 private def jsonList (value : Json) : List Json :=

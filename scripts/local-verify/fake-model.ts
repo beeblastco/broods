@@ -10,6 +10,9 @@ const USAGE = { input_tokens: 100, output_tokens: 10 };
 // a status read's step save (`read`), or the answer of a child that saves no history.
 const HELD_RESULT = /async_tool_(resume|read|child)hold_[0-9a-f-]{36}/;
 const DELIVERED = "CRASHPAYLOAD-";
+/** A provider key with it gets this model on every stack, and no answer from a real one. */
+export const FAKE_MODEL_KEY = "fake-model";
+const ASKED = /ASK_TOOL:(\w+):([\w+/=]+)/;
 // `ASYNC_STATUS:<ms>:<id>` reads a result after <ms>; `SUBAGENT:<agentId>:<prompt>` delegates.
 const STATUS_READ = /ASYNC_STATUS:(\d+):(async_tool_[\w-]+)/;
 const SUBAGENT_RUN = /SUBAGENT:([\w-]+):(ASYNC_STATUS:\d+:async_tool_[\w-]+)/;
@@ -31,9 +34,8 @@ export interface MessagesRequest {
 
 const realFetch = globalThis.fetch;
 
-// A workspace on a reserved sandbox (`crash`'s readers) reads its memory file at turn start:
-// this S3 has none, so such a turn runs with no AWS. Only as the stack's preload: an importer
-// would keep the listener open.
+// Core's S3 reads (skills, attachments) find nothing here, so a perf turn runs with no AWS.
+// Only as the stack's preload: an importer would keep the listener open.
 if (TRACE_PATH) {
   const emptyS3 = Bun.serve({
     port: 0,
@@ -57,7 +59,11 @@ globalThis.fetch = Object.assign(
   ): Promise<Response> => {
     const url = input instanceof Request ? input.url : input.toString();
     const body = typeof init?.body === "string" ? init.body : "";
-    if (new URL(url).hostname === "api.anthropic.com") {
+    if (
+      new URL(url).hostname === "api.anthropic.com" &&
+      (TRACE_PATH ||
+        new Headers(init?.headers).get("x-api-key") === FAKE_MODEL_KEY)
+    ) {
       const request = JSON.parse(body) as MessagesRequest;
       const last = lastContent(request);
       if (toolCall(last, toolNames(request))?.name === "async_status") {
@@ -101,6 +107,11 @@ function holds(fn: string, body: string): boolean {
 
 function event(type: string, fields: Record<string, unknown>): string {
   return `event: ${type}\ndata: ${JSON.stringify({ type: type, ...fields })}\n\n`;
+}
+
+/** A prompt that has the model call `tool` with `input`, once. */
+export function fakeModelAsks(tool: string, input: unknown): string {
+  return `ASK_TOOL:${tool}:${btoa(JSON.stringify(input))}`;
 }
 
 export function fakeModel(request: MessagesRequest): Response {
@@ -182,6 +193,10 @@ function toolCall(
 ): { name: string; input: unknown } | undefined {
   if (last.includes('"tool_result"') || last.includes(DELIVERED))
     return undefined;
+  const asked = ASKED.exec(last);
+  if (asked) {
+    return { name: asked[1]!, input: JSON.parse(atob(asked[2]!)) as unknown };
+  }
   const delegate = SUBAGENT_RUN.exec(last);
   if (tools.has("run_subagent") && delegate) {
     return {

@@ -1,13 +1,15 @@
 // Node runtime only: import from "use node" actions. A bootstrap user's static key assumes
 // ConvexAwsRole (CONVEX_AWS_ROLE_ARN, from apps/core/sst.config.ts) for scoped credentials.
+// With no role, platform buckets take the static key on AWS_ENDPOINT_URL_S3, such as MinIO.
 
 import { STSClient, AssumeRoleCommand } from "@aws-sdk/client-sts";
 import { S3Client } from "@aws-sdk/client-s3";
+import { staticPlatformKeys, type ByeolS3Keys } from "./byeol";
 
 interface AssumedCredentials {
   accessKeyId: string;
   secretAccessKey: string;
-  sessionToken: string;
+  sessionToken?: string;
 }
 
 interface AwsAccess {
@@ -23,7 +25,7 @@ export interface S3Access {
   credentials: {
     accessKeyId: string;
     secretAccessKey: string;
-    sessionToken: string;
+    sessionToken?: string;
   };
   region?: string;
   endpoint?: string;
@@ -32,13 +34,13 @@ export interface S3Access {
 let cached: { credentials: AssumedCredentials; expiresAt: number } | null =
   null;
 
-// A port of core's assumeScopedMountCredentials: never broader than the tenant's mount.
+// A port of core's assumeScopedMountCredentials: never broader than the tenant's own prefix.
 export async function assumeScopedS3Credentials(params: {
   roleArn: string;
   bucket: string;
   prefix: string;
   externalId: string;
-}): Promise<S3Access["credentials"]> {
+}): Promise<S3Access["credentials"] & { expiresAt?: Date }> {
   const access = awsAccess();
   const objectResource = `arn:aws:s3:::${params.bucket}/${params.prefix}*`;
   const statements = [
@@ -87,17 +89,72 @@ export async function assumeScopedS3Credentials(params: {
     accessKeyId: credentials.AccessKeyId,
     secretAccessKey: credentials.SecretAccessKey,
     sessionToken: credentials.SessionToken,
+    ...(credentials.Expiration ? { expiresAt: credentials.Expiration } : {}),
+  };
+}
+
+/** Keys that read and delete one prefix of the platform bucket, for Byeol's cutover import. */
+export async function platformBucketKeys(prefix: string): Promise<ByeolS3Keys> {
+  const fixed = staticPlatformKeys();
+  if (fixed) return fixed;
+  const access = awsAccess();
+  const bucket = process.env.LEGACY_WORKSPACE_BUCKET;
+  const result = await new STSClient({
+    region: access.region,
+    credentials: {
+      accessKeyId: access.accessKeyId,
+      secretAccessKey: access.secretAccessKey,
+    },
+  }).send(
+    new AssumeRoleCommand({
+      RoleArn: access.roleArn,
+      RoleSessionName: "broods-convex-import",
+      ExternalId: access.externalId,
+      DurationSeconds: 3600,
+      Policy: JSON.stringify({
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Effect: "Allow",
+            Action: ["s3:GetObject", "s3:DeleteObject"],
+            Resource: [`arn:aws:s3:::${bucket}/${prefix}*`],
+          },
+          {
+            Effect: "Allow",
+            Action: ["s3:ListBucket"],
+            Resource: [`arn:aws:s3:::${bucket}`],
+            Condition: { StringLike: { "s3:prefix": [`${prefix}*`] } },
+          },
+        ],
+      }),
+    }),
+  );
+  const credentials = result.Credentials;
+  if (
+    !credentials?.AccessKeyId ||
+    !credentials.SecretAccessKey ||
+    !credentials.SessionToken
+  )
+    throw new Error("AssumeRole returned no credentials");
+
+  return {
+    accessKeyId: credentials.AccessKeyId,
+    secretAccessKey: credentials.SecretAccessKey,
+    sessionToken: credentials.SessionToken,
+    ...(credentials.Expiration ? { expiresAt: credentials.Expiration } : {}),
   };
 }
 
 export async function s3Client(access?: S3Access): Promise<S3Client> {
+  const endpoint = access
+    ? access.endpoint
+    : process.env.AWS_ENDPOINT_URL_S3 || undefined;
+
   return new S3Client({
-    region: access?.region ?? awsAccess().region,
-    credentials: access ? access.credentials : await assumeCredentials(),
+    region: access?.region ?? platformRegion(),
+    credentials: access ? access.credentials : await platformCredentials(),
     // A non-AWS S3 endpoint rarely resolves virtual-hosted bucket subdomains.
-    ...(access?.endpoint
-      ? { endpoint: access.endpoint, forcePathStyle: true }
-      : {}),
+    ...(endpoint ? { endpoint: endpoint, forcePathStyle: true } : {}),
   });
 }
 
@@ -164,4 +221,20 @@ function awsAccess(): AwsAccess {
     accessKeyId: accessKeyId,
     secretAccessKey: secretAccessKey,
   };
+}
+
+async function platformCredentials(): Promise<AssumedCredentials> {
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  if (!process.env.CONVEX_AWS_ROLE_ARN && accessKeyId && secretAccessKey) {
+    return { accessKeyId: accessKeyId, secretAccessKey: secretAccessKey };
+  }
+
+  return await assumeCredentials();
+}
+
+function platformRegion(): string {
+  return process.env.CONVEX_AWS_ROLE_ARN
+    ? awsAccess().region
+    : (process.env.AWS_REGION ?? "us-east-1");
 }

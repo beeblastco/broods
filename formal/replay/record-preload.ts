@@ -189,6 +189,7 @@ const bodies = new WeakMap<Response | Request, string>();
 const constructedAs = new WeakMap<object, string>();
 const running = new Map<string, Set<Frame>>();
 const privateReaders = new WeakMap<object, (value: object) => object>();
+const portFrames = new WeakSet<Frame>();
 let budget = 0;
 let textLeft = 0;
 let handedNow: WeakSet<object> | undefined;
@@ -208,7 +209,11 @@ if (CORPUS && SOURCES) {
   Object.assign(globalThis, {
     __specWrap: wrap,
     __specFrame: claimFrame,
-    __specInherit: (): Frame | undefined => frames.getStore(),
+    __specInherit: (): Frame | undefined => {
+      const frame = frames.getStore();
+
+      return frame && portFrames.has(frame) ? undefined : frame;
+    },
     __specLate: traceLate,
     __specCall: inCurrent(traceCall),
     __specMethod: inCurrent(traceMethod),
@@ -361,6 +366,17 @@ function newFrame(source: string): Frame {
     readers: undefined,
     openWindows: new Set(),
   };
+}
+
+// Stands for a port's run in the chain of frames: it records nothing and lends a private method no
+// frame, while a closure running inside still finds its maker's running trace through `caller`.
+function portFrame(): Frame {
+  const frame = newFrame("");
+  frame.claimed = true;
+  frame.caller = frames.getStore();
+  portFrames.add(frame);
+
+  return frame;
 }
 
 // Called first thing in an instrumented body: the frame belongs to that invocation, and closures
@@ -809,8 +825,14 @@ function record(
     effect.settle = frame.clock;
     frame.clock += 1;
   };
+  // A function the caller passed in is the caller's code: a private method it runs inherits no
+  // frame of this function, so its effects never land in this trace.
+  const port =
+    TRACES !== "" &&
+    typeof callee === "function" &&
+    frame.args.includes(callee);
   try {
-    result = invoke();
+    result = port ? frames.run(portFrame(), invoke) : invoke();
   } catch (error) {
     settle({ threw: encodeText(error), sync: true });
     throw error;

@@ -123,20 +123,17 @@ def sandboxConfigFromConvex (call : Json) : Prog Json := do
     [("name", field d "name")] ++ whenTruthy d "description" "description" ++
     [("config", config), ("createdAt", iso d "createdAt"), ("updatedAt", iso d "updatedAt")])
 
-/-- `workspaceConfigFromConvex`: r2 and assumeRole storage learn the owning account and workspace. -/
+/-- `workspaceConfigFromConvex`: its storage learns the owning account and workspace. -/
 def workspaceConfigFromConvex (call : Json) : Prog Json := do
   let d := doc call
   if !truthy d then return Json.null
   let managed := Json.mkObj [("provider", toJson "s3")]
   let config := orElse (field d "config") (Json.mkObj [("storage", managed)])
   let storage := orElse (field config "storage") managed
-  let authType := text (field (field storage "auth") "type")
   let owner := Json.mkObj [("accountId", field d "accountId"), ("workspaceId", field d "_id")]
+  let kept := (Access.Js.entries storage).filter (·.1 != "owner")
   let others := (Access.Js.entries config).filter (·.1 != "storage")
-  let settled := Json.mkObj (others ++ [("storage",
-    if authType == "r2" || authType == "assumeRole" then
-      Json.mkObj ((Access.Js.entries storage).filter (·.1 != "owner") ++ [("owner", owner)])
-    else storage)])
+  let settled := Json.mkObj (others ++ [("storage", Json.mkObj (kept ++ [("owner", owner)]))])
   return Json.mkObj (
     [("accountId", field d "accountId"), ("workspaceId", field d "_id"), ("name", field d "name")] ++
     whenTruthy d "description" "description" ++

@@ -420,19 +420,34 @@ broods runs [--limit <n>] [--agent <id|name>] [--status <status>] [--json]
 
 ## workspace
 
-Creates, reads and deletes workspaces and their files. `<workspace>` is its id or its name. See [Workspaces](../guides/workspaces.md).
+Creates, reads and deletes workspaces and their files, and lists, compares, restores and deletes checkpoints. `<workspace>` is its id or its name. See [Workspaces](../guides/workspaces.md).
 
 ```bash
 broods workspace list
 broods workspace get <workspace>
 broods workspace create <name> [--description <text>]
-broods workspace delete <workspace> [--yes]
+broods workspace delete <workspace> [--purge] [--yes]
+broods workspace trash
+broods workspace undelete <workspace-id>
+broods workspace relist <workspace>
 broods workspace ls <workspace> [prefix]
 broods workspace put <workspace> <path> [file]
+broods workspace append <workspace> <path> [file]
 broods workspace cat <workspace> <path>
-broods workspace link <workspace> <path> [--expires <n>d|<n>h]
+broods workspace link <workspace> <path> [--expires <n>d|<n>h] [--inline]
+broods workspace upload-link <workspace> <path> [--expires <n>d|<n>h]
 broods workspace mv <workspace> <path> <new-path>
-broods workspace rm <workspace> <path>
+broods workspace rm <workspace> <path>...
+broods workspace mount <workspace> <dir> [--read-only] [--expires <n>h] [--byeol <path>]
+broods workspace token create <workspace> [--name <name>] [--read-only] [--expires <n>h]
+broods workspace token list <workspace>
+broods workspace token revoke <workspace> <token-id>
+broods workspace checkpoint list <workspace> [--folder <path>] [--json]
+broods workspace checkpoint create <workspace> [name] [--folder <path>] [--json]
+broods workspace checkpoint changes <workspace> <name> [--folder <path>] [--to <name>] [--json]
+broods workspace checkpoint restore <workspace> <name> [--folder <path>] [--yes] [--json]
+broods workspace checkpoint delete <workspace> <name> [--folder <path>] [--yes] [--json]
+broods workspace fork <workspace> <checkpoint> [name] [--json]
 ```
 
 ```bash
@@ -442,16 +457,23 @@ broods workspace cat notes docs/hello.txt
 curl "$(broods workspace link notes docs/hello.txt --output text)"
 ```
 
-| Verb     | What it does                                                                                                                               |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `delete` | Deletes the workspace and its files                                                                                                        |
-| `put`    | Uploads a local file, or stdin when the file is `-` or left out. A path ending in `/` keeps the local file's name; stdin needs a full path |
-| `cat`    | Writes the file's bytes to stdout                                                                                                          |
-| `link`   | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days         |
-| `ls`     | Lists files and folders with their size, optionally only those under `prefix`                                                              |
+| Verb          | What it does                                                                                                                                                                                                     |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `delete`      | Deletes the workspace. Its files stay in the trash for 7 days, and `undelete <workspace-id>` brings the workspace back; `trash` lists them. `--purge` deletes them now, and takes the id of one in the trash too |
+| `relist`      | Lists a workspace's own bucket now instead of at its next 5-minute listing, and prints its status with the names that stay on one side                                                                           |
+| `put`         | Writes a local file, or stdin when the file is `-` or left out, up to 64 MiB. A path ending in `/` keeps the local file's name; stdin needs a full path                                                          |
+| `append`      | Appends a local file or stdin to the end, creating the file                                                                                                                                                      |
+| `cat`         | Writes the file's bytes to stdout                                                                                                                                                                                |
+| `link`        | Prints a download link anyone holding it can use, without a login. It lives a day unless `--expires` says otherwise, up to 30 days. `--inline` has the browser show the file                                     |
+| `upload-link` | Prints a link anyone holding it can `PUT` the file's bytes to                                                                                                                                                    |
+| `rm`          | Deletes each path given and says which were missing                                                                                                                                                              |
+| `ls`          | Lists files and folders with their size, optionally only those under `prefix`                                                                                                                                    |
 
-- `delete` asks first; without a terminal it needs `--yes`.
-- `put` uploads files up to 512 KiB. `cat` and `link` have no size limit of their own.
+- `create` also takes a name that is in use. From then on the other verbs refuse that name and list the ids to pick from.
+- `delete`, checkpoint `restore` and checkpoint `delete` ask first; without a terminal they need `--yes`.
+- `mount` runs until Ctrl-C: it waits for `byeol` to send what the mount still holds, then removes the token file, and the folder if it made it, and revokes the token. A `<dir>` with files in it is refused.
+- `put` and `append` take up to 64 MiB a call; `cat` and `link` serve any size.
+- Without a name, checkpoint `create` names the checkpoint `checkpoint-<UTC time>`. `--folder agent/fs-…` works on the checkpoints of an isolated agent's or user's folder instead of the shared files'. `changes` marks a renamed path `R <old> -> <new>`. `fork` makes a new workspace in the same project and stage with the same config whose files start as the checkpoint holds them, named `<workspace>-<checkpoint>` unless you name it. A workspace in your own bucket has no checkpoints. See [Checkpoints](../guides/workspaces.md#checkpoints).
 
 ## sandbox
 
@@ -660,7 +682,7 @@ Serves the account config plane to a coding agent over MCP on stdio. Start it fr
 claude mcp add broods -- broods mcp
 ```
 
-Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. The others are `list-machines`, `set-machine-agents`, `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
+Tools are few on purpose, since each one costs the agent context on every session. `list-resources`, `get-resource`, `create-resource`, `update-resource` and `delete-resource` take a `resource`: `agent`, `cron`, `sandbox`, `workspace`, `policy`, `role`, `channel`, `skill` or `mcp`. A list returns only the fields that pick a record, and `get-resource` returns the rest. `sandbox-action` suspends, resumes, terminates, snapshots or opens a terminal on a reservation. `workspace-files` lists, reads, writes, appends, deletes and links a workspace's files. The others are `list-machines`, `set-machine-agents`, `list-cron-runs`, `upload-skill`, `list-env-vars`, `set-env-var`, `delete-env-var`, `get-account`, `update-account`, `rotate-secret` and `assume-role`. An `mcp` record takes `project` and `stage`, defaulted from `BROODS_PROJECT` and `BROODS_STAGE`.
 
 With a stored `broods login`, it also registers `list-orgs`, `create-org`, `select-org`, `list-projects`, `create-project`, `list-stages`, `list-deploys`, `create-stage` and `add-sandbox`. `create-project` makes the project with its Development stage. A name already in use returns that project. `create-stage` needs the project to exist. `add-sandbox` does what `broods sandbox add` does.
 

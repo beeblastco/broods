@@ -29,9 +29,6 @@ type Vector =
   | {
       kind: "provider";
       provider: Provider;
-      disk: boolean;
-      persistent: boolean;
-      optIn: boolean;
       holds: boolean;
       capabilities: boolean[];
     }
@@ -182,13 +179,9 @@ test.each(vectors)("Lean vector %# $kind", async (vector): Promise<void> => {
     else expect(toWorkspaceRelative(vector.path)).toBe(vector.expected);
     return;
   }
-  expect(
-    providers.sandboxHoldsWorkspace(vector.disk ? "disk" : "s3", {
-      provider: vector.provider,
-      persistent: vector.persistent,
-      options: { mountAwsS3Buckets: vector.optIn },
-    }),
-  ).toBe(vector.holds);
+  expect(providers.sandboxHoldsWorkspace({ provider: vector.provider })).toBe(
+    vector.holds,
+  );
   expect([
     providers.STATELESS_SANDBOX_PROVIDERS.has(vector.provider),
     providers.PLATFORM_WORKER_SANDBOX_PROVIDERS.has(vector.provider),
@@ -196,8 +189,7 @@ test.each(vectors)("Lean vector %# $kind", async (vector): Promise<void> => {
     providers.SHELL_ONLY_SANDBOX_PROVIDERS.has(vector.provider),
     providers.SUSPEND_SANDBOX_PROVIDERS.has(vector.provider),
     providers.LIVE_TERMINAL_SANDBOX_PROVIDERS.has(vector.provider),
-    providers.MOUNT_FLAG_SANDBOX_PROVIDERS.has(vector.provider),
-    providers.S3_MOUNT_SANDBOX_PROVIDERS.has(vector.provider),
+    providers.WORKSPACE_MOUNT_SANDBOX_PROVIDERS.has(vector.provider),
   ]).toEqual(vector.capabilities);
 });
 
@@ -269,17 +261,25 @@ test("job script checks count before marker creation", (): void => {
 test("grep checks a glob-derived search root like an explicit path", async (): Promise<void> => {
   const { default: grepTool } =
     await import("../../apps/core/src/harness/tools/grep.tool.ts");
-  const oldUrl = process.env.CLOUDFLARE_WORKER_URL;
-  const oldKey = process.env.CLOUDFLARE_WORKER_API_KEY;
-  process.env.CLOUDFLARE_WORKER_URL = "https://worker.test";
-  process.env.CLOUDFLARE_WORKER_API_KEY = "offline";
+  // A worker sandbox reaches its workspace through core, so its disk and token come from Byeol.
+  const offlineEnv: Record<string, string> = {
+    CLOUDFLARE_WORKER_URL: "https://worker.test",
+    CLOUDFLARE_WORKER_API_KEY: "offline",
+    PUBLIC_BASE_URL: "https://core.test",
+    BYEOL_URL: "https://byeol.test",
+    BYEOL_ADMIN_SECRET: "offline-admin-secret-0123456789abcdef",
+    BYEOL_TOKEN_SECRET: "offline-token-secret-0123456789abcdef",
+  };
+  const oldEnv = Object.fromEntries(
+    Object.keys(offlineEnv).map((name) => [name, process.env[name]]),
+  );
+  Object.assign(process.env, offlineEnv);
   const scripts: string[] = [];
   globalThis.fetch = (async (url, options): Promise<Response> => {
-    if (
-      !String(url as string | URL).startsWith(
-        "https://worker.test/v1/sandboxes/",
-      )
-    )
+    const target = String(url as string | URL);
+    if (target.startsWith("https://byeol.test/v1/disks/"))
+      return Response.json({});
+    if (!target.startsWith("https://worker.test/v1/sandboxes/"))
       throw new Error("unstubbed fetch");
     const payload = JSON.parse(options?.body as string) as { script: string };
     scripts.push(payload.script);
@@ -299,8 +299,8 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
           name: "own",
           workspaceId: "own",
           namespace: "own",
-          config: { storage: { provider: "disk" } },
-          sandbox: { provider: "worker" },
+          config: {},
+          sandbox: { provider: "worker", controlPlane: { accountId: "acct" } },
         },
       ],
     });
@@ -317,10 +317,10 @@ test("grep checks a glob-derived search root like an explicit path", async (): P
     globalThis.fetch = (() => {
       throw new Error("unstubbed network call");
     }) as typeof fetch;
-    if (oldUrl === undefined) delete process.env.CLOUDFLARE_WORKER_URL;
-    else process.env.CLOUDFLARE_WORKER_URL = oldUrl;
-    if (oldKey === undefined) delete process.env.CLOUDFLARE_WORKER_API_KEY;
-    else process.env.CLOUDFLARE_WORKER_API_KEY = oldKey;
+    for (const [name, value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 });
 
@@ -355,7 +355,14 @@ test("G401 cached externalId returns after concurrent provider deletion", async 
     await refreshing;
     await releasePlatformSandbox(
       "worker",
-      "account",
+      {
+        provider: "worker",
+        controlPlane: {
+          accountId: "account",
+          name: "worker",
+          specs: { vcpu: 1, memoryMb: 1, storageGb: 1 },
+        },
+      },
       { namespace: "key", expectedExternalId: "physical-old" },
       async (): Promise<void> => {
         deleted = true;
@@ -492,7 +499,7 @@ function replayBash(vector: Extract<Vector, { kind: "bash" }>): void {
           name: "w",
           workspaceId: "w",
           namespace: "w",
-          config: { storage: { provider: "disk" } },
+          config: {},
           sandbox: attachedSandbox(first ?? 0).sandbox,
         } as ResolvedWorkspace,
       ]

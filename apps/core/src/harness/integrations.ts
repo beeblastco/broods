@@ -77,6 +77,7 @@ import {
   type ChannelRecord,
 } from "../shared/domain/channel-record.ts";
 import { getHarnessPublicUrl, requireEnv } from "../shared/env.ts";
+import { toErrorMessage } from "../shared/errors.ts";
 import {
   createGoogleChatChannel,
   parseServiceAccountKey,
@@ -123,8 +124,11 @@ import {
   scopedDirectConversationKey,
   scopedDirectEventId,
 } from "../shared/runtime-keys.ts";
-import { deleteS3Prefix } from "../shared/s3.ts";
-import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
+import { deleteLegacyFiles } from "../shared/legacy-import.ts";
+import {
+  accountReservationKeys,
+  releaseReservedSandboxes,
+} from "../shared/sandbox-cleanup.ts";
 import { createMessengerChannel } from "../shared/messenger-channel.ts";
 import { createSlackChannel } from "../shared/slack-channel.ts";
 import type { AgentDeploymentScope } from "../shared/storage.ts";
@@ -164,10 +168,7 @@ import {
   type PublicDeploymentIngress,
 } from "./ingress.ts";
 import { toLifecycleValue } from "./lifecycle.ts";
-import {
-  resolveS3ReadTarget,
-  workspaceReadContext,
-} from "./sandbox/s3-mount.ts";
+import { workspaceDisk } from "./sandbox/byeol-mount.ts";
 import { RUN_TOOLS } from "@broods/convex/model/cronRules";
 import {
   channelPolicyIdentity,
@@ -1788,6 +1789,14 @@ async function cleanupChannelPartitions(options: {
       ref.workspaceId,
     );
     if (record?.config.isolation !== "conversation") continue;
+    const provider: string | undefined = record.config.storage?.provider;
+    if (provider === "disk") {
+      logWarn("Channel cleanup left a retired disk workspace alone", {
+        accountId: options.accountId,
+        workspaceId: ref.workspaceId,
+      });
+      continue;
+    }
 
     const namespace = isolatedWorkspaceNamespace(
       workspaceNamespace(options.accountId, ref.workspaceId),
@@ -1806,16 +1815,30 @@ async function cleanupChannelPartitions(options: {
     );
     reservedSandboxesReleased += await releaseReservedSandboxes(
       options.accountId,
-      [namespace],
+      await accountReservationKeys(options.accountId, namespace),
     );
-    const target = await resolveS3ReadTarget(
-      workspaceReadContext(record.config.storage, namespace),
-    );
-    deleted += await deleteS3Prefix(
-      target.bucket,
-      target.prefix,
-      target.access,
-    );
+    if (!record.config.storage?.bucket)
+      try {
+        deleted += await deleteLegacyFiles(namespace);
+      } catch (error) {
+        logError(
+          "Channel cleanup released a conversation's sandboxes but kept its disk: its files from before Byeol are not all deleted",
+          {
+            accountId: options.accountId,
+            workspaceId: ref.workspaceId,
+            namespace: namespace,
+            error: toErrorMessage(error),
+          },
+        );
+        continue;
+      }
+    // A plain disk's files are objects in the customer's bucket: delete them, then the disk. A
+    // purge, as a conversation that opens again gets an empty disk and not one in the trash.
+    const disk = await workspaceDisk(record.config.storage, namespace);
+    if (record.config.storage?.bucket)
+      for (const entry of await disk.entries())
+        deleted += await disk.remove(entry.path);
+    await disk.destroy({ purge: true });
   }
 
   logInfo("Channel workspace scoped cleanup completed", {

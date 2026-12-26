@@ -19,6 +19,7 @@ import {
   subagentTaskValidator,
 } from "./schema";
 import { principalLinkValidator } from "./model/principal";
+import { SANDBOX_PROVIDERS } from "./model/sandboxProviders";
 import {
   accountIdFromKey,
   requireActiveAccount,
@@ -92,10 +93,15 @@ const sandboxReservationSummary = v.object({
   ...reservedSandboxValidator.fields,
   accountId: v.id("accounts"),
   ttlSeconds: v.optional(v.number()),
+  mountRoot: v.optional(v.string()),
+  mountSub: v.optional(v.string()),
+  unsavedSince: v.optional(v.number()),
 });
 
 const sandboxReleaseTarget = v.object({
   externalId: v.union(v.string(), v.null()),
+  mountRoot: v.optional(v.string()),
+  mountSub: v.optional(v.string()),
   instance: v.union(
     v.object({
       ownCredentials: v.boolean(),
@@ -398,6 +404,7 @@ export const getHarnessSession = internalQuery({
       resumeState: v.optional(v.any()),
       checkpointId: v.optional(v.id("_storage")),
       reservationKey: v.optional(v.string()),
+      machine: v.optional(v.string()),
     }),
     v.null(),
   ),
@@ -423,6 +430,7 @@ export const getHarnessSession = internalQuery({
       resumeState: row.resumeState,
       checkpointId: row.checkpointId,
       reservationKey: row.reservationKey,
+      machine: row.machine,
     };
   },
 });
@@ -999,8 +1007,13 @@ export const getSandboxReleaseTarget = internalQuery({
           row.accountId === args.accountId && row.provider === args.provider,
       );
 
+    const reserved =
+      reservation?.externalId === externalId ? reservation : undefined;
+
     return {
       externalId: externalId,
+      mountRoot: reserved?.mountRoot,
+      mountSub: reserved?.mountSub,
       instance: instance
         ? {
             ownCredentials: instance.ownCredentials === true,
@@ -1016,6 +1029,8 @@ export const getSandboxReservationRecord = internalQuery({
   returns: v.union(
     v.object({
       externalId: v.string(),
+      mountRoot: v.optional(v.string()),
+      mountSub: v.optional(v.string()),
       claimedAt: v.number(),
       expiresAt: v.number(),
     }),
@@ -1026,6 +1041,8 @@ export const getSandboxReservationRecord = internalQuery({
     args,
   ): Promise<{
     externalId: string;
+    mountRoot?: string;
+    mountSub?: string;
     claimedAt: number;
     expiresAt: number;
   } | null> => {
@@ -1041,6 +1058,8 @@ export const getSandboxReservationRecord = internalQuery({
 
     return {
       externalId: reservation.externalId,
+      mountRoot: reservation.mountRoot,
+      mountSub: reservation.mountSub,
       // A reconnect only patches the row and a replacement re-inserts it: this is machine age.
       claimedAt: reservation._creationTime,
       expiresAt: reservation.expiresAt,
@@ -1067,6 +1086,9 @@ export const listExpiredSandboxReservations = internalQuery({
       reservationKey: row.reservationKey,
       externalId: row.externalId,
       ttlSeconds: row.ttlSeconds,
+      mountRoot: row.mountRoot,
+      mountSub: row.mountSub,
+      unsavedSince: row.unsavedSince,
     }));
   },
 });
@@ -1152,6 +1174,40 @@ export const listAccountSandboxReservations = internalQuery({
   },
 });
 
+// The keys of one workspace folder: its own, from before a key named the sandbox config, and
+// `<namespace>@<sandboxConfigId>`. Read by range, as a closed conversation asks on every close.
+export const listFolderReservationKeys = internalQuery({
+  args: { accountId: v.id("accounts"), namespace: v.string() },
+  returns: v.array(v.string()),
+  handler: async (ctx, args): Promise<string[]> => {
+    const keys = new Set<string>();
+    for (const provider of SANDBOX_PROVIDERS) {
+      const rows = [
+        ...(await ctx.db
+          .query("sandboxReservations")
+          .withIndex("by_provider_and_reservationKey", (q) =>
+            q.eq("provider", provider).eq("reservationKey", args.namespace),
+          )
+          .collect()),
+        ...(await ctx.db
+          .query("sandboxReservations")
+          .withIndex("by_provider_and_reservationKey", (q) =>
+            q
+              .eq("provider", provider)
+              .gte("reservationKey", `${args.namespace}@`)
+              // "A" is the character after "@".
+              .lt("reservationKey", `${args.namespace}A`),
+          )
+          .collect()),
+      ];
+      for (const row of rows)
+        if (row.accountId === args.accountId) keys.add(row.reservationKey);
+    }
+
+    return [...keys];
+  },
+});
+
 // Paged since deferred reservations keep their age and can fill any prefix; the idle cut is
 // per row so one pass's cursor fits the next. Ephemeral rows are skipped: no reservation
 // names them and the hourly accrual deletes them.
@@ -1215,6 +1271,9 @@ export const claimSandboxReservation = internalMutation({
     externalId: v.string(),
     accountId: v.id("accounts"),
     ttlSeconds: v.optional(v.number()),
+    mountRoot: v.optional(v.string()),
+    mountSub: v.optional(v.string()),
+    unsavedSince: v.optional(v.number()),
   },
   returns: v.boolean(),
   handler: async (ctx, args): Promise<boolean> => {
@@ -1236,11 +1295,44 @@ export const claimSandboxReservation = internalMutation({
       provider: args.provider,
       reservationKey: args.reservationKey,
       externalId: args.externalId,
-      expiresAt: reservationExpiresAt(args.ttlSeconds),
+      expiresAt: reservationExpiresAt(args.ttlSeconds, args.unsavedSince),
       ttlSeconds: args.ttlSeconds,
+      mountRoot: args.mountRoot,
+      mountSub: args.mountSub,
+      unsavedSince: args.unsavedSince,
     });
 
     return true;
+  },
+});
+
+// A release kept the machine for its unsaved writes: the next sweep tries again. Answers when
+// that first happened; a run that uses the machine since clears it.
+export const markSandboxUnsaved = internalMutation({
+  args: {
+    provider: sandboxProviderValidator,
+    reservationKey: v.string(),
+    externalId: v.string(),
+  },
+  returns: v.number(),
+  handler: async (ctx, args): Promise<number> => {
+    const now = Date.now();
+    const row = await ctx.db
+      .query("sandboxReservations")
+      .withIndex("by_provider_and_reservationKey", (q) =>
+        q
+          .eq("provider", args.provider)
+          .eq("reservationKey", args.reservationKey),
+      )
+      .unique();
+    if (row?.externalId !== args.externalId) return now;
+    const since = row.unsavedSince ?? now;
+    await ctx.db.patch(row._id, {
+      expiresAt: reservationExpiresAt(row.ttlSeconds, since),
+      unsavedSince: since,
+    });
+
+    return since;
   },
 });
 
@@ -1251,6 +1343,7 @@ export const saveSandboxReservation = internalMutation({
     externalId: v.string(),
     accountId: v.id("accounts"),
     ttlSeconds: v.optional(v.number()),
+    mountRoot: v.optional(v.string()),
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
@@ -1272,6 +1365,8 @@ export const saveSandboxReservation = internalMutation({
     }
     await ctx.db.patch(row._id, {
       expiresAt: reservationExpiresAt(args.ttlSeconds ?? row.ttlSeconds),
+      unsavedSince: undefined,
+      mountRoot: row.mountRoot ?? args.mountRoot,
     });
 
     return null;
@@ -1304,7 +1399,7 @@ export const deferSandboxReservations = internalMutation({
         .unique();
       if (!row || row.accountId !== args.accountId) continue;
       await ctx.db.patch(row._id, {
-        expiresAt: reservationExpiresAt(row.ttlSeconds),
+        expiresAt: reservationExpiresAt(row.ttlSeconds, row.unsavedSince),
       });
       deferred += 1;
     }
@@ -1650,7 +1745,12 @@ function hideCompletionTokenHash<T extends { completionTokenHash?: string }>(
   return publicRow;
 }
 
-function reservationExpiresAt(ttlSeconds: number | undefined): number {
+// A machine kept for unsaved writes gets the least, so each sweep tries it again.
+function reservationExpiresAt(
+  ttlSeconds: number | undefined,
+  unsavedSince?: number,
+): number {
+  if (unsavedSince) return reservationExpiresAt(0);
   const ttl = Math.min(
     Math.max(ttlSeconds ?? SANDBOX_RESERVATION_TTL_SECONDS, 60),
     SANDBOX_RESERVATION_TTL_SECONDS,

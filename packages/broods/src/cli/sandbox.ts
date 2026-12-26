@@ -7,6 +7,7 @@ import {
   confirmed,
   printResult,
   positionalArgs,
+  refuseExtraArgs,
   wantsJson,
 } from "./utils.ts";
 
@@ -32,7 +33,10 @@ agent code declares them and \`broods deploy\` syncs them; these verbs read and
 act on what is deployed.
 
 Sandboxes:
-  add <name> [--agent <name>]            A sandbox on the stage without code, edited in the dashboard
+  add <name> [--agent <name>]            Add a sandbox to the stage without code. The dashboard
+                                         shows and edits it; deploy takes it over only when broods/
+                                         declares one of the same name. --agent connects it to an
+                                         agent built in the dashboard
   list                                   Sandboxes in the account
   get <sandbox>                          One sandbox with its config (secrets redacted)
   delete <sandbox>                       Delete the sandbox record
@@ -46,13 +50,19 @@ Persistent reservations (--key is the reservation key, like an agent's conversat
 Every verb but add prints JSON when stdout is not a terminal.
 
 Options:
-  --agent <name>        With add: connect it to an agent built in the dashboard
+  --agent <name>        With add: the dashboard-built agent to connect it to
   --key <key>           The reservation key
   --output <json|text>  Force JSON or text output
   --json                Print the result as JSON
   --yes                 Skip the delete and terminate confirmation
 
 ${GLOBAL_OPTIONS}`;
+
+// The verb itself included; every other verb takes one sandbox.
+const ARGUMENT_COUNTS = new Map<string, number>([
+  ["list", 1],
+  ["snapshot", 3],
+]);
 
 export async function sandboxCommand(args: string[]): Promise<void> {
   // Throws on a bad --output before any verb changes something.
@@ -64,6 +74,7 @@ export async function sandboxCommand(args: string[]): Promise<void> {
     return;
   }
   const verb = SANDBOX_VERB_ALIASES.get(typed) ?? typed;
+  refuseExtraArgs(args, ARGUMENT_COUNTS.get(verb) ?? 2);
   if (!SANDBOX_VERBS.some((known): boolean => known === verb))
     throw new Error(`Unknown sandbox verb: ${verb}\n\n${SANDBOX_HELP}`);
   const client = await accountClient(args);

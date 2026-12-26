@@ -3,6 +3,7 @@ import { paginationOptsValidator, type PaginationResult } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { internalMutation, internalQuery } from "../_generated/server";
 import { deleteMachineKeys } from "../account/machineKeys";
+import { endMachineMounts } from "./machineMounts";
 import { paginationCursorFields } from "../schema";
 import { assertSealedUnderCurrentKey } from "../model/accountKeys";
 import { ClientError } from "../model/clientError";
@@ -160,6 +161,7 @@ export const remove = internalMutation({
         )
         .collect(),
     );
+    await endMachineMounts(ctx, normalized);
     await ctx.db.delete(normalized);
 
     return null;

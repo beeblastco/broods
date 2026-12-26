@@ -1,35 +1,53 @@
-// Buckets, namespaces and limits match core's workdir mount, own buckets included.
+// Every workspace file op goes through the deployment's Byeol server, own buckets included.
 // Node runtime only: import from `"use node"` actions alone.
 
 import { internal } from "../_generated/api";
+import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
-import { assumeScopedS3Credentials, type S3Access } from "./aws";
+import { randomToken, sha256Hex } from "./accountSecrets";
+import { diskLimits } from "./diskLimits";
+import { assumeScopedS3Credentials, platformBucketKeys } from "./aws";
+import { listS3Folders } from "./s3";
 import {
-  copyS3Object,
-  deleteS3Object,
-  deleteS3Prefix,
-  ensureS3DirectoryMarkers,
-  getS3ObjectUrl,
-  listS3Prefix,
-  readS3Bytes,
-  s3ObjectExists,
-  s3ObjectSize,
-  writeS3Object,
-} from "./s3";
+  ByeolFileTooLargeError,
+  NoIsolatedDiskError,
+  byeolDisk,
+  byeolServer,
+  destroyByeolWorkspace,
+  importLegacyFilesWith,
+  isolatedFolderCandidates,
+  isolatedFolders,
+  undeleteByeolWorkspace,
+  type ByeolDisk,
+  type ByeolLimits,
+  type ByeolFile,
+  type ByeolPlainStore,
+} from "./byeol";
 import {
+  DOWNLOAD_ROUTE_PREFIX,
   MAX_WORKSPACE_FILE_BYTES,
   normalizeFilePath,
   normalizeWorkspacePrefix,
+  ownBucketStore,
   workspaceNamespace,
   workspaceStorageOwnAuth,
+  type WorkspaceBucketKeys,
   type WorkspaceStorageConfig,
 } from "./workspaceRules";
 import { ClientError } from "./clientError";
+
+// As long as a presigned S3 link lasted.
+const DOWNLOAD_URL_TTL_MS = 300_000;
+const LISTS_AT_ONCE = 8;
+
+importLegacyFilesWith(platformBucketKeys, listS3Folders);
 
 export interface WorkspaceFileEntry {
   path: string;
   name: string;
   isFolder: boolean;
+  /** An isolated agent's or user's folder: a disk of its own. */
+  isolated?: true;
   sizeBytes?: number;
   updatedAt?: string;
 }
@@ -38,14 +56,22 @@ export interface WorkspaceFsRef {
   accountId: string;
   workspaceId: string;
   storage?: WorkspaceStorageConfig;
-  r2Credentials?: S3Access["credentials"];
-  externalId?: string;
+  /** Set by withStorageAccess on an own-bucket workspace. */
+  plain?: ByeolPlainStore;
+  /** What a managed disk made for it may hold (`diskLimits`). */
+  limits?: ByeolLimits;
 }
 
-interface WorkspaceFsTarget {
-  bucket: string;
-  prefix: string;
-  access?: S3Access;
+export interface ListOptions {
+  /**
+   * Isolated agents' and users' folders to list the files of. Unset lists every one's; a folder
+   * left out is only named, so nothing is asked of its disk.
+   */
+  isolated?: readonly string[];
+  /** Only paths starting with it are wanted: no isolated folder outside it is opened. */
+  prefix?: string;
+  /** Only the entries right at `prefix` are wanted, not what their folders hold. */
+  shallow?: boolean;
 }
 
 export async function deleteWorkspacePath(
@@ -53,20 +79,9 @@ export async function deleteWorkspacePath(
   rawPath: unknown,
 ): Promise<number> {
   const path = normalizeFilePath(rawPath);
-  const target = await resolveTarget(ref);
-  const key = `${target.prefix}${path}`;
-  const descendants = await deleteS3Prefix(
-    target.bucket,
-    `${key}/`,
-    target.access,
-  );
-  if (await s3ObjectExists(target.bucket, key, target.access)) {
-    await deleteS3Object(target.bucket, key, target.access);
+  const at = await workspacePathDisk(ref, path);
 
-    return descendants + 1;
-  }
-
-  return descendants;
+  return await at.disk.remove(at.path);
 }
 
 export function filesystemBucketName(): string {
@@ -79,76 +94,110 @@ export function filesystemBucketName(): string {
   return bucket;
 }
 
+// The shared files, then each isolated agent's or user's disk as a folder at the path its files
+// had before every isolated namespace became its own disk.
 export async function listWorkspaceFiles(
   ref: WorkspaceFsRef,
+  options: ListOptions = {},
 ): Promise<WorkspaceFileEntry[]> {
-  const target = await resolveTarget(ref);
-  const objects = await listS3Prefix(
-    target.bucket,
-    target.prefix,
-    target.access,
+  const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
+  const disk = await workspaceDisk(ref);
+  const labels = await isolatedFolders(byeolServer(), namespace);
+  const folders = labels.map((label): string => label.replace(/\/$/, ""));
+  // The folder every wanted path is in: a prefix may end inside a name.
+  const inPrefix = (options.prefix ?? "").replace(/\/?[^/]*$/, "");
+  const opened = folders.filter((folder) => opens(folder, options));
+  const files = async (folder: string): Promise<WorkspaceFileEntry[]> =>
+    (
+      await listUnder(
+        await isolatedDisk(ref, namespace, folder),
+        inPrefix.startsWith(`${folder}/`)
+          ? inPrefix.slice(folder.length + 1)
+          : "",
+        options.shallow,
+      )
+    ).map((file) => fileEntry({ ...file, path: `${folder}/${file.path}` }));
+  const shared = folders.some((it) => `${inPrefix}/`.startsWith(`${it}/`))
+    ? []
+    : await listUnder(disk, inPrefix, options.shallow);
+  const listed: WorkspaceFileEntry[][] = [];
+  for (let next = 0; next < opened.length; next += LISTS_AT_ONCE)
+    listed.push(
+      ...(await Promise.all(
+        opened.slice(next, next + LISTS_AT_ONCE).map(files),
+      )),
+    );
+  // A path in an isolated folder is read from that folder's disk, so only that one lists it.
+  const entries = new Map(
+    shared
+      .filter((file) => !folders.some((it) => file.path.startsWith(`${it}/`)))
+      .map((file) => [file.path, fileEntry(file)]),
   );
-  const entries = new Map<string, WorkspaceFileEntry>();
-
-  for (const object of objects) {
-    const path = object.key.slice(target.prefix.length).replace(/\/$/, "");
-    if (!path) continue;
-    const parts = path.split("/");
-    for (let index = 1; index < parts.length; index += 1) {
-      const folderPath = parts.slice(0, index).join("/");
-      entries.set(folderPath, {
-        path: folderPath,
-        name: parts[index - 1]!,
-        isFolder: true,
+  for (const folder of folders) {
+    const parts = folder.split("/");
+    for (let depth = 1; depth <= parts.length; depth++) {
+      const path = parts.slice(0, depth).join("/");
+      entries.set(path, {
+        ...(entries.get(path) ?? {
+          path: path,
+          name: parts[depth - 1]!,
+          isFolder: true,
+        }),
+        ...(path === folder ? { isolated: true } : {}),
       });
     }
-    const isFolder = object.key.endsWith("/");
-    entries.set(path, {
-      path: path,
-      name: parts[parts.length - 1]!,
-      isFolder: isFolder,
-      ...(isFolder || object.size === undefined
-        ? {}
-        : { sizeBytes: object.size }),
-      ...(object.lastModified ? { updatedAt: object.lastModified } : {}),
-    });
   }
+  for (const entry of listed.flat()) entries.set(entry.path, entry);
 
   return [...entries.values()];
 }
 
+// Byeol keeps the disks in its trash for 7 days unless `purge`; a plain disk's files stay in the
+// customer's bucket.
 export async function purgeWorkspaceFilesystem(
   ref: WorkspaceFsRef,
+  options: Parameters<typeof destroyByeolWorkspace>[1] = {},
 ): Promise<number> {
-  const target = await resolveTarget(ref);
-  // An own bucket with no prefix is the whole bucket: never recursive-delete it.
-  if (!target.prefix) {
-    throw new Error(
-      "Refusing to purge a workspace bucket without a key prefix",
-    );
-  }
-
-  return await deleteS3Prefix(target.bucket, target.prefix, target.access);
+  return await destroyByeolWorkspace(
+    await workspaceNamespace(ref.accountId, ref.workspaceId),
+    options,
+  );
 }
 
-// Read here, not through a presigned URL, so the bucket needs no CORS rule for the dashboard.
+export async function undeleteWorkspaceFilesystem(
+  ref: WorkspaceFsRef,
+  expected?: number,
+): Promise<number> {
+  return await undeleteByeolWorkspace(
+    await workspaceNamespace(ref.accountId, ref.workspaceId),
+    expected,
+  );
+}
+
 export async function readWorkspaceFile(
   ref: WorkspaceFsRef,
   rawPath: unknown,
 ): Promise<string> {
-  const path = normalizeFilePath(rawPath);
-  const target = await resolveTarget(ref);
-  const key = `${target.prefix}${path}`;
+  const at = await workspacePathDisk(ref, normalizeFilePath(rawPath));
+  const disk = at.disk;
+  const path = at.path;
   // Sized first, so a multi-gigabyte file is refused without pulling it into memory.
-  const size = await s3ObjectSize(target.bucket, key, target.access);
+  const size = await disk.size(path);
   if (size === null)
     throw new ClientError("Workspace file not found", "not_found");
-  if (size > MAX_WORKSPACE_FILE_BYTES)
-    throw new ClientError("Workspace files over 512 KiB cannot be previewed");
+  if (size > MAX_WORKSPACE_FILE_BYTES) throw tooLargeToPreview();
+  // A writer can grow the file between the two calls.
+  const bytes = await disk
+    .read(path, MAX_WORKSPACE_FILE_BYTES)
+    .catch((error: unknown): never => {
+      throw error instanceof ByeolFileTooLargeError
+        ? tooLargeToPreview()
+        : error;
+    });
+  if (bytes === null)
+    throw new ClientError("Workspace file not found", "not_found");
 
-  return new TextDecoder().decode(
-    await readS3Bytes(target.bucket, key, target.access),
-  );
+  return new TextDecoder().decode(bytes);
 }
 
 export async function renameWorkspacePath(
@@ -160,58 +209,22 @@ export async function renameWorkspacePath(
   const newPath = normalizeFilePath(rawNewPath);
   if (newPath === path || newPath.startsWith(`${path}/`))
     throw new ClientError("Invalid destination path");
-  const target = await resolveTarget(ref);
-  const sourceKey = `${target.prefix}${path}`;
-  const destinationKey = `${target.prefix}${newPath}`;
-  const exact = await s3ObjectExists(target.bucket, sourceKey, target.access);
-  const descendants = await listS3Prefix(
-    target.bucket,
-    `${sourceKey}/`,
-    target.access,
-  );
-  if (!exact && descendants.length === 0)
+  const from = await workspacePathDisk(ref, path);
+  const to = await workspacePathDisk(ref, newPath, true);
+  if (from.disk.id !== to.disk.id)
+    throw new ClientError(
+      "A file cannot move between an isolated agent's or user's folder and the shared files",
+    );
+  const renamed = await from.disk.rename(from.path, to.path);
+  if (renamed === 0)
     throw new ClientError("Workspace path not found", "not_found");
 
-  if (exact) {
-    await ensureS3DirectoryMarkers(
-      target.bucket,
-      destinationKey,
-      target.access,
-    );
-    await copyS3Object(
-      target.bucket,
-      sourceKey,
-      target.bucket,
-      destinationKey,
-      {},
-      target.access,
-    );
-  }
-  for (const object of descendants) {
-    const moved = `${destinationKey}${object.key.slice(sourceKey.length)}`;
-    await ensureS3DirectoryMarkers(target.bucket, moved, target.access);
-    await copyS3Object(
-      target.bucket,
-      object.key,
-      target.bucket,
-      moved,
-      {},
-      target.access,
-    );
-  }
-  await Promise.all(
-    descendants.map((object) =>
-      deleteS3Object(target.bucket, object.key, target.access),
-    ),
-  );
-  if (exact) await deleteS3Object(target.bucket, sourceKey, target.access);
-
-  return descendants.length + (exact ? 1 : 0);
+  return renamed;
 }
 
 export async function uploadWorkspaceFile(
   ref: WorkspaceFsRef,
-  input: { path: unknown; contentBase64: unknown; contentType?: unknown },
+  input: { path: unknown; contentBase64: unknown },
 ): Promise<WorkspaceFileEntry> {
   const path = normalizeFilePath(input.path);
   if (typeof input.contentBase64 !== "string")
@@ -219,18 +232,9 @@ export async function uploadWorkspaceFile(
   const content = Buffer.from(input.contentBase64, "base64");
   if (content.byteLength > MAX_WORKSPACE_FILE_BYTES)
     throw new ClientError("Workspace uploads must not exceed 512 KiB");
-  const target = await resolveTarget(ref);
-  const key = `${target.prefix}${path}`;
-  await ensureS3DirectoryMarkers(target.bucket, key, target.access);
-  await writeS3Object(
-    target.bucket,
-    key,
-    content,
-    typeof input.contentType === "string" && input.contentType
-      ? { contentType: input.contentType }
-      : {},
-    target.access,
-  );
+  const at = await workspacePathDisk(ref, path, true);
+  const isNew = (await at.disk.size(at.path)) === null;
+  await at.disk.write(at.path, content, { mode: isNew ? "file" : "keep" });
 
   return {
     path: path,
@@ -240,90 +244,191 @@ export async function uploadWorkspaceFile(
   };
 }
 
-// Every action calls this before an op: only a ctx can mint R2 keys or read the external id.
+// Every action calls this before an op: only a ctx can read stored keys or the external id.
 export async function withStorageAccess<Ref extends WorkspaceFsRef>(
   ctx: ActionCtx,
   ref: Ref,
 ): Promise<Ref> {
-  if (ref.storage?.auth?.type === "assumeRole") {
-    return {
-      ...ref,
-      externalId: await ctx.runMutation(
-        internal.account.storageTrust.externalId,
-        { accountId: ref.accountId },
-      ),
-    };
-  }
-  if (ref.storage?.auth?.type !== "r2") return ref;
-  const credentials = await ctx.runMutation(
-    internal.workspace.configs.r2Credentials,
-    {
-      accountId: ref.accountId,
-      workspaceId: ref.workspaceId,
-      prefix: normalizeWorkspacePrefix(ref.storage.prefix),
-    },
-  );
-
-  return {
-    ...ref,
-    r2Credentials: {
-      accessKeyId: credentials.accessKeyId,
-      secretAccessKey: credentials.secretAccessKey,
-      sessionToken: credentials.sessionToken,
-    },
-  };
-}
-
-export async function workspaceFileDownloadUrl(
-  ref: WorkspaceFsRef,
-  rawPath: unknown,
-): Promise<string> {
-  const path = normalizeFilePath(rawPath);
-  const target = await resolveTarget(ref);
-  const key = `${target.prefix}${path}`;
-  if (!(await s3ObjectExists(target.bucket, key, target.access)))
-    throw new ClientError("Workspace file not found", "not_found");
-
-  return await getS3ObjectUrl(target.bucket, key, {}, target.access);
-}
-
-// Mirrors core's resolveS3ReadTarget, without the per-conversation isolation suffix.
-async function resolveTarget(ref: WorkspaceFsRef): Promise<WorkspaceFsTarget> {
   const storage = ref.storage;
-  if (storage?.provider === "disk")
-    throw new ClientError(
-      "This workspace's files live on its sandbox's disk, not in a bucket; the agent reads and writes them",
-    );
-  if (!storage?.bucket) {
-    const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
-
-    return { bucket: filesystemBucketName(), prefix: `${namespace}/` };
-  }
+  if (!storage?.bucket)
+    return { ...ref, limits: diskLimits(ctx, ref.accountId) };
   const auth = workspaceStorageOwnAuth(storage);
   if (!auth) throw new Error("Workspace storage has no credentials of its own");
   const prefix = normalizeWorkspacePrefix(storage.prefix);
-  let credentials = ref.r2Credentials;
-  if (auth.type === "assumeRole") {
-    if (!ref.externalId)
-      throw new Error("Workspace storage external id was not attached");
-    credentials = await assumeScopedS3Credentials({
-      roleArn: auth.roleArn,
-      bucket: storage.bucket,
-      prefix: prefix,
-      externalId: ref.externalId,
-    });
-  }
-  if (!credentials)
-    throw new Error("Workspace storage credentials were not minted");
-  const region = auth.type === "r2" ? "auto" : storage.region;
+  const keys =
+    auth.type === "anonymous"
+      ? undefined
+      : auth.type === "assumeRole"
+        ? await assumeScopedS3Credentials({
+            roleArn: auth.roleArn,
+            bucket: storage.bucket,
+            prefix: prefix,
+            externalId: await ctx.runMutation(
+              internal.account.storageTrust.externalId,
+              { accountId: ref.accountId },
+            ),
+          }).then(({ expiresAt, ...rest }): WorkspaceBucketKeys => ({
+            ...rest,
+            ...(expiresAt ? { expiration: expiresAt.toISOString() } : {}),
+          }))
+        : await ctx.runMutation(internal.workspace.configs.bucketCredentials, {
+            accountId: ref.accountId,
+            workspaceId: ref.workspaceId,
+            prefix: prefix,
+          });
 
+  return { ...ref, plain: ownBucketStore(storage, prefix, keys) };
+}
+
+/**
+ * The workspace's disk, ready to use: an own-bucket one gets its fresh keys first. Only a caller
+ * that `relists` gets one whose bucket was never listed.
+ */
+export async function workspaceDisk(
+  ref: WorkspaceFsRef,
+  relists = false,
+): Promise<ByeolDisk> {
+  // A stored row that breaks the storage rule fails closed before any Byeol call.
+  if (ref.storage) workspaceStorageOwnAuth(ref.storage);
+  const plain = ref.storage?.bucket ? ref.plain : undefined;
+  if (ref.storage?.bucket && !plain)
+    throw new Error("Workspace storage credentials were not minted");
+  const disk = await byeolDisk(
+    await workspaceNamespace(ref.accountId, ref.workspaceId),
+    plain
+      ? async (self): Promise<void> => {
+          await self.attachPlain(plain, true, undefined, relists);
+        }
+      : undefined,
+    ref.limits,
+  );
+  if (plain) await disk.attachPlain(plain, true, undefined, relists);
+
+  return disk;
+}
+
+/**
+ * The disk a workspace path lives on and its path there: an isolated folder is its own disk. A
+ * `write` into one with no disk yet is refused: that disk, once made, would hide the file. So is
+ * a read during the cutover: its files are in the old bucket, not missing.
+ */
+export async function workspacePathDisk(
+  ref: WorkspaceFsRef,
+  path: string,
+  write = false,
+): Promise<{ disk: ByeolDisk; path: string }> {
+  const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
+  for (const folder of isolatedFolderCandidates(path)) {
+    const disk = await isolatedDisk(ref, namespace, folder);
+    if (disk) return { disk: disk, path: path.slice(folder.length + 1) };
+    if (write || process.env.LEGACY_WORKSPACE_BUCKET)
+      throw new NoIsolatedDiskError(folder);
+  }
+
+  return { disk: await workspaceDisk(ref), path: path };
+}
+
+// Byeol has no presigned URL: the link is a download token the config plane redeems itself.
+export async function workspaceFileDownloadUrl(
+  ctx: ActionCtx,
+  ref: WorkspaceFsRef & {
+    accountId: Id<"accounts">;
+    workspaceId: Id<"workspaceConfigs">;
+  },
+  rawPath: unknown,
+): Promise<string> {
+  const token = await workspaceFileLink(ctx, ref, rawPath, DOWNLOAD_URL_TTL_MS);
+
+  return `${process.env.CONVEX_SITE_URL}${DOWNLOAD_ROUTE_PREFIX}${token}`;
+}
+
+/** A download token for an existing file; the caller joins it to the URL that redeems it. */
+export async function workspaceFileLink(
+  ctx: ActionCtx,
+  ref: WorkspaceFsRef & {
+    accountId: Id<"accounts">;
+    workspaceId: Id<"workspaceConfigs">;
+  },
+  rawPath: unknown,
+  ttlMs: number,
+): Promise<string> {
+  const path = normalizeFilePath(rawPath);
+  const at = await workspacePathDisk(ref, path);
+  if ((await at.disk.size(at.path)) === null)
+    throw new ClientError("Workspace file not found", "not_found");
+  const token = randomToken("");
+  const now = Date.now();
+  await ctx.runMutation(internal.workspace.files.createDownloadToken, {
+    accountId: ref.accountId,
+    workspaceId: ref.workspaceId,
+    path: path,
+    filename: path.split("/").at(-1)!,
+    tokenHash: await sha256Hex(token),
+    expiresAt: now + ttlMs,
+    now: now,
+  });
+
+  return token;
+}
+
+function fileEntry(file: ByeolFile): WorkspaceFileEntry {
   return {
-    bucket: storage.bucket,
-    prefix: prefix,
-    access: {
-      credentials: credentials,
-      ...(region ? { region: region } : {}),
-      ...(storage.endpoint ? { endpoint: storage.endpoint } : {}),
-    },
+    path: file.path,
+    name: file.path.split("/").at(-1)!,
+    isFolder: file.isFolder,
+    ...(file.isFolder ? {} : { sizeBytes: file.size }),
+    updatedAt: file.updatedAt,
   };
+}
+
+// Null when that folder has no disk; one made by a sandbox only, never here.
+async function isolatedDisk(
+  ref: WorkspaceFsRef,
+  namespace: string,
+  folder: string,
+): Promise<ByeolDisk | null> {
+  const plain =
+    ref.storage?.bucket && ref.plain
+      ? { ...ref.plain, prefix: `${ref.plain.prefix}${folder}/` }
+      : undefined;
+  if (ref.storage?.bucket && !plain)
+    throw new Error("Workspace storage credentials were not minted");
+  const disk = await byeolDisk(
+    `${namespace}/${folder}`,
+    plain
+      ? async (self): Promise<void> => {
+          await self.attachPlain(plain, false);
+        }
+      : undefined,
+    ref.limits,
+  );
+  if (plain) return (await disk.attachPlain(plain, false)) ? disk : null;
+
+  return (await disk.bytes()) === null ? null : disk;
+}
+
+async function listUnder(
+  disk: ByeolDisk | null,
+  folder: string,
+  shallow: boolean | undefined,
+): Promise<ByeolFile[]> {
+  if (!disk) return [];
+
+  return shallow ? await disk.entries(folder) : await disk.list(folder);
+}
+
+// A folder's disk is asked for its files only when the caller wants a path inside it.
+function opens(folder: string, options: ListOptions): boolean {
+  if (options.isolated) return options.isolated.includes(folder);
+  const prefix = options.prefix ?? "";
+  const inside = `${folder}/`;
+
+  return (
+    prefix.startsWith(inside) ||
+    (options.shallow !== true && inside.startsWith(prefix))
+  );
+}
+
+function tooLargeToPreview(): ClientError {
+  return new ClientError("Workspace files over 512 KiB cannot be previewed");
 }

@@ -1,0 +1,20 @@
+#!/bin/bash
+# The stack's byeol ($BYEOL_REAL) for cases that stand in for a sandbox on this machine: `--all
+# <root>` takes the mounts under <root> alone, not every mount of the person who runs them.
+args=("$@")
+for index in "${!args[@]}"; do
+  [ "${args[index]}" = --all ] && all=$index
+done
+[ -n "$all" ] || exec "$BYEOL_REAL" "$@"
+root=${args[all + 1]}
+unset 'args[all]' 'args[all + 1]'
+worst=0
+answers=()
+while IFS= read -r state; do
+  name=$(basename "$state" .byeol)
+  answers+=("$("$BYEOL_REAL" "${args[@]}" "$(dirname "$state")/${name#.}")")
+  code=$?
+  [ "$code" -gt "$worst" ] && worst=$code
+done < <(find "$root" -xdev -type d -name '.*.byeol' -prune 2>/dev/null)
+echo "{\"mounts\":[$(IFS=,; echo "${answers[*]}")]}"
+exit "$worst"

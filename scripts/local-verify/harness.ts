@@ -1,11 +1,15 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 import type { BroodsAccountClient } from "../../packages/broods/src/account.ts";
 import { runMachineDaemon } from "../../packages/broods/src/cli/machine.ts";
 import type { BroodsClient } from "../../packages/broods/src/client.ts";
 import type { AsyncStatus } from "../../packages/broods/src/types.ts";
 import type { internal } from "../../packages/convex/_generated/api.js";
+import { FAKE_MODEL_KEY } from "./fake-model.ts";
+import type { LimitedEdge } from "./limited-edge.ts";
 import {
   SELF_HOST_ADMIN,
   SELF_HOST_ISSUER,
@@ -50,6 +54,17 @@ export interface MachineConnection {
   stop: () => Promise<void>;
 }
 
+/** The `byeol` a stand-in for a sandbox runs: its `--all` stays under the root it names. */
+export function sandboxByeolEnv(byeolBin: string): {
+  BYEOL_REAL: string;
+  PATH: string;
+} {
+  return {
+    BYEOL_REAL: byeolBin,
+    PATH: `${join(import.meta.dir, "bin")}:${process.env.PATH}`,
+  };
+}
+
 export type VerifyCase = (context: VerifyContext) => Promise<void>;
 
 /** What a Convex function reference returns, read off the generated API. */
@@ -78,7 +93,22 @@ export interface SubagentStartedLog {
 export interface VerifyContext {
   account: BroodsAccountClient;
   accountSecret: string;
+  /** The stack's Byeol server, which holds every workspace. */
+  byeol: {
+    adminSecret: string;
+    bin: string;
+    mountAddress: string;
+    tokenSecret: string;
+    url: string;
+  };
   client: BroodsClient;
+  /** The stack's MinIO: own buckets, and `legacyBucket` that the cutover import reads. */
+  s3: {
+    endpoint: string;
+    accessKeyId: string;
+    secretAccessKey: string;
+    legacyBucket: string;
+  };
   configPlaneUrl: string;
   convex: (args: readonly string[]) => { ok: boolean; output: string };
   /** `convex` without blocking, for a case that serves a fake the backend calls. */
@@ -94,13 +124,19 @@ export interface VerifyContext {
     privateKey: string;
     webhookSecret: string;
   };
+  /** The model a case scripts with `fakeModelAsks`, on every stack and for no money. */
+  fakeModel: SmokeModel;
   hasModelKey: boolean;
   measure: <T>(step: string, fn: () => Promise<T>) => Promise<T>;
   model: SmokeModel;
   runId: string;
   // Valid only on requests that skip the edge.
   serviceSecret: string;
+  /** The edge with the per-address limits a cluster has; the case stops it. */
+  startLimitedEdge: () => Promise<LimitedEdge>;
   stageTicketSecret: string;
+  /** Where core looks for its workdir host: a case serves the fake one there. */
+  workdirPort: number;
 }
 
 export class VerifyFailure extends Error {
@@ -132,19 +168,25 @@ export async function connectMachine(
     envVars?: Record<string, string>;
     /** A `.mcp.json` whose stdio servers the daemon serves. */
     mcpFile?: string;
+    /** A machine sandbox that already exists under `name`; one is made when left out. */
+    sandboxId?: string;
     timeout?: number;
   },
 ): Promise<MachineConnection> {
-  const { sandboxId } = await context.account.createSandbox({
-    name: options.name,
-    config: {
-      provider: "machine",
-      permissionMode: "bypass",
-      network: { mode: "allow-all" },
-      ...(options.envVars ? { envVars: options.envVars } : {}),
-      ...(options.timeout ? { timeout: options.timeout } : {}),
-    },
-  });
+  const sandboxId =
+    options.sandboxId ??
+    (
+      await context.account.createSandbox({
+        name: options.name,
+        config: {
+          provider: "machine",
+          permissionMode: "bypass",
+          network: { mode: "allow-all" },
+          ...(options.envVars ? { envVars: options.envVars } : {}),
+          ...(options.timeout ? { timeout: options.timeout } : {}),
+        },
+      })
+    ).sandboxId;
   let output = "";
   const controller = new AbortController();
   const daemon = runMachineDaemon({
@@ -308,19 +350,24 @@ export async function runToTerminal(
   });
 }
 
-export function smokeModel(): { hasModelKey: boolean; model: SmokeModel } {
+export function smokeModel(): Pick<
+  VerifyContext,
+  "fakeModel" | "hasModelKey" | "model"
+> {
   const apiKey = process.env.ANTHROPIC_API_KEY;
+  const on = (key: string): SmokeModel => ({
+    model: {
+      provider: "anthropic",
+      modelId: ANTHROPIC_SMOKE_MODEL,
+      reasoning: "medium",
+    },
+    provider: { anthropic: { apiKey: key } },
+  });
 
   return {
+    fakeModel: on(FAKE_MODEL_KEY),
     hasModelKey: Boolean(apiKey),
-    model: {
-      model: {
-        provider: "anthropic",
-        modelId: ANTHROPIC_SMOKE_MODEL,
-        reasoning: "medium",
-      },
-      provider: { anthropic: { apiKey: apiKey || "none" } },
-    },
+    model: on(apiKey || "none"),
   };
 }
 
@@ -465,4 +512,24 @@ export function startedChildLog(
       record.parentEventId.endsWith(`:${eventKey}`) &&
       matches(record),
   );
+}
+
+// Waits for the mount's daemon to exit before deleting its folder and files, so a late cache
+// write does not leave them behind. Never deletes under a live mount.
+/** FUSE and other mounts under `root`, as `mount` lists them. */
+export function mountsUnder(root: string): string[] {
+  return spawnSync("mount", [], { encoding: "utf8" })
+    .stdout.split("\n")
+    .map((line) => line.split(" on ")[1]?.split(" type ")[0] ?? "")
+    .filter((mount) => mount.startsWith(`${root}/`));
+}
+
+export function unmountWorkspace(mountPath: string): void {
+  const state = join(dirname(mountPath), `.${basename(mountPath)}.byeol`);
+  spawnSync("fusermount3", ["-u", mountPath]);
+  // The mount holds this lock until everything is sent and it is gone.
+  spawnSync("flock", ["-w", "5", join(state, "alive"), "true"]);
+  if (spawnSync("mountpoint", ["-q", mountPath]).status === 0) return;
+  for (const path of [mountPath, state])
+    rmSync(path, { recursive: true, force: true });
 }

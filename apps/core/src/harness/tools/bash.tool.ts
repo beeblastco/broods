@@ -3,7 +3,6 @@ import { getHarnessPublicUrl } from "../../shared/env.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { logDebug, logInfo, logWarn } from "../../shared/log.ts";
 import type { ResolvedWorkspace } from "../../shared/workspaces.ts";
-import { S3_MOUNT_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import {
   bindAsyncToolResultSandbox,
   createDetachedAsyncToolResult,
@@ -14,7 +13,8 @@ import type {
   SandboxExecutorConfig,
   SandboxJobCallback,
 } from "../sandbox/types.ts";
-import { shellQuote } from "../sandbox/utils.ts";
+import { tellNotice } from "../sandbox/byeol-session.ts";
+import { sandboxReservationKey, shellQuote } from "../sandbox/utils.ts";
 import {
   bashSandboxTarget,
   disallowedRuntimeCommand,
@@ -184,7 +184,7 @@ Usage notes:
 - Use proper quoting for paths or arguments containing spaces (e.g. cd "path with spaces").
 - IMPORTANT: prefer the dedicated \`read\`, \`write\`, \`edit\`, \`glob\`, and \`grep\` tools over their bash equivalents (cat/sed/find/grep) — they are faster, safer, and return structured results.
 - Run programs directly, e.g. \`python3 script.py\` or \`node app.js\`. stdout and stderr are returned together, followed by \`[exit code N]\` when the command fails; very large output is truncated.${timeoutNote(context)}
-- Each command starts in the current workspace directory; use relative paths.${s3MountNote(context)}
+- Each command starts in the current workspace directory; use relative paths.
 - DURABILITY: the workspace directory is the only storage that outlives the sandbox. Anything the task should keep — results, generated code, reports — must be written to a workspace-relative path.${writeGuardNote(context)}
 - Reading outside the workspace is fine: the sandbox is a whole Linux machine, so inspecting system files, installed packages, or /proc needs no special handling.
 - Files you write to the workspace persist across calls, but shell state does not: the working directory, environment variables, and background processes reset every call — chain dependent steps with && in a single command.${reservedNote(context)}${ownSandboxNote(context)}${sandboxesNote(context)}${backgroundNote(context)}`;
@@ -248,6 +248,7 @@ async function dispatchBackground(
   });
   context.background.onDetachedResult?.(resultId);
 
+  let notice: string;
   try {
     const handle = await runSandboxBackground(
       ws.sandbox,
@@ -259,10 +260,14 @@ async function dispatchBackground(
         ...(callback ? { callback: callback } : {}),
       },
     );
+    notice = tellNotice(handle);
     // Only the launch knows the machine; a job that reports before this settles unfenced.
     void bindAsyncToolResultSandbox(resultId, {
       provider: ws.sandbox.provider,
-      reservationKey: ws.namespace,
+      reservationKey: sandboxReservationKey(
+        { namespace: ws.namespace },
+        ws.sandbox,
+      )!,
       externalId: handle.externalId,
     }).catch((error: unknown) => {
       logWarn("Background job left unfenced: sandbox binding failed", {
@@ -293,7 +298,7 @@ async function dispatchBackground(
     : `You can use async_status with this statusId to read the completed result after delivery; this sandbox does not support live log tailing or stop controls.`;
 
   return (
-    `Started background job ${jobId} (statusId: ${resultId}). ${delivery} ` +
+    `${notice}Started background job ${jobId} (statusId: ${resultId}). ${delivery} ` +
     controls
   );
 }
@@ -379,20 +384,6 @@ function reservedStandaloneNote(sandbox: SandboxExecutorConfig): string {
   }
 
   return ` That sandbox is reserved, so its own filesystem does survive between calls until the reservation ends — but only the workspace outlives it.`;
-}
-
-function s3MountNote(context: SandboxToolContext): string {
-  const mounted = context.workspaces.some(
-    (workspace): boolean =>
-      workspace.sandbox !== undefined &&
-      S3_MOUNT_SANDBOX_PROVIDERS.has(workspace.sandbox.provider),
-  );
-  if (!mounted) {
-    return "";
-  }
-
-  return `
-- The workspace is an S3 mount with no rename or append: \`sed -i\`, \`mv\` and \`>>\` on its files fail. Use edit/write, or work in /tmp and \`cp\` back.`;
 }
 
 function sandboxesNote(context: SandboxToolContext): string {

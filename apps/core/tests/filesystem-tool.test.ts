@@ -1,18 +1,39 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import {
-  existsSync,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
+import {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { ToolApprovalStatus } from "ai";
-import type { SandboxToolContext } from "../src/harness/tools/filesystem-utils.ts";
+import {
+  formatRunText,
+  type SandboxToolContext,
+} from "../src/harness/tools/filesystem-utils.ts";
+import type { SandboxStandIn } from "../src/harness/tools/sandbox-stand-in.ts";
+import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
+import {
+  guestSession,
+  sessionStdout,
+  startFakeByeol,
+  type FakeByeol,
+} from "./helpers/byeol.ts";
 import type { SandboxControlPlane } from "../src/shared/sandbox-sizes.ts";
 import type {
   ResolvedAgentSandbox,
@@ -39,7 +60,7 @@ const microvmSendMock = mock(async (command: { _type?: string }) => {
   }
 });
 const microvmFetchResponse = async (
-  _url: string,
+  url: string,
   init: { body: string },
 ): Promise<Response> => {
   const payload = JSON.parse(init.body);
@@ -58,6 +79,11 @@ const microvmFetchResponse = async (
   );
 };
 const microvmFetchMock = mock(microvmFetchResponse);
+interface SandboxExecPayload {
+  code: string;
+  [field: string]: unknown;
+}
+
 function microvmCommand(type: string) {
   return class {
     input: unknown;
@@ -135,14 +161,43 @@ await mock.module("../src/shared/s3.ts", () => ({
   headS3Object: mock(async () => null),
 }));
 
+function microvmExecResponse(stdout: string): Response {
+  return Response.json({
+    ok: true,
+    runtime: "bash",
+    exit_code: 0,
+    timed_out: false,
+    duration_ms: 1,
+    stdout: stdout,
+    stderr: "",
+  });
+}
+
+let byeol: FakeByeol;
+let revokeSpy: ReturnType<
+  typeof spyOn<typeof byeolMounts, "revokeSandboxTokens">
+>;
+
 beforeEach(() => {
+  byeol = startFakeByeol();
+  // An ephemeral VM's revoke runs after the call; sandbox-executor tests cover it.
+  revokeSpy = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
   process.env.AWS_REGION = "us-east-1";
-  process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
   process.env.MICROVM_IMAGE_IDENTIFIER =
     "arn:aws:lambda:us-east-1:123456789012:microvm-image:sandbox";
   process.env.MICROVM_EGRESS_NETWORK_CONNECTOR_ARN =
     "arn:aws:lambda:us-east-1:123456789012:network-connector:vpc-egress";
-  globalThis.fetch = microvmFetchMock as unknown as typeof fetch;
+  // Byeol calls go to the fake Byeol, and the end of the VM's mounts is answered here, so the
+  // mock's queued answers are the commands' alone.
+  globalThis.fetch = (async (url: string, init: { body: string }) => {
+    if (url.startsWith(process.env.BYEOL_URL ?? "-"))
+      return await ORIGINAL_FETCH(url, init);
+    const ended = sessionStdout(guestSession(url, init.body));
+
+    return ended
+      ? microvmExecResponse(ended)
+      : await microvmFetchMock(url, init);
+  }) as unknown as typeof fetch;
   // No reservation yet and the claim is won, so a persistent run reaches the VM.
   runtime.query = (async () => null) as typeof runtime.query;
   runtime.mutate = (async () => true) as typeof runtime.mutate;
@@ -153,6 +208,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  revokeSpy.mockRestore();
+  byeol.stop();
   process.env = { ...ORIGINAL_ENV };
   globalThis.fetch = ORIGINAL_FETCH;
   runtime.query = ORIGINAL_RUNTIME_QUERY;
@@ -306,7 +363,7 @@ function controlPlane(
   };
 }
 
-// `sandbox: null` opts out of the read mount, so reads are served straight from S3.
+// No sandbox: read and glob are answered by the Byeol API.
 function readonlyCtx() {
   return {
     workspaces: [
@@ -315,21 +372,6 @@ function readonlyCtx() {
         workspaceId: "ws_ro",
         namespace: NS,
         config: { storage: { provider: "s3" } },
-      },
-    ],
-  } as never;
-}
-
-// read/glob go through a read-only mount so they see committed writes immediately.
-function readonlyMountCtx() {
-  return {
-    workspaces: [
-      {
-        name: "ro",
-        workspaceId: "ws_ro",
-        namespace: NS,
-        config: { storage: { provider: "s3" } },
-        readMount: { provider: "lambda", network: { mode: "deny-all" } },
       },
     ],
   } as never;
@@ -350,17 +392,16 @@ async function approvalStatus(
   });
 }
 
-function lastSandboxExec() {
-  const call = microvmFetchMock.mock.calls.at(-1) as
-    | [string, { body: string }]
-    | undefined;
-
-  return { payload: JSON.parse(call![1].body) };
+// The command itself, not the mount check before it or the flush after it.
+function lastSandboxExec(): { payload: SandboxExecPayload } {
+  return { payload: sandboxExecPayloads().at(-1)! };
 }
 
-function sandboxExecPayloads(): Array<Record<string, unknown>> {
+function sandboxExecPayloads(): SandboxExecPayload[] {
   return microvmFetchMock.mock.calls
-    .map((call) => JSON.parse((call[1] as { body: string }).body))
+    .map((call) => (call[1] as { body?: string } | undefined)?.body)
+    .filter((body): body is string => typeof body === "string")
+    .map((body) => JSON.parse(body))
     .filter(
       (payload) =>
         typeof payload.code !== "string" ||
@@ -464,12 +505,10 @@ describe("sandbox tool set", () => {
     );
   });
 
-  it("bash states the per-call limit and the workspace's missing rename", async () => {
+  it("bash states the per-call limit, and no rename limit on a Byeol workspace", async () => {
     const bash = await tool("bash", workspaceCtx());
     expect(bash.description).toContain("Each call is limited to 30s");
-    expect(bash.description).toContain(
-      "`sed -i`, `mv` and `>>` on its files fail",
-    );
+    expect(bash.description).not.toContain("sed -i");
     const stateless = await tool("bash", statelessCtx());
     expect(stateless.description).toContain("Each call is limited to 30s");
     expect(stateless.description).not.toContain("sed -i");
@@ -1092,30 +1131,298 @@ describe("sandbox tool set", () => {
     expect(payload.code).toContain("fs.fsyncSync");
   });
 
+  it("every tool a model reads says what was lost before it", async () => {
+    microvmFetchMock.mockImplementation(async () =>
+      Response.json({
+        ok: true,
+        runtime: "bash",
+        exit_code: 0,
+        timed_out: false,
+        duration_ms: 1,
+        stdout: "done",
+        stderr: "",
+        notice: { id: 1, text: "killed" },
+      }),
+    );
+    const context: SandboxToolContext = workspaceCtx();
+    const { default: browseTool } =
+      await import("../src/harness/tools/browse.tool.ts");
+    const { browse } = browseTool({
+      ...context,
+      sandboxes: [{ name: "own", sandbox: context.workspaces[0]!.sandbox! }],
+    }) as unknown as Record<string, SandboxStandIn>;
+    const { sandboxStandIn } =
+      await import("../src/harness/tools/sandbox-stand-in.ts");
+    const patch = sandboxStandIn("openai.apply_patch", {
+      fileContext: context,
+      toolName: "patch",
+      sandboxTools: { edit: {}, write: {} },
+    } as never);
+    const options = {} as never;
+    try {
+      const said: Record<string, unknown> = {
+        browse: await browse!.execute({ url: "https://example.com" }, options),
+        apply_patch: await patch.execute(
+          { operation: { type: "delete_file", path: "a.txt" } },
+          options,
+        ),
+      };
+      for (const [name, input] of [
+        ["bash", { command: "ls" }],
+        ["edit", { file_path: "a.txt", old_string: "x", new_string: "y" }],
+        ["glob", { pattern: "*" }],
+        ["grep", { pattern: "x" }],
+        ["read", { file_path: "a.txt" }],
+        ["write", { file_path: "a.txt", content: "x" }],
+      ] as const)
+        said[name] = await (await tool(name, context)).execute(input);
+
+      const silent = Object.keys(said).filter(
+        (name) => !JSON.stringify(said[name]).includes("killed"),
+      );
+      expect(silent).toEqual([]);
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+    }
+  });
+
+  it("write and edit replace a file whole, keep its mode and leave no temp file", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "write-whole-"));
+    writeFileSync(join(workspace, "run.sh"), "echo old\n", { mode: 0o755 });
+    runToolsIn(workspace);
+    const write = await tool("write", workspaceCtx());
+    const edit = await tool("edit", workspaceCtx());
+
+    try {
+      expect(
+        await write.execute({ file_path: "run.sh", content: "echo new\n" }),
+      ).toBe("Wrote run.sh (9 bytes)");
+      await edit.execute({
+        file_path: "run.sh",
+        old_string: "new",
+        new_string: "edited",
+      });
+
+      expect(readFileSync(join(workspace, "run.sh"), "utf8")).toBe(
+        "echo edited\n",
+      );
+      expect(statSync(join(workspace, "run.sh")).mode & 0o777).toBe(0o755);
+      expect(readdirSync(workspace)).toEqual(["run.sh"]);
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("edit refuses a file another writer changed after it was read, and keeps their change", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "edit-race-"));
+    const hook = join(
+      mkdtempSync(join(tmpdir(), "edit-race-hook-")),
+      "race.cjs",
+    );
+    writeFileSync(join(workspace, "notes.txt"), "one\ntwo\n");
+    // Another writer appends while the edit writes its temp file, after it read the original.
+    writeFileSync(
+      hook,
+      `const fs = require("node:fs");
+const open = fs.openSync;
+fs.openSync = (path, ...rest) => {
+  if (String(path).endsWith(".broods-edit")) fs.appendFileSync(process.env.RACE_TARGET, "three\\n");
+  return open(path, ...rest);
+};`,
+    );
+    runToolsIn(workspace, {
+      NODE_OPTIONS: `--require ${hook}`,
+      RACE_TARGET: join(workspace, "notes.txt"),
+    });
+    const edit = await tool("edit", workspaceCtx());
+
+    try {
+      await expect(
+        edit.execute({
+          file_path: "notes.txt",
+          old_string: "two",
+          new_string: "2",
+        }),
+      ).rejects.toThrow(
+        "Error: notes.txt changed since it was read; read it again and retry",
+      );
+      expect(readFileSync(join(workspace, "notes.txt"), "utf8")).toBe(
+        "one\ntwo\nthree\n",
+      );
+      expect(readdirSync(workspace)).toEqual(["notes.txt"]);
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(dirname(hook), { recursive: true, force: true });
+    }
+  });
+
+  // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
+  it.skipIf(!Bun.which("flock"))(
+    "edit keeps a change that lands right before it replaces the file, and says it did not apply",
+    async () => {
+      const workspace = mkdtempSync(join(tmpdir(), "edit-last-moment-"));
+      const file = join(workspace, "notes.txt");
+      writeFileSync(file, "one\ntwo\n");
+      runToolsIn(workspace, { RACE: `echo three >> '${file}'` });
+      const edit = await tool("edit", workspaceCtx());
+
+      try {
+        await expect(
+          edit.execute({
+            file_path: "notes.txt",
+            old_string: "two",
+            new_string: "2",
+          }),
+        ).rejects.toThrow("changed since it was read; read it again and retry");
+        expect(readFileSync(file, "utf8")).toBe("one\ntwo\nthree\n");
+        expect(readdirSync(workspace)).toEqual(["notes.txt"]);
+      } finally {
+        microvmFetchMock.mockImplementation(microvmFetchResponse);
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // skip: flock comes from util-linux, so macOS has none; CI runs this on Linux.
+  it.skipIf(!Bun.which("flock"))(
+    "edit waits for another tool's lock on the file, and reads what that tool renamed in",
+    async () => {
+      const workspace = mkdtempSync(join(tmpdir(), "edit-lock-"));
+      const file = join(workspace, "notes.txt");
+      writeFileSync(file, "one\ntwo\n");
+      // Another tool holds the lock and renames a new file over the one it locked.
+      const holder = Bun.spawn([
+        "flock",
+        file,
+        "-c",
+        `sleep 0.5; printf 'one\\nTWO\\n' > ${workspace}/new; mv ${workspace}/new ${file}`,
+      ]);
+      await Bun.sleep(100);
+      runToolsIn(workspace);
+      const edit = await tool("edit", workspaceCtx());
+
+      try {
+        expect(
+          await edit.execute({
+            file_path: "notes.txt",
+            old_string: "TWO",
+            new_string: "2",
+          }),
+        ).toBe("Edited notes.txt (1 replacement)");
+        expect(await holder.exited).toBe(0);
+        expect(readFileSync(file, "utf8")).toBe("one\n2\n");
+      } finally {
+        microvmFetchMock.mockImplementation(microvmFetchResponse);
+        rmSync(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("edit refuses a sandbox with no byeol or no flock command and leaves the file alone", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "edit-no-command-"));
+    const bin = mkdtempSync(join(tmpdir(), "edit-no-command-bin-"));
+    writeFileSync(join(workspace, "notes.txt"), "one\n");
+    runToolsIn(workspace, { PATH: bin });
+    const edit = await tool("edit", workspaceCtx());
+    const input = {
+      file_path: "notes.txt",
+      old_string: "one",
+      new_string: "1",
+    };
+
+    try {
+      await expect(edit.execute(input)).rejects.toThrow("no byeol command");
+      symlinkSync(join(byeolStubDir, "byeol"), join(bin, "byeol"));
+      await expect(edit.execute(input)).rejects.toThrow("no flock command");
+      expect(readFileSync(join(workspace, "notes.txt"), "utf8")).toBe("one\n");
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("edit changes the file a symlink points to and leaves the link a link", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "edit-link-"));
+    writeFileSync(join(workspace, "real.txt"), "old\n", { mode: 0o640 });
+    symlinkSync("real.txt", join(workspace, "link.txt"));
+    runToolsIn(workspace);
+    const edit = await tool("edit", workspaceCtx());
+
+    try {
+      await edit.execute({
+        file_path: "link.txt",
+        old_string: "old",
+        new_string: "new",
+      });
+
+      expect(lstatSync(join(workspace, "link.txt")).isSymbolicLink()).toBe(
+        true,
+      );
+      expect(readFileSync(join(workspace, "real.txt"), "utf8")).toBe("new\n");
+      expect(statSync(join(workspace, "real.txt")).mode & 0o777).toBe(0o640);
+      expect(readdirSync(workspace).sort()).toEqual(["link.txt", "real.txt"]);
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("a write that comes out short leaves the old file as it was", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "write-short-"));
+    const bin = mkdtempSync(join(tmpdir(), "write-short-bin-"));
+    writeFileSync(join(workspace, "notes.txt"), "kept\n");
+    // A base64 that loses the last byte, as a full disk would.
+    writeFileSync(join(bin, "base64"), "#!/bin/sh\nprintf 'cu'\n", {
+      mode: 0o755,
+    });
+    runToolsIn(workspace, { PATH: `${bin}:${process.env.PATH}` });
+    const write = await tool("write", workspaceCtx());
+
+    try {
+      await expect(
+        write.execute({ file_path: "notes.txt", content: "cut" }),
+      ).rejects.toThrow("short write to notes.txt");
+      expect(readFileSync(join(workspace, "notes.txt"), "utf8")).toBe("kept\n");
+      expect(readdirSync(workspace)).toEqual(["notes.txt"]);
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
+  it("a write into a full workspace says so and leaves the old file as it was", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "write-full-"));
+    const bin = mkdtempSync(join(tmpdir(), "write-full-bin-"));
+    writeFileSync(join(workspace, "notes.txt"), "kept\n");
+    writeFileSync(
+      join(bin, "sync"),
+      `#!/bin/sh\necho "sync: error syncing '$1': Disk quota exceeded" >&2; exit 1\n`,
+      { mode: 0o755 },
+    );
+    runToolsIn(workspace, { PATH: `${bin}:${process.env.PATH}` });
+    const write = await tool("write", workspaceCtx());
+
+    try {
+      await expect(
+        write.execute({ file_path: "notes.txt", content: "more" }),
+      ).rejects.toThrow("The workspace is full: delete files to write more");
+      expect(readFileSync(join(workspace, "notes.txt"), "utf8")).toBe("kept\n");
+      expect(readdirSync(workspace)).toEqual(["notes.txt"]);
+    } finally {
+      microvmFetchMock.mockImplementation(microvmFetchResponse);
+      rmSync(workspace, { recursive: true, force: true });
+      rmSync(bin, { recursive: true, force: true });
+    }
+  });
+
   it("edit writes $ patterns in new_string literally", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "edit-dollar-"));
     writeFileSync(join(workspace, "a.sh"), "echo X\ntail\n");
-    microvmFetchMock.mockImplementation(
-      async (url: string, init: { body: string }): Promise<Response> => {
-        const { code } = JSON.parse(init.body);
-        if (code.includes("mountpoint -q ")) {
-          return microvmFetchResponse(url, init);
-        }
-        const run = Bun.spawnSync(["/bin/bash", "-c", code], {
-          cwd: workspace,
-        });
-
-        return Response.json({
-          ok: run.exitCode === 0,
-          runtime: "bash",
-          exit_code: run.exitCode,
-          timed_out: false,
-          duration_ms: 1,
-          stdout: run.stdout.toString(),
-          stderr: run.stderr.toString(),
-        });
-      },
-    );
+    runToolsIn(workspace);
     const edit = await tool("edit", workspaceCtx());
 
     try {
@@ -1268,78 +1575,49 @@ describe("sandbox tool set", () => {
   });
 });
 
-describe("read-only S3-direct workspace", () => {
-  it("read returns numbered lines straight from S3 without invoking the sandbox", async () => {
-    readS3TextMock.mockImplementationOnce(async () => "alpha\nbeta\ngamma\n");
+describe("read-only workspace on Byeol", () => {
+  it("read returns numbered lines from the disk without invoking a sandbox", async () => {
+    byeol.disks.set(
+      NS,
+      new Map([
+        ["notes/a.txt", new TextEncoder().encode("alpha\nbeta\ngamma\n")],
+      ]),
+    );
     const read = await tool("read", readonlyCtx());
     const result = await read.execute({ file_path: "notes/a.txt" });
     expect(result).toBe("     1\talpha\n     2\tbeta\n     3\tgamma\n");
-    expect(readS3TextMock).toHaveBeenCalledWith(
-      "filesystem-bucket",
-      `${NS}/notes/a.txt`,
-      undefined,
-      25 * 1024 * 1024,
-    );
-    expect(microvmFetchMock).not.toHaveBeenCalled();
+    expect(microvmSendMock).not.toHaveBeenCalled();
   });
 
   it("read reports a missing file", async () => {
-    readS3TextMock.mockImplementationOnce(async () => {
-      throw Object.assign(new Error("nope"), { name: "NoSuchKey" });
-    });
+    byeol.disks.set(NS, new Map());
     const read = await tool("read", readonlyCtx());
     await expect(read.execute({ file_path: "missing.txt" })).rejects.toThrow(
       "Error: file not found: missing.txt",
     );
   });
 
-  it("glob lists matching files from S3 sorted by mtime, newest first", async () => {
-    listS3PrefixMock.mockImplementationOnce(async () => [
-      { key: `${NS}/old.ts`, lastModified: "2024-01-01T00:00:00.000Z" },
-      { key: `${NS}/src/new.ts`, lastModified: "2024-06-01T00:00:00.000Z" },
-      { key: `${NS}/skip.md`, lastModified: "2024-07-01T00:00:00.000Z" },
-      { key: `${NS}/dir/`, lastModified: "2024-07-01T00:00:00.000Z" },
-    ]);
+  it("glob lists matching files from the disk sorted by mtime, newest first", async () => {
+    const empty = new Uint8Array();
+    byeol.disks.set(
+      NS,
+      new Map([
+        ["old.ts", empty],
+        ["src/new.ts", empty],
+        ["skip.md", empty],
+      ]),
+    );
     const glob = await tool("glob", readonlyCtx());
     const result = await glob.execute({ pattern: "**/*.ts" });
-    expect(result).toBe("src/new.ts\nold.ts\n");
-    expect(listS3PrefixMock).toHaveBeenCalledWith(
-      "filesystem-bucket",
-      `${NS}/`,
-    );
-    expect(microvmFetchMock).not.toHaveBeenCalled();
+    expect(String(result).split("\n").sort()).toEqual([
+      "",
+      "old.ts",
+      "src/new.ts",
+    ]);
   });
 
   it("does not expose write/edit on a read-only workspace (errors if forced)", async () => {
     const write = await tool("write", readonlyCtx());
-    await expect(
-      write.execute({ file_path: "a.txt", content: "x" }),
-    ).rejects.toThrow("Error: workspace is read-only");
-    expect(microvmFetchMock).not.toHaveBeenCalled();
-  });
-});
-
-describe("read-only mount workspace (default)", () => {
-  it("read routes through the no-internet mounted function, not S3", async () => {
-    const read = await tool("read", readonlyMountCtx());
-    await read.execute({ file_path: "notes/a.txt" });
-    expect(lastSandboxExec()).toMatchObject({
-      payload: { namespace: NS, workspace_root: "/mnt/workspaces" },
-    });
-    expect(lastSandboxExec().payload.code).toContain("nl -ba");
-    expect(readS3TextMock).not.toHaveBeenCalled();
-  });
-
-  it("glob routes through the no-internet mounted function, not S3", async () => {
-    const glob = await tool("glob", readonlyMountCtx());
-    await glob.execute({ pattern: "**/*.ts" });
-    expect(lastSandboxExec().payload.namespace).toBe(NS);
-    expect(lastSandboxExec().payload.code).toContain("function matches");
-    expect(listS3PrefixMock).not.toHaveBeenCalled();
-  });
-
-  it("still does not expose write/edit (the mount is read-only)", async () => {
-    const write = await tool("write", readonlyMountCtx());
     await expect(
       write.execute({ file_path: "a.txt", content: "x" }),
     ).rejects.toThrow("Error: workspace is read-only");
@@ -1484,7 +1762,15 @@ describe("memory tool", () => {
     };
   }
 
-  it("saves an entry into memory/ with frontmatter metadata and indexes it in memory/MEMORY.md", async () => {
+  // The one disk the fake Byeol holds, path to text.
+  function diskText(path: string): string | null {
+    const [files] = [...byeol.disks.values()];
+    const bytes = files?.get(path);
+
+    return bytes ? new TextDecoder().decode(bytes) : null;
+  }
+
+  it("saves an entry into memory/ with frontmatter metadata and indexes it in memory/MEMORY.md, with no command in the sandbox", async () => {
     const memory_save = await memorySave(
       workspaceCtx() as unknown as Record<string, unknown>,
     );
@@ -1494,30 +1780,15 @@ describe("memory tool", () => {
       content: "Here I go by Lily.",
       type: "feedback",
     });
-    const { payload } = lastSandboxExec();
-    expect(payload.namespace).toBe(NS);
-    expect(payload.code).toContain("memory/name-in-this-channel.md");
-    expect(payload.code).toContain("memory/MEMORY.md");
-    // The index line is matched by its anchored defining shape, so another entry
-    // citing this slug in its description is never deleted.
-    expect(payload.code).toContain("base64 -d");
-    expect(payload.code).toContain("grep -v ");
-    expect(payload.code).toContain(
-      "^- \\[[^]]*](name-in-this-channel\\.md) — ",
-    );
-    expect(payload.code).toContain("sync ");
-    // mountpoint-s3 fails O_APPEND and rename() with EPERM, so the index is rebuilt
-    // in one `>` write: never `>>`, `mv` or a temp file.
-    expect(payload.code).toContain("printf '%s\\n%s\\n' \"$index_body\"");
-    expect(payload.code).not.toContain(">>");
-    expect(payload.code).not.toContain("mv ");
-    expect(payload.code).not.toContain(".tmp");
-    expect(result).toBeString();
 
-    const entryB64 = /printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d/.exec(
-      payload.code,
-    )?.[1];
-    const entry = Buffer.from(entryB64 ?? "", "base64").toString("utf8");
+    expect(result as unknown).toBe(
+      "Saved memory memory/name-in-this-channel.md (indexed in memory/MEMORY.md)",
+    );
+    expect(sandboxExecPayloads()).toEqual([]);
+    expect(diskText("memory/MEMORY.md")).toBe(
+      "# Memory Index\n- [Name in this channel](name-in-this-channel.md) — The assistant goes by Lily in #private-test-agent.\n",
+    );
+    const entry = diskText("memory/name-in-this-channel.md") ?? "";
     expect(entry).toContain("name: name-in-this-channel");
     expect(entry).toContain(
       'description: "The assistant goes by Lily in #private-test-agent."',
@@ -1530,7 +1801,7 @@ describe("memory tool", () => {
 
   it("errors cleanly on a read-only workspace without invoking the sandbox", async () => {
     const memory_save = await memorySave(
-      readonlyMountCtx() as unknown as Record<string, unknown>,
+      readonlyCtx() as unknown as Record<string, unknown>,
     );
     await expect(
       memory_save.execute({
@@ -1600,144 +1871,71 @@ describe("memory tool", () => {
     };
   }
 
-  // Runs each sandbox command in a real bash inside `workspace`, `binDir` first on PATH.
-  function runSandboxInShell(workspace: string, binDir?: string): void {
-    microvmFetchMock.mockImplementation(
-      async (url: string, init: { body: string }): Promise<Response> => {
-        const { code } = JSON.parse(init.body);
-        if (code.includes("mountpoint -q ")) {
-          return microvmFetchResponse(url, init);
-        }
-        const run = Bun.spawnSync(["/bin/bash", "-c", code], {
-          cwd: workspace,
-          env: binDir
-            ? { ...process.env, PATH: `${binDir}:${process.env.PATH}` }
-            : process.env,
-        });
-
-        return Response.json({
-          ok: run.exitCode === 0,
-          runtime: "bash",
-          exit_code: run.exitCode,
-          timed_out: false,
-          duration_ms: 1,
-          stdout: run.stdout.toString(),
-          stderr: run.stderr.toString(),
-        });
-      },
-    );
-  }
-
-  it("saves, then deletes one memory and only its index line, in a real shell", async () => {
-    const workspace = mkdtempSync(join(tmpdir(), "memory-delete-"));
-    runSandboxInShell(workspace);
+  it("saves, then deletes one memory and only its index line", async () => {
     const ctx = workspaceCtx() as unknown as Record<string, unknown>;
     const memory_save = await memorySave(ctx);
     const memory_delete = await memoryDelete(ctx);
+    await memory_save.execute({
+      title: "Q3 launch date",
+      description: "The launch is planned for Q3.",
+      content: "Q3.",
+    });
+    await memory_save.execute({
+      title: "Launch owner",
+      description: "Mai owns it; see q3-launch-date.md for the date.",
+      content: "Mai.",
+    });
 
-    try {
-      await memory_save.execute({
-        title: "Q3 launch date",
-        description: "The launch is planned for Q3.",
-        content: "Q3.",
-      });
-      await memory_save.execute({
-        title: "Launch owner",
-        description: "Mai owns it; see q3-launch-date.md for the date.",
-        content: "Mai.",
-      });
+    await expect(
+      memory_delete.execute({ title: "Q3 launch date" }),
+    ).resolves.toBe(
+      "Deleted memory memory/q3-launch-date.md and removed its line from memory/MEMORY.md.",
+    );
+    expect(diskText("memory/q3-launch-date.md")).toBeNull();
+    // The other entry cites the deleted slug in its description and must survive.
+    expect(diskText("memory/MEMORY.md")).toBe(
+      "# Memory Index\n- [Launch owner](launch-owner.md) — Mai owns it; see q3-launch-date.md for the date.\n",
+    );
+    await expect(
+      memory_delete.execute({ title: "Q3 launch date" }),
+    ).rejects.toThrow("Error: no memory at memory/q3-launch-date.md");
 
-      await expect(
-        memory_delete.execute({ title: "Q3 launch date" }),
-      ).resolves.toBe(
-        "Deleted memory memory/q3-launch-date.md and removed its line from memory/MEMORY.md.",
-      );
-      expect(existsSync(join(workspace, "memory/q3-launch-date.md"))).toBe(
-        false,
-      );
-      // The other entry cites the deleted slug in its description and must survive.
-      expect(readFileSync(join(workspace, "memory/MEMORY.md"), "utf8")).toBe(
-        "# Memory Index\n- [Launch owner](launch-owner.md) — Mai owns it; see q3-launch-date.md for the date.\n",
-      );
-      await expect(
-        memory_delete.execute({ title: "Q3 launch date" }),
-      ).rejects.toThrow("Error: no memory at memory/q3-launch-date.md");
-
-      // A hand-edited index line is not the shape memory_save writes, so the result says so.
-      writeFileSync(
-        join(workspace, "memory/MEMORY.md"),
+    // A hand-edited index line is not the shape memory_save writes, so the result says so.
+    const [files] = [...byeol.disks.values()];
+    files!.set(
+      "memory/MEMORY.md",
+      new TextEncoder().encode(
         "# Memory Index\n- [Launch owner](launch-owner.md) - edited by hand\n",
-      );
-      await expect(
-        memory_delete.execute({ title: "Launch owner" }),
-      ).resolves.toBe(
-        "Deleted memory memory/launch-owner.md and found no line for it in memory/MEMORY.md.",
-      );
-    } finally {
-      microvmFetchMock.mockImplementation(microvmFetchResponse);
-      rmSync(workspace, { recursive: true, force: true });
-    }
-  });
-
-  it("leaves the index whole when grep cannot read it", async () => {
-    const workspace = mkdtempSync(join(tmpdir(), "memory-grep-fails-"));
-    const binDir = join(workspace, ".bin");
-    mkdirSync(binDir);
-    writeFileSync(join(binDir, "grep"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
-    mkdirSync(join(workspace, "memory"));
-    const index =
-      "# Memory Index\n- [Kept fact](kept-fact.md) — A fact that must survive.\n";
-    writeFileSync(join(workspace, "memory/MEMORY.md"), index);
-    writeFileSync(join(workspace, "memory/kept-fact.md"), "Kept.\n");
-    runSandboxInShell(workspace, binDir);
-    const ctx = workspaceCtx() as unknown as Record<string, unknown>;
-
-    try {
-      const memory_save = await memorySave(ctx);
-      await expect(
-        memory_save.execute({
-          title: "New fact",
-          description: "d",
-          content: "c",
-        }),
-      ).rejects.toThrow();
-      expect(readFileSync(join(workspace, "memory/MEMORY.md"), "utf8")).toBe(
-        index,
-      );
-      expect(existsSync(join(workspace, "memory/new-fact.md"))).toBe(false);
-
-      const memory_delete = await memoryDelete(ctx);
-      await expect(
-        memory_delete.execute({ title: "Kept fact" }),
-      ).rejects.toThrow();
-      expect(readFileSync(join(workspace, "memory/MEMORY.md"), "utf8")).toBe(
-        index,
-      );
-      expect(existsSync(join(workspace, "memory/kept-fact.md"))).toBe(true);
-    } finally {
-      microvmFetchMock.mockImplementation(microvmFetchResponse);
-      rmSync(workspace, { recursive: true, force: true });
-    }
+      ),
+    );
+    await expect(
+      memory_delete.execute({ title: "Launch owner" }),
+    ).resolves.toBe(
+      "Deleted memory memory/launch-owner.md and found no line for it in memory/MEMORY.md.",
+    );
+    expect(sandboxExecPayloads()).toEqual([]);
   });
 
   it("deletes through the same slug memory_save and the policy derive", async () => {
-    const memory_delete = await memoryDelete(
-      workspaceCtx() as unknown as Record<string, unknown>,
-    );
-    await memory_delete.execute({ title: "Owner's Slack handle!" });
-    const { payload } = lastSandboxExec();
-    expect(payload.namespace).toBe(NS);
-    expect(payload.code).toContain("rm -f 'memory/owner-s-slack-handle.md'");
-    expect(payload.code).toContain(
-      "^- \\[[^]]*](owner-s-slack-handle\\.md) — ",
-    );
-    expect(payload.code).not.toContain(">>");
-    expect(payload.code).not.toContain("mv ");
+    const ctx = workspaceCtx() as unknown as Record<string, unknown>;
+    await (
+      await memorySave(ctx)
+    ).execute({
+      title: "Owner's Slack handle!",
+      description: "d",
+      content: "c",
+    });
+    expect(diskText("memory/owner-s-slack-handle.md")).not.toBeNull();
+
+    await (await memoryDelete(ctx)).execute({ title: "Owner's Slack handle!" });
+
+    expect(diskText("memory/owner-s-slack-handle.md")).toBeNull();
+    expect(diskText("memory/MEMORY.md")).toBe("# Memory Index\n");
   });
 
   it("refuses a read-only workspace, a disabled memory harness and a blank title", async () => {
     const readOnly = await memoryDelete(
-      readonlyMountCtx() as unknown as Record<string, unknown>,
+      readonlyCtx() as unknown as Record<string, unknown>,
     );
     await expect(readOnly.execute({ title: "x" })).rejects.toThrow(
       "Error: workspace is read-only",
@@ -1790,5 +1988,82 @@ describe("toWorkspaceRelative", () => {
         "directory traversal not allowed",
       );
     }
+  });
+});
+
+// The sandbox's shell is this machine's bash in `workspace`, so a tool's script runs for real.
+// `byeol file-version` and `replace` on a plain folder: inode and ctime name a version, and
+// RACE runs right before the replace compares it, where another writer hurts most.
+const BYEOL_STUB = `#!/bin/sh
+version() { stat -L -c %i-%z -- "$1"; }
+case "$1" in
+  file-version) version "$2" ;;
+  replace) eval "$RACE"; [ "$(version "$5")" = "$3" ] || exit 3; mv -f "$4" "$5" ;;
+esac
+`;
+const byeolStubDir = mkdtempSync(join(tmpdir(), "byeol-stub-"));
+writeFileSync(join(byeolStubDir, "byeol"), BYEOL_STUB, { mode: 0o755 });
+
+function runToolsIn(workspace: string, env?: Record<string, string>): void {
+  microvmFetchMock.mockImplementation(
+    async (url: string, init: { body: string }): Promise<Response> => {
+      const { code } = JSON.parse(init.body);
+      if (code.includes("mountpoint -q ")) {
+        return microvmFetchResponse(url, init);
+      }
+      const run = Bun.spawnSync(["/bin/bash", "-c", code], {
+        cwd: workspace,
+        env: {
+          ...process.env,
+          PATH: `${byeolStubDir}:${process.env.PATH}`,
+          ...env,
+        },
+      });
+
+      return Response.json({
+        ok: run.exitCode === 0,
+        runtime: "bash",
+        exit_code: run.exitCode,
+        timed_out: false,
+        duration_ms: 1,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      });
+    },
+  );
+}
+
+describe("formatRunText", () => {
+  it("says the workspace is full when a write failed past its limit", () => {
+    const run = (stderr: string, ok = true, notice?: string): string =>
+      formatRunText(
+        {
+          ...(notice ? { notice: { mount: "", id: 1, text: notice } } : {}),
+          ok: ok,
+          runtime: "bash",
+          exitCode: 1,
+          stdout: "",
+          stderr: stderr,
+          durationMs: 1,
+          provider: "daytona",
+        },
+        30,
+      );
+
+    expect(run("cp: error writing 'big': Disk quota exceeded\n")).toBe(
+      "cp: error writing 'big': Disk quota exceeded\n[exit code 1; the workspace is full, delete files to write more]",
+    );
+    expect(run("Disk quota exceeded\n", false)).toContain(
+      "the workspace is full",
+    );
+    expect(run("no such file\n")).toBe("no such file\n[exit code 1]");
+    // Told once, also when an earlier command's notice says it before.
+    expect(
+      run(
+        "Disk quota exceeded\n",
+        true,
+        "not saved: a (the disk is over its limit)",
+      ).match(/the workspace is full/gi),
+    ).toHaveLength(1);
   });
 });

@@ -33,8 +33,8 @@ Only `provider` is required. Without a workspace every `bash` call gets a fresh 
 | `e2b`        | E2B template               | no              | yes, pause on timeout | yes, no logs or stop    | `allow-all` only               |
 | `vercel`     | Vercel Sandbox             | yes             | yes, named sandbox    | yes, with logs and stop | all modes, domain + CIDR lists |
 | `cloudflare` | Cloudflare Container       | no              | yes, while warm       | no                      | `allow-all` or no internet     |
-| `worker`     | Fast Cloudflare V8 Worker  | no              | yes, files in storage | no                      | `allow-all` or no internet     |
-| `machine`    | Your own computer          | no              | no                    | no                      | `allow-all` only               |
+| `worker`     | Fast Cloudflare V8 Worker  | yes             | yes, files in storage | no                      | `allow-all` or no internet     |
+| `machine`    | Your own computer          | yes, on Linux   | no                    | no                      | `allow-all` only               |
 | `custom`     | Your own server over HTTP  | no              | no                    | no                      | `allow-all` only               |
 
 Pick by where the code should run, then by whether files must outlive a call:
@@ -56,16 +56,16 @@ flowchart TD
   S --> W
   D --> W
   VC --> W
+  I --> W
+  M --> W
   W -->|yes| WS["attach a workspace<br/>mounted on every run"]
   W -->|no| NB[bash only, scratch disk]
   E -.->|no workspace| NB
   CF -.->|no workspace| NB
-  I -.->|no mounted workspace| NB
-  M -.->|no workspace| NB
   C -.->|no workspace| NB
 ```
 
-`lambda` is the provider a sandbox gets when the API or the dashboard creates one without naming it. `sandbox` is not on the hosted service yet. Attaching a workspace to an `e2b`, `cloudflare`, `worker`, `machine` or `custom` sandbox is rejected rather than falling back to provider storage. The one exception is a [disk workspace](../workspaces.md#disk-workspaces), which runs only on a persistent `worker`. Setup, options and quirks per provider are on [Providers](providers.md). `machine` and `custom` have their own pages, [Your computer](machine.md) and [Your own server](custom.md).
+`lambda` is the provider a sandbox gets when the API or the dashboard creates one without naming it. `sandbox` is not on the hosted service yet. Attaching a workspace to an `e2b`, `cloudflare` or `custom` sandbox is rejected rather than falling back to provider storage. Setup, options and quirks per provider are on [Providers](providers.md). `machine` and `custom` have their own pages, [Your computer](machine.md) and [Your own server](custom.md).
 
 ## Configuration
 
@@ -175,7 +175,7 @@ Set `snapshot` to boot a prebuilt image instead of the provider default. Bake he
 | `cloudflare` | rejected. The bridge Worker's image sets the machine                  | not available                                                                                         |
 | `worker`     | rejected. A persistent sandbox's files are its whole state            | not available                                                                                         |
 
-The Snapshot action runs on a running instance of a persistent sandbox and saves it under a name you pick. Any sandbox of the same provider on the same stage can then pin it, with the Snapshot select on its node or `snapshot` in code. On `lambda`, workspace files stay in the workspace, and deleted files are not carried over.
+The Snapshot action runs on a running instance of a persistent sandbox and saves it under a name you pick. Any sandbox of the same provider on the same stage can then pin it, with the Snapshot select on its node or `snapshot` in code. Workspace files stay in the workspace on every provider. On `sandbox`, `daytona` and `vercel` the action saves and unmounts every workspace first, so it is refused while a command, a background job or a terminal works in one, or when one cannot be saved; commands sent meanwhile wait. Pausing waits for running commands too. Releasing stops them, with every job and server in the workspace, and saves what they wrote. On `lambda` nothing is unmounted: the capture leaves the workspace folder and its mount files out while the VM goes on, and deleted files are not carried over.
 
 A snapshot is a copy of a sandbox's disk, so it is locked to the stage of the sandbox it was taken from. A development sandbox cannot boot a production snapshot, whoever configures it: the config plane answers `400` to an API call, a dashboard save or a `broods deploy` that points a sandbox at another stage's snapshot, and core refuses to boot one on every provider. A sandbox created through the API with no stage boots only snapshots taken on a sandbox with no stage. Names are unique per stage, so the same name on two stages is two snapshots. The dashboard shows each snapshot's stage, and the Snapshot select offers only the current stage's. To use the same image on another stage, take the snapshot again from a sandbox on that stage. Snapshots taken before snapshots recorded their stage show "no stage" and boot nowhere; take them again.
 

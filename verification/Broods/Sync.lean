@@ -69,7 +69,7 @@ structure Row where
 abbrev State := List Row
 
 /-- `resourcesForStage` lists only CLI-managed rows: an agent's or the dashboard's
-own cron is not code's to diff. -/
+own cron is not code's to diff. A workspace in the trash is no row of `State`. -/
 def Row.listed (row : Row) : Bool := row.cli
 
 /-- Skills, hooks and MCP servers: account-service resources whose bytes the

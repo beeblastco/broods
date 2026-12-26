@@ -11,7 +11,7 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 ## Where things are not
 
 - Route by path only, because Traefik does not pass the Host header (`passHostHeader: false` in `apps/edge/src/traefik.ts`).
-- Most CRUD is not in core. Account, agent, skills, MCP, workspace files, cron, workspace, sandbox config, policy and channel record CRUD live in the Convex config plane (`packages/convex/config/http.ts`), and Traefik sends those paths there (`apps/edge/src/routes.ts`). Core keeps the runtime side: invocation, skill and MCP bundle loads, workspace mounts, sandbox lifecycle verbs, `/v1/cron-runs`, account-delete cleanup.
+- Most CRUD is not in core. Account, agent, skills, MCP, workspace files, cron, workspace, sandbox config, policy and channel record CRUD live in the Convex config plane (`packages/convex/config/http.ts`), and Traefik sends those paths there (`apps/edge/src/routes.ts`). Core keeps the runtime side: invocation, skill and MCP bundle loads, workspace mounts and Byeol reads, sandbox lifecycle verbs, `/v1/cron-runs`, account-delete cleanup.
 - `src/shared/` is only for code both handlers use; harness-only code stays in `src/harness/`.
 - Never compile or import user code in core. `/v1/apply-runs` runs `bun install` and `broods deploy` in the `APPLY_SANDBOX` sandbox instead.
 - `/mcp` (`harness/mcp-tasks.ts`) is a stateless translator that replays through core's router as `POST /v1/runs` or `GET /v1/runs/{runId}`. Put run or auth rules in `integrations.ts`, never there.
@@ -35,6 +35,15 @@ Request flow: `src/server.ts` (one `Bun.serve`, routes by path) → `harness/int
 - `denyTools` applies to the finished ToolSet in `tools/index.ts`. A sandbox tool name written into `config.tools` throws "not a supported tool" and kills the run.
 - A client-executed provider tool must stand in for a sandbox tool (`tools/sandbox-stand-in.ts`), and approval and OPA judge it as that tool (`asSandboxToolCall`), or a `workspace.exec` deny never sees it.
 - One duration per tool call: `toolSpanDurationMs`. Span, observability row, event, summary and logs all quote it.
+
+## Workspace mounts
+
+- Every workspace is a Byeol disk (`harness/sandbox/byeol-mount.ts`), and every sandbox drives its mount with `byeol session` through `harness/sandbox/byeol-session.ts`. Never guess a mount's state in shell: a new need is a flag of that command. The token rides only the env of `up`, an exec of its own, so it never reaches the agent's command or its `/proc` environ.
+- Whatever runs in a sandbox runs inside `inSandbox`, and its script through `inWorkspace`, or it can write to the bare folder under the mount. A capture or a pause runs inside `closeSandbox`, a delete through `deleteSaved`. Never call one of these from inside another for the same sandbox.
+- A run's `notice` says writes were lost. Read it only with `tellNotice`, where a model or a person gets the text: that acknowledges it. Drop the result and it comes back with the next command.
+- A `lambda` MicroVM runs the same commands itself, from its image's `/run` hook on (`byeolMountTarget`).
+- A `worker` sandbox has no FUSE: its Worker reads the disk over `/v1/byeol` (`src/byeol-files.ts`), core's pass-through to Byeol's file API, with a per-command `aud: "files"` token for that disk and account (a mount token is refused there). That route is read before the body is turned into text, because uploads are bytes.
+- Core reads workspace files over Byeol's admin API only, never a bucket.
 
 ## Hosted MCP and isolates
 

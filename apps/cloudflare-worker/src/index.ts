@@ -1,10 +1,22 @@
+import { RpcTarget } from "cloudflare:workers";
 import { z } from "zod";
 import RUNTIME from "../.generated/runtime.txt";
+import {
+  ByeolDisk,
+  ByeolFileTooLargeError,
+  WORKSPACE_UNREACHABLE,
+  type ByeolWriteOptions,
+} from "../../../packages/convex/model/byeol.ts";
+import { ClientError } from "../../../packages/convex/model/clientError.ts";
 import { bearerMatches } from "../../cloudflare-sandbox/src/bearer.ts";
 import type { SandboxExecAnswer } from "../../core/src/shared/domain/sandbox-config.ts";
-import type { WorkerExecRequest } from "./contract.ts";
+import type {
+  WorkerExecRequest,
+  WorkerWorkspace,
+  WorkspaceFiles,
+} from "./contract.ts";
 import { MAX_OUTPUT_BYTES, MAX_STATE_BYTES, MAX_TIMEOUT_MS } from "./limits.ts";
-import type { Runtime } from "./runtime.ts";
+import type { Runtime, RuntimeWorkspace } from "./runtime.ts";
 
 const COMPATIBILITY_DATE = "2026-09-30";
 const SANDBOX_PATH = /^\/v1\/sandboxes\/([A-Za-z0-9_-]{1,128})(\/exec)?$/;
@@ -25,6 +37,14 @@ const execRequest: z.ZodType<WorkerExecRequest> = z.object({
   outputLimitBytes: z.number().int().positive().max(MAX_OUTPUT_BYTES),
   enableInternet: z.boolean(),
   persist: z.boolean(),
+  workspace: z.optional(
+    z.object({
+      path: z.string().startsWith("/"),
+      url: z.url({ protocol: /^https?$/ }),
+      disk: z.string().regex(/^[a-z0-9-]{1,64}$/),
+      token: z.string().min(1),
+    }),
+  ),
 });
 
 interface Env {
@@ -36,6 +56,66 @@ interface Env {
 interface StoredState {
   bytes: Uint8Array | null;
   etag: string;
+}
+
+// The isolate has no network of its own: it reaches the workspace through this, over RPC.
+class DiskFiles extends RpcTarget implements WorkspaceFiles {
+  readonly #disk: ByeolDisk;
+
+  constructor(workspace: WorkerWorkspace) {
+    super();
+    this.#disk = new ByeolDisk(
+      { url: workspace.url, bearer: workspace.token },
+      workspace.disk,
+    );
+  }
+
+  append(
+    path: string,
+    body: Uint8Array | string,
+    create?: boolean,
+  ): ReturnType<ByeolDisk["append"]> {
+    return reached(this.#disk.append(path, body, create));
+  }
+
+  chmod(path: string, executable: boolean): ReturnType<ByeolDisk["chmod"]> {
+    return reached(this.#disk.chmod(path, executable));
+  }
+
+  entries(path: string): ReturnType<ByeolDisk["entries"]> {
+    return reached(this.#disk.entries(path));
+  }
+
+  read(path: string, maxBytes?: number): ReturnType<ByeolDisk["read"]> {
+    return reached(this.#disk.read(path, maxBytes));
+  }
+
+  readVersioned(
+    path: string,
+    maxBytes?: number,
+  ): ReturnType<ByeolDisk["readVersioned"]> {
+    return reached(this.#disk.readVersioned(path, maxBytes));
+  }
+
+  remove(path: string): ReturnType<ByeolDisk["remove"]> {
+    return reached(this.#disk.remove(path));
+  }
+
+  rename(path: string, newPath: string): ReturnType<ByeolDisk["rename"]> {
+    return reached(this.#disk.rename(path, newPath));
+  }
+
+  unlink(path: string): ReturnType<ByeolDisk["unlink"]> {
+    return reached(this.#disk.unlink(path));
+  }
+
+  write(
+    path: string,
+    body: Uint8Array | string,
+    options?: ByeolWriteOptions,
+  ): ReturnType<ByeolDisk["write"]> {
+    return reached(this.#disk.write(path, body, options));
+  }
 }
 
 class SandboxReleased extends Error {}
@@ -103,9 +183,13 @@ async function exec(
         },
       }),
     );
+    const { workspace, ...command } = request;
+    const mounted: RuntimeWorkspace | null = workspace
+      ? { path: workspace.path, files: new DiskFiles(workspace) }
+      : null;
     const answer = await worker
       .getEntrypoint<Runtime>("Runtime")
-      .exec(request, before?.bytes ?? null);
+      .exec(command, before?.bytes ?? null, mounted);
     const result: SandboxExecAnswer = {
       ...answer.result,
       duration_ms: Date.now() - startedAt,
@@ -128,6 +212,24 @@ async function exec(
     return new Response(`the sandbox's isolate failed: ${message}`, {
       status: 500,
     });
+  }
+}
+
+// A refusal Byeol gave is the shell's to handle. A 429, a 5xx, a dead token or no answer at all
+// says nothing about the file, and must not read as "missing".
+async function reached<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    if (
+      error instanceof ByeolFileTooLargeError ||
+      (error instanceof ClientError &&
+        error.data.code !== "service_unavailable")
+    )
+      throw error;
+    throw new Error(
+      `${WORKSPACE_UNREACHABLE}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
 }
 

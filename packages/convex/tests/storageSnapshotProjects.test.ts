@@ -12,8 +12,9 @@ const modules = import.meta.glob("../**/*.ts");
 const NOW = Date.UTC(2026, 9, 16, 3);
 const GB = 1e9;
 
-// Bytes per S3 prefix, filled per test.
+// Bytes per S3 prefix and per Byeol disk, filled per test.
 const stored = vi.hoisted(() => new Map<string, number>());
+const disks = vi.hoisted(() => new Map<string, number>());
 
 // Only the S3 listing is replaced; the snapshot's reads and writes stay real.
 vi.mock("../model/s3", async (importOriginal) => {
@@ -31,14 +32,27 @@ vi.mock("../model/s3", async (importOriginal) => {
 
 afterEach(() => {
   stored.clear();
+  disks.clear();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
 
-test("bills each project its own workspaces and the account everything", async () => {
-  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+test("bills each project its own workspaces and the account everything, listing disks once", async () => {
+  vi.useFakeTimers({ now: NOW });
+  let listings = 0;
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "fs");
   vi.stubEnv("SKILLS_BUCKET_NAME", "skills");
+  vi.stubEnv("BYEOL_URL", "http://byeol.test");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  vi.stubGlobal("fetch", async (url: string): Promise<Response> => {
+    const id = new URL(url).pathname.split("/")[3];
+    if (!id) listings++;
+
+    return Response.json(
+      id ? { bytes: disks.get(id) } : { disks: [...disks.keys()] },
+    );
+  });
   const t = convexTest(schema, modules);
   const seeded = await t.run(async (ctx) => {
     const orgId = await ctx.db.insert("orgs", {
@@ -64,17 +78,40 @@ test("bills each project its own workspaces and the account everything", async (
         slug: name,
         updatedAt: NOW,
       });
+    // A second account with a workspace of its own: the run still lists the disks once.
+    const otherAccount = await ctx.db.insert("accounts", {
+      orgId: await ctx.db.insert("orgs", {
+        name: "other",
+        slug: "other",
+        ownerAuthId: "auth_other",
+        plan: "pro",
+        createdAt: NOW,
+      }),
+      username: "other",
+      secretHash: "other-hash",
+      status: "active" as const,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    await ctx.db.insert("workspaceConfigs", {
+      accountId: otherAccount,
+      name: "other",
+      config: {},
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
     const support = await project("support");
     const sales = await project("sales");
     const workspace = async (
       name: string,
       projectId?: Id<"projects">,
+      config: Record<string, unknown> = {},
     ): Promise<Id<"workspaceConfigs">> =>
       await ctx.db.insert("workspaceConfigs", {
         accountId: accountId,
         ...(projectId ? { projectId: projectId } : {}),
         name: name,
-        config: {},
+        config: config,
         createdAt: NOW,
         updatedAt: NOW,
       });
@@ -88,6 +125,9 @@ test("bills each project its own workspaces and the account everything", async (
         supportB: await workspace("b", support),
         sales: await workspace("c", sales),
         shared: await workspace("shared"),
+        ownBucket: await workspace("own", sales, {
+          storage: { provider: "s3", bucket: "customer", prefix: "a/" },
+        }),
       },
     };
   });
@@ -95,24 +135,31 @@ test("bills each project its own workspaces and the account everything", async (
     workspaceId: Id<"workspaceConfigs">,
     bytes: number,
   ): Promise<void> => {
-    const namespace = await workspaceNamespace(seeded.accountId, workspaceId);
-    stored.set(`fs/${namespace}/`, bytes);
+    disks.set(await workspaceNamespace(seeded.accountId, workspaceId), bytes);
   };
-  await holds(seeded.workspaces.supportA, 2 * GB);
+  await holds(seeded.workspaces.supportA, 1.5 * GB);
+  // An isolated folder is a disk of its own, billed to its workspace.
+  disks.set(
+    `${await workspaceNamespace(seeded.accountId, seeded.workspaces.supportA)}-0123456789abcdef0123`,
+    0.5 * GB,
+  );
+  await holds(seeded.workspaces.ownBucket, 9 * GB);
   await holds(seeded.workspaces.supportB, 1 * GB);
   await holds(seeded.workspaces.sales, 0);
   await holds(seeded.workspaces.shared, 4 * GB);
   stored.set(`skills/${seeded.accountId}/`, 0.5 * GB);
 
-  await t.action(internal.aws.storageMeter.snapshotAccount, {
-    accountId: seeded.accountId,
-    snapshotAt: NOW,
-  });
+  await t.action(internal.aws.storageMeter.snapshotAll, {});
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
 
   const { meter, days } = await t.run(async (ctx) => ({
-    meter: await ctx.db.query("usageMeters").unique(),
+    meter: await ctx.db
+      .query("usageMeters")
+      .filter((q) => q.eq(q.field("accountId"), seeded.accountId))
+      .unique(),
     days: await ctx.db.query("usageProjectDays").collect(),
   }));
+  expect(listings).toBe(1);
   expect(meter?.storageGb).toBeCloseTo(7.5, 9);
   const byProject = new Map(days.map((day) => [day.projectId, day]));
   expect(byProject.get(seeded.support)?.storageGb).toBeCloseTo(3, 9);

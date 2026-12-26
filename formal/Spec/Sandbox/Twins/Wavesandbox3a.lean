@@ -1,3 +1,4 @@
+import Spec.Sandbox.Twins.Wavesandbox4a
 import Spec.Twin
 
 /-!
@@ -114,11 +115,6 @@ private def tryFinally (body : Prog Json) (cleanup : Prog Unit) : Prog Json := d
   | .ok value => pure value
   | .error error => Prog.fail error
 
-/-- `fmt`-free `${stderr}${stdout}`.trim(), or the fallback when that is empty. -/
-private def shellFailure (result : Json) : String :=
-  let text := jsTrim (str (field result "stderr") ++ str (field result "stdout"))
-  if text.isEmpty then "Error: edit failed" else text
-
 private def toolError (message : String) : Prog Unit := do
   let _ ← Prog.effect "toolError" [toJson message]
 
@@ -128,25 +124,21 @@ private def replaceFirst (data old new_ : String) : String :=
   | [] => data
   | first :: rest => if rest.isEmpty then data else first ++ new_ ++ old.intercalate rest
 
-/-- `editOnShell`. -/
-private def editOnShell (call : Json) : Prog Json := do
+/-- `editOnDisk`: the edit script's rules, run in core on the file read from Byeol. -/
+private def editOnDisk (call : Json) : Prog Json := do
+  let ws := Twin.callArg call 0
   let rel := str (Twin.callArg call 1)
   let oldString := str (Twin.callArg call 2)
   let newString := str (Twin.callArg call 3)
   let replaceAll := truthy (Twin.callArg call 4)
   if oldString.isEmpty then toolError "Error: old_string must not be empty"
   if oldString == newString then toolError "Error: old_string and new_string are identical"
-  let q := str (← Prog.effect "shellQuote" [toJson s!"./{rel}"])
-  let quotedRel := str (← Prog.effect "shellQuote" [toJson rel])
-  let read ← Prog.effect "run"
-    [toJson (s!"if [ ! -f {q} ]; then printf 'Error: file not found: %s\\n' {quotedRel} >&2; " ++
-      s!"exit 1; fi; base64 -w0 {q}")]
-  if !truthy (field read "ok") then toolError (shellFailure read)
-  if truthy (field read "truncated") then
-    toolError s!"Error: {rel} is too large to edit here; rewrite it with write"
-  let bytes := base64Decode (jsTrim (str (field read "stdout")))
-  let some data := String.fromUTF8? (ByteArray.mk bytes.toArray)
-    | Prog.unsupported "file is not valid UTF-8, which Buffer.toString replaces lossily"
+  let _ ← Prog.effect "workspaceDisk" [field (field ws "config") "storage", field ws "namespace"]
+  let read ← Prog.effect "disk.readVersioned" [toJson rel, toJson (25 * 1024 * 1024 : Nat)]
+  if read == .null then
+    return ← Prog.effect "toolError" [toJson s!"Error: file not found: {rel}"]
+  let some data := String.fromUTF8? (ByteArray.mk (base64Decode (str (field (field read "bytes") "$bytes"))).toArray)
+    | Prog.unsupported "file is not valid UTF-8, which TextDecoder replaces lossily"
   let count := (data.splitOn oldString).length - 1
   if count == 0 then toolError s!"Error: old_string not found in {rel}"
   if !replaceAll && count > 1 then
@@ -154,10 +146,17 @@ private def editOnShell (call : Json) : Prog Json := do
   let updated :=
     if replaceAll then newString.intercalate (data.splitOn oldString)
     else replaceFirst data oldString newString
-  let encoded ← Prog.effect "toBase64" [toJson updated]
-  let quoted := str (← Prog.effect "shellQuote" [encoded])
-  let wrote ← Prog.effect "run" [toJson s!"printf '%s' {quoted} | base64 -d > {q}"]
-  if !truthy (field wrote "ok") then toolError (shellFailure wrote)
+  match ← Prog.attempt "disk.write" [toJson rel, toJson updated,
+      obj [("mode", toJson "keep"), ("ifVersion", field read "version")]] with
+  | .ok _ => pure ()
+  | .threw error _ =>
+    -- `ByeolChangedError`: the only refusal with this message.
+    if str (field (field error "$error") "message") ==
+        "the file changed since it was read; read it again and retry" then
+      let message ← Prog.effect "changedMessage" [toJson rel]
+      let _ ← Prog.effect "toolError" [message]
+    return ← Prog.fail error
+  | .pending => return ← Prog.unsupported "a write that never settled"
   let replacements := if replaceAll then count else 1
   let plural := if replacements == 1 then "" else "s"
   return toJson s!"Edited {rel} ({replacements} replacement{plural})"
@@ -224,49 +223,50 @@ private def resolveSandboxSpecs (call : Json) : Prog Json := do
 private def sandboxState (sandbox : Json) : Json :=
   field (Twin.field sandbox "data") "state"
 
-/-- `sandboxReservationKey` then `getSandboxExternalId`, as `#reservedId` does. -/
-private def reservedId (request : Json) : Prog (Option Json) := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+/-- `#reservedRecord`. -/
+private def reserved (call : Json) : Prog (Option Json) := do
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   if !truthy key then return none
-  let id ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
-  return if truthy id then some id else none
+  let row ← Prog.effect "getSandboxReservationRecord" [toJson "sandbox", key]
+  return if truthy row then some row else none
 
-/-- `#reserved`. -/
-private def reserved (request : Json) : Prog (Option Json) := do
-  let some id ← reservedId request | return none
-  return some (← Prog.effect "this.#client.sandboxes.get" [id])
-
-/-- `WorkdirSandboxExecutor.suspend`. -/
-private def workdirToggle (label : String) (call : Json) : Prog Json := do
-  if let some _ ← reserved (Twin.callArg call 0) then
-    let _ ← Prog.effect label
+/-- `WorkdirSandboxExecutor.suspend`: a running sandbox's mounts ship what they hold first, and writes
+that could still be saved stop the pause. -/
+private def workdirSuspend (call : Json) : Prog Json := do
+  let some row ← reserved call | return undef
+  let mountRoot := field row "mountRoot"
+  let root := Wavesandbox4a.rootInCallback (Twin.field (Twin.self call) "#config")
+  let _ ← Wavesandbox4a.runsLast "closeSandbox" [field row "externalId"] do
+    let sandbox ← Prog.effect "this.#client.sandboxes.get" [field row "externalId"]
+    if (← Prog.effect "mapWorkdirState" [sandboxState sandbox]) == toJson "running" then
+      let flushed ← Prog.effect "flushSessions" [← Prog.effect "workdirSessions"
+        [sandbox, toJson root, mountRoot]]
+      let code := field flushed "exitCode"
+      if code != toJson (0 : Nat) && code != toJson (3 : Nat) then
+        let _ ← Prog.throwError (α := Json) "Error" (str (field flushed "output"))
+    let _ ← Prog.effect "sandbox.pause"
   return undef
 
 /-- `WorkdirSandboxExecutor.resume`. -/
 private def workdirResume (call : Json) : Prog Json := do
-  if let some sandbox ← reserved (Twin.callArg call 0) then
+  if let some row ← reserved call then
+    let sandbox ← Prog.effect "this.#client.sandboxes.get" [field row "externalId"]
     let _ ← Prog.effect "resumeWithClock" [sandbox]
   return undef
 
 /-- `WorkdirSandboxExecutor.snapshot`. -/
 private def workdirSnapshot (call : Json) : Prog Json := do
-  let some _ ← reserved (Twin.callArg call 0)
+  let some _ ← reserved call
     | Prog.fail (← Prog.effect "new ClientError"
         [toJson "no reserved workdir sandbox to snapshot for this workspace", toJson "not_found"])
-  let data ← Prog.effect "sandbox.snapshot"
-  let configString (key : String) : Prog Json := Prog.effect "configString" [field data key]
-  let first ← configString "id"
-  let snapshotId ← if isNullish first then configString "snapshot_id" else pure first
-  if !truthy snapshotId then Prog.throwError "Error" "workdir snapshot did not return an id"
-  let image ← configString "image_id"
-  let externalImageId ← if isNullish image then configString "image" else pure image
-  return obj
-    ([("snapshotId", snapshotId)] ++
-      if truthy externalImageId then [("externalImageId", externalImageId)] else [])
+  -- `#drain` decides inside it whether the capture runs, and the recording does not show that.
+  Prog.unsupported "the capture runs inside withoutMounts"
 
 /-- `WorkdirSandboxExecutor.getInstanceInfo`. -/
 private def workdirInstanceInfo (call : Json) : Prog Json := do
-  let some id ← reservedId (Twin.callArg call 0) | return Json.null
+  let some row ← reserved call | return Json.null
+  let id := field row "externalId"
   Prog.catchFail
     (do
       let sandbox ← Prog.effect "this.#client.sandboxes.get" [id]
@@ -338,12 +338,13 @@ private def workdirWriteFile (call : Json) : Prog Json := do
     let encoded ← contentBase64 options
     let _ ← Prog.effect "this.#sandbox.writeFile" [toJson temporaryName, toJson encoded]
     abortCheck options
-    let dir ← Prog.effect "dirname" [field options "path"]
-    let quotedDir := str (← Prog.effect "shellQuote" [dir])
-    let quotedTemporary := str (← Prog.effect "shellQuote" [toJson temporaryPath])
-    let quotedPath := str (← Prog.effect "shellQuote" [field options "path"])
-    let result ← Prog.effect "this.#sandbox.exec"
-      [toJson s!"mkdir -p {quotedDir} && base64 -d {quotedTemporary} > {quotedPath}"]
+    let result ← Wavesandbox4a.runsLast "inSandbox" [Twin.field (Twin.self call) "id"] do
+      let dir ← Prog.effect "dirname" [field options "path"]
+      let quotedDir := str (← Prog.effect "shellQuote" [dir])
+      let quotedTemporary := str (← Prog.effect "shellQuote" [toJson temporaryPath])
+      let quotedPath := str (← Prog.effect "shellQuote" [field options "path"])
+      let _ ← Prog.effect "this.#sandbox.exec"
+        [toJson s!"mkdir -p {quotedDir} && base64 -d {quotedTemporary} > {quotedPath}"]
     abortCheck options
     if num? (field result "exit_code") != some 0 then
       Prog.fail (← Prog.effect "workdirError" [toJson "write file", result])
@@ -507,19 +508,6 @@ private def deleteS3Object (call : Json) : Prog Json := do
   let _ ← Prog.effect "awsClient(access).send" [command]
   return undef
 
-/-- `ensureS3DirectoryMarkers`. -/
-private def ensureS3DirectoryMarkers (call : Json) : Prog Json := do
-  let parts := (str (Twin.callArg call 1)).splitOn "/" |>.filter (!·.isEmpty)
-  let mut prefix_ := ""
-  for part in parts.dropLast do
-    prefix_ := if prefix_.isEmpty then part else s!"{prefix_}/{part}"
-    let metadata ← Prog.effect "posixMetadata" [toJson "directory"]
-    let _ ← Prog.effect "putS3Object"
-      [Twin.callArg call 0, toJson s!"{prefix_}/", toJson "",
-       Json.mkObj
-         [("contentType", toJson "application/x-directory"), ("metadata", metadata)]]
-  return undef
-
 /-- `headS3Object`. -/
 private def headS3Object (call : Json) : Prog Json :=
   Prog.catchFail
@@ -609,12 +597,6 @@ private def readS3Text (call : Json) : Prog Json := do
   let _ ← Prog.effect "readS3Body"
     [Twin.callArg call 0, Twin.callArg call 1, Twin.callArg call 2, Twin.callArg call 3]
   Prog.effect "body.transformToString"
-
-/-- `s3ObjectExists`. -/
-private def s3ObjectExists (call : Json) : Prog Json := logged do
-  let head ← Prog.effect "headS3Object"
-    [Twin.callArg call 0, Twin.callArg call 1, Twin.callArg call 2]
-  return toJson (head != .null)
 
 /-- JavaScript's `length` of a string: UTF-16 code units. -/
 private def utf16Length (text : String) : Nat :=
@@ -731,12 +713,17 @@ private def reservationRow (call : Json) : Json :=
 /-- `claimSandboxInstance`. -/
 private def claimSandboxInstance (call : Json) : Prog Json := do
   if !truthy (Twin.callArg call 3) then return toJson false
-  Prog.effect "runtime.mutate" [toJson "claimSandboxReservation", reservationRow call]
+  Prog.effect "runtime.mutate" [toJson "claimSandboxReservation",
+    ["mountRoot", "mountSub", "unsavedSince"].foldl (init := reservationRow call) fun row name =>
+      let value := field (Twin.callArg call 5) name
+      if isUndef value then row else row.setObjVal! name value]
 
 /-- `saveSandboxInstance`. -/
 private def saveSandboxInstance (call : Json) : Prog Json := do
   if !truthy (Twin.callArg call 3) then return undef
-  let _ ← Prog.effect "runtime.mutate" [toJson "saveSandboxReservation", reservationRow call]
+  let _ ← Prog.effect "runtime.mutate" [toJson "saveSandboxReservation",
+    if isUndef (Twin.callArg call 5) then reservationRow call
+    else (reservationRow call).setObjVal! "mountRoot" (Twin.callArg call 5)]
   return undef
 
 private def core : String := "apps/core/src/"
@@ -753,12 +740,12 @@ private def store : String := sandboxDir ++ "instance-store.ts#"
 
 /-- This author's twins. -/
 def twins : List Spec.Twin :=
-  [Twin.traced (core ++ "harness/tools/edit.tool.ts#editOnShell") editOnShell,
+  [Twin.traced (core ++ "harness/tools/edit.tool.ts#editOnDisk") editOnDisk,
    Twin.traced (core ++ "shared/sandbox-snapshot-builds.ts#refreshBuildingSnapshots")
      refreshBuildingSnapshots,
    Twin.traced (core ++ "shared/sandbox-sizes.ts#resolveSandboxSpecs") resolveSandboxSpecs,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.snapshot") workdirSnapshot,
-   Twin.traced (workdir ++ "WorkdirSandboxExecutor.suspend") (workdirToggle "sandbox.pause"),
+   Twin.traced (workdir ++ "WorkdirSandboxExecutor.suspend") workdirSuspend,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.resume") workdirResume,
    Twin.traced (workdir ++ "WorkdirSandboxExecutor.getInstanceInfo") workdirInstanceInfo,
    Twin.traced (workdir ++ "workdirRecordError") workdirRecordError,
@@ -773,12 +760,10 @@ def twins : List Spec.Twin :=
    Twin.traced (s3 ++ "posixMetadata") posixMetadata,
    Twin.traced (s3 ++ "copyS3Object") copyS3Object,
    Twin.traced (s3 ++ "deleteS3Object") deleteS3Object,
-   Twin.traced (s3 ++ "ensureS3DirectoryMarkers") ensureS3DirectoryMarkers,
    Twin.traced (s3 ++ "headS3Object") headS3Object,
    Twin.traced (s3 ++ "listS3Prefix") (fun call => logged (listPages call maxPages undef [])),
    Twin.traced (s3 ++ "putS3ObjectUrl") putS3ObjectUrl,
    Twin.traced (s3 ++ "readS3Text") readS3Text,
-   Twin.traced (s3 ++ "s3ObjectExists") s3ObjectExists,
    Twin.traced (s3 ++ "writeS3Object") writeS3Object,
    Twin.traced (s3 ++ "putS3Object") putS3Object,
    Twin.traced (instances ++ "setSandboxInstanceSpecs") setSandboxInstanceSpecs,

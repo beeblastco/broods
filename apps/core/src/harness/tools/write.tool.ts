@@ -1,11 +1,7 @@
-import { writeS3Object } from "../../shared/s3.ts";
-import {
-  resolveS3ReadTarget,
-  workspaceReadContext,
-} from "../sandbox/s3-mount.ts";
-import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
+  diskWrite,
+  filesInCore,
   resolveWorkspace,
   runSandbox,
   sandboxRunMetadata,
@@ -14,6 +10,7 @@ import {
   workspaceParamSchema,
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
+import { tellNotice } from "../sandbox/byeol-session.ts";
 import { shellQuote } from "../sandbox/utils.ts";
 import { toolError } from "./utils.ts";
 
@@ -46,39 +43,28 @@ Usage notes:
           if (rel === ".") {
             return toolError("Error: file_path must reference a file");
           }
-          if (createOnly) {
-            if (ws.config.storage.bucket || ws.config.storage.provider !== "s3")
-              return toolError("Create-only writes require managed S3 storage");
-            const target = await resolveS3ReadTarget(
-              workspaceReadContext(ws.config.storage, ws.namespace),
-            );
-            await writeS3Object(target.bucket, target.prefix + rel, content, {
-              createOnly: true,
-            });
+          if (filesInCore(ws)) {
+            if (createOnly)
+              return toolError(
+                "Error: createOnly needs a sandbox that mounts the workspace",
+              );
+            await diskWrite(ws, rel, content ?? "");
 
-            return "Created " + rel;
+            return `Wrote ${rel} (${Buffer.byteLength(content ?? "")} bytes)`;
           }
-          const q = shellQuote(rel);
-          const b64 = toBase64(content ?? "");
-          // Without `sync` the mount may not upload before the sandbox freezes: the write is lost.
-          const code =
-            `mkdir -p "$(dirname -- ${q})" && printf '%s' ${shellQuote(b64)} | base64 -d > ${q} && ` +
-            (SHELL_ONLY_SANDBOX_PROVIDERS.has(ws.sandbox.provider)
-              ? ""
-              : `sync ${q} && `) +
-            `printf 'Wrote %s (%s bytes)\\n' ${q} "$(wc -c < ${q})"`;
+          const code = writeScript(rel, content ?? "", createOnly === true);
           const result = await runSandbox(ws.sandbox, ws.namespace, code, {
             onSandboxCpu: context.onSandboxCpu,
             metadata: sandboxRunMetadata(context, ws),
           });
           if (!result.ok) {
             return toolError(
-              `${result.stderr}${result.stdout}`.trim() ||
+              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
                 "Error: write failed",
             );
           }
 
-          return result.stdout.trim();
+          return `${tellNotice(result)}${result.stdout.trim()}`;
         } catch (cause) {
           // toolError already threw; re-wrapping would prefix a setup error twice.
           throw cause instanceof Error ? cause : new Error(String(cause));
@@ -86,6 +72,33 @@ Usage notes:
       },
     }),
   };
+}
+
+// A reader never sees half a file: the bytes land beside it, are checked whole and synced, then
+// renamed over it, or linked when createOnly, which Byeol fails across mounts if the file exists.
+// The last writer wins; an edit that read the file before this write is refused by its version.
+export function writeScript(
+  rel: string,
+  content: string,
+  createOnly: boolean,
+): string {
+  const q = shellQuote(rel);
+  const temp = shellQuote(`.${crypto.randomUUID()}.broods-write`);
+
+  return [
+    `[ ! -d ${q} ] || { printf 'Error: %s is a directory\\n' ${q} >&2; exit 1; }`,
+    `d=$(dirname -- ${q}) && mkdir -p "$d" && t="$d/"${temp} || exit 1`,
+    `trap 'rm -f "$t"' EXIT`,
+    `printf '%s' ${shellQuote(toBase64(content))} | base64 -d > "$t" || exit 1`,
+    `[ "$(wc -c < "$t")" -eq ${Buffer.byteLength(content)} ] || { printf 'Error: short write to %s\\n' ${q} >&2; exit 1; }`,
+    `if [ -e ${q} ]; then chmod "$(stat -c %a ${q} 2>/dev/null || stat -f %Lp ${q})" "$t" || exit 1; fi`,
+    createOnly
+      ? `sync "$t" && ln "$t" ${q} && sync "$d" || exit 1`
+      : `sync "$t" && mv -f "$t" ${q} && sync "$d" || exit 1`,
+    createOnly
+      ? `printf 'Created %s\\n' ${q}`
+      : `printf 'Wrote %s (%s bytes)\\n' ${q} ${Buffer.byteLength(content)}`,
+  ].join("\n");
 }
 
 function inputSchema(context: SandboxToolContext): JSONSchema7 {
@@ -100,8 +113,7 @@ function inputSchema(context: SandboxToolContext): JSONSchema7 {
       },
       createOnly: {
         type: "boolean",
-        description:
-          "On managed S3, create atomically and fail if the file exists.",
+        description: "Create atomically and fail if the file exists.",
       },
       content: { type: "string", description: "Full file contents to write." },
       ...(workspaceProp ? { workspace: workspaceProp as JSONSchema7 } : {}),

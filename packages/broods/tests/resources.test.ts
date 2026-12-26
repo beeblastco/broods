@@ -273,7 +273,7 @@ test("compileProject rejects a sandbox listed twice", async (): Promise<void> =>
 import { defineAgent, defineSandbox } from "${RESOURCES_MODULE}";
 
 export const runner = defineSandbox({ name: "runner", provider: "lambda" });
-export const browser = defineSandbox({ name: "browser", provider: "lambda" });
+export const browser = defineSandbox({ name: "browser", provider: "sandbox" });
 
 export const support = defineAgent({
   name: "support",
@@ -471,8 +471,8 @@ test("compileProject rejects a later sandbox that also backs a workspace", async
 import { defineAgent, defineSandbox, defineWorkspace } from "${RESOURCES_MODULE}";
 
 export const repo = defineWorkspace({ name: "repo", storage: { provider: "s3" } });
-export const runner = defineSandbox({ name: "runner", provider: "lambda" });
-export const browser = defineSandbox({ name: "browser", provider: "lambda" });
+export const runner = defineSandbox({ name: "runner", provider: "sandbox" });
+export const browser = defineSandbox({ name: "browser", provider: "sandbox" });
 
 export const support = defineAgent({
   name: "support",
@@ -495,7 +495,7 @@ test("compileProject accepts the first sandbox backing a workspace", async (): P
 import { defineAgent, defineSandbox, defineWorkspace } from "${RESOURCES_MODULE}";
 
 export const repo = defineWorkspace({ name: "repo", storage: { provider: "s3" } });
-export const runner = defineSandbox({ name: "runner", provider: "lambda" });
+export const runner = defineSandbox({ name: "runner", provider: "sandbox" });
 
 export const support = defineAgent({
   name: "support",
@@ -609,7 +609,7 @@ export const repo = defineWorkspace({
   );
 });
 
-test("compileProject rejects S3 workspaces on an incompatible default sandbox", async (): Promise<void> => {
+test("compileProject rejects a workspace on a sandbox that cannot mount it", async (): Promise<void> => {
   const cwd = await fixtureProject(
     "",
     `
@@ -634,34 +634,37 @@ export const support = defineAgent({
   );
 
   await expect(compileProject({ cwd: cwd, command: "dev" })).rejects.toThrow(
-    'Agent "support" workspace "repo" uses sandbox "runner" (e2b) which does not support S3 workspace mounts',
+    'Agent "support" workspace "repo" uses sandbox "runner" (e2b): a workspace mounts only on a sandbox whose provider is one of machine, sandbox, daytona, vercel',
   );
 });
 
-test("compileProject puts a disk workspace only on a persistent worker sandbox", async (): Promise<void> => {
-  const project = (persistent: boolean): Promise<string> =>
+test("compileProject refuses the removed disk storage and a workspace on an e2b sandbox", async (): Promise<void> => {
+  const project = (storage: string): Promise<string> =>
     fixtureProject(
       "",
       `
 import { defineAgent, defineSandbox, defineWorkspace } from "${RESOURCES_MODULE}";
 
-export const project = defineWorkspace({ name: "project", storage: { provider: "disk" } });
+export const project = defineWorkspace({ name: "project"${storage} });
 
-export const disk = defineSandbox({ name: "disk", provider: "worker", persistent: ${persistent} });
+export const box = defineSandbox({ name: "box", provider: "e2b", persistent: true });
 
-export const coder = defineAgent({ name: "coder", sandboxes: [disk], workspaces: [project] });
+export const coder = defineAgent({ name: "coder", sandboxes: [box], workspaces: [project] });
 `,
     );
 
   await expect(
-    compileProject({ cwd: await project(true), command: "dev" }),
-  ).resolves.toBeDefined();
+    compileProject({
+      cwd: await project(', storage: { provider: "disk" as never }'),
+      command: "dev",
+    }),
+  ).rejects.toThrow('storage.provider "disk" was removed');
   await expect(
-    compileProject({ cwd: await project(false), command: "dev" }),
-  ).rejects.toThrow('a "disk" workspace lives on its sandbox\'s own disk');
+    compileProject({ cwd: await project(""), command: "dev" }),
+  ).rejects.toThrow('uses sandbox "box" (e2b): a workspace mounts only');
 });
 
-test("compileProject accepts S3 workspaces on a vercel sandbox", async (): Promise<void> => {
+test("compileProject accepts a workspace on a vercel sandbox", async (): Promise<void> => {
   const cwd = await fixtureProject(
     "",
     `
@@ -692,7 +695,7 @@ export const support = defineAgent({
   );
 });
 
-test("compileProject rejects S3 workspaces on an incompatible workspace sandbox override", async (): Promise<void> => {
+test("compileProject rejects a workspace on an incompatible workspace sandbox override", async (): Promise<void> => {
   const cwd = await fixtureProject(
     "",
     `
@@ -722,7 +725,7 @@ export const support = defineAgent({
   );
 
   await expect(compileProject({ cwd: cwd, command: "dev" })).rejects.toThrow(
-    'Agent "support" workspace "repo" uses sandbox "e2b-runner" (e2b) which does not support S3 workspace mounts',
+    'Agent "support" workspace "repo" uses sandbox "e2b-runner" (e2b): a workspace mounts only',
   );
 });
 
@@ -2073,7 +2076,7 @@ export const docs = defineSkill({
 });
 export const repo = defineWorkspace({ name: "repo", storage: { provider: "s3" } });
 export const readonly = defineWorkspace({ name: "readonly", storage: { provider: "s3" } });
-export const runner = defineSandbox({ name: "runner", provider: "lambda" });
+export const runner = defineSandbox({ name: "runner", provider: "sandbox" });
 export const helper = defineAgent({
   name: "helper",
   model: { provider: "openai", modelId: "gpt-5-mini" },

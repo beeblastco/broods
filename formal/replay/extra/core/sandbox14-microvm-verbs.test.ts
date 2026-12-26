@@ -1,3 +1,4 @@
+import { sessionStdout } from "../../../../apps/core/tests/helpers/byeol.ts";
 import {
   afterAll,
   afterEach,
@@ -74,7 +75,10 @@ function executor(
 
 function fakeFetch(): typeof fetch {
   return Object.assign(
-    async (url: string | URL | Request): Promise<Response> => {
+    async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
       const target = url instanceof Request ? url.url : url.toString();
       if (target.endsWith("/healthz")) {
         return healthy
@@ -92,14 +96,16 @@ function fakeFetch(): typeof fetch {
         });
       }
 
+      const ended = sessionStdout(JSON.stringify(init?.body));
+
       return new Response(
         JSON.stringify({
           ok: true,
           runtime: "bash",
-          exit_code: execExit,
+          exit_code: ended ? 0 : execExit,
           timed_out: false,
           duration_ms: 5,
-          stdout: execStdout,
+          stdout: ended || execStdout,
           stderr: "",
           truncated: execTruncated,
         }),
@@ -112,6 +118,11 @@ function fakeFetch(): typeof fetch {
 
 function stores(external: string | null): void {
   spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(external);
+  spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+    external === null
+      ? null
+      : { externalId: external, claimedAt: 0, expiresAt: 0 },
+  );
   spyOn(instanceStore, "claimSandboxInstance").mockResolvedValue(true);
   spyOn(instanceStore, "saveSandboxInstance").mockResolvedValue(
     undefined as never,
@@ -168,9 +179,13 @@ describe("MicroVM harness reservations", () => {
   test("a failing lifecycle hook releases a VM this call created", async (): Promise<void> => {
     stores(null);
     // The store knows the VM once it is claimed, as in production.
-    spyOn(instanceStore, "getSandboxExternalId")
+    spyOn(instanceStore, "getSandboxReservationRecord")
       .mockResolvedValueOnce(null)
-      .mockResolvedValue("microvm-1");
+      .mockResolvedValue({
+        externalId: "microvm-1",
+        claimedAt: 0,
+        expiresAt: 0,
+      });
     execExit = 1;
     await expect(
       executor({ onCreate: ["false"] }).acquireHarnessReservation({

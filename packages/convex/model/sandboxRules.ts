@@ -14,14 +14,12 @@ import {
 import { configObject, stringValues } from "./storedJson";
 import { normalizeHeaders } from "./mcp";
 import {
-  MOUNT_FLAG_SANDBOX_PROVIDERS,
   PLATFORM_WORKER_SANDBOX_PROVIDERS,
   SANDBOX_PROVIDERS,
   SNAPSHOT_SANDBOX_PROVIDERS,
   STATELESS_SANDBOX_PROVIDERS,
   type SandboxProvider,
 } from "./sandboxProviders";
-import { assertStorageEndpoint } from "./workspaceRules";
 import { ClientError } from "./clientError";
 
 export {
@@ -86,6 +84,11 @@ const RETIRED_OPTIONS: Partial<
   },
   e2b: { template: BOOT_HINT, templateId: BOOT_HINT },
   vercel: { image: BOOT_HINT, runtime: BOOT_HINT },
+};
+const MOUNT_HINT = "workspaces mount through the deployment's Byeol server";
+const RETIRED_MOUNT_OPTIONS: Readonly<Record<string, string>> = {
+  mountAwsS3Buckets: MOUNT_HINT,
+  s3Endpoint: MOUNT_HINT,
 };
 
 const POSITIVE_INTEGER = z
@@ -297,7 +300,10 @@ export function assertNoRetiredOptions(
   provider: SandboxProvider,
   options: Record<string, unknown>,
 ): void {
-  for (const [key, hint] of Object.entries(RETIRED_OPTIONS[provider] ?? {})) {
+  for (const [key, hint] of Object.entries({
+    ...RETIRED_MOUNT_OPTIONS,
+    ...RETIRED_OPTIONS[provider],
+  })) {
     if (key in options) {
       throw new ClientError(`config.options.${key} was removed; ${hint}`);
     }
@@ -686,26 +692,8 @@ function validateProviderOptions(
       );
     }
   }
-  if ("mountAwsS3Buckets" in options) {
-    if (typeof options.mountAwsS3Buckets !== "boolean") {
-      throw new ClientError(
-        "config.options.mountAwsS3Buckets must be a boolean",
-      );
-    }
-    if (!MOUNT_FLAG_SANDBOX_PROVIDERS.has(provider)) {
-      throw new ClientError(
-        `config.options.mountAwsS3Buckets is only read by the daytona and sandbox providers, not ${provider}; lambda and vercel mount any attached workspace without it`,
-      );
-    }
-  }
   if (provider === "machine" && "cwd" in options) {
     requireString(options.cwd, "config.options.cwd");
-  }
-  if ("s3Endpoint" in options) {
-    assertStorageEndpoint(
-      requireString(options.s3Endpoint, "config.options.s3Endpoint"),
-      "config.options.s3Endpoint",
-    );
   }
   assertNoRetiredOptions(provider, options);
   if (

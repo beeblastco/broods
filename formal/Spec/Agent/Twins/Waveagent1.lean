@@ -578,9 +578,6 @@ private def extraTwins : List Twin :=
        field (field (field (Twin.arg args 0) "harness") "memory") "enabled" != toJson false)),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runBefore" (hook "before"),
    Twin.traced "apps/core/src/harness/tool-execute.ts#runAfter" runAfter,
-   Twin.traced "apps/core/src/shared/skills.ts#contentTypeForSkillPath" (fun c => do
-     let ext ← extensionEffect c
-     pure (toJson (if ext == ".json" then "application/json" else "text/plain; charset=utf-8"))),
    Twin.traced "apps/core/src/shared/skills.ts#isExecutableSkillPath" (fun c => do
      let ext ← extensionEffect c
      pure (toJson ([".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts"].contains ext))),
@@ -1301,16 +1298,6 @@ private def deleteStaleFrom (bucket access : Json) (prefixText : String) (keep :
           | .threw error _ => Prog.fail error
           | _ => pure ()
 
-private def deleteStaleStagedSkillFiles (call : Json) : Prog Json := do
-  let target := Twin.callArg call 0
-  let bucket := field target "bucket"
-  let access := field target "access"
-  let prefixText := str (Twin.callArg call 1)
-  let keep := arr (field (Twin.callArg call 2) "$set")
-  let objects ← Prog.effect "listS3Prefix" [bucket, toJson prefixText, access]
-  deleteStaleFrom bucket access prefixText keep ((arr objects).filter fun o => !(str (field o "key")).endsWith "/")
-  pure Twin.undefinedJson
-
 /-- Whether `a` sorts before `b`: the sort's comparator, which only its sign matters to. -/
 private def bundleLess (a b : Json) : Prog Bool := do
   let order ← Prog.effect "compareSkillBundlePath" [field a "path", field b "path"]
@@ -1366,7 +1353,7 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
   let native := field opts "nativeSession"
   let kind := field opts "type"
   let bound := [("harnessType", kind), ("sessionId", field native "sessionId"),
-    ("reservationKey", field opts "reservationKey")]
+    ("reservationKey", field opts "reservationKey"), ("machine", field opts "machine")]
   if !undef (field native "runId") then
     let _ ← Prog.attempt "sandboxSession.stop"
     if !truth (field opts "settled") then
@@ -1505,7 +1492,6 @@ private def batch2Twins : List Twin :=
    Twin.traced "apps/core/src/harness/policy.ts#loadPolicyDocuments" loadPolicyDocuments,
    Twin.traced (session ++ "Session.assertCurrentOwner") assertCurrentOwner,
    Twin.traced (session ++ "Session.appendConversationEvents") appendConversationEvents,
-   Twin.traced "apps/core/src/harness/skills.ts#deleteStaleStagedSkillFiles" deleteStaleStagedSkillFiles,
    Twin.traced "apps/core/src/harness/skills.ts#listSkillSourceFiles" listSkillSourceFiles,
    Twin.traced "apps/core/src/harness/ai-sdk-harness/session.ts#parkAiSdkHarnessSession" parkAiSdkHarnessSession,
    Twin.traced (provider ++ "withToolImagesMoved") withToolImagesMoved,
@@ -1561,16 +1547,17 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
   if !truth resume then
     return ← Prog.unsupported "HarnessCapabilityUnsupportedError has no recording"
   let resumed := obj [("sessionId", field stored "sessionId"), ("resumeFrom", resumeFrom)]
-  match ← Prog.attempt "startHarnessSession" [opts, resume, resumed] with
-  | .ok value => pure value
-  | .pending => Prog.unsupported "resume never settled"
-  | .threw error _ =>
-    if !truth (← Prog.effect "isSandboxGoneError" [error]) then
-      return ← (.fail error : Prog Json)
-    if kind == toJson "pi" then
-      Prog.effect "startHarnessSession" [opts, create, resumed]
-    else
-      fresh
+  if field stored "machine" == field opts "machine" then
+    match ← Prog.attempt "startHarnessSession" [opts, resume, resumed] with
+    | .ok value => return value
+    | .pending => return ← Prog.unsupported "resume never settled"
+    | .threw error _ =>
+      if !truth (← Prog.effect "isSandboxGoneError" [error]) then
+        return ← (.fail error : Prog Json)
+  if kind == toJson "pi" then
+    Prog.effect "startHarnessSession" [opts, create, resumed]
+  else
+    fresh
 
 /-- `POLICY_EVALUATION_FAILED` in `policy.ts`. -/
 private def policyEvaluationFailed : String := "Policy evaluation failed"

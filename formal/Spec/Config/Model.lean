@@ -110,7 +110,8 @@ def clientStatus (code : String) : Option Nat :=
   | "payment_required" => some 402
   | "forbidden" => some 403
   | "not_found" => some 404
-  | "conflict" | "manifest_conflict" => some 409
+  | "conflict" | "manifest_conflict" | "workspace_unsaved" => some 409
+  | "service_unavailable" => some 503
   | _ => none
 
 def clientData (isConvex : Bool) (v : Value) : Value :=

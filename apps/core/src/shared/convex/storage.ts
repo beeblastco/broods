@@ -524,18 +524,14 @@ function workspaceConfigFromConvex(
     workspaceId: doc._id,
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
-    // assumeRole sends the account's external id and R2 mints per workspace: both need the owner.
-    config:
-      config.storage?.auth?.type === "r2" ||
-      config.storage?.auth?.type === "assumeRole"
-        ? {
-            ...config,
-            storage: {
-              ...config.storage,
-              owner: { accountId: doc.accountId, workspaceId: doc._id },
-            },
-          }
-        : config,
+    // An own bucket's keys are minted per workspace, and a managed disk's limits are its account's.
+    config: {
+      ...config,
+      storage: {
+        ...config.storage,
+        owner: { accountId: doc.accountId, workspaceId: doc._id },
+      },
+    },
     createdAt: new Date(doc.createdAt).toISOString(),
     updatedAt: new Date(doc.updatedAt).toISOString(),
   };
@@ -657,9 +653,10 @@ const workspaceConfigs: Storage["workspaceConfigs"] = {
 
     return workspaceConfigFromConvex(doc);
   },
-  list: async function (accountId) {
+  list: async function (accountId, deleted) {
     const docs = await adminQuery(internal.workspace.configs.list, {
       accountId: accountId,
+      deleted: deleted,
     });
 
     return docs.map((d) => workspaceConfigFromConvex(d)!).filter(Boolean);
@@ -677,18 +674,25 @@ const workspaceConfigs: Storage["workspaceConfigs"] = {
 
     return externalId;
   },
-  mintR2Credentials: async function (accountId, workspaceId, prefix) {
+  mintBucketCredentials: async function (accountId, workspaceId, prefix) {
     // Off the FIFO too: a mint writes nothing shared.
     return await adminMutation(
-      internal.workspace.configs.r2Credentials,
+      internal.workspace.configs.bucketCredentials,
       { accountId: accountId, workspaceId: workspaceId, prefix: prefix },
       { skipQueue: true },
     );
   },
+  // The trash too: its disks are already in Byeol's, which empties itself.
   removeAllForAccount: async function (accountId) {
-    const docs = await adminQuery(internal.workspace.configs.list, {
-      accountId: accountId,
-    });
+    const lists = await Promise.all(
+      [false, true].map((deleted) =>
+        adminQuery(internal.workspace.configs.list, {
+          accountId: accountId,
+          deleted: deleted,
+        }),
+      ),
+    );
+    const docs = lists.flat();
     await removeInBatches(docs, (doc) =>
       adminMutation(internal.workspace.configs.remove, {
         accountId: accountId,
@@ -932,6 +936,15 @@ const machineConnections: Storage["machineConnections"] = {
   },
   disconnected: async function (ref) {
     await adminMutation(internal.sandbox.machines.disconnected, ref);
+  },
+  endMounts: async function (daemon) {
+    await adminMutation(internal.sandbox.machineMounts.end, daemon);
+  },
+  openMount: async function (daemon, namespace) {
+    return await adminMutation(internal.sandbox.machineMounts.open, {
+      ...daemon,
+      namespace: namespace,
+    });
   },
   seen: async function (ref) {
     await adminMutation(internal.sandbox.machines.seen, ref);

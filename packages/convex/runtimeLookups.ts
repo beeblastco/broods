@@ -241,6 +241,7 @@ export const sandboxConfigById = internalQuery({
   },
 });
 
+// One in the trash reads as gone, so no run, link or mount token is admitted on it.
 export const workspaceConfigById = internalQuery({
   args: {
     accountId: v.id("accounts"),
@@ -251,7 +252,8 @@ export const workspaceConfigById = internalQuery({
     const normalized = ctx.db.normalizeId("workspaceConfigs", args.workspaceId);
     if (!normalized) return null;
     const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) return null;
+    if (doc?.accountId !== args.accountId || doc.deletedAt !== undefined)
+      return null;
 
     return doc;
   },

@@ -59,8 +59,9 @@ def rootOrItem (root : String) (p : Path) : Bool :=
   shape [.lit "v1", .lit root] p || shape [.lit "v1", .lit root, .any] p
 
 /-- `resolveRouter` on an already stripped path: the first router in `ROUTERS`
-with a matching rule wins: health, the sockets, downloads and the config rules
-(both the config plane), then webhooks, media and core (all core). -/
+with a matching rule wins: health, the sockets, a Worker sandbox's file calls
+and downloads (core), the config rules (the config plane), then webhooks, media
+and core (all core). -/
 def dispatch (m : Method) (p : Path) : Dest :=
   if (p == [""] || p == ["healthz"] || p == ["readyz"]) && m == .get then .health
   else match socket p with
@@ -70,10 +71,9 @@ def dispatch (m : Method) (p : Path) : Dest :=
       else if isCore p then .core
       else .notFound
 where
-  /-- The `downloads` and `config` routers, rule for rule. A method miss falls
-  through to the next rule, so a request is config when any rule matches it. -/
+  /-- The `config` router, rule for rule. A method miss falls through to the
+  next rule, so a request is config when any rule matches it. -/
   isConfig (m : Method) (p : Path) : Bool :=
-    (shape [.lit "v1", .lit "downloads", .any] p && (m == .get || m == .head)) ||
     (p == ["v1", "account"] && (m == .get || m == .patch)) ||
     underAccount p ||
     (p == ["v1", "accounts"] && m == .get) ||
@@ -86,7 +86,10 @@ where
       m == .get) ||
     (p == ["v1", "env"] && m == .get) ||
     (shape [.lit "v1", .lit "env", .any] p && (m == .put || m == .delete)) ||
-    (shape [.lit "v1", .lit "workspaces", .any, .lit "download-links"] p && m == .post) ||
+    ((shape [.lit "v1", .lit "workspaces", .any, .lit "download-links"] p ||
+      shape [.lit "v1", .lit "workspaces", .any, .lit "upload-links"] p) && m == .post) ||
+    (shape [.lit "v1", .lit "workspaces", .any, .lit "undelete"] p && m == .post) ||
+    (shape [.lit "v1", .lit "workspaces", .any, .lit "relist"] p && m == .post) ||
     ((p == ["v1", "audit"] || p == ["v1", "audit", "verify"]) && m == .get) ||
     (p == ["v1", "usage"] && m == .get) ||
     (p == ["v1", "audit", "sink"] && (m == .get || m == .put || m == .delete)) ||
@@ -95,7 +98,14 @@ where
     rootOrItem "policies" p ||
     rootOrItem "roles" p || rootOrItem "channels" p || rootOrItem "crons" p ||
     shape [.lit "v1", .lit "workspaces", .any, .lit "files"] p ||
+    checkpoints p ||
     shape [.lit "v1", .lit "crons", .any, .lit "runs"] p
+  /-- `^/v1/workspaces/[^/]+/checkpoints(?:/[^/]+(?:/(?:changes|fork|restore))?)?$`. -/
+  checkpoints (p : Path) : Bool :=
+    let base := [Pat.lit "v1", .lit "workspaces", .any, .lit "checkpoints"]
+    shape base p || shape (base ++ [.any]) p ||
+    shape (base ++ [.any, .lit "changes"]) p || shape (base ++ [.any, .lit "fork"]) p ||
+    shape (base ++ [.any, .lit "restore"]) p
   /-- The `webhooks`, `media` and `core` routers: `/v1` or anything under `/v1/`,
   core's MCP Tasks server at `/mcp`, and its OAuth protected-resource metadata. -/
   isCore : Path → Bool
@@ -194,6 +204,9 @@ example : route .get [".well-known", "oauth-protected-resource", "x"] = .notFoun
 
 /-- In-cluster paths reach core, which refuses them without the service token. -/
 example : route .post ["v1", "cron-runs"] = .core := by decide
+
+/-- A Worker sandbox's file calls reach core, which checks their disk token. -/
+example : route .get ["v1", "byeol", "v1", "disks", "fs-a", "files"] = .core := by decide
 
 /-- The audit ledger is read-only: a write to it falls through to core. -/
 example : route .post ["v1", "audit"] = .core := by decide

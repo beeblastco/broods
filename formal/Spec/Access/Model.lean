@@ -5,11 +5,12 @@ import Spec.Assumptions
 namespace Spec.Access
 
 inductive Route where
-  | health | sockets | downloads | config | secretWebhooks | webhooks | media | core
+  | health | sockets | byeolFiles | downloads | config | secretWebhooks | webhooks | media | core
   deriving DecidableEq, Repr
 
 def routeName : Route → String
-  | .health => "health" | .sockets => "sockets" | .downloads => "downloads"
+  | .health => "health" | .sockets => "sockets" | .byeolFiles => "byeol-files"
+  | .downloads => "downloads"
   | .config => "config" | .secretWebhooks => "secret-webhooks"
   | .webhooks => "webhooks" | .media => "media" | .core => "core"
 
@@ -43,11 +44,17 @@ def configPath (m : String) (p : List String) : Bool :=
   | ["", "v1", "agents", a, "channels", b, "directory"] => segment a && segment b && m == "GET"
   | ["", "v1", "env"] => m == "GET"
   | ["", "v1", "env", a] => segment a && ["PUT", "DELETE"].contains m
-  | ["", "v1", "workspaces", a, "download-links"] => segment a && m == "POST"
+  | ["", "v1", "workspaces", a, "download-links"]
+  | ["", "v1", "workspaces", a, "upload-links"] => segment a && m == "POST"
+  | ["", "v1", "workspaces", a, "undelete"] => segment a && m == "POST"
+  | ["", "v1", "workspaces", a, "relist"] => segment a && m == "POST"
   | ["", "v1", "audit"] | ["", "v1", "audit", "verify"] => m == "GET"
   | ["", "v1", "usage"] => m == "GET"
   | ["", "v1", "audit", "sink"] => ["GET", "PUT", "DELETE"].contains m
   | ["", "v1", "workspaces", a, "files"] | ["", "v1", "crons", a, "runs"] => segment a
+  | ["", "v1", "workspaces", a, "checkpoints"] => segment a
+  | ["", "v1", "workspaces", a, "checkpoints", b] => segment a && segment b
+  | ["", "v1", "workspaces", a, "checkpoints", b, l] => segment a && segment b && ["changes", "restore"].contains l
   | ["", "v1", r] => ["skills", "mcp", "hooks", "workspaces", "sandboxes", "machines", "policies", "roles", "channels", "crons"].contains r
   | ["", "v1", r, a] => segment a && ["skills", "mcp", "hooks", "workspaces", "sandboxes", "machines", "policies", "roles", "channels", "crons"].contains r
   | _ => false
@@ -57,8 +64,10 @@ def routeMatches (m path : String) (r : Route) : Bool :=
   match r with
   | .health => m == "GET" && (["/", "/healthz", "/readyz"].contains (normalized path))
   | .sockets => socketPath p
+  | .byeolFiles => match p with | "" :: "v1" :: "byeol" :: xs => xs != [] | _ => false
   | .downloads => match p with
     | ["", "v1", "downloads", a] => segment a && ["GET", "HEAD"].contains m
+    | ["", "v1", "uploads", a] => segment a && m == "PUT"
     | _ => false
   | .config => configPath m p
   | .secretWebhooks =>
@@ -76,7 +85,7 @@ def routeMatches (m path : String) (r : Route) : Bool :=
   | .core => (normalized path) == "/mcp" || (normalized path) == "/.well-known/oauth-protected-resource" ||
       (normalized path) == "/.well-known/oauth-protected-resource/mcp" || (match p with | "" :: "v1" :: _ => true | _ => false)
 
-def routeOrder : List Route := [.health, .sockets, .downloads, .config, .secretWebhooks, .webhooks, .media, .core]
+def routeOrder : List Route := [.health, .sockets, .byeolFiles, .downloads, .config, .secretWebhooks, .webhooks, .media, .core]
 
 def resolveRoute (method path : String) : Option Route :=
   routeOrder.find? (routeMatches method.toUpper path)

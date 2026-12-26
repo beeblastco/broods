@@ -1,7 +1,6 @@
 // Node runtime only ("use node" actions). Metadata must match core's src/shared/s3.ts.
 
 import {
-  CopyObjectCommand,
   DeleteObjectCommand,
   DeleteObjectsCommand,
   GetObjectCommand,
@@ -10,7 +9,6 @@ import {
   PutObjectCommand,
   type HeadObjectCommandOutput,
 } from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { s3Client, type S3Access } from "./aws";
 
 // The workdir FUSE mount presents these to the sandbox guest as file owner and group.
@@ -22,36 +20,14 @@ const RETRYABLE_DELETE_CODES = new Set([
   "SlowDown",
 ]);
 const DELETE_ATTEMPTS = 3;
+// Longer than one page of names ever takes.
+const FOLDERS_PAGE_MS = 30_000;
 
 export interface S3ObjectInfo {
   key: string;
   size?: number;
   lastModified?: string;
   etag?: string;
-}
-
-export async function copyS3Object(
-  sourceBucket: string,
-  sourceKey: string,
-  destinationBucket: string,
-  destinationKey: string,
-  options: { contentType?: string; executable?: boolean } = {},
-  access?: S3Access,
-): Promise<void> {
-  const client = await s3Client(access);
-  await client.send(
-    new CopyObjectCommand({
-      Bucket: destinationBucket,
-      Key: destinationKey,
-      CopySource: `${sourceBucket}/${encodeURIComponent(sourceKey).replace(/%2F/g, "/")}`,
-      MetadataDirective: "REPLACE",
-      Metadata: posixMetadata(
-        destinationKey.endsWith("/") ? "directory" : "file",
-        options.executable === true,
-      ),
-      ...(options.contentType ? { ContentType: options.contentType } : {}),
-    }),
-  );
 }
 
 export async function deleteS3Object(
@@ -116,44 +92,6 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
-export async function ensureS3DirectoryMarkers(
-  bucket: string,
-  key: string,
-  access?: S3Access,
-): Promise<void> {
-  const parts = key.split("/").filter(Boolean);
-  parts.pop();
-
-  let prefix = "";
-  for (const part of parts) {
-    prefix = prefix ? `${prefix}/${part}` : part;
-    await writeS3Object(
-      bucket,
-      `${prefix}/`,
-      "",
-      { contentType: "application/x-directory" },
-      access,
-    );
-  }
-}
-
-export async function getS3ObjectUrl(
-  bucket: string,
-  key: string,
-  options: { expiresInSeconds?: number } = {},
-  access?: S3Access,
-): Promise<string> {
-  const client = await s3Client(access);
-
-  return getSignedUrl(
-    client,
-    new GetObjectCommand({ Bucket: bucket, Key: key }),
-    {
-      expiresIn: options.expiresInSeconds ?? 300,
-    },
-  );
-}
-
 export async function headS3Object(
   bucket: string,
   key: string,
@@ -172,27 +110,37 @@ export async function headS3Object(
   }
 }
 
-export function isMissingS3Error(error: unknown): boolean {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
+/** The key prefixes up to the next slash after `prefix`: the folders right there. */
+export async function listS3Folders(
+  bucket: string,
+  prefix: string,
+  access?: S3Access,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const client = await s3Client(access);
+  const folders: string[] = [];
+  let continuationToken: string | undefined;
+  do {
+    const page = await client.send(
+      new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: prefix,
+        Delimiter: "/",
+        ContinuationToken: continuationToken,
+      }),
+      {
+        abortSignal: AbortSignal.any([
+          ...(signal ? [signal] : []),
+          AbortSignal.timeout(FOLDERS_PAGE_MS),
+        ]),
+      },
+    );
+    for (const { Prefix: folder } of page.CommonPrefixes ?? [])
+      if (folder) folders.push(folder);
+    continuationToken = page.NextContinuationToken;
+  } while (continuationToken);
 
-  const candidate = error as {
-    name?: string;
-    code?: string;
-    Code?: string;
-    status?: number;
-    $metadata?: { httpStatusCode?: number };
-  };
-
-  return (
-    candidate.name === "NoSuchKey" ||
-    candidate.name === "NotFound" ||
-    (candidate.name === "S3Error" && candidate.status === 404) ||
-    candidate.code === "NoSuchKey" ||
-    candidate.Code === "NoSuchKey" ||
-    candidate.$metadata?.httpStatusCode === 404
-  );
+  return folders;
 }
 
 export async function listS3Prefix(
@@ -236,42 +184,8 @@ export async function listS3Prefix(
   return objects;
 }
 
-export async function readS3Bytes(
-  bucket: string,
-  key: string,
-  access?: S3Access,
-): Promise<Uint8Array> {
-  const client = await s3Client(access);
-  const result = await client.send(
-    new GetObjectCommand({ Bucket: bucket, Key: key }),
-  );
-  if (!result.Body) {
-    throw new Error(`S3 object has no body: ${key}`);
-  }
-
-  return result.Body.transformToByteArray();
-}
-
 export async function readS3Text(bucket: string, key: string): Promise<string> {
   return new TextDecoder().decode(await readS3Bytes(bucket, key));
-}
-
-export async function s3ObjectExists(
-  bucket: string,
-  key: string,
-  access?: S3Access,
-): Promise<boolean> {
-  return (await s3ObjectSize(bucket, key, access)) !== null;
-}
-
-export async function s3ObjectSize(
-  bucket: string,
-  key: string,
-  access?: S3Access,
-): Promise<number | null> {
-  const head = await headS3Object(bucket, key, access);
-
-  return head ? (head.ContentLength ?? 0) : null;
 }
 
 export async function writeS3Object(
@@ -306,6 +220,29 @@ export async function writeS3Object(
   return size;
 }
 
+function isMissingS3Error(error: unknown): boolean {
+  if (!error || typeof error !== "object") {
+    return false;
+  }
+
+  const candidate = error as {
+    name?: string;
+    code?: string;
+    Code?: string;
+    status?: number;
+    $metadata?: { httpStatusCode?: number };
+  };
+
+  return (
+    candidate.name === "NoSuchKey" ||
+    candidate.name === "NotFound" ||
+    (candidate.name === "S3Error" && candidate.status === 404) ||
+    candidate.code === "NoSuchKey" ||
+    candidate.Code === "NoSuchKey" ||
+    candidate.$metadata?.httpStatusCode === 404
+  );
+}
+
 function posixMetadata(
   kind: "file" | "directory",
   executable = false,
@@ -320,4 +257,20 @@ function posixMetadata(
     "file-atime": now,
     "file-mtime": now,
   };
+}
+
+async function readS3Bytes(
+  bucket: string,
+  key: string,
+  access?: S3Access,
+): Promise<Uint8Array> {
+  const client = await s3Client(access);
+  const result = await client.send(
+    new GetObjectCommand({ Bucket: bucket, Key: key }),
+  );
+  if (!result.Body) {
+    throw new Error(`S3 object has no body: ${key}`);
+  }
+
+  return result.Body.transformToByteArray();
 }

@@ -19,6 +19,7 @@ import { githubRepo } from "./github-repo.ts";
 import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
 import { harnessCheckpoint } from "./harness-checkpoint.ts";
+import { workdirSandbox } from "./workdir-sandbox.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
@@ -35,6 +36,8 @@ import { modelPrices } from "./model-prices.ts";
 import { modelTimeout } from "./model-timeout.ts";
 import { orgSeatBilling } from "./org-seat-billing.ts";
 import { ownBucketSandbox } from "./own-bucket-sandbox.ts";
+import { ownBucketKeys } from "./own-bucket-keys.ts";
+import { legacyImport } from "./legacy-import.ts";
 import { productionRegion } from "./production-region.ts";
 import { projectUsage } from "./project-usage.ts";
 import { providerTools } from "./provider-tools.ts";
@@ -69,8 +72,18 @@ import { webhookHandshake } from "./webhook-handshake.ts";
 import { websocketAttachAbort } from "./websocket-attach-abort.ts";
 import { websocketRuntimeKey } from "./websocket-runtime-key.ts";
 import { workToolWebhooks } from "./work-tool-webhooks.ts";
-import { workspaceIsolation } from "./workspace-isolation.ts";
+import { workspaceFilesApi } from "./workspace-files-api.ts";
+import { workspaceStatus } from "./workspace-status.ts";
+import { workspaceDurability } from "./workspace-durability.ts";
+import { workspaceLostMount } from "./workspace-lost-mount.ts";
+import { workspaceMountToken } from "./workspace-mount-token.ts";
 import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
+import { workspaceCheckpoints } from "./workspace-checkpoints.ts";
+import { workspaceIsolation } from "./workspace-isolation.ts";
+import { workspaceFull, workspaceRevoke } from "./workspace-revoke.ts";
+import { workspaceSharing } from "./workspace-sharing.ts";
+import { workspaceTrash } from "./workspace-trash.ts";
+import { workspaceTurnCheckpoints } from "./workspace-turn-checkpoints.ts";
 
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
@@ -100,6 +113,8 @@ export const verifyCases: readonly VerifyCase[] = [
   bashTimeout,
   providerTools,
   ownBucketSandbox,
+  ownBucketKeys,
+  legacyImport,
   snapshotStage,
   browserSandbox,
   mcpCommand,
@@ -107,6 +122,7 @@ export const verifyCases: readonly VerifyCase[] = [
   workerSandbox,
   conversationFiles,
   vercelSandbox,
+  workdirSandbox,
   trailingSlash,
   edgeHeaders,
   credentialPrefixes,
@@ -141,8 +157,19 @@ export const verifyCases: readonly VerifyCase[] = [
   auditLedger,
   runToken,
   workspaceIsolation,
+  workspaceSharing,
+  workspaceCheckpoints,
+  workspaceTrash,
+  workspaceTurnCheckpoints,
+  cliWorkspaceSandbox,
+  workspaceFilesApi,
+  workspaceStatus,
+  workspaceDurability,
+  workspaceLostMount,
+  workspaceMountToken,
+  workspaceRevoke,
+  workspaceFull,
   orgSeatBilling,
   // Last: it blocks a source address on the config plane for 15 minutes.
   authFailures,
-  cliWorkspaceSandbox,
 ];

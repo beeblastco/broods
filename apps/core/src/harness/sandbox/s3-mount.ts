@@ -1,31 +1,18 @@
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import {
-  assertStorageEndpoint,
   normalizeWorkspacePrefix,
   workspaceStorageOwnAuth,
 } from "@broods/convex/model/workspaceRules";
 import type { WorkspaceStorageConfig } from "../../shared/domain/workspace-config.ts";
 import { optionalEnv } from "../../shared/env.ts";
 import { agentNamespaceFolder } from "../../shared/runtime-keys.ts";
-import type { S3Access } from "../../shared/s3.ts";
 import type { SandboxControlPlane } from "../../shared/sandbox-sizes.ts";
 import { getStorage } from "../../shared/storage.ts";
-import type { SandboxExecutorConfig, SandboxRunRequest } from "./types.ts";
-import { configString, shellQuote } from "./utils.ts";
+import type { SandboxRunRequest } from "./types.ts";
 
-// Past the 300s presign a read target can back, plus clock skew.
-const READ_TARGET_REFRESH_MARGIN_MS = 10 * 60 * 1000;
-// R2 temporary credentials die with their parent token, so a rotation reaches reads this fast.
-const R2_READ_TARGET_REUSE_MS = 60 * 1000;
-// mount-s3 reads its credentials from env once, so remount before the 1h session expires.
-const MOUNT_MAX_AGE_SECONDS = 45 * 60;
 const MOUNT_SESSION_NAME = "fp-sandbox-mount";
 // STS caps RoleSessionName and SourceIdentity at 64 characters.
 const SESSION_IDENTITY_MAX_LENGTH = 64 - MOUNT_SESSION_NAME.length - 1;
-const readTargetCache = new Map<
-  string,
-  { target: Promise<S3ReadTarget>; staleAt: number }
->();
 let cachedStsClient: STSClient | null = null;
 
 function getStsClient(): STSClient {
@@ -48,7 +35,6 @@ export interface S3MountContext {
   namespace: string;
   managedBucket?: string;
   region?: string;
-  endpoint?: string;
   attribution?: S3MountAttribution;
 }
 
@@ -65,14 +51,6 @@ export interface S3MountIdentity {
   prefix: string;
   region?: string;
   endpoint?: string;
-}
-
-export interface S3ReadTarget {
-  bucket: string;
-  prefix: string;
-  access?: S3Access;
-  // A presigned URL cannot outlive the credentials that signed it, so clamp one to this.
-  credentialsExpireAt?: Date;
 }
 
 // The prefix ends in "/" so `agents/` never also matches `agents-archive/`.
@@ -153,42 +131,6 @@ export async function assumeScopedMountCredentials(params: {
   };
 }
 
-export function executorS3Context(
-  config: SandboxExecutorConfig,
-  request: Pick<SandboxRunRequest, "namespace" | "metadata">,
-): S3MountContext {
-  if (!request.namespace) {
-    throw new Error("an AWS S3 workspace mount requires a workspace namespace");
-  }
-  const options = config.options ?? {};
-
-  return {
-    storage: config.storage,
-    namespace: request.namespace,
-    managedBucket:
-      configString(options.workspaceBucketName) ??
-      optionalEnv("FILESYSTEM_BUCKET_NAME"),
-    region:
-      configString(options.awsRegion) ??
-      optionalEnv("AWS_REGION") ??
-      optionalEnv("AWS_DEFAULT_REGION"),
-    endpoint: configString(options.s3Endpoint),
-    attribution: mountAttribution(config, request),
-  };
-}
-
-// Age is on the harness clock, since a Firecracker pause freezes the guest's. The stamp is
-// agent-writable, so anything but a plain epoch (dash reads a leading 0 as octal) fails.
-export function freshMountScript(mountPath: string, now: number): string {
-  return [
-    `stamp_file=${shellQuote(`${mountPath}.mounted-at`)};`,
-    `stamp=$(cat "$stamp_file" 2>/dev/null || echo 0);`,
-    `case "$stamp" in '' | *[!0-9]* | 0?* | ???????????*) stamp=0 ;; esac;`,
-    `age=$((${now} - stamp));`,
-    `mountpoint -q ${shellQuote(mountPath)} && [ "$age" -ge 0 ] && [ "$age" -lt ${MOUNT_MAX_AGE_SECONDS} ]`,
-  ].join("\n");
-}
-
 // The agent is named only on its own folder: any other mount's creds serve the next agent too.
 export function mountAttribution(
   config: { controlPlane?: Pick<SandboxControlPlane, "accountId"> },
@@ -217,26 +159,6 @@ export async function resolveS3Mount(
   ctx: S3MountContext,
 ): Promise<ResolvedS3Mount> {
   const identity = resolveS3MountIdentity(ctx);
-  if (ctx.storage?.auth?.type === "r2") {
-    const owner = ctx.storage.owner;
-    if (!owner) throw new Error("R2 workspace storage has no owner");
-    const minted = await getStorage().workspaceConfigs.mintR2Credentials(
-      owner.accountId,
-      owner.workspaceId,
-      identity.prefix,
-    );
-
-    return {
-      ...identity,
-      region: "auto",
-      credentials: {
-        AWS_ACCESS_KEY_ID: minted.accessKeyId,
-        AWS_SECRET_ACCESS_KEY: minted.secretAccessKey,
-        AWS_SESSION_TOKEN: minted.sessionToken,
-        AWS_CREDENTIAL_EXPIRATION: minted.expiration,
-      },
-    };
-  }
   const roleArn = mountRoleArn(ctx.storage);
   const credentials = roleArn
     ? await assumeScopedMountCredentials({
@@ -255,9 +177,6 @@ export function resolveS3MountIdentity(ctx: S3MountContext): S3MountIdentity {
   const storage = ctx.storage;
   // Every mount and read resolves here, so the storage access rule is enforced here.
   if (storage) workspaceStorageOwnAuth(storage);
-  if (!storage?.endpoint && ctx.endpoint) {
-    assertStorageEndpoint(ctx.endpoint, "options.s3Endpoint");
-  }
   const bucket = storage?.bucket ?? ctx.managedBucket;
   if (!bucket) {
     throw new Error(
@@ -276,7 +195,7 @@ export function resolveS3MountIdentity(ctx: S3MountContext): S3MountIdentity {
       )
     : `${ctx.namespace}/`;
   const region = storage?.region ?? ctx.region;
-  const endpoint = storage?.endpoint ?? ctx.endpoint;
+  const endpoint = storage?.endpoint;
 
   return {
     bucket: bucket,
@@ -284,46 +203,6 @@ export function resolveS3MountIdentity(ctx: S3MountContext): S3MountIdentity {
     ...(region ? { region: region } : {}),
     ...(endpoint ? { endpoint: endpoint } : {}),
   };
-}
-
-export async function resolveS3ReadTarget(
-  ctx: S3MountContext,
-): Promise<S3ReadTarget> {
-  if (ctx.storage?.provider === "disk")
-    throw new Error(
-      "A disk workspace has no bucket; its files live on its sandbox",
-    );
-  const identity = resolveS3MountIdentity(ctx);
-  if (!ctx.storage?.bucket) {
-    return { bucket: identity.bucket, prefix: identity.prefix };
-  }
-  const cacheKey = JSON.stringify([
-    ctx.storage.auth,
-    ctx.storage.owner,
-    identity.bucket,
-    identity.prefix,
-    identity.region,
-    identity.endpoint,
-  ]);
-  const entry = readTargetCache.get(cacheKey);
-  const cached =
-    entry && entry.staleAt > Date.now()
-      ? await entry.target.catch(() => undefined)
-      : undefined;
-  if (cached && !nearsExpiry(cached)) {
-    return cached;
-  }
-  const pending = readTargetFromMount(ctx);
-  readTargetCache.set(cacheKey, {
-    target: pending,
-    staleAt:
-      ctx.storage.auth?.type === "r2"
-        ? Date.now() + R2_READ_TARGET_REUSE_MS
-        : Number.POSITIVE_INFINITY,
-  });
-  pending.catch(() => readTargetCache.delete(cacheKey));
-
-  return pending;
 }
 
 export function workspaceReadContext(
@@ -365,39 +244,6 @@ function namespaceIsolationSuffix(namespace: string): string | undefined {
   const separator = namespace.indexOf("/");
 
   return separator >= 0 ? namespace.slice(separator + 1) : undefined;
-}
-
-function nearsExpiry(target: S3ReadTarget): boolean {
-  return (
-    target.credentialsExpireAt !== undefined &&
-    target.credentialsExpireAt.getTime() - Date.now() <=
-      READ_TARGET_REFRESH_MARGIN_MS
-  );
-}
-
-async function readTargetFromMount(ctx: S3MountContext): Promise<S3ReadTarget> {
-  const mount = await resolveS3Mount(ctx);
-  const access: S3Access = {
-    ...(mount.credentials
-      ? {
-          credentials: {
-            accessKeyId: mount.credentials.AWS_ACCESS_KEY_ID,
-            secretAccessKey: mount.credentials.AWS_SECRET_ACCESS_KEY,
-            sessionToken: mount.credentials.AWS_SESSION_TOKEN,
-          },
-        }
-      : {}),
-    ...(mount.region ? { region: mount.region } : {}),
-    ...(mount.endpoint ? { endpoint: mount.endpoint } : {}),
-  };
-  const expiration = mount.credentials?.AWS_CREDENTIAL_EXPIRATION;
-
-  return {
-    bucket: mount.bucket,
-    prefix: mount.prefix,
-    access: access,
-    ...(expiration ? { credentialsExpireAt: new Date(expiration) } : {}),
-  };
 }
 
 function sessionIdentity(attribution: S3MountAttribution): string {

@@ -47,3 +47,5 @@ opaque	accessor:error	A getter on a zod safeParse result: the success flag and d
 opaque	accessor:message	As for accessor:error.
 external	^stream\.consumeStream$	A closure on the object runAgentLoop returns; its statements belong to runAgentLoop's own twin.
 external	^createIncomingEventRouter\(options\)$	A closure createIncomingEventRouter returns; its statements belong to that function's twin.
+external	^capture$	The parameter withoutMounts runs: its body is the caller's own, whose twin models it.
+external	^resolve$	Settles the promise withoutMounts made, which only lets waiting commands go on.

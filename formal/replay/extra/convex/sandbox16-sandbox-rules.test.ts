@@ -42,21 +42,24 @@ describe("assertWorkerLifecycle", (): void => {
 });
 
 describe("validateProviderOptions", (): void => {
-  test("an s3Endpoint must be a public HTTPS URL", (): void => {
+  test("an s3Endpoint was removed with the S3 mount", (): void => {
     expect((): unknown =>
       normalizeSandboxConfig({
         provider: "daytona",
-        options: { s3Endpoint: "http://insecure.example.com" },
+        options: { s3Endpoint: "https://s3.example.com" },
       }),
-    ).toThrow("config.options.s3Endpoint");
+    ).toThrow(
+      "config.options.s3Endpoint was removed; workspaces mount through the deployment's Byeol server",
+    );
   });
 
-  test("a public s3Endpoint is kept", (): void => {
-    expect(
-      normalizeSandboxConfig({
-        provider: "daytona",
-        options: { s3Endpoint: "https://s3.example.com" },
-      }).options,
-    ).toEqual({ s3Endpoint: "https://s3.example.com" });
+  test("mountAwsS3Buckets was removed on every provider", (): void => {
+    for (const provider of ["daytona", "sandbox", "vercel"])
+      expect((): unknown =>
+        normalizeSandboxConfig({
+          provider: provider,
+          options: { mountAwsS3Buckets: true },
+        }),
+      ).toThrow("config.options.mountAwsS3Buckets was removed");
   });
 });

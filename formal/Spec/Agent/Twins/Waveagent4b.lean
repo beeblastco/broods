@@ -133,36 +133,27 @@ private def memoryIndexMaxAgeMs : Int := 60 * 60 * 1000
 def memoryIndexSnapshotKey (call : Json) : Prog Json :=
   return toJson (text (Twin.callArg call 0) ++ "\n" ++ text (Twin.callArg call 1))
 
-/-- `Session.readMemoryIndex`: the head of the index, cut at its last whole line past 1 MiB. -/
+/-- `Session.readMemoryIndex`: the head of the index from the workspace's disk, cut at its last
+whole line past 1 MiB. -/
 def readMemoryIndex (call : Json) : Prog Json := do
   let workspace := Twin.callArg call 0
   let storage := field (field workspace "config") "storage"
-  let context ← Prog.effect "workspaceReadContext" [storage, field workspace "namespace"]
-  let target ← Prog.effect "resolveS3ReadTarget" [context]
-  let key := toJson (text (field target "prefix") ++ "memory/MEMORY.md")
-  match ← Prog.attempt "readS3TextHead"
-      [field target "bucket", key, toJson (memoryIndexReadBytes + 1), field target "access"] with
-  | .ok head =>
+  let _ ← Prog.effect "workspaceDisk" [storage, field workspace "namespace"]
+  let file ← Prog.effect "disk.open" [toJson "memory/MEMORY.md", toJson (memoryIndexReadBytes + 1)]
+  if file != Json.null then
+    let head ← Prog.effect "file?.text"
     let content := text head
     if content.utf8ByteSize <= memoryIndexReadBytes then return head
     let lines := content.splitOn "\n"
     let kept := if lines.length > 1 then "\n".intercalate lines.dropLast ++ "\n" else ""
     return toJson (kept ++ memoryIndexCutNote)
-  | .pending => Prog.unsupported "the read never finished"
-  | .threw error _ =>
-    if field (field error "$error") "$class" == toJson "S3ObjectTooLargeError" then
-      return toJson memoryIndexCutNote
-    let missing ← Prog.effect "isMissingS3Error" [error]
-    if !truthy missing then throw error
-    Prog.setChanged "self.hasLoggedMissingMemoryFile"
-      (thisField call "hasLoggedMissingMemoryFile") (toJson true)
-    return Json.null
+  Prog.setChanged "self.hasLoggedMissingMemoryFile"
+    (thisField call "hasLoggedMissingMemoryFile") (toJson true)
+  return Json.null
 
 /-- `Session.loadMemoryFile`: a warm snapshot of the index while it is young, else a fresh read. -/
 def loadMemoryFile (call : Json) : Prog Json := do
   let workspace := Twin.callArg call 0
-  let storage := field (field workspace "config") "storage"
-  if field storage "provider" == toJson "disk" then return Json.null
   let key ← Prog.effect "memoryIndexSnapshotKey"
     [thisField call "conversationKey", field workspace "namespace"]
   let nowJson ← Prog.effect "Date.now"
@@ -232,7 +223,7 @@ def saveHarnessSession (call : Json) : Prog Json := do
   if !truthy checkpoint && isUndef resumeState then
     return ← Prog.throwError "Error" "Harness resume state must be JSON serializable"
   let save := [("harnessType", field state "harnessType"), ("sessionId", field state "sessionId"),
-    ("reservationKey", field state "reservationKey"),
+    ("reservationKey", field state "reservationKey"), ("machine", field state "machine"),
     ("conversationKey", thisField call "conversationKey"),
     ("ownerEventId", thisField call "eventId"), ("ownerGeneration", generation)]
   let sealed ←
@@ -833,6 +824,8 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
        ("skills", skills), ("toolApproval", toolApproval (field options "configuredApprovals")),
        ("tools", field options "tools")]]
   let runtimeKey := field runtime "reservationKey"
+  let machineKey := if isUndef runtimeKey then "undefined" else text runtimeKey
+  let machine := toJson s!"{text (field compute "provider")}:{machineKey}"
   let occupied ← Prog.effect "occupySandbox"
     [runtimeKey, prop session "eventId",
      objDefined [("agentId", prop session "agentId"), ("conversationKey", conversationKey)]]
@@ -844,7 +837,7 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
     Prog (Option Json))
   let opened ← Prog.attempt "options .openSession"
     [objDefined
-      [("abortSignal", signal), ("agent", field runtime "agent"),
+      [("abortSignal", signal), ("agent", field runtime "agent"), ("machine", machine),
        ("sandbox", field runtime "sandbox"), ("stored", storedSession), ("type", type)]]
   let harnessSession ← match opened with
     | .ok value => pure value
@@ -861,7 +854,8 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
       throw error)
   let extras := [
     ("dispose", Json.mkObj [("$fn", toJson "dispose")]), ("environment", environment),
-    ("reservationKey", reservationKey), ("runtime", runtime), ("stopLeaseMonitor", stop)]
+    ("machine", machine), ("reservationKey", reservationKey), ("runtime", runtime),
+    ("stopLeaseMonitor", stop)]
   return extras.foldl (fun (acc : Json) entry => acc.setObjVal! entry.1 entry.2) harnessSession
 
 /-- This author's twins. -/

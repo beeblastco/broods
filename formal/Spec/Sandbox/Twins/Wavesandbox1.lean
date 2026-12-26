@@ -1,4 +1,6 @@
 import Spec.Twin
+import Spec.Sandbox.Model
+import Spec.Sandbox.Twins.Wavesandbox4a
 import Spec.Sandbox.Twins.Tools.Js
 import Spec.Sandbox.Twins.Tools.Scripts
 import Spec.Sandbox.Twins.Runtime.Basics
@@ -67,14 +69,18 @@ private def readHarnessStream (_call : Json) : Prog Json := do
   | .ok value => pure value
   | .error err => .fail err
 
-private def workdirNetwork (args : Json) : Json := Id.run do
-  let n := Twin.arg args 0
-  if nullish n then return Json.null
+/-- `workdirNetwork`: a workspace sandbox also reaches the Byeol host it mounts from. -/
+private def workdirNetwork (call : Json) : Prog Json := do
+  let n := Twin.callArg call 0
+  if nullish n then return Twin.undefinedJson
   let mode := text (get n "mode")
   if mode == "allow-all" then return Json.mkObj [("egress", toJson "default")]
-  if mode == "deny-all" then return Json.mkObj [("egress", toJson "none")]
-  let allow := (items (get n "allowDomains")).map (fun v =>
-    Json.mkObj [("type", toJson "domain"), ("value", v)]) ++ items (get n "allowCidrs")
+  let listed := if mode == "deny-all" then Json.mkObj [] else n
+  let byeol ← if truthy (Twin.callArg call 1) then some <$> Prog.effect "byeolMountHost" []
+    else pure none
+  let (names, cidrs) ← Tools.byeolAllow byeol
+  let allow := (items (get listed "allowDomains") ++ names).map (fun v =>
+    Json.mkObj [("type", toJson "domain"), ("value", v)]) ++ items (get listed "allowCidrs") ++ cidrs
   return if allow.isEmpty then Json.mkObj [("egress", toJson "none")]
     else Json.mkObj [("egress", toJson "allowlist"), ("allow", toJson allow)]
 
@@ -238,16 +244,20 @@ private def isExecResponse (args : Json) : Json :=
     | .bool _, "boolean" | .str _, "string" | .num _, "number" => true
     | _, _ => false)
 
-/-- `daytonaNetworkPolicy`: a missing network denies all; restricted keeps only the CIDRs. -/
-private def daytonaNetworkPolicy (args : Json) : Json :=
-  let network := get (Twin.arg args 0) "network"
+/-- `daytonaNetworkPolicy`: CIDRs only, so a workspace sandbox adds the Byeol host's addresses. -/
+private def daytonaNetworkPolicy (call : Json) : Prog Json := do
+  let network := get (Twin.callArg call 0) "network"
   let mode := if nullish network then toJson "deny-all" else get network "mode"
-  if mode == toJson "allow-all" then Json.mkObj [("blockAll", toJson false)]
-  else if mode == toJson "deny-all" then Json.mkObj [("blockAll", toJson true)]
-  else
-    let cidrs := get network "allowCidrs"
-    Json.mkObj ([("blockAll", toJson true)] ++
-      if (items cidrs).isEmpty then [] else [("allowCidrs", cidrs)])
+  if mode == toJson "allow-all" then return Json.mkObj [("blockAll", toJson false)]
+  let byeolCidrs ← if truthy (Twin.callArg call 1) then
+      items <$> Prog.effect "byeolMountCidrs" []
+    else pure []
+  if mode == toJson "deny-all" then
+    return Json.mkObj ([("blockAll", toJson true)] ++
+      if byeolCidrs.isEmpty then [] else [("allowCidrs", toJson byeolCidrs)])
+  let cidrs := items (get network "allowCidrs") ++ byeolCidrs
+  return Json.mkObj ([("blockAll", toJson true)] ++
+    if cidrs.isEmpty then [] else [("allowCidrs", toJson cidrs)])
 
 /-- `exitedCleanly`: the process exited by itself with code 0. -/
 private def exitedCleanly (args : Json) : Json :=
@@ -311,11 +321,6 @@ private def s3Location (args : Json) : Json :=
     !(key.toList.any fun c => c == '\n' || c == '\r')
   then Json.mkObj [("bucket", toJson bucket), ("key", toJson key)] else .null
 
-private def s3SecretNames (args : Json) : Json :=
-  let names := (items (get (Twin.arg args 0) "s3SecretNames")).filter fun j =>
-    match j with | .str s => s.trimAscii.toString != "" | _ => false
-  toJson (if names.isEmpty then [toJson "AWS_ACCESS_KEY_ID", toJson "AWS_SECRET_ACCESS_KEY"] else names)
-
 private def principalEnv (args : Json) : Json :=
   let p := Twin.arg args 0
   Json.mkObj ([("BROODS_ACCOUNT_ID", get p "accountId"), ("BROODS_AGENT_ID", get p "agentId")] ++
@@ -344,17 +349,12 @@ private def notes (call : Json) (kind : String) : Prog Json := do
     let scope := if names.length == ws.length then "Writes" else s!"In {joined}, writes"
     s!" {scope} to an absolute path elsewhere are rejected, except /tmp and /var/tmp, which are available for genuine scratch and are discarded when the sandbox stops.")
 
-private def s3MountNote (args : Json) : Json :=
-  let mounted := (items (get (Twin.arg args 0) "workspaces")).any fun w =>
-    ["daytona", "lambda", "sandbox", "vercel"].contains (text (get (get w "sandbox") "provider"))
-  toJson (if mounted then "\n- The workspace is an S3 mount with no rename or append: `sed -i`, `mv` and `>>` on its files fail. Use edit/write, or work in /tmp and `cp` back." else "")
-
 private def namespaceKey (call : Json) (kind : String) : Prog Json := do
   let a := Twin.callArg call 0
   let b := Twin.callArg call 1
   let c := Twin.callArg call 2
   let key := if kind == "agent" then s!"{text a}:{text b}:{text c}"
-    else if kind == "pinned" then s!"{text a}:pinned:{text b}"
+    else if kind == "pinned" then s!"{text a}:{text b}:pinned:{text c}"
     else if truthy a then s!"{text a}:{text b}" else text b
   Prog.effect "normalizeFilesystemNamespace" [toJson key]
 
@@ -425,14 +425,6 @@ private def isReservedStandalone (call : Json) : Prog Json := do
   if get cfg "persistent" != toJson true then return toJson false
   let key ← Prog.effect "statelessReservationKeyFor" [cfg]
   return toJson (!missing key)
-
-private def executeDaytonaSetupCommand (call : Json) : Prog Json := do
-  let command := Twin.callArg call 1
-  let response ← Prog.effect "sandbox.process.run" [command]
-  let clean ← Prog.effect "exitedCleanly" [response]
-  if !truthy clean then
-    return ← Prog.throwError "Error" s!"Daytona setup command failed: {text command}\n{text (get response "output")}"
-  return Twin.undefinedJson
 
 private def deleteSandboxInstance (call : Json) : Prog Json := do
   let account := Twin.callArg call 2
@@ -513,7 +505,12 @@ private def execRunResult (call : Json) : Prog Json := do
     ("exitCode", fallback (get response "exit_code") .null), ("stdout", get stdout "value"),
     ("stderr", get stderr "value"), ("durationMs", duration), ("timedOut", get response "timed_out"),
     ("truncated", toJson (truthy (get response "truncated") || truthy (get stdout "truncated") || truthy (get stderr "truncated"))),
-    ("provider", Twin.callArg call 2)] ++ if hasCpu == true then [("cpuUsec", cpu)] else [])
+    ("provider", Twin.callArg call 2)] ++ (if hasCpu == true then [("cpuUsec", cpu)] else []) ++
+    let notice := get response "notice"
+    let sandbox := Twin.callArg call 4
+    if truthy notice && truthy sandbox then
+      [("notice", Json.mkObj [("id", get notice "id"), ("text", get notice "text"), ("mount", sandbox)])]
+    else [])
 
 private def normalizeTask (call : Json) : Prog Json := do
   let task := Twin.callArg call 0
@@ -644,32 +641,20 @@ private def burstHeader (call : Json) : Prog Json := do
       let checked ← Prog.effect "burstTotals.safeParse" [parsed]
       if get checked "success" == toJson true then return get checked "data" else return voidJson
 
-/-- `assertSandboxReachesWorkspace`. -/
+/-- `assertSandboxReachesWorkspace`: the sandbox and its fallback must both hold a workspace. -/
 private def assertSandboxReachesWorkspace (call : Json) : Prog Json := do
   let name := text (Twin.callArg call 0)
   let sandbox := Twin.callArg call 1
-  if Twin.callArg call 3 == toJson true then
-    if truthy sandbox then
-      let holds ← Prog.effect "sandboxHoldsWorkspace" [toJson "disk", sandbox]
-      if truthy holds then return voidJson
-    return ← Prog.throwError "Error"
-      s!"Workspace \"{name}\": a \"disk\" workspace lives on its sandbox's own disk: give it a worker sandbox with persistent: true"
-  let denied (provider : String) : Prog Json :=
+  if !truthy sandbox then return voidJson
+  let denied (provider : Json) : Prog Json :=
     Prog.throwError "Error"
-      s!"Workspace \"{name}\" cannot run on a {provider} sandbox; give it its own sandbox or set sandbox: null"
-  if truthy sandbox then
-    let provider := get sandbox "provider"
-    let mounts ← Prog.effect "supportsS3WorkspaceMount" [provider, get sandbox "options"]
-    if !truthy mounts then return ← denied (text provider)
-    let fallbackProvider := get sandbox "fallbackProvider"
-    if truthy fallbackProvider then
-      let fallbackMounts ← Prog.effect "supportsS3WorkspaceMount" [fallbackProvider, voidJson]
-      if !truthy fallbackMounts then return ← denied (text fallbackProvider)
-  if get sandbox "provider" == toJson "lambda" &&
-      get (get sandbox "network") "mode" != toJson "allow-all" &&
-      truthy (Twin.callArg call 2) then
-    return ← Prog.throwError "Error"
-      s!"Workspace \"{name}\" uses its own bucket, which a lambda sandbox reaches only with network allow-all; set that or sandbox: null"
+      s!"Workspace \"{name}\" cannot run on a {text provider} sandbox: {Spec.Sandbox.workspaceSandboxHint}"
+  let provider := get sandbox "provider"
+  if !truthy (← Prog.effect "sandboxHoldsWorkspace" [sandbox]) then return ← denied provider
+  let fallbackProvider := get sandbox "fallbackProvider"
+  if truthy fallbackProvider then
+    let held ← Prog.effect "sandboxHoldsWorkspace" [Json.mkObj [("provider", fallbackProvider)]]
+    if !truthy held then return ← denied fallbackProvider
   return voidJson
 
 /-- `THROWAWAY_NOTE` in `bash.tool.ts`. -/
@@ -1065,7 +1050,7 @@ private def agentSandboxReservation (call : Json) : Prog Json := do
   let agentId := Twin.callArg call 2
   if get sandbox "persistent" != toJson true || !truthy accountId then return voidJson
   match pinnedKey sandbox with
-  | some pinned => Prog.effect "pinnedSandboxReservationKey" [accountId, toJson pinned]
+  | some pinned => Prog.effect "pinnedSandboxReservationKey" [accountId, Twin.callArg call 3, toJson pinned]
   | none =>
     if !truthy agentId then return voidJson
     Prog.effect "agentSandboxReservationKey" [accountId, agentId, Twin.callArg call 3]
@@ -1221,24 +1206,6 @@ private def verifyTerminalToken (call : Json) : Prog Json := do
       | none => return toJson false
     | _, _ => return toJson false
   | _ => return toJson false
-
-private def mountS3Bucket (call : Json) : Prog Json := do
-  let sandbox := Twin.callArg call 0
-  let mount := Twin.callArg call 1
-  let mountPath := Twin.callArg call 2
-  let quote : Prog String := text <$> Prog.effect "shellQuote" [mountPath]
-  let run (command : String) : Prog Unit := do
-    let _ ← Prog.effect "executeDaytonaSetupCommand" [sandbox, toJson command]
-  run s!"sudo mkdir -p {← quote}"
-  run s!"sudo chown \"$(id -u)\":\"$(id -g)\" {← quote}"
-  let option (flag key : String) : List String :=
-    if truthy (get mount key) then [flag, text (get mount key)] else []
-  let words := ["--allow-delete", "--allow-overwrite", "--allow-other"] ++
-    option "--prefix" "prefix" ++ option "--region" "region" ++ option "--endpoint-url" "endpoint" ++
-    [text (get mount "bucket"), text mountPath]
-  let mountArgs := String.intercalate " " (words.map Tools.shellQuote)
-  run s!"mountpoint -q {← quote} || sudo -E mount-s3 --uid \"$(id -u)\" --gid \"$(id -g)\" {mountArgs}"
-  return voidJson
 
 private def providerToolBuild (call : Json) : Prog Json := do
   let toolName := text (Twin.callArg call 0)
@@ -1494,7 +1461,6 @@ private def bashDescription (call : Json) : Prog Json := do
     return toJson (s!"Executes a bash command in {kind} Linux sandbox (bash, python3, and node on PATH).\n\nUsage notes:\n- {runtimes}\n" ++
       quoting ++ "\n" ++ shared ++ timeout ++ s!"\n- {state}{sandboxes}")
   let timeout ← noteText "timeoutNote" context
-  let s3 ← noteText "s3MountNote" context
   let guard ← noteText "writeGuardNote" context
   let reserved ← noteText "reservedNote" context
   let own ← noteText "ownSandboxNote" context
@@ -1502,23 +1468,10 @@ private def bashDescription (call : Json) : Prog Json := do
   let background ← noteText "backgroundNote" context
   return toJson ("Executes a bash command on the attached workspace in a Linux sandbox (bash, python3, and node on PATH).\n\nUsage notes:\n- The selected workspace's sandbox may restrict runtimes; commands using disallowed runtimes are rejected before execution.\n" ++
     quoting ++ "\n- IMPORTANT: prefer the dedicated `read`, `write`, `edit`, `glob`, and `grep` tools over their bash equivalents (cat/sed/find/grep) — they are faster, safer, and return structured results.\n" ++
-    shared ++ timeout ++ "\n- Each command starts in the current workspace directory; use relative paths." ++ s3 ++
+    shared ++ timeout ++ "\n- Each command starts in the current workspace directory; use relative paths." ++
     "\n- DURABILITY: the workspace directory is the only storage that outlives the sandbox. Anything the task should keep — results, generated code, reports — must be written to a workspace-relative path." ++ guard ++
     "\n- Reading outside the workspace is fine: the sandbox is a whole Linux machine, so inspecting system files, installed packages, or /proc needs no special handling.\n- Files you write to the workspace persist across calls, but shell state does not: the working directory, environment variables, and background processes reset every call — chain dependent steps with && in a single command." ++
     reserved ++ own ++ sandboxes ++ background)
-
-private def daytonaEnvVars (call : Json) : Prog Json := do
-  let config := Twin.callArg call 0
-  let baseEnv := Twin.callArg call 2
-  if get (get config "options") "mountAwsS3Buckets" != toJson true then return baseEnv
-  let context ← Prog.effect "executorS3Context" [config, Twin.callArg call 1]
-  let mount ← Prog.effect "resolveS3Mount" [context]
-  let credentials ←
-    if nullish (get mount "credentials") then Prog.effect "staticAwsKeys" [baseEnv]
-    else pure (get mount "credentials")
-  let region := get mount "region"
-  return Json.mkObj (Tools.entries baseEnv ++ (if missing credentials then [] else Tools.entries credentials) ++
-    (if truthy region then [("AWS_REGION", region), ("AWS_DEFAULT_REGION", region)] else []))
 
 /-- `EPHEMERAL_SETUP_SECONDS`. -/
 private def ephemeralSetupSeconds : Float := 300
@@ -1535,13 +1488,12 @@ private def daytonaCreateOptions (call : Json) : Prog Json := do
   let request := Twin.callArg call 1
   let options := get config "options"
   let _ ← Prog.effect "assertSnapshotBootable" [get config "controlPlane", get config "snapshot"]
-  let baseEnv ← Prog.effect "mergeSandboxEnv" [get config "envVars"]
-  let envVars ← Prog.effect "daytonaEnvVars" [config, request, baseEnv]
+  let envVars ← Prog.effect "mergeSandboxEnv" [get config "envVars"]
   let customRegion ← Prog.effect "configString" [get options "region"]
   let region ← if nullish customRegion then Prog.effect "optionalEnv" [toJson "DAYTONA_REGION"]
     else pure customRegion
   let registryImage ← Prog.effect "configString" [get options "image"]
-  let network ← Prog.effect "daytonaNetworkPolicy" [config]
+  let network ← Prog.effect "daytonaNetworkPolicy" [config, toJson (truthy (get request "namespace"))]
   let policy ←
     if truthy (Twin.callArg call 2) then do
       let idle ← Prog.effect "idleExpirySeconds" [config]
@@ -1590,18 +1542,6 @@ private def pulledImageName (call : Json) : Prog Json := do
   let _ ← Prog.effect "client.images.pull"
     [image, Json.mkObj [("name", name), ("timeoutSeconds", toJson (600 : Nat))]]
   return name
-
-private def mountAwsS3Buckets (call : Json) : Prog Json := do
-  let request := Twin.callArg call 1
-  let config := Twin.callArg call 2
-  let options := get config "options"
-  if get options "mountAwsS3Buckets" != toJson true then return voidJson
-  let context ← Prog.effect "executorS3Context" [config, request]
-  let identity ← Prog.effect "resolveS3MountIdentity" [context]
-  let root := Rt.dropTrailingSlashes (text (fallback (get request "workspaceRoot") (toJson "/mnt/workspaces")))
-  let _ ← Prog.effect "mountS3Bucket"
-    [Twin.callArg call 0, identity, toJson s!"{root}/{text (get request "namespace")}"]
-  return voidJson
 
 private def workdirClient (call : Json) : Prog Json := do
   let connection ← Prog.effect "workdirConnection" [Twin.callArg call 0]
@@ -1652,9 +1592,7 @@ def twins : List Twin :=
   [Twin.traced (sandbox "workdir-executor" "workdirConnection") workdirConnection,
    Twin.traced (sandbox "workdir-executor" "workdirClient") workdirClient,
    Twin.traced (sandbox "daytona-executor" "daytonaClient") daytonaClient,
-   Twin.traced (sandbox "daytona-executor" "daytonaEnvVars") daytonaEnvVars,
    Twin.traced (sandbox "daytona-executor" "daytonaCreateOptions") daytonaCreateOptions,
-   Twin.traced (sandbox "daytona-executor" "mountAwsS3Buckets") mountAwsS3Buckets,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#timeoutNote" timeoutNote,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#description" bashDescription,
    Twin.traced "apps/core/src/harness/tools/ask-questions.tool.ts#postToChannel" postToChannel,
@@ -1680,7 +1618,6 @@ Twin.traced (sandbox "live-status" "parseSandboxUsage") parseSandboxUsage,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#sandboxesNote" sandboxesNote,
    Twin.traced "apps/core/src/harness/tools/run-subagent.tool.ts#normalizeInput" normalizeInput,
    Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#verifyTerminalToken" verifyTerminalToken,
-   Twin.traced (sandbox "daytona-executor" "mountS3Bucket") mountS3Bucket,
    Twin.traced "apps/core/src/shared/convex/sandbox-instances.ts#upsertSandboxInstance" upsertSandboxInstance,
    Twin.traced (sandbox "index" "createSandboxExecutor") createSandboxExecutor,
    Twin.traced (sandbox "index" "budgeted") budgeted,
@@ -1733,7 +1670,6 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    plain (sandbox "workdir-executor" "workdirPtyUrl") workdirPtyUrl,
    plain "packages/convex/model/workspaceRules.ts#r2AccountId" r2AccountId,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#isReservedStandalone" isReservedStandalone,
-   Twin.traced (sandbox "daytona-executor" "executeDaytonaSetupCommand") executeDaytonaSetupCommand,
    Twin.traced (sandbox "instance-store" "deleteSandboxInstance") deleteSandboxInstance,
    Twin.traced (sandbox "microvm-websocket-proxy" "sendUpstreamMessage") sendUpstreamMessage,
    plain (sandbox "utils" "configuredSandboxSpecs") (fun a =>
@@ -1750,16 +1686,26 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#ownSandboxNote" (fun c => notes c "own"),
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#reservedNote" (fun c => notes c "reserved"),
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#writeGuardNote" (fun c => notes c "guard"),
-   plain "apps/core/src/harness/tools/bash.tool.ts#s3MountNote" s3MountNote,
    plain "apps/core/src/harness/tools/run-subagent.tool.ts#normalizeRequiredString" normalizeRequiredString,
    plain "packages/convex/model/workspaceRules.ts#normalizeWorkspacePrefix" normalizeWorkspacePrefix,
    plain "apps/core/src/harness/tools/provider-tool.ts#descriptorId" descriptorId,
    plain (sandbox "microvm-executor" "s3Location") s3Location,
-   plain (sandbox "workdir-executor" "s3SecretNames") s3SecretNames,
    plain (sandbox "utils" "principalEnv") principalEnv,
    plain (sandbox "utils" "configString") configString,
-   plain (sandbox "utils" "sandboxReservationKey") (fun a =>
-     fallback (get (Twin.arg a 0) "reservationKey") (fallback (get (Twin.arg a 0) "namespace") .null)),
+   Twin.traced (sandbox "utils" "sandboxReservationKey") (fun c => do
+     let key := get (Twin.callArg c 0) "reservationKey"
+     let namespace_ := get (Twin.callArg c 0) "namespace"
+     if truthy key || !truthy namespace_ then return key
+     Prog.effect "configScopedKey"
+       [namespace_, get (get (Twin.callArg c 1) "controlPlane") "sandboxConfigId"]),
+   plain (sandbox "utils" "configScopedKey") (fun a =>
+     if truthy (Twin.arg a 1) then toJson s!"{text (Twin.arg a 0)}@{text (Twin.arg a 1)}" else Twin.arg a 0),
+   plain (sandbox "utils" "keyNamespace") (fun a => toJson (Wavesandbox4a.namespaceOfKey (text (Twin.arg a 0)))),
+   Twin.traced (sandbox "utils" "requestNamespace") (fun c => do
+     let namespace_ := get (Twin.callArg c 0) "namespace"
+     let key := get (Twin.callArg c 0) "reservationKey"
+     if !nullish namespace_ then return namespace_
+     if truthy key then Prog.effect "keyNamespace" [key] else return key),
    plain (sandbox "utils" "shellQuote") (fun a => toJson ("'" ++ (text (Twin.arg a 0)).replace "'" "'\\''" ++ "'")),
    plain (sandbox "microvm-executor" "homeEnv") (fun a =>
      if truthy (Twin.arg a 0) then Json.mkObj [("HOME", Twin.arg a 0), ("TMPDIR", toJson "/tmp")] else Json.mkObj []),
@@ -1767,8 +1713,9 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
      toJson (["TERMINATED", "TERMINATING"].contains (text (Twin.arg a 0)))),
    plain (sandbox "microvm-executor" "microvmImageName") (fun a =>
      toJson (String.intercalate ":" (((text (Twin.arg a 0)).splitOn ":").take 7))),
-   plain (sandbox "microvm-executor" "microvmLocalNamespace") (fun a =>
-     toJson (((text (Twin.arg a 0)).splitOn "/").headD "")),
+   Twin.traced (sandbox "microvm-executor" "localNamespace") (fun c => do
+     let key ← Prog.effect "requestNamespace" [Twin.callArg c 0]
+     return toJson (((text key).splitOn "/").headD "")),
    plain (sandbox "microvm-executor" "mapMicrovmState") (fun a =>
      toJson (match text (Twin.arg a 0) with
      | "RUNNING" | "PENDING" => "running"
@@ -1790,7 +1737,7 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    Twin.traced (sandbox "microvm-executor" "boundedText") boundedText,
    Twin.traced (sandbox "harness-shell-process" "readHarnessStream") readHarnessStream,
    Twin.traced "apps/core/src/shared/workspaces.ts#sharedWorkspaceNamespace" sharedWorkspaceNamespace,
-   plain (sandbox "workdir-executor" "workdirNetwork") workdirNetwork,
+   Twin.traced (sandbox "workdir-executor" "workdirNetwork") workdirNetwork,
    plain "apps/core/src/shared/workspaces.ts#runsOnOwnCredentials" runsOnOwnCredentials,
    Twin.traced (sandbox "utils" "assertSnapshotBootable") assertSnapshotBootable,
    plain (sandbox "live-status" "formatMachineNow") formatMachineNow,
@@ -1806,7 +1753,7 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    plain (sandbox "utils" "truncateText") truncateText,
    plain (sandbox "utils" "workspacePath") workspacePath,
    plain (sandbox "utils" "isExecResponse") isExecResponse,
-   plain (sandbox "daytona-executor" "daytonaNetworkPolicy") daytonaNetworkPolicy,
+   Twin.traced (sandbox "daytona-executor" "daytonaNetworkPolicy") daytonaNetworkPolicy,
    plain (sandbox "daytona-executor" "exitedCleanly") exitedCleanly,
    plain "apps/cloudflare-worker/src/vfs-state.ts#samePacked"
      (fun args => toJson (Twin.arg args 0 == Twin.arg args 1))]

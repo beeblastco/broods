@@ -224,40 +224,6 @@ private def proxyClose (call : Json) : Prog Json := do
   Prog.setState "self.#closePromise"
     (Json.mkObj [("$opaque", toJson "Promise"), ("$fields", Json.mkObj [("$resolved", undef)])])
   return undef
-private def capturePy : String :=
-  "\nimport json, os, shutil, sys, tarfile, tempfile, time, urllib.request, zipfile\n\nstarted = float(os.environ[\"BROODS_STARTED_AT\"]) - float(os.environ[\"BROODS_START_SLACK\"])\nskew = abs(time.time() - float(os.environ[\"BROODS_NOW\"]))\nif skew > 300:\n    sys.exit(\"the VM clock is %ds off, so a snapshot could miss changed files\" % skew)\nskipped = json.loads(os.environ[\"BROODS_SKIPPED\"])\ntop = os.environ[\"BROODS_ROOT\"]\nlimit = int(os.environ[\"BROODS_MAX_BYTES\"])\nname = os.environ[\"BROODS_TAR_NAME\"]\n\n\ndef inside(path):\n    \"\"\"Return the path as the VM sees it, from the capture root.\"\"\"\n    rel = os.path.relpath(path, top)\n    return \"/\" if rel == \".\" else \"/\" + rel\n\n\ndef is_skipped(path):\n    \"\"\"Return whether the path sits under a root a snapshot never carries.\"\"\"\n    rel = inside(path)\n    return any(rel == root or rel.startswith(root + \"/\") for root in skipped)\n\n\ndef capture(work):\n    \"\"\"Tar the changes, rebuild the image zip around them and upload it.\"\"\"\n    tar_path = os.path.join(work, name)\n    root_dev = os.lstat(top).st_dev\n    files = 0\n    size = 0\n    with tarfile.open(tar_path, \"w\") as tar:\n        for here, dirs, names in os.walk(top, topdown=True):\n            dirs[:] = [d for d in dirs if not is_skipped(os.path.join(here, d))]\n            for entry in dirs + names:\n                path = os.path.join(here, entry)\n                try:\n                    st = os.lstat(path)\n                except FileNotFoundError:\n                    continue\n                if st.st_dev != root_dev:\n                    continue\n                if max(st.st_mtime, st.st_ctime) <= started:\n                    continue\n                tar.add(path, arcname=inside(path).lstrip(\"/\"), recursive=False)\n                files += 1\n                size += st.st_size\n                if size > limit:\n                    sys.exit(\"the changes pass %d bytes, too large to snapshot\" % limit)\n    source = os.path.join(work, \"source.zip\")\n    urllib.request.urlretrieve(os.environ[\"BROODS_SOURCE_URL\"], source)\n    out = os.path.join(work, \"out.zip\")\n    with zipfile.ZipFile(source) as zin, zipfile.ZipFile(out, \"w\", zipfile.ZIP_DEFLATED) as zout:\n        for item in zin.infolist():\n            data = zin.read(item.filename)\n            if item.filename == \"Dockerfile\":\n                data += (\"\\nADD %s /\\n\" % name).encode()\n            zout.writestr(item, data)\n        zout.write(tar_path, name, compress_type=zipfile.ZIP_STORED)\n    length = os.path.getsize(out)\n    if length > 5368709120:\n        sys.exit(\"the image zip is %d bytes, past the 5 GiB upload limit\" % length)\n    with open(out, \"rb\") as body:\n        request = urllib.request.Request(\n            os.environ[\"BROODS_UPLOAD_URL\"],\n            data=body,\n            method=\"PUT\",\n            headers={\"Content-Length\": str(length)},\n        )\n        urllib.request.urlopen(request).close()\n    return {\"files\": files, \"bytes\": length}\n\n\n# Each capture works in its own directory, removed however the capture ends.\nwork = tempfile.mkdtemp(prefix=\"broods-snapshot-\")\ntry:\n    print(json.dumps(capture(work)))\nfinally:\n    shutil.rmtree(work, ignore_errors=True)\n"
-
-private def skippedRoots : List String :=
-  ["/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp", "/var/run", "/mnt", "/lost+found"]
-
-/-- `String(ms / 1000)` for whole milliseconds: trailing zeros of the fraction are dropped. -/
-private def secondsText (ms : Nat) : String :=
-  let fraction := toString (ms % 1000 + 1000)
-  let digits := (fraction.drop 1).toString.toList.reverse.dropWhile (· == '0') |>.reverse
-  let whole := toString (ms / 1000)
-  if digits.isEmpty then whole else whole ++ "." ++ String.ofList digits
-
-/-- `snapshotCapture`: the in-VM capture script and the environment that parameterises it. The script's
-own behaviour (clock-skew check, byte limits, modified-time filter) is outside this twin. -/
-private def snapshotCapture (call : Json) : Prog Json := do
-  let input := Twin.callArg call 0
-  let quoted ← Prog.effect "shellQuote" [toJson capturePy]
-  let now ← Prog.effect "Date.now"
-  let startedMs := (field (field input "startedAt") "$date").getNat?.toOption.getD 0
-  let skipped := Json.arr ((skippedRoots ++ [(field input "workspaceRoot").getStr?.toOption.getD ""]).map toJson).toArray
-  return Json.mkObj
-    [("script", toJson ("python3 -c " ++ (quoted.getStr?.toOption.getD ""))),
-     ("env", Json.mkObj
-       [("BROODS_ROOT", toJson "/"),
-        ("BROODS_STARTED_AT", toJson (secondsText startedMs)),
-        ("BROODS_START_SLACK", toJson "60"),
-        ("BROODS_NOW", toJson (secondsText (now.getNat?.toOption.getD 0))),
-        ("BROODS_SKIPPED", toJson skipped.compress),
-        ("BROODS_MAX_BYTES", toJson "4294967296"),
-        ("BROODS_TAR_NAME", toJson s!"broods-snapshot-{(field input "snapshotId").getStr?.toOption.getD ""}.tar"),
-        ("BROODS_SOURCE_URL", field input "sourceUrl"),
-        ("BROODS_UPLOAD_URL", field input "uploadUrl")])]
-
 /-- `x ?? null` for a field that may be unset. -/
 private def orNull (value : Json) : Json :=
   if isUndef value || value == Json.null then Json.null else value
@@ -318,7 +284,6 @@ def twins : List Spec.Twin :=
    Twin.traced (tools ++ "schedule.tool.ts#scheduleTool") scheduleTool,
    Twin.traced (tools ++ "schedule.tool.ts#updateScheduleTool") updateScheduleTool,
    Twin.traced "apps/core/src/harness/sandbox/microvm-websocket-proxy.ts#MicrovmWebSocketProxy.close" proxyClose,
-   Twin.traced "apps/core/src/harness/sandbox/microvm-snapshot.ts#snapshotCapture" snapshotCapture,
    Twin.traced (tools ++ "async-status.tool.ts#settleTerminalJob") settleTerminalJob,
    Twin.traced (tools ++ "bash.tool.ts#dispatchBackground") dispatchBackground]
 

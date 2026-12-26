@@ -1,24 +1,15 @@
 import Lean.Data.Json
 import Spec.Sandbox.Model
+import Spec.Sandbox.Cutover.Replay
 
 namespace Spec.Sandbox.Replay
 open Lean
 
-def providerName : Provider → String
-  | .sandbox => "sandbox" | .lambda => "lambda" | .e2b => "e2b"
-  | .daytona => "daytona" | .vercel => "vercel" | .cloudflare => "cloudflare"
-  | .worker => "worker" | .machine => "machine" | .custom => "custom"
-
 /-- Exhaustive capability flags and directed lexical vectors, independent of TypeScript. -/
-def run (_args : List String) : IO Unit := do
+def rules : IO Unit := do
   for p in providers do
-    for disk in [false, true] do
-      for persistent in [false, true] do
-        for optIn in [false, true] do
-          IO.println (Json.mkObj [("kind", "provider"), ("provider", toJson (providerName p)),
-            ("disk", toJson disk), ("persistent", toJson persistent), ("optIn", toJson optIn),
-            ("holds", toJson (holdsWorkspace p disk persistent optIn)),
-            ("capabilities", toJson (capabilities p))]).compress
+    IO.println (Json.mkObj [("kind", "provider"), ("provider", toJson (providerName p)),
+      ("holds", toJson (mountsWorkspace p)), ("capabilities", toJson (capabilities p))]).compress
   for path in ["", ".", "/", "a", " a/b ", "/a//./b/", "../a", "a/../b", "a/..",
       "..", "...", "a..b", "a\\..\\b", "/a/%2e%2e/b", "//./", "link/target", " /a/./b﻿", " ../a ", "​a​"] do
     IO.println (Json.mkObj [("kind", "path"), ("path", toJson path),
@@ -49,5 +40,11 @@ def run (_args : List String) : IO Unit := do
           ("kept", toJson kept), ("take", toJson take), ("first", toJson first),
           ("second", toJson second), ("row", toJson s3.row), ("mirror", toJson s3.mirror),
           ("physical", toJson s3.physical)]).compress
+
+/-- `cutover <count> <length> <seed>` prints the switch to Byeol, nothing the rules above. -/
+def run (args : List String) : IO Unit := do
+  match args with
+  | ["cutover", count, length, seed] => Cutover.Replay.run count.toNat! length.toNat! seed.toNat!
+  | _ => rules
 
 end Spec.Sandbox.Replay

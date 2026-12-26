@@ -108,10 +108,8 @@ export type ResourceInput<Name extends string, Config> = {
 } & Config;
 
 export type SandboxDefinitionOptions = Record<string, unknown> & {
-  /** The machine a `persistent` sandbox reconnects to; one key on two sandboxes shares it. */
+  /** Agents using this `persistent` sandbox without a workspace share a machine by this key. */
   reservationKey?: string;
-  /** daytona: mount workspaces (its image needs mount-s3); sandbox: mount even without one. */
-  mountAwsS3Buckets?: boolean;
   /** `custom` sandbox: its https server, with a bearer `token` and `env()` credential headers. */
   endpoint?: string;
   token?: string | EnvRef;
@@ -765,18 +763,21 @@ export type WorkspaceDefinitionConfig = Omit<
 type WorkspaceStorageAuthConfig = NonNullable<
   WorkspaceConfig["storage"]["auth"]
 >;
-type WorkspaceR2Auth = Extract<WorkspaceStorageAuthConfig, { type: "r2" }>;
+// Ids that name no secret; every other auth field is a key, written as env("NAME").
+type WorkspaceStorageLiteral = "type" | "roleArn" | "tenantId" | "clientId";
+type WorkspaceStorageAuthDefinition<Auth> = Auth extends unknown
+  ? {
+      [Key in keyof Auth]: Key extends WorkspaceStorageLiteral
+        ? Auth[Key]
+        : Auth[Key] | EnvRef;
+    }
+  : never;
 
 export type WorkspaceStorageDefinition = Omit<
   WorkspaceConfig["storage"],
   "auth"
 > & {
-  auth?:
-    | Exclude<WorkspaceStorageAuthConfig, { type: "r2" }>
-    | (Omit<WorkspaceR2Auth, "accessKeyId" | "secretAccessKey"> & {
-        accessKeyId: string | EnvRef;
-        secretAccessKey: string | EnvRef;
-      });
+  auth?: WorkspaceStorageAuthDefinition<WorkspaceStorageAuthConfig>;
 };
 
 export type WorkspaceResource<Name extends string = string> =

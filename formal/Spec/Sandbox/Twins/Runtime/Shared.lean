@@ -137,8 +137,8 @@ def agentSandboxReservationKey (accountId agentId sandboxId : String) : String :
   filesystemNamespace s!"{accountId}:{agentId}:{sandboxId}"
 
 /-- `pinnedSandboxReservationKey`. -/
-def pinnedSandboxReservationKey (accountId reservationKey : String) : String :=
-  filesystemNamespace s!"{accountId}:pinned:{reservationKey}"
+def pinnedSandboxReservationKey (accountId sandboxId reservationKey : String) : String :=
+  filesystemNamespace s!"{accountId}:{sandboxId}:pinned:{reservationKey}"
 
 /-- `agentSandboxReservation`. -/
 def agentSandboxReservation (sandbox accountId agentId sandboxId : Json) : R (Option String) := do
@@ -146,7 +146,9 @@ def agentSandboxReservation (sandbox accountId agentId sandboxId : Json) : R (Op
   let account := (strOf accountId).getD ""
   match get (get sandbox "options") "reservationKey" with
   | .str pinned =>
-    if !(jsTrim pinned).isEmpty then return some (pinnedSandboxReservationKey account (jsTrim pinned))
+    if !(jsTrim pinned).isEmpty then
+      let .str id := sandboxId | unsup "sandbox id is not a string"
+      return some (pinnedSandboxReservationKey account id (jsTrim pinned))
   | _ => pure ()
   if !truthy agentId then return none
   match agentId, sandboxId with
@@ -313,8 +315,8 @@ def sharedTwins : List Spec.Twin :=
       | .str account, .str agent, .str sandbox => pure (.str (agentSandboxReservationKey account agent sandbox))
       | _, _, _ => unsup "an id is not a string",
     twin (shared "workspaces.ts" "pinnedSandboxReservationKey") fun args => do
-      match Spec.Twin.arg args 0, Spec.Twin.arg args 1 with
-      | .str account, .str key => pure (.str (pinnedSandboxReservationKey account key))
-      | _, _ => unsup "an id is not a string" ]
+      match Spec.Twin.arg args 0, Spec.Twin.arg args 1, Spec.Twin.arg args 2 with
+      | .str account, .str sandbox, .str key => pure (.str (pinnedSandboxReservationKey account sandbox key))
+      | _, _, _ => unsup "an id is not a string" ]
 
 end Spec.Sandbox.Rt

@@ -99,13 +99,16 @@ const syncResources = (
 const sync = (tt: T): Promise<unknown> => syncResources(tt, [agentResource]);
 
 const setEnv = (tt: T, value: string): Promise<null> =>
+  setNamedEnv(tt, ENV_NAME, value);
+
+const setNamedEnv = (tt: T, name: string, value = "secret"): Promise<null> =>
   tt.mutation(internal.cli.sync.setEnvBySecretHash, {
     secretHash: SECRET_HASH,
     actorKind: "cli",
     actorId: "auth_test",
     project: PROJECT,
     stage: STAGE,
-    name: ENV_NAME,
+    name: name,
     value: value,
   });
 
@@ -305,6 +308,62 @@ describe("the value digest env list returns", () => {
 
     expect(await listedDigest(tt)).not.toBe(before);
   });
+});
+
+describe("own-bucket workspace storage", () => {
+  beforeEach(() => {
+    vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  test.each([
+    {
+      provider: "gcs",
+      auth: { type: "gcs", serviceAccountKey: "GCS_KEY" },
+    },
+    {
+      provider: "azure",
+      account: "acmefiles",
+      auth: { type: "azure", accountKey: "AZURE_KEY" },
+    },
+  ])(
+    "a deploy takes a workspace on $provider storage",
+    async ({ auth, ...storage }) => {
+      const tt = t();
+      await seedAccount(tt);
+      await setNamedEnv(tt, "GCS_KEY");
+      await setNamedEnv(tt, "AZURE_KEY");
+      const env = (name: string): unknown => ({
+        __beeblastEnv: true,
+        name: name,
+      });
+
+      await syncResources(tt, [
+        {
+          kind: "workspace" as const,
+          name: "files",
+          config: {
+            storage: {
+              ...storage,
+              bucket: "acme-files",
+              prefix: "agents",
+              auth:
+                "accountKey" in auth
+                  ? { ...auth, accountKey: env("AZURE_KEY") }
+                  : { ...auth, serviceAccountKey: env("GCS_KEY") },
+            },
+          },
+        },
+      ]);
+
+      const row = await tt.run((ctx) =>
+        ctx.db.query("workspaceConfigs").first(),
+      );
+      expect(row?.config?.storage?.provider).toBe(storage.provider);
+    },
+  );
 });
 
 describe("an unchanged re-sync", () => {

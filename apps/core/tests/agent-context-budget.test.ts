@@ -22,13 +22,13 @@ import {
 import * as actualS3 from "../src/shared/s3.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 import budget from "./agent-context-budget.json" with { type: "json" };
+import { startFakeByeol } from "./helpers/byeol.ts";
 
 const ACCOUNT_ID = "acct_budget";
 const AGENT_ID = "agent_budget";
 const SKILL_PATH = `${ACCOUNT_ID}/release-notes`;
 const CREATED_AT = "2026-01-01T00:00:00.000Z";
 
-process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
 process.env.SKILLS_BUCKET_NAME = "skills";
 // The environment block names the weekday, so a fixed clock keeps its length.
 setSystemTime(new Date("2026-01-07T12:00:00.000Z"));
@@ -72,7 +72,10 @@ const workspace: WorkspaceConfigRecord = {
   accountId: ACCOUNT_ID,
   workspaceId: "ws_default",
   name: "default",
-  config: normalizeWorkspaceConfig({ storage: { provider: "s3" } }),
+  config: normalizeWorkspaceConfig({
+    storage: { provider: "s3" },
+    checkpoints: { tool: true },
+  }),
   createdAt: CREATED_AT,
   updatedAt: CREATED_AT,
 };
@@ -86,6 +89,9 @@ setStorageForTests({
       workspaceId === workspace.workspaceId ? workspace : null,
   },
 } as unknown as Storage);
+
+const byeol = startFakeByeol();
+afterAll((): void => byeol.stop());
 
 const { Session } = await import("../src/harness/session.ts");
 const { createTools } = await import("../src/harness/tools/index.ts");

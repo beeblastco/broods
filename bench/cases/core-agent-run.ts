@@ -245,6 +245,8 @@ function fakeStorage(): Storage {
     machineConnections: {
       connected: async () => undefined,
       disconnected: async () => undefined,
+      endMounts: async () => undefined,
+      openMount: async () => "bench",
       seen: async () => undefined,
     },
     sandboxConfigs: { getById: none, list: empty, removeAllForAccount: zero },
@@ -255,8 +257,8 @@ function fakeStorage(): Storage {
     workspaceConfigs: {
       getById: none,
       list: empty,
-      mintR2Credentials: async () => {
-        throw new Error("the bench has no R2 workspace");
+      mintBucketCredentials: async () => {
+        throw new Error("the bench has no own-bucket workspace");
       },
       storageExternalId: async () => {
         throw new Error("the bench has no assumeRole workspace");

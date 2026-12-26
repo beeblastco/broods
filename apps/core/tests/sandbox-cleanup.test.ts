@@ -1,6 +1,10 @@
 import * as realMicrovms from "@aws-sdk/client-lambda-microvms";
-import { afterAll, beforeEach, expect, it, mock } from "bun:test";
-import type { SandboxReleaseTarget } from "../src/harness/sandbox/types.ts";
+import { afterAll, beforeEach, expect, it, mock, spyOn } from "bun:test";
+import * as byeolMounts from "../src/harness/sandbox/byeol-mount.ts";
+import type {
+  ReservedMounts,
+  SandboxReleaseTarget,
+} from "../src/harness/sandbox/types.ts";
 import type { SandboxConfigRecord } from "../src/shared/domain/sandbox-config.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 
@@ -24,6 +28,7 @@ const claimSandboxInstanceMock = mock(
     _externalId: string,
     _accountId: string | undefined,
     _ttlSeconds?: number,
+    _mounts?: ReservedMounts,
   ): Promise<boolean> => true,
 );
 const deleteSandboxInstanceMock = mock(
@@ -116,9 +121,20 @@ await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
 
 const { releaseExpiredSandboxes, releaseReservedSandboxes } =
   await import("../src/shared/sandbox-cleanup.ts");
+const { E2BSandboxExecutor } =
+  await import("../src/harness/sandbox/e2b-executor.ts");
+const { WorkspaceUnsavedError } =
+  await import("../src/harness/sandbox/utils.ts");
+const { workspaceNamespace } = await import("../src/shared/workspaces.ts");
 
 setStorageForTests({
   sandboxConfigs: { list: async () => accountConfigs },
+  workspaceConfigs: {
+    list: async () => [
+      { workspaceId: "ws-old", config: { storage: { provider: "disk" } } },
+      { workspaceId: "ws-new", config: { storage: { provider: "s3" } } },
+    ],
+  },
 } as unknown as Storage);
 
 afterAll(() => {
@@ -165,7 +181,7 @@ it("takes the row for the id it read before the teardown, and drops the mirror o
     ["acct-1", "key-b", "sbx-b"],
   ]);
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "key-a", "sbx-a", "acct-1"],
+    ["e2b", "key-a", "sbx-a", "acct-1", undefined, {}],
   ]);
 });
 
@@ -186,10 +202,107 @@ it("keeps a machine reserved for the sweeper when a run took its key during a fa
 
   expect(released).toEqual([]);
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "key-a", "sbx-a", "acct-1", 3600],
-    ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60],
+    ["e2b", "key-a", "sbx-a", "acct-1", 3600, {}],
+    ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60, {}],
   ]);
   expect(removeSandboxInstanceMock).not.toHaveBeenCalled();
+});
+
+it("a machine left to the sweeper loses its mount session, which its new key cannot name", async () => {
+  const revoke = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
+  e2bKillMock.mockImplementation(async () => {
+    throw new Error("connection reset");
+  });
+  claimSandboxInstanceMock.mockImplementationOnce(async () => false);
+  try {
+    await releaseExpiredSandboxes("acct-1", [
+      {
+        provider: "e2b",
+        reservationKey: "fs-a",
+        externalId: "sbx-a",
+        ttlSeconds: 3600,
+        mountRoot: "/data",
+        mountSub: "session-a",
+      },
+    ]);
+
+    // Handed back with it first, so a run that reconnects keeps the same session.
+    expect(claimSandboxInstanceMock.mock.calls[0]).toEqual([
+      "e2b",
+      "fs-a",
+      "sbx-a",
+      "acct-1",
+      3600,
+      { mountRoot: "/data", mountSub: "session-a" },
+    ]);
+    expect(revoke.mock.calls).toEqual([["fs-a", "session-a"]]);
+  } finally {
+    revoke.mockRestore();
+  }
+});
+
+it("a machine kept for unsaved writes goes back with its session and the time", async () => {
+  const release = spyOn(
+    E2BSandboxExecutor.prototype,
+    "release",
+  ).mockRejectedValue(new WorkspaceUnsavedError("the server is away", 1_000));
+  const revoke = spyOn(byeolMounts, "revokeSandboxTokens").mockResolvedValue();
+  const reservation = {
+    provider: "e2b" as const,
+    reservationKey: "fs-a",
+    externalId: "sbx-a",
+    ttlSeconds: 3600,
+    mountRoot: "/data",
+    mountSub: "session-a",
+  };
+  const mounts = {
+    mountRoot: "/data",
+    mountSub: "session-a",
+    unsavedSince: 1_000,
+  };
+  try {
+    await releaseExpiredSandboxes("acct-1", [reservation]);
+    // Tried once: another credential would only drain the same mounts again.
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(claimSandboxInstanceMock.mock.calls).toEqual([
+      ["e2b", "fs-a", "sbx-a", "acct-1", 3600, mounts],
+    ]);
+
+    // Also when a run took the key meanwhile: only that key's sessions would be revoked.
+    claimSandboxInstanceMock.mockImplementationOnce(async () => false);
+    await releaseExpiredSandboxes("acct-1", [
+      { ...reservation, unsavedSince: 1_000 },
+    ]);
+    expect(release.mock.calls[1]?.[0]).toMatchObject({
+      accountId: "acct-1",
+      unsavedSince: 1_000,
+    });
+    expect(claimSandboxInstanceMock.mock.calls.at(-1)).toEqual([
+      "e2b",
+      "teardown:sbx-a",
+      "sbx-a",
+      "acct-1",
+      60,
+      mounts,
+    ]);
+    expect(revoke).not.toHaveBeenCalled();
+  } finally {
+    release.mockRestore();
+    revoke.mockRestore();
+  }
+});
+
+it("an account or conversation delete never waits for writes it deletes", async () => {
+  const release = spyOn(
+    E2BSandboxExecutor.prototype,
+    "release",
+  ).mockResolvedValue();
+  try {
+    expect(await releaseReservedSandboxes("acct-1", ["key-live"])).toBe(1);
+    expect(release.mock.calls[0]?.[0]).toMatchObject({ discard: true });
+  } finally {
+    release.mockRestore();
+  }
 });
 
 it("adds no second reservation when a hand-back that threw had landed", async () => {
@@ -217,7 +330,7 @@ it("keeps a machine reserved for the sweeper when a released key's teardown fail
 
   expect(released).toBe(0);
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "teardown:sbx-live", "sbx-live", "acct-1", 60],
+    ["e2b", "teardown:sbx-live", "sbx-live", "acct-1", 60, {}],
   ]);
 });
 
@@ -235,7 +348,7 @@ it("re-reserves a kept machine whose retried teardown fails again with the same 
   ]);
 
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60],
+    ["e2b", "teardown:sbx-a", "sbx-a", "acct-1", 60, {}],
   ]);
 });
 
@@ -248,6 +361,31 @@ it("leaves a machine alone when a run refreshed its reservation since the listin
   expect(released).toEqual([]);
   expect(e2bKillMock).not.toHaveBeenCalled();
   expect(removeSandboxInstanceMock).not.toHaveBeenCalled();
+});
+
+// Its stored files are the only copy: nothing but the workspace's delete may take them.
+it("never sweeps the worker sandbox that holds a retired disk workspace's files", async () => {
+  const old = workspaceNamespace("acct-1", "ws-old");
+  const released = await releaseExpiredSandboxes(
+    "acct-1",
+    [old, `${old}/users/fs-a`].map((key) => ({
+      provider: "worker" as const,
+      reservationKey: key,
+      externalId: "fp-p-old",
+    })),
+  );
+
+  expect(released).toEqual([]);
+  expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+
+  await releaseExpiredSandboxes("acct-1", [
+    {
+      provider: "worker",
+      reservationKey: `${workspaceNamespace("acct-1", "ws-new")}@cfg`,
+      externalId: "fp-p-new",
+    },
+  ]);
+  expect(deleteSandboxInstanceMock).toHaveBeenCalled();
 });
 
 // The release follows the provider the reservation names, not the current config.
@@ -300,7 +438,7 @@ it("never tries the platform's credentials on a tenant's machine", async () => {
   expect(released).toEqual([]);
   expect(e2bKillMock).not.toHaveBeenCalled();
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["e2b", "key-a", "sbx-a", "acct-1"],
+    ["e2b", "key-a", "sbx-a", "acct-1", undefined, {}],
   ]);
 });
 
@@ -329,7 +467,7 @@ it("releases a MicroVM through the platform's credentials with no instance row",
   expect(released.map((r) => r.reservationKey)).toEqual(["key-a"]);
   expect(
     microvmSendMock.mock.calls.map((c) => c[0].input.microvmIdentifier),
-  ).toEqual(["mvm-a"]);
+  ).toEqual(["mvm-a", "mvm-a"]);
 });
 
 // Account delete disables the account first, so Convex refuses the row take: tear down anyway.
@@ -376,7 +514,7 @@ it("hands the reservation back when the executor cannot be built", async () => {
 
   expect(released).toEqual([]);
   expect(claimSandboxInstanceMock.mock.calls).toEqual([
-    ["sandbox", "key-a", "sbx-a", "acct-1"],
+    ["sandbox", "key-a", "sbx-a", "acct-1", undefined, {}],
   ]);
 });
 

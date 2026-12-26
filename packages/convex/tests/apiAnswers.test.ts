@@ -1,19 +1,9 @@
 /// <reference types="vite/client" />
-import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { convexTest } from "convex-test";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { fakeByeolServer } from "../../../apps/core/tests/helpers/fake-byeol";
 import { sha256Hex } from "../model/accountSecrets";
 import schema from "../schema";
-
-// An empty bucket: every workspace path is missing.
-vi.mock("../model/aws", () => ({
-  s3Client: async (): Promise<unknown> => ({
-    send: async (command: unknown): Promise<unknown> => {
-      if (command instanceof ListObjectsV2Command) return {};
-      throw Object.assign(new Error("missing"), { name: "NotFound" });
-    },
-  }),
-}));
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -31,7 +21,18 @@ interface Answer {
 
 beforeEach(() => {
   vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
-  vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
+  // An empty file server: every workspace path is missing.
+  const byeol = fakeByeolServer();
+  vi.stubEnv("BYEOL_URL", "http://byeol.test");
+  vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+    byeol.handle(new Request(url, init)),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 describe("PATCH with a null description", () => {

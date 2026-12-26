@@ -1019,6 +1019,36 @@ describe("runtime persistence", () => {
     });
   });
 
+  test("lists the reservation keys of one workspace folder, under every sandbox config", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const folder = "fs-1/team@a/fs-2";
+    for (const [index, key] of [
+      folder,
+      `${folder}@sbx_1`,
+      `${folder}@sbx_2`,
+      `${folder}2@sbx_1`,
+      `${folder}/agent/fs-3@sbx_1`,
+      "fs-1@sbx_1",
+    ].entries())
+      await t.mutation(internal.runtime.claimSandboxReservation, {
+        provider: index % 2 ? "lambda" : "sandbox",
+        reservationKey: key,
+        externalId: `machine-${index}`,
+        accountId: accountId,
+      });
+
+    const keys = await t.query(internal.runtime.listFolderReservationKeys, {
+      accountId: accountId,
+      namespace: folder,
+    });
+    expect(keys.sort((a, b) => a.localeCompare(b))).toEqual([
+      folder,
+      `${folder}@sbx_1`,
+      `${folder}@sbx_2`,
+    ]);
+  });
+
   test("claims sandbox reservations and honors expected-id deletes", async () => {
     const t = runtimeTest();
     const accountId = await createActiveAccount(t);
@@ -1027,10 +1057,31 @@ describe("runtime persistence", () => {
       reservationKey: `acct:${accountId}:workspace:one`,
       externalId: "sandbox-1",
       accountId: accountId,
+      mountRoot: "/data/ws",
+      mountSub: "session-1",
+    };
+    const mounts = {
+      externalId: "sandbox-1",
+      mountRoot: "/data/ws",
+      mountSub: "session-1",
     };
     expect(
       await t.mutation(internal.runtime.claimSandboxReservation, args),
     ).toBe(true);
+    // Both the run that reconnects and the one that releases learn of its mounts.
+    expect(
+      await t.query(internal.runtime.getSandboxReservationRecord, {
+        provider: args.provider,
+        reservationKey: args.reservationKey,
+      }),
+    ).toMatchObject(mounts);
+    expect(
+      await t.query(internal.runtime.getSandboxReleaseTarget, {
+        accountId: accountId,
+        provider: args.provider,
+        reservationKey: args.reservationKey,
+      }),
+    ).toMatchObject(mounts);
     expect(
       await t.mutation(internal.runtime.claimSandboxReservation, args),
     ).toBe(false);
@@ -1204,6 +1255,74 @@ describe("runtime persistence", () => {
     expect(await t.query(internal.runtime.getSandboxReservation, lookup)).toBe(
       "sandbox-1",
     );
+  });
+
+  test("a machine kept for unsaved writes is swept again soon, until a run uses it", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const lookup = {
+      provider: "sandbox" as const,
+      reservationKey: `acct:${accountId}:workspace:one`,
+    };
+    const claim = {
+      ...lookup,
+      accountId: accountId,
+      externalId: "sandbox-1",
+      ttlSeconds: 86_400,
+      mountSub: "session-1",
+    };
+    const secondsLeft = async (): Promise<number> => {
+      const row = await t.query(
+        internal.runtime.getSandboxReservationRecord,
+        lookup,
+      );
+
+      return row!.expiresAt - Math.floor(Date.now() / 1000);
+    };
+    const mark = (externalId: string): Promise<number> =>
+      t.mutation(internal.runtime.markSandboxUnsaved, {
+        ...lookup,
+        externalId: externalId,
+      });
+    await t.mutation(internal.runtime.claimSandboxReservation, claim);
+
+    await mark("sandbox-replaced");
+    expect(await secondsLeft()).toBeGreaterThan(80_000);
+    const since = await mark("sandbox-1");
+    expect(await secondsLeft()).toBeLessThanOrEqual(60);
+    expect(await mark("sandbox-1")).toBe(since);
+
+    // The sweeper's own hand-back and deferral keep the short wait and the first time.
+    await t.mutation(internal.runtime.deleteSandboxReservation, {
+      ...lookup,
+      accountId: accountId,
+    });
+    await t.mutation(internal.runtime.claimSandboxReservation, {
+      ...claim,
+      unsavedSince: since,
+    });
+    await t.mutation(internal.runtime.deferSandboxReservations, {
+      accountId: accountId,
+      reservations: [lookup],
+    });
+    expect(await secondsLeft()).toBeLessThanOrEqual(60);
+    expect(await mark("sandbox-1")).toBe(since);
+
+    for (const mountRoot of ["/first", "/moved"])
+      await t.mutation(internal.runtime.saveSandboxReservation, {
+        ...lookup,
+        accountId: accountId,
+        externalId: "sandbox-1",
+        mountRoot: mountRoot,
+      });
+    expect(await secondsLeft()).toBeGreaterThan(80_000);
+    const row = await t.run((ctx) =>
+      ctx.db.query("sandboxReservations").first(),
+    );
+    expect(row?.unsavedSince).toBeUndefined();
+    expect(row?.mountSub).toBe("session-1");
+    // The machine keeps the root it was mounted under.
+    expect(row?.mountRoot).toBe("/first");
   });
 
   test("rejects admitted runtime writes after account disable or removal", async () => {

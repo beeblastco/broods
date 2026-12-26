@@ -245,6 +245,29 @@ stateDiagram-v2
 - A RESUME spends no IDENTIFY and only dials a host under `.discord.gg`, so the bot token cannot be sent elsewhere.
 - Events go out as `GATEWAY_MESSAGE_CREATE` with a credential derived from the bot token (`discordForwarderToken` in `apps/core/src/shared/discord-wire.ts`) in `x-discord-gateway-token`, plus `thread` for a message in a thread. The bot token itself never crosses the edge, and core refuses it there.
 
+## Upgrading Byeol
+
+The Byeol server, the sandbox images that carry `byeol` and core speak one version, so they change together:
+
+1. The first upgrade from a version without Byeol also moves the old files: follow [Cutover import](storage.md#cutover-import), which has these steps in its order. Else release every reserved sandbox (not the `worker` one of a [retired `disk` workspace](storage.md#retired-disk-workspaces), which holds its only files), also a MicroVM on the old image: `broods sandbox terminate <sandbox> --key <key>`, or terminate on the dashboard's Instances. Wait for background jobs to end. An old client cannot talk to a new server, and an old image does not know how core ends a workspace, so what such a sandbox still holds could not be saved afterwards.
+2. Deploy the Byeol server, publish the images (MicroVM, workdir and any `config.snapshot` or `options.image` of your own), then deploy core with `MICROVM_IMAGE_IDENTIFIER` on the new image.
+3. Take new snapshots: one from before boots the old `byeol`.
+
+Core and Convex need a Byeol build that knows `exclude_patterns`, on `plain` and on `import`, and answers `hidden`: deploy it before them. With an older one, an own-bucket workspace and a managed one that still has to import answer 503 "This deployment's workspace file server cannot keep private folders apart". Do not go back to an older build afterwards: it would show those folders in the shared disk.
+
+A server does not read the store of a Byeol from before `byeol session`: start it with an empty data dir and store.
+
+## A closed `lambda` network
+
+A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` runs behind `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`. The connector `apps/core/sst.config.ts` makes reaches the managed bucket and nothing else, so such a sandbox runs but cannot use a workspace. To allow that, give the connector's subnets a route to the Byeol host, and its security group egress to that host on the port of `BYEOL_MOUNT_ADDRESS`. Open nothing else of Byeol: its API port takes the admin secret and no sandbox needs it.
+
+This read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show:
+
+```bash
+npx convex data sandboxInstances --limit 8000 --format jsonl | jq -r 'select(.provider == "lambda" and
+  (.egress // "deny-all") != "allow-all" and .workspaceName != null) | .accountId' | sort | uniq -c
+```
+
 ## Runbooks
 
 | Symptom                                                        | Fix                                                                                             |

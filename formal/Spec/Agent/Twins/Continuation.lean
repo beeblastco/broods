@@ -189,6 +189,9 @@ private def passes (opts hooks : Json) : Nat → Json → PassState → Prog Jso
 /-- `runParentPasses`. -/
 def runParentPasses (call : Json) : Prog Json := do
   let opts := options call
+  let workspaces ← Prog.effect "options.session.resolvedWorkspaces" []
+  let now ← Prog.effect "Date.now" []
+  let _ ← Prog.effect "takeTurnCheckpoints" [workspaces, now]
   let suppliedHooks := field opts "hooks"
   let hooks ←
     if isUndefined suppliedHooks then

@@ -5,7 +5,7 @@ import type { RolePrincipal } from "@broods/convex/model/apiAuthorization";
 import type { ConnectionType } from "@broods/convex/model/connections";
 import type { EncryptedBlob } from "@broods/convex/model/envelope";
 import type { UsageQuantities } from "@broods/convex/model/pricing";
-import type { R2Credentials } from "@broods/convex/model/r2Credentials";
+import type { WorkspaceBucketKeys } from "@broods/convex/model/workspaceRules";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import type { AccountRecord, CreateAccountInput } from "./domain/accounts.ts";
 import type { PolicyRecord } from "./domain/policy.ts";
@@ -71,7 +71,12 @@ export interface MachineConnectionRef {
   sandboxConfigId: string;
 }
 
-export interface MachineConnectionRecord extends MachineConnectionRef {
+/** One daemon: `instance` stays the same over its reconnects, an old CLI sends none. */
+export interface MachineDaemonRef extends MachineConnectionRef {
+  instance?: string;
+}
+
+export interface MachineConnectionRecord extends MachineDaemonRef {
   computer: boolean;
   hostname?: string;
   mcp: string[];
@@ -193,6 +198,10 @@ interface CronStore {
 interface MachineConnectionStore {
   connected(connection: MachineConnectionRecord): Promise<void>;
   disconnected(ref: MachineConnectionRef): Promise<void>;
+  /** Revokes the mount tokens of a daemon that was refused. */
+  endMounts(daemon: MachineDaemonRef): Promise<void>;
+  /** Records a workspace the daemon is about to mount; answers the `sub` its token must name. */
+  openMount(daemon: MachineDaemonRef, namespace: string): Promise<string>;
   seen(ref: MachineConnectionRef): Promise<void>;
 }
 
@@ -210,13 +219,15 @@ interface WorkspaceConfigStore {
     accountId: string,
     workspaceId: string,
   ): Promise<WorkspaceConfigRecord | null>;
-  list(accountId: string): Promise<WorkspaceConfigRecord[]>;
+  /** The live ones, or with `deleted` those in the trash. */
+  list(accountId: string, deleted?: boolean): Promise<WorkspaceConfigRecord[]>;
   storageExternalId(accountId: string): Promise<string>;
-  mintR2Credentials(
+  /** An own bucket's keys for `prefix`: R2's minted, the other kinds as the account stored them. */
+  mintBucketCredentials(
     accountId: string,
     workspaceId: string,
     prefix: string,
-  ): Promise<R2Credentials>;
+  ): Promise<WorkspaceBucketKeys>;
   removeAllForAccount(accountId: string): Promise<number>;
 }
 

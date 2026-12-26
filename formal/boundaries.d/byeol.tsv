@@ -1,0 +1,23 @@
+kind	name	reason
+opaque	ByeolDisk	The Byeol disk handle: twins read nothing from it, and every use is a recorded method effect (read, size, write, list) with checked arguments.
+opaque	rr	The minified just-bash InMemoryFs instance, returned unchanged from its checked constructor and never inspected.
+opaque	xh	The minified just-bash Bash instance; its exec is a recorded effect with checked arguments.
+external	^new ByeolDisk$	Its constructor only stores the checked server, disk id and reattach hook; the twins return the handle unread.
+external	^new ByeolFileTooLargeError$	Builds the refusal from the checked path, size and cap; the twin throws what it returns.
+external	^isIP$	Node's address classifier on the checked host; the twin reads only whether it is an IP and which family.
+external	^lookup$	DNS is the outside world; the twin checks the host and uses the recorded addresses.
+external	^posix\.dirname$	Node's path parent of the checked mount path; the twin only quotes it into the setup command.
+external	^keysSweep\.unref$	Node timer call that only lets the process exit; its answer is never read.
+external	^mountPath$	A port: byeolMount's caller passes it, and the twin only puts its answer into the script.
+external	^object\.read$	A port: the MediaObject's own read, made by locateMediaObject, whose closures have their own twins.
+external	^file\?\.text$	The Web Response body of the checked disk read; the twin only cuts it at the index cap.
+external	^handlers ?\.(routesToByeolFiles|handleByeolFilesRequest|routesToMedia|handleMediaRequest|accountHandler|harnessHandler|readiness)$	A port: createRoute's caller injects these handlers; the twin checks what each is asked and routes on the answers.
+external	^new S3ObjectTooLargeError$	Builds the refusal from the checked key, size and cap; the twin throws what it returns.
+external	^new SandboxFileTooLargeError$	Builds the refusal from the checked path, size and cap; the twin throws what it returns.
+external	^agents\.listForStage$	The storage rows are the outside answer, read by the checked account, project and stage.
+external	^consumer\.info$	The NATS server's consumer state; the twin only hands its delivered stream sequence back as the cursor.
+external	^TRANSCRIPTION_FACTORIES\[providerName\]$	The AI SDK builds the transcription provider from the checked settings; the twin passes it on unread.
+external	^createHash\("sha256"\) \.update(\("byeol-kid:"\) \.update(\(secret\) \.digest)?)?$	Node crypto hashes the checked prefix and secret; the twin cuts Byeol's kid from the recorded hex digest.
+external	^askLimits$	A port: the disk's maker passes it (workspaceDiskLimits in core), and the twin only sends its answer as the disk's limits.
+external	^new WorkspaceUnmountedError$	An empty Error subclass: the constructor returns an Error holding the message, which the twin checks.
+internal	apps/core/src/harness/sandbox/utils.ts#answerAfter	A timer as a promise: it answers what it was given after the checked time, or is still pending when the sandbox answered first.

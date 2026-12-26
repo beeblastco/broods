@@ -1,3 +1,4 @@
+import { sessionStdout } from "../../../../apps/core/tests/helpers/byeol.ts";
 import {
   afterAll,
   afterEach,
@@ -16,9 +17,9 @@ import {
   RunMicrovmCommand,
   TerminateMicrovmCommand,
 } from "../../../../apps/core/node_modules/@aws-sdk/client-lambda-microvms";
+import * as byeolMount from "../../../../apps/core/src/harness/sandbox/byeol-mount.ts";
 import * as instanceStore from "../../../../apps/core/src/harness/sandbox/instance-store.ts";
 import { MicrovmSandboxExecutor } from "../../../../apps/core/src/harness/sandbox/microvm-executor.ts";
-import * as s3Mount from "../../../../apps/core/src/harness/sandbox/s3-mount.ts";
 import type { SandboxExecutorConfig } from "../../../../apps/core/src/harness/sandbox/types.ts";
 import * as sandboxInstances from "../../../../apps/core/src/shared/convex/sandbox-instances.ts";
 import { drainInFlight } from "../../../../apps/core/src/shared/in-flight.ts";
@@ -92,7 +93,7 @@ function fakeFetch(): typeof fetch {
     ): Promise<Response> => {
       const target = url instanceof Request ? url.url : url.toString();
       if (target.endsWith("/healthz")) return new Response("ok");
-      if (target.endsWith("/workspace/credentials")) return new Response("{}");
+      if (target.endsWith("/workspace/token")) return new Response("");
       if (flaky > 0) {
         flaky -= 1;
 
@@ -100,6 +101,9 @@ function fakeFetch(): typeof fetch {
       }
       const sent = typeof init?.body === "string" ? init.body : "";
       const mounted = sent.includes("mountpoint -q ");
+      const ended = sessionStdout(sent);
+      if (ended)
+        return Response.json({ ...execBody, exit_code: 0, stdout: ended });
       const body = mounted
         ? { ...execBody, ok: mountLive, exit_code: mountLive ? 0 : 1 }
         : execBody;
@@ -150,6 +154,11 @@ const plane = { accountId: "acct_1" };
 
 function stores(external: string | null): void {
   spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(external);
+  spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+    external === null
+      ? null
+      : { externalId: external, claimedAt: 0, expiresAt: 0 },
+  );
   spyOn(instanceStore, "claimSandboxInstance").mockResolvedValue(true);
   spyOn(instanceStore, "saveSandboxInstance").mockResolvedValue(
     undefined as never,
@@ -162,9 +171,11 @@ function stores(external: string | null): void {
   spyOn(sandboxInstances, "removeSandboxInstance").mockResolvedValue(
     undefined as never,
   );
-  spyOn(s3Mount, "resolveS3Mount").mockResolvedValue({
-    bucket: "workspace-bucket",
-    prefix: "ns/",
+  spyOn(byeolMount, "byeolMountTarget").mockResolvedValue({
+    server: "127.0.0.1:7001",
+    tls: false,
+    disk: "fs-disk",
+    token: "v1.mount-token",
   });
 }
 

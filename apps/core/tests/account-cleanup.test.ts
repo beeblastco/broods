@@ -13,6 +13,7 @@ import {
   setStorageForTests,
 } from "../src/shared/storage.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
+import { accountReservationKeys } from "../src/shared/sandbox-cleanup.ts";
 
 const originalRuntimeMutate = runtime.mutate.bind(runtime);
 const originalRuntimeQuery = runtime.query.bind(runtime);
@@ -195,6 +196,25 @@ it("releases a live reservation without the expiry condition before the cascade"
     "deleteAccountRuntimeData",
   ]);
   expect(takes.some((args): boolean => args.onlyExpired === true)).toBe(false);
+});
+
+it("asks for a closed folder's machines alone, never for all of the account's", async () => {
+  const asked: unknown[] = [];
+  runtime.query = (async (name: string, args: unknown) => {
+    asked.push([name, args]);
+
+    return ["fs-1/team/fs-2@sbx_1"];
+  }) as never;
+
+  expect(await accountReservationKeys("acct_test", "fs-1/team/fs-2")).toEqual([
+    "fs-1/team/fs-2@sbx_1",
+  ]);
+  expect(asked).toEqual([
+    [
+      "listFolderReservationKeys",
+      { accountId: "acct_test", namespace: "fs-1/team/fs-2" },
+    ],
+  ]);
 });
 
 // Types check args and result, not which function is named: only this catches a rewire.

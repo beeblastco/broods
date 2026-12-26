@@ -18,7 +18,7 @@ import {
 import {
   claimSandboxInstance,
   deleteSandboxInstance,
-  getSandboxExternalId,
+  getSandboxReservationRecord,
   saveSandboxInstance,
 } from "./instance-store.ts";
 import {
@@ -30,13 +30,21 @@ import {
   stopScript,
 } from "./jobs.ts";
 import {
-  type ResolvedS3Mount,
-  type S3MountIdentity,
-  executorS3Context,
-  freshMountScript,
-  resolveS3Mount,
-  resolveS3MountIdentity,
-} from "./s3-mount.ts";
+  byeolHostCidr,
+  byeolMountHost,
+  revokeSandboxTokens,
+} from "./byeol-mount.ts";
+import {
+  clearSessions,
+  closeSandbox,
+  inSandbox,
+  inWorkspace,
+  mountWorkspace,
+  type SandboxSessions,
+  workspacePoint,
+  type WorkspaceNotice,
+} from "./byeol-session.ts";
+import { deleteSaved, releaseTarget } from "./release-drain.ts";
 import type {
   SandboxBackgroundRequest,
   SandboxExecutor,
@@ -45,6 +53,7 @@ import type {
   SandboxJobLogs,
   SandboxJobRequest,
   SandboxJobStatus,
+  SandboxNetworkConfig,
   SandboxReleaseRequest,
   SandboxReservationRef,
   SandboxRunRequest,
@@ -59,6 +68,7 @@ import {
   mergeSandboxEnv,
   meterEphemeralSandbox,
   sandboxNamePrefix,
+  keyNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -68,16 +78,18 @@ import {
 const GENERATION_LENGTH = 8;
 const KEEP_ALIVE_SLACK_MS = 60_000;
 const EPHEMERAL_SETUP_SECONDS = 5 * 60;
-const MOUNT_LOCK = "/tmp/.fp-s3-mount.lock";
-// Vercel images lack mount-s3; fetching it needs egress to this host and the apt mirrors.
-const MOUNT_S3_PACKAGE =
-  "https://s3.amazonaws.com/mountpoint-s3-release/latest/${arch}/mount-s3.deb";
 const SNAPSHOT_ID_PREFIX = "snap_";
 
 type VercelSandboxClass = typeof import("@vercel/sandbox").Sandbox;
 type VercelCreateOptions = NonNullable<
   Parameters<VercelSandboxClass["create"]>[0]
 >;
+
+interface VercelReservation {
+  sandbox: VercelSandbox;
+  /** The folder its workspace is mounted under; unset when it was made for none. */
+  mountRoot?: string;
+}
 
 export class VercelSandboxExecutor implements SandboxExecutor {
   readonly #config: SandboxExecutorConfig;
@@ -92,7 +104,8 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
     const persistent = this.#persistent(request);
-    const sandbox = await this.#acquire(request);
+    const { sandbox, mountRoot } = await this.#acquire(request);
+    const sessions = vercelSessions(sandbox, this.#workspaceRoot(), mountRoot);
     const endMeter = persistent
       ? undefined
       : meterEphemeralSandbox(
@@ -102,38 +115,60 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           request.metadata,
           () => vercelSpecs(sandbox),
         );
-    const cwd = persistent
-      ? this.#workDir(sandboxReservationKey(request)!)
-      : workspacePath(request);
 
     try {
-      await this.#ensureS3Mount(sandbox, request);
-      if (cwd) {
-        await this.#shell(sandbox, `mkdir -p ${shellQuote(cwd)}`, { cwd: "/" });
-      }
-      if (persistent && cwd) {
-        // Around the hooks: they cannot outlast the session, and the command keeps its window.
-        await this.#keepAlive(sandbox, request.timeoutSeconds);
-        await this.#runLifecycle(sandbox, sandboxReservationKey(request)!);
-        await this.#keepAlive(sandbox, request.timeoutSeconds);
-      }
-      const result = await sandbox.runCommand({
-        cmd: "bash",
-        args: ["-lc", request.code],
-        ...(cwd ? { cwd: cwd } : {}),
-        env: mergeSandboxEnv(this.#config.envVars, {
-          principal: request.principal,
-        }),
-        timeoutMs: request.timeoutSeconds * 1000,
-      });
+      return await inSandbox(
+        sandbox.name,
+        async () => {
+          const key = persistent
+            ? sandboxReservationKey(request, this.#config)
+            : undefined;
+          if (key) await this.#keepAlive(sandbox, request.timeoutSeconds);
+          const mount = await mountWorkspace(
+            sessions,
+            this.#config,
+            request,
+            sandbox.name,
+          );
+          const point = workspacePoint(mountRoot, request);
+          const folder = key ? this.#workDir(key) : workspacePath(request);
+          const cwd = point ? undefined : folder;
+          if (cwd)
+            await this.#shell(sandbox, `mkdir -p ${shellQuote(cwd)}`, {
+              cwd: "/",
+            });
+          if (key) {
+            // Around the hooks: they cannot outlast the session, and the command keeps its window.
+            await this.#keepAlive(sandbox, request.timeoutSeconds);
+            await this.#runLifecycle(sandbox, key, mountRoot);
+            await this.#keepAlive(sandbox, request.timeoutSeconds);
+          }
+          const result = await sandbox.runCommand({
+            cmd: "bash",
+            args: ["-lc", inWorkspace(point, request.code)],
+            ...(cwd ? { cwd: cwd } : {}),
+            env: mergeSandboxEnv(this.#config.envVars, {
+              principal: request.principal,
+            }),
+            timeoutMs: request.timeoutSeconds * 1000,
+          });
 
-      return this.#adaptResult(result, request, startedAt);
+          return await this.#adaptResult(
+            result,
+            request,
+            startedAt,
+            mount?.notice,
+          );
+        },
+        !persistent && request.namespace ? sessions : undefined,
+      );
     } finally {
       if (!persistent) {
         await sandbox.stop().then(
           (): void => endMeter?.(),
           (): void => {},
         );
+        await revokeSandboxTokens(request.namespace, sandbox.name);
       }
     }
   }
@@ -142,40 +177,53 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     request: SandboxBackgroundRequest,
   ): Promise<SandboxJobHandle> {
     const ns = this.#requirePersistent(request);
-    const sandbox = await this.#acquire(request);
-    const workDir = this.#workDir(ns);
-    await this.#ensureS3Mount(sandbox, request);
-    await this.#shell(sandbox, `mkdir -p ${shellQuote(workDir)}`, { cwd: "/" });
-    const jobId = request.jobId;
-    await this.#keepAlive(sandbox, request.timeoutSeconds);
-    await this.#runLifecycle(sandbox, ns);
-    await this.#keepAlive(sandbox, request.timeoutSeconds);
-    const script = launchScript(
-      this.#jobsDir(ns),
-      jobId,
-      workDir,
-      request.code,
-      {
-        maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
-        ...(request.callback ? { callback: request.callback } : {}),
-      },
-    );
-    const result = await sandbox.runCommand({
-      cmd: "bash",
-      args: ["-lc", script],
-      env: {
-        ...mergeSandboxEnv(this.#config.envVars),
-        ...callbackEnv(request.callback),
-      },
-      timeoutMs: request.timeoutSeconds * 1000,
-    });
-    if (result.exitCode !== 0) {
-      throw new Error(
-        await commandError(result, "failed to launch background job"),
-      );
-    }
+    const { sandbox, mountRoot } = await this.#acquire(request);
 
-    return { jobId: jobId, externalId: sandbox.name };
+    return await inSandbox(sandbox.name, async () => {
+      const workDir = this.#workDir(ns, mountRoot);
+      await this.#keepAlive(sandbox, request.timeoutSeconds);
+      const mount = await mountWorkspace(
+        vercelSessions(sandbox, this.#workspaceRoot(), mountRoot),
+        this.#config,
+        request,
+        sandbox.name,
+      );
+      const point = workspacePoint(mountRoot, request);
+      const jobId = request.jobId;
+      await this.#keepAlive(sandbox, request.timeoutSeconds);
+      await this.#runLifecycle(sandbox, ns, mountRoot);
+      await this.#keepAlive(sandbox, request.timeoutSeconds);
+      const script = launchScript(
+        this.#jobsDir(ns, mountRoot),
+        jobId,
+        workDir,
+        request.code,
+        {
+          maxConcurrentJobs: MAX_CONCURRENT_BACKGROUND_JOBS,
+          ...(request.callback ? { callback: request.callback } : {}),
+        },
+      );
+      const result = await sandbox.runCommand({
+        cmd: "bash",
+        args: ["-lc", inWorkspace(point, script)],
+        env: {
+          ...mergeSandboxEnv(this.#config.envVars),
+          ...callbackEnv(request.callback),
+        },
+        timeoutMs: request.timeoutSeconds * 1000,
+      });
+      if (result.exitCode !== 0) {
+        throw new Error(
+          await commandError(result, "failed to launch background job"),
+        );
+      }
+
+      return {
+        jobId: jobId,
+        externalId: sandbox.name,
+        ...(mount?.notice ? { notice: mount.notice } : {}),
+      };
+    });
   }
 
   async jobStatus(request: SandboxJobRequest): Promise<SandboxJobStatus> {
@@ -213,23 +261,41 @@ export class VercelSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
-    const name =
-      request.expectedExternalId ?? (await getSandboxExternalId("vercel", key));
-    if (!name) return;
+    const target = await releaseTarget("vercel", key, request);
+    if (!target) return;
+    const { externalId: name, mountRoot } = target;
     try {
       const Sandbox = await this.#Sandbox();
       // The SDK leaves `resume` to the API; booting a VM to delete it widens the acquire race.
-      const sandbox = await Sandbox.get({
-        name: name,
-        resume: false,
-        ...vercelAuthOptions(this.#config),
-      });
-      await sandbox.delete();
+      const stored = (): Promise<VercelSandbox> =>
+        Sandbox.get({
+          name: name,
+          resume: false,
+          ...vercelAuthOptions(this.#config),
+        });
+      const sandbox = await stored();
+      await deleteSaved(
+        { ...request, reservationKey: key, mountRoot: mountRoot },
+        "vercel",
+        name,
+        this.#config.controlPlane?.accountId,
+        async (): Promise<SandboxSessions | undefined> => {
+          const now = await stored();
+
+          return now.status === "running"
+            ? vercelSessions(now, this.#workspaceRoot(), mountRoot)
+            : undefined;
+        },
+        async (): Promise<void> => {
+          await sandbox.delete();
+        },
+      );
     } catch (err) {
       if (!isSandboxGoneError(err)) throw err;
     }
+    await revokeSandboxTokens(request.namespace ?? keyNamespace(key), name);
     await deleteSandboxInstance(
       "vercel",
       key,
@@ -242,9 +308,15 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     request: SandboxReservationRef,
   ): Promise<SandboxSnapshotResult> {
     try {
-      const { sandbox } = await this.#reserved(request);
-      // Vercel expires a snapshot after 30 days by default; a pinned one must not.
-      const snapshot = await sandbox.snapshot({ expiration: 0 });
+      const { sandbox, mountRoot } = await this.#reserved(request);
+      const snapshot = await closeSandbox(sandbox.name, async () => {
+        await clearSessions(
+          vercelSessions(sandbox, this.#workspaceRoot(), mountRoot),
+        );
+
+        // Vercel expires a snapshot after 30 days by default; a pinned one must not.
+        return await sandbox.snapshot({ expiration: 0 });
+      });
 
       if (snapshot.status !== "created") {
         throw new Error(
@@ -256,42 +328,6 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     } catch (err) {
       throw classifyVercelError(err);
     }
-  }
-
-  // A resumed session loses its FUSE mount, and mount-s3 reads credentials only at start.
-  async #ensureS3Mount(
-    sandbox: VercelSandbox,
-    request: SandboxRunRequest,
-  ): Promise<void> {
-    if (!mountsWorkspace(request)) return;
-    const mountPath = workspacePath(request, this.#workspaceRoot())!;
-    const now = Math.floor(Date.now() / 1000);
-    const check = await sandbox.runCommand({
-      cmd: "bash",
-      args: ["-lc", freshMountScript(mountPath, now)],
-    });
-    if (check.exitCode === 0) return;
-    const mount = await resolveS3Mount(
-      executorS3Context(this.#config, request),
-    );
-    if (!mount.credentials) {
-      throw new Error(
-        "vercel S3 workspace mounts need SANDBOX_MOUNT_ROLE_ARN in the harness runtime, or a workspace bucket with assumeRole or R2 auth",
-      );
-    }
-    if (this.#persistent(request)) {
-      await this.#keepAlive(sandbox, request.timeoutSeconds);
-    }
-    await this.#shell(sandbox, mountScript(mount, mountPath, now), {
-      cwd: "/",
-      env: {
-        ...mount.credentials,
-        AWS_EC2_METADATA_DISABLED: "true",
-        ...(mount.region
-          ? { AWS_REGION: mount.region, AWS_DEFAULT_REGION: mount.region }
-          : {}),
-      },
-    });
   }
 
   // Vercel's timeout is a hard cap, not an idle timer; past the plan's cap a refusal only logs.
@@ -322,7 +358,10 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     namespace?: string;
     reservationKey?: string;
   }): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   #requirePersistent(request: {
@@ -335,7 +374,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return sandboxReservationKey(request)!;
+    return sandboxReservationKey(request, this.#config)!;
   }
 
   #workspaceRoot(): string {
@@ -347,16 +386,17 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     );
   }
 
-  #workDir(namespace: string): string {
-    return `${this.#workspaceRoot()}/${namespace}`;
+  // `mountRoot` is where the reservation's workspace is: the config's own root may have changed.
+  #workDir(key: string, mountRoot = this.#workspaceRoot()): string {
+    return `${mountRoot}/${keyNamespace(key)}`;
   }
 
-  // Off the S3 mount: no append there, and a marker in it would skip a new sandbox's onCreate.
-  #jobsDir(namespace: string): string {
-    return `${this.#workspaceRoot()}/.fp-jobs/${namespace}`;
+  // Off the workspace mount: a marker in it would skip a new sandbox's onCreate.
+  #jobsDir(key: string, mountRoot = this.#workspaceRoot()): string {
+    return `${mountRoot}/.fp-jobs/${keyNamespace(key)}`;
   }
 
-  async #acquire(request: SandboxRunRequest): Promise<VercelSandbox> {
+  async #acquire(request: SandboxRunRequest): Promise<VercelReservation> {
     try {
       return await this.#acquireSandbox(request);
     } catch (err) {
@@ -364,64 +404,69 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     }
   }
 
-  async #acquireSandbox(request: SandboxRunRequest): Promise<VercelSandbox> {
+  async #acquireSandbox(
+    request: SandboxRunRequest,
+  ): Promise<VercelReservation> {
     const Sandbox = await this.#Sandbox();
+    const configured = request.namespace ? this.#workspaceRoot() : undefined;
     if (!this.#persistent(request)) {
       await assertSnapshotBootable(
         this.#config.controlPlane,
         this.#config.snapshot,
       );
 
-      return Sandbox.create(vercelCreateOptions(this.#config, request, false));
+      return {
+        sandbox: await Sandbox.create(
+          vercelCreateOptions(this.#config, request, false),
+        ),
+        mountRoot: configured,
+      };
     }
 
-    const key = sandboxReservationKey(request)!;
-    const storedName = await getSandboxExternalId("vercel", key);
-    if (storedName) {
-      try {
-        const sandbox = await Sandbox.get({
-          name: storedName,
-          ...vercelAuthOptions(this.#config),
-        });
-        if (
-          !outlivedMaxLifetime(this.#lifecycle, sandbox.createdAt.getTime())
-        ) {
-          await this.#moveNetwork(sandbox);
-          await saveSandboxInstance(
-            "vercel",
-            key,
-            storedName,
-            this.#config.controlPlane?.accountId,
-          ).catch(() => {});
-          void queueMirrorUpsert({
-            controlPlane: this.#config.controlPlane,
-            provider: "vercel",
-            reservationKey: key,
-            externalId: storedName,
-            metadata: request.metadata,
-            options: { specs: vercelSpecs(sandbox) },
-          });
-
-          return sandbox;
-        }
-        // Retired at acquire, never on a timer, so it never cuts a running command.
-        await sandbox.delete();
-        await deleteSandboxInstance(
-          "vercel",
-          key,
-          this.#config.controlPlane?.accountId,
-          storedName,
-        ).catch(() => {});
-      } catch (error) {
+    const key = sandboxReservationKey(request, this.#config)!;
+    const reserved = await getSandboxReservationRecord("vercel", key);
+    if (reserved) {
+      const storedName = reserved.externalId;
+      const sandbox = await Sandbox.get({
+        name: storedName,
+        ...vercelAuthOptions(this.#config),
+      }).catch((error: unknown): undefined => {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
-        await deleteSandboxInstance(
+      });
+      if (
+        sandbox &&
+        !outlivedMaxLifetime(this.#lifecycle, sandbox.createdAt.getTime())
+      ) {
+        await this.#moveNetwork(sandbox);
+        await saveSandboxInstance(
           "vercel",
           key,
-          this.#config.controlPlane?.accountId,
           storedName,
+          this.#config.controlPlane?.accountId,
+          undefined,
+          configured,
         ).catch(() => {});
+        void queueMirrorUpsert({
+          controlPlane: this.#config.controlPlane,
+          provider: "vercel",
+          reservationKey: key,
+          externalId: storedName,
+          metadata: request.metadata,
+          options: { specs: vercelSpecs(sandbox) },
+        });
+
+        return {
+          sandbox: sandbox,
+          mountRoot: reserved.mountRoot ?? configured,
+        };
       }
+      // Gone, or past its lifetime: retired at acquire, never on a timer, so no command is cut.
+      await this.release({
+        namespace: request.namespace,
+        reservationKey: key,
+        expectedExternalId: storedName,
+      });
     }
 
     // Fresh name: `getOrCreate` on a key-derived one could hand back a machine being swept.
@@ -441,6 +486,8 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           key,
           name,
           this.#config.controlPlane?.accountId,
+          undefined,
+          { mountRoot: configured },
         )
       ) {
         void queueMirrorUpsert({
@@ -452,7 +499,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           options: { specs: vercelSpecs(sandbox) },
         });
 
-        return sandbox;
+        return { sandbox: sandbox, mountRoot: configured };
       }
     } catch (error) {
       // The claim may have committed even though it rejected.
@@ -466,49 +513,57 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       throw error;
     }
 
-    const winner = await getSandboxExternalId("vercel", key);
+    const winner = await getSandboxReservationRecord("vercel", key);
     await sandbox.delete().catch(() => {});
     if (!winner)
       throw new Error("failed to reserve vercel sandbox (lost create race)");
 
-    return Sandbox.get({
-      name: winner,
-      ...vercelAuthOptions(this.#config),
-    });
+    return {
+      sandbox: await Sandbox.get({
+        name: winner.externalId,
+        ...vercelAuthOptions(this.#config),
+      }),
+      mountRoot: winner.mountRoot ?? configured,
+    };
   }
 
   async #reserved(
     request: SandboxReservationRef,
-  ): Promise<{ sandbox: VercelSandbox; jobsDir: string }> {
-    const key = sandboxReservationKey(request);
+  ): Promise<VercelReservation & { jobsDir: string }> {
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new ClientError("a persistent sandbox reservation key is required");
-    const name = await getSandboxExternalId("vercel", key);
-    if (!name)
+    const reserved = await getSandboxReservationRecord("vercel", key);
+    if (!reserved)
       throw new ClientError(
         "no reserved vercel sandbox for this reservation",
         "not_found",
       );
     const Sandbox = await this.#Sandbox();
     const sandbox = await Sandbox.get({
-      name: name,
+      name: reserved.externalId,
       ...vercelAuthOptions(this.#config),
     });
     await this.#keepAlive(sandbox, 0);
+    const { mountRoot } = reserved;
 
-    return { sandbox: sandbox, jobsDir: this.#jobsDir(key) };
+    return {
+      sandbox: sandbox,
+      jobsDir: this.#jobsDir(key, mountRoot),
+      mountRoot: mountRoot,
+    };
   }
 
   async #shell(
     sandbox: VercelSandbox,
     code: string,
-    opts: { cwd?: string; env?: Record<string, string> } = {},
+    opts: { cwd?: string } = {},
   ): Promise<string> {
     const result = await sandbox.runCommand({
       cmd: "bash",
       args: ["-lc", code],
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
-      env: { ...mergeSandboxEnv(this.#config.envVars), ...opts.env },
+      env: mergeSandboxEnv(this.#config.envVars),
     });
     if (result.exitCode !== 0) {
       throw new Error(
@@ -519,11 +574,15 @@ export class VercelSandboxExecutor implements SandboxExecutor {
     return await result.stdout();
   }
 
-  async #runLifecycle(sandbox: VercelSandbox, key: string): Promise<void> {
+  async #runLifecycle(
+    sandbox: VercelSandbox,
+    key: string,
+    mountRoot: string | undefined,
+  ): Promise<void> {
     if (!this.#config.onCreate?.length && !this.#config.onResume?.length)
       return;
-    const workDir = this.#workDir(key);
-    const jobsDir = this.#jobsDir(key);
+    const workDir = this.#workDir(key, mountRoot);
+    const jobsDir = this.#jobsDir(key, mountRoot);
     const marker = `${jobsDir}/.fp-lifecycle-created`;
     const createCommands = this.#config.onCreate ?? [];
     const resumeCommands = this.#config.onResume ?? [];
@@ -539,17 +598,20 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       ...createCommands.map((cmd) => `  ${cmd}`),
       `  touch ${shellQuote(marker)}`,
       "else",
+      "  :",
       ...resumeCommands.map((cmd) => `  ${cmd}`),
       "fi",
       "} 9>&-",
     ].join("\n");
-    await this.#shell(sandbox, script, { cwd: "/" });
+    const point = workspacePoint(mountRoot, { reservationKey: key });
+    await this.#shell(sandbox, inWorkspace(point, script), { cwd: "/" });
   }
 
   async #adaptResult(
     result: CommandFinished,
     request: SandboxRunRequest,
     startedAt: number,
+    notice: WorkspaceNotice | undefined,
   ): Promise<SandboxRunResult> {
     const [rawStdout, rawStderr] = await Promise.all([
       result.stdout(),
@@ -567,6 +629,7 @@ export class VercelSandboxExecutor implements SandboxExecutor {
       durationMs: Date.now() - startedAt,
       truncated: stdout.truncated || stderr.truncated,
       provider: "vercel",
+      ...(notice ? { notice: notice } : {}),
     };
   }
 
@@ -612,57 +675,8 @@ async function commandError(
   return [stderr, stdout].filter(Boolean).join("\n") || fallback;
 }
 
-// The daemon holds the credentials and the agent has sudo, so they are prefix-scoped for an hour.
-function mountScript(
-  mount: ResolvedS3Mount,
-  mountPath: string,
-  now: number,
-): string {
-  const quotedPath = shellQuote(mountPath);
-  const mountArgs = [
-    "--allow-delete",
-    "--allow-overwrite",
-    "--allow-other",
-    ...(mount.prefix ? ["--prefix", mount.prefix] : []),
-    ...(mount.region ? ["--region", mount.region] : []),
-    ...(mount.endpoint ? ["--endpoint-url", mount.endpoint] : []),
-    mount.bucket,
-    mountPath,
-  ]
-    .map(shellQuote)
-    .join(" ");
-
-  return [
-    "set -e",
-    `exec 9>${MOUNT_LOCK}`,
-    "flock 9",
-    "if ! command -v mount-s3 >/dev/null; then",
-    '  arch="$(dpkg --print-architecture | sed s/amd64/x86_64/)"',
-    `  curl -fsSL -o /tmp/mount-s3.deb "${MOUNT_S3_PACKAGE}" || { echo "mount-s3 is not installed and could not be fetched; boot a snapshot that has it, or allow egress to s3.amazonaws.com and the Ubuntu mirrors" >&2; exit 1; }`,
-    "  sudo apt-get update -qq",
-    "  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /tmp/mount-s3.deb",
-    "  rm -f /tmp/mount-s3.deb",
-    "fi",
-    `if ! { ${freshMountScript(mountPath, now)}; }; then`,
-    `  sudo umount -l ${quotedPath} 2>/dev/null || true`,
-    `  sudo mkdir -p ${quotedPath}`,
-    `  sudo chown "$(id -u)":"$(id -g)" ${quotedPath}`,
-    `  sudo -E mount-s3 --uid "$(id -u)" --gid "$(id -g)" ${mountArgs}`,
-    `  echo ${now} | sudo tee "$stamp_file" >/dev/null`,
-    "fi",
-  ].join("\n");
-}
-
 function mountsWorkspace(request: { namespace?: string }): boolean {
   return !!request.namespace;
-}
-
-function s3Hosts(mount: S3MountIdentity): string[] {
-  const host = mount.endpoint
-    ? new URL(mount.endpoint).hostname
-    : `s3.${mount.region ? `${mount.region}.` : ""}amazonaws.com`;
-
-  return [host, `${mount.bucket}.${host}`];
 }
 
 function vercelAuthOptions(config: SandboxExecutorConfig): {
@@ -727,22 +741,52 @@ function vercelNetworkPolicy(
 ): NetworkPolicy {
   const network = config.network ?? { mode: "deny-all" as const };
   if (network.mode === "allow-all") return "allow-all";
-  const mountHosts = mountsWorkspace(request)
-    ? s3Hosts(resolveS3MountIdentity(executorS3Context(config, request)))
-    : [];
-  if (network.mode === "deny-all" && mountHosts.length === 0) return "deny-all";
-  const allow = [...(network.allowDomains ?? []), ...mountHosts];
+  const byeol = mountsWorkspace(request) ? byeolMountHost() : undefined;
+  if (network.mode === "deny-all" && !byeol) return "deny-all";
+  const listed: Omit<SandboxNetworkConfig, "mode"> =
+    network.mode === "deny-all" ? {} : network;
+  const allow = [
+    ...(listed.allowDomains ?? []),
+    ...(byeol && !byeol.ip ? [byeol.host] : []),
+  ];
+  const subnets = [
+    ...(listed.allowCidrs ?? []),
+    ...(byeol?.ip ? [byeolHostCidr(byeol)] : []),
+  ];
 
   return {
     ...(allow.length ? { allow: allow } : {}),
-    ...(network.allowCidrs?.length
-      ? { subnets: { allow: network.allowCidrs } }
-      : {}),
+    ...(subnets.length ? { subnets: { allow: subnets } } : {}),
   };
 }
 
 function vercelSandboxName(reservationKey: string): string {
   return `${sandboxNamePrefix(reservationKey)}-${randomUUID().slice(0, GENERATION_LENGTH)}`;
+}
+
+// `mountRoot` is set for a sandbox made for a workspace, whatever root the config names now.
+function vercelSessions(
+  sandbox: VercelSandbox,
+  configRoot: string,
+  mountRoot: string | undefined,
+): SandboxSessions {
+  return {
+    shell: async (script, env) => {
+      const result = await sandbox.runCommand({
+        cmd: "bash",
+        args: ["-lc", script],
+        cwd: "/",
+        ...(env ? { env: env } : {}),
+      });
+
+      return {
+        exitCode: result.exitCode,
+        stdout: await result.stdout(),
+        stderr: await result.stderr(),
+      };
+    },
+    root: mountRoot ?? configRoot,
+  };
 }
 
 function vercelSpecs(sandbox: VercelSandbox): SandboxSpecs | undefined {

@@ -62,8 +62,7 @@ export function launchScript(
   const f = (ext: string): string => q(`${jobsDir}/${jobId}.${ext}`);
   const wrapper = [
     `echo $$ > ${f("pid")}`,
-    `cd ${q(workDir)}`,
-    `{\n${code}\n} > ${f("log")} 2>&1`,
+    `{ cd ${q(workDir)} && {\n${code}\n}\n} > ${f("log")} 2>&1`,
     `__rc=$?`,
     `echo $__rc > ${f("exit")}`,
     ...(options.callback
@@ -74,7 +73,7 @@ export function launchScript(
   const wrapperB64 = Buffer.from(wrapper, "utf8").toString("base64");
 
   return [
-    `mkdir -p ${q(jobsDir)}`,
+    `mkdir -p ${q(jobsDir)} ${q(workDir)}`,
     `__running=$(ls ${q(jobsDir)}/*.running 2>/dev/null | wc -l)`,
     `if [ "$__running" -ge ${options.maxConcurrentJobs} ]; then echo "background job limit reached (${options.maxConcurrentJobs} concurrent)" >&2; exit 1; fi`,
     `cat ${q(BOOT_ID_FILE)} > ${f("running")} 2>/dev/null || : > ${f("running")}`,
@@ -82,15 +81,20 @@ export function launchScript(
   ].join("\n");
 }
 
+/**
+ * `onCreate` once per machine, then `onResume`. Machines share a mounted workspace, so there the
+ * marker and the lock lie on the machine's own disk.
+ */
 export function lifecycleScript(
   workDir: string,
   onCreate?: string[],
   onResume?: string[],
 ): string | undefined {
   if (!onCreate?.length && !onResume?.length) return undefined;
-  const marker = shellQuote(`${workDir}/.fp-setup-done`);
+  const ownDir = `/var/tmp/fp-setup${workDir.replaceAll("/", "-")}`;
+  const marker = '"$__setup/.fp-setup-done"';
   // Runs sharing a machine run onCreate once; a lock held 10 minutes was left by a killed run.
-  const lock = shellQuote(`${workDir}/.fp-setup-lock`);
+  const lock = '"$__setup/.fp-setup-lock"';
 
   return [
     "set -e",
@@ -98,6 +102,8 @@ export function lifecycleScript(
     `cd ${shellQuote(workDir)}`,
     ...(onCreate?.length
       ? [
+          `__setup=${shellQuote(workDir)}`,
+          `if mountpoint ${shellQuote(workDir)} >/dev/null 2>&1; then __setup=${shellQuote(ownDir)}; mkdir -p "$__setup"; fi`,
           `if [ ! -f ${marker} ]; then`,
           "  __waited=0",
           `  until mkdir ${lock} 2>/dev/null; do`,

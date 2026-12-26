@@ -8,11 +8,13 @@ import {
 import { getProjectStage } from "../model/ownership/stage";
 import { getActiveCaller } from "../model/activeCaller";
 import { machineConnectionsFields } from "../schema";
+import { endOtherMachineMounts } from "./machineMounts";
 
 const connectionRef = {
   accountId: v.id("accounts"),
   sandboxConfigId: v.id("sandboxConfigs"),
   connectionId: v.string(),
+  instance: v.optional(v.string()),
 };
 
 const namedConnection = v.object({
@@ -38,9 +40,10 @@ export const connected = internalMutation({
     specs: machineConnectionsFields.specs,
   },
   returns: v.null(),
-  handler: async (ctx, args): Promise<null> => {
+  handler: async (ctx, { instance, ...args }): Promise<null> => {
     const config = await ctx.db.get(args.sandboxConfigId);
     if (!config || config.accountId !== args.accountId) return null;
+    await endOtherMachineMounts(ctx, { ...args, instance: instance });
     const now = Date.now();
     const row = {
       ...args,

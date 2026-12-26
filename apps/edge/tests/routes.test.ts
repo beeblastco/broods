@@ -67,8 +67,20 @@ const CASES: [string, string, Upstream | null][] = [
   ["GET", "/v1/workspaces/ws_123/files", "config"],
   ["POST", "/v1/workspaces/ws_123/download-links", "config"],
   ["GET", "/v1/workspaces/ws_123/download-links", "core"],
-  ["GET", "/v1/downloads/tok_abc", "config"],
-  ["HEAD", "/v1/downloads/tok_abc", "config"],
+  ["GET", "/v1/workspaces/ws_123/checkpoints", "config"],
+  ["POST", "/v1/workspaces/ws_123/checkpoints", "config"],
+  ["DELETE", "/v1/workspaces/ws_123/checkpoints/before-merge", "config"],
+  ["GET", "/v1/workspaces/ws_123/checkpoints/v1.2/changes", "config"],
+  ["POST", "/v1/workspaces/ws_123/checkpoints/v1.2/restore", "config"],
+  ["POST", "/v1/workspaces/ws_123/checkpoints/v1.2/fork", "config"],
+  ["POST", "/v1/workspaces/ws_123/undelete", "config"],
+  ["POST", "/v1/workspaces/ws_123/relist", "config"],
+  ["POST", "/v1/workspaces/ws_123/checkpoints/v1.2/branch", "core"],
+  ["GET", "/v1/downloads/tok_abc", "core"],
+  ["HEAD", "/v1/downloads/tok_abc", "core"],
+  ["PUT", "/v1/uploads/tok_abc", "core"],
+  ["POST", "/v1/workspaces/ws_123/upload-links", "config"],
+  ["PUT", "/v1/workspaces/ws_123/file", "core"],
   ["DELETE", "/v1/downloads/tok_abc", "core"],
   ["GET", "/v1/downloads/tok_abc/extra", "core"],
   ["GET", "/v1/sandboxes/sbx_1", "config"],
@@ -96,6 +108,17 @@ const CASES: [string, string, Upstream | null][] = [
   ["POST", "/v1/webhooks//slack", "core"],
   ["PUT", "/v1/skills/x//", "config"],
 ];
+
+// A Worker's file calls share Cloudflare's egress addresses; the disk token is their gate.
+test("a worker's file calls have a router of their own with no per-address limit", (): void => {
+  const router = resolveRouter("GET", "/v1/byeol/v1/disks/fs-a/file");
+
+  expect(router).toMatchObject({
+    name: "byeol-files",
+    upstream: "core",
+    limit: "none",
+  });
+});
 
 test("each request reaches its upstream", (): void => {
   for (const [method, path, upstream] of CASES) {

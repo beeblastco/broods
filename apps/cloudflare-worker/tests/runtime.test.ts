@@ -3,8 +3,12 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { buildRuntime } from "../scripts/build-runtime.ts";
 import type { SandboxExecAnswer } from "../../core/src/shared/domain/sandbox-config.ts";
 import type { WorkerExecRequest } from "../src/contract.ts";
+import { fakeByeol } from "./fake-byeol.ts";
 
 const API_KEY = "local-key";
+const BYEOL_ORIGIN = "https://byeol.test";
+const DISK_TOKEN = "disk-token";
+const byeol = fakeByeol("fs-shared", DISK_TOKEN);
 
 let runtime: Miniflare;
 let runtimeUrl: URL;
@@ -27,7 +31,8 @@ beforeAll(async (): Promise<void> => {
       workerLoaders: { LOADER: {} },
       r2Buckets: ["STATE"],
       bindings: { WORKER_API_KEY: API_KEY },
-      outboundService: async (): Promise<Response> => {
+      outboundService: async (request: Request): Promise<Response> => {
+        if (request.url.startsWith(BYEOL_ORIGIN)) return byeol.handle(request);
         outboundHits++;
 
         return new Response("public-ok");
@@ -172,6 +177,68 @@ it("has no network unless the sandbox allows internet", async (): Promise<void> 
   expect(online).toMatchObject({ ok: true, stdout: "public-ok" });
   expect(outboundHits).toBe(1);
 });
+
+it("mounts the workspace disk in an isolate with no internet, stores none of it, and never shows it the token", async (): Promise<void> => {
+  byeol.write("notes/hello.txt", "from another agent\n");
+  const hitsBefore = outboundHits;
+  const workspace = {
+    path: "/workspace/fs-shared",
+    url: `${BYEOL_ORIGIN}/v1/byeol`,
+    disk: "fs-shared",
+    token: DISK_TOKEN,
+  };
+  const result = await exec("sb-ws", {
+    script: "cat notes/hello.txt > copy.txt && echo scratch > /tmp/s && env",
+    cwd: workspace.path,
+    persist: true,
+    workspace: workspace,
+  });
+  const refused = await send("sb-ws-bad", {
+    script: "ls",
+    cwd: workspace.path,
+    workspace: { ...workspace, token: "wrong" },
+  });
+
+  expect(result).toMatchObject({ ok: true, exit_code: 0 });
+  expect(result.stdout).not.toContain(DISK_TOKEN);
+  expect(byeol.read("copy.txt")).toBe("from another agent\n");
+  expect(outboundHits).toBe(hitsBefore);
+  const scratch = await exec("sb-ws", {
+    script: "cat /tmp/s; ls",
+    persist: true,
+  });
+  expect(scratch.stdout).toBe("scratch\n");
+  expect(refused.status).toBe(500);
+  expect(await refused.text()).toContain("Byeol list failed (401)");
+});
+
+it.each([429, 502, 503])(
+  "fails the whole command when a file call answers %i, and never writes a default over the file",
+  async (status): Promise<void> => {
+    byeol.write("config.json", '{"kept":true}\n');
+    byeol.failWith = (call): number | undefined =>
+      call === "GET file config.json" ? status : undefined;
+    const result = await exec("sb-fail", {
+      script:
+        "cat config.json || echo '{}' > config.json; touch after.txt; echo done",
+      cwd: "/workspace/fs-shared",
+      workspace: {
+        path: "/workspace/fs-shared",
+        url: `${BYEOL_ORIGIN}/v1/byeol`,
+        disk: "fs-shared",
+        token: DISK_TOKEN,
+      },
+    }).finally((): void => {
+      byeol.failWith = undefined;
+    });
+
+    expect(byeol.read("config.json")).toBe('{"kept":true}\n');
+    expect(byeol.read("after.txt")).toBeNull();
+    expect(result.ok).toBe(false);
+    expect(result.exit_code).not.toBe(0);
+    expect(result.stderr).toContain("The workspace could not be reached");
+  },
+);
 
 it("caps each stream at the output limit on a character boundary", async (): Promise<void> => {
   const result = await exec("sb-big", {

@@ -26,6 +26,10 @@ describe.skipIf(!python)("snapshotCapture", () => {
     write("tmp/scratch", "scratch space");
     write("mnt/workspaces/ns/file", "lives in S3");
     write("proc/fake", "kernel tree");
+    write("mnt/workspaces/.fs-a.byeol/token", "v1.mount-token");
+    // Under a root the config had before, as what Byeol moved aside.
+    write("opt/ws/.fs-a.byeol-gone/half.txt", "written with no mount");
+    write("opt/ws/.fs-a.byeol/token", "v1.mount-token");
 
     const source = join(work, "source.zip");
     runPython(
@@ -69,7 +73,8 @@ describe.skipIf(!python)("snapshotCapture", () => {
 
     expect(run.stderr).toBe("");
     expect(run.exitCode).toBe(0);
-    expect(JSON.parse(run.stdout)).toMatchObject({ files: 6 });
+    // Entries count the new parent folders too.
+    expect(JSON.parse(run.stdout)).toMatchObject({ files: 8 });
     const image = join(work, "image.zip");
     writeFileSync(image, uploaded ?? new Uint8Array());
     const listing = runPython(

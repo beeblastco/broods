@@ -1,6 +1,7 @@
 import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
 import Spec.Sandbox.Twins.Runtime.Basics
+import Spec.Sandbox.Twins.Wavesandbox4a
 
 namespace Spec.Sandbox.Wavesandbox8b
 
@@ -118,16 +119,16 @@ private def provider : Json := toJson "vercel"
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def vercelPersistent (config request : Json) : Prog Bool := do
   if field config "persistent" != toJson true then return false
-  return truthy (← Prog.effect "sandboxReservationKey" [request])
+  return truthy (← Prog.effect "sandboxReservationKey" [request, config])
 
 private def vercelWorkspaceRoot (config : Json) : Prog String := do
   let options := field config "options"
   let root ← Prog.effect "configString" [field options "workspaceRoot"]
   return stripTrailingSlashes (if isUndef root || root == .null then "/mnt/workspaces" else string root)
 
-/-- `#shell`: a failed setup command throws what `commandError` renders. -/
-private def vercelShell (config _sandbox : Json) (code : String)
-    (cwd : Option String) (env : List (String × Json)) : Prog Json := do
+/-- `#setup`: a failed setup command throws what `commandError` renders. -/
+private def vercelSetup (config _sandbox : Json) (code : String)
+    (cwd : Option String) (env : List (String × Json)) : Prog Unit := do
   let base ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
   let result ← Prog.effect "sandbox.runCommand" [Json.mkObj
     ([("cmd", toJson "bash"), ("args", toJson [toJson "-lc", toJson code])] ++
@@ -135,7 +136,12 @@ private def vercelShell (config _sandbox : Json) (code : String)
       [("env", merged base env)])]
   if field result "exitCode" != toJson (0 : Nat) then
     let message ← Prog.effect "commandError" [result, toJson "vercel sandbox setup command failed"]
-    return ← Prog.throwError "Error" (string message)
+    Prog.throwError "Error" (string message)
+
+/-- `#shell`: a setup command's stdout. -/
+private def vercelShell (config sandbox : Json) (code : String)
+    (cwd : Option String) (env : List (String × Json)) : Prog Json := do
+  vercelSetup config sandbox code cwd env
   Prog.effect "result.stdout"
 
 /-- `#keepAlive`: the session is extended only when it would end inside the call's window. -/
@@ -151,51 +157,8 @@ private def vercelKeepAlive (self sandbox : Json) (seconds : Int) : Prog Unit :=
     let _ ← Prog.effect "toErrorMessage" [error]
   | _ => pure ()
 
-private def vercelLifecycle (config sandbox : Json) (key : String) : Prog Unit := do
-  let onCreate := (field config "onCreate").getArr?.toOption.getD #[]
-  let onResume := (field config "onResume").getArr?.toOption.getD #[]
-  if onCreate.isEmpty && onResume.isEmpty then return
-  let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ key
-  let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ key
-  let marker := jobsDir ++ "/.fp-lifecycle-created"
-  let quote := fun (text : String) => do
-    return string (← Prog.effect "shellQuote" [toJson text])
-  let quotedWork ← quote workDir
-  let quotedJobs ← quote jobsDir
-  let quotedLock ← quote (jobsDir ++ "/.fp-lifecycle.lock")
-  let quotedCd ← quote workDir
-  let quotedMarker ← quote marker
-  let quotedTouch ← quote marker
-  let script := "\n".intercalate
-    (["set -e", s!"mkdir -p {quotedWork} {quotedJobs}", s!"exec 9>{quotedLock}", "flock 9",
-      s!"cd {quotedCd}", "{", s!"if [ ! -f {quotedMarker} ]; then"] ++
-      (onCreate.toList.map fun command => "  " ++ string command) ++
-      [s!"  touch {quotedTouch}", "else"] ++
-      (onResume.toList.map fun command => "  " ++ string command) ++
-      ["fi", "} 9>&-"])
-  let _ ← vercelShell config sandbox script (some "/") []
-
-private def vercelEnsureMount (self config sandbox request : Json) (persistent : Bool) :
-    Prog Unit := do
-  if !truthy (← Prog.effect "mountsWorkspace" [request]) then return
-  let root ← vercelWorkspaceRoot config
-  let mountPath ← Prog.effect "workspacePath" [request, toJson root]
-  let now := intOf (← Prog.effect "Date.now") / 1000
-  let fresh ← Prog.effect "freshMountScript" [mountPath, toJson now]
-  let check ← Prog.effect "sandbox.runCommand"
-    [Json.mkObj [("cmd", toJson "bash"), ("args", toJson [toJson "-lc", fresh])]]
-  if field check "exitCode" == toJson (0 : Nat) then return
-  let context ← Prog.effect "executorS3Context" [config, request]
-  let mount ← Prog.effect "resolveS3Mount" [context]
-  let credentials := field mount "credentials"
-  if !truthy credentials then
-    return ← Prog.throwError "Error" "vercel S3 workspace mounts need SANDBOX_MOUNT_ROLE_ARN in the harness runtime, or a workspace bucket with assumeRole or R2 auth"
-  if persistent then vercelKeepAlive self sandbox (intOf (field request "timeoutSeconds"))
-  let script ← Prog.effect "mountScript" [mount, mountPath, toJson now]
-  let region := field mount "region"
-  let _ ← vercelShell config sandbox (string script) (some "/")
-    (spread credentials ++ [("AWS_EC2_METADATA_DISABLED", toJson "true")] ++
-      (if truthy region then [("AWS_REGION", region), ("AWS_DEFAULT_REGION", region)] else []))
+private def vercelMount (config sandbox request sessions : Json) : Prog Json :=
+  Prog.effect "mountWorkspace" [sessions, config, request, field sandbox "name"]
 
 private def vercelUpsert (config sandbox request key name : Json) : Prog Unit := do
   let specs ← Prog.effect "vercelSpecs" [sandbox]
@@ -207,153 +170,156 @@ private def vercelForget (config key name : Json) : Prog Unit :=
   ignoring "deleteSandboxInstance"
     [provider, key, field (field config "controlPlane") "accountId", name]
 
-/-- Reattaches to a stored sandbox, or says the caller must create a new one. -/
-private def vercelReattach (self config request key storedName : Json) : Prog (Option Json) :=
-  catching (do
-    let auth ← Prog.effect "vercelAuthOptions" [config]
-    let sandbox ← Prog.effect "Sandbox.get" [merged (Json.mkObj [("name", storedName)]) (spread auth)]
-    let outlived ← Prog.effect "outlivedMaxLifetime"
-      [Twin.field self "#lifecycle", field (field sandbox "createdAt") "$date"]
-    if !truthy outlived then
-      let networkId ← Prog.effect "configString" [field (field config "options") "networkId"]
-      if field sandbox "networkId" != networkId then
-        let target := if isUndef networkId then Json.null else networkId
-        let _ ← Prog.effect "sandbox.update" [Json.mkObj [("networkId", target)]]
-      ignoring "saveSandboxInstance"
-        [provider, key, storedName, field (field config "controlPlane") "accountId"]
-      vercelUpsert config sandbox request key storedName
-      return some sandbox
-    let _ ← Prog.effect "sandbox.delete"
-    vercelForget config key storedName
-    return none) fun error => do
-    if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
-    vercelForget config key storedName
-    return none
+/-- Reattaches to a stored sandbox, or says the caller must create a new one: it is gone, or past
+its lifetime. -/
+private def vercelReattach (self config request key storedName configured : Json) :
+    Prog (Option Json) := do
+  let auth ← Prog.effect "vercelAuthOptions" [config]
+  let stored ← catching
+    (some <$> Prog.effect "Sandbox.get" [merged (Json.mkObj [("name", storedName)]) (spread auth)])
+    fun error => do
+      if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+      return none
+  let some sandbox := stored | return none
+  let outlived ← Prog.effect "outlivedMaxLifetime"
+    [Twin.field self "#lifecycle", field (field sandbox "createdAt") "$date"]
+  if truthy outlived then return none
+  let networkId ← Prog.effect "configString" [field (field config "options") "networkId"]
+  if field sandbox "networkId" != networkId then
+    let target := if isUndef networkId then Json.null else networkId
+    let _ ← Prog.effect "sandbox.update" [Json.mkObj [("networkId", target)]]
+  ignoring "saveSandboxInstance"
+    [provider, key, storedName, field (field config "controlPlane") "accountId",
+      Twin.undefinedJson, configured]
+  vercelUpsert config sandbox request key storedName
+  return some sandbox
 
 /-- Creates a fresh named sandbox and settles the claim race for its reservation. -/
-private def vercelCreateClaimed (config request key : Json) : Prog Json := do
+private def vercelCreateClaimed (config request key configured : Json) : Prog (Json × Json) := do
   let name ← Prog.effect "vercelSandboxName" [key]
   let _ ← Prog.effect "assertSnapshotBootable" [field config "controlPlane", field config "snapshot"]
   let options ← Prog.effect "vercelCreateOptions" [config, request, toJson true]
   let sandbox ← Prog.effect "Sandbox.create" [merged options [("name", name)]]
   let accountId := field (field config "controlPlane") "accountId"
   let claimed : Prog Bool := catching (do
-    let won ← Prog.effect "claimSandboxInstance" [provider, key, name, accountId]
+    let won ← Prog.effect "claimSandboxInstance" [provider, key, name, accountId,
+      Twin.undefinedJson, Json.mkObj (present "mountRoot" configured)]
     if truthy won then vercelUpsert config sandbox request key name
     return truthy won) fun error => do
     vercelForget config key name
     ignoring "sandbox.delete" []
     Prog.fail error
-  if ← claimed then return sandbox
-  let winner ← Prog.effect "getSandboxExternalId" [provider, key]
+  if ← claimed then return (sandbox, configured)
+  let winner ← Prog.effect "getSandboxReservationRecord" [provider, key]
   ignoring "sandbox.delete" []
   if !truthy winner then
     Prog.throwError "Error" "failed to reserve vercel sandbox (lost create race)"
   let auth ← Prog.effect "vercelAuthOptions" [config]
-  Prog.effect "Sandbox.get" [merged (Json.mkObj [("name", winner)]) (spread auth)]
+  let sandbox ← Prog.effect "Sandbox.get"
+    [merged (Json.mkObj [("name", field winner "externalId")]) (spread auth)]
+  let mountRoot := field winner "mountRoot"
+  return (sandbox, if isUndef mountRoot then configured else mountRoot)
 
-private def vercelAcquire (self config request : Json) : Prog Json :=
+/-- `#acquire`: the sandbox and the folder its workspace is under. -/
+private def vercelAcquire (self config request : Json) : Prog (Json × Json) :=
   catching (do
+    let configured ← if truthy (field request "namespace")
+      then toJson <$> vercelWorkspaceRoot config else pure Twin.undefinedJson
     if !(← vercelPersistent config request) then
       let _ ← Prog.effect "assertSnapshotBootable"
         [field config "controlPlane", field config "snapshot"]
       let options ← Prog.effect "vercelCreateOptions" [config, request, toJson false]
-      return ← Prog.effect "Sandbox.create" [options]
-    let key ← Prog.effect "sandboxReservationKey" [request]
-    let storedName ← Prog.effect "getSandboxExternalId" [provider, key]
-    if truthy storedName then
-      if let some sandbox ← vercelReattach self config request key storedName then
-        return sandbox
-    vercelCreateClaimed config request key) fun error => do
+      return (← Prog.effect "Sandbox.create" [options], configured)
+    let key ← Prog.effect "sandboxReservationKey" [request, config]
+    let reserved ← Prog.effect "getSandboxReservationRecord" [provider, key]
+    let storedName := field reserved "externalId"
+    if truthy reserved then
+      if let some sandbox ← vercelReattach self config request key storedName configured then
+        let mountRoot := field reserved "mountRoot"
+        return (sandbox, if isUndef mountRoot then configured else mountRoot)
+      let _ ← Prog.effect "this.release" [Json.mkObj
+        ((if isUndef (field request "namespace") then [] else [("namespace", field request "namespace")]) ++
+          [("reservationKey", key), ("expectedExternalId", storedName)])]
+    vercelCreateClaimed config request key configured) fun error => do
     Prog.fail (← Prog.effect "classifyVercelError" [error])
 
-/-- `VercelSandboxExecutor.run`, with its private helpers inlined. -/
+/-- `VercelSandboxExecutor.run`. Its command runs as an `inSandbox` callback, which answers for it: the
+trace shows what that calls, but not the executor's private methods (L33). -/
 private def vercelRun (call : Json) : Prog Json := do
   let self := Twin.self call
   let config := Twin.field self "#config"
   let request := Twin.callArg call 0
   let seconds := intOf (field request "timeoutSeconds")
-  let startedAt := intOf (← Prog.effect "Date.now")
+  let _ ← Prog.effect "Date.now"
   let persistent ← vercelPersistent config request
   if isUndef (Twin.field self "#sandboxClass") then
     Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
-  let sandbox ← vercelAcquire self config request
-  if !persistent then
+  let (sandbox, mountRoot) ← vercelAcquire self config request
+  let sessions ← Prog.effect "vercelSessions" [sandbox, toJson (← vercelWorkspaceRoot config), mountRoot]
+  let endMeter ← if persistent then pure Twin.undefinedJson else do
     Prog.drain (fun label _ =>
       if label == "arg4" then do let _ ← Prog.effect "vercelSpecs" [sandbox]
       else Prog.unsupported s!"callback {label}") 4
-    let _ ← Prog.effect "meterEphemeralSandbox"
+    Prog.effect "meterEphemeralSandbox"
       [field config "controlPlane", provider, field sandbox "name", field request "metadata",
         Json.mkObj [("$fn", toJson "")]]
-  let finish : Prog Unit := do
-    if !persistent then
-      match ← Prog.attempt "sandbox.stop" with
-      | .ok _ => let _ ← Prog.effect "endMeter"
-      | _ => pure ()
-  let cwd ← if persistent then do
-      let key ← Prog.effect "sandboxReservationKey" [request]
-      pure (toJson ((← vercelWorkspaceRoot config) ++ "/" ++ string key))
-    else Prog.effect "workspacePath" [request]
-  let body : Prog Json := do
-    vercelEnsureMount self config sandbox request persistent
+  let command : Prog Unit := do
+    let key ← if persistent then Prog.effect "sandboxReservationKey" [request, config]
+      else pure Twin.undefinedJson
+    let _ ← vercelMount config sandbox request sessions
+    let dir := if persistent
+      then toJson (Wavesandbox4a.rootInCallback config ++ "/" ++ Wavesandbox4a.namespaceOfKey (string key)) else Twin.undefinedJson
+    let point ← Prog.effect "workspacePoint" [mountRoot, request]
+    if !isUndef mountRoot && !truthy (field request "namespace") && truthy (field config "onCreate") then
+      -- The hook refuses where nothing is mounted, and L33 hides it.
+      Prog.unsupported "a hook in a workspace the request does not name"
+    let folder ← if persistent then pure dir else Prog.effect "workspacePath" [request]
+    let cwd := if truthy point then Twin.undefinedJson else folder
     if truthy cwd then
-      let quoted ← Prog.effect "shellQuote" [cwd]
-      let _ ← vercelShell config sandbox ("mkdir -p " ++ string quoted) (some "/") []
-    if persistent && truthy cwd then
-      vercelKeepAlive self sandbox seconds
-      let key ← Prog.effect "sandboxReservationKey" [request]
-      vercelLifecycle config sandbox (string key)
-      vercelKeepAlive self sandbox seconds
-    let env ← Prog.effect "mergeSandboxEnv"
-      [field config "envVars", (Json.mkObj (if field request "principal" == Twin.undefinedJson then [] else [("principal", field request "principal")]))]
-    let result ← Prog.effect "sandbox.runCommand" [Json.mkObj
-      ([("cmd", toJson "bash"), ("args", toJson [toJson "-lc", field request "code"])] ++
+      let _ ← Prog.effect "shellQuote" [cwd]
+    let code ← Prog.effect "inWorkspace" [point, field request "code"]
+    let principal := field request "principal"
+    let env ← Prog.effect "mergeSandboxEnv" [field config "envVars",
+      Json.mkObj (if isUndef principal then [] else [("principal", principal)])]
+    let _ ← Prog.effect "sandbox.runCommand" [Json.mkObj
+      ([("cmd", toJson "bash"), ("args", toJson [toJson "-lc", code])] ++
         (if truthy cwd then [("cwd", cwd)] else []) ++
         [("env", env), ("timeoutMs", toJson (seconds * 1000))])]
-    return result
-  let result ← catching body fun error => do
-    finish
-    Prog.fail error
-  -- `return this.#adaptResult(...)` is not awaited, so `finally` overlaps its stream reads.
-  let outcomes ← Prog.all ([("result.stdout", []), ("result.stderr", [])] ++
-    (if persistent then [] else [("sandbox.stop", [])]))
-  if let some (.ok _) := outcomes[2]? then
-    let _ ← Prog.effect "endMeter"
-  let (rawOut, rawErr) ← match outcomes with
-    | .ok out :: .ok err :: _ => pure (out, err)
-    | .threw error _ :: _ => Prog.fail error
-    | _ :: .threw error _ :: _ => Prog.fail error
-    | _ => Prog.unsupported "result streams did not settle"
-  let limit := field request "outputLimitBytes"
-  let out ← Prog.effect "truncateText" [rawOut, limit]
-  let err ← Prog.effect "truncateText" [rawErr, limit]
-  let finishedAt := intOf (← Prog.effect "Date.now")
-  let exitCode := field result "exitCode"
-  return Json.mkObj
-    [("ok", toJson (exitCode == toJson (0 : Nat))),
-     ("runtime", toJson "bash"),
-     ("exitCode", exitCode), ("stdout", field out "value"), ("stderr", field err "value"),
-     ("durationMs", toJson (finishedAt - startedAt)),
-     ("truncated", toJson (truthy (field out "truncated") || truthy (field err "truncated"))),
-     ("provider", provider)]
+  let throwaway := if !persistent && truthy (field request "namespace") then sessions
+    else Twin.undefinedJson
+  let cleanup : Prog Unit := do
+    if persistent then return
+    match ← Prog.attempt "sandbox.stop" with
+    | .ok _ => if truthy endMeter then
+        let _ ← Prog.effect "endMeter"
+    | _ => pure ()
+    let _ ← Prog.effect "revokeSandboxTokens" [field request "namespace", field sandbox "name"]
+  let result ← catching
+    (Wavesandbox4a.runsLast "inSandbox" [field sandbox "name"] command [throwaway]) fun error => do
+      cleanup
+      Prog.fail error
+  cleanup
+  return result
 
 private def maxConcurrentBackgroundJobs : Nat := 10
 
 /-- `#reserved`: finds the reservation's sandbox and keeps it alive for the call. -/
 private def vercelReserved (self config request : Json) : Prog (Json × String) := do
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then
     return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
-  let name ← Prog.effect "getSandboxExternalId" [provider, key]
-  if !truthy name then
+  let row ← Prog.effect "getSandboxReservationRecord" [provider, key]
+  if !truthy row then
     return ← Prog.fail (← Prog.effect "new ClientError"
       [toJson "no reserved vercel sandbox for this reservation", toJson "not_found"])
   if isUndef (Twin.field self "#sandboxClass") then
     Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
   let auth ← Prog.effect "vercelAuthOptions" [config]
-  let sandbox ← Prog.effect "Sandbox.get" [merged (Json.mkObj [("name", name)]) (spread auth)]
+  let sandbox ← Prog.effect "Sandbox.get" [merged (Json.mkObj [("name", field row "externalId")]) (spread auth)]
   vercelKeepAlive self sandbox 0
-  return (sandbox, (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ string key)
+  let mountRoot := field row "mountRoot"
+  let root ← if isUndef mountRoot then vercelWorkspaceRoot config else pure (string mountRoot)
+  return (sandbox, root ++ "/.fp-jobs/" ++ string (← Prog.effect "keyNamespace" [key]))
 
 private def vercelJobStatus (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -396,33 +362,31 @@ private def vercelRunBackground (call : Json) : Prog Json := do
   let seconds := intOf (field request "timeoutSeconds")
   if !(← vercelPersistent config request) then
     return ← Prog.throwError "Error" "background jobs require a persistent vercel sandbox reservation key"
-  let ns := string (← Prog.effect "sandboxReservationKey" [request])
+  let ns := Wavesandbox4a.namespaceOfKey <| string (← Prog.effect "sandboxReservationKey" [request, config])
   if isUndef (Twin.field self "#sandboxClass") then
     Prog.setState "self.#sandboxClass" (Json.mkObj [("$opaque", toJson "Promise")])
-  let sandbox ← vercelAcquire self config request
-  let workDir := (← vercelWorkspaceRoot config) ++ "/" ++ ns
-  vercelEnsureMount self config sandbox request true
-  let quoted ← Prog.effect "shellQuote" [toJson workDir]
-  let _ ← vercelShell config sandbox ("mkdir -p " ++ string quoted) (some "/") []
-  let jobId := field request "jobId"
-  vercelKeepAlive self sandbox seconds
-  vercelLifecycle config sandbox ns
-  vercelKeepAlive self sandbox seconds
-  let jobsDir := (← vercelWorkspaceRoot config) ++ "/.fp-jobs/" ++ ns
-  let callback := field request "callback"
-  let script ← Prog.effect "launchScript"
-    [toJson jobsDir, jobId, toJson workDir, field request "code", Json.mkObj
-      ([("maxConcurrentJobs", toJson maxConcurrentBackgroundJobs)] ++
-        (if truthy callback then [("callback", callback)] else []))]
-  let base ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
-  let extra ← Prog.effect "callbackEnv" [callback]
-  let result ← Prog.effect "sandbox.runCommand" [Json.mkObj
-    [("cmd", toJson "bash"), ("args", toJson [toJson "-lc", script]),
-     ("env", merged base (spread extra)), ("timeoutMs", toJson (seconds * 1000))]]
-  if field result "exitCode" != toJson (0 : Nat) then
-    let message ← Prog.effect "commandError" [result, toJson "failed to launch background job"]
-    return ← Prog.throwError "Error" (string message)
-  return Json.mkObj [("jobId", jobId), ("externalId", field sandbox "name")]
+  let (sandbox, mountRoot) ← vercelAcquire self config request
+  Wavesandbox4a.runsLast "inSandbox" [field sandbox "name"] do
+    let configured := Wavesandbox4a.rootInCallback config
+    let root := if isUndef mountRoot then configured else string mountRoot
+    let workDir := root ++ "/" ++ ns
+    let _ ← vercelMount config sandbox request 
+      (← Prog.effect "vercelSessions" [sandbox, toJson configured, mountRoot])
+    let point ← Prog.effect "workspacePoint" [mountRoot, request]
+    let jobsDir := root ++ "/.fp-jobs/" ++ ns
+    let callback := field request "callback"
+    let script ← Prog.effect "launchScript"
+      [toJson jobsDir, field request "jobId", toJson workDir, field request "code", Json.mkObj
+        ([("maxConcurrentJobs", toJson maxConcurrentBackgroundJobs)] ++
+          (if truthy callback then [("callback", callback)] else []))]
+    let guarded ← Prog.effect "inWorkspace" [point, script]
+    let base ← Prog.effect "mergeSandboxEnv" [field config "envVars"]
+    let extra ← Prog.effect "callbackEnv" [callback]
+    let result ← Prog.effect "sandbox.runCommand" [Json.mkObj
+      [("cmd", toJson "bash"), ("args", toJson [toJson "-lc", guarded]),
+       ("env", merged base (spread extra)), ("timeoutMs", toJson (seconds * 1000))]]
+    if field result "exitCode" != toJson (0 : Nat) then
+      let _ ← Prog.effect "commandError" [result, toJson "failed to launch background job"]
 
 /-- `commandError`: whatever the command printed, or the caller's fallback. -/
 private def commandError (call : Json) : Prog Json := do

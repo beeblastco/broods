@@ -872,7 +872,8 @@ async function handleManifestSync(
       await terminateDoomedInstances(ctx, auth, route, {
         resources: syncManifest.resources,
         pruneOnly: pruneOnly,
-      });
+        // The deploy has landed: a sandbox that stays is a warning, below.
+      }).catch(() => undefined);
       reservedResources = await ctx.runMutation(
         internal.cli.sync.pruneSandboxesBySecretHash,
         {

@@ -326,16 +326,35 @@ def workspaceRelative : Json → R String
 
 /-! ## Results -/
 
+/-- A "quota exceeded" not right after "disk ", the pattern's `(?<!disk )` lookbehind. -/
+def quotaNotDisk (lower : String) : Bool :=
+  (lower.splitOn "quota exceeded").dropLast.any fun before => !before.endsWith "disk "
+
 /-- `isFatalSandboxSetupError`, utils.ts:150. The pattern is ASCII, so `/i` folds ASCII only. -/
 def isFatalSandboxSetupError (value : String) : Bool :=
   let lower := String.ofList (value.toList.map asciiLower)
-  ["allocated memory limit", "resource limit", "quota exceeded", "invalid namespace: must match"].any
-    (contains lower)
+  ["allocated memory limit", "resource limit", "invalid namespace: must match"].any (contains lower)
+    || quotaNotDisk lower
+
+/-- `SAYS_FULL`, byeol-session.ts: a text that already says what to do about a full workspace. -/
+def saysFull (value : String) : Bool :=
+  let lower := String.ofList (value.toList.map asciiLower)
+  ["the workspace is full: delete files", "the workspace is full, delete files"].any (contains lower)
+
+/-- `withFullNote`, byeol-session.ts: a write past the disk's limit is told what to do about it. -/
+def withFullNote (value : String) : String :=
+  let lower := String.ofList (value.toList.map asciiLower)
+  if ["disk quota exceeded", "the disk is over its limit"].any (contains lower)
+      && !saysFull value
+    then value ++ "\nThe workspace is full: delete files to write more" else value
 
 def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
   let stdout := text (field result "stdout")
   let stderr := text (field result "stderr")
-  let output := stdout ++ stderr
+  let notice := field result "notice"
+  let told := if truthy notice
+    then s!"About this workspace, from before this command: {withFullNote (text (field notice "text"))}\n" else ""
+  let output := told ++ stdout ++ stderr
   let separator := if output == "" || isSuffix output "\n" then "" else "\n"
   if truthy (field result "timedOut") then
     jsThrow s!"{output}{separator}[timed out after {text timeoutSeconds}s, the per-call limit; any output past it is lost]"
@@ -346,9 +365,12 @@ def formatRunText (result : Json) (timeoutSeconds : Json) : R String := do
   if !ok then
     let trimmed := jsTrim (stderr ++ stdout)
     let error := if trimmed != "" then trimmed else "sandbox command failed"
-    if isFatalSandboxSetupError error then jsThrow error
+    if isFatalSandboxSetupError error then jsThrow (told ++ error)
   let status := if exitCode == Json.null then "command failed" else s!"exit code {text exitCode}"
-  return s!"{output}{separator}[{status}]"
+  let full := if contains (String.ofList ((stdout ++ stderr).toList.map asciiLower)) "disk quota exceeded"
+      && !saysFull output
+    then "; the workspace is full, delete files to write more" else ""
+  return s!"{output}{separator}[{status}{full}]"
 
 /-! ## The twins -/
 

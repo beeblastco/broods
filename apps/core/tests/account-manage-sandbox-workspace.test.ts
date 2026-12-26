@@ -1,8 +1,11 @@
-import { afterEach, describe, expect, it, mock } from "bun:test";
+import { sessionStdout } from "./helpers/byeol.ts";
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { oweNotice } from "../src/harness/sandbox/byeol-session.ts";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
 import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
 import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
 import {
+  getStorage,
   resetStorageForTests,
   setStorageForTests,
 } from "../src/shared/storage.ts";
@@ -23,9 +26,11 @@ import {
   openTerminalTicket,
   TERMINAL_WEBSOCKET_PATH,
 } from "../src/shared/terminal-ticket.ts";
+import { workspaceNamespace } from "../src/shared/workspaces.ts";
 import { verifyTerminalToken } from "../../cloudflare-sandbox/src/terminal-token.ts";
 
 const ACCOUNT_ID = "acct_test";
+const BYEOL_URL = "https://byeol.example.com";
 const AUTH = { authorization: "Bearer bask_test" };
 const ORIGINAL_SERVICE_AUTH_SECRET = process.env.SERVICE_AUTH_SECRET;
 const ORIGINAL_ADMIN_ACCOUNT_SECRET = process.env.ADMIN_ACCOUNT_SECRET;
@@ -46,9 +51,18 @@ const PTY_TOKEN_EXPIRES_AT = "2099-01-01T00:00:00Z";
 let ptyTokenAuthorizations: string[] = [];
 let ptyTokenRedirects: RequestInit["redirect"][] = [];
 
+let fileServerDown = false;
+process.env.BYEOL_URL = BYEOL_URL;
+process.env.BYEOL_ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
 let fetchCalls: FetchCall[] = [];
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
+    if (String(url).startsWith(BYEOL_URL)) {
+      if (fileServerDown)
+        throw new TypeError(`Unable to connect to ${String(url)}`);
+
+      return Response.json({ bytes: 1 });
+    }
     const path = String(url).replace(/^https?:\/\/[^/]+/, "");
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body
@@ -78,9 +92,11 @@ const fetchMock = mock(
       });
     }
     if (method === "POST" && path === "/v1/sandboxes/sbx_handler/exec") {
+      const ended = sessionStdout(String(body?.cmd));
+
       return fetchResponse({
-        exit_code: 7,
-        stdout: "stdout text",
+        exit_code: ended ? 0 : 7,
+        stdout: ended || "stdout text",
         stderr: "stderr text",
       });
     }
@@ -92,15 +108,21 @@ const fetchMock = mock(
 const getSandboxExternalIdMock = mock(
   async (_provider: string, _key: string) => "sbx_handler",
 );
+const RESERVED = {
+  externalId: "sbx_handler",
+  mountRoot: "/mnt/workspaces",
+  claimedAt: Date.now(),
+};
 // Claimed just now, so the workdir executor's max-lifetime check never expires it.
 const getSandboxReservationRecordMock = mock(
   async (
     _provider: string,
     _key: string,
-  ): Promise<{ externalId: string; claimedAt: number } | null> => ({
-    externalId: "sbx_handler",
-    claimedAt: Date.now(),
-  }),
+  ): Promise<{
+    externalId: string;
+    mountRoot?: string;
+    claimedAt: number;
+  } | null> => RESERVED,
 );
 const claimSandboxInstanceMock = mock(async () => true);
 const saveSandboxInstanceMock = mock(async () => {});
@@ -189,6 +211,10 @@ await mock.module("@aws-sdk/client-lambda-microvms", () => ({
 }));
 
 const { handler } = await import("../src/accounts/handler.ts");
+const { WorkerSandboxExecutor } =
+  await import("../src/harness/sandbox/worker-executor.ts");
+const { WorkdirSandboxExecutor } =
+  await import("../src/harness/sandbox/workdir-executor.ts");
 
 afterEach(() => {
   if (ORIGINAL_SERVICE_AUTH_SECRET === undefined)
@@ -209,6 +235,7 @@ afterEach(() => {
     delete process.env.FILESYSTEM_BUCKET_NAME;
   else process.env.FILESYSTEM_BUCKET_NAME = ORIGINAL_FILESYSTEM_BUCKET_NAME;
   globalThis.fetch = realFetch;
+  fileServerDown = false;
   fetchCalls = [];
   ptyTokenAuthorizations = [];
   ptyTokenRedirects = [];
@@ -363,6 +390,56 @@ describe("account-manage sandbox endpoints", () => {
     });
   });
 
+  it("never ends the worker sandbox that holds a retired disk workspace's only files, until that is purged", async () => {
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    const release = spyOn(
+      WorkerSandboxExecutor.prototype,
+      "release",
+    ).mockResolvedValue();
+    const { sandboxId } = await seedSandbox({ provider: "worker" });
+    let live = [
+      { workspaceId: "ws_old", config: { storage: { provider: "disk" } } },
+    ];
+    spyOn(getStorage().workspaceConfigs, "list").mockImplementation(
+      async () => live as never,
+    );
+    const own = workspaceNamespace(ACCOUNT_ID, "ws_old");
+    const terminate = async (key: string): Promise<[number, string]> => {
+      const response = await handler(
+        createEvent(
+          "POST",
+          `/v1/sandboxes/${sandboxId}/terminate`,
+          {
+            authorization: "Bearer service-secret",
+            "x-account-id": ACCOUNT_ID,
+          },
+          { reservationKey: key },
+        ),
+      );
+
+      return [response.status, JSON.stringify(await responseJson(response))];
+    };
+
+    for (const key of [
+      own,
+      `${own}/agent/fs-${"a".repeat(40)}`,
+      `${own}@cfg_1`,
+    ]) {
+      const [status, body] = await terminate(key);
+      expect(status).toBe(409);
+      expect(body).toContain("only files");
+      expect(body).toContain("purge");
+    }
+    expect(release).not.toHaveBeenCalled();
+    expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    expect((await terminate(`${own.slice(0, -1)}x`))[0]).toBe(200);
+
+    // A purge has the workspace in the trash, so no longer listed, before it ends the sandbox.
+    live = [];
+    expect((await terminate(own))[0]).toBe(200);
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
   it("terminate drops the reservation row the config-built executor cannot", async () => {
     process.env.SERVICE_AUTH_SECRET = "service-secret";
     process.env.WORKDIR_URL = "https://workdir.example.com";
@@ -473,7 +550,8 @@ describe("account-manage sandbox endpoints", () => {
       fetchCalls.find((call) => call.path === "/v1/sandboxes/sbx_handler/exec")
         ?.body,
     ).toMatchObject({
-      cmd: "timeout -k 5 30 bash -c 'exit 7'",
+      // Reserved for a workspace, so nothing runs beside it.
+      cmd: expect.stringMatching(/byeol session exec .*exit 7/),
     });
   });
 
@@ -509,6 +587,95 @@ describe("account-manage sandbox endpoints", () => {
       });
     }
     expect(fetchCalls).toEqual([]);
+  });
+
+  it("tells an exec what its workspace lost with a sandbox that was deleted, once", async () => {
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    process.env.WORKDIR_URL = "https://workdir.example.com";
+    process.env.WORKDIR_API_KEY = "tenant-key";
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const reservationKey = "fs-0123456789abcdef0123456789abcdef01234567";
+    const created = await seedSandbox({
+      provider: "sandbox",
+      persistent: true,
+      options: { reservationKey: reservationKey },
+    });
+    const exec = async (): Promise<unknown> =>
+      await responseJson(
+        await handler(
+          createEvent(
+            "POST",
+            `/v1/sandboxes/${created.sandboxId}/exec`,
+            {
+              authorization: "Bearer service-secret",
+              "x-account-id": ACCOUNT_ID,
+            },
+            {
+              reservationKey: `${reservationKey}@${created.sandboxId}`,
+              code: "exit 7",
+            },
+          ),
+        ),
+      );
+    oweNotice(reservationKey, "a.txt is gone");
+
+    expect(await exec()).toMatchObject({
+      stderr: expect.stringContaining("a.txt is gone"),
+    });
+    expect(await exec()).toMatchObject({ stderr: "stderr text" });
+  });
+
+  it("refuses an exec at once, as an agent's command, while the file server is down", async () => {
+    const reservationKey = "fs-0123456789abcdef0123456789abcdef01234567";
+    fileServerDown = true;
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+
+    const response = await exec(reservationKey);
+    logged.mockRestore();
+    const body = JSON.stringify(await responseJson(response));
+
+    expect(response.status).toBe(503);
+    expect(body).toContain("the file server is down or cannot be reached");
+    expect(body).not.toContain("byeol.example.com");
+    expect(fetchCalls.some((call) => call.path.endsWith("/exec"))).toBe(false);
+
+    // A sandbox made for no workspace needs no file server.
+    getSandboxReservationRecordMock.mockResolvedValue({
+      externalId: "sbx_handler",
+      claimedAt: Date.now(),
+    });
+    try {
+      expect((await exec("scratch")).status).toBe(200);
+    } finally {
+      getSandboxReservationRecordMock.mockResolvedValue(RESERVED);
+    }
+  });
+
+  it("says when an exec ran out of time", async () => {
+    const run = spyOn(
+      WorkdirSandboxExecutor.prototype,
+      "run",
+    ).mockResolvedValue({
+      ok: false,
+      runtime: "bash",
+      exitCode: null,
+      stdout: "",
+      stderr: "half a line",
+      durationMs: 1000,
+      truncated: false,
+      timedOut: true,
+      provider: "sandbox",
+    });
+    try {
+      expect(
+        await responseJson(await exec("scratch", { timeoutSeconds: 1 })),
+      ).toMatchObject({
+        exitCode: null,
+        stderr: "half a line\n[timed out after 1s]\n",
+      });
+    } finally {
+      run.mockRestore();
+    }
   });
 
   it("runs exec on the account's own workdir whatever the budget", async () => {
@@ -1095,6 +1262,31 @@ function createFakeStorage() {
       },
     },
   } as never;
+}
+
+/** An exec on a new persistent sandbox of the platform's workdir. */
+async function exec(
+  reservationKey: string,
+  input: Record<string, unknown> = {},
+): Promise<Response> {
+  process.env.SERVICE_AUTH_SECRET = "service-secret";
+  process.env.WORKDIR_URL = "https://workdir.example.com";
+  process.env.WORKDIR_API_KEY = "tenant-key";
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  const created = await seedSandbox({
+    provider: "sandbox",
+    persistent: true,
+    options: { reservationKey: reservationKey },
+  });
+
+  return await handler(
+    createEvent(
+      "POST",
+      `/v1/sandboxes/${created.sandboxId}/exec`,
+      { authorization: "Bearer service-secret", "x-account-id": ACCOUNT_ID },
+      { reservationKey: reservationKey, code: "exit 7", ...input },
+    ),
+  );
 }
 
 function createEvent(

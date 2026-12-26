@@ -203,7 +203,8 @@ The daemon starts a server on its first call and keeps it running. The platform 
 
 ## Limits
 
-- No workspaces. The file tools need the workspace mount, which a computer does not have. A run is refused when a workspace would inherit a machine, so give that workspace its own sandbox or `sandbox: null`. Use `bash` for files.
+- A [workspace](../workspaces.md) mounts on a computer that has the `byeol` binary and FUSE (Linux), at `~/.broods/workspaces/<disk>`, and the file tools work in it. The mount stays until you end it with `byeol session down ~/.broods/workspaces/<disk>`, which saves everything first.
+- Every agent and conversation runs as the user that started `broods machine`. They can read that user's files and each other's mounted workspaces, also with [partitioning](../workspaces.md#partitioning) and for end users with a user token.
 - No background jobs, snapshots, suspend or resume.
 - The dashboard lists a connected computer under Sandboxes, Instances. Its detail panel shows the connection state, whether it is a terminal session or a registered computer, the stages and agents it serves, host, size, what it serves, connect, last seen and disconnect times, and the commands to run on that computer. The size is the CPU count, memory and home disk the daemon reports when it connects; a daemon from an older CLI reports none, and the size shows `?` until you update and restart it. It has no image, trace or lifecycle controls.
 

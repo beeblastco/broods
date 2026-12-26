@@ -1,4 +1,7 @@
-import { LIVE_TERMINAL_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
+import {
+  LIVE_TERMINAL_SANDBOX_PROVIDERS,
+  RETIRED_DISK_FILES,
+} from "@broods/convex/model/sandboxProviders";
 import { isUnreachableError } from "../shared/errors.ts";
 import {
   roleDenial,
@@ -9,6 +12,7 @@ import {
   BudgetExhaustedError,
   planRefusalResponse,
 } from "../harness/plan-limits.ts";
+import { tellNotice, withOwed } from "../harness/sandbox/byeol-session.ts";
 import { cloudflareConnection } from "../harness/sandbox/cloudflare-executor.ts";
 import { signTerminalToken } from "../../../cloudflare-sandbox/src/terminal-token.ts";
 import { createSandboxExecutor } from "../harness/sandbox/index.ts";
@@ -17,11 +21,13 @@ import type { SandboxExecutor } from "../harness/sandbox/types.ts";
 import {
   deleteSandboxInstance,
   getSandboxExternalId,
+  getSandboxReservationRecord,
 } from "../harness/sandbox/instance-store.ts";
 import {
   MICROVM_SHELL_AUTH_HEADER,
   microvmShellConnection,
 } from "../harness/sandbox/microvm-executor.ts";
+import { keyNamespace } from "../harness/sandbox/utils.ts";
 import { workdirTerminalTarget } from "../harness/sandbox/workdir-executor.ts";
 import {
   queueMirrorRemove,
@@ -68,6 +74,7 @@ import {
 import { logDebug, logError, logWarn } from "../shared/log.ts";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { runWithObservabilityScope } from "../shared/otel.ts";
+import { retiredDiskKeys } from "../shared/sandbox-cleanup.ts";
 import { workspaceSandboxLimits } from "../shared/sandbox.ts";
 import { getStorage } from "../shared/storage.ts";
 import {
@@ -79,6 +86,7 @@ import {
   sandboxScope,
   type SandboxScope,
 } from "@broods/convex/model/sandboxRules";
+import { byeolDisk } from "@broods/convex/model/byeol";
 import {
   CLIENT_ERROR_STATUS,
   ClientError,
@@ -92,6 +100,7 @@ import {
 } from "../shared/terminal-ticket.ts";
 import {
   deleteAccountRuntimeData,
+  revokeAccountWorkspaceTokens,
   deleteAccountAttachments,
   deleteAccountSkills,
   deleteAccountBundles,
@@ -415,6 +424,18 @@ async function auditedSandboxCall<T>(
   }
 }
 
+// In a mount whose file server is down a command hangs, so it is refused first, as an agent's is.
+async function assertFileServerAnswers({
+  provider,
+  reservationKey,
+}: SandboxLifecycleContext): Promise<void> {
+  const reserved = await getSandboxReservationRecord(provider, reservationKey);
+  if (reserved?.mountRoot === undefined && reserved?.mountSub === undefined)
+    return;
+  const disk = await byeolDisk(keyNamespace(reservationKey));
+  await disk.summary();
+}
+
 async function execSandbox(
   context: SandboxLifecycleContext,
 ): Promise<Response> {
@@ -443,14 +464,16 @@ async function execSandbox(
     context.config.outputLimitBytes ?? limits.defaultOutputLimitBytes,
     limits.maxOutputLimitBytes,
   );
-  const result = await auditedSandboxCall(context, () =>
-    context.executor.run({
+  const result = await auditedSandboxCall(context, async () => {
+    await assertFileServerAnswers(context);
+
+    return await context.executor.run({
       code: code,
       reservationKey: context.reservationKey,
       timeoutSeconds: timeoutSeconds,
       outputLimitBytes: outputLimitBytes,
-    }),
-  );
+    });
+  });
   await queueMirrorStatus(context, "running");
   await context.audit(result.ok ? "ok" : "error", {
     status: "running",
@@ -459,12 +482,16 @@ async function execSandbox(
     truncated: result.truncated === true,
   });
 
+  const late = result.timedOut
+    ? `${/[^\n]$/.test(result.stderr) ? "\n" : ""}[timed out after ${timeoutSeconds}s]\n`
+    : "";
+
   return jsonResponse(200, {
     ok: result.ok,
     runtime: result.runtime,
     exitCode: result.exitCode,
     stdout: result.stdout,
-    stderr: result.stderr,
+    stderr: `${tellNotice(withOwed(keyNamespace(context.reservationKey), result))}${result.stderr}${late}`,
     durationMs: result.durationMs,
     truncated: result.truncated === true,
     provider: result.provider,
@@ -700,6 +727,11 @@ async function terminateSandbox(
   if (!context.executor.release) {
     return unsupportedSandboxAction(context, "terminate");
   }
+  if ((await retiredDiskKeys(context.accountId, [context])).length > 0) {
+    await context.audit("error", { errorMessage: RETIRED_DISK_FILES });
+
+    return errorResponse(409, RETIRED_DISK_FILES);
+  }
   await auditedSandboxCall(context, async () => {
     await context.executor.release?.(context.ref);
   });
@@ -758,6 +790,11 @@ async function deleteAccountResponse(
       code: "account_not_found",
     });
   }
+  // Byeol refuses tokens issued before the cut, so one minted this second is cut too.
+  await revokeAccountWorkspaceTokens(
+    account.accountId,
+    Math.floor(Date.now() / 1000) + 1,
+  );
 
   // Cron rows and their schedules go with the Convex account cascade.
   const [

@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Sandbox.Model
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign5/sandbox5b.tsv`.
@@ -662,11 +663,8 @@ private def factoryById (call : Json) : Prog Json := do
   Prog.effect "parseOr" [Json.mkObj [("$opaque", toJson "ZodMiniCustom")], found]
 
 /-- `sandboxHoldsWorkspace`. -/
-private def sandboxHoldsWorkspace (call : Json) : Prog Json := do
-  let sandbox := Twin.callArg call 1
-  if str (Twin.callArg call 0) == "disk" then
-    return toJson (str (field sandbox "provider") == "worker" && jsTrue (field sandbox "persistent"))
-  Prog.effect "supportsS3WorkspaceMount" [field sandbox "provider", field sandbox "options"]
+private def sandboxHoldsWorkspace (call : Json) : Prog Json :=
+  pure (toJson (Spec.Sandbox.holdsWorkspace (str (field (Twin.callArg call 0) "provider"))))
 
 private def toolsSource (name : String) : String :=
   s!"apps/core/src/harness/tools/{name}"

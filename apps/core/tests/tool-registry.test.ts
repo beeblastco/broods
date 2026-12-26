@@ -469,6 +469,59 @@ describe("createTools", () => {
     }
   });
 
+  it("adds workspace_checkpoint, offering only the workspaces that set checkpoints.tool", async () => {
+    const { createTools } = await import("../src/harness/tools/index.ts");
+
+    const base = sandboxContext(
+      [
+        { name: "notes", workspaceId: "ws_a", namespace: "fs-a" },
+        { name: "scratch", workspaceId: "ws_b", namespace: "fs-b" },
+      ],
+      "bypass",
+    );
+    const context: Omit<ToolContext, "config"> = {
+      ...base,
+      workspaces: (base.workspaces ?? []).map((workspace): ResolvedWorkspace =>
+        workspace.name === "notes"
+          ? {
+              ...workspace,
+              config: {
+                storage: { provider: "s3" },
+                checkpoints: { tool: true },
+              },
+            }
+          : workspace,
+      ),
+    };
+    const tools = await createTools(context, {});
+    const plain = await createTools(base, {});
+    // Attached read-only: nothing the run may write, so nothing to checkpoint.
+    const readOnly = await createTools(
+      {
+        ...context,
+        workspaces: (context.workspaces ?? []).map((workspace) =>
+          workspace.name === "notes"
+            ? { ...workspace, sandbox: undefined }
+            : workspace,
+        ),
+      },
+      {},
+    );
+    const schema = JSON.stringify(
+      (tools.workspace_checkpoint as { inputSchema: { jsonSchema: unknown } })
+        .inputSchema.jsonSchema,
+    );
+
+    expect(Object.keys(tools)).toContain("workspace_checkpoint");
+    expect(Object.keys(plain)).not.toContain("workspace_checkpoint");
+    expect(Object.keys(readOnly)).toContain("write");
+    expect(Object.keys(readOnly)).not.toContain("workspace_checkpoint");
+    expect(schema).not.toContain("scratch");
+    await expect(
+      approvalStatus("workspace_checkpoint", {}, context),
+    ).resolves.toBeUndefined();
+  });
+
   it("drops memory_save and memory_delete when the workspace harness memory opts out", async () => {
     const { createTools } = await import("../src/harness/tools/index.ts");
 

@@ -6,7 +6,6 @@ export const box = defineSandbox({
   name: "provider-tools-box",
   provider: "sandbox",
   permissionMode: "bypass",
-  options: { mountAwsS3Buckets: true },
 });
 
 export const repo = defineWorkspace({

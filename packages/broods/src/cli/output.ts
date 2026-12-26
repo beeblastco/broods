@@ -315,7 +315,10 @@ export function traceRequests(): void {
       const url = new URL(input instanceof Request ? input.url : input);
       const method =
         init?.method ?? (input instanceof Request ? input.method : "GET");
-      const path = url.pathname.replace(/^(\/v1\/downloads\/).+/, "$1…");
+      const path = url.pathname.replace(
+        /^(\/v1\/(?:downloads|uploads)\/).+/,
+        "$1…",
+      );
       const started = performance.now();
       const line = (outcome: string): boolean =>
         process.stderr.write(

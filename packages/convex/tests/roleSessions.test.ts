@@ -519,6 +519,12 @@ describe("stage-pinned role sessions", () => {
   test("a role cannot point a workspace's R2 storage at env vars it cannot read", async () => {
     const t = roleTest();
     const seeded = await seed(t);
+    const storage = {
+      provider: "s3" as const,
+      bucket: "files",
+      prefix: "dev",
+      endpoint: `https://${"a".repeat(32)}.r2.cloudflarestorage.com`,
+    };
     const workspaceId = await t.run(
       async (ctx) =>
         await ctx.db.insert("workspaceConfigs", {
@@ -526,7 +532,16 @@ describe("stage-pinned role sessions", () => {
           projectId: seeded.projectId,
           stageId: seeded.stageId,
           name: "dev-files",
-          config: { storage: { provider: "s3" as const } },
+          config: {
+            storage: {
+              ...storage,
+              auth: {
+                type: "r2" as const,
+                accessKeyId: "${DEV_R2_KEY}",
+                secretAccessKey: "${DEV_R2_SECRET}",
+              },
+            },
+          },
           createdAt: Date.now(),
           updatedAt: Date.now(),
         }),
@@ -550,10 +565,7 @@ describe("stage-pinned role sessions", () => {
     const r2 = (key: string, secret: string): unknown => ({
       config: {
         storage: {
-          provider: "s3",
-          bucket: "files",
-          prefix: "dev",
-          endpoint: `https://${"a".repeat(32)}.r2.cloudflarestorage.com`,
+          ...storage,
           auth: { type: "r2", accessKeyId: key, secretAccessKey: secret },
         },
       },
@@ -572,7 +584,9 @@ describe("stage-pinned role sessions", () => {
     expect(stolen.status).toBe(400);
     expect(await stolen.text()).toContain("PROD_R2_KEY, PROD_R2_SECRET");
     const row = await t.run(async (ctx) => await ctx.db.get(workspaceId));
-    expect(row?.config?.storage.bucket).toBeUndefined();
+    expect(row?.config?.storage.auth).toMatchObject({
+      accessKeyId: "${DEV_R2_KEY}",
+    });
     expect((await patch(r2("${DEV_R2_KEY}", "${DEV_R2_SECRET}"))).status).toBe(
       200,
     );

@@ -29,6 +29,9 @@ permissions: {}
 env:
   # The isolate runner's native addon, pinned like apps/core/Dockerfile.
   ISOLATED_VM_VERSION: 7.0.0
+  # The Byeol release local:up serves workspaces with: bump both together.
+  BYEOL_VERSION: PLACEHOLDER-no-byeol-release-yet
+  BYEOL_SHA256: PLACEHOLDER-no-byeol-release-yet
 
 jobs:
   validate:
@@ -251,6 +254,19 @@ jobs:
 
       - name: Install dependencies
         uses: ./.github/actions/bun-install
+
+      - name: Install the pinned Byeol release and FUSE
+        # local:up serves workspaces with Byeol and refuses to start without it. The pin is in
+        # this workflow's env; Byeol has no release yet, so the placeholders fail here on purpose.
+        run: |
+          case "$BYEOL_VERSION $BYEOL_SHA256" in
+            *PLACEHOLDER*) echo "::error::BYEOL_VERSION and BYEOL_SHA256 are placeholders: pin a release from https://github.com/beeblastco/byeol/releases"; exit 1 ;;
+          esac
+          sudo apt-get update -q && sudo apt-get install -y -q fuse3
+          curl -fsSL -o "$RUNNER_TEMP/byeol" "https://github.com/beeblastco/byeol/releases/download/$BYEOL_VERSION/byeol-x86_64-unknown-linux-gnu"
+          echo "$BYEOL_SHA256  $RUNNER_TEMP/byeol" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/byeol"
+          echo "BYEOL_BIN=$RUNNER_TEMP/byeol" >> "$GITHUB_ENV"
 
       - name: Start the local stack
         run: bun run local:up

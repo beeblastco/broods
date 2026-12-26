@@ -3,6 +3,11 @@ import {
   SANDBOX_PROVIDERS,
   STATELESS_SANDBOX_PROVIDERS,
 } from "@broods/convex/model/sandboxRules";
+import {
+  isKeyOfNamespace,
+  isRetiredDisk,
+} from "@broods/convex/model/workspaceRules";
+import { revokeSandboxTokens } from "../harness/sandbox/byeol-mount.ts";
 import { providerExecutor } from "../harness/sandbox/index.ts";
 import {
   claimSandboxInstance,
@@ -12,9 +17,16 @@ import {
 } from "../harness/sandbox/instance-store.ts";
 import { queueMirrorRemove } from "../harness/sandbox/mirror-writes.ts";
 import type {
+  ReservedMounts,
   ReservedSandbox,
+  SandboxReleaseRequest,
   SandboxReleaseTarget,
 } from "../harness/sandbox/types.ts";
+import {
+  keyNamespace,
+  WorkspaceUnsavedError,
+} from "../harness/sandbox/utils.ts";
+import { runtime } from "./convex/runtime.ts";
 import { toErrorMessage } from "./errors.ts";
 import type {
   SandboxConfig,
@@ -23,7 +35,7 @@ import type {
 } from "./domain/sandbox-config.ts";
 import { logWarn } from "./log.ts";
 import { getStorage } from "./storage.ts";
-import { runsOnOwnCredentials } from "./workspaces.ts";
+import { runsOnOwnCredentials, workspaceNamespace } from "./workspaces.ts";
 
 const RELEASABLE_PROVIDERS: readonly SandboxProvider[] =
   SANDBOX_PROVIDERS.filter(
@@ -32,9 +44,41 @@ const RELEASABLE_PROVIDERS: readonly SandboxProvider[] =
 // Convex's floor, under the sweep interval: the next sweep retries a failed teardown.
 const TEARDOWN_RETRY_SECONDS = 60;
 
+interface ReservationPage {
+  page: ReservedSandbox[];
+  cursor: string | null;
+  isDone: boolean;
+}
+
 interface ReleaseOutcome {
   externalId: string;
+  /** For the row that keeps a machine which was not released. */
+  mounts: ReservedMounts;
   released: boolean;
+}
+
+/** The key of every machine reserved for the account, or for one workspace namespace of it. */
+export async function accountReservationKeys(
+  accountId: string,
+  namespace?: string,
+): Promise<string[]> {
+  if (namespace)
+    return await runtime.query("listFolderReservationKeys", {
+      accountId: accountId,
+      namespace: namespace,
+    });
+  const keys = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const page: ReservationPage = await runtime.query(
+      "listAccountSandboxReservations",
+      { accountId: accountId, cursor: cursor },
+    );
+    for (const { reservationKey } of page.page) keys.add(reservationKey);
+    cursor = page.isDone ? null : page.cursor;
+  } while (cursor !== null);
+
+  return [...keys];
 }
 
 // Takes the row first, a CAS on the listed id and deadline: a run that reconnected since then
@@ -48,11 +92,13 @@ export async function releaseExpiredSandboxes(
     return [];
   }
   const configs = await sandboxConfigs(accountId);
+  const diskKeys = await retiredDiskKeys(accountId, reservations);
 
   const released: ReservedSandbox[] = [];
   const removals: Promise<void>[] = [];
   for (const reservation of reservations) {
     const key = reservation.reservationKey;
+    if (diskKeys.includes(key)) continue;
     const taken = await deleteSandboxInstance(
       reservation.provider,
       key,
@@ -74,15 +120,26 @@ export async function releaseExpiredSandboxes(
       reservation.provider,
       configs,
       key,
-      reservation.externalId,
+      {
+        expectedExternalId: reservation.externalId,
+        mountRoot: reservation.mountRoot,
+        mountSub: reservation.mountSub,
+        unsavedSince: reservation.unsavedSince,
+      },
     );
     if (!outcome?.released) {
+      const mounts = {
+        mountRoot: reservation.mountRoot,
+        mountSub: reservation.mountSub,
+        unsavedSince: outcome?.mounts.unsavedSince,
+      };
       const handedBack = await claimSandboxInstance(
         reservation.provider,
         key,
         reservation.externalId,
         accountId,
         reservation.ttlSeconds,
+        mounts,
       ).catch(() => false);
       if (!handedBack) {
         await keepForSweep(
@@ -90,6 +147,7 @@ export async function releaseExpiredSandboxes(
           reservation.provider,
           key,
           reservation.externalId,
+          mounts,
         );
       }
       continue;
@@ -102,6 +160,23 @@ export async function releaseExpiredSandboxes(
   return released;
 }
 
+/** The keys of the reservations that hold a live, retired `disk` workspace's only files. */
+export async function retiredDiskKeys(
+  accountId: string,
+  reservations: Pick<ReservedSandbox, "provider" | "reservationKey">[],
+): Promise<string[]> {
+  if (!reservations.some(({ provider }) => provider === "worker")) return [];
+  const workspaces = await getStorage().workspaceConfigs.list(accountId);
+  const namespaces = workspaces
+    .filter(({ config }) => isRetiredDisk(config))
+    .map(({ workspaceId }) => workspaceNamespace(accountId, workspaceId));
+
+  return reservations
+    .map(({ reservationKey }) => reservationKey)
+    .filter((key) => namespaces.some((own) => isKeyOfNamespace(key, own)));
+}
+
+// For keys whose workspace files are deleted next, so what their mounts hold is not saved first.
 export async function releaseReservedSandboxes(
   accountId: string,
   namespaces: string[],
@@ -122,6 +197,7 @@ export async function releaseReservedSandboxes(
         provider,
         configs,
         namespace,
+        { discard: true },
       );
       // Unknown machine: its reservation stays for the expiry sweep.
       if (outcome === null) {
@@ -137,7 +213,13 @@ export async function releaseReservedSandboxes(
         accountId,
       ).catch(() => false);
       if (dropped && outcome && !outcome.released) {
-        await keepForSweep(accountId, provider, namespace, outcome.externalId);
+        await keepForSweep(
+          accountId,
+          provider,
+          namespace,
+          outcome.externalId,
+          outcome.mounts,
+        );
       }
     }
     released += machines.length;
@@ -153,12 +235,14 @@ export async function releaseReservedSandboxes(
   return released;
 }
 
-// Reserves the machine under a key no run uses, so only the sweeper reaches it again.
+// Reserves the machine under a key no run uses, so only the sweeper reaches it again. That key
+// names no workspace, so its mount tokens are revoked here, unless its writes still wait for them.
 async function keepForSweep(
   accountId: string,
   provider: SandboxProvider,
   key: string,
   externalId: string,
+  mounts: ReservedMounts,
 ): Promise<void> {
   try {
     // A hand-back that threw may still have landed, and then a run can reconnect to the machine.
@@ -169,7 +253,13 @@ async function keepForSweep(
       externalId,
       accountId,
       TEARDOWN_RETRY_SECONDS,
+      mounts,
     );
+    if (!mounts.unsavedSince)
+      await revokeSandboxTokens(
+        keyNamespace(key),
+        mounts.mountSub ?? externalId,
+      );
   } catch (error) {
     logWarn("Unreleased sandbox left without a reservation", {
       provider: provider,
@@ -221,13 +311,14 @@ async function releaseOnProvider(
   provider: SandboxProvider,
   records: SandboxConfigRecord[],
   namespace: string,
-  expectedExternalId?: string,
+  request: Pick<SandboxReleaseRequest, "discard" | "expectedExternalId"> &
+    ReservedMounts,
 ): Promise<ReleaseOutcome | undefined | null> {
   const target = await getSandboxReleaseTarget(
     accountId,
     provider,
     namespace,
-    expectedExternalId,
+    request.expectedExternalId,
   ).catch((error: unknown): null => {
     logWarn("Reserved sandbox lookup failed", {
       provider: provider,
@@ -241,17 +332,35 @@ async function releaseOnProvider(
   if (!target.externalId) {
     return undefined;
   }
+  const mounts: ReservedMounts = {
+    mountRoot: request.mountRoot ?? target.mountRoot,
+    mountSub: request.mountSub ?? target.mountSub,
+  };
   for (const config of releaseCandidates(provider, records, target.instance)) {
     try {
       const executor = providerExecutor(config);
       if (!executor.release) continue;
       await executor.release({
-        namespace: namespace,
+        ...request,
+        ...mounts,
+        accountId: accountId,
+        reservationKey: namespace,
         expectedExternalId: target.externalId,
       });
 
-      return { externalId: target.externalId, released: true };
+      return {
+        externalId: target.externalId,
+        mounts: mounts,
+        released: true,
+      };
     } catch (error) {
+      if (error instanceof WorkspaceUnsavedError) {
+        return {
+          externalId: target.externalId,
+          mounts: { ...mounts, unsavedSince: error.since },
+          released: false,
+        };
+      }
       logWarn("Reserved sandbox release failed", {
         provider: provider,
         namespace: namespace,
@@ -260,7 +369,7 @@ async function releaseOnProvider(
     }
   }
 
-  return { externalId: target.externalId, released: false };
+  return { externalId: target.externalId, mounts: mounts, released: false };
 }
 
 async function sandboxConfigs(

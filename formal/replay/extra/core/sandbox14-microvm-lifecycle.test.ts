@@ -1,3 +1,4 @@
+import { sessionStdout } from "../../../../apps/core/tests/helpers/byeol.ts";
 import {
   afterAll,
   afterEach,
@@ -103,15 +104,20 @@ beforeAll((): void => {
   process.env.MICROVM_IMAGE_IDENTIFIER = IMAGE;
   process.env.FILESYSTEM_BUCKET_NAME = "staging-bucket";
   globalThis.fetch = Object.assign(
-    async (): Promise<Response> =>
+    async (
+      _url: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> =>
       new Response(
         JSON.stringify({
           ok: captureExit === 0,
           runtime: "bash",
-          exit_code: captureExit,
+          exit_code: sessionStdout(JSON.stringify(init?.body))
+            ? 0
+            : captureExit,
           timed_out: false,
           duration_ms: 5,
-          stdout: "",
+          stdout: sessionStdout(JSON.stringify(init?.body)),
           stderr: "capture failed",
           truncated: false,
         }),
@@ -146,6 +152,9 @@ afterEach((): void => {
 
 function reserved(id: string | null): void {
   spyOn(instanceStore, "getSandboxExternalId").mockResolvedValue(id);
+  spyOn(instanceStore, "getSandboxReservationRecord").mockResolvedValue(
+    id === null ? null : { externalId: id, claimedAt: 0, expiresAt: 0 },
+  );
   spyOn(instanceStore, "deleteSandboxInstance").mockResolvedValue(true);
 }
 
@@ -188,7 +197,9 @@ describe("MicroVM reservation lifecycle", () => {
       state: "unknown",
       errorMessage: "boom",
     });
-    getOutcome = new Error("microvm does not exist");
+    getOutcome = Object.assign(new Error("microvm does not exist"), {
+      name: "ResourceNotFoundException",
+    });
     expect(
       await executor().getInstanceInfo({ reservationKey: "rk-14n" }),
     ).toBeNull();

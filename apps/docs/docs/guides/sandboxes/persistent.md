@@ -30,9 +30,11 @@ On `lambda`, a reserved MicroVM counts against your account's allocated memory q
 
 ## Which machine you get
 
-A persistent sandbox reserves one machine per workspace that mounts it. A persistent sandbox the agent uses without a workspace reserves one machine per agent and sandbox. Pointing the agent at a different sandbox record gives it that record's machine.
+A persistent sandbox reserves one machine per workspace that mounts it. That machine belongs to the one sandbox record: another persistent sandbox on the same workspace gets its own, with its own network, image and `onCreate`, and both see the same workspace files. A persistent sandbox the agent uses without a workspace reserves one machine per agent and sandbox. Pointing the agent at a different sandbox record gives it that record's machine.
 
-Set `options.reservationKey` to choose the reservation yourself. Two sandboxes with the same key share one machine, which is how several agents deliberately work on one box. Keys are scoped to your account, so the same string on another account names a different machine.
+Set `options.reservationKey` to put every agent that uses this sandbox without a workspace on one machine, which is how several agents deliberately work on one box. Agents that mount the same workspace through the same sandbox share its machine without a key. A key belongs to its sandbox record: the same string on another sandbox or another account names a different machine.
+
+A reserved machine keeps the network it was made with. After you tighten `network` on the record, terminate its instances so the next call makes new ones. `cloudflare` and `worker` apply the network on every call.
 
 Only the workspace mount outlives the reservation. When a reservation ends, local disk is gone.
 
@@ -45,8 +47,8 @@ flowchart LR
   N --> R1[run] --> X[destroy]
   N -.->|provider full| FB[fallbackProvider]
   P -->|yes| K{reservation}
-  K -->|a workspace mounts it| K1[one machine per workspace]
-  K -->|options.reservationKey| K3[one machine per key]
+  K -->|a workspace mounts it| K1[one machine per sandbox and workspace]
+  K -->|options.reservationKey| K3[one machine per sandbox and key]
   K -->|neither| K2[one machine per agent and sandbox]
   K1 --> RES[(reserved machine)]
   K3 --> RES
@@ -93,7 +95,9 @@ On the managed service, sandbox time counts from each use until `idleTimeoutSeco
 
 ## Setup commands
 
-`onCreate` runs once, when the machine is first reserved. `onResume` runs when it is acquired again. Both need `persistent: true`.
+`onCreate` runs once on each machine, when it is first reserved. `onResume` runs when it is acquired again. Both need `persistent: true`.
+
+A workspace outlives its machines. The next machine runs `onCreate` again with the files of the last one already there, so a command that writes into the workspace must work a second time: `git clone` into a folder that exists fails. A machine started from a snapshot that was taken on the same workspace is the exception: it carries the mark that the setup is done, so its own `onCreate` does not run.
 
 | Provider                       | When `onResume` runs                         |
 | ------------------------------ | -------------------------------------------- |
@@ -143,6 +147,9 @@ The dashboard gives you a live terminal on `sandbox` and `lambda` instances, und
 - Deleting a workspace, a sandbox config or the account from the dashboard or the API tries to terminate its reserved machines, then deletes it. Deleting a workspace this way also removes its files, unless it uses your own bucket.
 - A CLI sync (`broods deploy --prune`, or a resource removed under `broods dev`) tries to terminate the reserved machines first. A sandbox config is kept while a reservation is still live: the prune lists it in a warning, and a single delete answers `409`. Terminate the reservation from the dashboard and run it again. A workspace is deleted after the terminate attempt. The CLI path does not remove workspace files.
 - A reservation that has not been used for 7 days expires, and the machine is deleted at its provider.
+- A sandbox whose workspace writes cannot be saved is not deleted: terminating it, or deleting its config or workspace, answers `409` `workspace_unsaved`. Try again. After an hour it is deleted without those writes, and the audit log says so. Writes that are already lost, because the mount was cut off or killed, do not hold it: it is deleted and the audit log says so.
+- When a workspace was cut off from the file server while it held unsent writes, or its mount was killed, the next command mounts it again and starts its output with `About this workspace, from before this command:` and what may be lost. Check what the command before it wrote.
+- On `sandbox`, suspending saves every workspace first and fails when it cannot.
 - Terminate a reservation from the dashboard to free it immediately.
 
 See [Providers](providers.md) for per-provider details and [Sandbox internals](../../internals/sandboxes.md) for how reservations are tracked.

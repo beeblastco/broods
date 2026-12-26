@@ -5,11 +5,9 @@ import { MAX_SKILL_BUNDLE_BYTES } from "../../../packages/convex/model/skillLimi
 import { assertStep, type VerifyContext } from "../harness.ts";
 
 const MIB = 1024 * 1024;
-// The stack has no skills bucket, so a skill past validation fails at the S3 write with a 500.
-const BUCKET_WRITE =
-  "Sync manifest failed: 500 The server hit an unexpected error.";
 
 export async function largeSkillSync(context: VerifyContext): Promise<void> {
+  await skillLifecycle(context);
   let uploads = 0;
   let tamper = false;
   const client = new BroodsSyncClient({
@@ -47,23 +45,16 @@ export async function largeSkillSync(context: VerifyContext): Promise<void> {
       return String(error);
     }
   };
-  const env = context.convex(["env", "list"]).output;
-  assertStep(
-    "the stack has no skills bucket",
-    !env.includes("SKILLS_BUCKET_NAME"),
-    env,
-  );
-
   const six = await context.measure("sync a 6 MiB skill", () => sync(6 * MIB));
   assertStep(
-    "a 6 MiB skill reaches the skills bucket write through one upload",
-    six.includes(BUCKET_WRITE) && uploads === 1,
+    "a 6 MiB skill syncs through one upload",
+    six === "synced" && uploads === 1,
     `${six}; uploads ${uploads}`,
   );
   const ceiling = await sync(MAX_SKILL_BUNDLE_BYTES);
   assertStep(
-    "a 30 MiB skill, the server's limit, reaches the skills bucket write",
-    ceiling.includes(BUCKET_WRITE),
+    "a 30 MiB skill, the server's limit, syncs",
+    ceiling === "synced",
     ceiling,
   );
   const over = await sync(MAX_SKILL_BUNDLE_BYTES + 1);
@@ -78,6 +69,59 @@ export async function largeSkillSync(context: VerifyContext): Promise<void> {
     "uploaded bytes that do not match the manifest are refused",
     tampered.includes("does not match its sha256"),
     tampered,
+  );
+}
+
+// The skill routes a plain HTTP client and the SDK call, on the stack's own skills bucket.
+async function skillLifecycle(context: VerifyContext): Promise<void> {
+  const name = `hello-${context.runId}`;
+  const created = await fetch(`${context.edgeUrl}/v1/skills`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${context.accountSecret}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      source: "json",
+      name: name,
+      description: "Says hello.",
+      content: "Say hello.",
+    }),
+  });
+  const body = await created.text();
+  assertStep(
+    "POST /v1/skills creates a skill",
+    created.status === 201 && body.includes(`"name":"${name}"`),
+    `${created.status} ${body}`,
+  );
+  const listed = await context.account.listSkills();
+  const fetched = await context.account.getSkill(name);
+  assertStep(
+    "the SDK lists and reads the new skill with its SKILL.md",
+    listed.some((skill) => skill.name === name) &&
+      fetched?.files?.some((file) => file.path === "SKILL.md") === true,
+    JSON.stringify({ listed: listed, fetched: fetched }),
+  );
+  const markdown = `---\nname: ${name}\ndescription: Says hello twice.\n---\nSay hello twice.\n`;
+  const updated = await context.account.uploadSkill(name, {
+    source: "files",
+    files: [
+      {
+        path: "SKILL.md",
+        contentBase64: Buffer.from(markdown).toString("base64"),
+      },
+    ],
+  });
+  assertStep(
+    "PUT replaces the skill",
+    updated.description === "Says hello twice.",
+    JSON.stringify(updated),
+  );
+  const deleted = await context.account.deleteSkill(name);
+  assertStep(
+    "DELETE removes the skill",
+    deleted && (await context.account.getSkill(name)) === null,
+    String(deleted),
   );
 }
 

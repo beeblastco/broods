@@ -34,6 +34,8 @@ export interface SandboxExecRequest {
   timeout_ms: number;
   args?: string[];
   env: Record<string, string>;
+  /** MicroVM only: the newest `notice` a reader got; it and older ones do not come back. */
+  ack?: number;
 }
 
 /** HTTP 200 even when the code failed. */
@@ -50,9 +52,11 @@ export interface SandboxExecResponse {
   cpu_usec?: number;
   /** MicroVM only: vCPU-s and GB-s above the machine's baseline since boot. */
   burst?: { vcpu_seconds: number; gb_seconds: number };
+  /** MicroVM only: writes to the workspace lost before this command, until a request acks it. */
+  notice?: { id: number; text: string };
 }
 
 // Required, so a field added to the response fails the Worker's own `check`.
 export type SandboxExecAnswer = Required<
-  Omit<SandboxExecResponse, "burst" | "cpu_usec" | "runtime">
+  Omit<SandboxExecResponse, "burst" | "cpu_usec" | "notice" | "runtime">
 >;

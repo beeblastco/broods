@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { WORKSPACE_SANDBOX_HINT } from "@broods/convex/model/sandboxProviders";
 import { ingestChannelAttachments } from "../src/harness/session.ts";
 import { normalizeFilesystemNamespace } from "../src/shared/runtime-keys.ts";
 import {
@@ -195,15 +196,19 @@ describe("agentSandboxReservation", () => {
       options: { reservationKey: "team-shared" },
     };
     expect(agentSandboxReservation(pinned, "acct_1", "ag_1", "sb_1")).toBe(
-      pinnedSandboxReservationKey("acct_1", "team-shared"),
+      pinnedSandboxReservationKey("acct_1", "sb_1", "team-shared"),
+    );
+    // The same key on another sandbox config names another machine.
+    expect(agentSandboxReservation(pinned, "acct_1", "ag_1", "sb_2")).not.toBe(
+      pinnedSandboxReservationKey("acct_1", "sb_1", "team-shared"),
     );
     // Registry lookups are not account-checked: raw text could name another account's machine.
     expect(agentSandboxReservation(pinned, "acct_1", "ag_1", "sb_1")).not.toBe(
       "team-shared",
     );
-    expect(pinnedSandboxReservationKey("acct_1", "team-shared")).not.toBe(
-      pinnedSandboxReservationKey("acct_2", "team-shared"),
-    );
+    expect(
+      pinnedSandboxReservationKey("acct_1", "sb_1", "team-shared"),
+    ).not.toBe(pinnedSandboxReservationKey("acct_2", "sb_1", "team-shared"));
     expect(
       agentSandboxReservation(
         { ...persistent, options: { reservationKey: "ag_1:sb_1" } },
@@ -302,7 +307,7 @@ describe("resolveAgentRuntime", () => {
                 sandboxId: "sb_1",
                 name: "primary",
                 config: {
-                  provider: "lambda",
+                  provider: "sandbox",
                   permissionMode: "ask",
                   snapshot: "img_primary",
                 },
@@ -332,7 +337,7 @@ describe("resolveAgentRuntime", () => {
       {
         name: "primary",
         sandbox: expect.objectContaining({
-          provider: "lambda",
+          provider: "sandbox",
           permissionMode: "ask",
         }),
       },
@@ -345,7 +350,7 @@ describe("resolveAgentRuntime", () => {
         description: "notes ws",
         config: { storage: { provider: "s3" } },
         sandbox: {
-          provider: "lambda",
+          provider: "sandbox",
           permissionMode: "ask",
           snapshot: "img_primary",
           storage: { provider: "s3" },
@@ -353,7 +358,7 @@ describe("resolveAgentRuntime", () => {
             accountId: "acct_1",
             sandboxConfigId: "sb_1",
             name: "primary",
-            specs: { vcpu: 4, memoryMb: 8192, storageGb: 8 },
+            specs: { vcpu: 0.5, memoryMb: 1024, storageGb: 8 },
             snapshotId: "img_primary",
             permissionMode: "ask",
             idleTimeoutSeconds: 900,
@@ -508,9 +513,11 @@ describe("resolveAgentRuntime", () => {
       sandboxConfigs: {
         getById: async (_accountId: string, id: string) => {
           if (id === "sb_default")
-            return { config: { provider: "lambda", permissionMode: "ask" } };
+            return { config: { provider: "sandbox", permissionMode: "ask" } };
           if (id === "sb_bypass")
-            return { config: { provider: "lambda", permissionMode: "bypass" } };
+            return {
+              config: { provider: "sandbox", permissionMode: "bypass" },
+            };
 
           return null;
         },
@@ -544,7 +551,7 @@ describe("resolveAgentRuntime", () => {
       sandboxConfigs: {
         getById: async (_accountId: string, id: string) =>
           id === "sb_default"
-            ? { config: { provider: "lambda", permissionMode: "ask" } }
+            ? { config: { provider: "sandbox", permissionMode: "ask" } }
             : null,
       },
       workspaceConfigs: {
@@ -570,8 +577,6 @@ describe("resolveAgentRuntime", () => {
       permissionMode: "ask",
     });
     expect(resolved.workspaces[1]?.sandbox).toBeUndefined();
-    expect(resolved.workspaces[0]?.readMount).toBeUndefined();
-    expect(resolved.workspaces[1]?.readMount).toBeUndefined();
   });
 
   it("refuses a workspace whose effective sandbox cannot reach its storage", async () => {
@@ -581,7 +586,7 @@ describe("resolveAgentRuntime", () => {
           config:
             id === "sb_mac"
               ? { provider: "machine", permissionMode: "edit" }
-              : { provider: "lambda", network: { mode: "deny-all" } },
+              : { provider: "e2b" },
         }),
       },
       workspaceConfigs: {
@@ -593,25 +598,26 @@ describe("resolveAgentRuntime", () => {
       },
     } as never);
 
+    // A machine mounts any workspace, its own bucket's too; an e2b sandbox mounts none.
+    expect(
+      await resolveAgentRuntime(
+        {
+          sandboxes: ["sb_mac"],
+          workspaces: [{ name: "byo", workspaceId: "ws_byo" }],
+        },
+        { accountId: "acct_1" },
+      ),
+    ).toHaveProperty("workspaces");
     await expect(
       resolveAgentRuntime(
         {
-          sandboxes: ["sb_mac"],
+          sandboxes: ["sb_vm"],
           workspaces: [{ name: "notes", workspaceId: "ws_notes" }],
         },
         { accountId: "acct_1" },
       ),
-    ).rejects.toThrow('Workspace "notes" cannot run on a machine sandbox');
-    // A deny-all MicroVM only routes to the managed bucket.
-    const ownBucketRefusal = await resolveAgentRuntime(
-      {
-        sandboxes: ["sb_vm"],
-        workspaces: [{ name: "byo", workspaceId: "ws_byo" }],
-      },
-      { accountId: "acct_1" },
-    ).catch((cause: unknown) => cause);
-    expect(String(ownBucketRefusal)).toContain(
-      'Workspace "byo" uses its own bucket',
+    ).rejects.toThrow(
+      `Workspace "notes" cannot run on a e2b sandbox: ${WORKSPACE_SANDBOX_HINT}`,
     );
   });
 
@@ -620,7 +626,7 @@ describe("resolveAgentRuntime", () => {
       sandboxConfigs: {
         getById: async () => ({
           config: {
-            provider: "lambda",
+            provider: "sandbox",
             fallbackProvider: "cloudflare",
             permissionMode: "edit",
           },
@@ -642,14 +648,13 @@ describe("resolveAgentRuntime", () => {
     ).rejects.toThrow('Workspace "notes" cannot run on a cloudflare sandbox');
   });
 
-  // A fallback gets none of the primary's options, so `mountAwsS3Buckets` never reaches it.
-  it("refuses a daytona fallback and runs a vercel one", async () => {
+  it("refuses an e2b fallback and runs a vercel one", async () => {
     const runtimeFor = (fallbackProvider: string): Promise<unknown> => {
       setStorageForTests({
         sandboxConfigs: {
           getById: async () => ({
             config: {
-              provider: "lambda",
+              provider: "sandbox",
               fallbackProvider: fallbackProvider,
               permissionMode: "edit",
             },
@@ -669,8 +674,8 @@ describe("resolveAgentRuntime", () => {
       );
     };
 
-    await expect(runtimeFor("daytona")).rejects.toThrow(
-      'Workspace "notes" cannot run on a daytona sandbox',
+    await expect(runtimeFor("e2b")).rejects.toThrow(
+      'Workspace "notes" cannot run on a e2b sandbox',
     );
     expect(await runtimeFor("vercel")).toHaveProperty("workspaces");
   });
@@ -698,16 +703,10 @@ describe("resolveAgentRuntime", () => {
 
     expect(resolved.sandboxes).toEqual([]);
     expect(resolved.workspaces[0]?.sandbox).toBeUndefined();
-    expect(resolved.workspaces[0]?.readMount).toEqual({
-      provider: "lambda",
-      network: { mode: "deny-all" },
-    });
-    // Deny-all only reaches the managed bucket, so an own-bucket workspace reads S3 directly.
     expect(resolved.workspaces[1]?.sandbox).toBeUndefined();
-    expect(resolved.workspaces[1]?.readMount).toBeUndefined();
   });
 
-  it("reads a read-only workspace directly from S3 when the ref opts out with sandbox: null", async () => {
+  it("reads a read-only workspace through Byeol when the ref opts out with sandbox: null", async () => {
     setStorageForTests({
       sandboxConfigs: { getById: async () => null },
       workspaceConfigs: {
@@ -722,7 +721,6 @@ describe("resolveAgentRuntime", () => {
     );
 
     expect(resolved.workspaces[0]?.sandbox).toBeUndefined();
-    expect(resolved.workspaces[0]?.readMount).toBeUndefined();
   });
 
   it("backs an unsandboxed workspace with the first listed sandbox, unreserved", async () => {
@@ -731,7 +729,7 @@ describe("resolveAgentRuntime", () => {
         getById: async (_accountId: string, id: string) => ({
           sandboxId: id,
           name: id,
-          config: { provider: "lambda", persistent: true },
+          config: { provider: "sandbox", persistent: true },
         }),
       },
       workspaceConfigs: {
@@ -763,7 +761,7 @@ describe("resolveAgentRuntime", () => {
           sandboxId: id,
           name: "primary",
           config: {
-            provider: "lambda",
+            provider: "sandbox",
             persistent: true,
             ...(id === "sb_pinned"
               ? { options: { reservationKey: "team" } }
@@ -804,7 +802,9 @@ describe("resolveAgentRuntime", () => {
       agentSandboxReservationKey("acct_1", "ag_1", "sb_1"),
     );
     expect(keyOf(bob)).not.toBe(keyOf(alice));
-    expect(keyOf(pinned)).toBe(pinnedSandboxReservationKey("acct_1", "team"));
+    expect(keyOf(pinned)).toBe(
+      pinnedSandboxReservationKey("acct_1", "sb_pinned", "team"),
+    );
   });
 
   it("resolves sandboxes by record name and reserves each on its own key", async () => {
@@ -893,7 +893,7 @@ describe("resolveAgentRuntime", () => {
     );
     // A pinned key names the machine on purpose; the registry only sees it account-scoped.
     expect(pinned.sandboxes[0]?.sandbox.options?.reservationKey).toBe(
-      pinnedSandboxReservationKey("acct_1", "team-shared"),
+      pinnedSandboxReservationKey("acct_1", "sb_pinned", "team-shared"),
     );
 
     const ephemeral = await resolveAgentRuntime(

@@ -29,7 +29,11 @@ import { SkillFilesTab } from "@/app/components/side-panel/SkillFilesTab";
 import { McpDetailsTab } from "@/app/components/side-panel/McpDetailsTab";
 import { PoliciesTab } from "@/app/components/side-panel/PoliciesTab";
 import { McpTab } from "@/app/components/side-panel/McpTab";
-import { WorkspaceFilesTab } from "@/app/components/side-panel/WorkspaceFilesTab";
+import {
+  WorkspaceFilesTab,
+  type OpenFileRequest,
+} from "@/app/components/side-panel/WorkspaceFilesTab";
+import { WorkspaceHistoryTab } from "@/app/components/side-panel/WorkspaceHistoryTab";
 import { Button } from "@/app/components/ui/button";
 import { Separator } from "@/app/components/ui/separator";
 import {
@@ -61,6 +65,7 @@ import {
   mcpMemberStatus,
   nodeStatus,
   sandboxMemberStatus,
+  workspaceMemberStatus,
   type StatusLabel,
 } from "@/app/lib/memberStatus";
 import { includesSkillRef } from "@/app/lib/skillRefs";
@@ -239,6 +244,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const deploymentApiKey =
     generatedKey?.opening === opening ? generatedKey.key : undefined;
   const [activeTab, setActiveTab] = useState("details");
+  const [fileToOpen, setFileToOpen] = useState<OpenFileRequest>();
 
   // nameSource is never undefined, so the first render syncs the name too.
   const nameSource = isAgent ? (agentConfig ?? null) : (nodeData ?? null);
@@ -289,6 +295,10 @@ export const NodeSidePanel = memo(function NodeSidePanel({
       );
     }
 
+    if (nodeType === "workspace") {
+      live = workspaceMemberStatus(undefined, nodeData?.config) ?? undefined;
+    }
+
     return nodeStatus({
       agentReadiness: readiness,
       connectedToAgent: isConnectedToAgent,
@@ -301,6 +311,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     isSkill,
     connectedAgentConfig,
     nodeType,
+    nodeData?.config,
     nodeData?.label,
   ]);
 
@@ -569,6 +580,9 @@ export const NodeSidePanel = memo(function NodeSidePanel({
       ...(isWorkspace || hasSkillFiles
         ? [{ label: "Files", value: "files" }]
         : []),
+      ...(isWorkspace && resourceId
+        ? [{ label: "History", value: "history" }]
+        : []),
       ...(isMcp ? [{ label: "Server", value: "server" }] : []),
       ...(isAgent || isWorkspace || isSandbox || isSkill
         ? [{ label: "Config", value: "config" }]
@@ -578,7 +592,16 @@ export const NodeSidePanel = memo(function NodeSidePanel({
       ...(isAgent ? [{ label: "Test", value: "test", warms: true }] : []),
       ...(canWrite ? [{ label: "Settings", value: "settings" }] : []),
     ];
-  }, [canWrite, isAgent, isMcp, isSandbox, isSkill, isWorkspace, nodeData]);
+  }, [
+    canWrite,
+    isAgent,
+    isMcp,
+    isSandbox,
+    isSkill,
+    isWorkspace,
+    nodeData,
+    resourceId,
+  ]);
 
   useShortcut("panel.toggle", onClose);
   useShortcut("panel.tab", (event) => {
@@ -669,7 +692,10 @@ export const NodeSidePanel = memo(function NodeSidePanel({
       {nodeData && (
         <Tabs
           value={activeTab}
-          onValueChange={setActiveTab}
+          onValueChange={(value: string) => {
+            setActiveTab(value);
+            setFileToOpen(undefined);
+          }}
           className="flex flex-1 flex-col overflow-hidden"
         >
           {/* Scrolls when the tabs overflow; pb-0.5 keeps the line underline inside it. */}
@@ -804,6 +830,28 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 projectId={projectId}
                 nodeId={node.id}
                 workspaceId={resourceId}
+                openRequest={fileToOpen}
+              />
+            </TabsContent>
+          )}
+
+          {isWorkspace && resourceId && (
+            <TabsContent
+              value="history"
+              className="flex flex-col overflow-hidden"
+            >
+              <WorkspaceHistoryTab
+                key={resourceId}
+                projectId={projectId}
+                workspaceId={resourceId}
+                ownBucket={
+                  typeof parseOr(configObject, nodeData.config?.storage, {})
+                    .bucket === "string"
+                }
+                onOpenFile={(path): void => {
+                  setFileToOpen({ path: path });
+                  setActiveTab("files");
+                }}
               />
             </TabsContent>
           )}

@@ -109,6 +109,11 @@ const accountScopedReads: ReadonlyArray<
         q.eq("accountId", accountId),
       )
       .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("machineMounts")
+      .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
   // The image stays locked after its row goes, so it never boots for another account.
   async (ctx, accountId) => {
     const rows = await ctx.db
@@ -140,6 +145,13 @@ const accountScopedReads: ReadonlyArray<
     ctx.db
       .query("auditSinks")
       .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
+      .query("workspaceMountTokens")
+      .withIndex("by_accountId_and_workspaceId", (q) =>
+        q.eq("accountId", accountId),
+      )
       .take(ACCOUNT_DELETE_BATCH_SIZE),
   (ctx, accountId) =>
     ctx.db
