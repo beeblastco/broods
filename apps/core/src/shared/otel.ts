@@ -1,4 +1,4 @@
-import { OpenTelemetry } from "@ai-sdk/otel";
+import { OpenTelemetry, type EnrichSpan } from "@ai-sdk/otel";
 import { PostHogSpanProcessor } from "@posthog/ai/otel";
 import {
   trace,
@@ -30,6 +30,7 @@ import { optionalEnv } from "./env.ts";
 
 // The only span attributes PostHog gets, never what anyone wrote; new SDK keys wait to be listed.
 const POSTHOG_SPAN_ATTRIBUTES = new Set([
+  "$ai_cache_reporting_exclusive",
   "$ai_session_id",
   "$ai_trace_name",
   "ai.model.id",
@@ -310,30 +311,38 @@ export function initOtel(): void {
     registerTelemetry(
       new OpenTelemetry({
         tracer: aiTracer,
-        enrichSpan: ({ runtimeContext }) => {
-          const context = getObservabilityContext();
-
-          return {
-            environment:
-              typeof runtimeContext?.properties === "object" &&
-              runtimeContext.properties !== null &&
-              "environment" in runtimeContext.properties &&
-              typeof runtimeContext.properties.environment === "string"
-                ? runtimeContext.properties.environment
-                : undefined,
-            $ai_session_id: context
-              ? analyticsSessionTag(context.conversationKey)
-              : undefined,
-            $ai_trace_name:
-              typeof runtimeContext?.traceName === "string"
-                ? runtimeContext.traceName
-                : undefined,
-          };
-        },
+        enrichSpan: enrichAnalyticsSpan,
       }),
     );
   } catch {}
 }
+
+// AI SDK input tokens include cache reads and writes; PostHog assumes exclusive for Anthropic.
+export const enrichAnalyticsSpan: EnrichSpan = ({
+  spanType,
+  runtimeContext,
+}) => {
+  const context = getObservabilityContext();
+
+  return {
+    environment:
+      typeof runtimeContext?.properties === "object" &&
+      runtimeContext.properties !== null &&
+      "environment" in runtimeContext.properties &&
+      typeof runtimeContext.properties.environment === "string"
+        ? runtimeContext.properties.environment
+        : undefined,
+    $ai_session_id: context
+      ? analyticsSessionTag(context.conversationKey)
+      : undefined,
+    $ai_trace_name:
+      typeof runtimeContext?.traceName === "string"
+        ? runtimeContext.traceName
+        : undefined,
+    $ai_cache_reporting_exclusive:
+      spanType === "languageModel" ? false : undefined,
+  };
+};
 
 // Keyed, so a guessed key such as a phone number cannot be matched without the secret.
 export function analyticsSessionTag(
