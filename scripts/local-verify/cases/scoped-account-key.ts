@@ -38,7 +38,6 @@ export async function scopedAccountKey(context: VerifyContext): Promise<void> {
   );
   try {
     asAdmin("org/orgs:setActive", { orgId: orgId });
-    // It prints an audit log line after its result, so nothing is parsed.
     context.convex([
       "run",
       "--identity",

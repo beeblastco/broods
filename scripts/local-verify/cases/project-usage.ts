@@ -83,7 +83,6 @@ export async function projectUsage(context: VerifyContext): Promise<void> {
       cliOrg._id === orgId,
       cli.stdout,
     );
-    // It prints an audit log line after its result, so the account is read back.
     context.convex([
       "run",
       "--identity",

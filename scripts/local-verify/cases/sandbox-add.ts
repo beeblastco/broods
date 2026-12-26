@@ -44,7 +44,6 @@ export async function sandboxAdd(context: VerifyContext): Promise<void> {
   const cwd = mkdtempSync(join(tmpdir(), "broods-sandbox-add-"));
   try {
     asAdmin("org/orgs:setActive", { orgId: orgId });
-    // It prints an audit log line after its result, so nothing is parsed.
     context.convex(adminRun("org/lifecycle:provision", { orgId: orgId }));
     const project = `sandbox-add-${context.runId}`;
     asAdmin("project:create", { name: project });
