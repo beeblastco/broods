@@ -12,13 +12,13 @@ flowchart LR
   H -->|"yes"| GW["gateway"]
   H -->|"no"| S{"socket path<br/>agents/:id/ws, observability/ws,<br/>sandboxes/terminal/ws, machines/ws"}
   S -->|"yes, upgrade limit"| GW
-  S -->|"no"| D{"GET /v1/downloads/:token"}
+  S -->|"no"| D{"GET or HEAD<br/>/v1/downloads/:token"}
   D -->|"yes"| CVX["Convex config plane"]
   D -->|"no"| C{"config rule,<br/>path and method"}
   C -->|"yes"| CVX
-  C -->|"no"| W{"/v1/webhooks/* or<br/>GET /v1/media/*"}
+  C -->|"no"| W{"/v1/webhooks/*,<br/>GET or HEAD /v1/media/*, or<br/>GET /v1/mcp-connections/callback"}
   W -->|"yes, no per-address limit"| Core["core"]
-  W -->|"no"| V{"/v1 or /v1/*"}
+  W -->|"no"| V{"/v1, /v1/*, /mcp or<br/>/.well-known/oauth-protected-resource"}
   V -->|"yes"| Core
   V -->|"no"| X["404"]
 ```
