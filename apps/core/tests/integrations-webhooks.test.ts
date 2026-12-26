@@ -172,11 +172,7 @@ describe("account webhook ingress", () => {
   });
 
   it("returns 401 when account channel authentication fails", async () => {
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => TEST_AGENT,
-      agentLister: async () => [TEST_AGENT],
-    });
+    const routeIncomingEvent = routerFor(TEST_AGENT);
 
     const response = await routeIncomingEvent(
       createTelegramEvent(undefined, {
@@ -212,11 +208,7 @@ describe("account webhook ingress", () => {
       },
       cacheAgentLists: true,
     });
-    const handlers = createHandlers({
-      handleChannelRequest: async (event) => {
-        handled.push(event);
-      },
-    });
+    const handlers = collectingHandlers(handled);
     const unsignedEvent = (): ReturnType<typeof createTelegramEvent> =>
       createTelegramEvent(undefined, {
         "x-telegram-bot-api-secret-token": "wrong",
@@ -321,11 +313,7 @@ describe("account webhook ingress", () => {
   });
 
   it("returns 401 when Zalo webhook authentication is missing or wrong", async () => {
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => ZALO_AGENT,
-      agentLister: async () => [ZALO_AGENT],
-    });
+    const routeIncomingEvent = routerFor(ZALO_AGENT);
 
     const missing = await routeIncomingEvent(
       createZaloEvent(undefined, {}),
@@ -410,11 +398,7 @@ describe("account webhook ingress", () => {
   });
 
   it("acks a channel message only once it is admitted", async (): Promise<void> => {
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => TEST_AGENT,
-      agentLister: async () => [TEST_AGENT],
-    });
+    const routeIncomingEvent = routerFor(TEST_AGENT);
     let admitted = false;
 
     const response = await routeIncomingEvent(
@@ -434,19 +418,11 @@ describe("account webhook ingress", () => {
 
   it("normalizes Pancake webhook events through account webhook routing", async () => {
     const handledEvents: ChannelInboundEvent[] = [];
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => PANCAKE_AGENT,
-      agentLister: async () => [PANCAKE_AGENT],
-    });
+    const routeIncomingEvent = routerFor(PANCAKE_AGENT);
 
     const response = await routeIncomingEvent(
       createPancakeEvent(),
-      createHandlers({
-        handleChannelRequest: async (event) => {
-          handledEvents.push(event);
-        },
-      }),
+      collectingHandlers(handledEvents),
     );
 
     expect(response.statusCode).toBe(200);
@@ -486,19 +462,11 @@ describe("account webhook ingress", () => {
 
   it("normalizes Zalo webhook events through account webhook routing", async () => {
     const handledEvents: ChannelInboundEvent[] = [];
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => ZALO_AGENT,
-      agentLister: async () => [ZALO_AGENT],
-    });
+    const routeIncomingEvent = routerFor(ZALO_AGENT);
 
     const response = await routeIncomingEvent(
       createZaloEvent(),
-      createHandlers({
-        handleChannelRequest: async (event) => {
-          handledEvents.push(event);
-        },
-      }),
+      collectingHandlers(handledEvents),
     );
 
     expect(response.statusCode).toBe(200);
@@ -545,11 +513,7 @@ describe("account webhook ingress", () => {
 
     const response = await routeIncomingEvent(
       createZaloEvent(undefined, undefined, "stage-abcd1234"),
-      createHandlers({
-        handleChannelRequest: async (event) => {
-          handledEvents.push(event);
-        },
-      }),
+      collectingHandlers(handledEvents),
     );
 
     expect(response.statusCode).toBe(200);
@@ -581,11 +545,7 @@ describe("account webhook ingress", () => {
   });
 
   it("still rejects the retired agent-scoped webhook shape", async () => {
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => ZALO_AGENT,
-      agentLister: async () => [ZALO_AGENT],
-    });
+    const routeIncomingEvent = routerFor(ZALO_AGENT);
 
     const response = await routeIncomingEvent(
       createTelegramEvent(
@@ -607,11 +567,7 @@ describe("account webhook ingress", () => {
   });
 
   it("declines a webhook path whose segments are not decodable", async () => {
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => ZALO_AGENT,
-      agentLister: async () => [ZALO_AGENT],
-    });
+    const routeIncomingEvent = routerFor(ZALO_AGENT);
 
     const response = await routeIncomingEvent(
       createTelegramEvent(zaloUpdate(), undefined, "/v1/webhooks/%ZZ/zalo"),
@@ -640,19 +596,11 @@ describe("account webhook ingress", () => {
           },
         },
       };
-      const routeIncomingEvent = createIncomingEventRouter({
-        accountLoader: async () => TEST_ACCOUNT,
-        agentLoader: async () => zaloAgent,
-        agentLister: async () => [zaloAgent],
-      });
+      const routeIncomingEvent = routerFor(zaloAgent);
 
       const response = await routeIncomingEvent(
         createZaloEvent(),
-        createHandlers({
-          handleChannelRequest: async (event) => {
-            handledEvents.push(event);
-          },
-        }),
+        collectingHandlers(handledEvents),
       );
 
       expect(response.statusCode).toBe(200);
@@ -675,11 +623,7 @@ describe("account webhook ingress", () => {
         },
       },
     };
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => whatsAppAgent,
-      agentLister: async () => [whatsAppAgent],
-    });
+    const routeIncomingEvent = routerFor(whatsAppAgent);
     const handshake = (token: string): ReturnType<typeof coreRequest> =>
       coreRequest(
         "GET",
@@ -702,19 +646,11 @@ describe("account webhook ingress", () => {
 
   it("admits every message of one batched WhatsApp delivery as its own run", async () => {
     const handledEvents: ChannelInboundEvent[] = [];
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => WHATSAPP_AGENT,
-      agentLister: async () => [WHATSAPP_AGENT],
-    });
+    const routeIncomingEvent = routerFor(WHATSAPP_AGENT);
 
     const response = await routeIncomingEvent(
       createWhatsAppBatchEvent(),
-      createHandlers({
-        handleChannelRequest: async (event) => {
-          handledEvents.push(event);
-        },
-      }),
+      collectingHandlers(handledEvents),
     );
 
     expect(response.statusCode).toBe(200);
@@ -761,11 +697,7 @@ describe("account webhook ingress", () => {
         // No agent owns this number: ignored, never a 401 Meta would count.
         { phoneNumberId: "phone-3", from: "15553333333", id: "wamid.3" },
       ]),
-      createHandlers({
-        handleChannelRequest: async (event) => {
-          handledEvents.push(event);
-        },
-      }),
+      collectingHandlers(handledEvents),
     );
 
     expect(response.statusCode).toBe(200);
@@ -798,11 +730,7 @@ describe("account webhook ingress", () => {
         // No agent owns this Page: ignored, never a 401 Meta would count.
         { pageId: "page-c", psid: "psid-3", mid: "mid.3" },
       ]),
-      createHandlers({
-        handleChannelRequest: async (event) => {
-          handledEvents.push(event);
-        },
-      }),
+      collectingHandlers(handledEvents),
     );
 
     expect(response.statusCode).toBe(200);
@@ -821,22 +749,14 @@ describe("account webhook ingress", () => {
     stubPageLookup({ "fb-token-one": "page-one" });
     const agent = messengerAgent("agent_test", "fb-token-one");
     const handledEvents: ChannelInboundEvent[] = [];
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => agent,
-      agentLister: async () => [agent],
-    });
+    const routeIncomingEvent = routerFor(agent);
 
     const response = await routeIncomingEvent(
       createMessengerEvent([
         { pageId: "page-one", psid: "psid-1", mid: "mid.1" },
         { pageId: "page-one", psid: "psid-2", mid: "mid.2" },
       ]),
-      createHandlers({
-        handleChannelRequest: async (event) => {
-          handledEvents.push(event);
-        },
-      }),
+      collectingHandlers(handledEvents),
     );
 
     expect(response.statusCode).toBe(200);
@@ -860,11 +780,7 @@ describe("account webhook ingress", () => {
 
     const response = await routeIncomingEvent(
       createZaloEvent(),
-      createHandlers({
-        handleChannelRequest: async (event) => {
-          handledEvents.push(event);
-        },
-      }),
+      collectingHandlers(handledEvents),
     );
 
     expect(response.statusCode).toBe(200);
@@ -874,11 +790,7 @@ describe("account webhook ingress", () => {
 
   it("still admits the rest of a WhatsApp batch when one admission fails", async () => {
     const handledEvents: ChannelInboundEvent[] = [];
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => WHATSAPP_AGENT,
-      agentLister: async () => [WHATSAPP_AGENT],
-    });
+    const routeIncomingEvent = routerFor(WHATSAPP_AGENT);
 
     const response = await routeIncomingEvent(
       createWhatsAppBatchEvent(),
@@ -900,11 +812,7 @@ describe("account webhook ingress", () => {
   });
 
   it("answers a GET no channel claims as live, query string or not", async () => {
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => PANCAKE_AGENT,
-      agentLister: async () => [PANCAKE_AGENT],
-    });
+    const routeIncomingEvent = routerFor(PANCAKE_AGENT);
 
     const response = await routeIncomingEvent(
       coreRequest(
@@ -931,11 +839,7 @@ describe("account webhook ingress", () => {
         },
       },
     };
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => messengerAgent,
-      agentLister: async () => [messengerAgent],
-    });
+    const routeIncomingEvent = routerFor(messengerAgent);
     const get = (query: string): ReturnType<typeof coreRequest> =>
       coreRequest("GET", `/v1/webhooks/acct_test/messenger${query}`);
 
@@ -969,11 +873,7 @@ describe("account webhook ingress", () => {
         },
       },
     };
-    const routeIncomingEvent = createIncomingEventRouter({
-      accountLoader: async () => TEST_ACCOUNT,
-      agentLoader: async () => twilioAgent,
-      agentLister: async () => [twilioAgent],
-    });
+    const routeIncomingEvent = routerFor(twilioAgent);
     const handledEvents: ChannelInboundEvent[] = [];
     const form = new URLSearchParams({
       Body: "hello",
@@ -997,11 +897,7 @@ describe("account webhook ingress", () => {
           },
           form.toString(),
         ),
-        createHandlers({
-          handleChannelRequest: async (event) => {
-            handledEvents.push(event);
-          },
-        }),
+        collectingHandlers(handledEvents),
       );
 
     try {
@@ -1069,11 +965,7 @@ describe("account webhook ingress", () => {
           },
           form.toString(),
         ),
-        createHandlers({
-          handleChannelRequest: async (event) => {
-            handledEvents.push(event);
-          },
-        }),
+        collectingHandlers(handledEvents),
       );
       await response.afterResponse;
 
@@ -1111,11 +1003,7 @@ describe("account webhook ingress", () => {
     const busyText = /queue is full\. Try again in a moment/;
 
     it("answers 503 with Retry-After where the provider redelivers, saying nothing in the chat", async () => {
-      const routeIncomingEvent = createIncomingEventRouter({
-        accountLoader: async () => TEST_ACCOUNT,
-        agentLoader: async () => TEST_AGENT,
-        agentLister: async () => [TEST_AGENT],
-      });
+      const routeIncomingEvent = routerFor(TEST_AGENT);
 
       const response = await routeIncomingEvent(
         createTelegramEvent(),
@@ -1130,11 +1018,7 @@ describe("account webhook ingress", () => {
 
     it("answers a whole batch 503 at the turn the queue turned away", async () => {
       const handled: string[] = [];
-      const routeIncomingEvent = createIncomingEventRouter({
-        accountLoader: async () => TEST_ACCOUNT,
-        agentLoader: async () => WHATSAPP_AGENT,
-        agentLister: async () => [WHATSAPP_AGENT],
-      });
+      const routeIncomingEvent = routerFor(WHATSAPP_AGENT);
 
       const response = await routeIncomingEvent(
         createWhatsAppBatchEvent(),
@@ -1156,11 +1040,7 @@ describe("account webhook ingress", () => {
     });
 
     it("acks and says the agent is busy where the provider does not redeliver", async () => {
-      const routeIncomingEvent = createIncomingEventRouter({
-        accountLoader: async () => TEST_ACCOUNT,
-        agentLoader: async () => PANCAKE_AGENT,
-        agentLister: async () => [PANCAKE_AGENT],
-      });
+      const routeIncomingEvent = routerFor(PANCAKE_AGENT);
 
       const response = await routeIncomingEvent(
         createPancakeEvent(),
@@ -1173,11 +1053,7 @@ describe("account webhook ingress", () => {
     });
 
     it("says the agent is busy once the ack went, since a 503 can no longer reach the provider", async () => {
-      const routeIncomingEvent = createIncomingEventRouter({
-        accountLoader: async () => TEST_ACCOUNT,
-        agentLoader: async () => TEST_AGENT,
-        agentLister: async () => [TEST_AGENT],
-      });
+      const routeIncomingEvent = routerFor(TEST_AGENT);
 
       const response = await routeIncomingEvent(
         createTelegramEvent(),
@@ -1207,6 +1083,16 @@ function twilioSignature(url: string, form: URLSearchParams): string {
         .join("")}`,
     )
     .digest("base64");
+}
+
+function collectingHandlers(
+  events: ChannelInboundEvent[],
+): ReturnType<typeof createHandlers> {
+  return createHandlers({
+    handleChannelRequest: async (event) => {
+      events.push(event);
+    },
+  });
 }
 
 function createHandlers(
@@ -1518,4 +1404,14 @@ async function responseToShape(response: Response): Promise<ResponseShape> {
     headers: headers,
     body: await response.text(),
   };
+}
+
+function routerFor(
+  agent: AgentRecord,
+): ReturnType<typeof createIncomingEventRouter> {
+  return createIncomingEventRouter({
+    accountLoader: async () => TEST_ACCOUNT,
+    agentLoader: async () => agent,
+    agentLister: async () => [agent],
+  });
 }
