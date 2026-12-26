@@ -112,7 +112,7 @@ import {
   connectionRefusal,
   type ConnectionGraph,
 } from "@/app/lib/canvasConnections";
-import { MEMBER_REFUSAL, onCanvasAction } from "@/app/lib/canvasActions";
+import { canvasRefusal, onCanvasAction } from "@/app/lib/canvasActions";
 import { toErrorMessage } from "@/app/lib/errors";
 import { MOTION_MS, prefersReducedMotion } from "@/app/lib/motion";
 import { reportPerf } from "@/app/lib/perfReport";
@@ -588,7 +588,8 @@ function CanvasInner({
   // The live canvas sits under a past deploy's view: nothing edits what is not on screen.
   const pastShown =
     deploys.picked !== null && deploys.picked.status !== "failed";
-  const canWrite = useOrgRole().canWrite && !pastShown;
+  const refusedWrite = canvasRefusal(useOrgRole().role, pastShown);
+  const canWrite = refusedWrite === null;
   const nextId = useRef(1);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const lastRightClick = useRef<FlowPosition | null>(null);
@@ -1410,7 +1411,8 @@ function CanvasInner({
   useEffect(
     () =>
       onCanvasAction(async (action): Promise<string | undefined> => {
-        if (!canWrite) return MEMBER_REFUSAL;
+        if (refusedWrite) return refusedWrite;
+        if (action.kind === "checkWrite") return undefined;
         if (action.kind === "connect") {
           const connection = dockConnection(nodesRef.current, action);
           if (typeof connection === "string") return connection;
@@ -1462,11 +1464,11 @@ function CanvasInner({
       }),
     [
       addNode,
-      canWrite,
       editGraph,
       getConnectionGraph,
       onConnect,
       projectId,
+      refusedWrite,
       saveMcp,
       stageId,
     ],

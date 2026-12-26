@@ -16,15 +16,18 @@ interface DatePair {
   thisYear: Intl.DateTimeFormat;
 }
 
-/** Time since `ms` in one short word ("7m", "3h", "2d"), and the date past a week. */
-export function formatAge(ms: number, now: number): string {
+/**
+ * Time since `ms` in one short word ("7m", "3h", "2d"), and the date past a week.
+ * `withYear` is for places with room for it: a card or a task row has none.
+ */
+export function formatAge(ms: number, now: number, withYear = false): string {
   const minutes = Math.floor(Math.max(0, now - ms) / 60_000);
   if (minutes < 1) return "now";
   if (minutes < 60) return `${minutes}m`;
   if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`;
   if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
 
-  return formatDate(ms);
+  return withYear ? formatDate(ms) : DATE.thisYear.format(ms);
 }
 
 export function formatDate(ms: number): string {
@@ -35,8 +38,11 @@ export function formatDateTime(ms: number): string {
   return formatDay(DATE_TIME, ms);
 }
 
-export function formatDateTimeMillis(ms: number): string {
-  return formatDay(DATE_TIME_MILLIS, ms);
+/** `withYear` is for places with room for it: a log row's time column has none. */
+export function formatDateTimeMillis(ms: number, withYear = false): string {
+  return withYear
+    ? formatDay(DATE_TIME_MILLIS, ms)
+    : DATE_TIME_MILLIS.thisYear.format(ms);
 }
 
 export function formatTime(ms: number): string {

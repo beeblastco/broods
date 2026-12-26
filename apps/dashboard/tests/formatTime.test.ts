@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  formatAge,
   formatDate,
   formatDateTime,
   formatDateTimeMillis,
@@ -10,7 +11,7 @@ const THIS_YEAR = new Date().getFullYear();
 
 describe("dates", () => {
   test("show the year only when it is not this one", () => {
-    for (const format of [formatDate, formatDateTime, formatDateTimeMillis]) {
+    for (const format of [formatDate, formatDateTime, millisWithYear]) {
       expect(format(new Date(THIS_YEAR, 5, 15).getTime())).not.toContain(
         String(THIS_YEAR),
       );
@@ -18,6 +19,14 @@ describe("dates", () => {
         String(THIS_YEAR - 1),
       );
     }
+  });
+
+  test("a log row, a card and a task row leave the year out", () => {
+    const lastYear = new Date(THIS_YEAR - 1, 0, 2).getTime();
+    const year = String(THIS_YEAR - 1);
+    expect(formatDateTimeMillis(lastYear)).not.toContain(year);
+    expect(formatAge(lastYear, Date.now())).not.toContain(year);
+    expect(formatAge(lastYear, Date.now(), true)).toContain(year);
   });
 });
 
@@ -33,3 +42,7 @@ describe("formatDuration", () => {
     expect(formatDuration(7_500_000)).toBe("2h 5m");
   });
 });
+
+function millisWithYear(ms: number): string {
+  return formatDateTimeMillis(ms, true);
+}

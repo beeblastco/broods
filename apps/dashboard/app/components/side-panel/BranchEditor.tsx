@@ -11,9 +11,9 @@ import { toErrorMessage } from "@/app/lib/errors";
 
 const EMPTY_DEFAULT = "{}";
 
-/** Unsaved text, and the saved value it was typed over. */
+/** Unsaved text, and the saved value it was typed over: null after a refusal, until read again. */
 interface Edit {
-  base: string;
+  base: string | null;
   text: string;
 }
 
@@ -44,11 +44,18 @@ export function BranchEditor({
   const [saved, setSaved] = useState(false);
   const errorId = useId();
 
-  // A save shows its value early and a refusal takes it back: only a lasting change ends the edit.
-  const live = edit && (isSaving || edit.base === serialized) ? edit : null;
-  const draft = live?.text ?? serialized;
+  // Adjusted during render: someone else's save ends the edit, a refused save keeps it.
+  if (edit && !isSaving && edit.base !== serialized) {
+    if (edit.base === null) {
+      setEdit({ base: serialized, text: edit.text });
+    } else {
+      setEdit(null);
+      setError(null);
+    }
+  }
+
+  const draft = edit?.text ?? serialized;
   const dirty = draft !== serialized;
-  const shownError = live ? error : null;
 
   async function handleSave(): Promise<void> {
     let parsed: unknown;
@@ -68,6 +75,7 @@ export function BranchEditor({
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
+      setEdit({ base: null, text: draft });
       setError(toErrorMessage(e));
     } finally {
       setIsSaving(false);
@@ -88,16 +96,16 @@ export function BranchEditor({
           }}
           spellCheck={false}
           aria-label={title}
-          aria-invalid={shownError !== null}
-          aria-describedby={shownError !== null ? errorId : undefined}
+          aria-invalid={error !== null}
+          aria-describedby={error !== null ? errorId : undefined}
           rows={8}
           className="min-h-32 resize-y"
           readOnly={!editable || isSaving}
         />
       </CodeSetRow>
-      {shownError && (
+      {error && (
         <p id={errorId} role="alert" className="text-sm text-destructive">
-          {shownError}
+          {error}
         </p>
       )}
       <div className="flex items-center gap-2">

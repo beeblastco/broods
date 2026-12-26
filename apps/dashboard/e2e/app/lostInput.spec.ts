@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { FunctionReturnType } from "convex/server";
 import type { api } from "../../../../packages/convex/_generated/api";
 import {
@@ -23,9 +23,13 @@ const KEYS_READY = '[data-slot="sidebar-container"][data-hydrated="true"]';
 const RUN_ID = Date.now().toString(36);
 const PROJECT = `lost-input-${RUN_ID}`;
 
+const REFUSED = '{ "session": { "compaction": "not an object" } }';
+
 let adminOrg: OrgRow;
+let configId: string;
 let owner: StackUser;
 let projectId: string;
+let stageId: string;
 
 test.beforeAll(() => {
   adminOrg = activeOrg();
@@ -33,12 +37,15 @@ test.beforeAll(() => {
   const stages = run(STACK_ADMIN, "dashboardReads:stages", {
     projectId: projectId,
   }) as FunctionReturnType<typeof api.dashboardReads.stages>;
-  run(STACK_ADMIN, "agent/config:create", {
-    projectId: projectId,
-    stageId: stages.find((stage) => stage.isDefault)?._id,
-    name: "config-probe",
-    position: { x: 0, y: 0 },
-  });
+  stageId = idOf(stages.find((stage) => stage.isDefault)?._id);
+  configId = idOf(
+    run(STACK_ADMIN, "agent/config:create", {
+      projectId: projectId,
+      stageId: stageId,
+      name: "config-probe",
+      position: { x: 0, y: 0 },
+    }),
+  );
 });
 
 test.afterAll(() => {
@@ -48,19 +55,16 @@ test.afterAll(() => {
 test("a refused Config save keeps the typed JSON and says why @rollout", async ({
   page,
 }) => {
-  await page.goto(`/${projectId}`);
-  await page.locator(".react-flow__node-agent").click();
-  await page.getByRole("tab", { name: "Config" }).click();
+  await openConfig(page);
   const editor = page.getByRole("textbox", { name: "Config" });
   const saved = await editor.inputValue();
-  const refused = '{ "session": { "compaction": "not an object" } }';
 
-  await editor.fill(refused);
+  await editor.fill(REFUSED);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(
     page.getByRole("alert").filter({ hasText: "compaction" }),
   ).toBeVisible();
-  await expect(editor).toHaveValue(refused);
+  await expect(editor).toHaveValue(REFUSED);
 
   await editor.fill(
     JSON.stringify({ ...JSON.parse(saved), session: { maxTurns: 7 } }),
@@ -70,6 +74,96 @@ test("a refused Config save keeps the typed JSON and says why @rollout", async (
   await expect(
     page.getByRole("button", { name: "Save", exact: true }),
   ).toBeDisabled();
+});
+
+test("a draft someone else's save replaced does not come back @rollout", async ({
+  page,
+}) => {
+  saveElsewhere(2);
+  await openConfig(page);
+  const editor = page.getByRole("textbox", { name: "Config" });
+  await expect(editor).toHaveValue(/"maxTurns": 2/);
+  const saved = await editor.inputValue();
+  await editor.fill(REFUSED);
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const refusal = page.getByRole("alert").filter({ hasText: "compaction" });
+  await expect(refusal).toBeVisible();
+
+  saveElsewhere(3);
+  await expect(editor).toHaveValue(/"maxTurns": 3/);
+  saveElsewhere(2);
+
+  await expect(editor).toHaveValue(saved);
+  await expect(refusal).toBeHidden();
+  await expect(
+    page.getByRole("button", { name: "Save", exact: true }),
+  ).toBeDisabled();
+});
+
+test("a save refused while someone else's lands keeps the typed JSON @rollout", async ({
+  page,
+}) => {
+  saveElsewhere(2);
+  const held: (() => void)[] = [];
+  let holding = false;
+  let landed = false;
+  await page.routeWebSocket(/\/sync$/, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      if (holding) held.push((): void => server.send(message));
+      else server.send(message);
+    });
+    server.onMessage((message) => {
+      landed ||= holding && /maxTurns\D+41/.test(String(message));
+      socket.send(message);
+    });
+  });
+  await openConfig(page);
+  const editor = page.getByRole("textbox", { name: "Config" });
+  await expect(editor).toHaveValue(/"maxTurns": 2/);
+  await editor.fill(REFUSED);
+
+  holding = true;
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect.poll(() => held.length).toBeGreaterThan(0);
+  saveElsewhere(41);
+  await expect.poll(() => landed).toBe(true);
+  holding = false;
+  for (const send of held) send();
+
+  await expect(
+    page.getByRole("alert").filter({ hasText: "compaction" }),
+  ).toBeVisible();
+  await expect(editor).toHaveValue(REFUSED);
+});
+
+test("an agent asked for on a past deploy is refused, not applied @rollout", async ({
+  page,
+}) => {
+  run(null, "stageDeploys:record", {
+    stageId: stageId,
+    origin: "cli",
+    title: "first deploy",
+    changes: [],
+  });
+  await page.goto(`/${projectId}?deploys=1`);
+  await expect(page.locator(KEYS_READY)).toBeVisible();
+  await page.getByRole("cell", { name: "first deploy" }).click();
+  await expect(page.getByText(/^As deployed/)).toBeVisible();
+
+  await page.keyboard.press("ControlOrMeta+j");
+  const dock = page.getByRole("complementary");
+  await dock.getByRole("textbox").fill("add an agent");
+  await page.keyboard.press("Enter");
+  // The deploy's view covers the bar, so only a key reaches it.
+  await page
+    .locator("[data-apply-bar]")
+    .getByRole("button", { name: "Apply" })
+    .press("Enter");
+
+  await expect(dock.locator("[data-apply-status]")).toContainText(
+    "A past deploy is read only.",
+  );
 });
 
 test("Switch project lists the projects on a page outside any project @rollout", async ({
@@ -139,3 +233,16 @@ test.describe("a member", () => {
     );
   });
 });
+
+async function openConfig(page: Page): Promise<void> {
+  await page.goto(`/${projectId}`);
+  await page.locator(".react-flow__node-agent").click();
+  await page.getByRole("tab", { name: "Config" }).click();
+}
+
+function saveElsewhere(maxTurns: number): void {
+  run(STACK_ADMIN, "agent/config:update", {
+    configId: configId,
+    extraConfig: { session: { maxTurns: maxTurns } },
+  });
+}

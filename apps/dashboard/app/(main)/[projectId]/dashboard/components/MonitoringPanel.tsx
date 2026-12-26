@@ -285,7 +285,7 @@ export function MonitoringPanel({
                     label={selected.level.toLowerCase()}
                   />
                   <span className="font-mono">
-                    {formatDateTimeMillis(selected.ts)}
+                    {formatDateTimeMillis(selected.ts, true)}
                   </span>
                   {selectedTraceId && (
                     <Button
