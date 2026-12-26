@@ -280,6 +280,21 @@ test("a hook made again on the account is not the one the stage deployed", async
   expect((await contents(tt)).hook).toBe("v3");
 });
 
+test("a skill made again on the account is not the one the stage deployed", async (): Promise<void> => {
+  const tt = t();
+  const token = await seed(tt, "project key");
+  expect((await deploy(tt, [skill("docs", "v1")], token)).status).toBe(200);
+  const deleted = await tt.fetch("/v1/skills/docs", {
+    method: "DELETE",
+    headers: { authorization: `Bearer ${ACCOUNT_KEY}` },
+  });
+  expect(deleted.status).toBe(200);
+  await createOnAccount(tt, "v2");
+
+  expect((await deploy(tt, [skill("docs", "v3")], token)).status).toBe(409);
+  expect((await contents(tt)).skill).toBe("v2");
+});
+
 test("updates its own hook and leaves a namesake made on the account alone", async (): Promise<void> => {
   const tt = t();
   const token = await seed(tt, "project key");

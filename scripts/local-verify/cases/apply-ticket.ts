@@ -154,7 +154,7 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
     assertStep(
       "an apply ticket keeps a hook its stage did not deploy",
       shared.includes("409") &&
-        shared.includes(`hook:${hookName} already exists in this account`),
+        shared.includes(`not deployed by this stage: hook:${hookName}`),
       shared,
     );
   } finally {

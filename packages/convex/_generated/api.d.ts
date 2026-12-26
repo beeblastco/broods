@@ -6572,6 +6572,12 @@ export declare const internal: {
         { revision: number; stageId: Id<"stages"> },
         null
       >;
+      forgetSkill: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; name: string },
+        null
+      >;
       getEnvBySecretHash: FunctionReference<
         "mutation",
         "internal",
