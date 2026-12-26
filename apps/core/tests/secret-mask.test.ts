@@ -7,6 +7,7 @@ import * as actualProvider from "../src/harness/provider.ts";
 import * as actualTools from "../src/harness/tools/index.ts";
 import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 
+const PRIVATE_KEY = "line-one\nline-two";
 const REGION = "eu-central-1";
 const TOKEN = "fixture-value-7f3kQ9";
 const USAGE = {
@@ -47,6 +48,15 @@ it("masks a printed secret in the model context and the history, not a plain val
     expect(text).toContain(`[redacted] ${REGION}`);
     expect(text).not.toContain(TOKEN);
   }
+});
+
+it("masks a multi-line secret inside JSON output", async () => {
+  const seen = await runTool("bash", async () =>
+    JSON.stringify({ key: PRIVATE_KEY, region: REGION }),
+  );
+
+  expect(seen.context).toContain("[redacted]");
+  expect(seen.context).not.toContain("line-two");
 });
 
 it("masks a secret in a thrown tool error", async () => {
@@ -136,7 +146,11 @@ async function runTool(
         sandbox: {
           permissionMode: "bypass",
           provider: "lambda",
-          envVars: { API_TOKEN: TOKEN, AWS_REGION: REGION },
+          envVars: {
+            API_TOKEN: TOKEN,
+            AWS_REGION: REGION,
+            PRIVATE_KEY: PRIVATE_KEY,
+          },
         },
       },
     ],

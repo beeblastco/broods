@@ -234,13 +234,14 @@ async function runBefore(
   return before ? await before(input) : input;
 }
 
+// Each value as it is and as JSON escapes it, for a command that prints JSON.
 function secretEnvValues(
   attached: readonly Pick<ResolvedWorkspace, "sandbox">[],
 ): string[] {
   return attached.flatMap(({ sandbox }) =>
     Object.entries(sandbox?.envVars ?? {}).flatMap(([name, value]) =>
       value && value.length >= MIN_MASKED_SECRET_LENGTH && isSecretName(name)
-        ? [value]
+        ? [value, JSON.stringify(value).slice(1, -1)]
         : [],
     ),
   );
