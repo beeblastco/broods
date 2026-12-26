@@ -2,7 +2,9 @@
 // ConvexAwsRole (CONVEX_AWS_ROLE_ARN, from apps/core/sst.config.ts) for scoped credentials.
 
 import { STSClient, AssumeRoleCommand } from "@aws-sdk/client-sts";
-import { S3Client } from "@aws-sdk/client-s3";
+import { S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
+import { assertPublicHttpsUrl } from "./agentRules";
+import { publicHostLookup } from "./publicHost";
 
 interface AssumedCredentials {
   accessKeyId: string;
@@ -103,7 +105,11 @@ export async function s3Client(access?: S3Access): Promise<S3Client> {
     credentials: credentials,
     // A non-AWS S3 endpoint rarely resolves virtual-hosted bucket subdomains.
     ...(access?.endpoint
-      ? { endpoint: access.endpoint, forcePathStyle: true }
+      ? {
+          endpoint: access.endpoint,
+          forcePathStyle: true,
+          ...publicEndpointOnly(access.endpoint),
+        }
       : {}),
   });
   clients.set(key, client);
@@ -154,6 +160,16 @@ async function assumeCredentials(): Promise<AssumedCredentials> {
   };
 
   return resolved;
+}
+
+// The operator's own switch for a private object store turns this off.
+function publicEndpointOnly(
+  endpoint: string,
+): Pick<S3ClientConfig, "requestHandler"> {
+  if (process.env.ALLOW_PRIVATE_STORAGE_ENDPOINTS === "true") return {};
+  assertPublicHttpsUrl(endpoint, "storage endpoint");
+
+  return { requestHandler: { httpsAgent: { lookup: publicHostLookup } } };
 }
 
 function awsAccess(): AwsAccess {

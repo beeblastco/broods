@@ -10,11 +10,13 @@ import {
   ListObjectsV2Command,
   PutObjectCommand,
   type GetObjectCommandOutput,
+  type S3ClientConfig,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import { optionalEnv } from "./env.ts";
 import { S3ObjectTooLargeError, toErrorMessage } from "./errors.ts";
+import { assertPublicHttpsUrl, publicHostLookup } from "./http.ts";
 import { logDebug, logError } from "./log.ts";
 
 const SANDBOX_UID = "993";
@@ -497,7 +499,11 @@ function awsClient(access?: S3Access): AwsS3Client {
     const client = new AwsS3Client({
       region: access.region ?? process.env.AWS_REGION,
       ...(access.endpoint
-        ? { endpoint: access.endpoint, forcePathStyle: true }
+        ? {
+            endpoint: access.endpoint,
+            forcePathStyle: true,
+            ...publicEndpointOnly(access.endpoint),
+          }
         : {}),
       ...(access.credentials ? { credentials: access.credentials } : {}),
     });
@@ -524,6 +530,16 @@ function posixMetadata(
     "file-atime": now,
     "file-mtime": now,
   };
+}
+
+// The operator's own switch for a private object store turns this off.
+function publicEndpointOnly(
+  endpoint: string,
+): Pick<S3ClientConfig, "requestHandler"> {
+  if (process.env.ALLOW_PRIVATE_STORAGE_ENDPOINTS === "true") return {};
+  assertPublicHttpsUrl(endpoint, "storage endpoint");
+
+  return { requestHandler: { httpsAgent: { lookup: publicHostLookup } } };
 }
 
 async function putS3Object(

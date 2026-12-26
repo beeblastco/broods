@@ -61,10 +61,7 @@ export const LOG_VIEW = {
   to: parseAsEpochMs,
 };
 
-export const TRACE_VIEW = {
-  ...LOG_VIEW,
-  range: parseAsStringLiteral(RANGE_IDS).withDefault("1h"),
-};
+export const TRACE_VIEW = LOG_VIEW;
 
 export function parseAsId<T extends TableNames>(): SingleParserBuilder<Id<T>> {
   return createParser({

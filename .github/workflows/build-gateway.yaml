@@ -10,7 +10,9 @@ on:
       # Modules the gateway imports by relative path, and what those import.
       # Nothing declares that dependency, so name them here or a change there
       # ships without a rebuild.
+      - "apps/core/src/harness/isolate/runner/pinned-fetch.mjs"
       - "apps/core/src/shared/env.ts"
+      - "apps/core/src/shared/http.ts"
       - "apps/core/src/shared/machine-socket.ts"
       - "apps/core/src/shared/nats.ts"
       - "apps/core/src/shared/terminal-ticket.ts"
@@ -20,6 +22,7 @@ on:
       - "packages/broods/src/stream.ts"
       - "packages/broods/src/websocket-contracts.ts"
       - "packages/convex/model/apiError.ts"
+      - "packages/convex/model/clientError.ts"
       - "packages/convex/model/httpJson.ts"
       - "packages/convex/model/requestId.ts"
       - "packages/convex/model/serviceBridge.ts"
