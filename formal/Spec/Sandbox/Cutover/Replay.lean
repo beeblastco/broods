@@ -274,6 +274,7 @@ def call (id : Nat) (p : Proc) (f : Folder) (op : Op) (via : Option Proc := none
 def directed : List (String × (Proc → Settings) × List Object × List Step) :=
   let both : Proc → Settings := fun _ => { legacy := .right, platform := .right }
   let forgotten : Proc → Settings := fun _ => { platform := .right }
+  let bare : Proc → Settings := fun p => { both p with keys := p = .core, folders := p = .core }
   let all : List Object := pool.map (⟨·, 1⟩)
   let done : List Step := folders.eraseDups.map fun f => .input (.copy f)
   [("the whole switch", both, all,
@@ -299,6 +300,8 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
       [.input (.begin 0 .convex [] .mount none)] ++ answers 0 2 ++
         [.input (.answer 0 .away), .input (.configure .core { platform := .right })] ++
         call 0 .core [] .list ++ call 0 .core [] .mount),
+    ("a first use where no key to the old bucket can be had", bare, all,
+      call 0 .convex [] .mount ++ call 0 .convex agent .list ++ call 0 .convex agent .list (some .core)),
     ("old keys, new keys", both, all,
       [.start, .input (.expire []), .input (.copy []), .input .verify] ++ call 0 .core [] .mount ++
         [.input (.expire agent), .input .refreshKeys] ++ done ++ [.input (.expire []), .input .verify]),
