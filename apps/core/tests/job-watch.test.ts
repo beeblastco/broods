@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  mock,
+  setDefaultTimeout,
+  spyOn,
+  test,
+} from "bun:test";
 import type { AsyncToolResultRecord } from "../src/harness/async-tool-result.ts";
 import {
   completeLines,
@@ -50,6 +58,9 @@ let settled: JobSettlement[] = [];
 let checkpoints: Record<string, unknown>[] = [];
 let claimable: AsyncToolResultRecord[] = [];
 let pushStatuses: number[] = [];
+
+// A refused push is sent again after 4 s, close to the default limit.
+setDefaultTimeout(20_000);
 
 beforeEach((): void => {
   lines = [];
