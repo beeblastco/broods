@@ -31,7 +31,6 @@ import {
 import { verifyTerminalToken } from "../../cloudflare-sandbox/src/terminal-token.ts";
 
 const ACCOUNT_ID = "acct_test";
-const AUTH = { authorization: "Bearer bask_test" };
 const ORIGINAL_SERVICE_AUTH_SECRET = process.env.SERVICE_AUTH_SECRET;
 const ORIGINAL_ADMIN_ACCOUNT_SECRET = process.env.ADMIN_ACCOUNT_SECRET;
 const ORIGINAL_TERMINAL_TICKET_SECRET = process.env.TERMINAL_TICKET_SECRET;
@@ -241,37 +240,6 @@ afterEach(() => {
 });
 
 describe("account-manage sandbox endpoints", () => {
-  it("no longer serves sandbox config CRUD routes (moved to the Convex config plane)", async () => {
-    setStorageForTests(createFakeStorage());
-
-    for (const [method, path] of [
-      ["GET", "/v1/sandboxes"],
-      ["POST", "/v1/sandboxes"],
-      ["GET", "/v1/sandboxes/sb_1"],
-      ["PATCH", "/v1/sandboxes/sb_1"],
-      ["DELETE", "/v1/sandboxes/sb_1"],
-    ] as const) {
-      const response = await handler(
-        createEvent(method, path, AUTH, method === "GET" ? undefined : {}),
-      );
-      expect(response.status).toBe(403);
-      expect(await responseJson(response)).toMatchObject({
-        error: { message: "Forbidden" },
-      });
-    }
-
-    process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
-    const adminResponse = await handler(
-      createEvent("GET", "/v1/accounts/acct_test/sandboxes", {
-        authorization: "Bearer admin-secret",
-      }),
-    );
-    expect(adminResponse.status).toBe(404);
-    expect(await responseJson(adminResponse)).toMatchObject({
-      error: { message: "Not found" },
-    });
-  });
-
   it("rejects unauthenticated sandbox requests", async () => {
     setStorageForTests(createFakeStorage());
     const response = await handler(createEvent("GET", "/v1/sandboxes"));

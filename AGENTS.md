@@ -24,7 +24,7 @@ Bun workspaces; each `package.json` has the scripts, and `check` is types only e
 - `apps/edge` generates the Traefik config; nothing there runs as a service. `apps/discord-forwarder` exists because Discord delivers regular messages only over a Gateway socket.
 - `formal/` is a second Lean spec of the runtime, written from code only and tied to it by replay and recorded calls.
 - Beside this checkout, outside the repo: `../infra` (k8s and VMs; keep `apps/core/sst.config.ts` names and tags aligned with it) and `../lambda-sanbdox` (the Rust server behind the `"lambda"` sandbox provider).
-- Product analytics and errors live in PostHog. Its Claude Code plugin is off in `.claude/settings.json` to save context; when a task needs that data, ask the user to turn it on in `.claude/settings.local.json`.
+- Product analytics and errors live in PostHog. Read them through the plain `posthog` MCP server (`https://mcp.posthog.com/mcp`), and ask the user to connect it when its tools are missing. The Claude Code plugin stays off: it loads over 160 skills into every session.
 
 They are one product. Traefik is the door, the gateway owns sockets, core owns runtime truth, Convex owns config and persistence, and the dashboard and CLI are two faces of the same config plane. When you change a public contract in one, walk the others.
 

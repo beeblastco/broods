@@ -93,6 +93,8 @@ flowchart TB
 | `SHUTDOWN_DEADLINE_MS`                                   | 25000   | Drain time on `SIGTERM` before live runs are failed                                 |
 | `SANDBOX_SWEEP_INTERVAL_SECONDS`                         | 3600    | How often core releases reserved sandboxes whose conversation never came back       |
 
+A freed slot goes to the longest-waiting run of the account that holds the fewest slots. One account can hold all slots but one, so one busy account alone never makes another wait. With the default of 8, a single account runs 7 at a time. If your pod serves one account, raise `MAX_INPROCESS_WORKERS` by one to get the full number.
+
 Both `MAX_ACCOUNT_*` ceilings are the same for every plan and keep one account from taking the whole deployment. Core counts them in memory, which is exact while it runs as one replica. Size the pod for the accounts you expect to be busy together.
 
 Time inside a tool call does not count toward the chunk timeouts, except a tool the model provider runs itself (such as its web search).
