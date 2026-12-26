@@ -246,6 +246,7 @@ describe("manifest revision", () => {
             platform: "slack",
             externalId: "CROUNDTRIP",
             agents: ["triage"],
+            policies: ["tools"],
           },
         },
         {
@@ -284,6 +285,13 @@ describe("manifest revision", () => {
       expect.arrayContaining(manifest.resources),
     );
     expect(remote.manifest.resources).toHaveLength(manifest.resources.length);
+    await tt.run(async (ctx): Promise<void> => {
+      const policy = await ctx.db.query("agentPolicies").unique();
+      const record = await ctx.db.query("channelRecords").unique();
+      expect(record!.config).toMatchObject({
+        policies: [policy!._id],
+      });
+    });
     const repeated = await send();
     expect(repeated.status).toBe(200);
     const again: RemoteManifest = await repeated.json();
