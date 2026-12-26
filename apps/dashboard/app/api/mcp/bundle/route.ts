@@ -1,4 +1,5 @@
 // Same esbuild flags as the CLI's deploy bundle. AuthKit's proxy gates this path.
+import { MCP_BUNDLE_PACKAGES } from "@/app/lib/mcpBundlePackages";
 import { currentSession, selfHosted } from "@/app/lib/selfHostSession";
 import { withAuth } from "@workos-inc/authkit-nextjs";
 import type { BuildFailure, Plugin } from "esbuild";
@@ -11,7 +12,7 @@ const MAX_BUILDS = 5;
 const MAX_SOURCE_BYTES = 32 * 1024;
 // JSON escapes one source byte into six at most.
 const MAX_BODY_BYTES = 6 * MAX_SOURCE_BYTES + 1024;
-const ALLOWED_PACKAGES = new Set(["@modelcontextprotocol/server", "zod"]);
+const ALLOWED_PACKAGES = new Set(MCP_BUNDLE_PACKAGES);
 const NODE_BUILTINS = new Set(builtinModules);
 const SOURCE_FILE = "mcp-server.ts";
 const SOURCE_NAMESPACE = "source";
