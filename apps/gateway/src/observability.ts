@@ -12,6 +12,8 @@ import {
 } from "../../../packages/broods/src/observability-contracts.ts";
 import {
   readObservabilityStream,
+  type ConsumerMessages,
+  type JsMsg,
   type NatsConnection,
 } from "../../core/src/shared/nats.ts";
 import { historyPage } from "./history-page.ts";
@@ -117,6 +119,13 @@ const TEMPO_BACKFILL_CHUNK = 12;
 const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
+// About one 10-step run: a replay this small goes out at once, so a quiet stage waits for nothing.
+const OBS_SMALL_REPLAY_ROWS = 50;
+// Live traces wait this long for Tempo's next rows; its own timeouts run to 15 s, and a run in
+// progress must not stay hidden for that.
+const OBS_HISTORY_SILENCE_MS = 1_000;
+// NATS can stall halfway through a replay; the history then closes without its end.
+const OBS_REPLAY_MAX_WAIT_MS = 2 * 60 * 1000;
 // Expiry is not fatal (the client reconnects with a fresh ticket); the CLI stops on 4401.
 const OBS_EXPIRED_CLOSE = { code: 4419, reason: "Stage session expired" };
 const OBS_REVOKED_CLOSE = {
@@ -124,6 +133,10 @@ const OBS_REVOKED_CLOSE = {
   reason: "Unauthorized; the stage session was revoked",
 };
 const OBS_REVALIDATE_MS = 60_000;
+const LIVE_UNAVAILABLE = {
+  type: "error",
+  error: "Live observability transport is unavailable.",
+} as const;
 const obsState = new WeakMap<
   Bun.ServerWebSocket<ObservabilityGatewayData>,
   ObservabilitySocketState
@@ -563,6 +576,14 @@ async function handleObservabilitySubscribe(
     state.logsSandboxId = historyOnly && range ? null : (sandboxId ?? null);
   }
 
+  const wantsHistory =
+    (!sandboxId || range !== undefined) &&
+    backfill !== undefined &&
+    backfill > 0;
+  const turns =
+    stream === "traces" && wantsHistory && !historyOnly && !sandboxId
+      ? new TraceTurns()
+      : undefined;
   // A sandbox tail owns its backfill: one seen set across history and polls dedupes overlap.
   const live =
     historyOnly && (!sandboxId || range)
@@ -584,6 +605,7 @@ async function handleObservabilitySubscribe(
             liveOnly,
             getNatsConnection,
             afterSeq,
+            turns,
           );
   if (state.runs[stream] !== run) {
     live?.unsubscribe();
@@ -591,10 +613,7 @@ async function handleObservabilitySubscribe(
     return;
   }
   if (!live) {
-    sendObs(socket, {
-      type: "error",
-      error: "Live observability transport is unavailable.",
-    });
+    sendObs(socket, LIVE_UNAVAILABLE);
 
     return;
   }
@@ -605,7 +624,7 @@ async function handleObservabilitySubscribe(
     ...(agentId ? { agentId: agentId } : {}),
     ...sealedSeq(socket, live.cursor),
   });
-  if ((!sandboxId || range) && typeof backfill === "number" && backfill > 0)
+  if (wantsHistory)
     state.backfills[stream] = state.backfills[stream].then(
       (): Promise<void> | undefined =>
         state.runs[stream] === run
@@ -619,6 +638,7 @@ async function handleObservabilitySubscribe(
               agentId,
               range,
               sandboxId,
+              turns,
             )
           : undefined,
     );
@@ -636,6 +656,7 @@ async function sendBackfill(
   agentId: string | undefined,
   range?: ObservabilityHistoryRange,
   sandboxId?: string,
+  turns?: TraceTurns,
 ): Promise<void> {
   const state = obsState.get(socket);
   if (!state) return;
@@ -701,6 +722,7 @@ async function sendBackfill(
           else traces.set(row.traceId, [row]);
         }
         // One trace per message on an empty buffer: a chunk could pass backpressure and close it.
+        if (traces.size > 0) turns?.holdReplay();
         for (const rows of traces.values()) {
           await waitForObsDrain(socket, 0);
           if (state.runs.traces !== run) return;
@@ -713,7 +735,9 @@ async function sendBackfill(
           });
           if (!sent) return;
         }
+        if (traces.size > 0) turns?.awaitTempo();
       }
+      await turns?.finishReplay();
       if (state.runs.traces !== run) return;
       sendObs(socket, {
         type: "backfill",
@@ -730,6 +754,7 @@ async function sendBackfill(
     }
   } catch (error) {
     console.error(`observability ${stream} backfill failed:`, error);
+    await turns?.finishReplay();
     // A later good closer does not clear an error, so a superseded run must not send one.
     if (state.runs[stream] !== run) return;
     sendObs(socket, {
@@ -1048,10 +1073,11 @@ async function startLiveSubscription(
   liveOnly: boolean,
   getNatsConnection: () => Promise<NatsConnection>,
   afterSeq?: number,
+  turns?: TraceTurns,
 ): Promise<LiveSubscription | null> {
   try {
     const connection = await getNatsConnection();
-    const { messages, cursor } = await readObservabilityStream({
+    const { consumer, cursor, pending } = await readObservabilityStream({
       connection: connection,
       stream: stream,
       accountId: scope.accountId,
@@ -1062,16 +1088,111 @@ async function startLiveSubscription(
       ).toISOString(),
       afterSequence: afterSeq,
     });
-    if (state.runs[stream] !== run) {
-      messages.stop();
+    const isCurrent = (): boolean => state.runs[stream] === run;
+    let messages: ConsumerMessages | undefined;
+    const relay = async (): Promise<void> => {
+      const opened = await consumer.consume();
+      if (!isCurrent()) {
+        opened.stop();
 
-      return null;
-    }
-    void relayNatsMessages(socket, messages, stream, state);
+        return;
+      }
+      messages = opened;
+      void relayNatsMessages(
+        socket,
+        turns ? inTurn(opened, turns, isCurrent) : opened,
+        stream,
+        state,
+      );
+    };
+    if (turns) {
+      if (pending === 0) turns.replayed();
+      if (pending <= OBS_SMALL_REPLAY_ROWS) turns.releaseReplay();
+      void turns
+        .replayTurn()
+        .then((): Promise<void> | undefined =>
+          isCurrent() ? relay() : undefined,
+        )
+        .catch((): void => {
+          turns.replayed();
+          sendObs(socket, LIVE_UNAVAILABLE);
+        });
+    } else await relay();
 
-    return { unsubscribe: (): void => messages.stop(), cursor: cursor };
+    return {
+      unsubscribe: (): void => {
+        messages?.stop();
+        turns?.releaseReplay();
+        turns?.replayed();
+      },
+      cursor: cursor,
+    };
   } catch {
     return null;
+  }
+}
+
+// Orders one traces subscribe: history rows as they come, the replay between and after them,
+// then the closer. A client takes a trace it has not seen by the closer as missing.
+class TraceTurns {
+  private readonly replayEnd = Promise.withResolvers<void>();
+  private gate: { opened: Promise<void>; open: () => void } | null = null;
+  private silence: ReturnType<typeof setTimeout> | undefined;
+
+  constructor() {
+    this.holdReplay();
+    this.awaitTempo();
+  }
+
+  holdReplay(): void {
+    clearTimeout(this.silence);
+    if (this.gate) return;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.gate = { opened: promise, open: resolve };
+  }
+
+  awaitTempo(): void {
+    this.silence = setTimeout(
+      (): void => this.releaseReplay(),
+      OBS_HISTORY_SILENCE_MS,
+    );
+  }
+
+  releaseReplay(): void {
+    clearTimeout(this.silence);
+    this.gate?.open();
+    this.gate = null;
+  }
+
+  async replayTurn(): Promise<void> {
+    while (this.gate) await this.gate.opened;
+  }
+
+  async finishReplay(): Promise<void> {
+    this.releaseReplay();
+    setTimeout(this.replayEnd.resolve, OBS_REPLAY_MAX_WAIT_MS).unref();
+    await this.replayEnd.promise;
+  }
+
+  replayed(): void {
+    this.replayEnd.resolve();
+  }
+}
+
+async function* inTurn(
+  messages: ConsumerMessages,
+  turns: TraceTurns,
+  isCurrent: () => boolean,
+): AsyncGenerator<JsMsg> {
+  try {
+    for await (const message of messages) {
+      await turns.replayTurn();
+      if (!isCurrent()) return;
+      yield message;
+      if (message.info.pending === 0) turns.replayed();
+    }
+  } finally {
+    turns.replayed();
   }
 }
 

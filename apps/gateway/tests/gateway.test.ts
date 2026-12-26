@@ -2944,14 +2944,246 @@ test("two traces subscribes in a row keep only the newer one", async () => {
       (message) => message.type === "backfill" && message.more !== true,
     );
 
-    expect(opened()).toBe(2);
-    expect(stopped).toEqual([1]);
+    // The older one never pulls: its replay was still waiting behind its history.
+    expect(opened()).toBe(1);
+    expect(stopped).toEqual([]);
     expect(sent.filter((message) => message.type === "ready")).toHaveLength(1);
     expect(
       sent.filter(
         (message) => message.type === "backfill" && message.more !== true,
       ),
     ).toHaveLength(1);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+test("trace history goes out before the replay and closes after it, with no row lost", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const live = liveTraceStream(["r1", "r2"]);
+  let pulledDuringHistory = false;
+  const answer = tempoFetch(tempoSearchHits(3));
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (requestUrl(input).endsWith("/t0")) live.publish("r3");
+    pulledDuringHistory ||= live.pulls() > 0;
+
+    return answer(input);
+  }) as unknown as typeof fetch;
+  const key = cursorKey("secret", TEST_SCOPE);
+  const { socket, sent } = observabilitySocket(key);
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      live.nats,
+    );
+    await waitForGatewayMessage(
+      sent,
+      (message) => message.type === "backfill" && message.more !== true,
+    );
+
+    expect(sent.map((message) => message.type)).toEqual([
+      "ready",
+      "backfill",
+      "backfill",
+      "backfill",
+      "span",
+      "span",
+      "span",
+      "backfill",
+    ]);
+    expect(pulledDuringHistory).toBe(false);
+    const cursors = sent
+      .filter((message) => message.seq !== undefined)
+      .map((message) => openCursor(key, String(message.seq)));
+    expect(cursors).toEqual([0, 1, 2, 3]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+test.each([
+  {
+    name: "in the history",
+    dropAfter: "backfill",
+    resumed: ["r1", "r2", "r3"],
+  },
+  { name: "in the replay", dropAfter: "span", resumed: ["r2", "r3"] },
+])(
+  "a socket dropped halfway $name resumes at the next live row",
+  async ({ dropAfter, resumed }) => {
+    const originalFetch = globalThis.fetch;
+    const originalTempoUrl = process.env.TEMPO_URL;
+    process.env.TEMPO_URL = "http://tempo.example";
+    globalThis.fetch = tempoFetch(tempoSearchHits(3));
+    const live = liveTraceStream(["r1", "r2", "r3"]);
+    const key = cursorKey("secret", TEST_SCOPE);
+    const first = observabilitySocket(key);
+    const second = observabilitySocket(key);
+    const send = first.socket.send;
+    first.socket.send = (value: string): number => {
+      if (first.socket.readyState !== WebSocket.OPEN) return 0;
+      const count = send(value);
+      if (first.sent.at(-1)?.type === dropAfter) {
+        Object.assign(first.socket, { readyState: WebSocket.CLOSED });
+        queueMicrotask(() => cleanupObservabilitySocket(first.socket));
+      }
+
+      return count;
+    };
+
+    openObservabilitySocket(first.socket);
+    openObservabilitySocket(second.socket);
+    try {
+      await handleObservabilityMessage(
+        first.socket,
+        JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+        live.nats,
+      );
+      await waitForGatewayMessage(
+        first.sent,
+        (message) => message.type === dropAfter,
+      );
+      const seq = first.sent.findLast((message) => message.seq)?.seq;
+      // No closer, so a client that wants the history knows it must load it again.
+      expect(
+        first.sent.some(
+          (message) => message.type === "backfill" && message.more !== true,
+        ),
+      ).toBe(false);
+
+      await handleObservabilityMessage(
+        second.socket,
+        JSON.stringify({ type: "subscribe", stream: "traces", afterSeq: seq }),
+        live.nats,
+      );
+      await waitForCondition(
+        () => second.sent.length > resumed.length,
+        100,
+        () => JSON.stringify(second.sent),
+      );
+      expect(
+        second.sent
+          .slice(1)
+          .map((message) => (message.entry as { traceId: string }).traceId),
+      ).toEqual([...resumed]);
+    } finally {
+      cleanupObservabilitySocket(second.socket);
+      globalThis.fetch = originalFetch;
+      process.env.TEMPO_URL = originalTempoUrl;
+    }
+  },
+);
+test("a quiet stage shows its running task without waiting for the history", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = (() =>
+    new Promise<Response>(() => {})) as unknown as typeof fetch;
+  const { socket, sent } = observabilitySocket();
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      liveTraceStream(["running"], 1).nats,
+    );
+    await waitForCondition(() => sent.length === 2, 20);
+    expect(sent.map((message) => message.type)).toEqual(["ready", "span"]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+test("a hanging Tempo holds a running task's live rows for one second", async () => {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = (() =>
+    new Promise<Response>(() => {})) as unknown as typeof fetch;
+  const { socket, sent } = observabilitySocket();
+  const settle = async (): Promise<void> => {
+    for (let hop = 0; hop < 100; hop += 1) await Promise.resolve();
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      liveTraceStream(["running"]).nats,
+    );
+    jest.advanceTimersByTime(900);
+    await settle();
+    expect(sent.map((message) => message.type)).toEqual(["ready"]);
+
+    jest.advanceTimersByTime(100);
+    await settle();
+    expect(sent.map((message) => message.type)).toEqual(["ready", "span"]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+test("history that Tempo answers late still goes ahead of the live rows left", async () => {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const answer = tempoFetch(tempoSearchHits(3));
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (requestUrl(input).endsWith("/t0"))
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+    return answer(input);
+  }) as unknown as typeof fetch;
+  const live = liveTraceStream(["r1"]);
+  const { socket, sent } = observabilitySocket();
+  // Each history row leaves the socket busy for a while, long enough for a live row to cut in.
+  let busy = 0;
+  socket.getBufferedAmount = (): number => (busy-- > 0 ? 1 : 0);
+  const send = socket.send;
+  socket.send = (value: string): number => {
+    const count = send(value);
+    if (sent.at(-1)?.more === true) {
+      busy = 5;
+      if (sent.filter((message) => message.more === true).length === 1)
+        live.publish("r2");
+    }
+
+    return count;
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      live.nats,
+    );
+    await waitForCondition(
+      () => sent.some((m) => m.type === "backfill" && m.more !== true),
+      1_000,
+      () => JSON.stringify(sent),
+    );
+
+    expect(sent.map((message) => message.type).slice(0, 5)).toEqual([
+      "ready",
+      "span",
+      "backfill",
+      "backfill",
+      "backfill",
+    ]);
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;
@@ -4318,6 +4550,66 @@ function countingNats(): {
   return { nats: nats, opened: (): number => opened, stopped: stopped };
 }
 
+// A traces stream whose sequence 1 is the first trace id, open to rows published later. It reports
+// a busy stage's backlog unless told otherwise.
+function liveTraceStream(
+  traceIds: string[],
+  backlog = 1_000,
+): {
+  nats: () => Promise<NatsConnection>;
+  publish: (traceId: string) => void;
+  pulls: () => number;
+} {
+  const encoder = new TextEncoder();
+  const rows = [...traceIds];
+  let pulls = 0;
+  const nats = async (): Promise<NatsConnection> => {
+    let start = 1;
+    const connection = zeroBufferConnection(
+      async () => {
+        let stopped = false;
+        pulls += 1;
+
+        return {
+          [Symbol.asyncIterator]: async function* () {
+            for (let seq = start; !stopped;) {
+              if (seq > rows.length) {
+                await Promise.resolve();
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                continue;
+              }
+              yield {
+                data: encoder.encode(
+                  JSON.stringify({ traceId: rows[seq - 1], spanId: "root" }),
+                ),
+                info: { pending: rows.length - seq },
+                seq: seq,
+              };
+              seq += 1;
+            }
+          },
+          close: async () => {},
+          stop: () => {
+            stopped = true;
+          },
+        };
+      },
+      ({ opt_start_seq }) => {
+        start = opt_start_seq ?? 1;
+      },
+      { bufferedCount: backlog, firstSequence: 1, lastSequence: 20 },
+    );
+
+    return connection as unknown as NatsConnection;
+  };
+
+  return {
+    nats: nats,
+    publish: (traceId): void => void rows.push(traceId),
+    pulls: (): number => pulls,
+  };
+}
+
 function requestUrl(input: RequestInfo | URL): string {
   return input instanceof Request ? input.url : input.toString();
 }
@@ -4338,7 +4630,7 @@ function tempoFetch(hits: ReturnType<typeof tempoSearchHits>): typeof fetch {
   }) as unknown as typeof fetch;
 }
 
-function observabilitySocket(): {
+function observabilitySocket(key?: Buffer): {
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>;
   sent: Array<Record<string, unknown>>;
 } {
@@ -4351,6 +4643,7 @@ function observabilitySocket(): {
     data: {
       kind: "observability",
       scope: TEST_SCOPE,
+      cursorKey: key,
     },
   } as unknown as Bun.ServerWebSocket<ObservabilityGatewayData>;
 
@@ -4559,8 +4852,12 @@ function zeroBufferConnection(
               ...(await consume()),
             }),
             delete: async (): Promise<boolean> => true,
-            info: async (): Promise<{ delivered: { stream_seq: number } }> => ({
+            info: async (): Promise<{
+              delivered: { stream_seq: number };
+              num_pending: number;
+            }> => ({
               delivered: { stream_seq: (options.opt_start_seq ?? 1) - 1 },
+              num_pending: snapshot.bufferedCount,
             }),
           };
         },

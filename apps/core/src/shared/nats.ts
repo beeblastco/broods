@@ -8,13 +8,15 @@ import {
   DiscardPolicy,
   RetentionPolicy,
   StorageType,
+  type Consumer,
   type ConsumerConfig,
   type ConsumerMessages,
   type JetStreamManager,
+  type JsMsg,
   type NatsConnection,
 } from "nats.ws";
 
-export type { NatsConnection };
+export type { ConsumerMessages, JsMsg, NatsConnection };
 
 export interface NatsPublisher {
   publish(data: Record<string, unknown>): Promise<void>;
@@ -248,7 +250,7 @@ export async function readObservabilityStream(options: {
   stage: string;
   startTime?: string;
   afterSequence?: number;
-}): Promise<{ messages: ConsumerMessages; cursor: number }> {
+}): Promise<{ consumer: Consumer; cursor: number; pending: number }> {
   await ensureObservabilityStream(options.connection);
   const js = options.connection.jetstream();
   const wildcard =
@@ -272,11 +274,15 @@ export async function readObservabilityStream(options: {
     filterSubjects: subject,
     ...consumerStartPolicy(startSequence, options.startTime),
   });
-  const messages = await consumer.consume();
-  // The sequence before the first delivery: every later message on the subject is delivered.
-  const { delivered } = await consumer.info(true);
+  // Creates the consumer at its start position without pulling: nats.js queues all it pulls.
+  // `stream_seq` is the one before the first delivery, so every later message is delivered.
+  const { delivered, num_pending } = await consumer.info(true);
 
-  return { messages: messages, cursor: delivered.stream_seq };
+  return {
+    consumer: consumer,
+    cursor: delivered.stream_seq,
+    pending: num_pending,
+  };
 }
 
 export async function flushObservabilityNats(): Promise<void> {
