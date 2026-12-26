@@ -331,9 +331,14 @@ test("more records than one read covers marks the list busy", async (): Promise<
   await synced(t, scope);
   vi.setSystemTime(T0 + 10);
   await t.run(async (ctx) => {
+    // Not appendAuditEvent: its query makes convex-test rescan every uncommitted write.
     for (let index = 0; index < 5000; index += 1) {
-      await appendAuditEvent(ctx.db, {
+      await ctx.db.insert("auditEvents", {
         accountId: scope.accountId,
+        seq: index + 1,
+        prevHash: "",
+        hash: "",
+        at: Date.now(),
         actor: API,
         action: "updated",
         resource: { kind: "agent", id: `agent_${index}`, name: `a${index}` },
@@ -347,7 +352,7 @@ test("more records than one read covers marks the list busy", async (): Promise<
   await audit(t, scope, API, "updated", "sandbox", "one-more");
 
   expect((await handChanges(t))?.unchecked).toBe("busy");
-}, 30_000);
+});
 
 test("a stage last deployed before the audit retention is marked old", async (): Promise<void> => {
   const t = convexTest(schema, modules);
