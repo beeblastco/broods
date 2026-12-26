@@ -92,9 +92,7 @@ describe("loadConfiguredSkillPrompt", (): void => {
 
     expect(result.stagedPath).toBeUndefined();
     expect(result.stagedFiles).toEqual([]);
-    expect(result.prompt.content).toContain(
-      "No sandbox staging path is available",
-    );
+    expect(result.prompt).toContain("No sandbox staging path is available");
   });
 
   test("stages the bundle with SKILL.md first, sorts the rest and prunes stale files", async (): Promise<void> => {

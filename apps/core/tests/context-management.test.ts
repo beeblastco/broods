@@ -1694,6 +1694,40 @@ describe("context prepare", () => {
     }
   });
 
+  it("keeps the system prompt byte-identical across a step that loads a skill", async () => {
+    process.env.SKILLS_BUCKET_NAME = "skills";
+    readS3TextMock.mockImplementation(
+      async () =>
+        "---\nname: review\ndescription: Review a change\n---\nRead the diff.",
+    );
+    const history = await stubHistory(userRows(2));
+    try {
+      const session = await newSession({
+        skills: { enabled: true, allowed: ["acct/review"] },
+      });
+      const turnContext = await session.createTurnContext();
+      const steps: string[] = [];
+      const prepareStep = async (): Promise<void> => {
+        const refreshed = await session.loadRefreshedSystemPromptParts({
+          systemContextSnapshot: turnContext.systemContextSnapshot,
+        });
+        steps.push(JSON.stringify(refreshed.system));
+      };
+
+      await prepareStep();
+      const loaded = await session.loadSkillPrompt(
+        ["acct/review"],
+        "acct/review",
+      );
+      await prepareStep();
+
+      expect(steps[1]).toBe(steps[0]);
+      expect(loaded.prompt).toContain("Read the diff.");
+    } finally {
+      history.restore();
+    }
+  });
+
   it("re-reads history before a step only after the session writes a system row", async () => {
     const history = await stubHistory(userRows(2));
     const { runtime } = await import("../src/shared/convex/runtime.ts");

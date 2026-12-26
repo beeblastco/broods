@@ -1,7 +1,6 @@
 import type { HarnessAgentSkill } from "@ai-sdk/harness/agent";
 import { MAX_CONFIGURED_SKILLS } from "@broods/convex/model/skillLimits";
 import { MAX_SKILL_METADATA_BYTES } from "@broods/convex/model/skillRules";
-import type { SystemModelMessage } from "ai";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
 import { logWarn } from "../shared/log.ts";
 import {
@@ -180,7 +179,7 @@ export async function loadConfiguredSkillPrompt(
   stagedPath?: string;
   stagedFiles: string[];
   bytes: number;
-  prompt: SystemModelMessage;
+  prompt: string;
 }> {
   if (!allowedSkillPaths.includes(skillPath)) {
     throw new Error(`Skill is not configured for this agent: ${skillPath}`);
@@ -202,10 +201,7 @@ export async function loadConfiguredSkillPrompt(
     ...(staged ? { stagedPath: staged.stagedPath } : {}),
     stagedFiles: staged?.files ?? [],
     bytes: loaded.bytes,
-    prompt: {
-      role: "system",
-      content: formatLoadedSkillPrompt(loaded, staged),
-    },
+    prompt: formatLoadedSkillPrompt(loaded, staged),
   };
 }
 

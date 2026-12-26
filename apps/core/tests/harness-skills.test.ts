@@ -289,13 +289,12 @@ describe("loadConfiguredSkillPrompt", () => {
     expect(result.path).toBe("acct_test/test-skill");
     expect(result.loadedPaths).toEqual(["SKILL.md"]);
     expect(result.bytes).toBeGreaterThan(0);
-    expect(result.prompt.role).toBe("system");
-    expect(result.prompt.content).toContain(
+    expect(result.prompt).toContain(
       '<loaded-skill path="acct_test/test-skill" name="test-skill">',
     );
-    expect(result.prompt.content).toContain("## SKILL.md");
-    expect(result.prompt.content).toContain("# Test Instructions");
-    expect(result.prompt.content).toContain("</loaded-skill>");
+    expect(result.prompt).toContain("## SKILL.md");
+    expect(result.prompt).toContain("# Test Instructions");
+    expect(result.prompt).toContain("</loaded-skill>");
   });
 
   it("loads skill prompt with additional resource files", async () => {
@@ -326,10 +325,10 @@ describe("loadConfiguredSkillPrompt", () => {
     expect(result.loadedPaths).toContain("SKILL.md");
     expect(result.loadedPaths).toContain("README.md");
     expect(result.loadedPaths).toContain("config.json");
-    expect(result.prompt.content).toContain("## README.md");
-    expect(result.prompt.content).toContain("## config.json");
-    expect(result.prompt.content).toContain("# README");
-    expect(result.prompt.content).toContain('{"key": "value"}');
+    expect(result.prompt).toContain("## README.md");
+    expect(result.prompt).toContain("## config.json");
+    expect(result.prompt).toContain("# README");
+    expect(result.prompt).toContain('{"key": "value"}');
   });
 
   it("filters SKILL.md from resource paths to avoid duplication", async () => {
@@ -351,7 +350,7 @@ describe("loadConfiguredSkillPrompt", () => {
     );
 
     const skillMdCount =
-      (result.prompt.content as string).match(/## SKILL\.md/g)?.length ?? 0;
+      (result.prompt as string).match(/## SKILL\.md/g)?.length ?? 0;
     expect(skillMdCount).toBe(1);
   });
 
@@ -414,10 +413,10 @@ describe("loadConfiguredSkillPrompt", () => {
 
     expect(result.stagedPath).toBe(".claude/skills/script-skill");
     expect(result.stagedFiles).toEqual(["SKILL.md", "scripts/analyze.py"]);
-    expect(result.prompt.content).toContain(
+    expect(result.prompt).toContain(
       "staged in the workspace at `.claude/skills/script-skill`",
     );
-    expect(result.prompt.content).toContain(
+    expect(result.prompt).toContain(
       "`bash .claude/skills/script-skill/script.sh`",
     );
     expect(s3Copies).toContainEqual({
@@ -429,7 +428,7 @@ describe("loadConfiguredSkillPrompt", () => {
       options: { contentType: "text/plain; charset=utf-8", executable: true },
     });
     // Mirrored into the .agents/skills location for tools that expect it.
-    expect(result.prompt.content).toContain("`.agents/skills/script-skill`");
+    expect(result.prompt).toContain("`.agents/skills/script-skill`");
     expect(s3Copies).toContainEqual({
       sourceBucket: "test-skills-bucket",
       sourceKey: "acct_test/script-skill/scripts/analyze.py",
@@ -557,7 +556,7 @@ describe("skill staging per workspace storage", () => {
     expect(result.stagedPath).toBeUndefined();
     expect(s3Copies).toEqual([]);
     expect(s3Writes).toEqual([]);
-    expect(result.prompt.content).toContain("No sandbox staging path");
+    expect(result.prompt).toContain("No sandbox staging path");
   });
 });
 
