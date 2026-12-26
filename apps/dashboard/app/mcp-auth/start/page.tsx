@@ -167,11 +167,11 @@ function OrgPicker({
               <span className="text-sm font-medium wrap-anywhere text-foreground">
                 {org.name}
               </span>
-              <span className="font-mono text-xs text-muted-foreground">
+              <span className="font-mono text-xs wrap-anywhere text-muted-foreground">
                 {org.slug}
               </span>
             </span>
-            <span className="flex flex-col items-end text-sm text-muted-foreground">
+            <span className="flex shrink-0 flex-col items-end text-sm text-muted-foreground">
               {roleLabel(org.role)}
               {org.selected && <span className="text-xs">Selected now</span>}
             </span>
