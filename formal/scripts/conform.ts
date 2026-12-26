@@ -1189,7 +1189,7 @@ function impliedElse(source: string, sets: number[][]): number[] {
   return [...credited];
 }
 
-// Kept per file: parsing one again for each of its functions was the largest cost of a comparison.
+// Kept per file, because many twins share one.
 function armsOf(file: string): ArmSite[] {
   const known = armsByFile.get(file);
   if (known) return known;
