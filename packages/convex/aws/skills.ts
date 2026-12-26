@@ -26,8 +26,8 @@ import {
   type StoredSkill,
 } from "../model/skills";
 import { ClientError } from "../model/clientError";
-import { listS3Prefix } from "../model/s3";
-import { SKILL_FILE } from "../model/skillRules";
+import { listS3Prefix, s3ObjectExists } from "../model/s3";
+import { SKILL_FILE, validateSkillName } from "../model/skillRules";
 
 const SKILL_INPUT = z.looseObject(
   {
@@ -211,11 +211,11 @@ export const existing = internalAction({
   handler: async (_ctx, args): Promise<string[]> => {
     const held = await Promise.all(
       args.names.map(async (name): Promise<boolean> => {
-        const prefix = `${args.accountId}/${name}/`;
-        const objects = await listS3Prefix(skillsBucketName(), prefix);
+        validateSkillName(name);
 
-        return objects.some(
-          (object) => object.key === `${prefix}${SKILL_FILE}`,
+        return await s3ObjectExists(
+          skillsBucketName(),
+          `${args.accountId}/${name}/${SKILL_FILE}`,
         );
       }),
     );

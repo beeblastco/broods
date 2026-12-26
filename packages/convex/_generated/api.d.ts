@@ -3300,6 +3300,7 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          nameMustBeFree?: boolean;
           sha256: string;
         },
         Id<"accountHooks">

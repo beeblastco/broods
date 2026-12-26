@@ -10,10 +10,11 @@ import { sealApplyTicket } from "../model/applyTicket";
 import schema from "../schema";
 
 // The skills and hook bundle buckets, in memory: key -> body.
-const { bucket, lists, failWrites } = vi.hoisted(() => ({
+const { bucket, checks, failWrites, onWrite } = vi.hoisted(() => ({
   bucket: new Map<string, string>(),
-  lists: { count: 0 },
+  checks: { count: 0 },
   failWrites: { matching: undefined as string | undefined },
+  onWrite: { run: undefined as (() => Promise<void>) | undefined },
 }));
 
 vi.mock("../model/s3", async (importOriginal) => ({
@@ -27,24 +28,31 @@ vi.mock("../model/s3", async (importOriginal) => ({
 
     return keys.length;
   },
+  headS3Object: async (_bucket: string, key: string): Promise<object | null> =>
+    bucket.has(key) ? {} : null,
   listS3Prefix: async (
     _bucket: string,
     prefix: string,
-  ): Promise<Array<{ key: string; etag: string }>> => {
-    lists.count += 1;
-
-    return [...bucket]
+  ): Promise<Array<{ key: string; etag: string }>> =>
+    [...bucket]
       .filter(([key]) => key.startsWith(prefix))
       .map(([key, body]) => ({
         key: key,
         etag: createHash("md5").update(body).digest("hex"),
-      }));
+      })),
+  s3ObjectExists: async (_bucket: string, key: string): Promise<boolean> => {
+    checks.count += 1;
+
+    return bucket.has(key);
   },
   writeS3Object: async (
     _bucket: string,
     key: string,
     body: string | Uint8Array,
   ): Promise<number> => {
+    const run = onWrite.run;
+    onWrite.run = undefined;
+    await run?.();
     if (failWrites.matching && key.includes(failWrites.matching))
       throw new Error("S3 write failed");
     bucket.set(
@@ -60,6 +68,7 @@ const modules = import.meta.glob("../**/*.ts");
 
 const ACCOUNT_KEY = "bask_secret_shared_resources";
 const PROJECT = "shared-resources";
+const LOGIN_TOKEN = "bcli_owner_login";
 const PROJECT_KEY = "bpdk_development_only";
 const TICKET_SECRET = "stage-ticket-secret";
 
@@ -88,8 +97,9 @@ beforeEach((): void => {
 afterEach((): void => {
   vi.unstubAllEnvs();
   bucket.clear();
-  lists.count = 0;
+  checks.count = 0;
   failWrites.matching = undefined;
+  onWrite.run = undefined;
 });
 
 describe.each(["project key", "apply ticket"])("a deploy with a %s", (kind) => {
@@ -116,6 +126,44 @@ describe.each(["project key", "apply ticket"])("a deploy with a %s", (kind) => {
     },
   );
 
+  test("refuses a skill made on the account before asking for its files", async (): Promise<void> => {
+    const tt = t();
+    const token = await seed(tt, kind);
+    await createOnAccount(tt, "v1");
+    const held = {
+      kind: "skill" as const,
+      name: "docs",
+      config: {
+        files: [{ path: "SKILL.md", size: 1, sha256: "0".repeat(64) }],
+      },
+    };
+
+    const answer = await (await deploy(tt, [held], token)).text();
+
+    expect(answer).toContain("skill:docs already exists in this account");
+    expect(answer).not.toContain("skill_upload_required");
+  });
+
+  test("writes nothing when one of its names is refused", async (): Promise<void> => {
+    const tt = t();
+    const token = await seed(tt, kind);
+    await createOnAccount(tt, "v1");
+    const stored = [...bucket.keys()];
+
+    const response = await deploy(
+      tt,
+      [skill("fresh", "v1"), hook("notify", "v2")],
+      token,
+    );
+
+    expect(response.status).toBe(409);
+    expect([...bucket.keys()]).toEqual(stored);
+    expect(await recorded(tt)).toEqual([]);
+    expect(
+      await tt.run(async (ctx) => await ctx.db.query("stageSyncs").collect()),
+    ).toEqual([]);
+  });
+
   test("creates a hook and a skill, then updates both", async (): Promise<void> => {
     const tt = t();
     const token = await seed(tt, kind);
@@ -125,42 +173,97 @@ describe.each(["project key", "apply ticket"])("a deploy with a %s", (kind) => {
     ];
 
     expect((await deploy(tt, resources("v1"), token)).status).toBe(200);
-    lists.count = 0;
+    checks.count = 0;
     expect((await deploy(tt, resources("v2"), token)).status).toBe(200);
 
     expect(await contents(tt)).toEqual({ hook: "v2", skill: "v2" });
-    // The write's own comparison; a skill the stage deployed needs no second look.
-    expect(lists.count).toBe(1);
+    expect(checks.count).toBe(0);
   });
 });
 
-test("an account key deploy hands a hook and a skill to the stage's project key", async (): Promise<void> => {
-  const tt = t();
-  const token = await seed(tt, "project key");
-  await createOnAccount(tt, "v1");
-  const resources = (version: string): Resource[] => [
-    hook("notify", version),
-    skill("docs", version),
-  ];
+test.each([
+  ["account key", ACCOUNT_KEY],
+  ["login token", LOGIN_TOKEN],
+])(
+  "a deploy with a %s hands a hook and a skill to the stage's project key",
+  async (_kind, owner): Promise<void> => {
+    const tt = t();
+    const token = await seed(tt, "project key");
+    await createOnAccount(tt, "v1");
+    const resources = (version: string): Resource[] => [
+      hook("notify", version),
+      skill("docs", version),
+    ];
 
-  expect((await deploy(tt, resources("v2"), ACCOUNT_KEY)).status).toBe(200);
-  expect((await deploy(tt, resources("v3"), token)).status).toBe(200);
-  expect(await contents(tt)).toEqual({ hook: "v3", skill: "v3" });
+    expect((await deploy(tt, resources("v2"), owner)).status).toBe(200);
+    expect((await deploy(tt, resources("v3"), token)).status).toBe(200);
+    expect(await contents(tt)).toEqual({ hook: "v3", skill: "v3" });
+  },
+);
+
+test.each([
+  ["hook", hook("notify", "v2")],
+  ["skill", skill("docs", "v2")],
+])(
+  "a %s another stage deployed stays that stage's",
+  async (_kind, resource): Promise<void> => {
+    const tt = t();
+    const token = await seed(tt, "project key");
+    const deployed = [hook("notify", "v1"), skill("docs", "v1")];
+    expect((await deploy(tt, deployed, ACCOUNT_KEY, "production")).status).toBe(
+      200,
+    );
+
+    const response = await deploy(tt, [resource], token);
+
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("managed by another stage");
+    expect(await contents(tt)).toEqual({ hook: "v1", skill: "v1" });
+  },
+);
+
+test("a name the owner deployed to two stages is closed to both project keys until one drops it", async (): Promise<void> => {
+  const tt = t();
+  const development = await seed(tt, "project key");
+  const notify = [hook("notify", "v1")];
+  for (const stage of ["development", "production"])
+    expect((await deploy(tt, notify, ACCOUNT_KEY, stage)).status).toBe(200);
+  const production = await productionKey(tt);
+
+  for (const response of [
+    await deploy(tt, notify, development),
+    await deploy(tt, notify, production, "production"),
+  ]) {
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("managed by another stage");
+  }
+
+  const renamed = [hook("notify-production", "v1")];
+  expect(
+    (await deploy(tt, renamed, production, "production", true)).status,
+  ).toBe(200);
+  expect((await deploy(tt, [hook("notify", "v2")], development)).status).toBe(
+    200,
+  );
+  expect((await contents(tt)).hook).toBe("v2");
 });
 
-test("a hook another stage deployed stays that stage's", async (): Promise<void> => {
+test("a hook made on the account during the deploy is not overwritten", async (): Promise<void> => {
   const tt = t();
   const token = await seed(tt, "project key");
-  expect(
-    (await deploy(tt, [hook("notify", "v1")], ACCOUNT_KEY, "production"))
-      .status,
-  ).toBe(200);
+  onWrite.run = async (): Promise<void> => await createOnAccount(tt, "v1");
 
-  const response = await deploy(tt, [hook("notify", "v2")], token);
-
-  expect(response.status).toBe(409);
-  expect(await response.text()).toContain("managed by another stage");
+  expect((await deploy(tt, [hook("notify", "v2")], token)).status).toBe(409);
   expect((await contents(tt)).hook).toBe("v1");
+  expect(await recorded(tt)).toEqual([]);
+});
+
+test("a hook name with spaces around it deploys trimmed", async (): Promise<void> => {
+  const tt = t();
+  const token = await seed(tt, "project key");
+
+  expect((await deploy(tt, [hook(" notify ", "v1")], token)).status).toBe(200);
+  expect(await recorded(tt)).toEqual(["hook:notify"]);
 });
 
 test("a hook made again on the account is not the one the stage deployed", async (): Promise<void> => {
@@ -188,6 +291,7 @@ test("a deploy that failed after its first writes can be sent again", async (): 
 
   expect((await deploy(tt, resources, token)).status).toBe(500);
   expect(await contents(tt)).toEqual({ hook: "v1", skill: "v1" });
+  expect(await recorded(tt)).toEqual(["hook:notify", "skill:docs"]);
   failWrites.matching = undefined;
   expect((await deploy(tt, resources, token)).status).toBe(200);
   expect(await recorded(tt)).toEqual([
@@ -195,6 +299,24 @@ test("a deploy that failed after its first writes can be sent again", async (): 
     "hook:second",
     "skill:docs",
   ]);
+});
+
+test("an owner's failed deploy to one stage leaves another stage's names with it", async (): Promise<void> => {
+  const tt = t();
+  const token = await seed(tt, "project key");
+  const mine = [skill("docs", "v1"), hook("notify", "v1")];
+  expect((await deploy(tt, mine, token)).status).toBe(200);
+  failWrites.matching = await sha256Hex(bundle("v2"));
+
+  const failed = await deploy(
+    tt,
+    [...mine, hook("second", "v2")],
+    ACCOUNT_KEY,
+    "production",
+  );
+
+  expect(failed.status).toBe(500);
+  expect((await deploy(tt, mine, token)).status).toBe(200);
 });
 
 function bundle(version: string): string {
@@ -248,6 +370,7 @@ async function deploy(
   resources: Resource[],
   token: string,
   stage = "development",
+  prune = false,
 ): Promise<Response> {
   return await tt.fetch(
     `/v1/account/projects/${PROJECT}/stages/${stage}/manifest`,
@@ -264,6 +387,7 @@ async function deploy(
           stage: stage,
           resources: resources,
         },
+        prune: prune,
       }),
     },
   );
@@ -288,6 +412,27 @@ async function post(tt: T, path: string, body: unknown): Promise<Response> {
   });
 }
 
+/** A project key for the production stage an earlier deploy created. */
+async function productionKey(tt: T): Promise<string> {
+  const key = "bpdk_production_only";
+  const keyHash = await sha256Hex(key);
+  await tt.run(async (ctx): Promise<void> => {
+    const { _id, _creationTime, ...row } = (await ctx.db
+      .query("deployKeys")
+      .first())!;
+    const stage = (await ctx.db.query("stages").collect()).find(
+      (entry) => entry._id !== row.stageId,
+    )!;
+    await ctx.db.insert("deployKeys", {
+      ...row,
+      stageId: stage._id,
+      keyHash: keyHash,
+    });
+  });
+
+  return key;
+}
+
 async function recorded(tt: T): Promise<string[]> {
   return await tt.run(async (ctx) =>
     (await ctx.db.query("cliExternalResources").collect())
@@ -298,9 +443,10 @@ async function recorded(tt: T): Promise<string[]> {
 
 /** An account with one development stage; returns a credential that deploys only that stage. */
 async function seed(tt: T, credential: string): Promise<string> {
-  const [secretHash, keyHash] = await Promise.all([
+  const [secretHash, keyHash, tokenHash] = await Promise.all([
     sha256Hex(ACCOUNT_KEY),
     sha256Hex(PROJECT_KEY),
+    sha256Hex(LOGIN_TOKEN),
   ]);
   const ids = await tt.run(
     async (
@@ -337,6 +483,15 @@ async function seed(tt: T, credential: string): Promise<string> {
         status: "active",
         createdAt: now,
         updatedAt: now,
+      });
+      await ctx.db.insert("cliTokens", {
+        tokenHash: tokenHash,
+        authId: "auth_owner",
+        orgId: orgId,
+        accountId: accountId,
+        status: "active",
+        expiresAt: now + 60_000,
+        createdAt: now,
       });
       const projectId = await ctx.db.insert("projects", {
         authId: "auth_owner",

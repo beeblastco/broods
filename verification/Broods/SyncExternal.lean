@@ -79,8 +79,8 @@ def syncMcp (recs : List Record) (stage : Nat) (desired : List Nat) (prune : Boo
 manifest's rules on every declared resource first (`valid`), then every external upsert,
 the main manifest sync, and `pruneExternalResources` with the records read at that
 point. A manifest the rules refuse throws before the first write. For a project key or an
-apply ticket `valid` also needs `refusedExternalResources` to refuse no declared hook or
-skill: each is new to the account or a row this stage alone records. Checks against live
+apply ticket `valid` also needs `assertExternalNamesAllowed` to pass every declared hook
+and skill: each is new to the account or a row this stage alone records. Checks against live
 rows stay in the main sync, and an upsert that fails part way, whose written rows are
 still recorded, is not modelled here. -/
 def syncExternal (recs : List Record) (stage : Nat) (desired : List Key)
