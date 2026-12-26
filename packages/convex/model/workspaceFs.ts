@@ -141,7 +141,8 @@ export async function readWorkspaceFile(
   const key = `${target.prefix}${path}`;
   // Sized first, so a multi-gigabyte file is refused without pulling it into memory.
   const size = await s3ObjectSize(target.bucket, key, target.access);
-  if (size === null) throw new ClientError("Workspace file not found");
+  if (size === null)
+    throw new ClientError("Workspace file not found", "not_found");
   if (size > MAX_WORKSPACE_FILE_BYTES)
     throw new ClientError("Workspace files over 512 KiB cannot be previewed");
 
@@ -169,7 +170,7 @@ export async function renameWorkspacePath(
     target.access,
   );
   if (!exact && descendants.length === 0)
-    throw new ClientError("Workspace path not found");
+    throw new ClientError("Workspace path not found", "not_found");
 
   if (exact) {
     await ensureS3DirectoryMarkers(
@@ -281,7 +282,7 @@ export async function workspaceFileDownloadUrl(
   const target = await resolveTarget(ref);
   const key = `${target.prefix}${path}`;
   if (!(await s3ObjectExists(target.bucket, key, target.access)))
-    throw new ClientError("Workspace file not found");
+    throw new ClientError("Workspace file not found", "not_found");
 
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
 }

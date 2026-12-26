@@ -12,15 +12,12 @@ external	^queuedLeaseTimer\.unref$	The runtime timer; takes no input and returns
 external	^new ConvexHttpClient$	The Convex SDK constructor; the twin checks the deployment URL.
 external	^\(client as unknown as \{ setAdminAuth\(key: string\): void \}\)\.setAdminAuth$	The Convex SDK accepts the deployment credential; the twin checks it is the input key.
 external	^requireEnv$	Environment configuration; the twin checks the variable name and passes the value on.
-opaque	MsgHdrsImpl	The NATS headers object is passed to publish; the twin checks the single header it sets.
 opaque	WeakMap	The per-connection manager cache; only its return is passed along.
 opaque	AccountCipher	The account cipher is held, not read; decryption is a recorded effect.
 opaque	Session	A session handed to helpers; the twin reads only recorded fields.
 external	^getSharedNatsConn$	Returns the process-wide NATS connection; the twin passes it on.
 external	^connection\.flush$	The NATS client flushes its buffer; takes no input.
-external	^natsHeaders$	The NATS SDK builds an empty headers object.
-external	^hdrs\.set$	The NATS SDK stores a header; the twin checks its name and value.
-external	^connection\.publish$	The NATS client sends the frame; the twin checks subject, bytes and headers.
+external	^connection\.publish$	The NATS client sends the frame; the twin checks subject and bytes.
 external	^jetstreamManagers\.(get|set)$	A WeakMap cache keyed by the connection; arguments are checked and the answer is what was stored.
 external	^connection\.jetstreamManager$	The NATS SDK builds a manager; the twin checks the options.
 external	^jsm\.streams ?\.(info|update|add)$	JetStream stream administration; the twin checks the stream name and full config.
