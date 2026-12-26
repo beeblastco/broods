@@ -1,9 +1,8 @@
 // MCP sign-in's browser step: WorkOS sends an MCP client's sign-in here (its Login URI), and
 // the org picked here goes into the client's token, so dashboard switching never moves it.
 
-import { PaintingPage } from "@/app/components/PaintingPage";
 import { Private } from "@/app/components/Private";
-import { StatusFacts } from "@/app/components/StatusPage";
+import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
 import { Button } from "@/app/components/ui/button";
 import { connectMcpClient } from "@/app/mcp-auth/start/actions";
 import {
@@ -41,11 +40,13 @@ export default async function McpAuthStartPage({
   }
   if (firstParam(params.cancelled)) {
     return (
-      <PaintingPage
-        label="Broods MCP sign-in"
+      <StatusPage
+        label="mcp"
         title="Connection cancelled"
         description="Your MCP client is not connected. You can close this tab."
-      />
+      >
+        {null}
+      </StatusPage>
     );
   }
   if (failed === "not-admin") return <NotAdmin />;
@@ -78,32 +79,30 @@ export default async function McpAuthStartPage({
   if (orgs.length === 0) return <NotAdmin />;
 
   return (
-    <PaintingPage label="Broods MCP sign-in" title="Did you start this?">
+    <StatusPage label="mcp" title="Connect your MCP client?">
       <OrgPicker
         email={user.email}
         externalAuthId={externalAuthId}
         orgs={orgs}
       />
-    </PaintingPage>
+    </StatusPage>
   );
 }
 
 function Continue({ url }: { url: string }): React.JSX.Element {
   return (
-    <PaintingPage
-      label="Broods MCP sign-in"
+    <StatusPage
+      label="mcp"
       title="Connecting your MCP client"
-      description="Taking you back to your MCP client."
-      whole={true}
+      description="Taking you back to sign-in."
     >
       <meta httpEquiv="refresh" content={`0;url=${url}`} />
       <Button
-        size="lg"
         nativeButton={false}
         render={<a href={url}>Continue</a>}
-        className="cursor-pointer max-md:h-11 md:w-53"
+        className="cursor-pointer"
       />
-    </PaintingPage>
+    </StatusPage>
   );
 }
 
@@ -115,20 +114,15 @@ function Failure({
   title: string;
 }): React.JSX.Element {
   return (
-    <PaintingPage
-      label="Broods MCP sign-in"
-      title={title}
-      description={description}
-    >
+    <StatusPage title={title} description={description} error={true}>
       <Button
-        size="lg"
         nativeButton={false}
         render={<Link href="/" />}
-        className="cursor-pointer max-md:h-11 md:w-53"
+        className="cursor-pointer"
       >
         Open dashboard
       </Button>
-    </PaintingPage>
+    </StatusPage>
   );
 }
 
@@ -151,10 +145,7 @@ function OrgPicker({
   orgs: (McpSignInOrg & { role: OrgRole; selected: boolean })[];
 }): React.JSX.Element {
   return (
-    <form
-      action={connectMcpClient}
-      className="flex max-w-md flex-col gap-4 md:gap-5"
-    >
+    <form action={connectMcpClient} className="flex w-72 flex-col gap-3">
       <input type="hidden" name="external_auth_id" value={externalAuthId} />
       <StatusFacts facts={[["Account", <Private>{email}</Private>]]} />
       <fieldset className="flex max-h-52 min-w-0 flex-col overflow-y-auto rounded-md border text-left">
@@ -182,27 +173,24 @@ function OrgPicker({
             </span>
             <span className="flex flex-col items-end text-sm text-muted-foreground">
               {roleLabel(org.role)}
-              {org.selected && (
-                <span className="text-xs">Active in dashboard</span>
-              )}
+              {org.selected && <span className="text-xs">Selected now</span>}
             </span>
           </label>
         ))}
       </fieldset>
-      <p className="text-lg font-semibold text-balance text-foreground">
-        If you didn&apos;t, press Cancel. Whoever did would get access to the
+      <p className="text-sm font-medium text-balance text-foreground">
+        Connect only if you started this yourself. Whoever did can act in the
         organization you pick.
       </p>
-      <div className="grid gap-2 md:grid-cols-2 md:gap-x-6">
-        <Button type="submit" size="lg" className="cursor-pointer max-md:h-11">
+      <div className="flex justify-center gap-2">
+        <Button type="submit" className="cursor-pointer">
           Connect
         </Button>
         <Button
           variant="outline"
-          size="lg"
           nativeButton={false}
           render={<Link href={`${MCP_SIGN_IN_PATH}?cancelled=1`} />}
-          className="cursor-pointer max-md:h-11"
+          className="cursor-pointer"
         >
           Cancel
         </Button>
