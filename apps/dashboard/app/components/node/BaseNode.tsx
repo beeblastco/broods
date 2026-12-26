@@ -303,7 +303,7 @@ export function NetworkBadge({
   return (
     <span
       title={label}
-      className="relative ml-auto inline-flex size-5 shrink-0 cursor-help items-center justify-center rounded-full border border-border/70 bg-background/90"
+      className="relative ml-auto inline-flex size-5 shrink-0 cursor-help items-center justify-center rounded-full border border-border/70 bg-card"
     >
       <Globe
         className={cn(
