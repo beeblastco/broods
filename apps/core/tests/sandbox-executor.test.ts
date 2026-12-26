@@ -437,6 +437,7 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
 }));
 
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: setSandboxInstanceSpecsMock,
   recordSandboxBurst: recordSandboxBurstMock,
   removeSandboxInstance: removeSandboxInstanceMock,

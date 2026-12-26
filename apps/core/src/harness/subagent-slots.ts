@@ -69,6 +69,9 @@ function waitForSlot(
         .renewConversationLease()
         .then((renewal): void => {
           if (renewal === "stopped") leave(new Error(PARENT_STOP_MESSAGE));
+          if (renewal === "stale") {
+            leave(new Error("Conversation ownership changed before a slot"));
+          }
         })
         .catch((error: unknown): void => {
           logWarn("Failed to renew a waiting subagent's lease", {

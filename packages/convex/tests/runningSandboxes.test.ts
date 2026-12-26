@@ -1,0 +1,75 @@
+/// <reference types="vite/client" />
+
+import { convexTest } from "convex-test";
+import { expect, test } from "vitest";
+import { internal } from "../_generated/api";
+import type { Doc, Id } from "../_generated/dataModel";
+import { DEFAULT_SANDBOX_IDLE_MS } from "../model/usageMeter";
+import schema from "../schema";
+
+const modules = import.meta.glob("../**/*.ts");
+
+test("lists the sandboxes an account may be running, by key", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const now = Date.now();
+  const account = (name: string): Promise<Id<"accounts">> =>
+    t.run(async (ctx) => {
+      const orgId = await ctx.db.insert("orgs", {
+        name: name,
+        slug: name,
+        ownerAuthId: `auth_${name}`,
+        plan: "free",
+        createdAt: now,
+      });
+
+      return await ctx.db.insert("accounts", {
+        orgId: orgId,
+        username: name,
+        secretHash: name,
+        status: "active",
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+  const mine = await account("mine");
+  const other = await account("other");
+  const sandbox = (
+    reservationKey: string,
+    fields: Partial<Doc<"sandboxInstances">> = {},
+  ): Promise<Id<"sandboxInstances">> =>
+    t.run((ctx) =>
+      ctx.db.insert("sandboxInstances", {
+        accountId: mine,
+        provider: "lambda",
+        reservationKey: reservationKey,
+        externalId: `vm-${reservationKey}`,
+        name: "box",
+        specs: { vcpu: 1, memoryMb: 1024 },
+        status: "running",
+        createdAt: now,
+        lastUsedAt: now,
+        meteredUntil: now,
+        ...fields,
+      }),
+    );
+  await sandbox("in-use");
+  await sandbox("stopping", { status: "terminating" });
+  await sandbox("long-idle-limit", {
+    idleTimeoutSeconds: 24 * 60 * 60,
+    lastUsedAt: now - 2 * DEFAULT_SANDBOX_IDLE_MS,
+  });
+  await sandbox("idle-past-limit", {
+    lastUsedAt: now - DEFAULT_SANDBOX_IDLE_MS - 1000,
+  });
+  await sandbox("suspended", { status: "suspended" });
+  await sandbox("failed", { status: "error" });
+  await sandbox("one-call", { ephemeral: true });
+  await sandbox("own-key", { ownCredentials: true });
+  await sandbox("someone-else", { accountId: other });
+
+  expect(
+    await t.query(internal.sandbox.instances.listRunningKeys, {
+      accountId: mine,
+    }),
+  ).toEqual(["in-use", "stopping", "long-idle-limit"]);
+});

@@ -34,6 +34,8 @@ const ACCRUE_PAGE_SIZE = 100;
 // Executors refresh a row on every command, and each bill writes the owner's usage rows, which an
 // owner's concurrent tasks then fight over: a running machine's refreshes bill once a minute.
 const REFRESH_BILL_EVERY_MS = 60_000;
+// Suspended rows stay until their reservation ends; a row is about 1 KB.
+const RUNNING_SCAN_LIMIT = 4000;
 
 const sandboxInstanceDoc = v.object({
   ...sandboxInstancesFields,
@@ -101,6 +103,32 @@ export const listForActiveOrg = query({
       .take(100);
 
     return rows.filter(isProjectSandboxInstance);
+  },
+});
+
+// Not a machine on the account's own provider key, nor a one-call sandbox, which core counts.
+export const listRunningKeys = internalQuery({
+  args: { accountId: v.id("accounts") },
+  returns: v.array(v.string()),
+  handler: async (ctx, { accountId }): Promise<string[]> => {
+    const now = Date.now();
+    const rows = await ctx.db
+      .query("sandboxInstances")
+      .withIndex("by_accountId_projectId_and_stageId", (q) =>
+        q.eq("accountId", accountId),
+      )
+      .take(RUNNING_SCAN_LIMIT);
+
+    return rows
+      .filter(
+        (row): boolean =>
+          !row.ownCredentials &&
+          !row.ephemeral &&
+          row.status !== "suspended" &&
+          row.status !== "error" &&
+          now <= row.lastUsedAt + sandboxIdleMs(row),
+      )
+      .map((row): string => row.reservationKey);
   },
 });
 

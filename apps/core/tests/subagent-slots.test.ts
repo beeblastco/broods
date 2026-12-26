@@ -10,6 +10,7 @@ process.env.MAX_ACCOUNT_SUBAGENTS = String(CAP);
 process.env.STAGE_TICKET_SECRET = "stage-secret";
 const { SubagentCoordinator, resumeLostSubagentResults } =
   await import("../src/harness/subagents.ts");
+const { takeSubagentSlot } = await import("../src/harness/subagent-slots.ts");
 
 interface HeldChildren {
   running: string[];
@@ -111,44 +112,58 @@ describe("subagent slots", (): void => {
 
   it("keeps the row of a child still waiting from being swept as lost", async (): Promise<void> => {
     const held = holdChildren();
-    const coordinator = parent("account_1");
-    await dispatch(coordinator, CAP + 1);
+    await dispatch(parent("account_1"), CAP + 1);
     await settled();
     const eventIds = created();
     const dead = "acct:account_1:agent:agent_child:api:subagent~dead";
-    const record = spyOn(asyncAgentResults, "recordAsyncAgentResult");
-    spies.push(record as never);
-    const pages = spyOn(
-      asyncAgentResults,
-      "listOwedAsyncAgentResults",
-    ).mockImplementation(
-      async (
-        options,
-      ): ReturnType<typeof asyncAgentResults.listOwedAsyncAgentResults> => ({
-        page:
-          options.status === "processing" && options.handback === "pending"
-            ? [...eventIds, dead].map(
-                (eventId): AsyncAgentResultRecord =>
-                  ({ eventId: eventId, status: "processing" }) as never,
-              )
-            : [],
-        cursor: "end",
-        isDone: true,
-      }),
-    );
-    spies.push(pages as never);
-
-    await resumeLostSubagentResults(
-      async (): Promise<null> => null,
-      async (): Promise<"queued"> => "queued",
-    );
 
     expect(eventIds).toHaveLength(CAP + 1);
-    expect(record.mock.calls.map(([eventId]): string => eventId)).toEqual([
-      dead,
-    ]);
+    expect(await sweptAsLost([...eventIds, dead])).toEqual([dead]);
     while (held.running.length > 0) await held.finishOldest();
   });
+
+  it("gives up the slot of a child stuck past its budget, and lets the sweep report it", async (): Promise<void> => {
+    const held = holdChildren();
+    const timers = spyOn(globalThis, "setTimeout");
+    spies.push(timers as never);
+    await dispatch(parent("account_1"), CAP + 1);
+    await settled();
+    const eventIds = created();
+    const longest = Math.max(...timers.mock.calls.map(([, ms]) => ms ?? 0));
+    const budgetEnds = timers.mock.calls.filter(([, ms]) => ms === longest);
+    expect(budgetEnds).toHaveLength(CAP);
+
+    (budgetEnds[0]![0] as () => void)();
+    await settled();
+
+    expect(held.running).toContain(`task ${CAP}`);
+    expect(await sweptAsLost(eventIds)).toEqual([eventIds[0]!]);
+    while (held.running.length > 0) await held.finishOldest();
+  });
+
+  it.each(["stopped", "stale"] as const)(
+    "leaves the line when its lease renewal answers %s",
+    async (renewal): Promise<void> => {
+      const stop = new AbortController().signal;
+      const child = { renewConversationLease: async () => renewal };
+      const releases = await Promise.all(
+        Array.from({ length: CAP }, () =>
+          takeSubagentSlot("account_1", child, stop),
+        ),
+      );
+      const intervals = spyOn(globalThis, "setInterval");
+      spies.push(intervals as never);
+      const waiting = takeSubagentSlot("account_1", child, stop);
+      const next = takeSubagentSlot("account_1", child, stop);
+
+      (intervals.mock.calls[0]![0] as () => void)();
+
+      await expect(waiting).rejects.toThrow();
+      releases.pop()?.();
+      releases.push(await next);
+      for (const release of releases) release();
+    },
+  );
 });
 
 let mutate: Mock<typeof runtime.mutate> | undefined;
@@ -165,6 +180,36 @@ function created(): string[] {
   return (mutate?.mock.calls ?? [])
     .filter(([name]): boolean => name === "createAsyncAgentResult")
     .map(([, args]): string => (args as { eventId: string }).eventId);
+}
+
+// The event ids `resumeLostSubagentResults` fails when it finds these rows still processing.
+async function sweptAsLost(eventIds: string[]): Promise<string[]> {
+  const record = spyOn(asyncAgentResults, "recordAsyncAgentResult");
+  const pages = spyOn(
+    asyncAgentResults,
+    "listOwedAsyncAgentResults",
+  ).mockImplementation(
+    async (
+      options,
+    ): ReturnType<typeof asyncAgentResults.listOwedAsyncAgentResults> => ({
+      page:
+        options.status === "processing" && options.handback === "pending"
+          ? eventIds.map(
+              (eventId): AsyncAgentResultRecord =>
+                ({ eventId: eventId, status: "processing" }) as never,
+            )
+          : [],
+      cursor: "end",
+      isDone: true,
+    }),
+  );
+  spies.push(record as never, pages as never);
+  await resumeLostSubagentResults(
+    async (): Promise<null> => null,
+    async (): Promise<"queued"> => "queued",
+  );
+
+  return record.mock.calls.map(([eventId]): string => eventId);
 }
 
 // Children whose model turn lasts until the test lets it answer.

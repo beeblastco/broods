@@ -1310,8 +1310,10 @@ export class SubagentCoordinator {
       const deadlineMs = Date.now() + SUBAGENT_BUDGET_MS;
       budgetTimer = setTimeout((): void => {
         budget.abort(new Error(SUBAGENT_BUDGET_EXCEEDED));
-        // A turn stuck in a tool call that ignores the abort must not keep its slot.
+        // A turn stuck in a tool call that ignores the abort gives up its slot, and the sweep
+        // may report it lost.
         releaseSlot?.();
+        liveTurns.delete(task.eventId);
       }, SUBAGENT_BUDGET_MS + DEADLINE_WIND_DOWN_MS);
       budgetTimer.unref?.();
       const turnContext = await this.createChildTurnContext(
