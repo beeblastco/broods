@@ -1346,13 +1346,14 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     return { ...ingress, egressNetworkConnectors: [egress] };
   }
 
-  // The shared closed connector may have no route to the file server, which the guest sees as a
-  // dead mount.
+  // A closed network without a working route to the file server is a dead mount to the guest.
   #closedNetworkHint(): string {
     const mode = this.#config.network?.mode ?? "deny-all";
 
-    return mode === "allow-all" || this.#closedRoute()
-      ? ""
+    if (mode === "allow-all") return "";
+
+    return this.#closedRoute()
+      ? `. This sandbox's network (${mode}) reaches the workspace file server only over the deployment's closed network, which its operator should check: until it works, use network: { mode: "allow-all" } or another sandbox provider`
       : `. This sandbox's network (${mode}) may have no way to the workspace file server: use network: { mode: "allow-all" } or another sandbox provider`;
   }
 

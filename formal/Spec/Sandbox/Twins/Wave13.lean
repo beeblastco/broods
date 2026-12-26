@@ -447,10 +447,12 @@ private def closedRoute (cfg : Json) : M (Option (Json × Json)) := do
   let address ← effect "optionalEnv" [toJson "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS"]
   return if truthy connector && truthy address then some (connector, address) else none
 
-/-- `#closedNetworkHint`: what a dead mount may mean on the shared closed connector. -/
+/-- `#closedNetworkHint`: what a dead mount may mean on a closed network. -/
 private def closedNetworkHint (cfg : Json) : M String := do
   let mode := orElse (field (field cfg "network") "mode") (toJson "deny-all")
-  if mode == toJson "allow-all" || (← closedRoute cfg).isSome then return ""
+  if mode == toJson "allow-all" then return ""
+  if (← closedRoute cfg).isSome then
+    return s!". This sandbox's network ({str mode}) reaches the workspace file server only over the deployment's closed network, which its operator should check: until it works, use network: \{ mode: \"allow-all\" } or another sandbox provider"
   return s!". This sandbox's network ({str mode}) may have no way to the workspace file server: use network: \{ mode: \"allow-all\" } or another sandbox provider"
 
 /-- `#post`. `parse` runs on the body text and the response headers. -/
@@ -983,10 +985,10 @@ def inside(path):
 
 
 def is_skipped(path):
-    """Return whether a snapshot never carries the path: a skipped root, or what FileSystem keeps beside a mount."""
+    """Return whether a snapshot never carries the path: a skipped root, or what the file server keeps beside a mount."""
     rel = inside(path)
     base = os.path.basename(path)
-    if base.startswith(".") and base.endswith((".fileSystem", ".fileSystem-gone")):
+    if base.startswith(".") and base.endswith((".file-system", ".file-system-gone")):
         return True
     return any(rel == root or rel.startswith(root + "/") for root in skipped)
 

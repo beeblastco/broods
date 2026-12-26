@@ -2746,7 +2746,11 @@ describe("createSandboxExecutor", () => {
 
   it.each([
     { network: undefined, named: "network (deny-all)" },
-    { network: undefined, named: undefined, route: true },
+    {
+      network: undefined,
+      named: "network (deny-all) reaches the workspace file server only over",
+      route: true,
+    },
     { network: { mode: "restricted" }, named: "network (restricted)" },
     { network: { mode: "allow-all" }, named: undefined },
   ])(

@@ -66,7 +66,7 @@ export const box = defineSandbox({
 - Every MicroVM is the same machine: a 2 GB baseline that bursts to 4 vCPU and 8 GB, on an 8 GB disk. `size` and resource options do not change it, and the dashboard shows that machine.
 - A MicroVM lives at most 8 hours. A persistent reservation is recreated after that.
 - `restricted` behaves like `deny-all`, and `allowDomains` or `allowCidrs` are rejected.
-- A workspace needs `network: { mode: "allow-all" }`. A closed network has no way to the workspace file server unless your own deployment opened one, so each command there fails after about 30 seconds with an error that names the network. Without a workspace, `deny-all` works.
+- A workspace works on a closed network (`deny-all` or `restricted`) only where the deployment has [a closed network to the file server](../../internals/operations.md#a-closed-lambda-network). Elsewhere use `network: { mode: "allow-all" }`: on a closed network each command fails after about 30 seconds with an error that names the network. Without a workspace, `deny-all` works everywhere.
 - The image, roles and log group are managed by the platform. `options` accepts only `workspaceRoot` and `reservationKey`.
 - The Snapshot action builds a new image from the files a running machine changed, see [Images](index.md#images). `image: "obscura"` or `image: "browser"` boots a platform image with a headless browser. `snapshot` pins an image by ARN, in the same AWS account and region as the default. Any other ARN, a snapshot another account built, or one taken on another stage, fails the run.
 - `broods logs --sandbox <uuid>` and the Instances Logs tab show what the guest itself writes to stdout and stderr.

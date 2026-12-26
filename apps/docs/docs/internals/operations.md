@@ -266,7 +266,7 @@ A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` run
 - `MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN`: its connector.
 - `FILE_SYSTEM_CLOSED_MOUNT_ADDRESS`: the mount address as that network reaches it, such as `tls://host:7070`.
 
-Core uses the pair for a closed sandbox that mounts a workspace. A closed one without a workspace stays on the shared connector, and an `allow-all` one keeps `FILE_SYSTEM_MOUNT_ADDRESS`. One of the two alone counts as none. A running sandbox keeps the network it started with. Open nothing else of the file server there: its API port takes the admin secret and no sandbox needs it.
+Core uses the pair for a closed sandbox that mounts a workspace. A closed one without a workspace stays on the shared connector, and an `allow-all` one keeps `FILE_SYSTEM_MOUNT_ADDRESS`. One of the two alone counts as none, and core logs a warning about it when it starts. A running sandbox keeps the network it started with. Open nothing else of the file server there: its API port takes the admin secret and no sandbox needs it.
 
 Without the pair, this read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show:
 
