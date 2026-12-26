@@ -344,7 +344,8 @@ jobs:
   local-stack-perf:
     # The same stack with the model answered in process: Convex calls per turn,
     # harness turns, and the dashboard specs that need the pull request's Convex.
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.stack != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -417,7 +418,8 @@ jobs:
   dashboard-perf:
     # The dashboard's numbers on a production build of the pull request, on a
     # stack of its own so nothing else runs beside the timings.
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.stack != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
