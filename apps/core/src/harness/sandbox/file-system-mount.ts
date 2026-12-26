@@ -297,18 +297,19 @@ export function mintFileSystemToken(
   secret: string,
   claims: FileSystemTokenClaims,
 ): string {
-  // By name, as the file server writes them, so a token is byte for byte the one
-  // `file-system token` prints.
-  const json = JSON.stringify({
-    ...(claims.account ? { account: claims.account } : {}),
+  const named = {
     aud: claims.aud,
     disk: claims.disk,
     exp: claims.exp,
     iat: Math.floor(claims.iat_ms / 1000),
     iat_ms: claims.iat_ms,
-    ...(claims.sub ? { sub: claims.sub } : {}),
     write: claims.write,
-  });
+    ...(claims.sub ? { sub: claims.sub } : {}),
+    ...(claims.account ? { account: claims.account } : {}),
+  };
+  // By name, as the file server writes them, so a token is byte for byte the one
+  // `file-system token` prints.
+  const json = JSON.stringify(named, Object.keys(named).sort());
   const body = `${tokenPrefix(secret)}${Buffer.from(json).toString("base64url")}`;
 
   return `${body}.${createHmac("sha256", secret).update(body).digest("base64url")}`;

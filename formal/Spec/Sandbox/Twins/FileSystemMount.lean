@@ -197,14 +197,14 @@ private def claimsJson (claims : Json) : Option String :=
     match value with
     | .num n => if n.exponent == 0 then some n.mantissa else none
     | _ => none
-  match optional "account", field claims "aud", field claims "disk", whole (field claims "exp"),
-      whole (field claims "iat_ms"), optional "sub", field claims "write" with
-  | some account, .str _, .str _, some exp, some iat, some sub, .bool write =>
-    let named := account ++
+  match field claims "aud", field claims "disk", whole (field claims "exp"),
+      whole (field claims "iat_ms"), field claims "write", ["sub", "account"].mapM optional with
+  | .str _, .str _, some exp, some iat, .bool write, some more =>
+    let named := more.flatten ++
       [s!"\"aud\":{(field claims "aud").compress}", s!"\"disk\":{(field claims "disk").compress}",
-       s!"\"exp\":{exp}", s!"\"iat\":{iat / 1000}", s!"\"iat_ms\":{iat}"] ++ sub ++ [s!"\"write\":{write}"]
-    some ("{" ++ ",".intercalate named ++ "}")
-  | _, _, _, _, _, _, _ => none
+       s!"\"exp\":{exp}", s!"\"iat\":{iat / 1000}", s!"\"iat_ms\":{iat}", s!"\"write\":{write}"]
+    some ("{" ++ ",".intercalate (named.mergeSort (· ≤ ·)) ++ "}")
+  | _, _, _, _, _, _ => none
 
 private def hmacDigest (secret body : String) (encoding : List Json) : Prog Json := do
   let _ ← Prog.effect "createHmac" [.str "sha256", .str secret]
