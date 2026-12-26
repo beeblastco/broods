@@ -1,10 +1,10 @@
 import { v } from "convex/values";
 import { internalQuery } from "../_generated/server";
-import { activeDeployment } from "../agent/deployments";
 import { monthCostForEndpoints } from "../logs";
 import { limitForecast, monthPace } from "../model/monthForecast";
 import { UNIT_PRICE_EUR } from "../model/orgBilling";
 import { resolveProjectStage } from "../model/projectScope";
+import { activeDeployment } from "../model/usageEndpoints";
 import { budgetUsage } from "../model/usageMeter";
 import { planValidator } from "../schema";
 
