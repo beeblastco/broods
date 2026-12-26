@@ -2,6 +2,10 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 
 class FakeStream extends EventEmitter {
+  destroyed = false;
+  destroy(): void {
+    this.destroyed = true;
+  }
   setEncoding(): void {}
   pause(): void {}
   resume(): void {}
@@ -26,14 +30,15 @@ class FakeWritable extends EventEmitter {
 
 class FakeChild extends EventEmitter {
   pid = 424242;
-  stdout = new FakeStream();
+  frames = new FakeStream();
   stderr = new FakeStream();
   stdin = new FakeWritable();
-  stdio: [null, null, null, FakeWritable] = [
+  stdio: [null, null, null, FakeWritable, FakeStream] = [
     null,
     null,
     null,
     new FakeWritable(),
+    this.frames,
   ];
   kill(): boolean {
     return true;
@@ -107,7 +112,7 @@ function event(tenant: string, extra: HandlerEvent = {}): HandlerEvent {
 
 function say(lines: string): Script {
   return (child: FakeChild): void => {
-    child.stdout.emit("data", Buffer.from(lines));
+    child.frames.emit("data", Buffer.from(lines));
   };
 }
 
@@ -119,7 +124,7 @@ function die(
   return (child: FakeChild): void => {
     if (stderr) child.stderr.emit("data", stderr);
     child.emit("exit", code, signal);
-    child.stdout.emit("end");
+    child.frames.emit("end");
   };
 }
 
@@ -212,9 +217,9 @@ test("a batch error frame retires the child", async (): Promise<void> => {
 
 test("frames split across chunks still end the batch", async (): Promise<void> => {
   const split: Script = (child: FakeChild): void => {
-    child.stdout.emit("data", Buffer.from('{"t":"fin'));
-    child.stdout.emit("data", Buffer.from('al","id":"1"}\n{"t":"e'));
-    child.stdout.emit("data", Buffer.from('nd"}\ntrailing'));
+    child.frames.emit("data", Buffer.from('{"t":"fin'));
+    child.frames.emit("data", Buffer.from('al","id":"1"}\n{"t":"e'));
+    child.frames.emit("data", Buffer.from('nd"}\ntrailing'));
   };
 
   expect(await invoke(event("split_a"), split)).not.toContain("trailing");
@@ -222,8 +227,8 @@ test("frames split across chunks still end the batch", async (): Promise<void> =
 
 test.each([
   ["stderr", die("kaboom\n", 1), "kaboom"],
-  ["exit code", die("", 7), "exit 7"],
-  ["signal", die("", null, "SIGSEGV"), "signal SIGSEGV"],
+  ["exit code", die("", 7), "exited with code 7"],
+  ["signal", die("", null, "SIGSEGV"), "killed by SIGSEGV"],
 ])(
   "child death reports %s",
   async (_name: string, script: Script, expected: string): Promise<void> => {
@@ -231,9 +236,132 @@ test.each([
   },
 );
 
+test("a reused child that retired idle hands the batch to a new child", async (): Promise<void> => {
+  await invoke(event("idle_a"), say('{"t":"end"}\n'));
+  scripts.push(die("", 113));
+  const text = await invoke(event("idle_a"), say('{"t":"end"}\n'));
+
+  expect(text).toBe('{"t":"end"}\n');
+  expect(children.length).toBe(2);
+});
+
+test("a warm child whose frames ended is not reused, though its exit is not reported yet", async (): Promise<void> => {
+  await invoke(event("ended_a"), say('{"t":"end"}\n'));
+  children[0]?.frames.emit("end");
+  const text = await invoke(event("ended_a"), say('{"t":"end"}\n'));
+
+  expect(text).toBe('{"t":"end"}\n');
+  expect(children.length).toBe(2);
+  expect(children[0]?.stdin.written.length).toBe(1);
+});
+
+test("the time limit settles a run whose child died but whose frames never end", async (): Promise<void> => {
+  const timers = spyOn(globalThis, "setTimeout");
+  const text = await invoke(event("held_a"), (child: FakeChild): void => {
+    child.emit("exit", 1, null);
+    const limit = timers.mock.calls[0]?.[0] as () => void;
+    limit();
+  });
+  timers.mockRestore();
+
+  expect(text).toContain("mcp server run timed out");
+  expect(children[0]?.frames.destroyed).toBe(true);
+});
+
+test("the first reason to stop a run is the one it reports", async (): Promise<void> => {
+  const timers = spyOn(globalThis, "setTimeout");
+  const text = await invoke(
+    { toolName: "tool", tenantId: "t", expectedSha256: "c".repeat(64) },
+    (child: FakeChild): void => {
+      const limit = timers.mock.calls[0]?.[0] as () => void;
+      setImmediate((): void => {
+        limit();
+        die("", null, "SIGKILL")(child);
+      });
+    },
+  );
+  timers.mockRestore();
+
+  expect(text).toContain("mcp runner event needs bundleUrl");
+});
+
+test("a child whose frames ended with its answer is retired", async (): Promise<void> => {
+  await invoke(event("closed_a"), (child: FakeChild): void => {
+    say('{"t":"end"}\n')(child);
+    child.frames.emit("end");
+  });
+
+  expect(children[0]?.frames.destroyed).toBe(true);
+});
+
+test("a rerun gets only the time the first child left", async (): Promise<void> => {
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation((): number => now);
+  const timers = spyOn(globalThis, "setTimeout");
+  await invoke(event("clock_a"), say('{"t":"end"}\n'));
+  timers.mockClear();
+  scripts.push((child: FakeChild): void => {
+    now += 10_000;
+    die("", 113)(child);
+  });
+  await invoke(event("clock_a"), say('{"t":"end"}\n'));
+  const delays = timers.mock.calls.map((call): unknown => call[1]);
+  timers.mockRestore();
+  clock.mockRestore();
+
+  expect(delays).toEqual([30_000, 20_000]);
+});
+
+test("a rerun past the deadline times out without a new child", async (): Promise<void> => {
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation((): number => now);
+  await invoke(event("late_b"), say('{"t":"end"}\n'));
+  scripts.push((child: FakeChild): void => {
+    now += 30_000;
+    die("", 113)(child);
+  });
+  const text = await invoke(event("late_b"), say('{"t":"end"}\n'));
+  clock.mockRestore();
+  scripts.length = 0;
+
+  expect(text).toBe('{"t":"error","error":"mcp server run timed out"}\n');
+  expect(children.length).toBe(1);
+});
+
+test("a reused child that started the batch is not rerun, even on the idle exit code", async (): Promise<void> => {
+  await invoke(event("started_a"), say('\n{"t":"end"}\n'));
+  const text = await invoke(event("started_a"), (child: FakeChild): void => {
+    say("\n")(child);
+    die("", 113)(child);
+  });
+
+  expect(text).toBe(
+    '{"t":"error","error":"mcp server process exited with code 113 before it answered"}\n',
+  );
+  expect(children.length).toBe(1);
+});
+
+test.each([
+  ["with the first frame", ['\n{"t":"final","id":"1"}\n{"t":"end"}\n']],
+  ["alone", ["\n", '{"t":"final","id":"1"}\n{"t":"end"}\n']],
+  ["before a split frame", ['\n{"t":"fin', 'al","id":"1"}\n{"t":"e', 'nd"}\n']],
+])(
+  "the start marker is never forwarded when it comes %s",
+  async (_name: string, chunks: string[]): Promise<void> => {
+    const text = await invoke(
+      event(`mark_${_name}`),
+      (child: FakeChild): void => {
+        for (const chunk of chunks) say(chunk)(child);
+      },
+    );
+
+    expect(text).toBe('{"t":"final","id":"1"}\n{"t":"end"}\n');
+  },
+);
+
 test("death after output ends the stream without an error", async (): Promise<void> => {
   const script: Script = (child: FakeChild): void => {
-    child.stdout.emit("data", Buffer.from('{"t":"chunk"}\n'));
+    child.frames.emit("data", Buffer.from('{"t":"chunk"}\n'));
     die("", 1)(child);
   };
 
@@ -243,7 +371,7 @@ test("death after output ends the stream without an error", async (): Promise<vo
 test("a spawn error reports the failure", async (): Promise<void> => {
   const script: Script = (child: FakeChild): void => {
     child.emit("error", new Error("spawn EPERM"));
-    child.stdout.emit("end");
+    child.frames.emit("end");
   };
 
   expect(await invoke(event("eperm_a"), script)).toContain("spawn EPERM");

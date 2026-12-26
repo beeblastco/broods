@@ -479,7 +479,7 @@ Credentials fall back to deployment env: `DAYTONA_API_KEY`, `DAYTONA_REGION`; `E
 | Max lifetime      | not mapped; the 24 h `timeoutSeconds` stop is re-armed | not mapped                                | checked at acquire, retires and recreates                           |
 | `config.snapshot` | image name or `img_` id; `options.image` is pulled     | `template`                                | `source` snapshot for `snap_`, else image                           |
 | Snapshot verb     | `sandbox.captureImage`, `broods-<uuid>` name           | `Sandbox.createSnapshot`                  | `sandbox.snapshot({ expiration: 0 })`                               |
-| Network           | `networkPolicy`, domain lists ignored with a warning   | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
+| Network           | `networkPolicy`, domain and CIDR allowlists            | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
 
 - Daytona and Vercel mount a workspace in a setup command of their own, with the token in that command's env only. `file-system session up` names the folders root has to make, and only for those core runs `sudo mkdir` and `chown`. Their images need `file-system` and `fusermount3` on the `PATH`, and FUSE.
 - An ephemeral sandbox runs `file-system session down --stop-users` after the command and before it is deleted, also when the command or a hook failed (`inSandbox` in `file-system-session.ts`). A failure fails the run; after a failed command the command's error stays the error and names what could not be saved too.

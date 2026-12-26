@@ -3736,6 +3736,73 @@ describe("createSandboxExecutor", () => {
     );
   });
 
+  it("enforces a restricted domain list on Daytona, with the file server's name beside a mount", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    process.env.FILE_SYSTEM_MOUNT_ADDRESS = "tls://localhost:7443";
+    const executor = createSandboxExecutor({
+      provider: "daytona",
+      network: {
+        mode: "restricted",
+        allowDomains: ["api.example.com", "*.pypi.org"],
+        allowCidrs: ["1.1.1.1/32"],
+      },
+    });
+    const request = {
+      code: "echo hi",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    };
+
+    await executor.run(request);
+    await executor.run({ ...request, namespace: NS });
+
+    expect(
+      daytonaCreateMock.mock.calls.map(([, options]): unknown => options),
+    ).toMatchObject([
+      {
+        networkPolicy: {
+          blockAll: true,
+          allowCidrs: ["1.1.1.1/32"],
+          allowDomains: ["api.example.com", "*.pypi.org"],
+        },
+      },
+      {
+        networkPolicy: {
+          blockAll: true,
+          allowCidrs: ["1.1.1.1/32", "127.0.0.1/32"],
+          allowDomains: ["api.example.com", "*.pypi.org", "localhost"],
+        },
+      },
+    ]);
+  });
+
+  it.each([80, 443])(
+    "refuses a Daytona sandbox with a domain list and a workspace mounted on port %d before it is made",
+    async (port) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      process.env.FILE_SYSTEM_MOUNT_ADDRESS = `tls://localhost:${port}`;
+      const executor = createSandboxExecutor({
+        provider: "daytona",
+        network: { mode: "restricted", allowDomains: ["api.example.com"] },
+      });
+      const request = {
+        code: "echo hi",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      };
+
+      await expect(executor.run({ ...request, namespace: NS })).rejects.toThrow(
+        `cannot mount a workspace on port ${port}`,
+      );
+      expect(daytonaCreateMock).not.toHaveBeenCalled();
+      expect((await executor.run(request)).ok).toBe(true);
+    },
+  );
+
   it("turns Daytona's idle stop back on at the first call with no live job", async () => {
     const {
       createSandboxExecutor,

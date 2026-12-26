@@ -64,7 +64,7 @@ const SORT_KEY: Record<Column, (policy: PolicyRow) => SortKey> = {
 
 interface Props {
   projectId: Id<"projects">;
-  stageId: Id<"stages"> | null;
+  stageId: Id<"stages"> | null | undefined;
 }
 
 export function PoliciesPanel({
@@ -117,7 +117,7 @@ export function PoliciesPanel({
     }
   }
 
-  if (policies === undefined && stageId) {
+  if (policies === undefined && stageId !== null) {
     return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   const total = policies?.length ?? 0;
