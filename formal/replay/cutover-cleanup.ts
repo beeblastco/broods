@@ -11,7 +11,7 @@ import {
 import { coreRequest } from "../../apps/core/tests/helpers/http.ts";
 
 /** What core logs when it leaves a conversation's disk, as nobody else hears of it. */
-export const KEPT = "left a conversation's workspace as it was";
+export const KEPT = "but kept its disk";
 
 const SECRET = "issue-secret";
 const ALIAS = "visitors";
