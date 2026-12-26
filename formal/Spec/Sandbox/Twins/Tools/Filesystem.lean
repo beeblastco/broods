@@ -358,17 +358,6 @@ private def optionJson : Option Json → Json
 
 def filesystemTwins : List Spec.Twin := [
   tool file "workspaceRootFor" fun a => pure (Json.str (workspaceRootFor (arg a 0))),
-  { tool file "sandboxTimeoutSeconds" (fun a => do
-    let fallback ← match arg a 1 with
-      | .null => pure none
-      | value =>
-        match intOf? value with
-        | some n => pure (some n)
-        | none => noModel "default is not an integer"
-    return toJson (← sandboxTimeoutSeconds (arg a 0) fallback)) ["L12"] with
-    -- Only a test that lowers the Lambda limit can disagree, and then only for Lambda.
-    gapCovers := fun a => (Twin.arg (Twin.arg a 0) 0 |> fun _ =>
-      ((Twin.arg a 0).getObjValAs? String "provider").toOption == some "lambda") },
   tool file "agentOwnWorkspace" fun a => pure (optionJson (agentOwnWorkspace (arg a 0))),
   tool file "hasStandaloneSandbox" fun a => pure (Json.bool (hasStandaloneSandbox (arg a 0))),
   tool file "isAgentOwnSandbox" fun a => pure (Json.bool (isAgentOwnSandbox (arg a 0) (arg a 1))),
@@ -392,7 +381,6 @@ def filesystemTwins : List Spec.Twin := [
     pure (computerSandboxTarget (items (arg a 0)) (arg a 1)),
   tool file "machineSandboxes" fun a =>
     pure (Json.arr ((items (arg a 0)).filter isMachine).toArray),
-  tool file "bashTargetLines" fun a => do return strs (← bashTargetLines (arg a 0)),
   tool file "sandboxParamChoices" fun a => pure (Json.arr (sandboxParamChoices (arg a 0)).toArray),
   tool file "selectableSandboxes" fun a => pure (Json.arr (selectableSandboxes (arg a 0)).toArray),
   tool file "targetsAgentSandbox" fun a => pure (Json.bool (targetsAgentSandbox (arg a 0) (arg a 1))),
@@ -435,7 +423,6 @@ def filesystemTwins : List Spec.Twin := [
     match arg a 0 with
     | .str path => pure (Json.bool (isEphemeralPath path))
     | _ => noModel "path is not a string"),
-  tool file "machineState" fun a => do return Json.str (← machineState (arg a 0)),
   tool file "permissionModeFor" fun a =>
     pure (permissionModeFor (if arg a 0 == Json.null then none else some (arg a 0))),
   tool file "runtimeList" fun a => pure (Json.arr (runtimeList (arg a 0)).toArray),

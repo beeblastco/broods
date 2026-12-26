@@ -462,6 +462,8 @@ def resumeLostSubagentResults (call : Json) : Prog Json := do
       Prog (List (Json × Json)) := do
     let eventId := field row "eventId"
     if isStr (field row "status") "processing" then
+      if (items (field (Twin.moduleValue call "liveTurns") "$set")).contains eventId then
+        return held
       let _ ← Prog.effect "recordAsyncAgentResult"
         [eventId,
          Json.mkObj [("status", toJson "failed"), ("error", toJson lostSubagentError)],
@@ -538,6 +540,7 @@ private def requestSummary (call : Json) (configured providerOptions : Json) (su
   let cached := field input "prefix"
   let request := spread settings
     ([("model", field configured "model"),
+      ("experimental_download", Json.mkObj [("$fn", toJson "")]),
       ("instructions", if truthy cached then field cached "instructions" else toJson compactionPrompt)] ++
      (if truthy (field cached "tools") then [("tools", field cached "tools")] else []) ++
      (if truthy (field input "abortSignal") then [("abortSignal", field input "abortSignal")] else []) ++ [

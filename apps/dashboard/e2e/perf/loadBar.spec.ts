@@ -1,5 +1,9 @@
 import { expect, test, type Browser } from "@playwright/test";
-import { checkPerfBaseline, type PerfReading } from "../lib/perfBaseline";
+import {
+  checkPerfBaseline,
+  withinBaseline,
+  type PerfReading,
+} from "../lib/perfBaseline";
 import {
   hasProbe,
   MISSING_PROBE,
@@ -104,14 +108,22 @@ test("every page has its content and its connections inside the load bar, cold",
     ceiling: ON_STACK ? LOAD_BAR_MS : undefined,
   });
 
+  const passes = (name: string, visit: Visit): boolean =>
+    withinBaseline(`load.ready.${name}`, timing(visit.ready)) &&
+    withinBaseline("load.convex.slowest", timing(visit.convexResult)) &&
+    (visit.liveOpen === undefined ||
+      withinBaseline(`load.live.${name}`, timing(visit.liveOpen)));
+
   for (const page of pages) {
     // The faster of two cold visits counts: a shared runner swings by hundreds of ms. A visit
-    // still loading after the settle wait reads 0 and is no candidate.
+    // still loading after the settle wait reads 0 and is no candidate. A first visit that
+    // already passes needs no second, since the faster one could only pass too.
     let best: Visit | undefined;
     for (let visit = 0; visit < COLD_VISITS; visit++) {
       const seen = await coldVisit(browser, page);
       test.skip(seen.devServer, "next dev compiles on demand; run on a build");
       if (seen.ready > 0 && (!best || seen.ready < best.ready)) best = seen;
+      if (best && passes(page.name, best)) break;
     }
     expect(best, `${page.name}: content never settled`).toBeDefined();
     if (!best) continue;

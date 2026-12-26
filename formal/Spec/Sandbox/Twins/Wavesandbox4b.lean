@@ -186,6 +186,12 @@ private def sessionGetPortUrl (call : Json) : Prog Json := do
   let previewKey := sessionField call "previewKey"
   if !truthy previewKey then return ← fail "Workdir Harness port exposure requires an API key"
   let exposed ← Prog.effect "this.#sandbox.exposePort" [field options "port"]
+  if truthy (sessionField call "customHost") then
+    let _ ← Prog.effect "assertPublicHttpsUrl" [exposed, jsStr "The workdir port URL"]
+    if field options "protocol" == jsStr "http" then
+      return ← fail "A port of the account's own workdir host needs TLS"
+    let authority := (((str exposed).splitOn "://").getD 1 "").splitOn "/" |>.headD ""
+    let _ ← Prog.effect "publicHostAddress" [jsStr ((authority.splitOn ":").headD "")]
   let parts := (str exposed).splitOn "://"
   match parts with
   | [scheme, rest] =>
@@ -216,6 +222,8 @@ private def driverSession (call : Json) (sandbox : Json) : Prog Json := do
   let opts := driverOptions call
   let env ← Prog.effect "stringRecord" [field (field opts "config") "envVars"]
   let previewKey ← Prog.effect "workdirPreviewKey" [field opts "config"]
+  let customUrl ← Prog.effect "configString"
+    [field (field (field opts "config") "options") "workdirUrl"]
   let dir := field opts "defaultWorkingDirectory"
   let ports := field opts "ports"
   Prog.effect "new WorkdirHarnessSession" [obj
@@ -224,7 +232,7 @@ private def driverSession (call : Json) (sandbox : Json) : Prog Json := do
      ("description", jsStr ("Broods Workdir sandbox " ++ str (field sandbox "id"))),
      ("defaultWorkingDirectory", if nullish dir then jsStr "/workspace" else dir),
      ("env", env), ("ports", if nullish ports then .arr #[] else ports),
-     ("previewKey", previewKey), ("shared", toJson (field opts "shared" == toJson true))]]
+     ("previewKey", previewKey), ("customHost", toJson (!undef customUrl)), ("shared", toJson (field opts "shared" == toJson true))]]
 
 private def optionalSignal (options : Json) : List (String × Json) :=
   if truthy (field options "abortSignal") then [("abortSignal", field options "abortSignal")] else []

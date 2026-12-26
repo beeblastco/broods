@@ -10,6 +10,7 @@ import { accountCipher, accountCipherForWrite } from "../model/accountKeys";
 import type { NestedAgentConfig } from "../model/agentConfigCodec";
 import { pushEncryptedConfigToAgentRow } from "../model/agentSync";
 import schema from "../schema";
+import { seedOwnerAccount } from "./ownerAccount.fixture";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -189,37 +190,7 @@ async function runtimeConfigByName(
 }
 
 async function seedAccount(tt: T): Promise<Id<"accounts">> {
-  return await tt.run(async (ctx) => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
-      ownerAuthId: "auth_owner@example.com",
-      plan: "free",
-      createdAt: now,
-    });
-    const userId = await ctx.db.insert("users", {
-      authId: "auth_owner@example.com",
-      email: "owner@example.com",
-      name: "Owner",
-      plan: "free",
-    });
-    await ctx.db.insert("orgMembers", {
-      orgId: orgId,
-      userId: userId,
-      role: "owner",
-      createdAt: now,
-    });
-
-    return await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "beeblast-dev",
-      secretHash: SECRET_HASH,
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
+  return await seedOwnerAccount(tt, SECRET_HASH, "auth_owner@example.com");
 }
 
 async function setEnv(tt: T, value: string): Promise<void> {

@@ -116,11 +116,6 @@ theorem busy_false {runs : List Run} {c : Conversation} (h : busy runs c = false
   simp only [busy, List.any_eq_false, Bool.and_eq_true, beq_iff_eq, not_and] at h
   exact h r hr hs hc
 
-theorem busy_true {runs : List Run} {c : Conversation} (h : busy runs c = true) :
-    ∃ o ∈ runs, o.status = .running ∧ o.conversation = c := by
-  simp only [busy, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at h
-  exact h
-
 theorem busy_of_mem {runs : List Run} {c : Conversation} {o : Run} (ho : o ∈ runs)
     (hs : o.status = .running) (hc : o.conversation = c) : busy runs c = true := by
   simp only [busy, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]

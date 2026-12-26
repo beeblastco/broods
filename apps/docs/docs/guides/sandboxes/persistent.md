@@ -61,6 +61,8 @@ flowchart LR
 
 A reserved machine moves through these states. Only the workspace survives a recreate or a release.
 
+An account can have up to 200 sandboxes running at once. Suspended ones do not count, and neither do your own machines or sandboxes on your own provider key. Past that a new one fails with a message that says so: delete the ones you no longer need, or set a shorter `lifecycle.idleTimeoutSeconds` so idle ones stop sooner.
+
 ```mermaid
 stateDiagram-v2
   [*] --> Running: first call, onCreate

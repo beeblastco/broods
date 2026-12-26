@@ -440,6 +440,7 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
 }));
 
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: setSandboxInstanceSpecsMock,
   recordSandboxBurst: recordSandboxBurstMock,
   removeSandboxInstance: removeSandboxInstanceMock,
@@ -4645,6 +4646,48 @@ describe("persistent acquire teardown", () => {
 
       expect(destroy).toHaveBeenCalled();
       expect(deleteSandboxInstanceMock.mock.calls[0]?.[0]).toBe(provider);
+    },
+  );
+});
+
+describe("reservation refresh on reuse", () => {
+  const cases = [
+    { provider: "e2b", options: { workspaceRoot: "/workspace" } },
+    { provider: "daytona", options: { workspaceRoot: "/mnt/workspaces" } },
+    {
+      provider: "vercel",
+      options: { token: "tok", teamId: "team_1", projectId: "prj_1" },
+    },
+  ];
+
+  it.each(cases)(
+    "runs a $provider command without waiting for the refresh",
+    async ({ provider, options }) => {
+      storedSandboxExternalId = `${provider}-stored`;
+      const save = Promise.withResolvers<void>();
+      saveSandboxInstanceMock.mockImplementationOnce(() => save.promise);
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const run = createSandboxExecutor({
+        provider: provider,
+        persistent: true,
+        network: { mode: "allow-all" },
+        options: options,
+      }).run({
+        code: "echo ok",
+        namespace: NS,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+      const outcome = await Promise.race([
+        run.then(() => "ran"),
+        Bun.sleep(1_000).then(() => "waited"),
+      ]);
+      save.resolve();
+
+      expect(outcome).toBe("ran");
+      expect(saveSandboxInstanceMock).toHaveBeenCalledTimes(1);
     },
   );
 });
