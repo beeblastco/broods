@@ -94,6 +94,7 @@ import {
   parseExecResponse,
   SandboxCapacityError,
   SandboxGoneError,
+  keyNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -372,7 +373,9 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       );
     };
     const reach: SandboxRunRequest = {
-      ...this.#harnessRequest(sandboxReservationKey(request) ?? ""),
+      ...this.#harnessRequest(
+        sandboxReservationKey(request, this.#config) ?? "",
+      ),
       reservationKey: request.reservationKey,
       namespace: request.namespace,
       workspaceRoot: request.workspaceRoot,
@@ -395,7 +398,9 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         return await post(cached, CACHED_WARMUP_BUDGET_MS);
       } catch (error) {
         if (!(error instanceof MicrovmNotReadyError)) throw error;
-        reservedEndpoints.delete(sandboxReservationKey(request) ?? "");
+        reservedEndpoints.delete(
+          sandboxReservationKey(request, this.#config) ?? "",
+        );
       }
     }
     const acquired = await this.#acquire(reach);
@@ -692,7 +697,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const microvmId =
       request.expectedExternalId ?? (await getSandboxExternalId(PROVIDER, key));
@@ -755,17 +760,20 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   #persistent(request: SandboxReservationRef): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   async #reservedId(request: SandboxReservationRef): Promise<string | null> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
 
     return key ? getSandboxExternalId(PROVIDER, key) : null;
   }
 
   #requirePersistent(request: SandboxReservationRef): string {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (this.#config.persistent !== true || !key) {
       throw new Error(
         "background jobs require a persistent lambda (MicroVM) sandbox reservation key",
@@ -784,7 +792,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   #workDir(key: string): string {
-    return `${this.#workspaceRoot()}/${key}`;
+    return `${this.#workspaceRoot()}/${keyNamespace(key)}`;
   }
 
   #harnessRequest(
@@ -803,7 +811,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   #workspaceKey(request: SandboxReservationRef): string {
     const key = request.namespace
       ? microvmLocalNamespace(request.namespace)
-      : sandboxReservationKey(request);
+      : sandboxReservationKey(request, this.#config);
     if (!key) {
       throw new Error(
         "persistent MicroVM lifecycle requires a workspace namespace or reservation key",
@@ -814,13 +822,13 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   #jobsDir(key: string): string {
-    return `${this.#workspaceRoot()}/.fp-jobs/${key}`;
+    return `${this.#workspaceRoot()}/.fp-jobs/${keyNamespace(key)}`;
   }
 
   #cachedTarget(
     request: SandboxReservationRef,
   ): { microvmId: string; endpoint: string } | null {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     const cached = key ? reservedEndpoints.get(key) : undefined;
     if (!cached || cached.expiresAt <= Date.now()) return null;
     if (cached.image !== this.#imageName()) {
@@ -854,7 +862,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         isFirstCreate: true,
       };
     }
-    const key = sandboxReservationKey(request)!;
+    const key = sandboxReservationKey(request, this.#config)!;
     const existing = await getSandboxExternalId(PROVIDER, key);
     if (existing) {
       try {
@@ -1009,7 +1017,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     void queueMirrorUpsert({
       controlPlane: this.#config.controlPlane,
       provider: PROVIDER,
-      reservationKey: sandboxReservationKey(request) ?? target.microvmId,
+      reservationKey:
+        sandboxReservationKey(request, this.#config) ?? target.microvmId,
       externalId: target.microvmId,
       metadata: request.metadata,
       options: { specs: configuredSandboxSpecs(this.#config) },
@@ -1030,7 +1039,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       );
     } catch (error) {
       if (!(error instanceof MicrovmNotReadyError)) throw error;
-      const key = sandboxReservationKey(request);
+      const key = sandboxReservationKey(request, this.#config);
       if (key) reservedEndpoints.delete(key);
 
       return null;
@@ -1494,7 +1503,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   }
 
   #markMountCredentialsFresh(request: SandboxRunRequest): void {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (key) markMountCredentialsFresh(key);
   }
 
@@ -1533,7 +1542,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     endpoint: string,
   ): Promise<void> {
     if (!request.namespace) return;
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const refreshed = mountCredentialRefreshes.get(key);
     if (refreshed && refreshed.expiresAt > Date.now()) return;
@@ -1600,7 +1609,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
   async #jobContext(
     request: SandboxJobRequest,
   ): Promise<{ microvmId: string; endpoint: string; jobsDir: string }> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new Error(
         "job operations require a persistent sandbox reservation key",

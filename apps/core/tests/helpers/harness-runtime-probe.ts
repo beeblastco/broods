@@ -25,9 +25,16 @@ const HARNESS_TYPES = [
 ] as const;
 type HarnessType = (typeof HARNESS_TYPES)[number];
 
+const CONTROL_PLANE = {
+  accountId: "acct",
+  sandboxConfigId: "sb_1",
+  name: "box",
+  specs: { vcpu: 1, memoryMb: 1024, storageGb: 8 },
+} as const;
 const COMPUTE = {
   provider: "sandbox",
   persistent: true,
+  controlPlane: CONTROL_PLANE,
   network: { mode: "allow-all" },
   options: {
     workdirUrl: "https://workdir.example.test",
@@ -37,6 +44,7 @@ const COMPUTE = {
 const MICROVM_COMPUTE = {
   provider: "lambda",
   persistent: true,
+  controlPlane: CONTROL_PLANE,
   network: { mode: "allow-all" },
   snapshot: "arn:aws:lambda:us-east-1:123456789012:microvm-image:harness-test",
 } as const;
@@ -89,7 +97,7 @@ function attempt(type: HarnessType, build: () => AiSdkHarnessRuntime): Outcome {
         harnessId: runtime.agent.harnessId,
         bridgePort: runtime.bridgePort,
         reservationKey: runtime.reservationKey,
-        versionedReservationKey: `${RESERVATION}:${type}:${harnessAdapterVersion(type)}`,
+        versionedReservationKey: `${RESERVATION}:${type}:${harnessAdapterVersion(type)}@sb_1`,
         activeTools: settings.activeTools,
         inactiveTools: settings.inactiveTools,
         debug: settings.debug,

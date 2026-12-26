@@ -580,25 +580,12 @@ private def settled (outcomes : List Outcome) : Prog (List Json) := do
   | _ :: _ :: _ => Prog.unsupported "several rejections race"
   | [] => pure (outcomes.filterMap fun | .ok v => some v | _ => none)
 
-private def dedupe (values : List Json) : List Json :=
-  values.foldl (fun seen v => if seen.contains v then seen else seen ++ [v]) []
-
-private def reservationKeys (account : Json) : Nat → Json → List Json → Prog (List Json)
-  | 0, _, _ => Prog.unsupported "more reservation pages than the model allows"
-  | fuel + 1, cursor, keys => do
-    let page ← Prog.effect "runtime.query"
-      [.str "listAccountSandboxReservations", obj [("accountId", account), ("cursor", cursor)]]
-    let keys := keys ++ (items (field page "page")).map (field · "reservationKey")
-    let next := if truth (field page "isDone") then Json.null else field page "cursor"
-    if next == .null then return keys
-    reservationKeys account fuel next keys
-
 private def deleteAccountRuntimeData (call : Json) : Prog Json := do
   let account := field (Twin.callArg call 0) "accountId"
   let _ ← Prog.effect "getStorage"
   let workspaces ← Prog.effect "getStorage().workspaceConfigs.list" [account]
-  let keys ← reservationKeys account 256 .null []
-  let released ← Prog.effect "releaseReservedSandboxes" [account, .arr (dedupe keys).toArray]
+  let keys ← Prog.effect "accountReservationKeys" [account]
+  let released ← Prog.effect "releaseReservedSandboxes" [account, keys]
   let results ← settled (← Prog.all
     [("deleteConvexRuntimeRows", [account]), ("deleteWorkspaceFilesystems", [account, workspaces])])
   let _ ← Prog.effect "getStorage"

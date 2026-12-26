@@ -122,12 +122,12 @@ sequenceDiagram
 
 ## Reservations
 
-A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine.
+A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine. Every key names its sandbox config: one machine never serves two configs, which may differ in network, image or credentials. A workspace's key is `<namespace>@<sandboxConfigId>` (`configScopedKey`), on a `worker` the bare namespace, because there the reservation is the `disk` workspace itself, and `keyNamespace` reads the namespace back for the mount folder and the job markers, so paths do not depend on the config.
 
 ```mermaid
 flowchart TD
   CFG["agent sandbox, persistent: true"] --> AR["agentSandboxReservation()"]
-  AR -->|"options.reservationKey set"| PIN["pinnedSandboxReservationKey()<br/>accountId:pinned:key"]
+  AR -->|"options.reservationKey set"| PIN["pinnedSandboxReservationKey()<br/>accountId:sandboxId:pinned:key"]
   AR -->|"unset"| AGT["agentSandboxReservationKey()<br/>accountId:agentId:sandboxId"]
   PIN --> OPT["options.reservationKey"]
   AGT --> OPT
@@ -136,7 +136,7 @@ flowchart TD
   HAS -->|"no"| RK["request.reservationKey"]
   OPT --> RK
   MCPR["lambda MCP row"] -->|"same target as bash"| HAS
-  NSK --> KEY["sandboxReservationKey()<br/>reservationKey, else namespace"]
+  NSK --> KEY["sandboxReservationKey()<br/>reservationKey, else namespace@sandboxConfigId"]
   RK --> KEY
   KEY --> REG[("sandboxReservations<br/>provider and key")]
 ```
@@ -335,7 +335,7 @@ stateDiagram-v2
   failed --> stored: saved history holds it, or a run that saves none read it
 ```
 
-- `lambda`, workdir, Daytona and Vercel keep markers under `<workspace root>/.fp-jobs/<reservation key>`, at most 10 running (`MAX_CONCURRENT_BACKGROUND_JOBS`). E2B uses its native `background: true` command, so it has callback delivery but no logs or stop.
+- `lambda`, workdir, Daytona and Vercel keep markers under `<workspace root>/.fp-jobs/<namespace or key>`, at most 10 running (`MAX_CONCURRENT_BACKGROUND_JOBS`). E2B uses its native `background: true` command, so it has callback delivery but no logs or stop.
 - A MicroVM resume keeps the boot id, so a resumed job still reads as running. A recreate or scale-to-zero changes it, so the job reads as failed.
 - The callback runs the image's `python3` and needs egress to `PUBLIC_BASE_URL`. Without it the job still runs and polling still works. Idle scale-down never pauses a sandbox with a running job.
 
@@ -445,7 +445,7 @@ The capture script is `microvm-snapshot.ts`. It skips `/proc`, `/sys`, `/dev`, `
 
 ### Isolation levels
 
-A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNamespace` in `src/shared/workspaces.ts`). The full namespace is the reservation key, the S3 prefix and the STS session policy scope, so each level is its own VM, prefix and credentials.
+A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNamespace` in `src/shared/workspaces.ts`). The full namespace is the S3 prefix and the STS session policy scope and, with the sandbox config, the reservation key, so each level is its own VM, prefix and credentials.
 
 | Level          | Namespace                             | Who shares it                                   |
 | -------------- | ------------------------------------- | ----------------------------------------------- |
@@ -647,7 +647,7 @@ flowchart TD
 - Claude Code, Codex and Pi run on harness-v2 adapters: the adapter runs in core and starts the CLI (Pi: single commands) in the sandbox, with no bridge. Deep Agents and OpenCode run on harness-v1 adapters, whose bridge listens on port 4321 in the sandbox. Deep Agents has no v2 adapter; OpenCode's runs its engine inside core, too much memory for the pod.
 - After each turn a harness-v2 session is parked with `agent.exportCheckpoint()`. `harness-checkpoint.ts` compresses it, seals it with a key derived from `STAGE_TICKET_SECRET` for that account and conversation, and `harnessCheckpoints.save` stores the bytes as a Convex file that the `runtimeHarnessSessions` row points at. Each save deletes the file before it. The checkpoint holds the SDK's whole event log and grows with the conversation: `Harness checkpoint sealed` logs its size every turn, as stored (`bytes`) and unpacked (`rawBytes`). Past 32 MiB unpacked or 10 MiB stored nothing is saved, a warning is logged and the next turn starts fresh.
 - The harness-v1 checkpoint is only identifiers, stored in the row as `resumeState`.
-- Pi's conversation is in its checkpoint, so when its machine is released `openAiSdkHarnessSession` resumes the same session on a fresh machine. The other adapters keep the conversation in the CLI's own store on the machine, so a released machine, or an adapter version bump, which moves the conversation to a new one, starts a fresh session.
+- Pi's conversation is in its checkpoint, so when its machine is released `openAiSdkHarnessSession` resumes the same session on a fresh machine. The other adapters keep the conversation in the CLI's own store on the machine, so a released machine, or an adapter version bump or another sandbox config, which moves the conversation to a new one, starts a fresh session. The row's `machine` says where the session's files are: going back to a sandbox config whose machine is still there starts a fresh session on it too.
 - `prompt-images.ts` shrinks every prompt image over 1 MiB of base64 before a harness-v2 turn: the SDK refuses a prompt over 16 MiB and keeps each image in the checkpoint.
 - A user message sent while an approval waits steers the turn and answers the approval with a refusal (`streamHarnessTurn`). Cancelling the turn instead makes Claude Code run the waiting call again without its approval.
 - Neither provider streams processes, so `harness-shell-process.ts` runs the adapter detached and file-spooled; short shell calls poll its output in 180 KiB chunks every 25 ms.

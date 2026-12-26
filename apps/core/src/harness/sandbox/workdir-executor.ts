@@ -71,6 +71,7 @@ import {
   meterEphemeralSandbox,
   SandboxCapacityError,
   SandboxGoneError,
+  keyNamespace,
   sandboxReservationKey,
   shellQuote,
   truncateText,
@@ -211,7 +212,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       if (persistent)
         await this.#runLifecycle(
           sandbox,
-          this.#workDir(sandboxReservationKey(request)!),
+          this.#workDir(sandboxReservationKey(request, this.#config)!),
         );
       const cwd = request.namespace
         ? workspacePath(request, this.#workspaceRoot())
@@ -393,7 +394,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async release(request: SandboxReleaseRequest): Promise<void> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return;
     const externalId =
       request.expectedExternalId ??
@@ -423,7 +424,10 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     namespace?: string;
     reservationKey?: string;
   }): boolean {
-    return this.#config.persistent === true && !!sandboxReservationKey(request);
+    return (
+      this.#config.persistent === true &&
+      !!sandboxReservationKey(request, this.#config)
+    );
   }
 
   #requirePersistent(request: {
@@ -436,7 +440,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     }
 
-    return sandboxReservationKey(request)!;
+    return sandboxReservationKey(request, this.#config)!;
   }
 
   #workspaceRoot(): string {
@@ -445,12 +449,12 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     );
   }
 
-  #workDir(namespace: string): string {
-    return `${this.#workspaceRoot()}/${namespace}`;
+  #workDir(key: string): string {
+    return `${this.#workspaceRoot()}/${keyNamespace(key)}`;
   }
 
-  #jobsDir(reservationKey: string): string {
-    return `${this.#workspaceRoot()}/.fp-jobs/${reservationKey}`;
+  #jobsDir(key: string): string {
+    return `${this.#workspaceRoot()}/.fp-jobs/${keyNamespace(key)}`;
   }
 
   // `exec` passes scoped credentials per call, which workdir's org-global secrets cannot hold.
@@ -541,7 +545,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async #reservedId(
     request: SandboxReservationRef,
   ): Promise<string | undefined> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key) return undefined;
 
     return (await getSandboxExternalId("sandbox", key)) ?? undefined;
@@ -582,7 +586,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         isFirstCreate: true,
       };
     }
-    const ns = sandboxReservationKey(request)!;
+    const ns = sandboxReservationKey(request, this.#config)!;
     const reserved = await getSandboxReservationRecord("sandbox", ns);
     const expired =
       reserved !== null &&
@@ -718,7 +722,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   async #jobContext(
     request: SandboxJobRequest,
   ): Promise<{ sandbox: Sandbox; jobsDir: string }> {
-    const key = sandboxReservationKey(request);
+    const key = sandboxReservationKey(request, this.#config);
     if (!key)
       throw new Error(
         "job operations require a persistent sandbox reservation key",

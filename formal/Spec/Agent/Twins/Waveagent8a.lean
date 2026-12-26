@@ -255,7 +255,8 @@ private def createAiSdkHarnessSandbox (call : Json) : Prog Json := do
 private def versionScopedReservationKey (call : Json) : Prog Json := do
   let type := Twin.callArg call 1
   let version ← Prog.effect "harnessAdapterVersion" [type]
-  return str s!"{text (Twin.callArg call 0)}:{text type}:{text version}"
+  Prog.effect "configScopedKey"
+    [str s!"{text (Twin.callArg call 0)}:{text type}:{text version}", Twin.callArg call 2]
 
 private def ensurePnpmCommand : String :=
   "command -v pnpm >/dev/null 2>&1 || npm install --global pnpm@10.34.5 --no-audit --no-fund"
@@ -273,7 +274,8 @@ private def createHarnessSandbox (driverLabel providerPrefix : String) (setup : 
   let bridgePort := orElse (field options "bridgePort") (toJson (4321 : Nat))
   let type := field options "type"
   let reservationKey ← Prog.effect "versionScopedReservationKey"
-    [field options "reservationKey", type]
+    [field options "reservationKey", type,
+     field (field (field options "compute") "controlPlane") "sandboxConfigId"]
   let compute := field options "compute"
   let onCreate := setup.map str ++ items (field compute "onCreate")
   let driver ← Prog.effect driverLabel
