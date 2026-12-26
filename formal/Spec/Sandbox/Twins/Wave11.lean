@@ -637,7 +637,7 @@ private def source (name : String) : String :=
 private def wdSource (name : String) : String :=
   "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor." ++ name
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/sandbox/daytona-executor.ts#staticAwsKeys" staticAwsKeys,
    Twin.traced (source "run") run,

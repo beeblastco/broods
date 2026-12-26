@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign3/agent3a.tsv`.
--/
-
 namespace Spec.Agent.Waveagent3a
 
 open Lean Spec
@@ -162,7 +158,7 @@ private def providerApiKeyEnvName (call : Json) : Prog Json :=
 
 private def core (path : String) : String := s!"apps/core/src/{path}"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [ Twin.traced (core "harness/plan-limits.ts#currentWindow") currentWindow,
     Twin.traced (core "harness/plan-limits.ts#budgetFor") budgetFor,

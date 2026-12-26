@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign3/agent3b.tsv`.
--/
-
 namespace Spec.Agent.Waveagent3b
 
 open Lean Spec
@@ -1244,7 +1240,7 @@ def carriesUserMedia (call : Json) : Prog Json := do
 private def voidTwin (source : String) : Twin :=
   plain source fun _ => pure undef
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [ plain (stored "withoutUnresolvedToolCalls") withoutUnresolvedToolCalls
   , plain (stored "Session.toolResultIdsOf") toolResultIdsOf

@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign3/sandbox3b.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox3b
 
 open Lean Spec
@@ -612,7 +608,7 @@ private def isWorkspaceIsolation (call : Json) : Prog Json :=
   let value := Twin.callArg call 0
   pure (toJson (value == toJson "conversation" || value == toJson "agent"))
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [
    Twin.traced "apps/core/src/harness/sandbox/s3-mount.ts#assumeScopedMountCredentials"

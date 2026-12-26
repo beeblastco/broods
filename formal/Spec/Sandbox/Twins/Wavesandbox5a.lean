@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/sandbox5a.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox5a
 
 open Lean Spec
@@ -327,7 +323,7 @@ def sandboxFetch (call : Json) : Prog Json := do
 private def bridgeSource (name : String) : String :=
   "apps/cloudflare-sandbox/src/index.ts#" ++ name
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/shared/workspaces.ts#resolveAgentRuntime" resolveAgentRuntime,
    Twin.traced (bridgeSource "readCapped") readCapped,

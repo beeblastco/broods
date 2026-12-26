@@ -1,8 +1,6 @@
 import Spec.Twin
 
 /-!
-Twins for the functions listed in `.lake/worklist/assign3/sandbox3a.tsv`.
-
 The recorder cannot see `#private` fields, so a method whose effects carry `#config`, `#env`, `#shared`
 or `#reservationKey` has no twin here.
 -/
@@ -751,7 +749,7 @@ private def instances : String := core ++ "shared/convex/sandbox-instances.ts#"
 private def snapshots : String := core ++ "shared/convex/sandbox-snapshots.ts#"
 private def store : String := sandboxDir ++ "instance-store.ts#"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (core ++ "harness/tools/edit.tool.ts#editOnShell") editOnShell,
    Twin.traced (core ++ "shared/sandbox-snapshot-builds.ts#refreshBuildingSnapshots")

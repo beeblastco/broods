@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/agent5a.tsv`.
--/
-
 namespace Spec.Agent.Waveagent5a
 
 open Lean Spec
@@ -517,7 +513,7 @@ def requireAiSdkHarnessCompute (call : Json) : Prog Json := do
 private def harness (name : String) : String :=
   s!"apps/core/src/harness/{name}"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (harness "policy.ts#formatPolicyInputPreview") formatPolicyInputPreview,
    Twin.traced (harness "harness.ts#toolOutputErrorText") toolOutputErrorText,
