@@ -1,6 +1,8 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsconfig.tsbuildinfo",
     "types": ["bun"],
     "paths": {
       "@broods/ai-sdk-sandbox": ["../../packages/ai-sdk-sandbox/src/index.ts"]
