@@ -1,10 +1,16 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { generateText } from "ai";
+import {
+  generateText,
+  type ModelMessage,
+  type SystemModelMessage,
+  type TextPart,
+} from "ai";
 import {
   cacheBreakpointFromProviderOptions,
   modelSettingsFromModelConfig,
   providerOptionsFromModelConfig,
   resolveConfiguredModel,
+  withCacheBreakpoint,
 } from "../src/harness/provider.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
 import {
@@ -57,6 +63,68 @@ async function claudeRequestBody(
   } finally {
     sent.mockRestore();
   }
+}
+
+// The harness marks the stored system prompt and the history end; the environment rides last.
+async function markedRequestBody(
+  provider: "bedrock" | "openrouter",
+  modelId: string,
+  breakpoint = true,
+): Promise<string> {
+  const config: AgentConfig = {
+    provider: { [provider]: { apiKey: "key", region: "us-east-1" } },
+    model: { provider: provider, modelId: modelId },
+  };
+  const providerOptions = providerOptionsFromModelConfig(
+    config,
+    CONVERSATION_KEY,
+  );
+  const mark = breakpoint
+    ? cacheBreakpointFromProviderOptions(config, providerOptions)
+    : undefined;
+  const instructions = withCacheBreakpoint<SystemModelMessage>(
+    [{ role: "system", content: "stored" }],
+    mark,
+  );
+  const messages: ModelMessage[] = [
+    { role: "user", content: "first" },
+    { role: "assistant", content: "answer" },
+    {
+      role: "user",
+      content: [
+        ...withCacheBreakpoint<TextPart>(
+          [{ type: "text", text: "next" }],
+          mark,
+        ),
+        { type: "text", text: "<environment/>" },
+      ],
+    },
+  ];
+  const refused = Object.assign(
+    async (): Promise<Response> => Response.json({}, { status: 400 }),
+    { preconnect: fetch.preconnect },
+  );
+  const sent = spyOn(globalThis, "fetch").mockImplementation(refused);
+  try {
+    await generateText({
+      model: resolveConfiguredModel(config).model,
+      maxRetries: 0,
+      instructions: instructions,
+      messages: messages,
+      ...(breakpoint && providerOptions
+        ? { providerOptions: providerOptions as never }
+        : {}),
+    }).catch((): void => {});
+    const body = sent.mock.calls[0]?.[1]?.body;
+
+    return typeof body === "string" ? body : "";
+  } finally {
+    sent.mockRestore();
+  }
+}
+
+function occurrences(body: string, field: string): number {
+  return body.split(`"${field}"`).length - 1;
 }
 
 // Both refuse thinking off, and thinking replayed after core refreshes the system prompt.
@@ -302,5 +370,127 @@ describe("cacheBreakpointFromProviderOptions", () => {
         providerOptionsFromModelConfig(config),
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("Claude on Bedrock and OpenRouter", () => {
+  test.each([
+    [
+      "bedrock",
+      "anthropic.claude-sonnet-5",
+      { bedrock: { cachePoint: { type: "default" } } },
+    ],
+    [
+      "bedrock",
+      "eu.anthropic.claude-haiku-5-5",
+      { bedrock: { cachePoint: { type: "default" } } },
+    ],
+    [
+      "openrouter",
+      "anthropic/claude-sonnet-5",
+      { openrouter: { cacheControl: { type: "ephemeral" } } },
+    ],
+  ] as const)(
+    "%s %s gets a cache breakpoint",
+    (provider, modelId, expected) => {
+      const config: AgentConfig = {
+        model: { provider: provider, modelId: modelId },
+      };
+      const options = providerOptionsFromModelConfig(config, CONVERSATION_KEY);
+
+      expect(options).toEqual(expected);
+      expect(cacheBreakpointFromProviderOptions(config, options)).toEqual(
+        expected,
+      );
+    },
+  );
+
+  test.each([
+    ["bedrock", "amazon.nova-pro-v1:0"],
+    ["bedrock", "meta.llama4-maverick-17b-instruct-v1:0"],
+    ["openrouter", "openai/gpt-6-luna"],
+    ["openrouter", "google/gemini-3-pro"],
+  ] as const)("%s %s gets none", (provider, modelId) => {
+    const config: AgentConfig = {
+      model: { provider: provider, modelId: modelId },
+    };
+    const options = providerOptionsFromModelConfig(config, CONVERSATION_KEY);
+
+    expect(options).toBeUndefined();
+    expect(cacheBreakpointFromProviderOptions(config, options)).toBeUndefined();
+  });
+
+  test("an explicit cachePoint wins and a call without a conversation gets none", () => {
+    const config: AgentConfig = {
+      model: {
+        provider: "bedrock",
+        modelId: "anthropic.claude-sonnet-5",
+        providerOptions: { bedrock: { cachePoint: false } },
+      },
+    };
+
+    expect(providerOptionsFromModelConfig(config, CONVERSATION_KEY)).toEqual({
+      bedrock: { cachePoint: false },
+    });
+    expect(providerOptionsFromModelConfig(config)).toEqual({
+      bedrock: { cachePoint: false },
+    });
+    expect(
+      cacheBreakpointFromProviderOptions(
+        config,
+        providerOptionsFromModelConfig({
+          model: { provider: "bedrock", modelId: "anthropic.claude-sonnet-5" },
+        }),
+      ),
+    ).toBeUndefined();
+  });
+
+  test("the Bedrock request ends the system prompt, the history and the latest message", async () => {
+    const before = await markedRequestBody(
+      "bedrock",
+      "us.anthropic.claude-sonnet-5",
+      false,
+    );
+    const after = await markedRequestBody(
+      "bedrock",
+      "us.anthropic.claude-sonnet-5",
+    );
+
+    expect(occurrences(before, "cachePoint")).toBe(0);
+    expect(occurrences(after, "cachePoint")).toBe(3);
+    expect(JSON.parse(after)).toMatchObject({
+      system: [{ text: "stored" }, { cachePoint: { type: "default" } }],
+    });
+    expect(JSON.parse(after)).not.toHaveProperty("cachePoint");
+    expect(
+      occurrences(
+        await markedRequestBody("bedrock", "amazon.nova-pro-v1:0"),
+        "cachePoint",
+      ),
+    ).toBe(0);
+  });
+
+  test("the OpenRouter request marks both blocks and turns on automatic caching", async () => {
+    const before = await markedRequestBody(
+      "openrouter",
+      "anthropic/claude-sonnet-5",
+      false,
+    );
+    const after = await markedRequestBody(
+      "openrouter",
+      "anthropic/claude-sonnet-5",
+    );
+
+    expect(occurrences(before, "cache_control")).toBe(0);
+    expect(occurrences(after, "cache_control")).toBe(3);
+    expect(JSON.parse(after)).toMatchObject({
+      cache_control: { type: "ephemeral" },
+    });
+    expect(
+      occurrences(
+        await markedRequestBody("openrouter", "openai/gpt-6-luna"),
+        "cache_control",
+      ),
+    ).toBe(0);
   });
 });
