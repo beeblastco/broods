@@ -105,6 +105,41 @@ test("with two bad references the first one in skills, subagents, policies order
   );
 });
 
+test("a missing skill outranks a later malformed or foreign skill path", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+
+  for (const later of ["foreign/docs", "a/b/c", "Bad_Name"]) {
+    const response = await createAgent(t, {
+      skills: { allowed: ["absent", later] },
+    });
+    expect(response.status).toBe(404);
+    expect(await response.text()).toContain(
+      `Skill not found: ${seeded.accountId}/absent`,
+    );
+  }
+
+  const foreignFirst = await createAgent(t, {
+    skills: { allowed: ["foreign/docs", "absent"] },
+  });
+  expect(foreignFirst.status).toBe(401);
+  // One SKILL.md read per request: only "absent" is looked up, never the bad paths.
+  expect(s3.reads).toBe(4);
+});
+
+test("a skill named twice is read once", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+
+  const response = await createAgent(t, {
+    skills: { allowed: ["docs", `${seeded.accountId}/docs`] },
+    subagent: { allowed: [seeded.agentIds[0], seeded.agentIds[0]] },
+  });
+
+  expect(response.status).toBe(201);
+  expect(s3.reads).toBe(1);
+});
+
 async function createAgent(t: T, config: object): Promise<Response> {
   return await t.fetch("/v1/agents", {
     method: "POST",
