@@ -1532,6 +1532,13 @@ paths:
           application/json:
             schema:
               type: object
+              anyOf:
+                - required: [orgId]
+                  properties:
+                    orgId: { type: string, pattern: "\\S" }
+                - required: [createOrgName]
+                  properties:
+                    createOrgName: { type: string, pattern: "\\S" }
               properties:
                 orgId:
                   type: string
