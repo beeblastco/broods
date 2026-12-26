@@ -1366,7 +1366,7 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
   let native := field opts "nativeSession"
   let kind := field opts "type"
   let bound := [("harnessType", kind), ("sessionId", field native "sessionId"),
-    ("reservationKey", field opts "reservationKey")]
+    ("reservationKey", field opts "reservationKey"), ("machine", field opts "machine")]
   if !undef (field native "runId") then
     let _ ← Prog.attempt "sandboxSession.stop"
     if !truth (field opts "settled") then
@@ -1561,16 +1561,17 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
   if !truth resume then
     return ← Prog.unsupported "HarnessCapabilityUnsupportedError has no recording"
   let resumed := obj [("sessionId", field stored "sessionId"), ("resumeFrom", resumeFrom)]
-  match ← Prog.attempt "startHarnessSession" [opts, resume, resumed] with
-  | .ok value => pure value
-  | .pending => Prog.unsupported "resume never settled"
-  | .threw error _ =>
-    if !truth (← Prog.effect "isSandboxGoneError" [error]) then
-      return ← (.fail error : Prog Json)
-    if kind == toJson "pi" then
-      Prog.effect "startHarnessSession" [opts, create, resumed]
-    else
-      fresh
+  if field stored "machine" == field opts "machine" then
+    match ← Prog.attempt "startHarnessSession" [opts, resume, resumed] with
+    | .ok value => return value
+    | .pending => return ← Prog.unsupported "resume never settled"
+    | .threw error _ =>
+      if !truth (← Prog.effect "isSandboxGoneError" [error]) then
+        return ← (.fail error : Prog Json)
+  if kind == toJson "pi" then
+    Prog.effect "startHarnessSession" [opts, create, resumed]
+  else
+    fresh
 
 /-- `POLICY_EVALUATION_FAILED` in `policy.ts`. -/
 private def policyEvaluationFailed : String := "Policy evaluation failed"

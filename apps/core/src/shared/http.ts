@@ -7,6 +7,7 @@ import {
   type GuardedFetchOptions,
 } from "../harness/isolate/runner/pinned-fetch.mjs";
 
+const COMPRESSED_ENCODING = /\b(?:br|compress|deflate|gzip|zstd)\b/i;
 const PUBLIC_HOST_TTL_MS = 30_000;
 const PUBLIC_HOSTS_MAX = 1_024;
 
@@ -162,6 +163,7 @@ export function channelApiFetch(apiUrl: string | undefined): typeof fetch {
  * For tenant-chosen hosts: refuses any private or metadata address, then connects to the validated
  * one with the name in SNI and `Host`, so nothing can rebind inward. Not `guardedFetch`: the AI
  * SDK needs Bun's streaming `Response`. No redirects: they would leave the pinned address.
+ * Only uncompressed replies, so callers cap what they read.
  */
 export async function publicHostFetch(
   input: string | URL | Request,
@@ -196,13 +198,14 @@ export async function publicHostFetch(
   }
   url.hostname = validated.address;
   const headers = new Headers(init?.headers ?? request?.headers);
+  headers.set("accept-encoding", "identity");
   headers.set("host", host);
-
-  return fetch(url, {
+  const response = await fetch(url, {
     ...(request
       ? { method: request.method, body: request.body, signal: request.signal }
       : {}),
     ...init,
+    decompress: false,
     headers: headers,
     redirect: "error",
     tls: { serverName: hostname },
@@ -211,6 +214,8 @@ export async function publicHostFetch(
     publicHosts.delete(hostname);
     throw error;
   });
+
+  return uncompressed(response, hostname);
 }
 
 export function resetPublicHostsForTests(): void {
@@ -252,4 +257,28 @@ async function lookupUntilAborted(
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
+}
+
+// Refuses a compressed reply; an error or an empty one keeps its status and headers, not the body.
+async function uncompressed(
+  response: Response,
+  hostname: string,
+): Promise<Response> {
+  const encoding = response.headers.get("content-encoding") ?? "";
+  if (response.status === 204 || !COMPRESSED_ENCODING.test(encoding)) {
+    return response;
+  }
+  const body = await readCappedBody(response, 0);
+  if (response.ok && !body) {
+    throw new Error(`${hostname} sent a compressed reply`);
+  }
+  const headers = new Headers(response.headers);
+  headers.delete("content-encoding");
+  headers.delete("content-length");
+
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: headers,
+  });
 }

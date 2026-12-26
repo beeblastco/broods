@@ -124,7 +124,10 @@ import {
   scopedDirectEventId,
 } from "../shared/runtime-keys.ts";
 import { deleteS3Prefix } from "../shared/s3.ts";
-import { releaseReservedSandboxes } from "../shared/sandbox-cleanup.ts";
+import {
+  accountReservationKeys,
+  releaseReservedSandboxes,
+} from "../shared/sandbox-cleanup.ts";
 import { createMessengerChannel } from "../shared/messenger-channel.ts";
 import { createSlackChannel } from "../shared/slack-channel.ts";
 import type { AgentDeploymentScope } from "../shared/storage.ts";
@@ -1806,7 +1809,7 @@ async function cleanupChannelPartitions(options: {
     );
     reservedSandboxesReleased += await releaseReservedSandboxes(
       options.accountId,
-      [namespace],
+      await accountReservationKeys(options.accountId, namespace),
     );
     const target = await resolveS3ReadTarget(
       workspaceReadContext(record.config.storage, namespace),

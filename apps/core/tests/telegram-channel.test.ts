@@ -731,6 +731,32 @@ describe("telegram channel adapter", () => {
     expect(parsed.attachments).toBeUndefined();
   });
 
+  it("names the status of an answer that is not JSON", async (): Promise<void> => {
+    globalThis.fetch = Object.assign(
+      async (): Promise<Response> =>
+        new Response("<html>Bad Gateway</html>", { status: 502 }),
+      { preconnect: ORIGINAL_FETCH.preconnect },
+    );
+    const adapter = createTelegramChannel(
+      "bot-token",
+      "secret",
+      null,
+      null,
+      "👀",
+    );
+    const parsed = await adapter.parse(
+      createRequest({ update_id: 41, message: createMessage({ text: "hi" }) }),
+    );
+    if (parsed.kind !== "message") throw new Error(parsed.kind);
+    try {
+      await expect(
+        adapter.actions(parsed.message).sendSticker!("st-1"),
+      ).rejects.toThrow("Telegram sendSticker failed (502): unknown error");
+    } finally {
+      globalThis.fetch = ORIGINAL_FETCH;
+    }
+  });
+
   describe("a file from a tenant apiUrl", () => {
     afterEach((): void => {
       globalThis.fetch = ORIGINAL_FETCH;

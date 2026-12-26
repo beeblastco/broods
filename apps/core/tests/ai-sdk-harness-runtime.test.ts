@@ -93,7 +93,7 @@ describe.each([
   ["createMicrovmHarnessAgent", "microvm"],
 ] as const)("%s", (_, sandbox) => {
   it.each(TYPES)(
-    "constructs the %s bridge on a version-scoped reservation",
+    "constructs the %s bridge on a reservation of its adapter version and sandbox config",
     async (type) => {
       const runtime = await built(`${sandbox}:${type}`);
 

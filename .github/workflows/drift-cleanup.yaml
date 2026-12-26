@@ -184,7 +184,7 @@ jobs:
         run: |
           set -euo pipefail
           SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yaml/runs?branch=$BRANCH&status=success&per_page=20" \
-            | jq -r --arg stage "$STAGE" '[.workflow_runs[] | select(.event == "push" or (.display_title | ltrimstr("Deploy to ") | IN("Deploy", $stage) or (. == "production" and ($stage | startswith("production-")))))][0].head_sha // empty')
+            | jq -r --arg stage "$STAGE" '[.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY) | select(.event == "push" or (.display_title | ltrimstr("Deploy to ") | IN("Deploy", $stage) or (. == "production" and ($stage | startswith("production-")))))][0].head_sha // empty')
           if [[ -z "$SHA" ]]; then
             echo "::error::No successful deploy.yaml run shipped $BRANCH to $STAGE; nothing to reconcile against."
             exit 1
@@ -203,7 +203,7 @@ jobs:
           bun-version-file: .bun-version
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6
         with:
           aws-region: ${{ matrix.region }}
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
