@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-const CLI = new URL("../src/cli/index.ts", import.meta.url).pathname;
+import { runCliProcess } from "./fixtures/run-cli.ts";
 
 const STAGES = [
   {
@@ -76,11 +76,8 @@ async function runStageUse(
   baseUrl: string,
   extraEnv: Record<string, string> = {},
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, "stage", "use", "staging"],
+  return await runCliProcess(["stage", "use", "staging"], {
     cwd: cwd,
-    stdout: "pipe",
-    stderr: "pipe",
     // Minimal env: the runner's own BROODS_* vars would shadow `.env.local`.
     env: {
       PATH: process.env.PATH ?? "",
@@ -90,13 +87,6 @@ async function runStageUse(
       ...extraEnv,
     },
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-
-  return { exitCode: exitCode, stdout: stdout, stderr: stderr };
 }
 
 test("stage use writes the stage and repoints BROODS_API_KEY", async (): Promise<void> => {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import type { InboundMessage } from "../src/shared/channels.ts";
+import type { ChannelAdapter, InboundMessage } from "../src/shared/channels.ts";
 import {
   createPancakeActions,
   createPancakeChannel,
@@ -18,13 +18,7 @@ describe("pancake channel adapter", () => {
   });
 
   it("normalizes messaging events into page-scoped conversations", async () => {
-    const adapter = createPancakeChannel(
-      "page-1",
-      "page-token",
-      "hook-secret",
-      null,
-      null,
-    );
+    const adapter = pancakeAdapter();
     const parsed = await adapter.parse(
       createPancakeRequest({
         page_id: "page-1",
@@ -79,13 +73,7 @@ describe("pancake channel adapter", () => {
   });
 
   it("carries comment source fields for comment replies", async () => {
-    const adapter = createPancakeChannel(
-      "page-1",
-      "page-token",
-      "hook-secret",
-      null,
-      null,
-    );
+    const adapter = pancakeAdapter();
     const parsed = await adapter.parse(
       createPancakeRequest({
         page_id: "page-1",
@@ -122,13 +110,7 @@ describe("pancake channel adapter", () => {
   });
 
   it("ignores non-message events, wrong pages, empty text, and page-originated messages", async () => {
-    const adapter = createPancakeChannel(
-      "page-1",
-      "page-token",
-      "hook-secret",
-      null,
-      null,
-    );
+    const adapter = pancakeAdapter();
 
     expect(
       await adapter.parse(
@@ -182,13 +164,7 @@ describe("pancake channel adapter", () => {
   });
 
   it("surfaces conversation tag ids on the parsed source so hooks can filter", async () => {
-    const adapter = createPancakeChannel(
-      "page-1",
-      "page-token",
-      "hook-secret",
-      null,
-      null,
-    );
+    const adapter = pancakeAdapter();
 
     const parsed = await adapter.parse(
       createPancakeRequest(
@@ -207,13 +183,7 @@ describe("pancake channel adapter", () => {
   });
 
   it("authenticates only requests carrying the webhook secret query parameter", async () => {
-    const adapter = createPancakeChannel(
-      "page-1",
-      "page-token",
-      "hook-secret",
-      null,
-      null,
-    );
+    const adapter = pancakeAdapter();
 
     expect(
       await adapter.authenticate(
@@ -337,13 +307,7 @@ describe("pancake channel adapter", () => {
 async function parsePancakeMedia(
   message: Record<string, unknown>,
 ): Promise<InboundMessage> {
-  const adapter = createPancakeChannel(
-    "page-1",
-    "page-token",
-    "secret",
-    null,
-    null,
-  );
+  const adapter = pancakeAdapter("secret");
   const parsed = await adapter.parse(
     createPancakeRequest(validPayload({ message: message })),
   );
@@ -411,4 +375,14 @@ function validPayload(
 
 function hashText(text: string): string {
   return createHash("sha256").update(text).digest("hex").slice(0, 12);
+}
+
+function pancakeAdapter(webhookSecret: string = "hook-secret"): ChannelAdapter {
+  return createPancakeChannel(
+    "page-1",
+    "page-token",
+    webhookSecret,
+    null,
+    null,
+  );
 }

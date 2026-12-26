@@ -58,6 +58,35 @@ const microvmFetchResponse = async (
   );
 };
 const microvmFetchMock = mock(microvmFetchResponse);
+
+// Runs each sandbox command in a real bash inside `workspace`.
+function runSandboxInShell(
+  workspace: string,
+  env?: Record<string, string | undefined>,
+): void {
+  microvmFetchMock.mockImplementation(
+    async (url: string, init: { body: string }): Promise<Response> => {
+      const { code } = JSON.parse(init.body);
+      if (code.includes("mountpoint -q ")) {
+        return microvmFetchResponse(url, init);
+      }
+      const run = Bun.spawnSync(["/bin/bash", "-c", code], {
+        cwd: workspace,
+        env: env,
+      });
+
+      return Response.json({
+        ok: run.exitCode === 0,
+        runtime: "bash",
+        exit_code: run.exitCode,
+        timed_out: false,
+        duration_ms: 1,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      });
+    },
+  );
+}
 function microvmCommand(type: string) {
   return class {
     input: unknown;
@@ -1095,27 +1124,7 @@ describe("sandbox tool set", () => {
   it("edit writes $ patterns in new_string literally", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "edit-dollar-"));
     writeFileSync(join(workspace, "a.sh"), "echo X\ntail\n");
-    microvmFetchMock.mockImplementation(
-      async (url: string, init: { body: string }): Promise<Response> => {
-        const { code } = JSON.parse(init.body);
-        if (code.includes("mountpoint -q ")) {
-          return microvmFetchResponse(url, init);
-        }
-        const run = Bun.spawnSync(["/bin/bash", "-c", code], {
-          cwd: workspace,
-        });
-
-        return Response.json({
-          ok: run.exitCode === 0,
-          runtime: "bash",
-          exit_code: run.exitCode,
-          timed_out: false,
-          duration_ms: 1,
-          stdout: run.stdout.toString(),
-          stderr: run.stderr.toString(),
-        });
-      },
-    );
+    runSandboxInShell(workspace);
     const edit = await tool("edit", workspaceCtx());
 
     try {
@@ -1157,28 +1166,7 @@ describe("sandbox tool set", () => {
     writeFileSync(join(workspace, "dist", "out.js"), "TODO built\n");
     mkdirSync(join(workspace, "node_modules", "dep"), { recursive: true });
     writeFileSync(join(workspace, "node_modules", "dep", "x.js"), "TODO\n");
-    microvmFetchMock.mockImplementation(
-      async (url: string, init: { body: string }): Promise<Response> => {
-        const { code } = JSON.parse(init.body);
-        if (code.includes("mountpoint -q ")) {
-          return microvmFetchResponse(url, init);
-        }
-        const run = Bun.spawnSync(["/bin/bash", "-c", code], {
-          cwd: workspace,
-          env: { PATH: bin },
-        });
-
-        return Response.json({
-          ok: run.exitCode === 0,
-          runtime: "bash",
-          exit_code: run.exitCode,
-          timed_out: false,
-          duration_ms: 1,
-          stdout: run.stdout.toString(),
-          stderr: run.stderr.toString(),
-        });
-      },
-    );
+    runSandboxInShell(workspace, { PATH: bin });
     const grep = await tool("grep", workspaceCtx());
     const search = async (input: Record<string, unknown>): Promise<string> => {
       const output = String(await grep.execute({ pattern: "TO+DO", ...input }));
@@ -1600,34 +1588,6 @@ describe("memory tool", () => {
     };
   }
 
-  // Runs each sandbox command in a real bash inside `workspace`, `binDir` first on PATH.
-  function runSandboxInShell(workspace: string, binDir?: string): void {
-    microvmFetchMock.mockImplementation(
-      async (url: string, init: { body: string }): Promise<Response> => {
-        const { code } = JSON.parse(init.body);
-        if (code.includes("mountpoint -q ")) {
-          return microvmFetchResponse(url, init);
-        }
-        const run = Bun.spawnSync(["/bin/bash", "-c", code], {
-          cwd: workspace,
-          env: binDir
-            ? { ...process.env, PATH: `${binDir}:${process.env.PATH}` }
-            : process.env,
-        });
-
-        return Response.json({
-          ok: run.exitCode === 0,
-          runtime: "bash",
-          exit_code: run.exitCode,
-          timed_out: false,
-          duration_ms: 1,
-          stdout: run.stdout.toString(),
-          stderr: run.stderr.toString(),
-        });
-      },
-    );
-  }
-
   it("saves, then deletes one memory and only its index line, in a real shell", async () => {
     const workspace = mkdtempSync(join(tmpdir(), "memory-delete-"));
     runSandboxInShell(workspace);
@@ -1689,7 +1649,10 @@ describe("memory tool", () => {
       "# Memory Index\n- [Kept fact](kept-fact.md) — A fact that must survive.\n";
     writeFileSync(join(workspace, "memory/MEMORY.md"), index);
     writeFileSync(join(workspace, "memory/kept-fact.md"), "Kept.\n");
-    runSandboxInShell(workspace, binDir);
+    runSandboxInShell(workspace, {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH}`,
+    });
     const ctx = workspaceCtx() as unknown as Record<string, unknown>;
 
     try {
