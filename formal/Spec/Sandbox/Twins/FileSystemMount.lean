@@ -362,7 +362,8 @@ def workspaceDisk (call : Json) : Prog Json := do
     return ← Prog.fail (← Prog.effect "new ClientError"
       [.str s!"config.storage.provider {Wavesandbox4a.retiredDiskStorage}"])
   if !truthy (field storage "bucket") then
-    return ← Prog.effect "fileSystemDisk" [ns, undef, Json.mkObj [("$fn", .str "")]]
+    return ← Prog.effect "fileSystemDisk" [ns, undef, Json.mkObj ([("limits", Json.mkObj [("$fn", .str "limits")])] ++
+      if isUndef (field storage "saves") then [] else [("saves", field storage "saves")])]
   let disk ← Prog.effect "fileSystemDisk" [ns, Json.mkObj [("$fn", .str "")]]
   let id := Twin.field disk "id"
   let key ← Prog.effect "plainDiskKey" [id, storage]

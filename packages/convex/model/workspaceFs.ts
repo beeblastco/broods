@@ -276,7 +276,7 @@ export async function workspaceDisk(
           await self.attachPlain(plain, true, undefined, relists);
         }
       : undefined,
-    ref.limits,
+    { limits: ref.limits, saves: ref.storage?.saves },
   );
   if (plain) await disk.attachPlain(plain, true, undefined, relists);
 
@@ -377,7 +377,7 @@ async function isolatedDisk(
           await self.attachPlain(plain, false);
         }
       : undefined,
-    ref.limits,
+    { limits: ref.limits, saves: ref.storage?.saves },
   );
   if (plain) return (await disk.attachPlain(plain, false)) ? disk : null;
 

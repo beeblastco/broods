@@ -79,14 +79,13 @@ private def numberOf (text : Option String) : Json :=
 
 /-- `#send`: one request to the disk's admin route, with the admin bearer after any given header. -/
 private def send (self : Json) (method route : String) (headers : List (String × Json))
-    (body : Option Json) : Prog Json :=
+    (body : Option Json) : Prog Json := do
   let server := Twin.field self "#server"
   let url := s!"{str (field server "url")}/v1/disks/{str (Twin.field self "id")}{route}"
   let options := [("method", Json.str method),
     ("headers", Json.mkObj (headers ++ [("Authorization", .str s!"Bearer {str (field server "bearer")}")]))] ++
     (match body with | some value => [("body", value)] | none => [])
-  let slow := ["/files", "/import/", "/relist"].any fun (slow : String) => route.startsWith slow
-  Prog.effect "reach" [.str url, Json.mkObj options, .bool slow]
+  Prog.effect "reach" [.str url, Json.mkObj options, ← Prog.effect "waitFor" [.str method, .str route]]
 
 /-- Whether the recorded disk says it has no `reattach`; a snapshot may leave the field out. -/
 private def noReattach (self : Json) : Bool :=
@@ -186,13 +185,37 @@ def fileSystemDisk (call : Json) : Prog Json := do
 
 /-- `ANSWER_SECONDS` and `SLOW_SECONDS`. -/
 def answerSeconds : Nat := 90
+def saveSeconds : Nat := 240
 def slowSeconds : Nat := 600
 
-/-- `reach`: a fetch whose answer has a deadline, ten minutes for a slow route. A fetch
+/-- `waitFor`: how long a call may take. One that waits for the bucket is a save, a listing or an import
+is slow; a disk's own delete is neither. -/
+def waitFor (call : Json) : Prog Json := do
+  let method := str (Twin.callArg call 0)
+  let route := str (Twin.callArg call 1)
+  let under (names : List String) : Bool := names.any fun (name : String) =>
+    route.startsWith name && !((route.drop name.length).toString.toList.head?.any fun c =>
+      c.isAlphanum || c == '_')
+  let isDelete := method == "DELETE" && !route.startsWith "/"
+  if method != "GET" && method != "HEAD" && !isDelete &&
+      (route.isEmpty || route.startsWith "?mode=" ||
+        under ["/file", "/files", "/rename", "/snapshots", "/branches"]) then
+    return .str "save"
+  return .str (if ["/files", "/import/", "/relist"].any fun (slow : String) => route.startsWith slow
+    then "slow" else "answer")
+
+/-- `whatNext`: what a caller does after a call without an answer. -/
+def whatNext (call : Json) : Prog Json :=
+  return .str (if same (Twin.callArg call 0) (.str "save")
+    then "The change may still arrive: look before you send it again" else "Retry in a few minutes")
+
+/-- `reach`: a fetch whose answer has a deadline, later for a save and for a slow route. A fetch
 that fails is told as a server that is down. The recording holds no call that ran past it. -/
 def reach (call : Json) : Prog Json := do
   let init := Twin.callArg call 1
-  let seconds := if truthy (Twin.callArg call 2) then slowSeconds else answerSeconds
+  let wait := if isUndef (Twin.callArg call 2) then "answer" else str (Twin.callArg call 2)
+  let seconds := if wait == "save" then saveSeconds else if wait == "slow" then slowSeconds
+    else answerSeconds
   match ← (.input .done : Prog (Option (String × Json))) with
   | some ("arg0", _) => pure ()
   | _ => return ← Prog.unsupported "the promise executor did not run first"
@@ -206,8 +229,9 @@ def reach (call : Json) : Prog Json := do
     let _ ← Prog.effect "clearTimeout" [timer]
     return response
   | .threw _ _ =>
+    let next := str (← Prog.effect "whatNext" [.str wait])
     let down ← Prog.effect "new ClientError"
-      [.str "The workspace could not be reached: the file server is down or cannot be reached. Retry in a few minutes",
+      [.str s!"The workspace could not be reached: the file server is down or cannot be reached. {next}",
        .str "service_unavailable"]
     let _ ← Prog.effect "clearTimeout" [timer]
     Prog.fail down
@@ -258,6 +282,10 @@ def settled (call : Json) : Prog Json := do
     let text := if (str message).startsWith "bucket: " then message
       else Json.str "The file server takes files up to 64 MiB through its API"
     return ← Prog.fail (← Prog.effect "new ClientError" [text])
+  if (str message).startsWith "the store has taken nothing" then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [.str "The bucket takes nothing right now, so this change is on the file server's disk alone. It goes to the bucket by itself: look before you send it again",
+       .str "service_unavailable"])
   let reason := if isUndef message then str (field (field response "$response") "statusText") else str message
   Prog.throwError "Error" s!"File server {action} failed ({code}): {reason}"
 
@@ -565,23 +593,26 @@ private def legacyImport (call : Json) : Prog Json := do
   let present := parts.filter fun (_, value) => !isUndef value
   return Json.mkObj (present ++ [("$keys", .arr (present.map (Json.str ·.1)).toArray)])
 
+/-- `ackOf`: the file server's word for when a disk answers a save. -/
+def ackOf (call : Json) : Prog Json :=
+  return .str (if Twin.callArg call 0 == .str "fast" then "local" else "store")
+
 /-- `FileSystemDisk.create`: makes the disk with its root open to every sandbox user, the folder of its
-namespace as label, the limits its maker answers and its files from before the file system. An answer whose
+namespace as label, its settings and its files from before the file system. An answer whose
 import is not fit to open fails the call. Answers the first token time the disk takes. -/
 def create (call : Json) : Prog Json := do
   let ns := Twin.field (Twin.self call) "#namespace"
   let label ← if truthy ns then Prog.effect "isolatedFolder" [ns] else pure undef
-  -- A recorded disk has the field only when its maker gave no limits.
-  let limits ← if (field (Twin.self call) "$fields").getObjVal? "#limits" |>.toOption |>.isSome
-    then pure undef
-    else Prog.effect "askLimits"
+  let settings := Twin.field (Twin.self call) "#settings"
+  let limits ← if truthy (field settings "limits") then Prog.effect "askLimits" else pure undef
   let legacy ← legacyImport call
+  let ack ← Prog.effect "ackOf" [field settings "saves"]
   let body := (if truthy label then [("label", label)] else []) ++
     (if truthy limits then [("limits", limits)] else []) ++
+    [("ack", ack)] ++
     (if truthy legacy then [("import", legacy)] else [])
-  let payload : Option Json := if body.isEmpty then none else some (Json.str (stringifyIn body))
-  let headers := if body.isEmpty then [] else jsonHeaders
-  let response ← callDisk (Twin.self call) "PUT" s!"?mode={diskRootMode}" headers payload
+  let response ← callDisk (Twin.self call) "PUT" s!"?mode={diskRootMode}" jsonHeaders
+    (some (.str (stringifyIn body)))
   settledEffect response "create disk"
   let answer ← hidden (Twin.self call) response
     (if truthy legacy then some "import" else none)
@@ -896,8 +927,8 @@ def endSubBefore (call : Json) : Prog Json := do
   let _ ← Prog.effect "response.body?.cancel"
   return undef
 
-/-- `FileSystemDisk.forward`: one streamed call with the admin bearer after any given header, its refusal
-left to the caller. The 502 that sends a plain disk's keys again is left out, as in `callDisk`. -/
+/-- `FileSystemDisk.forward`: one call with the admin bearer after any given header, its body streamed and its
+refusal left to the caller. The 502 that sends a plain disk's keys again is left out, as in `callDisk`. -/
 def forward (call : Json) : Prog Json := do
   let self := Twin.self call
   let init := Twin.callArg call 2
@@ -906,14 +937,29 @@ def forward (call : Json) : Prog Json := do
     | .obj kvs => if isUndef (field init "headers") then [] else kvs.toList.filter (!·.1.startsWith "$")
     | _ => []
   let body := field init "body"
-  let response ← Prog.effect "fetch"
-    [.str s!"{str (field server "url")}/v1/disks/{str (Twin.field self "id")}{str (Twin.callArg call 1)}",
-     Json.mkObj ([("method", Twin.callArg call 0),
-       ("headers", Json.mkObj (given ++ [("Authorization", .str s!"Bearer {str (field server "bearer")}")]))] ++
-       (if truthy body then [("body", body)] else []))]
+  let url := .str s!"{str (field server "url")}/v1/disks/{str (Twin.field self "id")}{str (Twin.callArg call 1)}"
+  let sent := [("method", Twin.callArg call 0),
+    ("headers", Json.mkObj (given ++ [("Authorization", .str s!"Bearer {str (field server "bearer")}")]))]
+  let response ← if truthy body then
+      Prog.effect "reachStreaming" [url, Json.mkObj (sent ++ [("body", body)])]
+    else do
+      let wait ← Prog.effect "waitFor" [Twin.callArg call 0, Twin.callArg call 1]
+      if same wait (.str "save") then Prog.effect "reach" [url, Json.mkObj sent, wait]
+      else Prog.effect "fetch" [url, Json.mkObj sent]
   if status response == 502 && !noReattach self then
     return ← Prog.unsupported "a 502 that hands a plain disk its keys again"
   return response
+
+/-- `FileSystemDisk.setSaves`: changes when the disk answers a save; a missing disk has nothing to change. -/
+def setSaves (call : Json) : Prog Json := do
+  let ack ← Prog.effect "ackOf" [Twin.callArg call 0]
+  let response ← callDisk (Twin.self call) "PATCH" "" jsonHeaders
+    (some (.str (stringifyIn [("ack", ack)])))
+  if status response == 404 then
+    let _ ← Prog.effect "response.body?.cancel"
+    return undef
+  settledEffect response "change when saves count"
+  return undef
 
 /-- `ROUTE`'s disk id: 1 to 64 of `a-z`, `0-9` and `-`. -/
 private def diskId (text : String) : Bool :=
@@ -1117,6 +1163,10 @@ def twins : List Spec.Twin :=
    Twin.traced (model "FileSystemDisk.endSubBefore") endSubBefore,
    Twin.traced (model "FileSystemDisk.forward") forward,
    Twin.traced (model "FileSystemDisk.revokeSub") revokeSub,
+   Twin.traced (model "FileSystemDisk.setSaves") setSaves,
+   Twin.traced (model "ackOf") ackOf,
+   Twin.traced (model "waitFor") waitFor,
+   Twin.traced (model "whatNext") whatNext,
    Twin.traced (model "assertNoOldFiles") assertNoOldFiles,
    Twin.traced (model "FileSystemDisk.openImport") openImport,
    Twin.traced (model "hidesPrivate") hidesPrivate,

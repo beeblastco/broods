@@ -90,7 +90,7 @@ export async function workspaceFull(context: VerifyContext): Promise<void> {
     `verify-full-${context.runId}`,
     undefined,
     undefined,
-    async () => ({ bytes: 64 * 1024 }),
+    { limits: async () => ({ bytes: 64 * 1024 }) },
   );
   await admin.create();
   try {

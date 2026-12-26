@@ -65,7 +65,7 @@ import {
   isRetiredDisk,
 } from "./workspaceRules";
 import { RETIRED_DISK_FILES } from "./sandboxProviders";
-import { trashWorkspace } from "../workspace/configs";
+import { applyChangedSaves, trashWorkspace } from "../workspace/configs";
 import { ClientError } from "./clientError";
 
 export type ReservationHolder =
@@ -783,6 +783,7 @@ export async function syncWorkspaceResources(
         managedBy: "cli",
         updatedAt: Date.now(),
       });
+      await applyChangedSaves(ctx, target, config);
       ids[name] = target._id;
     } else {
       await assertNoAccountScopedResourceConflict(ctx, {

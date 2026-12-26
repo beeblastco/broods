@@ -80,6 +80,16 @@ private def failureText (result : Json) (fallback : String) : Prog String := do
   let output := trimText (notice ++ textOr (get result "stderr") ++ textOr (get result "stdout"))
   return if output == "" then fallback else output
 
+/-- `saveFailure`: why an `edit` or `write` script failed; one cut off in time may still have saved. -/
+def saveFailure (call : Json) : Prog Json := do
+  let result := Twin.callArg call 0
+  let tool := textOr (Twin.callArg call 1)
+  if (get result "timedOut").getBool?.toOption.getD false then
+    let said ← failureText result ""
+    return toJson (trimText
+      s!"{said}\n[timed out: the {tool} may still be saved; read the file before you try again]")
+  return toJson (← failureText result s!"Error: {tool} failed")
+
 /-- `runSandbox` with the metadata `sandboxRunMetadata` gives for this workspace. -/
 private def runWithMetadata (runner : Json) (context ws : Json) (code : String) : Prog Json := do
   let metadata ← Prog.effect "sandboxRunMetadata" [context, ws]
@@ -583,7 +593,7 @@ private def writeExecute (call : Json) : Prog Json := do
     let result ← Prog.effect "runSandbox"
       [sandbox, get ws "namespace", toJson code, runOptions context metadata]
     if !truthy (get result "ok") then
-      return ← toolError (← failureText result "Error: write failed")
+      return ← toolError (textOr (← Prog.effect "saveFailure" [result, toJson "write"]))
     withNotice result (trimText (textOr (get result "stdout"))))
 
 /-- `writeScript`: the content lands in a temp file beside the target, is checked whole and synced,
@@ -631,7 +641,7 @@ private def editExecute (call : Json) : Prog Json := do
     let result ← Prog.effect "runSandbox"
       [sandbox, get ws "namespace", code, runOptions context metadata]
     if !truthy (get result "ok") then
-      return ← toolError (← failureText result "Error: edit failed")
+      return ← toolError (textOr (← Prog.effect "saveFailure" [result, toJson "edit"]))
     withNotice result (trimText (textOr (get result "stdout"))))
 
 /-! ## computer.tool.ts -/
@@ -999,6 +1009,7 @@ private def tools : String := "apps/core/src/harness/tools/"
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced (tools ++ "bash.tool.ts#bashTool/execute") bashExecute,
+   Twin.traced (tools ++ "filesystem-utils.ts#saveFailure") saveFailure,
    Twin.traced (tools ++ "memory.tool.ts#memoryTool/execute") memoryExecute,
    Twin.traced (tools ++ "schedule.tool.ts#cancelScheduleTool/execute") cancelScheduleExecute,
    Twin.traced (tools ++ "schedule.tool.ts#listSchedulesTool/execute") listSchedulesExecute,

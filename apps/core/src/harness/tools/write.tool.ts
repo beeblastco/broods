@@ -5,6 +5,7 @@ import {
   resolveWorkspace,
   runSandbox,
   sandboxRunMetadata,
+  saveFailure,
   toBase64,
   toWorkspaceRelative,
   workspaceParamSchema,
@@ -58,10 +59,7 @@ Usage notes:
             metadata: sandboxRunMetadata(context, ws),
           });
           if (!result.ok) {
-            return toolError(
-              `${tellNotice(result)}${result.stderr}${result.stdout}`.trim() ||
-                "Error: write failed",
-            );
+            return toolError(saveFailure(result, "write"));
           }
 
           return `${tellNotice(result)}${result.stdout.trim()}`;

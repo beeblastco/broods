@@ -9,6 +9,8 @@ interface FakeDisk {
   snapshots: Map<string, Files>;
   label?: string;
   limits?: unknown;
+  /** When a save is answered; unset is the server's own default, `local`. */
+  ack?: "store" | "local";
   /** The patterns of the folders a plain disk hides; unset on a managed one. */
   patterns?: string[];
   /** The old objects a managed disk was made over; unset until its listing worked. */
@@ -263,6 +265,7 @@ async function diskRoute(
     const body = (text ? JSON.parse(text) : {}) as {
       label?: string;
       limits?: unknown;
+      ack?: FakeDisk["ack"];
       plain?: { store: string; exclude_patterns?: string[] };
       import?: { store: string; exclude_patterns?: string[] };
     };
@@ -272,6 +275,7 @@ async function diskRoute(
       ...settingsOf(fake, id),
       label: body.label ?? disk.label,
       limits: body.limits ?? disk.limits,
+      ack: body.ack ?? disk.ack,
       patterns: disk.patterns ?? (body.plain && patterns),
       import: disk.import,
     });
@@ -315,6 +319,8 @@ async function diskRoute(
     return new Response(null, { status: 204 });
   }
   const disk = liveDisk(fake, id);
+  if (disk && request.method === "PATCH")
+    disk.ack = ((await request.json()) as { ack: FakeDisk["ack"] }).ack;
 
   return disk ? Response.json(status(fake, id)) : missing();
 }

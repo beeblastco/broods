@@ -349,9 +349,13 @@ export async function workspaceDisk(
   if (provider === "disk")
     throw new ClientError(`config.storage.provider ${RETIRED_DISK_STORAGE}`);
   if (!storage?.bucket)
-    return await fileSystemDisk(namespace, undefined, () =>
-      workspaceDiskLimits(attribution?.accountId ?? storage?.owner?.accountId),
-    );
+    return await fileSystemDisk(namespace, undefined, {
+      limits: () =>
+        workspaceDiskLimits(
+          attribution?.accountId ?? storage?.owner?.accountId,
+        ),
+      saves: storage?.saves,
+    });
   const disk = await fileSystemDisk(namespace, async (self): Promise<void> => {
     const entry = plainDisks.get(plainDiskKey(self.id, storage));
     await renewKeys(entry, self, storage, namespace, attribution, true);

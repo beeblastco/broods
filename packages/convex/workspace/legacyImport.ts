@@ -34,6 +34,7 @@ import { parseOr } from "../model/storedJson";
 import {
   normalizeFilesystemNamespace,
   workspaceNamespace,
+  type WorkspaceConfig,
 } from "../model/workspaceRules";
 
 const WORKSPACE_PAGE_SIZE = 100;
@@ -300,10 +301,15 @@ async function createDisk(
   folder?: string,
 ): Promise<void> {
   const namespace = await workspaceNamespace(accountId, workspaceId);
+  const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
+    accountId: accountId,
+    workspaceId: workspaceId,
+  });
+  const config = workspace?.config as Partial<WorkspaceConfig> | undefined;
   const disk = await fileSystemDisk(
     folder === undefined ? namespace : `${namespace}/${folder}`,
     undefined,
-    diskLimits(ctx, accountId),
+    { limits: diskLimits(ctx, accountId), saves: config?.storage?.saves },
   );
   await disk.create();
 }

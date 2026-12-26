@@ -4,6 +4,7 @@
 
 import { sha256Hex } from "./accountSecrets";
 import { ClientError } from "./clientError";
+import type { WorkspaceSaves } from "./workspaceRules";
 
 const DISK_ROOT_MODE = 0o777;
 const EXECUTABLE_MODE = 0o777;
@@ -12,10 +13,15 @@ const SUFFIX_HEX_LENGTH = 20;
 // s more.
 const WRITER_GRACE_MS = 15_000;
 const DESTROY_RETRY_MS = 500;
-// Over the file server's own 45 s wait for a mount to share its lease, with time to send 64 MiB.
-const ANSWER_SECONDS = 90;
-// A listing, an import and a relist work before they answer; a file's bytes take long to come.
-const SLOW_SECONDS = 600;
+const WAIT_SECONDS = {
+  // Over the file server's own 45 s wait for a mount to share its lease, with time to send 64 MiB.
+  answer: 90,
+  // A save waits for the bucket. Under the 255 s after which core's server drops a silent call.
+  save: 240,
+  // A listing, an import and a relist work before they answer; a file's bytes take long to come.
+  slow: 600,
+};
+const SAVE_ROUTE = /^(?:$|\?mode=|\/(?:files?|rename|snapshots|branches)\b)/;
 const SLOW_ROUTE = /^\/(?:files|import\/|relist)/;
 // The most entries one page of a recursive listing takes.
 const LIST_PAGE = 10_000;
@@ -334,31 +340,38 @@ export type LegacyKeys = (prefix: string) => Promise<FileSystemS3Keys>;
 /** What a disk made now may hold; asked only when one is made. */
 export type FileSystemLimits = () => Promise<FileSystemDiskLimits | undefined>;
 
+/** What a managed disk has in force from the next `create` on. */
+export interface FileSystemDiskSettings {
+  limits?: FileSystemLimits;
+  /** When it answers a save; `safe` when unset. */
+  saves?: WorkspaceSaves;
+}
+
 /** One disk, reached over the admin API. Paths are relative to its root, no leading slash. */
 export class FileSystemDisk {
   readonly id: string;
   readonly #server: FileSystemServer;
   readonly #reattach: ((disk: FileSystemDisk) => Promise<void>) | undefined;
   readonly #namespace: string | undefined;
-  readonly #limits: FileSystemLimits | undefined;
+  readonly #settings: FileSystemDiskSettings;
 
   /**
    * `reattach` hands a plain disk its keys again: the file server holds them in memory only. A
    * managed disk is made with the folder of its `namespace` as label, that namespace's pre-file
-   * server files and what `limits` answers.
+   * server files and its `settings`.
    */
   constructor(
     server: FileSystemServer,
     id: string,
     reattach?: (disk: FileSystemDisk) => Promise<void>,
     namespace?: string,
-    limits?: FileSystemLimits,
+    settings: FileSystemDiskSettings = {},
   ) {
     this.id = id;
     this.#server = server;
     this.#reattach = reattach;
     this.#namespace = namespace;
-    this.#limits = limits;
+    this.#settings = settings;
   }
 
   /**
@@ -581,26 +594,24 @@ export class FileSystemDisk {
   }
 
   /**
-   * Makes the disk, or answers the one there is, with its folder as label and its limits. Sent
-   * again, both replace what the disk had. Answers the lowest `iat_ms` a token of it may have.
+   * Makes the disk, or answers the one there is, with its folder as label and its settings. Sent
+   * again, they replace what the disk had. Answers the lowest `iat_ms` a token of it may have.
    */
   async create(): Promise<number> {
     const label = this.#namespace && isolatedFolder(this.#namespace);
-    const askLimits = this.#limits;
+    const { limits: askLimits, saves } = this.#settings;
     const limits = askLimits ? await askLimits() : undefined;
     const legacy = await this.#legacyImport();
     const body = {
       ...(label ? { label: label } : {}),
       ...(limits ? { limits: limits } : {}),
+      ack: ackOf(saves),
       ...(legacy ? { import: legacy } : {}),
     };
-    const made = await this.#call(
-      "PUT",
-      `?mode=${DISK_ROOT_MODE}`,
-      Object.keys(body).length > 0
-        ? { body: JSON.stringify(body), headers: JSON_HEADERS }
-        : {},
-    );
+    const made = await this.#call("PUT", `?mode=${DISK_ROOT_MODE}`, {
+      body: JSON.stringify(body),
+      headers: JSON_HEADERS,
+    });
     await settled(made, "create disk");
     const { import: from, tokens_from: tokensFrom } = await this.#hidden(
       made,
@@ -801,6 +812,23 @@ export class FileSystemDisk {
     if (response.status !== 404)
       await settled(response, "end a sandbox's old tokens");
     await response.body?.cancel();
+  }
+
+  /**
+   * Changes when the disk answers a save. Once `safe` is answered, all saved before is in the
+   * bucket too. A disk that is gone has nothing to change.
+   */
+  async setSaves(saves: WorkspaceSaves | undefined): Promise<void> {
+    const response = await this.#call("PATCH", "", {
+      body: JSON.stringify({ ack: ackOf(saves) }),
+      headers: JSON_HEADERS,
+    });
+    if (response.status === 404) {
+      await response.body?.cancel();
+
+      return;
+    }
+    await settled(response, "change when saves count");
   }
 
   /** Refuses every token issued before `before` (Unix ms) and ends mounts holding one. */
@@ -1004,7 +1032,8 @@ export class FileSystemDisk {
   /**
    * One call with a body streamed either way, its refusals left to the caller. Like every call here
    * a 502 sends a plain disk's keys again: without a body it is repeated, with one, which is spent,
-   * it throws that nothing was written.
+   * it throws that nothing was written. A change is given up when no answer came in time after its
+   * last byte.
    */
   async forward(
     method: string,
@@ -1014,15 +1043,23 @@ export class FileSystemDisk {
       headers?: Record<string, string>;
     } = {},
   ): Promise<Response> {
-    const send = (): Promise<Response> =>
-      fetch(`${this.#server.url}/v1/disks/${this.id}${route}`, {
-        method: method,
-        headers: {
-          ...init.headers,
-          Authorization: `Bearer ${this.#server.bearer}`,
-        },
-        ...(init.body ? { body: init.body } : {}),
-      });
+    const url = `${this.#server.url}/v1/disks/${this.id}${route}`;
+    const headers = {
+      ...init.headers,
+      Authorization: `Bearer ${this.#server.bearer}`,
+    };
+    const send = (): Promise<Response> => {
+      if (init.body)
+        return reachStreaming(url, {
+          method: method,
+          headers: headers,
+          body: init.body,
+        });
+
+      return waitFor(method, route) === "save"
+        ? reach(url, { method: method, headers: headers }, "save")
+        : fetch(url, { method: method, headers: headers });
+    };
     const response = await send();
     if (response.status !== 502 || !this.#reattach) return response;
     await this.#reattach(this);
@@ -1146,7 +1183,7 @@ export class FileSystemDisk {
         },
         ...(init.body === undefined ? {} : { body: init.body }),
       },
-      SLOW_ROUTE.test(route),
+      waitFor(method, route),
     );
   }
 
@@ -1192,14 +1229,14 @@ export class FileSystemFileTooLargeError extends Error {
 export async function fileSystemDisk(
   namespace: string,
   reattach?: (disk: FileSystemDisk) => Promise<void>,
-  limits?: FileSystemLimits,
+  settings?: FileSystemDiskSettings,
 ): Promise<FileSystemDisk> {
   return new FileSystemDisk(
     fileSystemServer(),
     await fileSystemDiskId(namespace),
     reattach,
     reattach ? undefined : namespace,
-    limits,
+    settings,
   );
 }
 
@@ -1616,6 +1653,31 @@ function hidesPrivate(
   return source?.exclude_patterns?.includes(PRIVATE_FOLDERS) === true;
 }
 
+function tooLate(wait: keyof typeof WAIT_SECONDS): ClientError {
+  return new ClientError(
+    `${WORKSPACE_UNREACHABLE}: the file server did not answer within ${WAIT_SECONDS[wait]} s. ${whatNext(wait)}`,
+    "service_unavailable",
+  );
+}
+
+function whatNext(wait: keyof typeof WAIT_SECONDS): string {
+  return wait === "save"
+    ? "The change may still arrive: look before you send it again"
+    : "Retry in a few minutes";
+}
+
+function waitFor(method: string, route: string): keyof typeof WAIT_SECONDS {
+  const isDelete = method === "DELETE" && !route.startsWith("/");
+  if (!["GET", "HEAD"].includes(method) && !isDelete && SAVE_ROUTE.test(route))
+    return "save";
+
+  return SLOW_ROUTE.test(route) ? "slow" : "answer";
+}
+
+function ackOf(saves: WorkspaceSaves | undefined): "store" | "local" {
+  return saves === "fast" ? "local" : "store";
+}
+
 // The file server's refusal of a delete or a restore that a later one overtook.
 async function isFenced(refusal: Response): Promise<boolean> {
   const body = (await refusal.json().catch(() => null)) as {
@@ -1629,21 +1691,12 @@ async function isFenced(refusal: Response): Promise<boolean> {
 async function reach(
   url: string,
   init: RequestInit,
-  slow = false,
+  wait: keyof typeof WAIT_SECONDS = "answer",
 ): Promise<Response> {
-  const seconds = slow ? SLOW_SECONDS : ANSWER_SECONDS;
+  const seconds = WAIT_SECONDS[wait];
   let timer!: ReturnType<typeof setTimeout>;
   const late = new Promise<never>((_resolve, reject): void => {
-    timer = setTimeout(
-      (): void =>
-        reject(
-          new ClientError(
-            `${WORKSPACE_UNREACHABLE}: the file server did not answer within ${seconds} s. Retry in a few minutes`,
-            "service_unavailable",
-          ),
-        ),
-      seconds * 1000,
-    );
+    timer = setTimeout((): void => reject(tooLate(wait)), seconds * 1000);
   });
   try {
     return await Promise.race([
@@ -1651,7 +1704,7 @@ async function reach(
         ...init,
         // A file's bytes may still come long after the answer; a write is given up with it.
         signal: AbortSignal.timeout(
-          (seconds + (init.method === "GET" ? SLOW_SECONDS : 1)) * 1000,
+          (seconds + (init.method === "GET" ? WAIT_SECONDS.slow : 1)) * 1000,
         ),
       }),
       late,
@@ -1661,11 +1714,38 @@ async function reach(
     // The reason names the server's address, so it goes to the log only.
     console.error("The file server cannot be reached", error);
     throw new ClientError(
-      `${WORKSPACE_UNREACHABLE}: the file server is down or cannot be reached. Retry in a few minutes`,
+      `${WORKSPACE_UNREACHABLE}: the file server is down or cannot be reached. ${whatNext(wait)}`,
       "service_unavailable",
     );
   } finally {
     clearTimeout(timer);
+  }
+}
+
+// A save whose body is streamed. A slow sender may take long, so the wait starts at its last byte.
+async function reachStreaming(
+  url: string,
+  init: RequestInit & { body: ReadableStream<Uint8Array> },
+): Promise<Response> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let giveUp!: (error: ClientError) => void;
+  const late = new Promise<never>((_resolve, reject): void => {
+    giveUp = reject;
+  });
+  const body = init.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      flush: (): void => {
+        timer = setTimeout(
+          (): void => giveUp(tooLate("save")),
+          WAIT_SECONDS.save * 1000,
+        );
+      },
+    }),
+  );
+  try {
+    return await Promise.race([fetch(url, { ...init, body: body }), late]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -1721,6 +1801,13 @@ export async function settled(
       message?.startsWith("bucket: ")
         ? message
         : "The file server takes files up to 64 MiB through its API",
+    );
+
+  // The commit is made, and the file server goes on sending it.
+  if (message?.startsWith("the store has taken nothing"))
+    throw new ClientError(
+      "The bucket takes nothing right now, so this change is on the file server's disk alone. It goes to the bucket by itself: look before you send it again",
+      "service_unavailable",
     );
 
   throw new Error(

@@ -508,6 +508,31 @@ describe("sandbox tool set", () => {
     );
   });
 
+  it("a write or an edit cut off in time may still be saved, and says so", async () => {
+    for (const [name, input] of [
+      ["write", { file_path: "a.txt", content: "a" }],
+      ["edit", { file_path: "a.txt", old_string: "a", new_string: "b" }],
+    ] as const) {
+      microvmFetchMock.mockImplementationOnce(microvmFetchResponse);
+      microvmFetchMock.mockImplementationOnce(async (): Promise<Response> =>
+        Response.json({
+          ok: false,
+          runtime: "bash",
+          exit_code: null,
+          timed_out: true,
+          duration_ms: 60_000,
+          stdout: "",
+          stderr: "",
+        }),
+      );
+      await expect(
+        (await tool(name, workspaceCtx())).execute(input),
+      ).rejects.toThrow(
+        `[timed out: the ${name} may still be saved; read the file before you try again]`,
+      );
+    }
+  });
+
   it("bash states the per-call limit, and no rename limit on a file system workspace", async () => {
     const bash = await tool("bash", workspaceCtx());
     expect(bash.description).toContain("Each call is limited to 30s");

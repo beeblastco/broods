@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { workspaceNamespace } from "../../../packages/convex/model/workspaceRules.ts";
 import {
   assertStep,
+  pollUntil,
   unmountWorkspace,
   type VerifyContext,
 } from "../harness.ts";
@@ -49,6 +50,7 @@ export async function workspaceDurability(
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+  await savesFollowTheConfig(context);
 }
 
 async function durabilityLane(
@@ -95,4 +97,60 @@ async function durabilityLane(
   }
 
   return { kept: kept, lost: lost };
+}
+
+// A managed disk answers a save once it is in the bucket. `storage.saves: "fast"` changes that on
+// the live disk, and back, with no use of the workspace in between; a fork takes it over.
+async function savesFollowTheConfig(context: VerifyContext): Promise<void> {
+  const account = context.account;
+  const { accountId } = await account.getAccount();
+  const { adminSecret, url } = context.fileSystem;
+  const ackOf = async (id: string): Promise<string | undefined> => {
+    const disk = await workspaceNamespace(accountId, id);
+    const status = await fetch(`${url}/v1/disks/${disk}`, {
+      headers: { Authorization: `Bearer ${adminSecret}` },
+    });
+
+    return ((await status.json()) as { ack?: string }).ack;
+  };
+  const { workspaceId } = await account.createWorkspace({
+    name: `saves-${context.runId}`,
+  });
+  const made = [workspaceId];
+  try {
+    await account.writeWorkspaceFile(workspaceId, "a.txt", "a");
+    const first = await ackOf(workspaceId);
+    const after: (string | undefined)[] = [];
+    for (const [saves, ack] of [
+      ["fast", "local"],
+      ["safe", "store"],
+      ["fast", "local"],
+    ] as const) {
+      await account.updateWorkspace(workspaceId, {
+        config: { storage: { provider: "s3", saves: saves } },
+      });
+      after.push(
+        (await pollUntil(
+          { initialIntervalMs: 200, maxIntervalMs: 1_000, timeoutMs: 15_000 },
+          async () => ((await ackOf(workspaceId)) === ack ? ack : null),
+        )) ?? (await ackOf(workspaceId)),
+      );
+    }
+    await account.createWorkspaceCheckpoint(workspaceId, "one");
+    const { workspace: fork } = await account.forkWorkspaceCheckpoint(
+      workspaceId,
+      "one",
+    );
+    made.push(fork.workspaceId);
+    after.push(await ackOf(fork.workspaceId));
+    assertStep(
+      "a save counts in the bucket, or with fast saves on the file server, on the live disk and a fork",
+      first === "store" && after.join() === "local,store,local,local",
+      `${first}; ${after.join()}`,
+    );
+  } finally {
+    // The fork first: it reads files of the one it came from.
+    for (const id of made.toReversed())
+      await account.deleteWorkspace(id, { purge: true });
+  }
 }

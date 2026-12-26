@@ -75,13 +75,9 @@ afterEach(() => {
 });
 
 test("a managed disk's first create imports its namespace's old prefix with platform keys", async () => {
-  const disk = new FileSystemDisk(
-    SERVER,
-    "fs-new",
-    undefined,
-    "fs-new",
-    async () => ({ bytes: 10 }),
-  );
+  const disk = new FileSystemDisk(SERVER, "fs-new", undefined, "fs-new", {
+    limits: async () => ({ bytes: 10 }),
+  });
   await disk.create();
 
   expect(calls.map((call) => `${call.method} ${call.route}`)).toEqual([
@@ -90,6 +86,7 @@ test("a managed disk's first create imports its namespace's old prefix with plat
   ]);
   expect(calls[1]!.body).toEqual({
     limits: { bytes: 10 },
+    ack: "store",
     import: {
       store: "s3://platform-files/fs-new",
       region: "eu-west-1",
@@ -393,7 +390,7 @@ test("a new installation asks for old files once, and then makes its disks as ev
 
   expect(folders.mock.calls).toEqual([["platform-files", "fs-"]]);
   expect(calls.map((call) => call.method)).toEqual(["GET", "PUT", "PUT"]);
-  expect(calls.at(-1)?.body).toBeUndefined();
+  expect(calls.at(-1)?.body).toEqual({ ack: "store" });
 });
 
 test("the old bucket's refusal reads the same in a process without its keys", async () => {
@@ -496,7 +493,7 @@ test.each([
       "GET ",
       "PUT ",
     ]);
-    expect(calls[3]!.body).toBeUndefined();
+    expect(calls[3]!.body).toEqual({ ack: "store" });
   },
 );
 
@@ -581,7 +578,7 @@ test("an unfinished import gets keys again only when the file server lacks valid
   };
   const disk = new FileSystemDisk(SERVER, "fs-copy", undefined, "fs-copy");
   await disk.create();
-  expect(calls[1]!.body).toBeUndefined();
+  expect(calls[1]!.body).toEqual({ ack: "store" });
   status = { ...status, import: { ...copying, credentials: "missing" } };
   await disk.create();
 

@@ -602,6 +602,17 @@ export async function workspaceMediaBytes(
   return bytes;
 }
 
+/** What a failed `edit` or `write` script tells the model; one cut off may still have saved. */
+export function saveFailure(
+  result: SandboxRunResult,
+  tool: "edit" | "write",
+): string {
+  const said = `${tellNotice(result)}${result.stderr}${result.stdout}`.trim();
+  if (!result.timedOut) return said || `Error: ${tool} failed`;
+
+  return `${said}\n[timed out: the ${tool} may still be saved; read the file before you try again]`.trim();
+}
+
 export function formatRunText(
   result: SandboxRunResult,
   timeoutSeconds: number,
