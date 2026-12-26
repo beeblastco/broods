@@ -75,11 +75,22 @@ beforeAll(async (): Promise<void> => {
 });
 
 // The hung-bundle case would otherwise wait out the real 10 s download timeout.
+// The load deadline is derived from it, so pin that back to its real 12 s.
 function shortenBundleTimeout(script: string): string {
-  const declaration = "var BUNDLE_FETCH_TIMEOUT_MS = 1e4;";
-  if (!script.includes(declaration))
-    throw new Error("bundle timeout declaration moved");
-  return script.replace(declaration, "var BUNDLE_FETCH_TIMEOUT_MS = 300;");
+  const pins: [string, string][] = [
+    [
+      "var BUNDLE_FETCH_TIMEOUT_MS = 1e4;",
+      "var BUNDLE_FETCH_TIMEOUT_MS = 300;",
+    ],
+    [
+      "var LOAD_TIMEOUT_MS = BUNDLE_FETCH_TIMEOUT_MS + 2000;",
+      "var LOAD_TIMEOUT_MS = 12000;",
+    ],
+  ];
+  return pins.reduce((out, [from, to]) => {
+    if (!out.includes(from)) throw new Error(`bundle timeout moved: ${from}`);
+    return out.replace(from, to);
+  }, script);
 }
 
 afterAll(async (): Promise<void> => {

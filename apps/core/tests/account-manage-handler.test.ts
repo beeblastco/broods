@@ -208,6 +208,35 @@ describe("account management HTTP handler", () => {
     expect(await responseJson(response)).toMatchObject(serviceTokenRejection);
   });
 
+  it("rejects agent runtime keys on retained account delete", async () => {
+    const removeAccount = mock(async () => true);
+    setStorageForTests(
+      createFakeStorage({
+        accounts: { remove: removeAccount },
+        agentDeployments: {
+          getByApiKeyHash: async function () {
+            return {
+              accountId: "acct_test",
+              endpointId: "env-endpoint",
+              projectSlug: "demo",
+              stageSlug: "development",
+              account: fakeAccount(),
+            };
+          },
+          touchLastUsed: async function () {},
+        },
+      }),
+    );
+
+    const response = await handler(
+      createEvent("DELETE", "/v1/account", {
+        authorization: "Bearer bsk_runtime-key",
+      }),
+    );
+    expect(response.status).toBe(401);
+    expect(removeAccount).not.toHaveBeenCalled();
+  });
+
   it("lets a disabled owner retry self-delete without reopening other routes", async () => {
     stubAccountDeletionDependencies();
     const accountSecret = "bask_retry";
