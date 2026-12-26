@@ -1,5 +1,6 @@
 import { STATUS_TONE_BG } from "@/app/components/StatusDot";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
+import { formatAge } from "@/app/lib/formatTime";
 import {
   MACHINE_STATE_LABEL,
   MACHINE_TONE,
@@ -12,6 +13,7 @@ import type { Id } from "@broods/convex/_generated/dataModel";
 const FAILED_COUNTS_MAX_CHARS = 8;
 
 const IDLE_COLOR = "bg-muted-foreground";
+const WEEK_MS = 7 * 24 * 60 * 60_000;
 
 const LEVEL_RANK: Record<MemberLevel, number> = {
   idle: 0,
@@ -95,6 +97,16 @@ export function enabledMemberStatus(enabled: boolean): MemberStatus {
 }
 
 /** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
+/** An agent card's second line; `at` is null when nothing finished in the last 24 hours. */
+export function lastRunLabel(at: number | null, now: number): string {
+  if (at === null) return "No runs in 24h";
+  const age = formatAge(at, now);
+  if (age === "now") return "Last run just now";
+
+  // `formatAge` names the day past a week, which takes no "ago".
+  return now - at < WEEK_MS ? `Last run ${age} ago` : `Last run ${age}`;
+}
+
 /** A card's failed-runs line: the total goes when the counts run long. */
 export function failedRunsLabel(failed: number, total: number): string {
   const counts = `${failed} of ${total}`;

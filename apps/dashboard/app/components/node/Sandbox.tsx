@@ -58,12 +58,13 @@ export function SandboxNode({
       nodeType="sandbox"
       data={nodeData}
       icon={<Box className="size-3.5" />}
-      subtitle={orderSubtitle(
-        cloudWhere(nodeData),
+      subtitle={providerLabel(nodeData)}
+      featureRows={featureRows}
+      note={orderSubtitle(
+        `Internet ${isNetworkOn("sandbox", nodeData) ? "on" : "off"}`,
         sandboxOrderNumbers.get(id),
         workspaceOnlySandboxIds.has(id),
       )}
-      featureRows={featureRows}
       showSideHandles={true}
     />
   );
@@ -136,15 +137,13 @@ function chipNote(
   return workspaceOnly ? WORKSPACE_ONLY_NOTE : undefined;
 }
 
-// A cloud sandbox's card says where it runs and whether it reaches the internet.
-function cloudWhere(data: BaseNodeData): string {
+function providerLabel(data: BaseNodeData): string | undefined {
   const provider = data.config?.provider;
-  const label =
-    SANDBOX_PROVIDER_OPTIONS.find((option) => option.value === provider)
-      ?.label ?? (typeof provider === "string" ? provider : null);
-  const internet = `internet ${isNetworkOn("sandbox", data) ? "on" : "off"}`;
 
-  return label === null ? internet : `${label} · ${internet}`;
+  return (
+    SANDBOX_PROVIDER_OPTIONS.find((option) => option.value === provider)
+      ?.label ?? (typeof provider === "string" ? provider : undefined)
+  );
 }
 
 function orderSubtitle(

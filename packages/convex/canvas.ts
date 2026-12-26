@@ -1,5 +1,4 @@
 import { v } from "convex/values";
-import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { internalMutation, mutation, query } from "./_generated/server";
@@ -51,7 +50,7 @@ import {
   workspaceEnvRefFields,
 } from "./model/workspaceRules";
 
-const RETIDY_PAGE_SIZE = 50;
+const RETIDY_PAGE_SIZE = 20;
 
 const saveLayoutResult = v.object({
   layoutId: v.id("canvasLayouts"),
@@ -415,14 +414,20 @@ export const addSandboxBySecretHash = internalMutation({
   },
 });
 
-/** One-time move for the 224x120 card: lays every saved canvas out again, a page per call. */
+/**
+ * One-time move for the 224x120 card: lays a page of saved canvases out again. Call it with the
+ * returned cursor until that is null; `dryRun` counts the canvases that would move and writes none.
+ */
 export const retidyLayouts = internalMutation({
-  args: { cursor: v.optional(v.string()) },
-  returns: v.object({ done: v.boolean(), moved: v.number() }),
+  args: { cursor: v.optional(v.string()), dryRun: v.optional(v.boolean()) },
+  returns: v.object({
+    cursor: v.union(v.string(), v.null()),
+    moved: v.number(),
+  }),
   handler: async (
     ctx,
-    { cursor },
-  ): Promise<{ done: boolean; moved: number }> => {
+    { cursor, dryRun },
+  ): Promise<{ cursor: string | null; moved: number }> => {
     const page = await ctx.db
       .query("canvasLayouts")
       .paginate({ cursor: cursor ?? null, numItems: RETIDY_PAGE_SIZE });
@@ -434,16 +439,12 @@ export const retidyLayouts = internalMutation({
         await loadMcpServersByNode(ctx, layout.stageId),
       );
       if (stableJson(layout.nodes) === stableJson(nodes)) continue;
-      await ctx.db.patch(layout._id, { nodes: nodes, updatedAt: Date.now() });
       moved += 1;
-    }
-    if (!page.isDone) {
-      await ctx.scheduler.runAfter(0, internal.canvas.retidyLayouts, {
-        cursor: page.continueCursor,
-      });
+      if (dryRun === true) continue;
+      await ctx.db.patch(layout._id, { nodes: nodes, updatedAt: Date.now() });
     }
 
-    return { done: page.isDone, moved: moved };
+    return { cursor: page.isDone ? null : page.continueCursor, moved: moved };
   },
 });
 

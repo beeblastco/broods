@@ -14,6 +14,7 @@ import { formatAge, formatDateTime } from "@/app/lib/formatTime";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
 import {
   failedRunsLabel,
+  lastRunLabel,
   nodeStatus,
   type AgentReadiness,
   type StatusLabel,
@@ -51,7 +52,7 @@ const REMOVED_BORDER: Record<NonNullable<BaseNodeData["proposal"]>, string> = {
   remove: "border-dashed border-muted-foreground opacity-50",
 };
 
-const WEEK_MS = 7 * 24 * 60 * 60_000;
+const SECOND_LINE = "mt-0.5 truncate text-xs leading-4 text-muted-foreground";
 
 const STATE_TEXT_TONE: Record<WorkspaceSandboxState["kind"], string> = {
   inherited: "text-muted-foreground",
@@ -68,6 +69,7 @@ export function BaseNode({
   liveStatus,
   subtitle,
   featureRows,
+  note,
   runs,
   showSideHandles,
 }: {
@@ -79,6 +81,8 @@ export function BaseNode({
   liveStatus?: StatusLabel;
   subtitle?: React.ReactNode;
   featureRows?: { key: string; icon?: React.ReactNode; label: string }[];
+  /** A second line under the details, for a node with no runs. */
+  note?: string;
   /** An agent's finished runs of the last 24 hours; the card speaks up only when one failed. */
   runs?: AgentRuns;
   showSideHandles?: boolean;
@@ -250,7 +254,7 @@ export function BaseNode({
           )}
         </div>
         {details.length > 0 && (
-          <div className="mt-0.5 truncate text-xs leading-4 text-muted-foreground">
+          <div className={SECOND_LINE}>
             {details.map(({ key, part }, index) => (
               <span key={key} className={cn(index > 0 && "ml-2")}>
                 {index > 0 && " "}
@@ -259,8 +263,10 @@ export function BaseNode({
             ))}
           </div>
         )}
-        {runs && runs.lastFinishedAt !== null && (
+        {runs ? (
           <LastRun at={runs.lastFinishedAt} />
+        ) : (
+          note && <div className={SECOND_LINE}>{note}</div>
         )}
       </div>
 
@@ -385,17 +391,8 @@ function FailedRuns({ runs }: { runs: AgentRuns }): React.JSX.Element | null {
 }
 
 // Its own component, so the clock tick redraws this line and not every card.
-function LastRun({ at }: { at: number }): React.JSX.Element {
-  const now = useNow();
-  const age = formatAge(at, now);
-  // `formatAge` names the day past a week, and "now" takes no "ago".
-  const ago = age !== "now" && now - at < WEEK_MS;
-
-  return (
-    <div className="mt-0.5 truncate text-xs leading-4 text-muted-foreground">
-      Last run {ago ? `${age} ago` : age}
-    </div>
-  );
+function LastRun({ at }: { at: number | null }): React.JSX.Element {
+  return <div className={SECOND_LINE}>{lastRunLabel(at, useNow())}</div>;
 }
 
 function LastDeploy({

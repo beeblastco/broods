@@ -6,6 +6,7 @@ import {
   agentReadiness,
   enabledMemberStatus,
   failedRunsLabel,
+  lastRunLabel,
   mcpMemberStatus,
   nodeStatus,
   sandboxMemberStatus,
@@ -243,6 +244,19 @@ describe("nodeStatus", () => {
         status: "error",
       }),
     ).toMatchObject({ label: "Not connected yet" });
+  });
+});
+
+describe("lastRunLabel", () => {
+  test("says how long ago, names the day past a week, and says so when nothing ran", () => {
+    const now = Date.UTC(2026, 8, 14, 12);
+    const hour = 60 * 60_000;
+
+    expect(lastRunLabel(null, now)).toBe("No runs in 24h");
+    expect(lastRunLabel(now - 20_000, now)).toBe("Last run just now");
+    expect(lastRunLabel(now - 3 * hour, now)).toBe("Last run 3h ago");
+    expect(lastRunLabel(now - 48 * hour, now)).toBe("Last run 2d ago");
+    expect(lastRunLabel(now - 240 * hour, now)).toMatch(/^Last run \D+ 4$/);
   });
 });
 

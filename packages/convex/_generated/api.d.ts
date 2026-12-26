@@ -5895,8 +5895,8 @@ export declare const internal: {
     retidyLayouts: FunctionReference<
       "mutation",
       "internal",
-      { cursor?: string },
-      { done: boolean; moved: number }
+      { cursor?: string; dryRun?: boolean },
+      { cursor: string | null; moved: number }
     >;
   };
   channel: {

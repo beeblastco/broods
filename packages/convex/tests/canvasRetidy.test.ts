@@ -9,13 +9,13 @@ import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
 
-test("moves cards saved at the old width apart and leaves a tidy canvas alone", async () => {
+test("counts on a dry run, moves cards saved at the old width apart, and leaves a tidy canvas alone", async () => {
   const t = convexTest(schema, modules);
   const layoutId = await t.run(async (ctx) => {
     const now = Date.now();
     const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
+      name: "acme",
+      slug: "acme",
       ownerAuthId: "auth_owner",
       plan: "free",
       createdAt: now,
@@ -59,8 +59,14 @@ test("moves cards saved at the old width apart and leaves a tidy canvas alone", 
     });
   });
 
+  expect(
+    await t.mutation(internal.canvas.retidyLayouts, { dryRun: true }),
+  ).toEqual({ cursor: null, moved: 1 });
+  const untouched = await t.run(async (ctx) => await ctx.db.get(layoutId));
+  expect(untouched?.updatedAt).toBe(1);
+
   expect(await t.mutation(internal.canvas.retidyLayouts, {})).toEqual({
-    done: true,
+    cursor: null,
     moved: 1,
   });
   const moved = await t.run(async (ctx) => await ctx.db.get(layoutId));
@@ -69,7 +75,7 @@ test("moves cards saved at the old width apart and leaves a tidy canvas alone", 
   expect(moved?.updatedAt).toBeGreaterThan(1);
 
   expect(await t.mutation(internal.canvas.retidyLayouts, {})).toEqual({
-    done: true,
+    cursor: null,
     moved: 0,
   });
 });
