@@ -527,7 +527,7 @@ jobs:
           cp -r public .next/standalone/apps/dashboard/public
           # @rollout tests need Convex functions this build calls that the dev
           # backend only has after the merge, and the perf project is graded
-          # against its baseline on the stack: local-stack runs both.
+          # against its baseline: local-stack-perf and dashboard-perf run them.
           # @post-rollout tests time the shared dev backend or a CSS
           # transition and flaked here. e2e-dashboard.yaml runs all of them
           # after the rollout.
