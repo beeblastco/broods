@@ -249,7 +249,7 @@ stateDiagram-v2
 
 The Byeol server, the sandbox images that carry `byeol` and core speak one version, so they change together:
 
-1. The first upgrade from a version without Byeol also moves the old files: follow [Cutover import](storage.md#cutover-import) instead. Else release every reserved sandbox (not the `worker` one of a [retired `disk` workspace](storage.md#retired-disk-workspaces), which holds its only files), also a MicroVM on the old image: `broods sandbox terminate <sandbox> --key <key>`, or terminate on the dashboard's Instances. Wait for background jobs to end. An old client cannot talk to a new server, and an old image does not know how core ends a workspace, so what such a sandbox still holds could not be saved afterwards.
+1. The first upgrade from a version without Byeol also moves the old files: follow [Cutover import](storage.md#cutover-import), which has these steps in its order. Else release every reserved sandbox (not the `worker` one of a [retired `disk` workspace](storage.md#retired-disk-workspaces), which holds its only files), also a MicroVM on the old image: `broods sandbox terminate <sandbox> --key <key>`, or terminate on the dashboard's Instances. Wait for background jobs to end. An old client cannot talk to a new server, and an old image does not know how core ends a workspace, so what such a sandbox still holds could not be saved afterwards.
 2. Deploy the Byeol server, publish the images (MicroVM, workdir and any `config.snapshot` or `options.image` of your own), then deploy core with `MICROVM_IMAGE_IDENTIFIER` on the new image.
 3. Take new snapshots: one from before boots the old `byeol`.
 
