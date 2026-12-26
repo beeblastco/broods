@@ -67,4 +67,10 @@ describe("config planes", () => {
       /duplicate plane names/,
     );
   });
+
+  it("refuses two names that read the same deploy key", (): void => {
+    expect((): unknown =>
+      parseConfigPlanes(JSON.stringify([DEV, { ...DEV, name: "DEV" }])),
+    ).toThrow(/duplicate plane names/);
+  });
 });

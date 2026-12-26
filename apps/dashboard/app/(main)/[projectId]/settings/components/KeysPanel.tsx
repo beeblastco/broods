@@ -104,11 +104,11 @@ export function KeysPanel({ projectId, stageId }: Props): React.JSX.Element {
     return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   if (keys === null) {
-    return <NoPermission permission="keys.read" scope="this project" />;
+    return <NoPermission permission="keys:read" scope="this project" />;
   }
 
   return (
-    <div className="grid gap-6">
+    <div className="grid gap-6 *:min-w-0">
       <RuntimeKeysTable
         projectId={projectId}
         keys={keys.runtime}
@@ -308,27 +308,27 @@ function ApiKeysTable({
         title="API keys"
         description="Made by people, for deploys and integrations. Each reaches one stage."
       />
+      <Toolbar>
+        <SearchInput
+          value={list.query}
+          onChange={list.setQuery}
+          fields={API_QUERY_FIELDS}
+          placeholder="Search API keys"
+        />
+        <Button
+          size="sm"
+          className="cursor-pointer"
+          disabled={!canWrite}
+          title={
+            canWrite ? undefined : "No permission to make keys on any stage"
+          }
+          onClick={() => setCreating(true)}
+        >
+          <Plus className="size-4" />
+          New key
+        </Button>
+      </Toolbar>
       <div className="overflow-x-auto">
-        <Toolbar>
-          <SearchInput
-            value={list.query}
-            onChange={list.setQuery}
-            fields={API_QUERY_FIELDS}
-            placeholder="Search API keys"
-          />
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            disabled={!canWrite}
-            title={
-              canWrite ? undefined : "No permission to make keys on any stage"
-            }
-            onClick={() => setCreating(true)}
-          >
-            <Plus className="size-4" />
-            New key
-          </Button>
-        </Toolbar>
         <DataTable>
           <DataTableHeader>
             <tr>
