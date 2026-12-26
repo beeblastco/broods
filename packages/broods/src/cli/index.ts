@@ -352,7 +352,7 @@ ${GLOBAL_OPTIONS}`,
   login: `Usage: broods login [options]
 
 Prints a link and a short code, then waits. Open the link on any
-device, check it shows the same code, and approve. Stores the token in
+device, type the code there, and approve. Stores the token in
 ~/.broods/config.json.
 
 Options:

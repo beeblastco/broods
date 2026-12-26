@@ -101,18 +101,19 @@ export default async function CliAuthStartPage({
         <div className="flex flex-col items-center gap-1">
           <Input
             name="code"
-            aria-label="Code from your terminal"
+            aria-describedby="code-note"
             aria-invalid={wrong || undefined}
+            aria-label="Code from your terminal"
             autoCapitalize="characters"
             autoComplete="off"
-            maxLength={9}
-            pattern="[A-Za-z]{4}-?[A-Za-z]{4}"
             placeholder="XXXX-XXXX"
             required
             spellCheck={false}
-            className="h-11 w-48 text-center font-mono text-xl tracking-widest uppercase md:text-xl"
+            className="w-48 text-center font-mono tracking-widest"
           />
           <p
+            id="code-note"
+            role={wrong ? "alert" : undefined}
             className={
               wrong
                 ? "text-sm text-destructive"
