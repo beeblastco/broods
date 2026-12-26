@@ -39,7 +39,7 @@ export default function ProjectsPage(): React.JSX.Element {
   const projects = useQuery(
     api.dashboardReads.projects,
     signedIn ? {} : "skip",
-  ) as Doc<"projects">[] | undefined;
+  );
   const runsSince = useRunWindow();
   const projectRuns = useOptionalQuery(
     api.logs.fetchProjectRuns,

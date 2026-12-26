@@ -167,9 +167,11 @@ def customProviderBaseURL (settings : Json) : Option String :=
 /-- `requireProviderSettings`: the error text is the only outcome besides the settings. -/
 def requireProviderSettings (agentConfig : Json) (provider : String) : Except String Json :=
   let settings := get (get agentConfig "provider") provider
+  let hasKey := match get settings "apiKey" with
+    | .str key => !(trim key).isEmpty
+    | key => truthy key
   if !truthy settings then .error s!"config.provider.{provider} is required"
-  else if !truthy (get settings "apiKey") then
-    .error s!"config.provider.{provider}.apiKey is required"
+  else if !hasKey then .error s!"config.provider.{provider}.apiKey is required"
   else if provider == "custom" && (customProviderBaseURL settings).isNone then
     let hint := if has settings "baseUrl" then " (found \"baseUrl\", use \"base_url\" or \"baseURL\")"
       else ""

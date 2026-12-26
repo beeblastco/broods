@@ -32,13 +32,10 @@ export function resolveCoreEndpoint(): CoreEndpoint {
   for (const candidate of candidates) {
     const normalized = normalizeHttpBaseUrl(candidate);
     if (!normalized) continue;
-    const websocketBaseUrl = toWebSocketBaseUrl(normalized);
-    if (!websocketBaseUrl) continue;
-
     return {
       ok: true,
       httpBaseUrl: normalized,
-      websocketBaseUrl: websocketBaseUrl,
+      websocketBaseUrl: toWebSocketBaseUrl(normalized),
     };
   }
 
@@ -61,13 +58,9 @@ function normalizeHttpBaseUrl(value: string | undefined): string | null {
   }
 }
 
-function toWebSocketBaseUrl(value: string): string | null {
-  try {
-    const url = new URL(value);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+function toWebSocketBaseUrl(value: string): string {
+  const url = new URL(value);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 
-    return url.toString().replace(/\/$/, "");
-  } catch {
-    return null;
-  }
+  return url.toString().replace(/\/$/, "");
 }
