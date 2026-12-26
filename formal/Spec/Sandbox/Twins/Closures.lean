@@ -175,6 +175,17 @@ private def bashExecute (call : Json) : Prog Json := do
 
 /-! ## memory.tool.ts -/
 
+/-- `memoryFileText`: one memory file, stamped with the time it was written. -/
+private def memoryFileText (call : Json) : Prog Json := do
+  let entry := Twin.arg call 0
+  let now ← Prog.effect "new Date" []
+  let some modified := now.getInt?.toOption | Prog.unsupported "a fractional time"
+  pure (toJson ("\n".intercalate
+    ["---", s!"name: {render (get entry "slug")}", s!"description: {quoteJson (render (get entry "description"))}",
+     "metadata:", "  node_type: memory", s!"  type: {render (get entry "type")}",
+     s!"  originSessionId: {render (get entry "originSessionId")}", s!"  modified: {isoFromMillis modified}", "---",
+     "", render (get entry "content"), ""]))
+
 /-- `memoryTool/execute`: writes one memory file and rebuilds the index line in one shell command. -/
 private def memoryExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
@@ -201,17 +212,16 @@ private def memoryExecute (call : Json) : Prog Json := do
     let origin ← Prog.effect "channelScopeKeyFromConversation" [get context "conversationKey"]
     let slug ← Prog.effect "memorySlug" [toJson cleanTitle]
     let filePath := s!"memory/{render slug}.md"
-    let entry := "\n".intercalate
-      ["---", s!"name: {render slug}", s!"description: {quoteJson cleanDescription}", "metadata:",
-       "  node_type: memory", s!"  type: {memoryType}", s!"  originSessionId: {render origin}", "---",
-       "", textOr (get input "content"), ""]
+    let entry ← Prog.effect "memoryFileText"
+      [literal [("slug", slug), ("description", toJson cleanDescription), ("type", toJson memoryType),
+        ("originSessionId", origin), ("content", toJson (textOr (get input "content")))]]
     let indexLine := s!"- [{cleanTitle}]({render slug}.md) — {cleanDescription}"
     let qFile ← Prog.effect "shellQuote" [toJson filePath]
     let qIndex ← Prog.effect "shellQuote" [toJson "memory/MEMORY.md"]
     let qHeader ← Prog.effect "shellQuote" [toJson "# Memory Index"]
     let qPattern ← Prog.effect "shellQuote" [toJson s!"^- \\[[^]]*]({render slug}\\.md) — "]
     let qDir ← Prog.effect "shellQuote" [toJson "memory"]
-    let encoded ← Prog.effect "toBase64" [toJson entry]
+    let encoded ← Prog.effect "toBase64" [entry]
     let qEntry ← Prog.effect "shellQuote" [encoded]
     let qLine ← Prog.effect "shellQuote" [toJson indexLine]
     let code :=
@@ -1007,6 +1017,7 @@ private def tools : String := "apps/core/src/harness/tools/"
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced (tools ++ "bash.tool.ts#bashTool/execute") bashExecute,
+   Twin.traced (tools ++ "memory.tool.ts#memoryFileText") memoryFileText,
    Twin.traced (tools ++ "memory.tool.ts#memoryTool/execute") memoryExecute,
    Twin.traced (tools ++ "schedule.tool.ts#cancelScheduleTool/execute") cancelScheduleExecute,
    Twin.traced (tools ++ "schedule.tool.ts#listSchedulesTool/execute") listSchedulesExecute,
