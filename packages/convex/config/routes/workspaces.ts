@@ -7,11 +7,13 @@ import { byeolDisk, type ByeolDiskSummary } from "../../model/byeol";
 import { reservedBy } from "../../model/cliSyncResources";
 import { ClientError } from "../../model/clientError";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
+import { RETIRED_DISK_FILES } from "../../model/sandboxProviders";
 import {
   normalizeCreateWorkspaceConfigInput,
   normalizeUpdateWorkspaceConfigInput,
   normalizeWorkspaceConfig,
   workspaceNamespace,
+  isRetiredDisk,
 } from "../../model/workspaceRules";
 import {
   assertRoleMayReadEnv,
@@ -198,6 +200,8 @@ async function deleteWorkspace(
   const live = await lookup(false);
   const existing = live ?? (purge ? await lookup(true) : null);
   if (!existing) return jsonError(404, "Workspace not found");
+  if (!purge && isRetiredDisk(existing.config))
+    throw new ClientError(RETIRED_DISK_FILES, "conflict");
   const ref = { accountId: accountId, workspaceId: existing._id };
   if (purge) {
     const forks = await ctx.runQuery(internal.workspace.configs.forks, ref);

@@ -49,6 +49,7 @@ import {
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
   type WorkspaceConfig,
+  isRetiredDisk,
 } from "./model/workspaceRules";
 
 const saveLayoutResult = v.object({
@@ -1004,7 +1005,8 @@ export async function pruneOrphanedDashboardRows(
     row.managedBy !== "api" &&
     !referenced.has(row._id);
   for (const row of workspaces) {
-    if (orphaned(row)) await ctx.db.delete(row._id);
+    if (orphaned(row) && !isRetiredDisk(row.config))
+      await ctx.db.delete(row._id);
   }
   for (const row of sandboxes) {
     if (orphaned(row) && !(await hasReservation(ctx, row._id))) {

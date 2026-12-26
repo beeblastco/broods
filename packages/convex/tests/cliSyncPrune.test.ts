@@ -132,6 +132,85 @@ describe("cli prune and delete terminate reserved instances first", () => {
     ]);
   });
 
+  test("a retired disk workspace and the worker sandbox with its only files stay until a purge", async () => {
+    const tt = t();
+    const seeded = await seedStage(tt);
+    const byeol = fakeByeolServer();
+    vi.stubEnv("BYEOL_URL", "http://byeol.test");
+    vi.stubEnv("BYEOL_ADMIN_SECRET", "admin-secret-0123456789abcdef0123456789");
+    const ended: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      async (url: string, init?: RequestInit): Promise<Response> => {
+        if (!url.startsWith(CORE_URL))
+          return await byeol.handle(new Request(url, init));
+        ended.push(url);
+
+        return Response.json({ status: "terminated" });
+      },
+    );
+    const workspaceId = await tt.run(async (ctx) => {
+      const workspace = (await ctx.db.query("workspaceConfigs").first())!;
+      await ctx.db.patch(workspace._id, {
+        config: { storage: { provider: "disk" } },
+      });
+      for (const instance of await ctx.db.query("sandboxInstances").collect())
+        await ctx.db.patch(instance._id, { provider: "worker" });
+
+      return workspace._id;
+    });
+    const request = async (
+      method: string,
+      path: string,
+      body?: unknown,
+    ): Promise<[number, string]> => {
+      const response = await tt.fetch(path, {
+        method: method,
+        headers: {
+          Authorization: `Bearer ${SECRET}`,
+          "Content-Type": "application/json",
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+
+      return [response.status, await response.text()];
+    };
+
+    for (const path of [
+      `/v1/sandboxes/${seeded.manualId}`,
+      `/v1/workspaces/${workspaceId}`,
+      `${STAGE_PATH}/resources/workspace/ws`,
+    ]) {
+      const [status, text] = await request("DELETE", path);
+      expect(status).toBe(409);
+      expect(text).toContain("only files");
+      expect(text).toContain("purge");
+    }
+    const manifest = { version: 1, project: PROJECT, stage: STAGE };
+    const [deployed] = await request("PUT", `${STAGE_PATH}/manifest`, {
+      manifest: { ...manifest, resources: [] },
+      prune: true,
+    });
+    expect(deployed).toBe(200);
+    // The deploy ends the sandbox its code dropped, and no other.
+    expect(ended).toEqual([
+      `${CORE_URL}/v1/sandboxes/${seeded.sandboxId}/terminate`,
+    ]);
+    expect(await remainingNames(tt)).toEqual(["box", "manual", "ws"]);
+    const trashed = await tt.run(async (ctx) =>
+      ctx.db.query("workspaceConfigs").first(),
+    );
+    expect(trashed?.deletedAt).toBeUndefined();
+
+    const [purged] = await request(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}?purge=1`,
+    );
+    expect(purged).toBe(200);
+    expect(ended).toHaveLength(2);
+    expect(await remainingNames(tt)).toEqual(["box", "manual"]);
+  });
+
   test("a prune keeps a still-reserved sandbox and reports it", async () => {
     const tt = t();
     await seedStage(tt);

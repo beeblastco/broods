@@ -441,7 +441,8 @@ export function WorkspaceResourceDetailsTab({
         </div>
         {provider === "disk" && (
           <p className="text-sm text-warning">
-            Storage provider {RETIRED_DISK_STORAGE}.
+            Storage provider {RETIRED_DISK_STORAGE}. Removing this card keeps
+            the workspace and that sandbox: only a delete with purge ends them.
           </p>
         )}
         <ToggleRow

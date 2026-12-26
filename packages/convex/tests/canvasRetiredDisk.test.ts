@@ -52,6 +52,18 @@ test("a renamed disk workspace keeps the storage its files are in", async () => 
   expect(saved.nodes[0]?.data.config).toEqual(DISK);
 });
 
+test("a save without an old disk workspace's card keeps the workspace, as its sandbox has its only files", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+
+  await save(t, seeded, [
+    card("old", { resourceId: seeded.diskId, config: DISK }),
+  ]);
+  await save(t, seeded, []);
+
+  expect(await workspaces(t)).toMatchObject([{ name: "old", config: DISK }]);
+});
+
 test("a new workspace on the disk provider is refused", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);

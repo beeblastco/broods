@@ -2869,7 +2869,7 @@ paths:
           }
         "409":
           {
-            description: "Provider does not support terminate, or `workspace_unsaved`: its workspace's last writes could not be saved, so it was kept. Retry; an hour after the first try it is deleted without them",
+            description: "Provider does not support terminate, or `workspace_unsaved`: its workspace's last writes could not be saved, so it was kept. Retry; an hour after the first try it is deleted without them. Or it holds the only files of a workspace on the removed `disk` storage: have them copied out, then delete that workspace with `purge=1`",
           }
 
   /v1/sandboxes/{sandboxId}/snapshot:
@@ -3481,7 +3481,7 @@ paths:
         "404": { description: Not found, or in the trash without `purge=1` }
         "409":
           {
-            description: "On a purge, forks of the workspace still read its files; the message names them. Purge them first. Without a purge, `workspace_unsaved`: one of its sandboxes holds writes it could not save. Nothing was changed",
+            description: "On a purge, forks of the workspace still read its files; the message names them. Purge them first. Without a purge, `workspace_unsaved`: one of its sandboxes holds writes it could not save; or an old worker sandbox holds its only files, as its `disk` storage was removed: have them copied out, then purge. Nothing was changed",
           }
 
   /v1/workspaces/{workspaceId}/undelete:

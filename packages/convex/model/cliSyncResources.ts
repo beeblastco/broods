@@ -61,7 +61,9 @@ import {
   assertWorkspaceStoreUnchanged,
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
+  isRetiredDisk,
 } from "./workspaceRules";
+import { RETIRED_DISK_FILES } from "./sandboxProviders";
 import { ClientError } from "./clientError";
 
 export type ReservationHolder =
@@ -128,6 +130,8 @@ export async function deleteWorkspaceResource(
       "conflict",
     );
   }
+  if (isRetiredDisk(workspace.config))
+    throw new ClientError(RETIRED_DISK_FILES, "conflict");
   await ctx.db.delete(workspace._id);
 }
 
@@ -852,6 +856,7 @@ export async function undeclaredWorkspaceConfigs(
   return existing.filter(
     (workspace) =>
       workspace.managedBy === "cli" &&
+      !isRetiredDisk(workspace.config) &&
       !declared.has(workspace.name) &&
       prunes(pruneOnly, "workspace", workspace.name),
   );
