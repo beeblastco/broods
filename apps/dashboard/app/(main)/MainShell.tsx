@@ -63,7 +63,7 @@ export function MainShell({
   const { projectId } = useParams<{ projectId?: string }>();
   if (projectId !== undefined && !CONVEX_ID_SHAPE.test(projectId)) notFound();
   const { isLoading, isAuthenticated } = useConvexAuth();
-  const { user } = useSession();
+  const { selfHosted, user } = useSession();
   const router = useRouter();
   const ensureSynced = useAction(api.user.ensureSynced);
   const syncProfile = useMutation(api.user.syncProfile);
@@ -159,6 +159,7 @@ export function MainShell({
                 {onboardingSecret && (
                   <OnboardingDialog
                     secret={onboardingSecret}
+                    selfHosted={selfHosted}
                     onDone={() => {
                       clearOnboardingSecret();
                       router.push("/projects");

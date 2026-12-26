@@ -828,6 +828,7 @@ export function UiGallery(): React.JSX.Element {
         {onboardingOpen && (
           <OnboardingDialog
             secret="fixture-account-secret-not-a-real-credential"
+            selfHosted
             onDone={() => setOnboardingOpen(false)}
           />
         )}

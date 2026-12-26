@@ -7,7 +7,7 @@ import { Button } from "@/app/components/ui/button";
 import { ACCOUNT_TABS, pickTab } from "@/app/lib/navigation";
 import { api } from "@broods/convex/_generated/api";
 import { useMutation, useQuery } from "convex/react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 
 export default function AccountSettingsPage(): React.JSX.Element {
@@ -28,7 +28,6 @@ export default function AccountSettingsPage(): React.JSX.Element {
 function AccountDangerPanel(): React.JSX.Element {
   const currentUser = useQuery(api.user.getCurrent);
   const requestAccountDeletion = useMutation(api.user.requestAccountDeletion);
-  const router = useRouter();
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -43,7 +42,6 @@ function AccountDangerPanel(): React.JSX.Element {
       const result = await requestAccountDeletion({});
       setScheduledAt(result.scheduledFor);
       setDialogOpen(false);
-      router.replace("/auth/sign-in");
     } finally {
       setIsDeleting(false);
     }
