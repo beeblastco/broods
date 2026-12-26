@@ -4,9 +4,9 @@
 set -e
 [ "$(uname)" = Linux ] || exec "$MCP_ESBUILD" "$@"
 ulimit -d 196608
-# Half a CPU spends this before the route gives up at 10 s, so two builds never overlap.
+# Half a CPU spends this before the route gives up at 10 s, so two builds rarely overlap.
 ulimit -t 3
-export GOMAXPROCS=2 GOMEMLIMIT=128MiB GOTRACEBACK=none
+export GOMAXPROCS=1 GOMEMLIMIT=128MiB GOTRACEBACK=none
 # Outlive SIGTERM until both programs end, or nothing reaps them.
 trap : TERM
 "$MCP_ESBUILD" "$@" | dd bs=2048 count=4096 2>/dev/null

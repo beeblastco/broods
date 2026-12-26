@@ -158,7 +158,11 @@ async function bundle(sourceCode: string): Promise<Response> {
         plugins: [importAllowlist(sourceCode)],
       }),
       timeout.promise,
-    ]);
+    ]).finally(async () => {
+      clearTimeout(timer);
+      // The limits count per process, so each build gets a fresh one.
+      await stop();
+    });
     // esbuild records a computed path as an external import with a `*` in it.
     const { imports } = result.metafile.inputs[SOURCE_INPUT]!;
     if (imports.some(({ external, path }) => external && path.includes("*"))) {
@@ -211,10 +215,6 @@ async function bundle(sourceCode: string): Promise<Response> {
       },
       { status: 422 },
     );
-  } finally {
-    clearTimeout(timer);
-    // The limits count per process, so each build gets a fresh one.
-    await stop();
   }
 }
 
