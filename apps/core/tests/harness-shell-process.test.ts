@@ -95,7 +95,7 @@ describe("harness shell process", () => {
 
           return bash.exec(
             command.includes("setsid")
-              ? `bash -c 'echo $$ > ${root}.pid; : > ${root}.running; : > ${root}.exit; sleep 0.2; echo 7 > ${root}.exit; rm ${root}.running' > /dev/null 2>&1 & sleep 0.05`
+              ? `: > ${root}.running; : > ${root}.exit; bash -c 'sleep 0.2; echo 7 > ${root}.exit; rm ${root}.running' > /dev/null 2>&1 & echo $! > ${root}.pid`
               : command,
           );
         },
