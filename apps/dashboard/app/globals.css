@@ -420,7 +420,7 @@ body {
   --sidebar-ring: var(--ring);
   --success: #5ee6a8;
   --warning: var(--color-ink-amber);
-  --usage-other-orgs: oklch(0.467 0 0);
+  --usage-other-orgs: oklch(0.53 0 0);
   --needs-input: #c792ea;
   --info: var(--color-ink-sky);
   --folder: var(--info);
