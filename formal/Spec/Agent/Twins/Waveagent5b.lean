@@ -462,6 +462,8 @@ def resumeLostSubagentResults (call : Json) : Prog Json := do
       Prog (List (Json × Json)) := do
     let eventId := field row "eventId"
     if isStr (field row "status") "processing" then
+      if (items (field (Twin.moduleValue call "liveTurns") "$set")).contains eventId then
+        return held
       let _ ← Prog.effect "recordAsyncAgentResult"
         [eventId,
          Json.mkObj [("status", toJson "failed"), ("error", toJson lostSubagentError)],

@@ -161,30 +161,35 @@ def runTask (call : Json) : Prog Json := do
     return ← Prog.unsupported "a delegated principal is not modelled"
   let child ← Prog.effect "new Session"
     [childSessionOptions task parent (field admitted "ownerGeneration") accountId]
+  let failed (timer error : Json) : Prog Json := do
+    if isUnsupported error then throw error
+    let message ← Prog.effect "toErrorMessage" [error]
+    let recorded ← Prog.attempt "this.recordOutcome"
+      [child, task, Json.mkObj [("status", toJson "failed"), ("error", message)]]
+    match recorded with
+    | .threw recordError _ =>
+      let _ ← Prog.effect "toErrorMessage" [recordError]
+    | _ => pure ()
+    let _ ← Prog.attempt "childSession.releaseConversationLease"
+    let _ ← Prog.effect "clearTimeout" [timer]
+    throw error
+  let account ← Prog.effect "requireParentAccountId" [parent]
+  match ← Prog.attempt "takeSubagentSlot"
+      [account, child, Json.mkObj [("$signal", toJson false)]] with
+  | .threw error _ => return ← failed undef error
+  | _ => pure ()
   let now ← Prog.effect "Date.now"
   let deadline := match now.getNat? with
     | .ok value => toJson (value + budgetMs)
     | .error _ => undef
   let timer ← Prog.effect "setTimeout" [fnJson "", toJson (budgetMs + windDownMs)]
   let _ ← Prog.effect "budgetTimer.unref"
-  let result ← Prog.catchFail
+  Prog.catchFail
     (do
       let value ← runTaskBody task subagentParent publisher child deadline lastTurn incoming
       let _ ← Prog.effect "clearTimeout" [timer]
       return value)
-    (fun error => do
-      if isUnsupported error then throw error
-      let message ← Prog.effect "toErrorMessage" [error]
-      let recorded ← Prog.attempt "this.recordOutcome"
-        [child, task, Json.mkObj [("status", toJson "failed"), ("error", message)]]
-      match recorded with
-      | .threw recordError _ =>
-        let _ ← Prog.effect "toErrorMessage" [recordError]
-      | _ => pure ()
-      let _ ← Prog.attempt "childSession.releaseConversationLease"
-      let _ ← Prog.effect "clearTimeout" [timer]
-      throw error)
-  return result
+    (failed timer)
 
 private def mapGet (value key : Json) : Option Json :=
   let pairs := (field value "$map").getArr?.toOption.getD #[]

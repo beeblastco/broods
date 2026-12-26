@@ -85,6 +85,7 @@ flowchart TB
 | Knob                                                     | Default | Effect                                                                              |
 | -------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
 | `MAX_INPROCESS_WORKERS`                                  | 8       | Runs in flight per pod, streamed runs too. The rest queue, with their lease renewed |
+| `MAX_ACCOUNT_SUBAGENTS`                                  | 50      | Subagents one account runs at once per pod. The rest wait their turn in order       |
 | `WORKER_TIMEOUT_BUDGET_MS`                               | 600000  | A run still going 5 s past this loses its slot and fails                            |
 | `MODEL_FIRST_CHUNK_TIMEOUT_MS`, `MODEL_CHUNK_TIMEOUT_MS` | 300000  | No text, reasoning, tool input or file from the model for this long fails the run   |
 | `REQUEST_TIMEOUT_BUDGET_MS`                              | 600000  | Work deadline of one request                                                        |

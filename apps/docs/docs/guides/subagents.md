@@ -48,6 +48,8 @@ export const lead = defineAgent({
 
 One `run_subagent` call starts up to 10 tasks. Each task has a `prompt`, and optionally the `agentId` of an allowed agent and a `conversationKey` to resume an earlier child. Only a key an earlier `run_subagent` call returned resumes: core signs each key for the account, parent agent and parent conversation that minted it and refuses any other, so a model cannot be talked into opening a direct-API caller's conversation with the child agent. The call returns at once with a `taskId`, `runId` and `conversationKey` per task. Results are injected into the parent automatically when they finish: at the parent's next step if it is still working, or as one batch after its pass.
 
+An account runs up to 50 subagents at once. More than that is fine: the extra ones wait their turn and start as others finish.
+
 A child that runs a Pi `harness` shares one machine with every other conversation of that agent, each in its own work folder. Set `isolated: true` on a task to give a new conversation a machine of its own, for untrusted code, clashing installs or tests other work could contaminate. The machine a conversation starts on is the one it resumes on. An isolated machine is released after a day idle; the shared one after a week. Claude Code, Codex, Deep Agents and OpenCode always get one machine per conversation, because their bridge binds a fixed port.
 
 Children cannot start their own subagents.

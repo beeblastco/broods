@@ -83,6 +83,7 @@ import {
   type IngressUserMessage,
   type TurnContextSnapshot,
 } from "./session.ts";
+import { takeSubagentSlot } from "./subagent-slots.ts";
 import type {
   RunSubagentDispatch,
   RunSubagentDispatchResult,
@@ -151,6 +152,8 @@ const NOTE_DELIVERED: ReadonlySet<string> = new Set([
 // Persistent children running a task in this process, by conversation key. What a parent sends
 // one is read at its next step, or else as the task's next turn once the current one ends.
 const liveChildren = new Map<string, LiveChild>();
+// The child turns of this process, by event id: one that waits long for its slot is not lost.
+const liveTurns = new Set<string>();
 // The question each child of this process waits on its parent with, by public key, until a turn.
 const unanswered = new Map<string, string>();
 
@@ -1290,13 +1293,27 @@ export class SubagentCoordinator {
     });
     let finalResponse: JSONValue | undefined;
     let approvalRequested = false;
-    const deadlineMs = Date.now() + SUBAGENT_BUDGET_MS;
+    const stop = AbortSignal.any([
+      this.childStop.signal,
+      payer.childStop.signal,
+    ]);
     const budget = new AbortController();
-    const budgetTimer = setTimeout((): void => {
-      budget.abort(new Error(SUBAGENT_BUDGET_EXCEEDED));
-    }, SUBAGENT_BUDGET_MS + DEADLINE_WIND_DOWN_MS);
-    budgetTimer.unref?.();
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    let releaseSlot: (() => void) | undefined;
+    liveTurns.add(task.eventId);
     try {
+      releaseSlot = await takeSubagentSlot(
+        requireParentAccountId(this.parentSession),
+        childSession,
+        stop,
+      );
+      const deadlineMs = Date.now() + SUBAGENT_BUDGET_MS;
+      budgetTimer = setTimeout((): void => {
+        budget.abort(new Error(SUBAGENT_BUDGET_EXCEEDED));
+        // A turn stuck in a tool call that ignores the abort must not keep its slot.
+        releaseSlot?.();
+      }, SUBAGENT_BUDGET_MS + DEADLINE_WIND_DOWN_MS);
+      budgetTimer.unref?.();
       const turnContext = await this.createChildTurnContext(
         childSession,
         task,
@@ -1322,11 +1339,7 @@ export class SubagentCoordinator {
           isolatedSandbox: task.isolatedSandbox,
           // The child holds no worker slot to yield, so it winds down near its deadline.
           deadlineMs: deadlineMs,
-          abortSignal: AbortSignal.any([
-            budget.signal,
-            this.childStop.signal,
-            payer.childStop.signal,
-          ]),
+          abortSignal: AbortSignal.any([budget.signal, stop]),
           ...(task.persistent && !lastTurn
             ? {
                 parentLink: {
@@ -1393,6 +1406,8 @@ export class SubagentCoordinator {
       throw error;
     } finally {
       clearTimeout(budgetTimer);
+      releaseSlot?.();
+      liveTurns.delete(task.eventId);
     }
   }
 
@@ -1844,6 +1859,7 @@ export async function resumeLostSubagentResults(
         // Died with its pod, and so did its parent run: a pending row is detached in the same
         // write, so the failure goes out after the grace rather than another hold.
         if (row.status === "processing") {
+          if (liveTurns.has(row.eventId)) continue;
           await recordAsyncAgentResult(
             row.eventId,
             { status: "failed", error: LOST_SUBAGENT_ERROR },
