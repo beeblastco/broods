@@ -94,6 +94,8 @@ for (const tab of ["variables", "webhooks", "policies"]) {
     const answer = await holdAnswer(page, "dashboardReads:stages");
     await page.goto(`/${projectId}/settings?tab=${tab}`);
     await expect.poll(answer.held).toBe(true);
+    // The panel's own code loads behind the same "Loading…".
+    await page.waitForLoadState("networkidle");
 
     const ask = page.getByText(/^Select a stage/);
     await expect(page.getByText("Loading…").or(ask)).toBeVisible();
@@ -101,17 +103,19 @@ for (const tab of ["variables", "webhooks", "policies"]) {
   });
 }
 
-test("the Runtime key page waits for the stage list before offering a key @rollout", async ({
-  page,
-}) => {
-  const answer = await holdAnswer(page, "dashboardReads:stages");
-  await page.goto(`/${projectId}/dashboard?tab=api-key`);
-  await expect.poll(answer.held).toBe(true);
+for (const tab of ["api-key", "monitoring", "tracing"]) {
+  test(`${tab} waits for the stage list before offering a key @rollout`, async ({
+    page,
+  }) => {
+    const answer = await holdAnswer(page, "dashboardReads:stages");
+    await page.goto(`/${projectId}/dashboard?tab=${tab}`);
+    await expect.poll(answer.held).toBe(true);
 
-  const generate = page.getByRole("button", { name: "Generate key" });
-  await expect(page.getByText("Loading…").or(generate)).toBeVisible();
-  await expect(generate).toHaveCount(0);
-});
+    const generate = page.getByRole("button", { name: "Generate key" });
+    await expect(page.getByText("Loading…").or(generate)).toBeVisible();
+    await expect(generate).toHaveCount(0);
+  });
+}
 
 // Drops one query's answers from the sync socket and passes the rest, until released.
 async function holdAnswer(

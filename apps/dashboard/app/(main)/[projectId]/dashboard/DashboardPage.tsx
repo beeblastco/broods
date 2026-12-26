@@ -223,10 +223,7 @@ export function DashboardPage(): React.JSX.Element {
         ? "max-w-none"
         : "max-w-6xl";
 
-  const keyResolving =
-    (stagesLoading || Boolean(activeStageId)) &&
-    stageSession === undefined &&
-    !observabilityApiKey;
+  const keyResolving = stagesLoading || stageSession === undefined;
   const observabilityFallback = keyResolving ? (
     <ObservabilityLoading />
   ) : (
