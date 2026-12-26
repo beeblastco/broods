@@ -1,5 +1,5 @@
 # One step for every job that installs the workspace: Bun from .bun-version, then bun install
-# with the caller's flags. No package cache: unpacking its 1.2 GB takes longer than downloading.
+# with the caller's flags. No package cache: downloading is faster than unpacking one.
 name: Install with bun
 description: Setup Bun and run bun install.
 
