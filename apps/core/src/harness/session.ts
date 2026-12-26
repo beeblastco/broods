@@ -393,6 +393,8 @@ export class Session {
   // The reads a session that saves no history handed over: the write of its answer stores them.
   readonly unsavedToolResults = new Set<string>();
   private hasLoggedMissingMemoryFile = false;
+  // A later pass reloads pruned history, which drops the load_skill results.
+  private readonly loadedSkillPrompts: SystemModelMessage[] = [];
   private subagentMetadataPromise: Promise<SubagentMetadata[]> | undefined;
   // Read once per run: a memory_save goes through the mount and reaches S3 minutes later.
   private memoryFilesPromise: Promise<MemoryFile[]> | undefined;
@@ -949,7 +951,13 @@ export class Session {
   ): Promise<TurnContextSnapshot> {
     const prepareStartedMs = Date.now();
     const input = splitIngressEvents(ingress);
-    const ephemeralSystem = [...input.ephemeralSystem, ...extraEphemeralSystem];
+    const ephemeralSystem = [
+      ...new Set([
+        ...input.ephemeralSystem,
+        ...extraEphemeralSystem,
+        ...this.loadedSkillPrompts,
+      ]),
+    ];
     const appended: AppendedConversationEvent[] = [];
     const turnContent = new Map<string, UserContent>();
     for (const message of input.persisted) {
@@ -1060,7 +1068,7 @@ export class Session {
     skillPath: string,
     resourcePaths?: string[],
   ): ReturnType<typeof loadConfiguredSkillPrompt> {
-    return loadConfiguredSkillPrompt(
+    const loaded = await loadConfiguredSkillPrompt(
       this.accountId,
       allowedSkillPaths,
       skillPath,
@@ -1069,6 +1077,9 @@ export class Session {
         ? this.resolvedWorkspaces()[0]
         : undefined,
     );
+    this.loadedSkillPrompts.push({ role: "system", content: loaded.prompt });
+
+    return loaded;
   }
 
   // Sent after the history and never stored, so the prompt and history stay a cached prefix.

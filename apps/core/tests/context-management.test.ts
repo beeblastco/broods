@@ -1728,6 +1728,35 @@ describe("context prepare", () => {
     }
   });
 
+  it("carries a loaded skill into the next pass, whose history is pruned", async () => {
+    process.env.SKILLS_BUCKET_NAME = "skills";
+    readS3TextMock.mockImplementation(
+      async () =>
+        "---\nname: review\ndescription: Review a change\n---\nRead the diff.",
+    );
+    const history = await stubHistory(userRows(2));
+    try {
+      const session = await newSession({
+        skills: { enabled: true, allowed: ["acct/review"] },
+      });
+      const first = await session.createTurnContext();
+      await session.loadSkillPrompt(["acct/review"], "acct/review");
+      const next = await session.createTurnContext(first.ephemeralSystem);
+      const again = await session.createTurnContext(next.ephemeralSystem);
+
+      expect(JSON.stringify(first.system)).not.toContain("Read the diff.");
+      expect(
+        next.ephemeralSystem.filter((message) =>
+          message.content.includes("Read the diff."),
+        ),
+      ).toHaveLength(1);
+      expect(JSON.stringify(next.system)).toContain("Read the diff.");
+      expect(again.ephemeralSystem).toEqual(next.ephemeralSystem);
+    } finally {
+      history.restore();
+    }
+  });
+
   it("re-reads history before a step only after the session writes a system row", async () => {
     const history = await stubHistory(userRows(2));
     const { runtime } = await import("../src/shared/convex/runtime.ts");
