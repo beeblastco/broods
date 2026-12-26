@@ -706,23 +706,24 @@ private def statusScript (call : Json) : Prog Json := do
   let _ ← Prog.effect "assertSafeJobId" [Twin.callArg call 1]
   let f := fun ext => quoteVia "shellQuote" (dir ++ "/" ++ id ++ "." ++ ext)
   let exit1 ← f "exit"
-  let exit2 ← f "exit"
   let running1 ← f "running"
   let running2 ← f "running"
   let boot ← quoteVia "shellQuote" bootIdFile
   let pid1 ← f "pid"
   let pid2 ← f "pid"
-  let pid3 ← f "pid"
+  let exit2 ← f "exit"
+  let exit3 ← f "exit"
   return toJson (String.intercalate "\n" [
-    "if [ -f " ++ exit1 ++ " ]; then echo \"done $(cat " ++ exit2 ++ ")\";",
-    "elif [ -f " ++ running1 ++ " ]; then",
+    "state=unknown;",
+    "if [ -f " ++ exit1 ++ " ]; then state=done; fi;",
+    "if [ -f " ++ running1 ++ " ]; then",
     "  stored=$(cat " ++ running2 ++ " 2>/dev/null);",
     "  current=$(cat " ++ boot ++ " 2>/dev/null);",
-    "  if [ -n \"$current\" ] && [ -n \"$stored\" ] && [ \"$stored\" != \"$current\" ]; then echo \"done 137\";",
-    "  elif [ -f " ++ pid1 ++ " ] && kill -0 \"$(cat " ++ pid2 ++ ")\" 2>/dev/null; then echo running;",
-    "  elif [ -f " ++ pid3 ++ " ]; then echo \"done 137\";",
-    "  else echo running; fi;",
-    "else echo unknown; fi"])
+    "  if [ -n \"$current\" ] && [ -n \"$stored\" ] && [ \"$stored\" != \"$current\" ]; then state=\"done 137\";",
+    "  elif [ -s " ++ pid1 ++ " ] && ! kill -0 \"$(cat " ++ pid2 ++ ")\" 2>/dev/null; then state=\"done 137\";",
+    "  else state=running; fi;",
+    "fi;",
+    "if [ -s " ++ exit2 ++ " ]; then echo \"done $(cat " ++ exit3 ++ ")\"; else echo \"$state\"; fi"])
 
 private def callbackSnippet (call : Json) : Prog Json := do
   let url ← quoteVia "shellQuote" (str (field (Twin.callArg call 0) "url"))

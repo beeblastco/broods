@@ -110,6 +110,34 @@ describe("harness shell process", () => {
     expect(await process.wait()).toEqual({ exitCode: 7 });
   });
 
+  test("never runs a command whose launch it reported as failed", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "harness-launch-"));
+    const release = join(dir, "release");
+    let root = "";
+    try {
+      const launch = HarnessShellProcess.start({
+        executor: {
+          exec: function (command) {
+            root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+
+            // The command may start only once the launch gave up, and `wait` sees it through.
+            return bash.exec(
+              `trap 'touch ${release}; wait' EXIT; setsid() { until [ -f ${release} ]; do sleep 0.01; done; "$@"; }\n${command}`,
+            );
+          },
+        },
+        command: `echo ran > ${dir}/ran`,
+        workingDirectory: "/",
+      });
+
+      await expect(launch).rejects.toThrow("Sandbox failed to spawn command");
+      expect(await Bun.file(join(dir, "ran")).exists()).toBe(false);
+      expect((await bash.exec(`ls ${root}.*`)).stdout).toBe("");
+    } finally {
+      await bash.exec(`rm -rf ${dir} ${root}.*`);
+    }
+  });
+
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid"))(
     "keeps stdin open across writes and ends the command when it closes",
