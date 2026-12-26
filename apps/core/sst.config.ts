@@ -123,7 +123,8 @@ function publicIpv6Env(name: string): string | undefined {
   }
 
   const url = `http://[${value}]`;
-  const address = URL.canParse(url) ? new URL(url).hostname.slice(1, -1) : "";
+  const valid = /^[0-9a-f:]+$/i.test(value) && URL.canParse(url);
+  const address = valid ? new URL(url).hostname.slice(1, -1) : "";
   if (!/^[23][0-9a-f]{3}:/.test(address)) {
     throw new Error(`${name} must be one public IPv6 address`);
   }
@@ -446,7 +447,7 @@ function createFileSystemNetwork(
   return createMicrovmConnector(aws, command, region, id, {
     name: resourceName("file-system-egress", stage, region),
     networkProtocol: "DualStack",
-    roleName: resourceName("file-system-connector", stage, region),
+    roleName: resourceName("mount-connector", stage, region),
     securityGroupId: securityGroup.id,
     subnetIds: subnets.map((subnet) => subnet.id),
   });
