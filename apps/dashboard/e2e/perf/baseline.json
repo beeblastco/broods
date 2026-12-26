@@ -1,4 +1,5 @@
 {
+  "canvas-drag.rendersPerFrame": 79,
   "chat-stream.blockingMs": 0,
   "chat-stream.commits": 272,
   "chat-stream.longTasks": 0,
@@ -68,7 +69,7 @@
   "wire.canvas.subscriptions": 14,
   "wire.monitoring.bytesReceived": 4137,
   "wire.monitoring.framesReceived": 7,
-  "wire.monitoring.resultBytes": 2813,
+  "wire.monitoring.resultBytes": 2948,
   "wire.monitoring.subscriptions": 9,
   "wire.projects.bytesReceived": 2326,
   "wire.projects.framesReceived": 4,

@@ -23,6 +23,7 @@ const UNAUTHENTICATED_PATHS = [
   "/auth/error",
   "/auth/key",
   "/auth/sign-in",
+  "/auth/sign-out",
   "/auth/session",
   "/cli-auth/config",
   ...(process.env.NODE_ENV === "development" ? ["/ui-gallery"] : []),

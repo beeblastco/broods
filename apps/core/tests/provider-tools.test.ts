@@ -112,7 +112,7 @@ describe("provider tools by id", () => {
   it("refuses a key that names a tool Broods already registered", async () => {
     const { createTools } = await import("../src/harness/tools/index.ts");
 
-    expect(
+    await expect(
       createTools(
         {
           accountId: "acct_test",

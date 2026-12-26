@@ -321,6 +321,7 @@ export async function resourcesForStage(
             ...(cron.conversationKey
               ? { conversationKey: cron.conversationKey }
               : {}),
+            ...(cron.context ? { context: cron.context } : {}),
             ...(cron.timezone ? { timezone: cron.timezone } : {}),
             status: cron.status,
           },

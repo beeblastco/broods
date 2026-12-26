@@ -391,6 +391,43 @@ describe("cli prune of external resources", () => {
 
     expect(await manifestCronNames(tt)).toEqual(["nightly"]);
   });
+
+  test("an inherited cron lets go of the chat once code drops it", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const deploy = (extra: Record<string, unknown>): Promise<Response> =>
+      pruneAll(tt, [
+        {
+          kind: "agent",
+          name: "planner",
+          config: {
+            model: { provider: "custom", modelId: "Qwen3.6-27B" },
+            agent: { system: "Plan." },
+          },
+        },
+        {
+          kind: "cron",
+          name: "nightly",
+          config: {
+            agentId: "planner",
+            events: [{ role: "user", content: "tidy up" }],
+            scheduleExpression: "rate(1 day)",
+            ...extra,
+          },
+        },
+      ]);
+    const job = async (): Promise<unknown[]> =>
+      (await tt.run((ctx) => ctx.db.query("crons").collect())).map((row) => [
+        row.context,
+        row.conversationKey,
+      ]);
+
+    await deploy({ context: "inherited", conversationKey: "slack:T1:C1" });
+    expect(await job()).toEqual([["inherited", "slack:T1:C1"]]);
+    expect((await deploy({ context: "inherited" })).ok).toBe(false);
+    expect((await deploy({})).ok).toBe(true);
+    expect(await job()).toEqual([[undefined, undefined]]);
+  });
 });
 
 /** Cron names `GET /manifest` returns for the test stage, as `broods dev` reads them. */

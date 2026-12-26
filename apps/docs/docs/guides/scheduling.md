@@ -51,9 +51,37 @@ A one-time `at(...)` job deletes itself, and its run history, once its run finis
 `conversationKey` decides which conversation the run continues:
 
 - Give the key of an existing channel conversation, such as a Slack thread the agent already answered in, and the run continues that conversation with the same channel rules. The reply goes to that thread.
-- Any other key, including the default `cron:<cronId>`, gives the run its own conversation. Read the result through the run status API. Nothing is posted unless the agent sends it: a job with no `conversationKey`, on an agent with a channel, gets [`send-message`](../channels/index.md).
+- Any other key, including the default `cron:<cronId>`, gives the run its own conversation. Read the result through the run status API. Nothing is posted unless the agent sends it: a job with no `conversationKey`, or with `context: "inherited"`, on an agent with a channel, gets [`send-message`](../channels/index.md).
 
 A run that fires while its conversation is busy is skipped and recorded as failed. So is a run whose worker died. A run that stops for an approval stays `started` until someone answers it, then records that turn's result; one nobody answers within 7 days is recorded as failed.
+
+## Let a job read a chat
+
+By default a job either runs inside a conversation or knows nothing about it. With `context: "inherited"` it runs on its own, starting from a copy of the conversation `conversationKey` names:
+
+```ts title="broods/index.ts"
+export const morningCheck = defineCron({
+  name: "morning-check",
+  agent: maintainer,
+  conversationKey: "tg:123456789",
+  context: "inherited",
+  input: "List what is still open. Use send-message if something is due today.",
+  scheduleExpression: "cron(0 8 * * ? *)",
+});
+```
+
+| `context`         | The job sees                                                               | Its answer goes                                                                     |
+| ----------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `"new"` (default) | The history of the conversation it runs in                                 | To that conversation                                                                |
+| `"inherited"`     | What the chat's agent would see now: its latest summary and newer messages | To the run status API. The chat stays as it is unless the job calls `send-message`. |
+
+- Every run starts from a fresh copy in a conversation of its own, so it does not see the job's earlier runs, and two runs of one job can overlap.
+- The chat is read, not duplicated. A run that waits for an approval reads it again when it resumes, so if the chat was cleared meanwhile, the run loses it too. What a long run already summarized for itself stays with the run.
+- Each run pays to read the chat again. A 65,000-token chat costs 65,000 input tokens per run, on the job's own `model`, before it does anything. Keep frequent jobs on `"new"`.
+- The job keeps its own `model` and `tools`, and the agent's own config. The chat's [channel record](../channels/channel-records.md) does not apply.
+- Everyone who can write in the chat can influence the job, so give it only the tools it needs.
+- A chat that holds a sensitive tool's content hides the content of the job's traces too.
+- `conversationKey` is required. A run fails when that conversation does not exist. An agent with a [`harness`](../reference/configuration.md) cannot use it.
 
 ## What the agent sees
 
@@ -104,7 +132,7 @@ This is off by default, because a scheduled task starts billable runs long after
 | `update_schedule` | `cronId`, `name?`, `instructions?`, `schedule?`, `timezone?`, `status?` | Changes only the given fields. `status: "paused"` pauses. |
 | `cancel_schedule` | `cronId`                                                                | Deletes the job and its history                           |
 
-An agent can only schedule itself and only manage its own jobs. A job answers in the conversation that created it, so "summarize every morning" asked in Slack is answered in that Slack thread. Instructions can only be changed from that same conversation. Renaming, retiming and pausing work from anywhere.
+An agent can only schedule itself and only manage its own jobs. A job answers in the conversation that created it, so "summarize every morning" asked in Slack is answered in that Slack thread. Instructions can only be changed from that same conversation, and never on an inherited job. Renaming, retiming and pausing work from anywhere.
 
 These are ordinary cron jobs. They show on the dashboard scheduler page, where changing them needs the org admin role. Withhold a tool in one channel with `denyTools` on its [channel record](../channels/channel-records.md).
 

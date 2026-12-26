@@ -1,19 +1,38 @@
-import { beforeEach, expect, it, mock } from "bun:test";
+import { HarnessAgent, type HarnessAgentAdapter } from "@ai-sdk/harness/agent";
+import {
+  createBroodsSandbox,
+  type BroodsSandboxDriverCreateResult,
+  type BroodsSandboxDriverSession,
+  type BroodsSandboxProcess,
+} from "@broods/ai-sdk-sandbox";
 import type { ModelMessage } from "ai";
+import { beforeEach, expect, it, mock, spyOn } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  fakeModel,
+  type MessagesRequest,
+} from "../../../scripts/local-verify/fake-model.ts";
 import {
   harnessSteersMidTurn,
   type AiSdkHarnessType,
 } from "../src/harness/ai-sdk-harness/adapters/index.ts";
+import { createConfiguredClaudeCode } from "../src/harness/ai-sdk-harness/adapters/claude-code.ts";
+import { createConfiguredPi } from "../src/harness/ai-sdk-harness/adapters/pi.ts";
+import type { HarnessStepCallbacks } from "../src/harness/ai-sdk-harness/runtime.ts";
+import {
+  openAiSdkHarnessSession,
+  streamHarnessTurn,
+} from "../src/harness/ai-sdk-harness/session.ts";
+import type { AgentLoopStream } from "../src/harness/harness.ts";
+import type { AgentLifecycleEvent } from "../src/harness/lifecycle.ts";
+import * as toolExecute from "../src/harness/tool-execute.ts";
+import * as webhook from "../src/shared/webhook.ts";
 
 interface HarnessStreamCall {
   abortSignal?: AbortSignal;
   messages?: ModelMessage[];
-  onEnd?: unknown;
-  onStepStart?: (event: {
-    stepNumber: number;
-    messages: ModelMessage[];
-  }) => Promise<void>;
-  [hook: string]: unknown;
 }
 
 interface HarnessTurnOptions {
@@ -24,40 +43,61 @@ interface HarnessTurnOptions {
   messages?: ModelMessage[];
 }
 
+const V1_TYPES = new Set<AiSdkHarnessType>(["deepagents", "opencode"]);
+
 const streamCalls: HarnessStreamCall[] = [];
+let callbacks: HarnessStepCallbacks | undefined;
+let openApprovals: string[] = [];
 const steeredTexts: string[] = [];
 let steerFailure: Error | null = null;
+let streamResult: unknown;
+let streamTurn: (() => Promise<unknown>) | undefined;
 
 await mock.module("../src/harness/ai-sdk-harness/index.ts", () => ({
-  createConfiguredHarnessAgent: () => ({
-    agent: {
-      stream: async (options: HarnessStreamCall): Promise<never> => {
-        streamCalls.push(options);
-        throw new Error("stop after the stream call");
+  createConfiguredHarnessAgent: (options: {
+    callbacks: HarnessStepCallbacks;
+  }): unknown => {
+    callbacks = options.callbacks;
+
+    return {
+      agent: {
+        cancel: async (): Promise<void> => {},
+        steer: async (steer: { prompt: string }): Promise<void> =>
+          recordSteer(steer.prompt),
+        stream: async (options: HarnessStreamCall): Promise<never> => {
+          streamCalls.push(options);
+          if (streamTurn) return (await streamTurn()) as never;
+          if (streamResult) return streamResult as never;
+          throw new Error("stop after the stream call");
+        },
       },
-    },
-  }),
+    };
+  },
   harnessSteersMidTurn: harnessSteersMidTurn,
-  openAiSdkHarnessSession: async () => ({
-    nativeSession: {
-      destroy: async (): Promise<void> => {},
-      experimental_steerTurn: async (text: string): Promise<void> => {
-        if (steerFailure) throw steerFailure;
-        steeredTexts.push(text);
-      },
-    },
+  openAiSdkHarnessSession: async (options: { type: AiSdkHarnessType }) => ({
+    nativeSession: V1_TYPES.has(options.type)
+      ? {
+          destroy: async (): Promise<void> => {},
+          experimental_steerTurn: recordSteer,
+        }
+      : { runId: "run-1" },
+    openApprovals: openApprovals,
     sandboxSession: { destroy: async (): Promise<void> => {} },
   }),
   parkAiSdkHarnessSession: async () => {},
+  streamHarnessTurn: streamHarnessTurn,
 }));
 
 beforeEach((): void => {
   streamCalls.length = 0;
   steeredTexts.length = 0;
+  openApprovals = [];
   steerFailure = null;
+  streamResult = undefined;
+  streamTurn = undefined;
 });
 
-it.each(["claude-code", "codex"] as const)(
+it.each(["claude-code", "codex", "opencode"] as const)(
   "steers a running %s turn at its next step",
   async (type) => {
     let queued = false;
@@ -75,7 +115,7 @@ it.each(["claude-code", "codex"] as const)(
     await runHarnessTurn(type, applySteeringIngress, { appended: appended });
 
     queued = true;
-    await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+    await startStep();
 
     expect(applySteeringIngress).toHaveBeenLastCalledWith({ textOnly: true });
     expect(steeredTexts).toEqual(["focus on the tests"]);
@@ -109,7 +149,7 @@ it("asks the run who drives it after a steer, before or during a turn", async ()
   expect(startedBy).toStrictEqual([sender]);
 
   queued = true;
-  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+  await startStep();
 
   expect(steeredBy).toStrictEqual([sender, sender]);
   expect(startedBy).toStrictEqual([sender, sender]);
@@ -120,7 +160,7 @@ it("leaves steering queued for the next turn on an adapter that cannot take it",
   await runHarnessTurn("deepagents", applySteeringIngress);
   const callsBeforeTurn = applySteeringIngress.mock.calls.length;
 
-  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+  await startStep();
 
   expect(applySteeringIngress).toHaveBeenCalledTimes(callsBeforeTurn);
   expect(steeredTexts).toEqual([]);
@@ -129,7 +169,7 @@ it("leaves steering queued for the next turn on an adapter that cannot take it",
 it("fails the run when a claimed steer cannot be saved", async () => {
   let queued = false;
   await runHarnessTurn(
-    "claude-code",
+    "opencode",
     async () =>
       queued
         ? {
@@ -146,7 +186,7 @@ it("fails the run when a claimed steer cannot be saved", async () => {
   );
 
   queued = true;
-  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+  await startStep();
 
   expect(streamCalls[0]?.abortSignal?.aborted).toBe(true);
   expect(steeredTexts).toEqual([]);
@@ -156,7 +196,7 @@ it("fails the run but keeps a steer the turn did not take", async () => {
   let queued = false;
   const appended: unknown[] = [];
   await runHarnessTurn(
-    "claude-code",
+    "opencode",
     async () =>
       queued
         ? {
@@ -170,7 +210,7 @@ it("fails the run but keeps a steer the turn did not take", async () => {
 
   queued = true;
   steerFailure = new Error("no running turn to steer");
-  await streamCalls[0]?.onStepStart?.({ stepNumber: 1, messages: [] });
+  await startStep();
 
   expect(streamCalls[0]?.abortSignal?.aborted).toBe(true);
   expect(appended).toEqual([[{ role: "user", content: "focus" }]]);
@@ -223,11 +263,277 @@ it.each([
   },
 );
 
+it("reports a harness-v2 tool call when it starts, not when its step ends", async () => {
+  const parts = Promise.withResolvers<void>();
+  const toolCall = {
+    type: "tool-call",
+    toolCallId: "call-1",
+    toolName: "bash",
+    input: { command: "ls" },
+    providerExecuted: true,
+  };
+  streamResult = {
+    consumeStream: async (): Promise<void> => {},
+    fullStream: (async function* (): AsyncGenerator<unknown> {
+      yield toolCall;
+      await parts.promise;
+    })(),
+    steps: new Promise<never>(() => {}),
+  };
+  const sent: string[] = [];
+  const fire = spyOn(webhook, "fireWebhook").mockImplementation(
+    async (_target, event): Promise<void> => {
+      const { type } = event as AgentLifecycleEvent;
+      if (type.startsWith("tool.")) sent.push(type);
+    },
+  );
+  try {
+    await startHarnessTurn("codex", async () => null);
+    await Bun.sleep(1);
+
+    expect(sent).toEqual(["tool.call.started"]);
+
+    // The SDK's own callbacks come together, after the step.
+    await callbacks?.onToolExecutionStart?.({ toolCall: toolCall } as never);
+    await callbacks?.onToolExecutionEnd?.({
+      toolCall: toolCall,
+      toolExecutionMs: 5,
+      toolOutput: { ...toolCall, type: "tool-result", output: "ok" },
+    } as never);
+
+    expect(sent).toEqual(["tool.call.started", "tool.call.finished"]);
+  } finally {
+    parts.resolve();
+    fire.mockRestore();
+  }
+});
+
+it("keeps the approval a user gave when a steer is queued behind it", async () => {
+  const answer = {
+    type: "tool-approval-response",
+    approvalId: "approval-1",
+    approved: true,
+  } as const;
+  let queued = true;
+  openApprovals = ["approval-1", "approval-2"];
+
+  await runHarnessTurn(
+    "claude-code",
+    async (): Promise<unknown> => {
+      if (!queued) return null;
+      queued = false;
+
+      return {
+        events: [{ role: "user", content: "and run the tests" }],
+        contributingEventIds: ["steer-1"],
+        appliedMode: "steer",
+      };
+    },
+    {
+      messages: [
+        { role: "user", content: "deploy" },
+        { role: "assistant", content: "May I?" },
+        { role: "tool", content: [answer] },
+      ],
+    },
+  );
+
+  expect(JSON.stringify(steeredTexts)).toContain("and run the tests");
+  expect(streamCalls[0]?.messages).toEqual([
+    {
+      role: "tool",
+      content: [
+        answer,
+        expect.objectContaining({ approvalId: "approval-2", approved: false }),
+      ],
+    },
+  ]);
+});
+
+it.each([
+  ["codex", 0],
+  ["opencode", 1],
+] as const)(
+  "reserves a computer turn before a call only where the harness reports it first: %s",
+  async (type, reserved) => {
+    const reserve = mock((): void => {});
+    const serialize = spyOn(
+      toolExecute,
+      "serializeToolCalls",
+    ).mockImplementation((tools) => ({ tools: tools, reserve: reserve }));
+    try {
+      await runHarnessTurn(type, async () => null);
+      await callbacks?.onToolExecutionStart?.({
+        toolCall: { toolCallId: "call-1", toolName: "computer", input: {} },
+      } as never);
+
+      // A harness-v2 call with bad input never runs, so nothing would end its turn.
+      expect(reserve).toHaveBeenCalledTimes(reserved);
+    } finally {
+      serialize.mockRestore();
+    }
+  },
+);
+
+async function recordSteer(text: string): Promise<void> {
+  if (steerFailure) throw steerFailure;
+  steeredTexts.push(text);
+}
+
+async function startStep(): Promise<void> {
+  await callbacks?.onStepStart?.({ stepNumber: 1, messages: [] } as never);
+}
+
+// A fake stream has none of the SDK's own fields, so only its real result shows core breaking one.
+it("passes a real harness-v2 answer through to its reader", async () => {
+  const model = Bun.serve({
+    port: 0,
+    fetch: async (request: Request): Promise<Response> =>
+      fakeModel((await request.json()) as MessagesRequest),
+  });
+  const directory = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  try {
+    const { adapter, agentSettings } = createConfiguredPi({
+      harness: { type: "pi" },
+      model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+      provider: {
+        anthropic: {
+          apiKey: "sk-ant-test",
+          base_url: `http://127.0.0.1:${model.port}`,
+        },
+      },
+    });
+    const agent = new HarnessAgent<HarnessAgentAdapter>({
+      ...agentSettings,
+      harness: adapter,
+      model: "claude-haiku-5-5",
+      getSandboxSession: async (): Promise<never> => {
+        throw new Error("the test opens its own sandbox");
+      },
+      tools: {},
+    });
+    const sandbox = createBroodsSandbox({
+      driver: {
+        createSession: async (): Promise<BroodsSandboxDriverCreateResult> => ({
+          session: idleSandbox(directory),
+          isFirstCreate: true,
+        }),
+      },
+    });
+    const { nativeSession } = await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      agent: agent,
+      sandbox: sandbox,
+      stored: null,
+      type: "pi",
+    });
+    streamTurn = async (): Promise<unknown> =>
+      agent.stream({ session: nativeSession as never, prompt: "hello" });
+
+    const stream = (await startHarnessTurn(
+      "pi",
+      async () => null,
+    )) as AgentLoopStream;
+    const { readAgentFullStream } = await import("../src/harness/harness.ts");
+    let text = "";
+    for await (const part of readAgentFullStream(stream)) {
+      if (part.type === "text-delta") text += part.text;
+    }
+
+    expect(text).toBe("OK");
+    expect(stream.failureText()).toBeNull();
+  } finally {
+    await model.stop(true);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+// The adapter pipes the process's stdout; an error nobody listens to there ends all of core.
+it("kills the process and fails only its turn when a Claude Code machine drops the output", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "harness-agent-"));
+  const kill = mock(async (): Promise<void> => {});
+  const uncaught: unknown[] = [];
+  const onUncaught = (error: unknown): void => void uncaught.push(error);
+  process.on("uncaughtException", onUncaught);
+  try {
+    const { adapter, agentSettings } = createConfiguredClaudeCode({
+      harness: { type: "claude-code" },
+      model: { provider: "anthropic", modelId: "claude-haiku-5-5" },
+      provider: { anthropic: { apiKey: "sk-ant-test" } },
+    });
+    const agent = new HarnessAgent<HarnessAgentAdapter>({
+      ...agentSettings,
+      harness: adapter,
+      model: "claude-haiku-5-5",
+      getSandboxSession: async (): Promise<never> => {
+        throw new Error("the test opens its own sandbox");
+      },
+      tools: {},
+    });
+    const { nativeSession } = await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      agent: agent,
+      sandbox: createBroodsSandbox({
+        driver: {
+          createSession:
+            async (): Promise<BroodsSandboxDriverCreateResult> => ({
+              session: {
+                ...idleSandbox(directory),
+                // The adapter reads the machine's home folder from this output.
+                runCommand: async (): Promise<{
+                  exitCode: number;
+                  stdout: string;
+                  stderr: string;
+                }> => ({ exitCode: 0, stdout: directory, stderr: "" }),
+                spawnCommand: async (): Promise<BroodsSandboxProcess> =>
+                  droppedProcess(kill),
+              },
+              isFirstCreate: true,
+            }),
+        },
+        harnessV2: { sandboxId: "dropped" },
+      }),
+      stored: null,
+      type: "claude-code",
+    });
+    streamTurn = async (): Promise<unknown> =>
+      agent.stream({ session: nativeSession as never, prompt: "hello" });
+
+    const stream = (await startHarnessTurn(
+      "claude-code",
+      async () => null,
+    )) as AgentLoopStream;
+    const { readAgentFullStream } = await import("../src/harness/harness.ts");
+    const errors: string[] = [];
+    for await (const part of readAgentFullStream(stream)) {
+      if (part.type === "error") errors.push(String(part.error));
+    }
+
+    expect(kill).toHaveBeenCalledTimes(1);
+    expect(errors.join()).toContain("sandbox is stopping");
+    expect(uncaught).toEqual([]);
+    expect(stream.didFail()).toBe(true);
+  } finally {
+    process.off("uncaughtException", onUncaught);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 async function runHarnessTurn(
   type: AiSdkHarnessType,
   applySteeringIngress: () => Promise<unknown>,
   options: HarnessTurnOptions = {},
 ): Promise<void> {
+  await expect(
+    startHarnessTurn(type, applySteeringIngress, options),
+  ).rejects.toThrow("stop after the stream call");
+}
+
+async function startHarnessTurn(
+  type: AiSdkHarnessType,
+  applySteeringIngress: () => Promise<unknown>,
+  options: HarnessTurnOptions = {},
+): Promise<unknown> {
   const appended = options.appended ?? [];
   const appendIngressEvents =
     options.appendIngressEvents ??
@@ -240,57 +546,104 @@ async function runHarnessTurn(
   process.env.FILESYSTEM_BUCKET_NAME = "filesystem-bucket";
   const { runAgentLoop } = await import("../src/harness/harness.ts");
 
-  await expect(
-    runAgentLoop(
-      {
-        accountId: "acct_test",
-        agentId: "agent_test",
-        conversationKey: "direct:conversation",
-        eventId: "direct-event",
-        filesystemNamespace: () => "fs-test",
-        policyContext: () => ({}),
-        resolvedWorkspaces: () => [],
-        sandboxes: () => [{ sandbox: { provider: "lambda" } }],
-        environmentText: () => "<environment>",
-        persistModelMessages: async () => {},
-        flushPendingStoredEvents: async () => {},
-        applySteeringIngress: applySteeringIngress,
-        // Echoes the sender back, so a test sees hooks get what the session decided.
-        steeredBy: (steer: { principalChain?: unknown }): unknown => {
-          options.steeredBy?.push(steer.principalChain);
+  return await runAgentLoop(
+    {
+      accountId: "acct_test",
+      agentId: "agent_test",
+      conversationKey: "direct:conversation",
+      eventId: "direct-event",
+      filesystemNamespace: () => "fs-test",
+      policyContext: () => ({}),
+      resolvedWorkspaces: () => [],
+      sandboxes: () => [{ sandbox: { provider: "lambda" } }],
+      environmentText: () => "<environment>",
+      persistModelMessages: async () => {},
+      flushPendingStoredEvents: async () => {},
+      applySteeringIngress: applySteeringIngress,
+      // Echoes the sender back, so a test sees hooks get what the session decided.
+      steeredBy: (steer: { principalChain?: unknown }): unknown => {
+        options.steeredBy?.push(steer.principalChain);
 
-          return steer.principalChain;
-        },
-        appendIngressEvents: appendIngressEvents,
-        loadHarnessSession: async () => null,
-        loadHarnessSkills: async () => [],
-        renewConversationLease: async () => ({ renewed: true }),
-        loadRefreshedSystemPromptParts: async () => ({
-          systemContextSnapshot: { cursor: null, messages: [] },
-          system: [],
-        }),
-      } as never,
-      {
-        messages: messages,
-        system: [],
-        ephemeralSystem: [],
+        return steer.principalChain;
+      },
+      appendIngressEvents: appendIngressEvents,
+      loadHarnessSession: async () => null,
+      loadHarnessSkills: async () => [],
+      renewConversationLease: async () => ({ renewed: true }),
+      loadRefreshedSystemPromptParts: async () => ({
         systemContextSnapshot: { cursor: null, messages: [] },
+        system: [],
+      }),
+    } as never,
+    {
+      messages: messages,
+      system: [],
+      ephemeralSystem: [],
+      systemContextSnapshot: { cursor: null, messages: [] },
+    },
+    {
+      provider: { openai: { apiKey: "openai-key" } },
+      model: { provider: "openai", modelId: "gpt-test" },
+      harness: { type: type },
+      hooks: {
+        webhooks: [
+          { enabled: true, url: "https://hooks.example.com", secret: "s" },
+        ],
       },
-      {
-        provider: { openai: { apiKey: "openai-key" } },
-        model: { provider: "openai", modelId: "gpt-test" },
-        harness: { type: type },
-      },
-      undefined,
-      {
-        hooks: {
-          hasHooksFor: (): boolean => false,
-          runMutation: async (): Promise<undefined> => undefined,
-          setStartedBy: (chain): void => {
-            options.startedBy?.push(chain);
-          },
+    },
+    undefined,
+    {
+      hooks: {
+        hasHooksFor: (): boolean => false,
+        runMutation: async (): Promise<undefined> => undefined,
+        setStartedBy: (chain): void => {
+          options.startedBy?.push(chain);
         },
       },
-    ),
-  ).rejects.toThrow("stop after the stream call");
+    },
+  );
+}
+
+// A process on a machine that stops answering once it runs.
+function droppedProcess(kill: () => Promise<void>): BroodsSandboxProcess {
+  const dropped = new Error("[409 conflict] conflict: sandbox is stopping");
+
+  return {
+    stdin: new WritableStream<Uint8Array>(),
+    stdout: new ReadableStream<Uint8Array>({
+      pull: async (controller): Promise<void> => {
+        await Bun.sleep(20);
+        controller.error(dropped);
+      },
+    }),
+    stderr: new ReadableStream<Uint8Array>({
+      start: (controller): void => controller.close(),
+    }),
+    wait: async (): Promise<never> => {
+      await Bun.sleep(40);
+      throw dropped;
+    },
+    kill: kill,
+  };
+}
+
+// A machine that runs nothing: a plain answer needs no command.
+function idleSandbox(directory: string): BroodsSandboxDriverSession {
+  return {
+    id: "idle",
+    description: "Idle test sandbox",
+    defaultWorkingDirectory: directory,
+    ports: [],
+    runCommand: async (): Promise<{
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+    }> => ({ exitCode: 0, stdout: "", stderr: "" }),
+    spawnCommand: async (): Promise<never> => {
+      throw new Error("the test runs no process");
+    },
+    readFile: async (): Promise<Uint8Array> => new Uint8Array(),
+    writeFile: async (): Promise<void> => {},
+    stop: async (): Promise<void> => {},
+  };
 }

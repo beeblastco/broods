@@ -1,6 +1,7 @@
 "use client";
 
 import { CopyButton } from "@/app/components/CopyButton";
+import { DataTableRow } from "@/app/components/DataTable";
 import {
   DetailFields,
   DetailPayload,
@@ -21,7 +22,7 @@ import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { fadeBelow } from "@/app/lib/fadeBelow";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
-import { formatDateTimeMillis } from "@/app/lib/formatTime";
+import { formatDateTimeMillis, formatTime } from "@/app/lib/formatTime";
 import { tabHref } from "@/app/lib/navigation";
 import {
   type AgentName,
@@ -32,8 +33,7 @@ import {
   type Query,
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
-import { cn } from "@/app/lib/utils";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { usePathname, useSearchParams } from "next/navigation";
 import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
@@ -285,7 +285,7 @@ export function MonitoringPanel({
                     label={selected.level.toLowerCase()}
                   />
                   <span className="font-mono">
-                    {formatDateTimeMillis(selected.ts)}
+                    {formatDateTimeMillis(selected.ts, true)}
                   </span>
                   {selectedTraceId && (
                     <Button
@@ -294,7 +294,7 @@ export function MonitoringPanel({
                       onClick={() => viewTrace(selectedTraceId)}
                     >
                       View trace
-                      <ArrowUpRight />
+                      <ArrowRight />
                     </Button>
                   )}
                 </div>
@@ -308,9 +308,9 @@ export function MonitoringPanel({
       >
         <table className="w-full table-fixed text-sm">
           <colgroup>
-            <col className="w-40" />
+            <col className="w-24 md:w-46" />
             <col className="w-19" />
-            <col className="w-36" />
+            <col className="hidden w-36 md:table-column" />
             <col />
           </colgroup>
           <thead
@@ -320,7 +320,9 @@ export function MonitoringPanel({
             <tr className="text-left text-muted-foreground">
               <th className="px-3 py-2 font-medium">Time</th>
               <th className="px-3 py-2 font-medium">Level</th>
-              <th className="px-3 py-2 font-medium">Service</th>
+              <th className="hidden px-3 py-2 font-medium md:table-cell">
+                Service
+              </th>
               <th className="px-3 py-2 font-medium">Message</th>
             </tr>
           </thead>
@@ -508,15 +510,16 @@ const LogRow = memo(function LogRow({
       : undefined;
 
   return (
-    <tr
+    <DataTableRow
+      selected={isSelected}
       onClick={() => onSelect(entryKey(entry))}
-      className={cn(
-        "cursor-pointer border-b border-border/40 transition-colors",
-        isSelected ? "bg-accent/30" : "hover:bg-accent/20",
-      )}
+      className="align-baseline"
     >
       <td className="px-3 py-1.5 font-mono whitespace-nowrap tabular-nums text-muted-foreground">
-        {formatDateTimeMillis(entry.ts)}
+        <span className="md:hidden">{formatTime(entry.ts)}</span>
+        <span className="hidden md:inline">
+          {formatDateTimeMillis(entry.ts)}
+        </span>
       </td>
       <td className="px-3 py-1.5 whitespace-nowrap">
         <span className="inline-flex items-center gap-1.5">
@@ -525,7 +528,7 @@ const LogRow = memo(function LogRow({
         </span>
       </td>
       <td
-        className="px-3 py-1.5 whitespace-nowrap truncate text-muted-foreground"
+        className="hidden truncate px-3 py-1.5 whitespace-nowrap text-muted-foreground md:table-cell"
         title={entry.endpointId}
       >
         {sourceLabel(entry)}
@@ -547,6 +550,6 @@ const LogRow = memo(function LogRow({
             <span className="ml-1.5 text-muted-foreground">{eventType}</span>
           )}
       </td>
-    </tr>
+    </DataTableRow>
   );
 });

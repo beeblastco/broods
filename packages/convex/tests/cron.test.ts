@@ -7,6 +7,7 @@ import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
 import { translateScheduleExpression } from "../model/cronRules";
 import { cronSchedules } from "../model/cronSchedules";
+import type { CronResponse } from "../model/responses";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
@@ -451,6 +452,29 @@ describe("getById", () => {
         patch: { model: { provider: "anthropic", modelId: "small" } },
       }),
     ).rejects.toThrow("project definition");
+  });
+  test("an inherited job keeps its context until code removes it, and always needs a conversation", async (): Promise<void> => {
+    const tt = t();
+    const { accountId, cronId } = await firstCron(tt);
+    const update = (
+      patch: Record<string, unknown>,
+    ): Promise<CronResponse | null> =>
+      tt.mutation(internal.agent.crons.update, {
+        accountId: accountId,
+        cronId: cronId,
+        patch: patch,
+      });
+    const refusal = "needs a conversationKey";
+
+    await update({ conversationKey: null });
+    await expect(update({ context: "inherited" })).rejects.toThrow(refusal);
+    await update({ context: "inherited", conversationKey: "slack:T1:C1" });
+    expect((await update({ name: "renamed" }))?.context).toBe("inherited");
+    await expect(update({ conversationKey: null })).rejects.toThrow(refusal);
+    await expect(update({ context: "forked" })).rejects.toThrow(
+      "new or inherited",
+    );
+    expect((await update({ context: null }))?.context).toBeUndefined();
   });
   test("answers null for an id that is not a cron id", async () => {
     const tt = t();

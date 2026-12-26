@@ -183,30 +183,32 @@ The code hooks are `onStart`, `onStepFinish`, `onToolCall`, `onToolResult`, `onF
 
 Replaces the built-in agent loop with Claude Code, Codex, Deep Agents, OpenCode or Pi, running on the agent's first sandbox. Omit `harness` to use the built-in loop.
 
-| Field              | Description                                                                                                                  |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `type`             | `claude-code`, `codex`, `deepagents`, `opencode`, `pi`. Required                                                             |
-| `permissionMode`   | `allow-reads`, `allow-edits`, `allow-all`. Codex needs `allow-all`. Below `allow-all`, OpenCode asks before every skill call |
-| `activeTools`      | Only these adapter built-ins and MCP tools                                                                                   |
-| `inactiveTools`    | Hide these adapter built-ins and MCP tools                                                                                   |
-| `startupTimeoutMs` | How long to wait for the harness to start                                                                                    |
-| `webSearch`        | Codex only                                                                                                                   |
-| `debug`            | `{ enabled, level, subsystems }` for adapter debug logs. `level` is `error`, `warn`, `info`, `debug` or `trace`              |
+| Field              | Description                                                                                                                                                                                               |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`             | `claude-code`, `codex`, `deepagents`, `opencode`, `pi`. Required                                                                                                                                          |
+| `permissionMode`   | `allow-reads`, `allow-edits`, `allow-all`. Codex needs `allow-all`. Below `allow-all`, OpenCode asks before every skill call, and Claude Code and Pi before every search, directory listing and web fetch |
+| `activeTools`      | Only these adapter built-ins and MCP tools                                                                                                                                                                |
+| `inactiveTools`    | Hide these adapter built-ins and MCP tools                                                                                                                                                                |
+| `startupTimeoutMs` | Deep Agents and OpenCode only. How long to wait for the harness to start                                                                                                                                  |
+| `webSearch`        | Codex only                                                                                                                                                                                                |
+| `debug`            | `{ enabled, level, subsystems }` for adapter debug logs. `level` is `error`, `warn`, `info`, `debug` or `trace`                                                                                           |
 
-| Harness     | Model providers                                    | Tool approval | Tool filtering |
-| ----------- | -------------------------------------------------- | ------------- | -------------- |
-| Claude Code | `anthropic`, `vercel`                              | yes           | yes            |
-| Codex       | `custom`, `openai`, `vercel`                       | no            | no             |
-| Deep Agents | `anthropic`, `vercel`                              | yes           | auto-rejection |
-| OpenCode    | `anthropic`, `openai`, `vercel`                    | yes           | auto-rejection |
-| Pi          | its own catalog, keys from the configured provider | yes           | yes            |
+| Harness     | Model providers                 | Tool approval | Tool filtering |
+| ----------- | ------------------------------- | ------------- | -------------- |
+| Claude Code | `anthropic`, `vercel`           | yes           | yes            |
+| Codex       | `custom`, `openai`, `vercel`    | no            | no             |
+| Deep Agents | `anthropic`, `vercel`           | yes           | auto-rejection |
+| OpenCode    | `anthropic`, `openai`, `vercel` | yes           | auto-rejection |
+| Pi          | every one below                 | yes           | yes            |
+
+Pi runs on `anthropic`, `baseten`, `cerebras`, `deepseek`, `fireworks`, `google`, `groq`, `huggingface`, `minimax`, `mistral`, `moonshotai`, `openai`, `openrouter`, `vercel`, `xai` and `zai`. Codex refuses `organization` and `project` on its provider: use a key that belongs to the project.
 
 - The first sandbox must be `persistent` and use the `sandbox` or `lambda` provider.
 - Every harness gets the agent's MCP servers and skills. The adapter's own question tool is off. Agents ask through `ask_questions`.
 - Policies and structured output are not supported yet.
 - The `<workspace>` prompt is dropped, since the adapter ships its own file tools. Structured memory still applies.
-- Steering sent before a turn starts is folded into its prompt. Steering sent during a turn runs as the next turn.
-- Codex is the only harness with `webSearch`. Broods checkpoints the harness's native session after each turn, so the next request continues it.
+- Steering sent before a turn starts is folded into its prompt. Steering sent during a turn joins it at its next step, except on Deep Agents, where it runs as the next turn.
+- Codex is the only harness with `webSearch`. Broods saves the harness's native session after each turn, so the next request continues it.
 
 ```ts
 import { defineAgent, defineHarness, defineSandbox, env } from "broods";
@@ -367,6 +369,7 @@ Runs an agent on a schedule. Give `input` or `events`. See [Scheduling](../guide
 | `input` / `events`   | One text message, or full model messages                                                                                                                                                                                                                                                                          |
 | `timezone`           | IANA name. Default UTC                                                                                                                                                                                                                                                                                            |
 | `conversationKey`    | Conversation to run in. Default `cron:<cronId>`                                                                                                                                                                                                                                                                   |
+| `context`            | `"new"` (default) or `"inherited"`: run apart from `conversationKey`, starting from a copy of it. See [Scheduling](../guides/scheduling.md#let-a-job-read-a-chat)                                                                                                                                                 |
 | `status`             | `active` or `paused`                                                                                                                                                                                                                                                                                              |
 | `description`        | Free text                                                                                                                                                                                                                                                                                                         |
 

@@ -2,8 +2,7 @@
 
 import { reportPerf, routePattern } from "@/app/lib/perfReport";
 import { useReportWebVitals } from "next/web-vitals";
-import { usePathname } from "next/navigation";
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 
 // Long tasks start at 50 ms, but below 100 they are noise that floods the buffer on a drag.
 const LONG_TASK_FLOOR_MS = 100;
@@ -31,19 +30,6 @@ function reportWebVital(metric: WebVitalsMetric): void {
 
 export function PerfReporter(): null {
   useReportWebVitals(reportWebVital);
-  const pathname = usePathname();
-  const transitionFrom = useRef<{ path: string; at: number } | null>(null);
-
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- perf beacon, route commit time
-  useEffect(() => {
-    const previous = transitionFrom.current;
-    transitionFrom.current = { path: pathname, at: performance.now() };
-    if (!previous || previous.path === pathname) return;
-
-    reportPerf("route.transition", performance.now() - previous.at, {
-      attributes: { from: routePattern(previous.path) },
-    });
-  }, [pathname]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- PerformanceObserver subscription
   useEffect(() => {

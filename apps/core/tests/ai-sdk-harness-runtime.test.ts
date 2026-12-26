@@ -12,18 +12,20 @@ const ADAPTERS_PATH = resolve(
   import.meta.dir,
   "../src/harness/ai-sdk-harness/adapters/index.ts",
 );
-const BRIDGE_TYPES = ["claude-code", "codex", "deepagents", "opencode"];
+const BRIDGE_TYPES = ["deepagents", "opencode"];
 const TYPES = ["claude-code", "codex", "deepagents", "opencode", "pi"] as const;
 
-// The compiled core binary only carries bridge files root `patches/` turn into embedded imports.
+// The compiled core binary only carries bridge files root `patches/` turn into embedded imports,
+// and a harness-v2 adapter runs its engine from the binary itself.
 describe("createAiSdkHarnessAdapter", () => {
-  it("builds every bridge bootstrap inside a compiled binary", async () => {
+  it("builds every adapter and bridge bootstrap inside a compiled binary", async () => {
     const dir = await mkdtemp(join(tmpdir(), "harness-bootstrap-"));
     try {
       await Bun.write(
         join(dir, "probe.ts"),
         `import { createAiSdkHarnessAdapter } from ${JSON.stringify(ADAPTERS_PATH)};
         const files = {};
+        for (const type of ${JSON.stringify(TYPES)}) createAiSdkHarnessAdapter(type);
         for (const type of ${JSON.stringify(BRIDGE_TYPES)}) {
           const recipe = await createAiSdkHarnessAdapter(type).getBootstrap();
           files[type] = recipe.files.map((file) => file.path.split("/").at(-1));
@@ -144,7 +146,9 @@ describe("createConfiguredHarnessAgent", () => {
       mode: "deny",
       toolNames: ["askUserQuestions", "bash"],
     });
-    expect((await built("codexDefault")).inactiveTools).toBeUndefined();
+    expect((await built("codexDefault")).inactiveTools).toEqual([
+      "askUserQuestions",
+    ]);
     expect((await built("openCodeExplicit")).activeTools).toEqual(["bash"]);
   });
 

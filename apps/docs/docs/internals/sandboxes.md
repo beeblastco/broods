@@ -632,7 +632,7 @@ sequenceDiagram
 
 ## Harness adapters
 
-An agent with `harness` set runs its adapter (Claude Code, Codex, Deep Agents, OpenCode or Pi) inside its first sandbox through `@broods/ai-sdk-sandbox`. Only a persistent `lambda` or `sandbox` qualifies; `src/harness/ai-sdk-harness/sandbox.ts` picks `microvm-harness-driver.ts` or `workdir-harness-driver.ts`. The bridge listens on port 4321.
+An agent with `harness` set runs its adapter (Claude Code, Codex, Deep Agents, OpenCode or Pi) inside its first sandbox through `@broods/ai-sdk-sandbox`. Only a persistent `lambda` or `sandbox` qualifies; `src/harness/ai-sdk-harness/sandbox.ts` picks `microvm-harness-driver.ts` or `workdir-harness-driver.ts`.
 
 ```mermaid
 flowchart TD
@@ -644,8 +644,12 @@ flowchart TD
 ```
 
 - The key is stored on `runtimeHarnessSessions`, so a conversation resumes on the machine it started on. A session ending on a shared machine neither suspends nor deletes it.
-- Claude Code, Codex, Deep Agents and OpenCode keep the conversation on the machine (each CLI's own session store), and the checkpoint holds only its id. When the machine is released, or an adapter version bump moves the conversation to a new one, the next turn starts a fresh session.
-- Pi keeps its conversation in Convex: Pi appends each session entry through `sessionStorage` (`adapters/pi.ts`), the Broods `Session` holds the entries until `saveHarnessSession`, and the checkpoint holds only the leaf entry id and the last entry sequence. A turn usually costs one save and one paged read whatever the history length; a turn over one transaction's budget (4 MiB or 100 entries) stages the rest in `appendHarnessSessionEntries` first. When Pi's machine is released, `openAiSdkHarnessSession` resumes the same session on a fresh machine and logs it; the other adapters start a fresh session. An entry over 512 KiB is stored with every image swapped for `[attachment not retained]` and every long string truncated, in one pass.
+- Claude Code, Codex and Pi run on harness-v2 adapters: the adapter runs in core and starts the CLI (Pi: single commands) in the sandbox, with no bridge. Deep Agents and OpenCode run on harness-v1 adapters, whose bridge listens on port 4321 in the sandbox. Deep Agents has no v2 adapter; OpenCode's runs its engine inside core, too much memory for the pod.
+- After each turn a harness-v2 session is parked with `agent.exportCheckpoint()`. `harness-checkpoint.ts` compresses it, seals it with a key derived from `STAGE_TICKET_SECRET` for that account and conversation, and `harnessCheckpoints.save` stores the bytes as a Convex file that the `runtimeHarnessSessions` row points at. Each save deletes the file before it. The checkpoint holds the SDK's whole event log and grows with the conversation: `Harness checkpoint sealed` logs its size every turn, as stored (`bytes`) and unpacked (`rawBytes`). Past 32 MiB unpacked or 10 MiB stored nothing is saved, a warning is logged and the next turn starts fresh.
+- The harness-v1 checkpoint is only identifiers, stored in the row as `resumeState`.
+- Pi's conversation is in its checkpoint, so when its machine is released `openAiSdkHarnessSession` resumes the same session on a fresh machine. The other adapters keep the conversation in the CLI's own store on the machine, so a released machine, or an adapter version bump, which moves the conversation to a new one, starts a fresh session.
+- `prompt-images.ts` shrinks every prompt image over 1 MiB of base64 before a harness-v2 turn: the SDK refuses a prompt over 16 MiB and keeps each image in the checkpoint.
+- A user message sent while an approval waits steers the turn and answers the approval with a refusal (`streamHarnessTurn`). Cancelling the turn instead makes Claude Code run the waiting call again without its approval.
 - Neither provider streams processes, so `harness-shell-process.ts` runs the adapter detached and file-spooled; short shell calls poll its output in 180 KiB chunks every 25 ms.
 - Core holds a whole file in memory for each harness file read, so a read of a file over 25 MiB (a symlink counts as the file it points to) fails with `SandboxFileTooLargeError` before its bytes reach core; the harness reads a part of it with a shell command instead.
 - Core also holds a harness command's stdout and stderr whole, because adapters parse them (Pi's `find` and `ls`, `listDirectory`). Each is capped at 16 MiB for core's memory, not the model's context: past it core kills the command, stops polling it, and fails the call with `SandboxOutputTooLargeError` instead of returning a part. The cap bounds one stream, not the pod: several large commands at once can still add up.

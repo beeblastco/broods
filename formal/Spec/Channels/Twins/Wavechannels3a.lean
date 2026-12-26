@@ -344,6 +344,9 @@ private def trimmedField (cron : Json) (name : String) : List (String × Json) :
 
 private def trimmedOf (cron : Json) (name : String) : Json := .str (jsTrim (text (get cron name)))
 
+private def presentField (cron : Json) (name : String) : List (String × Json) :=
+  if isUndef (get cron name) then [] else [(name, get cron name)]
+
 private def normalizeCreateCronInput (c : Json) : Prog Json := do
   let cron ← Prog.effect "parseInput" [zodObject, a c 0, .str ""]
   let events ← Prog.effect "runPayloadToEvents" [cron]
@@ -351,6 +354,7 @@ private def normalizeCreateCronInput (c : Json) : Prog Json := do
   pure (obj ([("name", trimmedOf cron "name"), ("agentId", trimmedOf cron "agentId"),
       ("events", events), ("scheduleExpression", trimmedOf cron "scheduleExpression")] ++
     trimmedField cron "description" ++ trimmedField cron "conversationKey" ++
+    presentField cron "context" ++
     trimmedField cron "timezone" ++ (if isUndef status then [] else [("status", status)])))
 
 /-- `null` clears. Text that trims to nothing keeps its key, valued `undefined`, so it still counts
@@ -375,6 +379,7 @@ private def normalizeUpdateCronInput (c : Json) : Prog Json := do
   let normalized : List (String × Json) :=
     trimmedField cron "name" ++ clearableField cron "description" ++
     trimmedField cron "agentId" ++ eventFields ++ clearableField cron "conversationKey" ++
+    presentField cron "context" ++
     trimmedField cron "scheduleExpression" ++
     (if isUndef zone then [] else [("timezone", if zone == .null then .null else trimmedOf cron "timezone")]) ++
     (if isUndef status then [] else [("status", status)])

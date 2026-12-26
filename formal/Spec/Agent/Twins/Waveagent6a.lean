@@ -836,12 +836,18 @@ def runAgentLoop (call : Json) : Prog Json := do
     if truthy policyApproval then
       return ← failStart run false (Prog.errorJson "Error"
         "config.policy is not supported with config.harness because the upstream harness accepts only static host-tool approvals") false
+    let steers ← Prog.effect "harnessSteersMidTurn" [get (get agentConfig "harness") "type"]
     let occupied ← drainCallbacks c 2 false
+    let harnessCallbacks := obj
+      [("onStepStart", fn (if truthy steers then "" else "onStepStart")),
+       ("onStepEnd", fn "onStepEnd"), ("onToolExecutionStart", fn "onToolExecutionStart"),
+       ("onToolExecutionEnd", fn "onToolExecutionEnd")]
     let outcome ← Prog.attempt "prepareHarnessTurn"
       [obj
         [("abortController", Json.mkObj [("$opaque", toJson "AbortController")]),
          ("agentConfig", agentConfig), ("agentReservationKey", machineKey),
-         ("applySteering", fn "applySteering"), ("configuredApprovals", emptyMap),
+         ("applySteering", fn "applySteering"), ("callbacks", harnessCallbacks),
+         ("configuredApprovals", emptyMap),
          ("createAgent", fn "createConfiguredHarnessAgent"),
          ("isolated", toJson ((get options "isolatedSandbox").compress == (toJson true).compress)),
          ("metadata", sandboxMetadata), ("onOccupied", fn "onOccupied"),
@@ -883,14 +889,11 @@ def runAgentLoop (call : Json) : Prog Json := do
     | .threw error _ => return ← failStart run false error false
     | .pending => return ← Prog.unsupported "streamText never returned"
     | .ok value => pure value
-  let isClass := !isUndefined (get stream "$opaque")
   let _ ← Prog.effect "streamWatchdog?.start"
   Prog.spawn "stream.consumeStream.bind" [stream]
   let resumed ← resumes.foldlM (fun st resume => resume st) entered
   let _ ← enterAll run maxCallbacks resumed []
-  if isClass then
-    return stream
-  pure (Json.mkObj (entries stream ++
+  pure (Json.mkObj ([("stream", Json.mkObj [("$opaque", toJson "accessor:stream")])] ++
     ["ensureFinalized", "didFail", "yielded", "failureText",
      "questionSummaries", "parentQuestion", "hasStructuredOutput", "finalResponse",
      "traceId"].map (fun name => (name, fn name)) ++
@@ -931,8 +934,8 @@ def recordFailedTurn (call : Json) : Prog Json := do
   let startedAt := Twin.callArg call 1
   let error := Twin.callArg call 2
   let context := Twin.observabilityContext call
-  let contextTrace := get context "traceId"
-  let traceId ← if nullish contextTrace then Prog.effect "mintTraceId" else pure contextTrace
+  let taken ← Prog.effect "takeIntakeTraceId" [session]
+  let traceId ← if nullish taken then Prog.effect "mintTraceId" else pure taken
   let scope ← Prog.effect "sessionObservabilityScope" [session]
   let trigger := sessionField session "trigger"
   let kind := if nullish trigger then toJson "task" else trigger
@@ -947,9 +950,7 @@ def recordFailedTurn (call : Json) : Prog Json := do
   let endTime ← Prog.effect "Date.now"
   let _ ← Prog.effect "getTracer"
   let active ← Prog.effect "otelContextApi.active"
-  let minted ← Prog.effect "mintSpanId"
-  let parent ← Prog.effect "otelTraceApi.setSpanContext"
-    [active, obj [("traceId", traceId), ("spanId", minted), ("traceFlags", toJson (1 : Nat))]]
+  let parent ← Prog.effect "contextOnTrace" [active, traceId]
   let _ ← Prog.effect "getTracer().startSpan"
     [name,
      obj [("startTime", startedAt),

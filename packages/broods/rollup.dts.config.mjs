@@ -1,5 +1,11 @@
 import { dts } from "rollup-plugin-dts";
 
+// The public types infer from Convex validators, and users do not have `convex` installed.
+const options = {
+  includeExternal: ["convex"],
+  tsconfig: "./tsconfig.dts.json",
+};
+
 export default [
   {
     input: "src/index.ts",
@@ -7,7 +13,7 @@ export default [
       file: "dist/index.d.ts",
       format: "es",
     },
-    plugins: [dts({ tsconfig: "./tsconfig.dts.json" })],
+    plugins: [dts(options)],
   },
   {
     input: "src/mcp-tools.ts",
@@ -15,7 +21,7 @@ export default [
       file: "dist/mcp-tools.d.ts",
       format: "es",
     },
-    plugins: [dts({ tsconfig: "./tsconfig.dts.json" })],
+    plugins: [dts(options)],
   },
   {
     input: "src/account.ts",
@@ -23,6 +29,6 @@ export default [
       file: "dist/account.d.ts",
       format: "es",
     },
-    plugins: [dts({ tsconfig: "./tsconfig.dts.json" })],
+    plugins: [dts(options)],
   },
 ];

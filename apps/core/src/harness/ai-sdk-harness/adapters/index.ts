@@ -3,8 +3,10 @@ import type { CodexHarnessSettings } from "@ai-sdk/harness-codex";
 import type { DeepAgentsHarnessSettings } from "@ai-sdk/harness-deepagents";
 import type { OpenCodeHarnessSettings } from "@ai-sdk/harness-opencode";
 import type { PiHarnessSettings } from "@ai-sdk/harness-pi";
-import type { HarnessAgentAdapter } from "@ai-sdk/harness/agent";
-import type { HarnessEntryLog } from "../../session.ts";
+import type {
+  HarnessAgentAdapter,
+  HarnessAgentSettings,
+} from "@ai-sdk/harness/agent";
 import type {
   AgentConfig,
   AgentHarnessConfig,
@@ -12,26 +14,26 @@ import type {
 import {
   CLAUDE_CODE_HARNESS_VERSION,
   createClaudeCodeAdapter,
-  createConfiguredClaudeCodeAdapter,
+  createConfiguredClaudeCode,
 } from "./claude-code.ts";
 import {
   CODEX_HARNESS_VERSION,
   createCodexAdapter,
-  createConfiguredCodexAdapter,
+  createConfiguredCodex,
 } from "./codex.ts";
 import {
   DEEPAGENTS_HARNESS_VERSION,
-  createConfiguredDeepAgentsAdapter,
+  createConfiguredDeepAgents,
   createDeepAgentsAdapter,
 } from "./deepagents.ts";
 import {
   OPENCODE_HARNESS_VERSION,
-  createConfiguredOpenCodeAdapter,
+  createConfiguredOpenCode,
   createOpenCodeAdapter,
 } from "./opencode.ts";
 import {
   PI_HARNESS_VERSION,
-  createConfiguredPiAdapter,
+  createConfiguredPi,
   createPiAdapter,
 } from "./pi.ts";
 
@@ -42,7 +44,17 @@ export type AiSdkHarnessSettings =
   | DeepAgentsHarnessSettings
   | OpenCodeHarnessSettings
   | PiHarnessSettings;
-export type AiSdkHarnessSessionParking = "detach" | "stop";
+// "checkpoint" is how a harness-v2 adapter parks; the other two are harness-v1 calls.
+export type AiSdkHarnessSessionParking = "checkpoint" | "detach" | "stop";
+
+/** An adapter with the agent settings only a harness-v2 one takes. */
+export interface ConfiguredHarness {
+  adapter: HarnessAgentAdapter;
+  agentSettings?: Pick<
+    HarnessAgentSettings,
+    "auth" | "model" | "reasoning" | "sandboxConfig" | "stopWhen"
+  >;
+}
 
 const HARNESS_VERSIONS: Record<AiSdkHarnessType, string> = {
   "claude-code": CLAUDE_CODE_HARNESS_VERSION,
@@ -55,11 +67,11 @@ const HARNESS_SESSION_PARKING: Record<
   AiSdkHarnessType,
   AiSdkHarnessSessionParking
 > = {
-  "claude-code": "stop",
-  codex: "stop",
+  "claude-code": "checkpoint",
+  codex: "checkpoint",
   deepagents: "detach",
   opencode: "stop",
-  pi: "stop",
+  pi: "checkpoint",
 };
 
 // Every bridge but Pi's binds one fixed port per machine, so two conversations cannot share one.
@@ -114,28 +126,27 @@ export function createAiSdkHarnessAdapter(
   return createPiAdapter(settings as PiHarnessSettings | undefined);
 }
 
-export function createConfiguredAiSdkHarnessAdapter(
+export function createConfiguredAiSdkHarness(
   agentConfig: AgentConfig,
-  session?: HarnessEntryLog,
-): HarnessAgentAdapter {
+): ConfiguredHarness {
   const type = agentConfig.harness?.type;
   if (!type) {
     throw new Error("config.harness is required");
   }
   if (type === "claude-code") {
-    return createConfiguredClaudeCodeAdapter(agentConfig);
+    return createConfiguredClaudeCode(agentConfig);
   }
   if (type === "codex") {
-    return createConfiguredCodexAdapter(agentConfig);
+    return createConfiguredCodex(agentConfig);
   }
   if (type === "deepagents") {
-    return createConfiguredDeepAgentsAdapter(agentConfig);
+    return createConfiguredDeepAgents(agentConfig);
   }
   if (type === "opencode") {
-    return createConfiguredOpenCodeAdapter(agentConfig);
+    return createConfiguredOpenCode(agentConfig);
   }
 
-  return createConfiguredPiAdapter(agentConfig, session);
+  return createConfiguredPi(agentConfig);
 }
 
 export function harnessAdapterVersion(type: AiSdkHarnessType): string {

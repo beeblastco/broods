@@ -117,6 +117,12 @@ export interface AccountWorkspace {
   updatedAt: string;
 }
 
+export interface WorkspaceDownloadLink {
+  url: string;
+  path: string;
+  expiresInSeconds: number;
+}
+
 export interface WorkspaceFileEntry {
   path: string;
   name: string;
@@ -648,12 +654,13 @@ export class BroodsAccountClient {
       fetchObservabilityTrace,
       revealObservabilityTrace,
       TraceRevealRefusedError,
+      withoutSealedFields,
     } = await observabilityClient();
     const spans = await fetchObservabilityTrace(
       await this.openObservabilitySession(scope.project, scope.stage),
       traceId,
     );
-    if (!options.reveal) return traceSteps(spans);
+    if (!options.reveal) return traceSteps(spans.map(withoutSealedFields));
     // A lent or role credential cannot open a stage session, so it cannot reveal either.
     const session = await this.request<{ token: string }>(
       "POST",
@@ -1207,6 +1214,34 @@ export class BroodsAccountClient {
     return result?.url ?? null;
   }
 
+  /**
+   * A link to one file that anyone holding it can download until it expires
+   * (default a day, at most 30). Null when the workspace or file does not exist.
+   */
+  async createWorkspaceDownloadLink(
+    workspaceId: string,
+    path: string,
+    options: { expiresInSeconds?: number } = {},
+  ): Promise<WorkspaceDownloadLink | null> {
+    const result = await this.request<{
+      downloadPath: string;
+      path: string;
+      expiresInSeconds: number;
+    }>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/download-links`,
+      { path: path, ...options },
+    );
+
+    return result
+      ? {
+          url: `${this.baseUrl}${result.downloadPath}`,
+          path: result.path,
+          expiresInSeconds: result.expiresInSeconds,
+        }
+      : null;
+  }
+
   async uploadWorkspaceFile(
     workspaceId: string,
     input: { path: string; contentBase64: string; contentType?: string },
@@ -1238,7 +1273,7 @@ export class BroodsAccountClient {
         "PATCH",
         filesPath,
         404,
-        "Workspace not found",
+        "Workspace or path not found",
       );
 
     return result.renamed;

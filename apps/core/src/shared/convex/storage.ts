@@ -111,6 +111,7 @@ interface ConvexCronDoc {
   agentId: string;
   events: ModelMessage[];
   conversationKey?: string;
+  context?: CronRecord["context"];
   model?: CronRecord["model"];
   tools?: CronRecord["tools"];
   scheduleExpression: string;
@@ -135,6 +136,7 @@ function cronFromConvex(doc: ConvexCronDoc | null): CronRecord | null {
     agentId: doc.agentId,
     events: doc.events,
     ...(doc.conversationKey ? { conversationKey: doc.conversationKey } : {}),
+    ...(doc.context ? { context: doc.context } : {}),
     ...(doc.model ? { model: doc.model } : {}),
     ...(doc.tools ? { tools: doc.tools } : {}),
     scheduleExpression: doc.scheduleExpression,
@@ -338,7 +340,11 @@ const directLookups: NonNullable<Storage["directLookups"]> = {
     if (!account) return null;
     const agent = await agentFromConvex(result.agent);
 
-    return { account: account, agent: agent };
+    return {
+      account: account,
+      agent: agent,
+      agentDeployment: result.agentDeployment,
+    };
   },
   deploymentAndAgent: async function (apiKeyHash, agentId) {
     const result = await adminQuery(

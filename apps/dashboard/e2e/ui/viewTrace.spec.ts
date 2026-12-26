@@ -3,16 +3,23 @@ import type {
   ObservabilityLogEntry,
   ObservabilitySpanRow,
 } from "../../../../packages/broods/src/observability-contracts";
-import { answerObservabilitySocket, NOW_MS } from "../lib/observabilitySocket";
+import {
+  answerObservabilitySocket,
+  NOW_MS,
+  TRACE_NOT_FOUND,
+} from "../lib/observabilitySocket";
 
 // Tracing's first page holds 50: the target is its last row.
 const TASKS = 60;
 const TARGET_TASK = 50;
+const OLD_TASK = 200;
+const LIVE_TASK = 300;
 
 test.beforeEach(async ({ page }) => {
   await answerObservabilitySocket(page, {
     logs: logEntries(),
     traces: spanRows(),
+    byId: [spanRow(OLD_TASK, NOW_MS - 3 * 86_400_000)],
   });
 });
 
@@ -59,6 +66,101 @@ test("a Tracing link opens its search, range and task, and ignores a bad param",
   await page.locator(`#task-${traceId(7)}`).click();
   await expect(page).toHaveURL(new RegExp(`trace=${traceId(7)}`));
 });
+
+test("a link to a run older than the default hour opens that run", async ({
+  page,
+}) => {
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(OLD_TASK)}`);
+
+  await expect(page.locator(`#task-${traceId(OLD_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.getByText("is not available")).toHaveCount(0);
+});
+
+test("a link to a run still going opens it from the live rows", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: spanRows(),
+    live: [{ ...spanRow(LIVE_TASK, NOW_MS - 5_000), status: "running" }],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(LIVE_TASK)}`);
+
+  await expect(page.locator(`#task-${traceId(LIVE_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.getByText("is not available")).toHaveCount(0);
+});
+
+test("a link to a run whose root is not stored yet says so", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: spanRows(),
+    byId: [
+      { ...spanRow(LIVE_TASK, NOW_MS), name: "model.step", kind: "model.step" },
+    ],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(LIVE_TASK)}`);
+
+  await expect(
+    page.getByText("Its run is still going, or it stopped"),
+  ).toBeVisible();
+});
+
+test("a linked trace leaves the list loading its older runs", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: [spanRow(1, NOW_MS - 60_000)],
+    byId: [spanRow(2, NOW_MS - 120_000)],
+    older: [spanRow(3, NOW_MS - 180_000)],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(2)}`);
+
+  await expect(page.locator(`#task-${traceId(2)}`)).toBeVisible();
+  await expect(page.locator(`#task-${traceId(3)}`)).toBeVisible();
+});
+
+test("refreshing during a lookup by id asks for the trace again", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    byId: [spanRow(OLD_TASK, NOW_MS - 3 * 86_400_000)],
+    stallLookup: true,
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(OLD_TASK)}`);
+  // The list itself is loaded, so this wait is the lookup's.
+  await expect(page.locator('[data-history-state="loaded"]')).toBeVisible();
+  await expect(page.getByText("Loading traces")).toBeVisible();
+  await page.getByTitle("Refresh traces").click();
+
+  await expect(page.locator(`#task-${traceId(OLD_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
+
+for (const [listed, traces] of [
+  ["a full", spanRows()],
+  ["an empty", []],
+] as const) {
+  test(`a link to a trace the stage does not have says so once over ${listed} list`, async ({
+    page,
+  }) => {
+    await answerObservabilitySocket(page, { traces: [...traces] });
+    await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(999)}`);
+
+    await expect(page.getByText("is not available")).toBeVisible();
+    await expect(page.getByText(TRACE_NOT_FOUND)).toHaveCount(1);
+
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.getByText(TRACE_NOT_FOUND)).toHaveCount(0);
+  });
+}
 
 test("a log line the search hides drops its strip marker and panel", async ({
   page,
@@ -108,23 +210,24 @@ async function shiftedOutsidePanels(page: Page): Promise<string[]> {
   );
 }
 
-function spanRows(): ObservabilitySpanRow[] {
-  return Array.from({ length: TASKS }, (_, index) => {
-    const task = index + 1;
-    const start = NOW_MS - task * 60_000;
+function spanRow(task: number, start: number): ObservabilitySpanRow {
+  return {
+    traceId: traceId(task),
+    spanId: task.toString(16).padStart(16, "0"),
+    name: "agent.task",
+    kind: "task",
+    startTimeMs: start,
+    endTimeMs: start + 2_000,
+    durationMs: 2_000,
+    status: "ok",
+    attributes: { "task.input": `task ${task}` },
+  };
+}
 
-    return {
-      traceId: traceId(task),
-      spanId: task.toString(16).padStart(16, "0"),
-      name: "agent.task",
-      kind: "task",
-      startTimeMs: start,
-      endTimeMs: start + 2_000,
-      durationMs: 2_000,
-      status: "ok",
-      attributes: { "task.input": `task ${task}` },
-    };
-  });
+function spanRows(): ObservabilitySpanRow[] {
+  return Array.from({ length: TASKS }, (_, index) =>
+    spanRow(index + 1, NOW_MS - (index + 1) * 60_000),
+  );
 }
 
 function traceId(task: number): string {

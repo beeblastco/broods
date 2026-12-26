@@ -16,6 +16,7 @@ export const cronResponseValidator = v.object({
   agentId: v.id("agents"),
   events: v.array(v.any()),
   conversationKey: v.optional(v.string()),
+  context: v.optional(v.union(v.literal("new"), v.literal("inherited"))),
   tools: v.optional(
     v.object({
       activeTools: v.optional(v.array(v.string())),
@@ -48,6 +49,7 @@ export function toCronResponse(doc: Doc<"crons">): CronResponse {
     agentId: doc.agentId,
     events: doc.events,
     ...(doc.conversationKey ? { conversationKey: doc.conversationKey } : {}),
+    ...(doc.context ? { context: doc.context } : {}),
     ...(doc.model ? { model: doc.model } : {}),
     ...(doc.tools ? { tools: doc.tools } : {}),
     scheduleExpression: doc.scheduleExpression,

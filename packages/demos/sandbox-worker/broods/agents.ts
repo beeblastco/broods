@@ -9,7 +9,7 @@ export const workerSandbox = defineSandbox({
   timeout: 30,
   outputLimitBytes: 65536,
   envVars: {
-    SANDBOX_SMOKE_VAR: env("SANDBOX_SMOKE_VAR"),
+    SANDBOX_SMOKE_VAR: "sandbox-env-ok",
   },
 });
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { RepoPicker, type RepoChoice } from "@/app/components/RepoPicker";
 import { Section } from "@/app/components/Section";
 import { Button } from "@/app/components/ui/button";
@@ -136,14 +137,12 @@ function LinkedRepo({
       <dl className="grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm">
         <dt className="text-muted-foreground">Repository</dt>
         <dd>
-          <a
+          <ExternalLink
+            inline
             href={`${status.webUrl ?? "https://github.com"}/${repo.fullName}`}
-            target="_blank"
-            rel="noreferrer"
-            className="cursor-pointer underline-offset-2 hover:underline"
           >
             {repo.fullName}
-          </a>
+          </ExternalLink>
         </dd>
         <dt className="text-muted-foreground">Folder</dt>
         <dd className="font-mono text-mono">{repo.rootDirectory || "/"}</dd>
@@ -314,16 +313,11 @@ function LinkNotices({
       )}
       {repo.setupPullRequestUrl && (
         <p className="text-sm text-warning">
-          A branch is protected, so the deploy workflow waits in a{" "}
-          <a
-            href={repo.setupPullRequestUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="cursor-pointer underline"
-          >
+          The deploy workflow waits in a{" "}
+          <ExternalLink inline href={repo.setupPullRequestUrl}>
             pull request
-          </a>
-          . Merge it to deploy on push.
+          </ExternalLink>{" "}
+          because a branch is protected. Merge it to deploy on push.
         </p>
       )}
     </>
@@ -418,15 +412,10 @@ function StageBranches({
                     {branch === OFF ? (
                       "Not deployed"
                     ) : deploy ? (
-                      <a
-                        href={deploy.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="cursor-pointer hover:underline"
-                      >
+                      <ExternalLink inline href={deploy.url}>
                         <DeployWord deploy={deploy} /> {deploy.sha.slice(0, 7)}{" "}
                         · {formatDateTime(deploy.updatedAt)}
-                      </a>
+                      </ExternalLink>
                     ) : (
                       "No deploy yet"
                     )}

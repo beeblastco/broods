@@ -84,6 +84,7 @@ export interface Cron {
   agentId: string;
   events: ModelMessage[];
   conversationKey?: string;
+  context?: CreateCronInput["context"];
   model?: CreateCronInput["model"];
   tools?: CreateCronInput["tools"];
   scheduleExpression: string;

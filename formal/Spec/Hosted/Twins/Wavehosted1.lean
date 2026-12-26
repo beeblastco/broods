@@ -170,6 +170,7 @@ private def forwardAbortSignal (call : Json) : Prog Json := do
   let signal := Twin.callArg call 1
   if !truthy signal then return Twin.undefinedJson
   if truthy (field signal "$signal") then
+    Prog.drain (fun entered _ => if entered == "onAbort" then pure () else Prog.unsupported entered) 1
     let _ ← Prog.attempt "child.kill" [toJson "SIGUSR2"]
     return Twin.undefinedJson
   let _ ← Prog.effect "abortSignal.addEventListener"
@@ -1310,7 +1311,8 @@ private def cacheKeyFor (call : Json) : Prog Json := do
       pure (Json.arr #[orNull (field sandbox "image"), orNull (field sandbox "snapshot"),
         orNull (field sandbox "onCreate"), orNull (field sandbox "onResume"), env])
     else pure .null
-  let payload := Json.arr #[headers, orNull (field connection "oauth"), server]
+  let signIn ← Prog.effect "mcpSignInGeneration" [record]
+  let payload := Json.arr #[headers, orNull (field connection "oauth"), server, orNull signIn]
   let identity ← Prog.effect "cacheDigest" [toJson (Twin.jsonStringify 64 payload)]
   let agent := if field record "transport" == toJson "hosted" && !nil (field connection "agentId")
     then text (field connection "agentId") else ""

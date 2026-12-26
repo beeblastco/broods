@@ -4,7 +4,10 @@ import {
   channelPolicyIdentity,
   directPolicyIdentity,
 } from "./policy.ts";
-import type { HarnessAgentSkill } from "@ai-sdk/harness/agent";
+import type {
+  HarnessAgentResumeSessionState,
+  HarnessAgentSkill,
+} from "@ai-sdk/harness/agent";
 import {
   systemModelMessageSchema,
   type AssistantModelMessage,
@@ -19,7 +22,6 @@ import {
 } from "ai";
 import type { Attachment } from "chat";
 import type { ChannelActions } from "../shared/channels.ts";
-import { harnessEntryBatches } from "@broods/convex/model/harnessSessionEntries";
 import { getConvexSize, type Value } from "convex/values";
 import {
   escapedKeys,
@@ -27,7 +29,7 @@ import {
   holdsRefusedKey,
   restoredKeys,
 } from "../shared/convex/keys.ts";
-import { runtime, type HarnessSessionEntry } from "../shared/convex/runtime.ts";
+import { runtime } from "../shared/convex/runtime.ts";
 import {
   channelPartitionOf,
   type AgentConfig,
@@ -44,7 +46,13 @@ import {
   workspaceGuidanceEnabled,
   workspaceMemoryHarnessEnabled,
 } from "../shared/domain/workspace-config.ts";
-import { collectSecretValues, logDebug, logError } from "../shared/log.ts";
+import {
+  collectSecretValues,
+  logDebug,
+  logError,
+  logInfo,
+  logWarn,
+} from "../shared/log.ts";
 import { sealRunToken } from "../shared/run-token.ts";
 import {
   channelScopeKeyFromConversation,
@@ -61,6 +69,7 @@ import {
 import { rootEventId, type AsyncToolDelivery } from "./async-tool-result.ts";
 import {
   ingestInboundAttachments,
+  type InboundBytes,
   MEDIA_REFERENCE_SCHEME,
   rehydrateStoredMedia,
   sealConversationMedia,
@@ -109,6 +118,12 @@ import {
 } from "./skills.ts";
 import { bashTargetLines } from "./tools/filesystem-utils.ts";
 import { MEMORY_INDEX_PATH } from "./tools/memory.tool.ts";
+import {
+  type HarnessCheckpoint,
+  openHarnessCheckpoint,
+  sealHarnessCheckpoint,
+  type HarnessCheckpointScope,
+} from "./harness-checkpoint.ts";
 import { strictestSensitive, type SensitiveContent } from "./trace-content.ts";
 
 // Half of Convex's per-mutation caps (16 MiB of arguments, 16,000 written documents).
@@ -233,16 +248,12 @@ interface SubagentMetadata {
   description?: string;
 }
 
-// What Pi's session storage needs from a Broods session.
-export type HarnessEntryLog = Pick<
-  Session,
-  "appendHarnessSessionEntries" | "readHarnessSessionEntries"
->;
-
 export interface StoredHarnessSession {
   harnessType: "claude-code" | "codex" | "deepagents" | "opencode" | "pi";
   sessionId: string;
-  resumeState: unknown;
+  // What a harness-v2 adapter resumes from; a harness-v1 one has `resumeState`.
+  checkpoint?: HarnessCheckpoint;
+  resumeState?: HarnessAgentResumeSessionState | null;
   // The base key, before the adapter version is appended.
   reservationKey?: string;
 }
@@ -261,6 +272,8 @@ interface StoredEventBase {
   escapedKeys?: true;
   // Written while the conversation held a sensitive tool's content: later runs trace no content.
   sensitive?: SensitiveContent;
+  // On a conversation's first row: the scoped conversation whose rows up to here come before it.
+  historyFrom?: string;
 }
 
 interface MessageProducer {
@@ -309,6 +322,8 @@ export interface SessionOptions {
   ownerGeneration?: number;
   // False when admission already proved the conversation has no stored rows yet.
   hasHistory?: boolean;
+  // Scoped key of the conversation this new one starts as a copy of; only core may set it.
+  historyFrom?: string;
   channelActions?: ChannelActions;
   trigger?: RunTrigger;
   schedule?: RunSchedule;
@@ -321,9 +336,13 @@ export interface SessionOptions {
   /** From the live request's user token only; never stored, so a rebuilt run has none. */
   userCredential?: string | undefined;
   holdsSensitiveContent?: SensitiveContent | false;
+  /** The trace id this turn's message was logged and metered under before its run started. */
+  intakeTraceId?: string | undefined;
 }
 
 export interface IngestedChannelEvents {
+  /** Not metered yet: hand it to `recordInboundBytes`. */
+  inbound?: InboundBytes;
   events: ConversationIngressEvent[];
   // Adds this turn's byte-backed media for an agent with no workspace: never store it.
   turnEvents: ConversationIngressEvent[];
@@ -341,6 +360,9 @@ export class Session {
   readonly stageSlug: string | undefined;
   readonly ownerGeneration: number | undefined;
   readonly channelActions: ChannelActions | undefined;
+  historyFrom: string | undefined;
+  // One run per trace id: the first run clears it, so a later pass mints its own.
+  intakeTraceId: string | undefined;
   readonly trigger: RunTrigger | undefined;
   readonly schedule: RunSchedule | undefined;
   readonly principal: Principal | undefined;
@@ -363,8 +385,6 @@ export class Session {
   // Staged final assistant messages must persist before a turn may settle completed.
   private requiredPendingStoredEvents = false;
   private knownEmptyHistory: boolean;
-  // Pi's entries for the next checkpoint save, which carries them.
-  private pendingHarnessEntries: HarnessSessionEntry[] = [];
   // This turn's `async_status` reads: tool call id to the async tool result it
   // returned. A read stores nothing; the saved row of its tool result does.
   private readonly toolResultReads = new Map<string, string>();
@@ -392,6 +412,8 @@ export class Session {
     this.stageSlug = options.stageSlug;
     this.ownerGeneration = options.ownerGeneration;
     this.knownEmptyHistory = options.hasHistory === false;
+    this.historyFrom = options.historyFrom;
+    this.intakeTraceId = options.intakeTraceId;
     this.channelActions = options.channelActions;
     this.trigger = options.trigger;
     this.schedule = options.schedule;
@@ -764,74 +786,75 @@ export class Session {
   }
 
   async loadHarnessSession(): Promise<StoredHarnessSession | null> {
-    return runtime.query("getHarnessSession", {
+    const row = await runtime.query("getHarnessSession", {
       conversationKey: this.conversationKey,
     });
-  }
-
-  appendHarnessSessionEntries(entries: HarnessSessionEntry[]): void {
-    this.pendingHarnessEntries.push(...entries);
-  }
-
-  // The leaf's model context only: entries before its compaction or after it are not read.
-  async readHarnessSessionEntries(
-    sessionId: string,
-    leafEntryId: string,
-  ): Promise<HarnessSessionEntry[]> {
-    const entries: HarnessSessionEntry[] = [];
-    let afterSequence: number | undefined;
-    for (;;) {
-      const page = await runtime.query("readHarnessSessionEntries", {
+    if (!row?.checkpointId) return row;
+    const { checkpointId, ...stored } = row;
+    const sealed = await runtime.action("loadHarnessCheckpoint", {
+      checkpointId: checkpointId,
+    });
+    const checkpoint = sealed
+      ? await openHarnessCheckpoint(
+          this.checkpointScope(),
+          new Uint8Array(sealed),
+        )
+      : null;
+    if (!checkpoint) {
+      logWarn("Harness checkpoint does not open; starting a fresh session", {
         conversationKey: this.conversationKey,
-        sessionId: sessionId,
-        leafEntryId: leafEntryId,
-        ...(afterSequence === undefined
-          ? {}
-          : { afterSequence: afterSequence }),
+        sessionId: row.sessionId,
       });
-      entries.push(...page.entries);
-      if (page.nextSequence === null) {
-        return entries;
-      }
-      afterSequence = page.nextSequence;
+
+      return stored;
     }
+
+    return { ...stored, checkpoint: checkpoint };
   }
 
-  // Entries past one transaction's budget are staged first; the last mutation commits.
   async saveHarnessSession(state: StoredHarnessSession): Promise<void> {
-    const batches = harnessEntryBatches(this.pendingHarnessEntries);
-    this.pendingHarnessEntries = [];
     if (!this.persist) return;
     if (this.ownerGeneration === undefined) {
       throw new Error("Harness checkpoint needs a conversation owner");
     }
-    const serialized = JSON.stringify(state.resumeState);
-    if (serialized === undefined) {
+    const { checkpoint, resumeState, ...bound } = state;
+    if (!checkpoint && JSON.stringify(resumeState) === undefined) {
       throw new Error("Harness resume state must be JSON serializable");
     }
-    const owner = {
+    const save = {
+      ...bound,
       conversationKey: this.conversationKey,
       ownerEventId: this.eventId,
       ownerGeneration: this.ownerGeneration,
     };
+    const packed = checkpoint
+      ? await sealHarnessCheckpoint(this.checkpointScope(), checkpoint)
+      : undefined;
     const startedAt = performance.now();
-    let afterSequence: number | undefined;
-    for (const entries of batches.slice(0, -1)) {
-      afterSequence = await runtime.mutate("appendHarnessSessionEntries", {
-        ...owner,
-        sessionId: state.sessionId,
-        entries: entries,
-        ...(afterSequence === undefined
-          ? {}
-          : { afterSequence: afterSequence }),
+    if (packed?.sealed) {
+      logInfo("Harness checkpoint sealed", {
+        bytes: packed.sealed.byteLength,
+        rawBytes: packed.rawBytes,
+        conversationKey: this.conversationKey,
+        eventId: this.eventId,
+        harnessType: bound.harnessType,
+      });
+      await runtime.action("saveHarnessCheckpoint", {
+        ...save,
+        sealed: packed.sealed.buffer,
+      });
+    } else {
+      if (packed) {
+        logWarn("Harness checkpoint is too big; the next turn starts fresh", {
+          rawBytes: packed.rawBytes,
+          conversationKey: this.conversationKey,
+        });
+      }
+      await runtime.mutate("saveHarnessSession", {
+        ...save,
+        resumeState: resumeState ?? null,
       });
     }
-    await runtime.mutate("saveHarnessSession", {
-      ...owner,
-      ...state,
-      entries: batches.at(-1)!,
-      ...(afterSequence === undefined ? {} : { afterSequence: afterSequence }),
-    });
     this.confirmOwner(startedAt);
   }
 
@@ -839,7 +862,9 @@ export class Session {
     instructions: string,
   ): Promise<CompactionResult | null> {
     await this.flushPendingStoredEvents();
-    const entries = await this.loadConversationEntries();
+    const entries = await this.withInheritedEntries(
+      await this.loadConversationEntries(),
+    );
     const summary = await this.summarizeEntries(entries, instructions);
     if (!summary) {
       return null;
@@ -859,7 +884,9 @@ export class Session {
     abortSignal?: AbortSignal;
   }): Promise<(CompactionResult & { committed: boolean }) | null> {
     if (options.abortSignal?.aborted) return null;
-    const entries = await this.loadConversationEntries();
+    const entries = await this.withInheritedEntries(
+      await this.loadConversationEntries(),
+    );
     if (options.abortSignal?.aborted) return null;
     if (entries.at(-1)?.createdAt !== options.expectedLastCursor) return null;
     if (
@@ -929,6 +956,9 @@ export class Session {
       if (!row) continue;
       appended.push(row);
       if (message.role === "user") turnContent.set(row.cursor, message.content);
+    }
+    if (this.historyFrom && this.knownEmptyHistory && appended[0]) {
+      appended[0].event.historyFrom = this.historyFrom;
     }
     // A fenced turn writes its rows with the first step boundary: one mutation fewer.
     const unwritten = [...this.pendingStoredEvents, ...appended];
@@ -1316,6 +1346,13 @@ export class Session {
     return Boolean(this.resolvedWorkspaces()[0]?.sandbox);
   }
 
+  private checkpointScope(): HarnessCheckpointScope {
+    return {
+      accountId: this.accountId ?? "",
+      conversationKey: this.conversationKey,
+    };
+  }
+
   // An AI SDK harness brings its own workspace guidance and takes over these tools.
   private enableDefaultHarness(): boolean {
     if (this.agentConfig.harness !== undefined) {
@@ -1378,6 +1415,7 @@ export class Session {
 
   private async loadConversationEntries(
     options: {
+      conversationKey?: string;
       afterCreatedAt?: string | null;
       beforeCreatedAt?: string;
       role?: "system";
@@ -1385,6 +1423,7 @@ export class Session {
     } = {},
   ): Promise<StoredConversationEntry[]> {
     if (!this.persist) return [];
+    const conversationKey = options.conversationKey ?? this.conversationKey;
     const afterCursor = options.afterCreatedAt ?? undefined;
     // A full read pages back and stops at the latest compaction summary: none reads past it.
     const backward = afterCursor === undefined;
@@ -1395,13 +1434,13 @@ export class Session {
         "listConversationEvents",
         backward
           ? {
-              conversationKey: this.conversationKey,
+              conversationKey: conversationKey,
               beforeCursor: cursor,
               fromSystemPrefix: COMPACTION_MARKER,
               role: options.role,
               stopAtRole: options.stopAtRole,
             }
-          : { conversationKey: this.conversationKey, afterCursor: cursor },
+          : { conversationKey: conversationKey, afterCursor: cursor },
       );
       pages.push(
         result.page.map((row) => ({
@@ -1417,6 +1456,21 @@ export class Session {
       }
       cursor = result.continueCursor;
     }
+  }
+
+  // Read, not stored: clearing the source clears it here too, until this run compacts.
+  private async withInheritedEntries(
+    entries: StoredConversationEntry[],
+  ): Promise<StoredConversationEntry[]> {
+    const first = entries[0];
+    if (!first?.event.historyFrom) return entries;
+    this.historyFrom = first.event.historyFrom;
+    const inherited = await this.loadConversationEntries({
+      conversationKey: first.event.historyFrom,
+      beforeCreatedAt: first.createdAt,
+    });
+
+    return [...inherited, ...entries];
   }
 
   // A harness keeps its own context, so its prompt needs only the rows since its newest reply.
@@ -1595,15 +1649,17 @@ export class Session {
       this.agentConfig.harness === undefined &&
       this.delivery?.kind !== "channel";
     this.knownEmptyHistory = false;
-    const entries = withUnwrittenRows(
-      await timePhase(phases, "historyMs", () =>
-        skipHistoryRead
-          ? Promise.resolve([])
-          : this.agentConfig.harness === undefined
-            ? this.loadConversationEntries()
-            : this.loadHarnessTurnEntries(appended),
+    const entries = await timePhase(phases, "historyMs", async () =>
+      this.withInheritedEntries(
+        withUnwrittenRows(
+          skipHistoryRead
+            ? []
+            : this.agentConfig.harness === undefined
+              ? await this.loadConversationEntries()
+              : await this.loadHarnessTurnEntries(appended),
+          appended,
+        ),
       ),
-      appended,
     );
     phases.historyRows = entries.length;
     const turnEntries = entries.map((entry): StoredConversationEntry => {
@@ -1856,6 +1912,7 @@ export async function ingestChannelAttachments(
   });
 
   return {
+    ...(parts.inbound ? { inbound: parts.inbound } : {}),
     events:
       parts.stored.length > 0
         ? appendToLatestUserEvent(events, parts.stored)
@@ -1979,12 +2036,10 @@ function findLatestCompactionSummaryIndex(
 
 function formatMemoryHarnessSystemPrompt(originSessionId: string): string {
   return `<memory>
-You have a persistent memory: markdown files in the workspace's memory/ folder, indexed by ${MEMORY_INDEX_PATH} (one line per memory, loaded into your context every turn).
-- Each memory is one file holding one fact, with YAML frontmatter: name, description, and metadata (node_type, type, originSessionId). originSessionId is the conversation scope the fact was learned in; this conversation's scope is "${originSessionId}".
-- Save new facts with memory_save; it names the file after the title, stamps the metadata, and updates the index. Check the index first so you update an existing entry instead of duplicating it.
-- Correct a memory by saving it again under the same title; delete one that no longer holds with memory_delete. The whole index loads every turn, so keep it short; your own saves and deletes show in it later.
-- The index only holds one-line summaries — read the linked file with the read tool before relying on it. A memory whose originSessionId is another conversation may reflect that conversation's context, not this one's, and your current instructions always outrank anything in memory.
-- Do not save what the current conversation already carries or what your instructions state; save what you would otherwise forget: who people are, their preferences, feedback on how to behave, ongoing work, and useful references.
+You have a persistent memory: one markdown file per fact in the workspace's memory/ folder, indexed by ${MEMORY_INDEX_PATH}. The index loads into your context every turn, so keep it short.
+- Save what you would otherwise forget: who people are, their preferences, feedback on how to behave, ongoing work, and useful references. Skip passing details, and anything your instructions already state.
+- memory_save adds a fact, or updates it when the title is already in the index. memory_delete removes one that no longer holds. The index in your context shows your changes later, not at once.
+- The index holds only summaries, so read the linked file before relying on it. The file's originSessionId is the channel or conversation the fact came from; this conversation's scope is "${originSessionId}". A fact from another scope may not apply here, and your instructions outrank anything in memory.
 </memory>`;
 }
 
@@ -2039,10 +2094,8 @@ function formatMemorySystemPrompt(memoryFiles: MemoryFile[]): string {
 
 function formatSchedulerSystemPrompt(): string {
   return `<scheduler>
-The current time is in <environment> at the end of the conversation. Work every schedule expression out from that instant — never guess today's date — and pass the timezone the person is speaking in so their own wall clock is what fires.
-
-- A task is scheduled only once the tool has returned. Tell the person what the tool returned, not what you meant to do.
-- list_schedules is what is actually pending; this conversation is not.
+The current time is in <environment> at the end of the conversation. Work every schedule out from it, and pass the person's timezone so the task fires on their clock.
+A task is scheduled only once the tool has returned, so tell the person what it returned. For what is pending, trust list_schedules over this conversation.
 </scheduler>`;
 }
 
@@ -2052,41 +2105,25 @@ function formatSkillsSystemPrompt(skills: SkillMetadata[]): string {
     .join("\n");
 
   return `<skills>
-Select appropriate skills to assist with the user's request. A skill must be loaded with the load_skill tool before using its detailed instructions.
+When a task matches a skill below, load it with load_skill before you start: the line here is only its summary. Request its resource files only when the loaded skill points to them.
 
-Available skills:
 ${skillList}
-
-Workflow:
-1. Check whether the user's task matches any skill description.
-2. Use load_skill with the exact skill path before applying that skill.
-3. Request resource paths only when the loaded SKILL.md references them and they are needed.
 </skills>`;
 }
 
 function formatSubagentSystemPrompt(subagents: SubagentMetadata[]): string {
-  const hasPredefinedSubagents = subagents.length > 0;
-  const predefined = hasPredefinedSubagents
-    ? subagents
-        .map((agent) => {
-          const description =
-            agent.description?.trim() || "No description provided.";
+  const predefined = subagents
+    .map((agent) => {
+      const description =
+        agent.description?.trim() || "No description provided.";
 
-          return `- ${agent.agentId} (${agent.name}): ${description}`;
-        })
-        .join("\n")
-    : "- No predefined subagents are configured. Omit agentId to run a virtual one-shot subagent.";
+      return `- ${agent.agentId} (${agent.name}): ${description}`;
+    })
+    .join("\n");
 
   return `<subagent>
-Use run_subagent to dispatch independent work that can continue while you keep working. The tool returns task ids immediately; results are injected into this conversation when the child work finishes.
-
-Available predefined subagents:
-${predefined}
-
-Tool guidance:
-1. Use the exact agentId from the predefined list when a listed subagent is suitable for the task.
-2. Omit agentId only when no predefined subagent is suitable or the user explicitly asks for a virtual one-shot subagent.
-3. A virtual one-shot subagent runs with this agent's tools and configuration.
+Predefined subagents for run_subagent, by agentId:
+${predefined || "- none, so omit agentId"}
 </subagent>`;
 }
 
@@ -2095,50 +2132,29 @@ function formatWorkspaceHarnessSystemPrompt(
   memoryToolEnabled = false,
 ): string {
   const hasWritable = workspaces.some((ws) => ws.sandbox != null);
-  const hasReadOnly = workspaces.some((ws) => ws.sandbox == null);
-
   const workspaceList = workspaces
     .map((workspace, index) => {
       const readOnlyTag =
         workspace.sandbox == null ? " [read-only: read, glob]" : "";
 
-      return `- ${workspace.name}${index === 0 ? " (default)" : ""}${readOnlyTag}: ${workspace.namespace}${workspace.description ? ` - ${workspace.description}` : ""}`;
+      return `- ${workspace.name}${index === 0 ? " (default)" : ""}${readOnlyTag}${workspace.description ? `: ${workspace.description}` : ""}`;
     })
     .join("\n");
 
-  const toolsLine =
-    hasWritable && hasReadOnly
-      ? "Use the file tools (read, glob) on all workspaces; write, edit, grep, and bash are available only on writable workspaces."
-      : hasWritable
-        ? "Use the file tools (read, write, edit, glob, grep) and bash to work with the mounted filesystem; bash starts in the current workspace directory."
-        : "Use the file tools (read, glob) to read the mounted filesystem. These workspaces are read-only, attempt to modify will get error.";
-
-  const memoryIndexEnabled = workspaces.some((workspace) =>
-    workspaceMemoryHarnessEnabled(workspace.config),
-  );
-  const memoryGuidance = memoryToolEnabled
-    ? `3. Durable memory is managed through the memory_save tool and the ${MEMORY_INDEX_PATH} index — see <memory>.`
-    : memoryIndexEnabled
-      ? `3. Keep durable project facts, decisions, conventions, and context that should survive long-running work as markdown files under memory/, indexed in ${MEMORY_INDEX_PATH}.`
-      : "3. Structured memory is disabled for this agent — do not create memory files unless explicitly asked.";
-  const guidance = hasWritable
-    ? `1. Use read/write/edit to inspect and change files, glob/grep to find files and content, and bash to run commands and programs (python3, node, and the usual tools are on PATH).
-2. When more than one workspace is configured, pass the workspace field to select one; omitted means the default workspace.
-${memoryGuidance}
-4. Use TASKS.md or focused task markdown files for plans and progress tracking when that helps the work stay aligned.
-5. Treat memory and task files as normal workspace files: read them before relying on them, update them when useful, and keep them concise.`
-    : `1. Use read to inspect files and glob to find files by pattern.
-2. When more than one workspace is configured, pass the workspace field to select one; omitted means the default workspace.`;
-
-  return `<workspace>
-A persistent workspace is attached. ${toolsLine}
-
-Configured workspaces:
-${workspaceList}
-
-Guidance:
-${guidance}
-</workspace>`;
+  return [
+    "<workspace>",
+    "Files in these workspaces are still there in later turns:",
+    workspaceList,
+    ...(hasWritable
+      ? [
+          "For long work, keep the plan and progress in a task file such as TASKS.md. Other runs may share this folder: read a task file before you change it, and use a separate file for separate work.",
+        ]
+      : []),
+    ...(hasWritable && !memoryToolEnabled
+      ? ["Do not create memory files unless asked."]
+      : []),
+    "</workspace>",
+  ].join("\n");
 }
 
 // Reasoning stays: OpenAI Responses rejects an item id whose reasoning item is missing.

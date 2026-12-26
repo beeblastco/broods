@@ -820,7 +820,7 @@ private def budgetLive (c : Json) (body : List Json → Nat → Nat → Json) : 
   let self := Twin.self c
   return body (items stamps) (nat (Twin.field self "limit")) (nat (Twin.field self "windowMs"))
 
-private def postAttempts (target body token : Json) : Nat → Nat → Option Nat → Prog Json
+private def postAttempts (target body botToken token : Json) : Nat → Nat → Option Nat → Prog Json
   | 0, _, _ => pure Twin.undefinedJson
   | remaining + 1, attempt, retry => do
     if attempt > 1 then
@@ -839,17 +839,17 @@ private def postAttempts (target body token : Json) : Nat → Nat → Option Nat
     | .pending => Prog.unsupported "unfinished forward"
     | .threw _ _ =>
       if last then
-        let _ ← Prog.effect "tokenHint" [token]
-      postAttempts target body token remaining (attempt + 1) none
+        let _ ← Prog.effect "tokenHint" [botToken]
+      postAttempts target body botToken token remaining (attempt + 1) none
     | .ok response =>
       let status := statusOf response
       if 200 ≤ status && status < 300 then return Twin.undefinedJson
       let retryable := status ≥ 500 || status == 408 || status == 429
       if last || !retryable then
-        let _ ← Prog.effect "tokenHint" [token]
+        let _ ← Prog.effect "tokenHint" [botToken]
         return Twin.undefinedJson
       let next := (headerOf response "retry-after").bind retryMillis?
-      postAttempts target body token remaining (attempt + 1) next
+      postAttempts target body botToken token remaining (attempt + 1) next
 
 private def fetchChannel (c : Json) : Prog Json := do
   Spec.Channels.Wavechannels8a.threadInFlightStarted (Twin.self c) (a c 0)
@@ -1142,8 +1142,9 @@ private def fourthTwins : List Twin := [
       | [] => .null),
   Twin.traced (forwarder "identify-budget" "IdentifyBudget.remaining") (fun c =>
     budgetLive c fun stamps limit _ => toJson (limit - stamps.length)),
-  Twin.traced (forwarder "forward" "post") (fun c =>
-    postAttempts (a c 0) (a c 1) (a c 2) 3 1 none),
+  Twin.traced (forwarder "forward" "post") (fun c => do
+    let token ← Prog.effect "discordForwarderToken" [a c 2]
+    postAttempts (a c 0) (a c 1) (a c 2) token 3 1 none),
   Twin.traced (forwarder "threads" "ThreadDirectory.fetchChannel") fetchChannel,
   Twin.traced (forwarder "supervisor" "warnOnSharedToken") (fun c => do
     if (items (a c 1)).length < 2 then return Twin.undefinedJson
@@ -1384,13 +1385,14 @@ private def ingest (c : Json) : Prog Json := do
     ("storeAttachment", [att, toJson index, context]))
   let read ← outcomes.mapM outcomeValue
   let received := read.foldl (fun sum item => sum + nat (get item "receivedBytes")) 0
-  if live (get context "accountId") && received > 0 then
-    let _ ← Prog.effect "recordUsage" [get context "accountId",
-      Json.mkObj [("ingressGb", ingressGb received)],
-      if get context "agentId" == Twin.undefinedJson then Twin.undefinedJson
-      else Json.mkObj ([("agentId", get context "agentId")] ++
-        (if live (get context "workspace")
-          then [("workspaceId", get (get context "workspace") "workspaceId")] else []))]
+  let inbound : List (String × Json) :=
+    if live (get context "accountId") && received > 0 then
+      [("inbound", obj [("accountId", get context "accountId"),
+        ("agentId", get context "agentId"),
+        ("workspaceId", if live (get context "workspace")
+          then get (get context "workspace") "workspaceId" else Twin.undefinedJson),
+        ("bytes", toJson received)])]
+    else []
   let provider := get (get (get context "agentConfig") "model") "provider"
   let mut ingested : List (Json × Json) := []
   for item in read do
@@ -1412,7 +1414,18 @@ private def ingest (c : Json) : Prog Json := do
     let added := Json.mkObj [("type", .str "text"), ("text", note)]
     stored := stored ++ [added]
     turn := turn ++ [added]
-  return Json.mkObj [("stored", jarr stored), ("turn", jarr turn)]
+  return Json.mkObj (inbound ++ [("stored", jarr stored), ("turn", jarr turn)])
+
+/-- `recordInboundBytes`: only a message that starts a run links its bytes to the trace in scope. -/
+private def recordInbound (c : Json) : Prog Json := do
+  let inbound := a c 0
+  if !live inbound then return Twin.undefinedJson
+  let source := if get inbound "agentId" == Twin.undefinedJson then Twin.undefinedJson
+    else obj [("agentId", get inbound "agentId"), ("workspaceId", get inbound "workspaceId")]
+  let _ ← Prog.effect "recordUsage" ([get inbound "accountId",
+    Json.mkObj [("ingressGb", ingressGb (nat (get inbound "bytes")))], source,
+    if a c 1 == .bool true then Twin.undefinedJson else jarr []])
+  return Twin.undefinedJson
 
 private def maxImageBytes : Nat := 6 * 1024 * 1024
 
@@ -1723,6 +1736,7 @@ private def fifthTwins : List Twin := [
   Twin.traced (media "readAttachmentBytes") attachmentBytes,
   Twin.traced (core "discord-channel" "discordUploads") discordUploadsValue,
   Twin.traced (media "ingestInboundAttachments") ingest,
+  Twin.traced (media "recordInboundBytes") recordInbound,
   Twin.traced (media "readSealedMedia") readSealed,
   Twin.traced (media "chargeReplay") chargeReplay,
   Twin.traced (media "resolveMediaReference") resolveReference,

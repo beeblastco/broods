@@ -198,6 +198,14 @@ export function updateScheduleTool(context: ScheduleContext): ToolSet {
         if (!existing || existing.agentId !== context.agentId) {
           return toolError(`No scheduled task ${cronId} belongs to this agent`);
         }
+        if (
+          input.instructions !== undefined &&
+          existing.context === "inherited"
+        ) {
+          return toolError(
+            `Scheduled task ${cronId} runs outside this conversation, so only an account owner can rewrite its instructions.`,
+          );
+        }
         // New instructions would put model-chosen text in a conversation this turn is not in.
         if (
           input.instructions !== undefined &&
@@ -231,7 +239,9 @@ function toScheduleSummary(cron: CronRecord): ScheduleSummary {
     schedule: cron.scheduleExpression,
     status: cron.status,
     ...(cron.timezone ? { timezone: cron.timezone } : {}),
-    ...(cron.conversationKey ? { conversationKey: cron.conversationKey } : {}),
+    ...(cron.conversationKey && cron.context !== "inherited"
+      ? { conversationKey: cron.conversationKey }
+      : {}),
     ...(cron.lastStatus ? { lastStatus: cron.lastStatus } : {}),
     ...(cron.lastInvokedAt ? { lastInvokedAt: cron.lastInvokedAt } : {}),
   };

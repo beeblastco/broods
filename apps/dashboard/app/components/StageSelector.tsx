@@ -275,6 +275,7 @@ export function StageSelector(): React.JSX.Element | null {
                 <div className="grid gap-2">
                   <button
                     type="button"
+                    aria-pressed={createMode === "empty"}
                     onClick={() => setCreateMode("empty")}
                     className={cn(
                       "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors",
@@ -294,6 +295,7 @@ export function StageSelector(): React.JSX.Element | null {
 
                   <button
                     type="button"
+                    aria-pressed={createMode === "duplicate"}
                     onClick={() => setCreateMode("duplicate")}
                     className={cn(
                       "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors",
@@ -328,7 +330,7 @@ export function StageSelector(): React.JSX.Element | null {
                       setDuplicateFromId((val || null) as Id<"stages"> | null)
                     }
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger id="dup-source" className="w-full">
                       <SelectValue placeholder="Select stage…" />
                     </SelectTrigger>
                     <SelectContent>

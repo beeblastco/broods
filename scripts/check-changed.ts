@@ -11,7 +11,7 @@ const RESIDUE = /^(?:plans|scratch)\/|\.(?:bak|orig|rej)$/;
 // Root folders that are not workspaces but have their own type check script.
 const ROOT_CHECKS: Record<string, string> = {
   "bench/": "bench:types",
-  "oxlint-plugin-broods/": "lint:plugin:types",
+  "oxlint-rules/": "lint:plugin:types",
   "scripts/": "scripts:check",
   "verification/": "verification:types",
 };

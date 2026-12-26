@@ -18,7 +18,7 @@ import {
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { AlertTriangle, BookOpen, Send, X } from "lucide-react";
+import { BookOpen, Send, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useId, useState } from "react";
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -214,7 +214,7 @@ export function SkillFilesTab({
 
       {files !== undefined && !hasSkillMd && (
         <div className="flex shrink-0 items-center gap-2 border-b border-warning/20 bg-warning/5 px-3 py-1.5">
-          <AlertTriangle className="size-3 shrink-0 text-warning" />
+          <TriangleAlert className="size-3 shrink-0 text-warning" />
           <span className="flex-1 text-sm text-warning">
             SKILL.md required at the root
           </span>
@@ -231,7 +231,7 @@ export function SkillFilesTab({
 
       {unsupportedFiles.length > 0 && (
         <div className="flex shrink-0 items-center gap-2 border-b border-destructive/20 bg-destructive/5 px-3 py-1.5">
-          <AlertTriangle className="size-3 shrink-0 text-destructive" />
+          <TriangleAlert className="size-3 shrink-0 text-destructive" />
           <span className="text-sm text-destructive">
             {unsupportedFiles.length} unsupported file type
             {unsupportedFiles.length > 1 ? "s" : ""}. Skill bundles are

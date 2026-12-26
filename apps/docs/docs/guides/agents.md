@@ -11,7 +11,7 @@ export const assistant = defineAgent({
   provider: { anthropic: { apiKey: env("ANTHROPIC_API_KEY") } },
   model: {
     provider: "anthropic",
-    modelId: "claude-sonnet-5",
+    modelId: "claude-sonnet-5-6",
     reasoning: "medium",
   },
   agent: { system: "You are a concise assistant.", maxTurn: 20 },
@@ -43,7 +43,7 @@ The full field list is in [Configuration](../reference/configuration.md).
 | Hugging Face         | `huggingface` | OpenAI-compatible | `custom`     |
 | LLM Gateway          | `llmgateway`  | ChatGPT plan      | `chatgpt`    |
 
-Each provider needs an `apiKey`, except `chatgpt`, which runs on your ChatGPT plan through a [connection](connections.md) (below). Other settings pass straight to that provider's AI SDK factory, so the provider's own docs are the reference. Any setting whose name ends in `url`, like `baseURL` or OpenRouter's `baseUrl`, must be a public https URL. `bedrock` also takes `region`, `accessKeyId` and `secretAccessKey`. `vertex` takes `project` and `location` and uses [express mode](https://cloud.google.com/vertex-ai/generative-ai/docs/start/express-mode), since an API key is required. Service-account credentials do not work. `ollama` goes to Ollama Cloud unless `baseURL` points at a public Ollama host.
+Each provider needs an `apiKey`, except `chatgpt`, which runs on your ChatGPT plan through a [connection](connections.md) (below). Other settings pass straight to that provider's AI SDK factory, so the provider's own docs are the reference. Any setting whose name ends in `url`, like `baseURL` or OpenRouter's `baseUrl`, must be a public https URL. `bedrock` also takes `region`, `accessKeyId` and `secretAccessKey`. `vertex` takes `project` and `location` and uses [express mode](https://docs.cloud.google.com/gemini/platform/models/start/express-mode), since an API key is required. Service-account credentials do not work. `ollama` goes to Ollama Cloud unless `baseURL` points at a public Ollama host.
 
 For a self-hosted or third-party OpenAI-compatible endpoint, use `custom`:
 
@@ -185,14 +185,19 @@ export const codingAgent = defineAgent({
 - Broods MCP servers and account skills still reach the harness. Filter tools with `activeTools` or `inactiveTools` on `defineHarness`.
 - The harness's own "ask the user" tool is off. The agent asks through [`ask_questions`](tools.md#asking-the-user).
 - Steering sent before a turn starts is folded into its prompt. Claude Code, Codex, OpenCode and Pi take steering sent during a turn at its next step. Deep Agents reads it when the next turn starts.
-- Images reach the harness as images, so send them only to a model that reads images. Any other attachment arrives as a note pointing at its copy in the workspace.
+- Images reach the harness as images, so send them only to a model that reads images. Claude Code, Codex and Pi get a picture over about 770 KB scaled down to at most 2000 pixels a side. Any other attachment arrives as a note pointing at its copy in the workspace.
 - `model.reasoning` reaches every harness, and a change applies from the next turn. Pi takes it as its thinking level; `provider-default` or unset is Pi's `medium`, also on a session that saved another level. Codex takes it as effort, with `minimal` as `low`, and needs a reasoning model; `none` leaves Codex at its default. Claude Code and Deep Agents take it as effort, with `minimal` and `none` as `low` and `xhigh` as `high`, because current Claude models refuse thinking off and older ones refuse `xhigh`. Claude models without effort (3.x, Sonnet and Haiku 4.5, Opus 4.1, 4.0) get none. OpenCode takes it as the nearest variant for the model and provider route, preferring the higher level on a tie. Direct Anthropic and gateway routes can expose different variants, as can direct OpenAI and gateway routes. `none` sends `none` where the model has it and no variant elsewhere; `provider-default` or unset sends no variant. Whenever a harness runs a level other than the one you set, the run logs a `harness.reasoning_changed` warning (in `broods logs` and the dashboard) naming both levels.
 - `model.providerOptions` and `subagent.model.providerOptions` are refused with `config.harness`, in the config and as a per-run override: no harness reads them. Set `model.reasoning` instead.
+- On Claude Code, Codex and Pi, a new message sent while a tool call waits for approval refuses that call, and the agent carries on with the message.
+- Codex keeps the tools a conversation started with. After you add, change or remove a tool, clear the conversation to use the new set.
+- Pi never summarizes older messages. Clear a very long Pi conversation before it outgrows the model's context, or its turns start to fail.
 - Policies and structured output are not supported yet.
 
 Each harness supports different model providers, tool approval and tool filtering. The table is in [Configuration](../reference/configuration.md).
 
-Codex requires `permissionMode: "allow-all"` and is the only harness with `webSearch`. The harness's native session is checkpointed after each turn, so the next request continues the same session.
+Codex requires `permissionMode: "allow-all"` and is the only harness with `webSearch`. The harness's native session is saved after each turn, so the next request continues the same session. A Claude Code, Codex or Pi session whose saved state passes 32 MB, or 10 MB compressed, starts fresh on the next turn.
+
+The [`harness` demo](https://github.com/beeblastco/broods/tree/dev/packages/demos/harness) fixes a failing test, remembers it on the next turn, takes a correction while it works, and switches harness by one line.
 
 ## What to add next
 

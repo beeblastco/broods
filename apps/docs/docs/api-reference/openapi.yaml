@@ -4276,9 +4276,10 @@ paths:
         for a signed-in person, by the dashboard or `broods login`, can be
         allowed; any other account credential is refused, and logged. The
         operator admin key belongs to no account, so it is refused with no
-        audit row. A value that no longer opens (cut short by trace storage,
-        from another span or stage, or sealed under a rotated key) comes back
-        `null`.
+        audit row. A value trace storage cut short opens up to the cut and ends
+        in `...[truncated]`. One that does not open (from another span or stage,
+        sealed under a rotated key, or cut short before Broods sealed text in
+        chunks) comes back `null`.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: traceId
@@ -4903,7 +4904,7 @@ paths:
         "200":
           description: Dispatch accepted. The timer and saved inputs remain unchanged.
         "400":
-          description: One-time job
+          description: One-time job, or a job that cannot start as saved. The body says why.
         "404":
           description: Job not found
     get:
@@ -6002,6 +6003,10 @@ components:
         conversationKey:
           type: string
           description: Optional public conversation key. Defaults to `cron:{cronId}`.
+        context:
+          type: string
+          enum: [new, inherited]
+          description: '"inherited" runs apart from `conversationKey`, which it then needs, on a copy of that conversation made for each run. Defaults to "new".'
         model:
           $ref: "#/components/schemas/RunModelOverrides"
         tools:
@@ -6079,6 +6084,10 @@ components:
         conversationKey:
           type: string
           example: cron:daily-maintenance
+        context:
+          type: string
+          enum: [new, inherited]
+          description: '"inherited" runs apart from `conversationKey`, which it then needs, on a copy of that conversation made for each run. Defaults to "new".'
         model:
           $ref: "#/components/schemas/RunModelOverrides"
         tools:
@@ -6114,6 +6123,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        context:
+          oneOf:
+            - type: string
+              enum: [new, inherited]
+            - type: "null"
+          description: '"inherited" runs apart from `conversationKey`, which it then needs, on a copy of that conversation made for each run. Defaults to "new".'
         model:
           oneOf:
             - $ref: "#/components/schemas/RunModelOverrides"
@@ -6302,6 +6317,7 @@ components:
           type: integer
           minimum: 1
           maximum: 600000
+          description: How long to wait for the harness to start. Used by deepagents and opencode only.
         webSearch:
           type: boolean
           description: Enables Codex web search. Not supported by Claude Code.

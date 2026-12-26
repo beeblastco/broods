@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   createAiSdkHarnessAdapter,
-  createConfiguredAiSdkHarnessAdapter,
+  createConfiguredAiSdkHarness,
   type AiSdkHarnessType,
 } from "../../../../apps/core/src/harness/ai-sdk-harness/adapters/index.ts";
 import { requireAiSdkHarnessCompute } from "../../../../apps/core/src/harness/ai-sdk-harness/sandbox.ts";
@@ -39,7 +39,7 @@ describe("harness adapters", () => {
     (type): void => {
       try {
         expect(
-          createConfiguredAiSdkHarnessAdapter(configFor(type)),
+          createConfiguredAiSdkHarness(configFor(type)).adapter,
         ).toBeDefined();
       } catch (error) {
         expect(error).toBeInstanceOf(Error);

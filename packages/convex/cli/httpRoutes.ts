@@ -18,6 +18,7 @@ import {
   type ExternalResourceKind,
 } from "../model/cliSync";
 import { reservedBy } from "../model/cliSyncResources";
+import { hexFromBytes } from "../model/accountSecrets";
 import {
   normalizeAccountHookUpload,
   type RequiredAccountHookUpload,
@@ -28,7 +29,10 @@ import {
   normalizeMcpInput,
   type McpInput,
 } from "../model/mcp";
-import { normalizeCreateCronInput } from "../model/cronRules";
+import {
+  assertCronContext,
+  normalizeCreateCronInput,
+} from "../model/cronRules";
 import { putHookBundle, storeMcpBundle } from "../model/bundles";
 import { remapKeys, stableJson, stripUndefined } from "../model/objects";
 import type { ProjectStageScope } from "../model/projectScope";
@@ -104,6 +108,7 @@ type CronResponse = {
   agentId: string;
   events: unknown[];
   conversationKey?: string;
+  context?: unknown;
   model?: unknown;
   tools?: unknown;
   scheduleExpression: string;
@@ -608,6 +613,7 @@ function desiredCrons(
         agentId: agentId,
         events: cronEvents(config, `cron:${resource.name}`),
         conversationKey: optionalStringField(config.conversationKey),
+        context: config.context,
         model: config.model,
         tools: config.tools,
         scheduleExpression: stringField(
@@ -877,6 +883,7 @@ async function handleManifestSync(
       );
     }
     await syncSkillNodeFiles(ctx, {
+      accountId: accountId,
       secretHash: secretHash,
       project: route.project,
       stage: route.stage,
@@ -1212,7 +1219,7 @@ async function upsertDeclaredCron(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   job: DesiredCron,
-  existingJob: Pick<Doc<"crons">, "_id" | "agentId"> | null,
+  existingJob: Pick<Doc<"crons">, "_id" | "agentId" | "context"> | null,
 ): Promise<string> {
   if (existingJob) {
     // The previous agent's timezone and conversation do not follow the job to its new agent.
@@ -1222,10 +1229,15 @@ async function upsertDeclaredCron(
       cronId: existingJob._id,
       patch: {
         ...job,
+        context: job.context ?? null,
         model: job.model ?? null,
         tools: job.tools ?? null,
         ...(moved ? { timezone: job.timezone ?? null } : {}),
-        ...(moved || job.model || job.tools
+        ...(moved ||
+        job.model ||
+        job.tools ||
+        job.context ||
+        existingJob.context
           ? { conversationKey: job.conversationKey ?? null }
           : {}),
       },
@@ -1515,10 +1527,32 @@ async function syncMcpResources(
 
 async function syncSkillNodeFiles(
   ctx: ActionCtx,
-  options: StageRef & { skills: PreparedExternal["skills"] },
+  options: StageRef & {
+    accountId: Id<"accounts">;
+    skills: PreparedExternal["skills"];
+  },
 ): Promise<void> {
   for (const skill of options.skills) {
     if ("held" in skill) continue;
+    if (
+      !("filesStorageId" in skill) &&
+      !(await ctx.runQuery(internal.cli.sync.staleSkillNode, {
+        accountId: options.accountId,
+        project: options.project,
+        stage: options.stage,
+        name: skill.name,
+        // Of the bytes sent: nothing checks the sha256 an inline file declares.
+        files: await Promise.all(
+          skill.files.map(async (entry) => {
+            const { path, bytes } = skillNodeFile(entry, skill.name);
+            const digest = await crypto.subtle.digest("SHA-256", bytes);
+
+            return { path: path, sha256: hexFromBytes(new Uint8Array(digest)) };
+          }),
+        ),
+      }))
+    )
+      continue;
     const storedFiles =
       "filesStorageId" in skill
         ? await ctx.runAction(internal.aws.skills.storeUploadedFiles, {
@@ -1623,7 +1657,7 @@ async function validateManifest(
   });
   const agentNames = names("agent").map((name) => resourceName(name));
   for (const job of desiredCrons(manifest, placeholderIds(agentNames))) {
-    normalizeCreateCronInput(job);
+    assertCronContext(normalizeCreateCronInput(job));
   }
 }
 

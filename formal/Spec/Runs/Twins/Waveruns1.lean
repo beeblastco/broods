@@ -523,6 +523,9 @@ private def wildcardSubject (kind : String) (call : Json) : Prog Json := do
   return .str (Wave12.nameOf n "subjectRoot" ++ "." ++ text (Twin.callArg call 0) ++ "." ++
     text (Twin.callArg call 1) ++ "." ++ text token ++ "." ++ kind ++ ".>")
 
+/-- `READER_MAX_MESSAGES`. -/
+private def readerMaxMessages : Nat := 16
+
 private def readConversationStream (call : Json) : Prog Json := do
   let o := Twin.callArg call 0
   let _ ← Prog.effect "ensureResponseStream" [field o "connection"]
@@ -533,7 +536,9 @@ private def readConversationStream (call : Json) : Prog Json := do
   let policy ← Prog.effect "consumerStartPolicy" [field o "startSequence", field o "startTime"]
   let _ ← Prog.effect "js.consumers.get" [.str (Wave12.nameOf n "responseStream"),
     spread (obj [("filterSubjects", subject)]) (Access.Js.entries policy)]
-  Prog.effect "consumer.consume"
+  let messages ← Prog.effect "consumer.consume" [obj [("max_messages", toJson readerMaxMessages)]]
+  Prog.spawn "messages .closed"
+  return messages
 
 /-- `OBSERVABILITY_CURSOR_MAX_AGE_MS`. -/
 private def cursorMaxAgeMs : Int := 30 * 60 * 1000
@@ -972,6 +977,7 @@ private def directSession (call : Json) : Prog Json := do
      ("trigger", if truthy (field event "cronRun") then .str "cron" else Twin.undefinedJson),
      ("schedule", field event "schedule"),
      ("principal", principal)] ++
+    (if truthy (field event "historyFrom") then [("historyFrom", field event "historyFrom")] else []) ++
     (if truthy (field event "startedByUnknown") ||
         (!truthy (field event "principalChain") && !truthy (field event "cronRun"))
       then [("startedByUnknown", .bool true)] else []) ++
@@ -1038,13 +1044,28 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   let agentId := field job "agentId"
   let uuid ← Prog.effect "crypto.randomUUID"
   let publicEventId := Json.str (text (field job "cronId") ++ "-" ++ text uuid)
-  let publicKey := if truthy (field job "conversationKey") || field job "conversationKey" == .str "" then
-    field job "conversationKey" else .str ("cron:" ++ text (field job "cronId"))
   let _ ← Prog.effect "getStorage"
   let agent ← Prog.effect "getStorage().agents.getById" [account, agentId]
   if !truthy agent then
     return ← Prog.throwError "Error" ("Agent not found: " ++ text agentId)
-  let config ← if truthy (field job "conversationKey") then
+  let jobKey := field job "conversationKey"
+  let inherits := field job "context" == .str "inherited"
+  if inherits && truthy (field (field agent "config") "harness") then
+    let rejected ← Prog.effect "new CronRejectedError"
+      [.str "context \"inherited\" does not work on a harness agent"]
+    return ← Prog.fail rejected
+  let historyFrom ← if inherits then
+      Prog.effect "getStoredConversationKey" [obj [("accountId", account), ("agentId", agentId),
+        ("publicConversationKey", if undef jobKey then .str "" else jobKey)]]
+    else pure Twin.undefinedJson
+  if historyFrom == .null then
+    let rejected ← Prog.effect "new CronRejectedError"
+      [.str ("Conversation not found: " ++ text jobKey)]
+    return ← Prog.fail rejected
+  let ownKey := if truthy historyFrom then Twin.undefinedJson else jobKey
+  let publicKey := if truthy ownKey || ownKey == .str "" then ownKey
+    else .str ("cron:" ++ if truthy historyFrom then text publicEventId else text (field job "cronId"))
+  let config ← if truthy ownKey then
       Prog.effect "toRuntimeAgentConfig" [field agent "config"]
     else Prog.effect "conversationAgentConfig" [field agent "config", publicKey]
   let resolved ← Prog.effect "resolveReentryTarget" [obj [("accountId", account), ("agentId", agentId),
@@ -1072,7 +1093,7 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
     | .pending => Prog.unsupported "applyRunOverrides never finished"
     | .threw error _ => do
       let message := field (field error "$error") "message"
-      let rejected ← Prog.effect "new CronOverridesRejectedError"
+      let rejected ← Prog.effect "new CronRejectedError"
         [message]
       Prog.fail rejected
   let target := spread resolved [("agentConfig", applied),
@@ -1083,6 +1104,7 @@ private def createCronDirectEvent (call : Json) : Prog Json := do
   return spread (obj [("accountId", account), ("agentId", agentId), ("runId", runId), ("eventId", eventId),
     ("publicEventId", publicEventId), ("publicConversationKey", publicKey), ("events", events),
     ("requestedMode", .str "reject"), ("idempotencyKey", publicEventId),
+    ("historyFrom", if truthy historyFrom then historyFrom else Twin.undefinedJson),
     ("schedule", obj ([("name", field job "name"), ("expression", field job "scheduleExpression")] ++
       (if truthy (field job "managedBy") then [("managedBy", field job "managedBy")] else []) ++
       if truthy (field job "timezone") then [("timezone", field job "timezone")] else []))])
@@ -1437,13 +1459,22 @@ private def dispatchAppliedIngress (call : Json) : Prog Json := do
         else pure Twin.undefinedJson
       let _ ← Prog.effect "failOwnedIngress" [current, failure, result]
     (throw error : Prog Json)
-  match ← Prog.attempt "loadAppliedIngressConfig" [obj [("accountId", field base "accountId"),
+  let hasLookup ← if truthy (field base "endpointId") then pure false else do
+    let storage ← Prog.effect "getStorage"
+    pure (!undef (field (field storage "agentDeployments") "getByAgentId"))
+  let outcomes ← Prog.all ((if hasLookup then
+      [("getStorage().agentDeployments.getByAgentId", [field base "accountId", field base "agentId"])] else []) ++
+    [("loadAppliedIngressConfig", [obj [("accountId", field base "accountId"),
       ("agentId", field base "agentId"), ("conversationKey", field event "conversationKey"),
-      ("configRef", field next "configRef")]] with
-  | .pending => Prog.unsupported "config load is unfinished"
-  | .threw error _ => fail event error false
-  | .ok config =>
-    let loaded := spread event [("agentConfig", config)]
+      ("configRef", field next "configRef")]])])
+  let deployment := if hasLookup then outcomes.headD .pending else .ok Twin.undefinedJson
+  match deployment, outcomes.getLastD .pending with
+  | .threw error _, _ => fail event error false
+  | _, .threw error _ => fail event error false
+  | .pending, _ | _, .pending => Prog.unsupported "stage or config load is unfinished"
+  | .ok stage, .ok config =>
+    let loaded := spread event ([("agentConfig", config)] ++
+      (if truthy stage then ["endpointId", "projectSlug", "stageSlug"].map fun k => (k, field stage k) else []))
     if kind == .str "websocket" then
       match ← Prog.attempt "invokeNatsWorker" [loaded] with
       | .threw error _ => fail loaded error false
@@ -1561,7 +1592,7 @@ private def handleCronHttpRequest (call : Json) : Prog Json := do
     | .threw error _ =>
       let cls := field (field error "$error") "$class"
       let message := field (field error "$error") "message"
-      if cls == .str "CronOverridesRejectedError" then
+      if cls == .str "CronRejectedError" then
         Prog.effect "errorResponse" [toJson (400 : Nat), message]
       else if cls == .str "CronInvocationDeniedError" then
         Prog.effect "errorResponse"

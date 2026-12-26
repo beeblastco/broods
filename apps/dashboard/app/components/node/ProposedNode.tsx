@@ -20,7 +20,7 @@ export function ProposedNode({
     <div
       data-proposed-node={failed ? "failed" : "add"}
       className={cn(
-        "relative flex h-(--card-height) w-44 flex-col rounded-md border border-dashed bg-card",
+        "relative flex h-(--card-height) w-44 flex-col rounded-lg border border-dashed bg-card",
         failed ? "border-destructive" : "border-canvas-mount",
       )}
       style={{ "--card-height": `${NODE_HEIGHT}px` }}

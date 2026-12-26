@@ -14,11 +14,8 @@ export interface AgentRuns {
   lastFinishedAt: number | null;
 }
 
-/** Finished runs of the last 24 hours, counted from `since`. */
-export interface AgentRunsValue {
-  byAgent: ReadonlyMap<Id<"agentConfigs">, AgentRuns>;
-  since: number;
-}
+/** Finished runs of the last 24 hours. */
+export type AgentRunsValue = ReadonlyMap<Id<"agentConfigs">, AgentRuns>;
 
 export type CanvasFramesValue = {
   agentBadges:

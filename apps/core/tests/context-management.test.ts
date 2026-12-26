@@ -230,7 +230,7 @@ describe("session system context", () => {
     ]);
   });
 
-  it("tells the model to use matching predefined subagent ids", async () => {
+  it("lists the predefined subagents by agentId", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
     const session = await newSession({
       subagent: {
@@ -249,12 +249,22 @@ describe("session system context", () => {
     expect(subagentPrompt).toContain(
       "- agent_research (Research assistant): Specialized research agent",
     );
-    expect(subagentPrompt).toContain(
-      "Use the exact agentId from the predefined list when a listed subagent is suitable",
-    );
-    expect(subagentPrompt).toContain(
-      "Omit agentId only when no predefined subagent is suitable",
-    );
+    expect(subagentPrompt).not.toContain("omit agentId");
+  });
+
+  it("tells an agent with no predefined subagents to omit agentId", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const session = await newSession({ subagent: { enabled: true } });
+
+    const turnContext = await session.createEphemeralTurnContext([
+      { role: "user", content: "research" },
+    ]);
+
+    expect(
+      turnContext.system.some((message) =>
+        message.content.includes("- none, so omit agentId"),
+      ),
+    ).toBe(true);
   });
 
   it("keeps the clock out of the system prompt and in the environment block", async () => {
@@ -518,7 +528,9 @@ describe("session system context", () => {
     const workspacePrompt = writableContext.system.find((message) =>
       message.content.includes("<workspace>"),
     )?.content;
-    expect(workspacePrompt).toContain("memory_save");
+    // <memory> alone says how to save, so the two blocks cannot disagree.
+    expect(workspacePrompt).toContain("TASKS.md");
+    expect(workspacePrompt).not.toContain("memory");
 
     // harness.memory opt-out drops the guidance and the index, even when the file exists.
     setStorageForTests(
@@ -551,7 +563,7 @@ describe("session system context", () => {
     const optedOutWorkspacePrompt = optedOutContext.system.find((message) =>
       message.content.includes("<workspace>"),
     )?.content;
-    expect(optedOutWorkspacePrompt).toContain("Structured memory is disabled");
+    expect(optedOutWorkspacePrompt).toContain("Do not create memory files");
     expect(optedOutWorkspacePrompt).not.toContain("memory_save");
   });
 
@@ -1535,6 +1547,71 @@ describe("context prepare", () => {
       ]);
     } finally {
       runtime.query = originalQuery;
+    }
+  });
+
+  it("starts an inherited conversation from the chat, and again when it resumes", async (): Promise<void> => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const { createStoredEventFromModelMessage } =
+      await import("../src/harness/session.ts");
+    const originalQuery = runtime.query.bind(runtime);
+    const originalMutate = runtime.mutate.bind(runtime);
+    const chat = [
+      { ...userRows(1)[0]!, cursor: "2026-01-01T00:00:00.000Z#chat#0000" },
+      { ...userRows(1)[0]!, cursor: "9999-01-01T00:00:00.000Z#late#0000" },
+    ];
+    let own: StoredConversationEventPage["page"] = [];
+    runtime.query = (async (
+      name: string,
+      args: ConversationReadArgs & { conversationKey: string },
+    ) =>
+      name === "listConversationEvents"
+        ? backwardPage(args.conversationKey === "chat" ? chat : own, args)
+        : null) as typeof runtime.query;
+    runtime.mutate = (async (
+      name: string,
+      args: { events: StoredConversationEventPage["page"] },
+    ) => {
+      if (name === "appendConversationEvent") own = [...own, ...args.events];
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const { Session } = await import("../src/harness/session.ts");
+      const session = new Session({
+        eventId: "event",
+        conversationKey: "job",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: { skills: { enabled: false } },
+        hasHistory: false,
+        historyFrom: "chat",
+      });
+      const first = await session.createTurnContext(
+        [],
+        [{ role: "user", content: "the job" }],
+      );
+      const later = await newSession({ skills: { enabled: false } }, "job");
+      const resumed = await later.createTurnContext();
+
+      for (const turn of [first, resumed]) {
+        expect(turn.messages.map((message) => message.content)).toEqual([
+          "message 0",
+          "the job",
+        ]);
+      }
+      expect(own).toHaveLength(1);
+      expect(later.historyFrom).toBe("chat");
+      // A message that names a conversation itself never sets the pointer.
+      expect(
+        createStoredEventFromModelMessage(
+          { role: "user", content: "hi", historyFrom: "chat" } as ModelMessage,
+          "event",
+        ),
+      ).not.toHaveProperty("historyFrom");
+    } finally {
+      runtime.query = originalQuery;
+      runtime.mutate = originalMutate;
     }
   });
 

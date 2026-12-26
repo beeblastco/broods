@@ -105,10 +105,6 @@ updates:
         versions: [">=4.45.0"]
       - dependency-name: "@chat-adapter/*"
         versions: [">=4.45.0"]
-      # 2.8 adds 27 KB to the dashboard's client JS, past the client-js-total ceiling in
-      # bench/bundle-budgets.json. Lift once that ceiling has room.
-      - dependency-name: streamdown
-        versions: [">=2.8.0"]
       # 13 drops applyNodeChanges, applyEdgeChanges and useStore for changesets and a split
       # store, so the canvas state path needs a rewrite. Lift with that migration PR.
       - dependency-name: "@xyflow/react"
@@ -118,6 +114,13 @@ updates:
       # @microsoft/teams.* root overrides with it or the family splits.
       - dependency-name: "@microsoft/teams.apps"
         versions: [">2.2.2"]
+      # OpenCode 2.x runs its engine inside core instead of the sandbox: 0.5 to 1 GB of memory, and
+      # its ws dependency does not start in the compiled Bun binary. Lift once it runs in a sandbox.
+      - dependency-name: "@ai-sdk/harness-opencode"
+        update-types: ["version-update:semver-major"]
+      # rollup-plugin-dts takes rollup up to 4. Lift once its peer range accepts 5.
+      - dependency-name: rollup
+        update-types: ["version-update:semver-major"]
     groups:
       ai-sdk:
         patterns:

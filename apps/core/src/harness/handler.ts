@@ -65,7 +65,9 @@ import {
 import type { NatsPublisher } from "../shared/nats.ts";
 import {
   getObservabilityContext,
+  mintTraceId,
   runWithObservabilityScope,
+  setObservabilityContext,
 } from "../shared/otel.ts";
 import {
   accountAgentScopedKey,
@@ -100,6 +102,7 @@ import {
   type AsyncToolResultRecord,
 } from "./async-tool-result.ts";
 import { completionToParentMessage } from "./async-tools.ts";
+import { recordInboundBytes } from "./channel-media.ts";
 import {
   readAgentFullStream,
   recordFailedTurn,
@@ -116,6 +119,7 @@ import {
   conversationAgentConfig,
   acceptIngress,
   getConversationDispatchTarget,
+  getStoredConversationKey,
   getIngressStatusByEventId,
   INGRESS_RETRY_HEADERS,
   loadAppliedIngressConfig,
@@ -261,7 +265,7 @@ const CONTINUATION_DEPENDENCIES: ContinuationDependencies = {
 };
 
 class CronInvocationDeniedError extends Error {}
-class CronOverridesRejectedError extends Error {}
+class CronRejectedError extends Error {}
 
 interface AsyncWorkerInvocation {
   kind: "direct-api-async-worker";
@@ -490,7 +494,7 @@ async function handleCronHttpRequest(request: CoreRequest): Promise<Response> {
   try {
     refusal = await handleScheduledCron(payload);
   } catch (err) {
-    if (err instanceof CronOverridesRejectedError)
+    if (err instanceof CronRejectedError)
       return errorResponse(400, err.message);
     if (!(err instanceof CronInvocationDeniedError)) throw err;
 
@@ -1739,8 +1743,10 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
   if (!event.accountId || !event.agentId) {
     throw new Error("Channel ingress requires account and agent scope");
   }
-  const command = queuedCommand(event.events, event.channelName);
-  if (!command && (await settleChannelQuestion(event, event.accountId))) {
+  if (
+    !queuedCommand(event.events, event.channelName) &&
+    (await settleChannelQuestion(event, event.accountId))
+  ) {
     return;
   }
   const requestedMode =
@@ -1791,27 +1797,42 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       eventId: event.eventId,
     },
   );
-  const admission = await acceptIngress({
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: createRunId(),
-    conversationKey: event.conversationKey,
-    events: ingested.events,
-    requestedMode: requestedMode,
-    idempotencyKey: event.eventId,
-    delivery: {
-      kind: "channel",
-      channel: event.channelName,
-      ...(event.identity ? { identity: event.identity } : {}),
-      source: event.source,
-    },
-    configRef: {
-      channel: { channelName: event.channelName, ...event.channelTarget },
-    },
-    channelTarget: event.channelTarget,
-    principalChain: channelPrincipalChain(event.identity, event.channelName),
-  });
+  // Read with its files: a photo captioned `/compact` runs as an ordinary message.
+  const command = queuedCommand(ingested.turnEvents, event.channelName);
+  // Without a deployment the scope is the webhook receiver's, shared by its whole batch.
+  const intakeTraceId = event.endpointId
+    ? getObservabilityContext()?.traceId
+    : undefined;
+  let admission: IngressAdmission | undefined;
+  try {
+    admission = await acceptIngress({
+      accountId: event.accountId,
+      agentId: event.agentId,
+      eventId: event.eventId,
+      runId: createRunId(),
+      conversationKey: event.conversationKey,
+      events: ingested.events,
+      requestedMode: requestedMode,
+      idempotencyKey: event.eventId,
+      delivery: {
+        kind: "channel",
+        channel: event.channelName,
+        ...(event.identity ? { identity: event.identity } : {}),
+        source: event.source,
+      },
+      configRef: {
+        channel: { channelName: event.channelName, ...event.channelTarget },
+      },
+      channelTarget: event.channelTarget,
+      principalChain: channelPrincipalChain(event.identity, event.channelName),
+    });
+  } finally {
+    // Only an owner's turn takes this trace id; a queued or steered message must link to none.
+    recordInboundBytes(
+      ingested.inbound,
+      admission?.outcome === "owner" && intakeTraceId !== undefined && !command,
+    );
+  }
   const scope: IngressDispatchScope = {
     accountId: event.accountId,
     agentId: event.agentId,
@@ -1887,6 +1908,7 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       ? { hasHistory: admission.hasHistory }
       : {}),
     channelActions: event.channel,
+    intakeTraceId: intakeTraceId ?? mintTraceId(),
     principal: runPrincipal(
       event,
       channelPrincipalChain(event.identity, event.channelName),
@@ -1925,6 +1947,7 @@ async function admitChannelMessage(event: ChannelInboundEvent): Promise<void> {
       },
     );
   } catch (err) {
+    recordFailedTurn(session, Date.now(), err);
     await settleFailedIngressAndDrain(
       session,
       err instanceof Error ? err.message : "Failed to start channel turn",
@@ -1953,6 +1976,7 @@ async function runChannelTurns(
   try {
     for (;;) {
       let settlement: IngressSettlement | undefined;
+      const turnStartedAt = Date.now();
       try {
         const command = queuedCommand(incoming, event.channelName);
         if (command) {
@@ -1960,19 +1984,15 @@ async function runChannelTurns(
             await commandOutcome(session, command),
           );
         } else {
-          const turnStartedAt = Date.now();
-          const turnContext = await session
-            .createTurnContext(incomingEphemeral, incoming)
-            .catch((err: unknown) => {
-              recordFailedTurn(session, turnStartedAt, err);
-              throw err;
-            });
+          const turnContext = await session.createTurnContext(
+            incomingEphemeral,
+            incoming,
+          );
           const hooks = (turnHooks ??= await createAgentHookDispatcher(
             event.accountId,
             activeConfig,
             session.startedBy,
           ).catch(async (err: unknown): Promise<never> => {
-            recordFailedTurn(session, turnStartedAt, err);
             await session
               .assertCurrentOwner()
               .then((): Promise<void> =>
@@ -1988,10 +2008,9 @@ async function runChannelTurns(
             throw err;
           }));
           if (!isRunnableModelInput(turnContext.messages.at(-1))) {
-            settlement = {
-              status: "failed",
-              error: "Request did not produce pending model input",
-            };
+            const error = "Request did not produce pending model input";
+            recordFailedTurn(session, turnStartedAt, error);
+            settlement = { status: "failed", error: error };
           } else {
             let terminal: "completed" | "failed" | null = null;
             let finalResult: JSONValue | undefined;
@@ -2080,6 +2099,7 @@ async function runChannelTurns(
               approvalRetries += 1;
               incoming = [];
               incomingEphemeral = [];
+              openTurnTrace(session);
               continue;
             }
             if (result.didFail) terminal = "failed";
@@ -2116,6 +2136,10 @@ async function runChannelTurns(
           conversationKey: session.conversationKey,
           error: err instanceof Error ? err.message : String(err),
         });
+        // Still unclaimed: no run opened, so this turn's trace id would name nothing.
+        if (session.intakeTraceId) {
+          recordFailedTurn(session, turnStartedAt, err);
+        }
         settlement = {
           status: "failed",
           error: err instanceof Error ? err.message : "Channel turn failed",
@@ -2191,6 +2215,7 @@ async function runChannelTurns(
           ? { startedByUnknown: true }
           : {}),
       });
+      openTurnTrace(session);
       turnHooks = undefined;
       incoming = next.events as ConversationIngressEvent[];
       incomingEphemeral = next.ephemeralSystem ?? [];
@@ -2200,6 +2225,14 @@ async function runChannelTurns(
       await session.releaseConversationLease().catch(() => {});
     }
   }
+}
+
+// A later turn in the same worker is its own run: its logs and spans need their own trace id.
+function openTurnTrace(session: Session): void {
+  const context = getObservabilityContext();
+  const traceId = mintTraceId();
+  session.intakeTraceId = traceId;
+  if (context) setObservabilityContext({ ...context, traceId: traceId });
 }
 
 function commandText(commandToken: string, content: string): string {
@@ -2244,18 +2277,20 @@ async function handleChannelContext(event: ChannelContextEvent): Promise<void> {
 
   cancelIdleCompaction(event.conversationKey);
   // Context is stored, never run, so only the durable `events` matter.
-  await session.appendChannelContext(
-    (
-      await ingestChannelAttachments(event.events, event.attachments, {
-        accountId: event.accountId,
-        agentId: event.agentId,
-        agentConfig: event.agentConfig ?? {},
-        channelName: event.channelName,
-        conversationKey: event.conversationKey,
-        eventId: event.eventId,
-      })
-    ).events,
+  const ingested = await ingestChannelAttachments(
+    event.events,
+    event.attachments,
+    {
+      accountId: event.accountId,
+      agentId: event.agentId,
+      agentConfig: event.agentConfig ?? {},
+      channelName: event.channelName,
+      conversationKey: event.conversationKey,
+      eventId: event.eventId,
+    },
   );
+  recordInboundBytes(ingested.inbound, false);
+  await session.appendChannelContext(ingested.events);
   logDebug("Channel context persisted", {
     channel: event.channelName,
     accountId: event.accountId,
@@ -2394,6 +2429,7 @@ function directSession(event: DirectInboundEvent): Session {
       : undefined,
     trigger: event.cronRun ? "cron" : undefined,
     schedule: event.schedule,
+    ...(event.historyFrom ? { historyFrom: event.historyFrom } : {}),
     principal: runPrincipal(event, directPrincipalChain(event)),
     // Hooks trust only a chain the request or its envelope named, never a reply target's sender.
     ...(event.startedByUnknown || (!event.principalChain && !event.cronRun)
@@ -2635,12 +2671,27 @@ export async function dispatchAppliedIngress(
   };
   let pendingResultCreated = false;
   try {
-    event.agentConfig = await loadAppliedIngressConfig({
-      accountId: base.accountId,
-      agentId: base.agentId,
-      conversationKey: event.conversationKey,
-      configRef: next.configRef,
-    });
+    // A run recovered after a restart brings no stage, so its agent's deployment names it.
+    const [deployment, agentConfig] = await Promise.all([
+      base.endpointId
+        ? undefined
+        : getStorage().agentDeployments.getByAgentId?.(
+            base.accountId,
+            base.agentId,
+          ),
+      loadAppliedIngressConfig({
+        accountId: base.accountId,
+        agentId: base.agentId,
+        conversationKey: event.conversationKey,
+        configRef: next.configRef,
+      }),
+    ]);
+    event.agentConfig = agentConfig;
+    if (deployment) {
+      event.endpointId = deployment.endpointId;
+      event.projectSlug = deployment.projectSlug;
+      event.stageSlug = deployment.stageSlug;
+    }
     if (delivery.kind === "websocket") {
       await invokeNatsWorker(event);
     } else {
@@ -3038,18 +3089,39 @@ async function createCronDirectEvent(
   firedAt: Date,
 ): Promise<DirectInboundEvent> {
   const publicEventId = `${job.cronId}-${crypto.randomUUID()}`;
-  const publicConversationKey =
-    job.conversationKey ?? `${CRON_CONVERSATION_PREFIX}${job.cronId}`;
   const agent = await getStorage().agents.getById(job.accountId, job.agentId);
   if (!agent) {
     throw new Error(`Agent not found: ${job.agentId}`);
   }
+  if (job.context === "inherited" && agent.config.harness) {
+    throw new CronRejectedError(
+      'context "inherited" does not work on a harness agent',
+    );
+  }
+  const historyFrom =
+    job.context === "inherited"
+      ? await getStoredConversationKey({
+          accountId: job.accountId,
+          agentId: job.agentId,
+          publicConversationKey: job.conversationKey ?? "",
+        })
+      : undefined;
+  if (historyFrom === null) {
+    throw new CronRejectedError(
+      `Conversation not found: ${job.conversationKey}`,
+    );
+  }
+  const ownKey = historyFrom ? undefined : job.conversationKey;
+  // An inherited job copies the conversation on every run, so each run gets its own.
+  const publicConversationKey =
+    ownKey ??
+    `${CRON_CONVERSATION_PREFIX}${historyFrom ? publicEventId : job.cronId}`;
   const target = await resolveReentryTarget({
     accountId: job.accountId,
     agentId: job.agentId,
     publicConversationKey: publicConversationKey,
-    // Only a job the owner set up without a key runs in a conversation no one else wrote.
-    agentConfig: job.conversationKey
+    // `send-message` only in a conversation that no one else can post to.
+    agentConfig: ownKey
       ? toRuntimeAgentConfig(agent.config)
       : conversationAgentConfig(agent.config, publicConversationKey),
   });
@@ -3082,7 +3154,7 @@ async function createCronDirectEvent(
   try {
     target.agentConfig = applyRunOverrides(target.agentConfig, overrides);
   } catch (err) {
-    throw new CronOverridesRejectedError(
+    throw new CronRejectedError(
       err instanceof Error ? err.message : String(err),
     );
   }
@@ -3101,6 +3173,7 @@ async function createCronDirectEvent(
     ) as DirectInboundEvent["events"],
     requestedMode: "reject",
     idempotencyKey: publicEventId,
+    ...(historyFrom ? { historyFrom: historyFrom } : {}),
     schedule: {
       name: job.name,
       expression: job.scheduleExpression,

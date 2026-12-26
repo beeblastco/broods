@@ -11,7 +11,7 @@ import {
 } from "@/app/lib/machineConnection";
 import { tabHref } from "@/app/lib/navigation";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
-import { ExternalLink } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 
 export const INSTANCE_TONE: Record<
@@ -200,7 +200,7 @@ export function TraceLink({
       className="inline-flex cursor-pointer items-center gap-1 whitespace-nowrap text-foreground/80 transition-colors hover:text-foreground hover:underline"
     >
       {children}
-      <ExternalLink className="size-3 shrink-0" />
+      <ArrowRight className="size-3 shrink-0" />
     </Link>
   );
 }

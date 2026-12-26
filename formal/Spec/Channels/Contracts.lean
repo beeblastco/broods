@@ -73,7 +73,8 @@ rewritten source; explicit sendChannelReply trusts its caller's persisted source
 
 commands.ts: parse trims, lowercases first token, matches /new,/clear,/compact,/steer,/stop,
 /cancel,/queue,/help. compact is queued followup even bare; steer/queue rewrite only with text,
-otherwise usage reply. queuedCommand requires one non-system user event and text-only parts.
+otherwise usage reply. queuedCommand requires one non-system user event and text-only parts, on a
+channel just one, since a file the model cannot read arrives as a second text.
 Inline commands are enabled only for the explicit chat-channel set. Discord metadata maps names
 onto first alias. Clear acquires a fenced lease (15 minutes), up to 100 batches, finally releases;
 stop uses account+agent+conversation scope; compact runs under the drain lease. Storage failures
@@ -120,8 +121,10 @@ stale close/message events do nothing. stop clears timers and closes 1000; recon
 4004/4010..4014 stop; 4007/4009 forget session; invalid-session may forget, waits random 1..5s.
 Resume URL must be wss single-label discord.gg, no port/path; revalidated before sending token.
 IDENTIFY consumes sliding-window budget (default 500/day) before dial; exhaustion waits; state
-is process-local and forgotten on restart. READY/RESUMED resets attempts. A single process is
-required for global socket ownership; cross-process uniqueness is not proved.
+is process-local and forgotten on restart. A connection that outlasts the backoff ceiling resets
+attempts. Six failed resume dials in a row, counted apart from attempts and cleared by
+READY/RESUMED, forget the session; the next dial is prompt, later ones keep the grown backoff.
+A single process is required for global socket ownership; cross-process uniqueness is not proved.
 -/
 namespace Spec.Channels
 end Spec.Channels

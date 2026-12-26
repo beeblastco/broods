@@ -25,7 +25,7 @@ import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { SNAPSHOT_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { useAction, useQuery } from "convex/react";
-import { Camera, ExternalLink } from "lucide-react";
+import { ArrowRight, Camera } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
@@ -130,7 +130,7 @@ export function SandboxInstancePanel({
               }
             >
               View trace
-              <ExternalLink className="size-3.5" />
+              <ArrowRight className="size-3.5" />
             </Button>
           )}
           {sandboxLogId(instance.logStream) !== undefined && (

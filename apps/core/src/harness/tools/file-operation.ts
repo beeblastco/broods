@@ -1,5 +1,5 @@
 import type { OpenAIProvider } from "@ai-sdk/openai";
-import type { InferToolInput } from "ai";
+import type { InferToolInput } from "@ai-sdk/provider-utils";
 import { toBase64, toWorkspaceRelative } from "./filesystem-utils.ts";
 
 // Applies one file operation in the workspace root: an OpenAI apply_patch operation (V4A diff)

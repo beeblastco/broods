@@ -33,10 +33,11 @@ import { api } from "@broods/convex/_generated/api";
 import { useSession } from "@/app/lib/session";
 import { useConvexAuth, useQuery } from "convex/react";
 import {
+  ArrowUpRight,
   Building2,
   ChevronsUpDown,
+  CircleHelp,
   FileText,
-  HelpCircle,
   LogOut,
   Monitor,
   Moon,
@@ -80,14 +81,14 @@ const DOC_LINKS: ReadonlyArray<{
   },
   {
     href: "https://docs.broods.app/support",
-    icon: HelpCircle,
+    icon: CircleHelp,
     label: "Support",
   },
 ];
 
 export function UserMenu(): React.JSX.Element | null {
   const { isLoading, isAuthenticated } = useConvexAuth();
-  const { user, signOut } = useSession();
+  const { selfHosted, signOut, user } = useSession();
   const { theme, resolvedTheme, setTheme } = useTheme();
   const router = useRouter();
   const params = useParams<{ projectId?: string }>();
@@ -131,7 +132,7 @@ export function UserMenu(): React.JSX.Element | null {
   const plan = activeOrg?.plan ?? DEFAULT_PLAN;
   const ThemeIcon = resolvedTheme === "dark" ? Moon : Sun;
   const upgradeHref =
-    params.projectId && !isMaxPlan(plan)
+    params.projectId && !selfHosted && !isMaxPlan(plan)
       ? `/${params.projectId}/dashboard?tab=billing`
       : null;
 
@@ -149,10 +150,13 @@ export function UserMenu(): React.JSX.Element | null {
             </Avatar>
             <div className="grid flex-1 text-left text-sm leading-tight">
               <span className="truncate font-medium" data-private="">
-                {name}
+                {/* Holds the line's height until the name loads. */}
+                {name || "\u00a0"}
               </span>
               <span className="truncate text-sm text-muted-foreground">
-                {PLAN_CONFIGS[plan].label} plan
+                {selfHosted
+                  ? "Self-hosted"
+                  : `${PLAN_CONFIGS[plan].label} plan`}
               </span>
             </div>
             <ChevronsUpDown className="ml-auto size-4" />
@@ -244,6 +248,7 @@ export function UserMenu(): React.JSX.Element | null {
                     >
                       <link.icon />
                       {link.label}
+                      <ArrowUpRight className="ml-auto" />
                     </a>
                   }
                 />

@@ -334,7 +334,8 @@ private def toScheduleSummary (call : Json) : Json :=
   obj ([("cronId", field cron "cronId"), ("name", field cron "name"),
     ("schedule", field cron "scheduleExpression"), ("status", field cron "status")] ++
     (["timezone", "conversationKey", "lastStatus", "lastInvokedAt"].filterMap fun k =>
-      if truthy (field cron k) then some (k, field cron k) else none))
+      if truthy (field cron k) &&
+          !(k == "conversationKey" && field cron "context" == toJson "inherited") then some (k, field cron k) else none))
 
 private def sendImagesDescription (call : Json) : Json :=
   let channel := str (Twin.callArg call 0)

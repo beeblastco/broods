@@ -100,7 +100,7 @@ jobs:
           retention-days: 3
 
       - name: Typecheck demos
-        # Each demo links the SDK as file:../../broods, whose entry is the dist
+        # Every demo but harness links the SDK as file:../../broods, whose entry is the dist
         # pack:check just built, so install only after it.
         run: |
           for demo in packages/demos/*/; do

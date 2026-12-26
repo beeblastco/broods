@@ -228,14 +228,6 @@ def hookFields (event : String) : List String :=
 def hookResult (event : String) (fields : List (String × Nat)) : List (String × Nat) :=
   fields.filter (fun field => (hookFields event).contains field.1)
 
-/-- harnessSessionEntries.ts: pre-insertion split; an oversized single entry remains a singleton. -/
-def entryBatches (sizes : List Nat) (rows : Nat := 100) (bytes : Nat := 4194304) : List (List Nat) :=
-  let state := sizes.foldl (fun (s : List (List Nat) × List Nat × Nat) size =>
-    if s.2.1.length ≥ rows || (s.2.2 > 0 && s.2.2 + size > bytes) then
-      (s.1 ++ [s.2.1], [size], size)
-    else (s.1, s.2.1 ++ [size], s.2.2 + size)) ([], [], 0)
-  state.1 ++ [state.2.1]
-
 /-- modelPricing.ts: rates in millionths, using natural quantities to avoid floating approximation. -/
 def tokenCostNumerator (input output cached writes ri ro rc rw : Nat) : Nat :=
   (input - cached - writes)*ri + output*ro + cached*rc + writes*rw
@@ -289,7 +281,7 @@ def capsReached (sandbox mcp storage egress percent : Nat) : Bool × Bool :=
   (storage ≥ percent, sandbox ≥ percent || mcp ≥ percent || egress ≥ percent)
 
 /-- takeHarnessEntryBatch checks limits after inserting, including on the last available row. -/
-def takeEntryBatch (sizes : List Nat) (rows bytes : Nat) : List Nat × Bool :=
+def takeEntryBatch (sizes : List Nat) (rows : Nat := 100) (bytes : Nat := 4194304) : List Nat × Bool :=
   let rec go (rest kept : List Nat) (used : Nat) : List Nat × Bool :=
     match rest with
     | [] => (kept, false)

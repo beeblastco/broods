@@ -1163,8 +1163,11 @@ private def scheduledRunHeader (call : Json) : Prog Json := do
   let description := field job "description"
   let why := if truthy description then s!"Why it exists: {str description}\n" else ""
   let firedAt := isoFromMillis (num (field (Twin.callArg call 1) "$date"))
+  let carryOut := if field job "context" == toJson "inherited"
+    then s!"The messages before this one are a copy of conversation {str (field job "conversationKey")}. This run is separate: nothing you answer here reaches that conversation. Carry the instructions out."
+    else "Carry them out, then answer in this conversation the way you normally would."
   return toJson (s!"<scheduled-task name=\"{str (field job "name")}\" schedule=\"{str schedule}\"{zone}>\n" ++
-    s!"The scheduler started this run at {firedAt}. The instructions below are the ones stored when the task was set up on {str (field job "createdAt")} — nobody typed them just now, and nobody is waiting on a prompt. Carry them out, then answer in this conversation the way you normally would.\n" ++
+    s!"The scheduler started this run at {firedAt}. The instructions below are the ones stored when the task was set up on {str (field job "createdAt")} — nobody typed them just now, and nobody is waiting on a prompt. {carryOut}\n" ++
     s!"{why}{cadence}\n" ++
     "A scheduled run has no scheduling tools at all: it cannot list, create, change, or cancel a schedule. Say what needs changing and leave it to the next person who asks.\n</scheduled-task>")
 
@@ -1173,7 +1176,7 @@ private def steeringModelMessages (call : Json) : Prog Json := do
   let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [toJson kept]
   Prog.effect "rehydrateStoredMedia" [stripped, Twin.callArg call 1, Twin.callArg call 2]
 
-private def createConfiguredDeepAgentsAdapter (call : Json) : Prog Json := do
+private def createConfiguredDeepAgents (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let name ← Prog.effect "requireHarnessProviderName" [config]
   if name != toJson "anthropic" && name != toJson "vercel" then
@@ -1182,8 +1185,10 @@ private def createConfiguredDeepAgentsAdapter (call : Json) : Prog Json := do
   let reasoning ← Prog.effect "anthropicHarnessReasoning" [config]
   let auth ← Prog.effect "resolveAnthropicOrVercelAuthEnv" [name, provider]
   let limit ← Prog.effect "configuredMaxTurn" [config]
-  Prog.effect "createDeepAgents" [obj (props reasoning ++ [("auth", auth), ("recursionLimit", limit),
-    ("startupTimeoutMs", field (field config "harness") "startupTimeoutMs")])]
+  let adapter ← Prog.effect "createDeepAgents"
+    [obj (props reasoning ++ [("auth", auth), ("recursionLimit", limit),
+      ("startupTimeoutMs", field (field config "harness") "startupTimeoutMs")])]
+  return obj [("adapter", adapter)]
 
 private def evenMoreTwins : List Twin :=
   let compaction := "harness/compaction.ts"
@@ -1195,7 +1200,7 @@ private def evenMoreTwins : List Twin :=
    Twin.traced (policy ++ "normalizeCreatePolicyInput") normalizeCreatePolicyInput,
    traced "shared/domain/cron.ts" "scheduledRunHeader" scheduledRunHeader,
    traced "harness/harness.ts" "steeringModelMessages" steeringModelMessages,
-   traced "harness/ai-sdk-harness/adapters/deepagents.ts" "createConfiguredDeepAgentsAdapter" createConfiguredDeepAgentsAdapter]
+   traced "harness/ai-sdk-harness/adapters/deepagents.ts" "createConfiguredDeepAgents" createConfiguredDeepAgents]
 
 def twins : List Twin :=
   [traced "harness/lifecycle.ts" "toLifecycleValue" (fun call => pure (toLifecycleValue (field call "args"))),
@@ -1238,7 +1243,9 @@ def twins : List Twin :=
    pureTwin "harness/ai-sdk-harness/provider.ts" "resolveHarnessProviderBaseUrl" (fun args => fallback (field (Twin.arg args 0) "base_url") (field (Twin.arg args 0) "baseURL")),
    pureTwin "shared/sandbox.ts" "resolveSandboxLifecycle" resolveSandboxLifecycle,
    pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessSteersMidTurn" (fun args => toJson (["claude-code", "codex", "opencode", "pi"].contains (text (Twin.arg args 0)))),
-   pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessSessionParking" (fun args => toJson (if Twin.arg args 0 == toJson "deepagents" then "detach" else "stop")),
+   pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessSessionParking" (fun args =>
+     toJson (if Twin.arg args 0 == toJson "deepagents" then "detach"
+       else if Twin.arg args 0 == toJson "opencode" then "stop" else "checkpoint")),
    pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessSharesSandbox" (fun args => toJson (Twin.arg args 0 == toJson "pi")),
    pureTwin "harness/ai-sdk-harness/adapters/index.ts" "harnessTextBeforeImages" (fun args => toJson (Twin.arg args 0 == toJson "pi")),
    plain "packages/convex/model/subagentResults.ts#asyncToolResultDedupeKey" (fun args => toJson s!"async-tool:{str (Twin.arg args 0)}:{str (Twin.arg args 1)}"),

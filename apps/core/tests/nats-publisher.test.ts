@@ -8,7 +8,7 @@ const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
 
 interface FakeConnection {
   options: Record<string, unknown>;
-  published: { subject: string; data: Uint8Array }[];
+  published: { subject: string; data: Uint8Array; id?: string }[];
   close: () => void;
 }
 
@@ -30,8 +30,16 @@ await mock.module("nats", (): Record<string, unknown> => ({
       info: { max_payload: MAX_PAYLOAD },
       closed: (): Promise<void> => closed,
       flush: async (): Promise<void> => {},
-      publish: (subject: string, data: Uint8Array): void => {
-        fake.published.push({ subject: subject, data: data });
+      // As JetStream does: a message id seen inside the duplicate window is dropped.
+      publish: (
+        subject: string,
+        data: Uint8Array,
+        options?: realNats.PublishOptions,
+      ): void => {
+        const id = options?.headers?.get("Nats-Msg-Id") || undefined;
+        if (id && fake.published.some((sent): boolean => sent.id === id))
+          return;
+        fake.published.push({ subject: subject, data: data, id: id });
       },
       jetstreamManager: async (): Promise<unknown> => ({
         streams: {
@@ -111,6 +119,55 @@ describe("LiveNatsPublisher", (): void => {
       },
     ]);
     expect(frames[1]!.sequence).toBe(2);
+  });
+
+  it("keeps the payload of a frame of exactly max_payload and drops it one byte over", async (): Promise<void> => {
+    const publisher = new LiveNatsPublisher({
+      accountId: "acct_1",
+      agentId: "agent_1",
+      conversationKey: "conversation-1",
+      eventId: "event-1",
+      connectionId: "socket-1",
+    });
+    const sent = (): Uint8Array => connections.at(-1)!.published.at(-1)!.data;
+    await publisher.publish({ type: "text-delta", text: "" });
+    const room = MAX_PAYLOAD - sent().byteLength;
+
+    await publisher.publish({ type: "text-delta", text: "x".repeat(room) });
+    expect(sent().byteLength).toBe(MAX_PAYLOAD);
+    expect(new TextDecoder().decode(sent())).toContain("x".repeat(room));
+
+    await publisher.publish({ type: "text-delta", text: "x".repeat(room + 1) });
+    expect(JSON.parse(new TextDecoder().decode(sent())).data).toEqual({
+      type: "text-delta",
+      truncated: true,
+      originalBytes: MAX_PAYLOAD + 1,
+    });
+  });
+
+  it("keeps every frame of a background job's answer under its run's event id", async (): Promise<void> => {
+    const headers = {
+      accountId: "acct_1",
+      agentId: "agent_1",
+      conversationKey: "conversation-job",
+      eventId: "event-job",
+      connectionId: "socket-1",
+    };
+    const turn = new LiveNatsPublisher(headers);
+    await turn.publish({ type: "text-delta", text: "started" });
+    await turn.publish({ type: "done" });
+    const answer = new LiveNatsPublisher(headers);
+    await answer.publish({ type: "text-delta", text: "finished" });
+    await answer.publish({ type: "done" });
+
+    const texts = connections
+      .at(-1)!
+      .published.slice(-4)
+      .map(
+        (message): unknown =>
+          JSON.parse(new TextDecoder().decode(message.data)).data.text,
+      );
+    expect(texts).toEqual(["started", undefined, "finished", undefined]);
   });
 
   it("scrubs the run's secrets from text and tool payloads, not from frame structure", async (): Promise<void> => {

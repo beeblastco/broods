@@ -259,7 +259,9 @@ private def scheduleSummary (cron : Json) : Json :=
   Json.mkObj
     ([("cronId", get cron "cronId"), ("name", get cron "name"),
       ("schedule", get cron "scheduleExpression"), ("status", get cron "status")] ++
-      optional "timezone" "timezone" ++ optional "conversationKey" "conversationKey" ++
+      optional "timezone" "timezone" ++
+      (if get cron "context" == toJson "inherited" then []
+        else optional "conversationKey" "conversationKey") ++
       optional "lastStatus" "lastStatus" ++ optional "lastInvokedAt" "lastInvokedAt")
 
 /-- `listSchedulesTool/execute`. -/
@@ -301,6 +303,8 @@ private def updateScheduleExecute (call : Json) : Prog Json := do
     return ← toolError "Pass at least one of name, instructions, schedule, timezone or status to change"
   let _ ← catchToolError (Prog.effect "normalizeUpdateCronInput" [patch])
   let existing ← ownedCron context cronId
+  if !isUndef (get input "instructions") && get existing "context" == toJson "inherited" then
+    return ← toolError s!"Scheduled task {render cronId} runs outside this conversation, so only an account owner can rewrite its instructions."
   if !isUndef (get input "instructions") &&
       get existing "conversationKey" != get context "conversationKey" then
     return ← toolError s!"Scheduled task {render cronId} answers in another conversation, so its instructions can only be rewritten there. Its name, schedule, timezone and status can be changed from here."

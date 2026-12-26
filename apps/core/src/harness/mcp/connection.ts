@@ -19,6 +19,7 @@ import { toErrorMessage } from "../../shared/errors.ts";
 import {
   errorResponse,
   jsonResponse,
+  methodNotAllowed,
   publicHostFetch,
   type CoreRequest,
 } from "../../shared/http.ts";
@@ -45,6 +46,9 @@ const ADMIN_ONLY_CONNECTIONS =
   "Only an owner or admin can start or remove an MCP server sign-in.";
 const SERVER_CHANGED = "This server changed during sign-in. Start again.";
 const STATE_TTL_MS = 10 * 60_000;
+
+// Per server, in memory like the listings it separates: a new sign-in may be another account.
+const signIns = new Map<string, number>();
 
 class SignInUnsupportedError extends Error {}
 
@@ -99,7 +103,7 @@ export async function handleMcpConnectionRequest(
     return jsonResponse(200, { deleted: deleted });
   }
 
-  return errorResponse(405, "Use POST, GET or DELETE");
+  return methodNotAllowed(["GET", "POST", "DELETE"]);
 }
 
 /** Sends a connected row's token, refreshing it ahead of expiry and once on a 401. */
@@ -252,7 +256,9 @@ async function finishSignIn(event: CoreRequest): Promise<Response> {
       ...(pending.clientSecret ? { clientSecret: pending.clientSecret } : {}),
     });
     if (!stored) return signInStatusPage(409, "Sign-in failed", SERVER_CHANGED);
-    forgetTokens(tokenKey(pending.accountId, pending.serverId));
+    const key = tokenKey(pending.accountId, pending.serverId);
+    forgetTokens(key);
+    signIns.set(key, (signIns.get(key) ?? 0) + 1);
   } catch (error) {
     return signInStatusPage(502, "Sign-in failed", toErrorMessage(error));
   }
@@ -351,6 +357,13 @@ async function startSignIn(record: McpRecord): Promise<Response> {
         : `Could not start sign-in for ${record.name}: ${toErrorMessage(error)}`,
     );
   }
+}
+
+/** Which sign-in a connected row answers as, for cache keys; null when it is not signed in. */
+export function mcpSignInGeneration(record: McpRecord): number | null {
+  if (!record.connected) return null;
+
+  return signIns.get(tokenKey(record.accountId, record.serverId)) ?? 0;
 }
 
 /** The link a person opens to sign in to a remote server; the callback stores the tokens. */
