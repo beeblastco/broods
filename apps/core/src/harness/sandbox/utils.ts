@@ -26,6 +26,7 @@ import type {
   SandboxEnvLayers,
   SandboxExecutorConfig,
   SandboxProvider,
+  SandboxReservationRef,
   SandboxRunPrincipal,
   SandboxRunRequest,
   SandboxRunResult,
@@ -235,11 +236,32 @@ export function sandboxNamePrefix(reservationKey: string): string {
   return `fp-p-${slugFor(reservationKey, undefined, PREFIX_SLUG_LENGTH)}-${shortHash(reservationKey)}`;
 }
 
-export function sandboxReservationKey(request: {
-  reservationKey?: string;
-  namespace?: string;
-}): string | undefined {
-  return request.reservationKey ?? request.namespace;
+/**
+ * The key a call reserves its machine under. A workspace's key names the sandbox config too: two
+ * configs on one workspace differ in network, image or credentials, so each has a machine. A
+ * `worker` is no machine but the stored files of a `disk` workspace, which its configs share.
+ */
+export function sandboxReservationKey(
+  request: SandboxReservationRef,
+  config: Pick<SandboxExecutorConfig, "controlPlane" | "provider">,
+): string | undefined {
+  const { namespace, reservationKey } = request;
+  if (reservationKey || !namespace) return reservationKey;
+  if (config.provider === "worker") return namespace;
+
+  return configScopedKey(namespace, config.controlPlane?.sandboxConfigId);
+}
+
+export function configScopedKey(
+  key: string,
+  sandboxConfigId: string | undefined,
+): string {
+  return sandboxConfigId ? `${key}@${sandboxConfigId}` : key;
+}
+
+/** The workspace, or folder of one, that a reservation key names: folders go by it. */
+export function keyNamespace(key: string): string {
+  return key.replace(/^(fs-.+)@[^/@]+$/, "$1");
 }
 
 export function shellQuote(value: string): string {

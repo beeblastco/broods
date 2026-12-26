@@ -768,7 +768,9 @@ async function listAgents(
 }
 
 /** A key or token core already trusts, else an AuthKit OAuth token, else the 401 or 403. */
-async function mcpAuth(request: CoreRequest): Promise<McpAuth | Response> {
+export async function mcpAuth(
+  request: CoreRequest,
+): Promise<McpAuth | Response> {
   const { headers } = request;
   const auth = await resolveBearerAuth(headers);
   if (auth && auth.kind !== "admin") return auth;

@@ -531,14 +531,18 @@ private def lifecycleScript (call : Json) : Prog Json := do
   let onCreate := (items (Twin.callArg call 1)).map str
   let onResume := (items (Twin.callArg call 2)).map str
   if onCreate.isEmpty && onResume.isEmpty then return Twin.undefinedJson
-  let marker ← Prog.effect "shellQuote" [toJson (workDir ++ "/.fp-setup-done")]
-  let lock ← Prog.effect "shellQuote" [toJson (workDir ++ "/.fp-setup-lock")]
   let mkdir ← Prog.effect "shellQuote" [toJson workDir]
   let cd ← Prog.effect "shellQuote" [toJson workDir]
-  let marker := str marker
-  let lock := str lock
+  let marker := "\"$__setup/.fp-setup-done\""
+  let lock := "\"$__setup/.fp-setup-lock\""
+  let setup ← if onCreate.isEmpty then pure [] else do
+    let shared ← Prog.effect "shellQuote" [toJson workDir]
+    let mounted ← Prog.effect "shellQuote" [toJson workDir]
+    let own ← Prog.effect "shellQuote" [toJson ("/var/tmp/fp-setup" ++ workDir.replace "/" "-")]
+    pure [s!"__setup={str shared}",
+      s!"if mountpoint {str mounted} >/dev/null 2>&1; then __setup={str own}; mkdir -p \"$__setup\"; fi"]
   let commands := ["set -e", "mkdir -p " ++ str mkdir, "cd " ++ str cd] ++
-    (if onCreate.isEmpty then [] else
+    (if onCreate.isEmpty then [] else setup ++
       [s!"if [ ! -f {marker} ]; then", "  __waited=0", s!"  until mkdir {lock} 2>/dev/null; do",
         "    if [ \"$__waited\" -ge 600 ]; then break; fi", "    sleep 1", "    __waited=$((__waited + 1))",
         "  done", s!"  trap 'rmdir {lock} 2>/dev/null' EXIT", s!"  if [ ! -f {marker} ]; then"] ++
@@ -1261,14 +1265,16 @@ private def reservePlatformSandbox (call : Json) : Prog Json := do
 
 private def releasePlatformSandbox (call : Json) : Prog Json := do
   let provider := Twin.callArg call 0
+  let config := Twin.callArg call 1
   let request := Twin.callArg call 2
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then return Twin.undefinedJson
   let expected := field request "expectedExternalId"
   let id ← if undef expected || expected == .null then Prog.effect "getSandboxExternalId" [provider, key] else pure expected
   if !truthy id then return Twin.undefinedJson
   let _ ← Prog.effect "drop" [id]
-  let _ ← Prog.effect "deleteSandboxInstance" [provider, key, Twin.callArg call 1, id]
+  let _ ← Prog.effect "deleteSandboxInstance"
+    [provider, key, field (field config "controlPlane") "accountId", id]
   return Twin.undefinedJson
 
 private def resolveS3Mount (call : Json) : Prog Json := do
@@ -1348,7 +1354,7 @@ private def releaseOnProvider (call : Json) : Prog Json := do
     let done ← Prog.catchFail (do
       let executor ← Prog.effect "providerExecutor" [config]
       let _ := executor
-      let _ ← Prog.effect "executor.release" [obj [("namespace", namespace_), ("expectedExternalId", field target "externalId")]]
+      let _ ← Prog.effect "executor.release" [obj [("reservationKey", namespace_), ("expectedExternalId", field target "externalId")]]
       pure true)
       (fun error => do
         let _ ← Prog.effect "toErrorMessage" [error]
