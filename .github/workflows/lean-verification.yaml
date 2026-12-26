@@ -5,6 +5,8 @@ name: Lean verification
 # filter: a pull request that touches nothing it reads skips the job, which passes.
 on:
   pull_request:
+  # The merge queue tests a pull request on top of the dev it will land on.
+  merge_group:
   push:
     branches: [dev]
   # Nightly: the oracles on a random seed and 10x the cases, since a fixed seed finds
