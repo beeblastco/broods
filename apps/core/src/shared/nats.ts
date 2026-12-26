@@ -303,7 +303,14 @@ export async function readConversationStream(options: {
     ...consumerStartPolicy(options.startSequence, options.startTime),
   });
 
-  return consumer.consume();
+  const messages = await consumer.consume();
+  // nats.js leaves an ordered consumer on the server for 5 minutes after its reader stops.
+  void messages
+    .closed()
+    .then((): Promise<boolean> => consumer.delete())
+    .catch((): void => {});
+
+  return messages;
 }
 
 export async function conversationLastSequence(options: {

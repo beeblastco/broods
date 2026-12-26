@@ -66,6 +66,14 @@ private def numGt (left right : Json) : Bool :=
   | .num a, .num b => decide (b < a)
   | _, _ => false
 
+/-- `startedAt + 2 * tookMs`: a slow failure is remembered for as long as it took. -/
+private def doubledWait (startedAt failedAt : Json) : Json :=
+  toJson (2 * ((failedAt.getInt?).toOption.getD 0) - ((startedAt.getInt?).toOption.getD 0))
+
+/-- What the recorder writes for a promise held in the cache. -/
+private def promise : Json :=
+  obj [("$opaque", toJson "Promise"), ("$fields", obj [])]
+
 /-- Enters the callbacks an instrumented call hands back, which perform no effects themselves. -/
 private def drainSilent : Prog Unit :=
   Prog.drain (fun _ _ => pure ()) 4096
@@ -153,15 +161,22 @@ private def listMcpTools (call : Json) : Prog Json := do
         Prog.unsupported "a stale cached listing is a promise the recording cannot read"
       else
         pure (mapDelete cache key)
+  let startedAt ← Prog.effect "Date.now"
   if !truthy (field connection "sandbox") then listToolsCallback
   let outcome ← Prog.attempt listingFn listingArgs
   let _ ← Prog.effect "pruneCache" [cache]
   let _ ← Prog.effect "Date.now"
   if let .threw _ _ := outcome then
-    if current.isSome then Prog.setState "module.toolListCache" cache
+    let failedAt ←
+      if truthy (field connection "sandbox") then pure startedAt else Prog.effect "Date.now"
+    if numGt (addNumbers startedAt (toJson (5000 : Nat))) failedAt then
+      if current.isSome then Prog.setState "module.toolListCache" cache
+    else
+      Prog.setState "module.toolListCache" (mapSet cache key (obj [("tools", promise),
+        ("expiresAt", doubledWait startedAt failedAt), ("staleUntil", toJson (0 : Nat))]))
   let listing ← finishListing connection outcome
   let age ← Prog.effect "listingAge" [listing]
-  let entry := obj [("tools", obj [("$opaque", toJson "Promise"), ("$fields", obj [])]),
+  let entry := obj [("tools", promise),
     ("expiresAt", field age "expiresAt"), ("staleUntil", field age "staleUntil")]
   Prog.setState "module.toolListCache" (mapSet cache key entry)
   return field listing "tools"

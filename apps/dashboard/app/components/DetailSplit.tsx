@@ -5,6 +5,7 @@ import {
   DETAIL_MIN_WIDTH,
   TABLE_MIN_WIDTH,
 } from "@/app/lib/detailSplit";
+import { useShortcut } from "@/app/components/ShortcutProvider";
 import { cn } from "@/app/lib/utils";
 import { X } from "lucide-react";
 import { observeResize } from "@/app/lib/observeResize";
@@ -43,9 +44,22 @@ export function DetailPanel({
   onClose,
   children,
 }: DetailPanelProps): React.JSX.Element {
+  const header = useRef<HTMLDivElement>(null);
+
+  // Focus goes back to the open row; on a phone that row is hidden until the panel is gone.
+  function close(): void {
+    const row = header.current
+      ?.closest('[data-slot="resizable-panel-group"]')
+      ?.querySelector<HTMLElement>('tbody button[aria-expanded="true"]');
+    onClose();
+    setTimeout(() => row?.focus());
+  }
+
+  useShortcut("panel.toggle", close);
+
   return (
     <>
-      <div className="border-b border-border/60 px-3 py-2">
+      <div ref={header} className="border-b border-border/60 px-3 py-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0 flex-1 truncate text-sm font-medium">
             {title}
@@ -55,7 +69,7 @@ export function DetailPanel({
           )}
           <button
             type="button"
-            onClick={onClose}
+            onClick={close}
             aria-label="Close details"
             className="cursor-pointer rounded p-1 text-muted-foreground transition-colors hover:bg-accent/40 hover:text-foreground"
           >

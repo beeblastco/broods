@@ -344,6 +344,28 @@ test("aborting stops a turn that is waiting on the model", async (): Promise<voi
   expect((await pending).done).toBe(true);
 });
 
+test("a long reply listens for an abort once, not once per part", async (): Promise<void> => {
+  const { transport } = testTransport([
+    sse(
+      { type: "text-start", id: "0" },
+      ...Array.from({ length: 200 }, (): object => ({
+        type: "text-delta",
+        id: "0",
+        text: "a",
+      })),
+      { type: "text-end", id: "0" },
+    ),
+  ]);
+  const listen = spyOn(AbortSignal.prototype, "addEventListener");
+  try {
+    await readTurn(transport, [userMessage("m1", "hello")]);
+
+    expect(listen.mock.calls.length).toBeLessThan(10);
+  } finally {
+    listen.mockRestore();
+  }
+});
+
 /** An SSE body that sends `parts` and then stays open, like a long reply. */
 function openSse(...parts: unknown[]): Response {
   const encoder = new TextEncoder();

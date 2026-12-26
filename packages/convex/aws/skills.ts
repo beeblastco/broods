@@ -18,6 +18,7 @@ import {
   fetchGitHubSkillFiles,
   getSkill,
   listAccountSkills,
+  skillsBucketName,
   storedSkillHash,
   validateSkillBundle,
   type SkillBundleFile,
@@ -25,6 +26,7 @@ import {
   type StoredSkill,
 } from "../model/skills";
 import { ClientError } from "../model/clientError";
+import { listS3Prefix } from "../model/s3";
 
 const SKILL_INPUT = z.looseObject(
   {
@@ -86,6 +88,13 @@ export const createSkill = internalAction({
       args.expectedName,
       args.filesStorageId,
     );
+    // A rewrite takes SKILL.md away for a moment, and a turn starting then fails.
+    // An upload is always written: only that stamps the hash the held check reads.
+    const stored =
+      args.filesStorageId === undefined
+        ? await identicalStoredSkill(args.accountId, files)
+        : null;
+    if (stored) return stored;
 
     return await createOrReplaceSkill(
       args.accountId,
@@ -221,6 +230,36 @@ function contentHash(
         .join("\n"),
     )
     .digest("hex");
+}
+
+// The stored skill when S3 holds exactly these files. A plain or SSE-S3 PUT's ETag is the MD5 of
+// its bytes; under any other encryption nothing matches and the skill is written again.
+async function identicalStoredSkill(
+  accountId: string,
+  input: SkillBundleFile[],
+): Promise<StoredSkill | null> {
+  const { metadata, files } = validateSkillBundle(input);
+  const path = `${accountId}/${metadata.name}`;
+  const objects = await listS3Prefix(skillsBucketName(), `${path}/`);
+  const etags = new Map(objects.map((object) => [object.key, object.etag]));
+  const identical =
+    objects.length === files.length &&
+    files.every(
+      (file) =>
+        etags.get(`${path}/${file.path}`) ===
+        createHash("md5").update(file.bytes).digest("hex"),
+    );
+
+  return identical
+    ? {
+        ...metadata,
+        path: path,
+        files: files.map((file) => ({
+          path: file.path,
+          size: file.bytes.byteLength,
+        })),
+      }
+    : null;
 }
 
 async function resolveSkillBundleFiles(

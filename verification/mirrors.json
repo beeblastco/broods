@@ -38,7 +38,7 @@
     "packages/broods/src/cli/dev-watch.ts": {
       "watchSource": "27d6fd31e00b068c",
       "sourceSignature": "d6909e6f68af57f6",
-      "collectSourceFiles": "64606eb34f438dfe"
+      "collectSourceFiles": "2484e4da6600b888"
     }
   },
   "EscFilter": {
@@ -118,7 +118,7 @@
   },
   "SyncConcurrency": {
     "packages/convex/cli/httpRoutes.ts": {
-      "handleManifestSync": "9393072fe5e58e93"
+      "handleManifestSync": "f85a599f543e8ae0"
     },
     "packages/convex/cli/sync.ts": {
       "recordExternalResourcesBySecretHash": "76a45716a84d6dda",
@@ -132,7 +132,7 @@
       "upsertDeclaredCron": "ae51ab6623c98f3a"
     },
     "packages/convex/model/agentSync.ts": {
-      "deleteAgentRow": "6067f5e49d72d132"
+      "deleteAgentRow": "cb6d1eb5bcb814e8"
     }
   },
   "SyncEnv": {

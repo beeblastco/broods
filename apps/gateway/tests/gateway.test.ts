@@ -4000,7 +4000,9 @@ function replayThenLiveConnection(
               }
             },
             close: async () => {},
+            closed: (): Promise<void> => new Promise<never>(() => {}),
           }),
+          delete: async (): Promise<boolean> => true,
         }),
       },
     }),
@@ -4099,7 +4101,11 @@ function zeroBufferConnection(
           onConsumerOptions?.(options);
 
           return {
-            consume: consume,
+            consume: async () => ({
+              closed: (): Promise<void> => new Promise<never>(() => {}),
+              ...(await consume()),
+            }),
+            delete: async (): Promise<boolean> => true,
             info: async (): Promise<{ delivered: { stream_seq: number } }> => ({
               delivered: { stream_seq: (options.opt_start_seq ?? 1) - 1 },
             }),

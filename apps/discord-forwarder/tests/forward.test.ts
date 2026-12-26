@@ -115,6 +115,18 @@ describe("forwarding a gateway message", () => {
     );
   });
 
+  it("posts once when two agents share a webhook URL", async (): Promise<void> => {
+    const calls = captureFetch();
+    await forwardMessageCreate(MESSAGE, null, "token-a", [
+      ...TARGETS,
+      { ...TARGETS[0]!, agentId: "agent-3" },
+    ]);
+
+    expect(calls.map((call): string => call.url)).toEqual(
+      TARGETS.map((target): string => target.webhookUrl),
+    );
+  });
+
   it("retries a 5xx and a network error until core answers", async (): Promise<void> => {
     const seen = scriptFetch([503, "reset", 200]);
     await withoutWaiting(

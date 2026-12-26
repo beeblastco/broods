@@ -2,15 +2,15 @@
 
 Every provider runs the same tools, but setup, storage and network support differ. Pick one from the comparison on [Sandboxes](index.md), then configure it here.
 
-| Provider                   | Runs on                      | Section                                                   |
-| -------------------------- | ---------------------------- | --------------------------------------------------------- |
-| `sandbox`                  | Broods-hosted Firecracker VM | [`sandbox`](#sandbox)                                     |
-| `lambda`                   | AWS Lambda MicroVM           | [`lambda`](#lambda)                                       |
-| `daytona`, `e2b`, `vercel` | A vendor account you bring   | [`daytona`](#daytona), [`e2b`](#e2b), [`vercel`](#vercel) |
-| `cloudflare`               | Cloudflare Container         | [`cloudflare`](#cloudflare)                               |
-| `worker`                   | Fast Cloudflare V8 Worker    | [`worker`](#worker)                                       |
-| `machine`                  | Your own computer            | [Your computer](machine.md)                               |
-| `custom`                   | Your server over HTTP        | [Your own server](custom.md)                              |
+| Provider                   | Runs on                    | Section                                                   |
+| -------------------------- | -------------------------- | --------------------------------------------------------- |
+| `sandbox`                  | Self-hosted Firecracker VM | [`sandbox`](#sandbox)                                     |
+| `lambda`                   | AWS Lambda MicroVM         | [`lambda`](#lambda)                                       |
+| `daytona`, `e2b`, `vercel` | A vendor account you bring | [`daytona`](#daytona), [`e2b`](#e2b), [`vercel`](#vercel) |
+| `cloudflare`               | Cloudflare Container       | [`cloudflare`](#cloudflare)                               |
+| `worker`                   | Fast Cloudflare V8 Worker  | [`worker`](#worker)                                       |
+| `machine`                  | Your own computer          | [Your computer](machine.md)                               |
+| `custom`                   | Your server over HTTP      | [Your own server](custom.md)                              |
 
 ## `sandbox`
 
