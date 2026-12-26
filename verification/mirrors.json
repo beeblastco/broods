@@ -86,7 +86,7 @@
   },
   "StageTicket": {
     "packages/broods/src/cli/index.ts": {
-      "run": "96b20906f9c714c1"
+      "run": "16b5d62d8a4a6119"
     },
     "packages/convex/agent/deployments.ts": {
       "mintStageSessionTicket": "5f99c099aedf26dd"
@@ -137,7 +137,7 @@
   },
   "SyncEnv": {
     "packages/broods/src/cli/index.ts": {
-      "pushLocalEnvVars": "86d7af647aeb7a3e"
+      "pushLocalEnvVars": "feac842b174d7697"
     },
     "packages/convex/model/cliSync.ts": {
       "assertEnvRefsResolved": "b0eb07eaa6035da8"
