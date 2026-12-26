@@ -51,7 +51,7 @@ test.each([
     let buffered = false;
     const realFetch = globalThis.fetch;
     globalThis.fetch = (async (url: string): Promise<Response> =>
-      url.includes("/file")
+      new URL(url).pathname.includes("/file")
         ? new Response(
             new ReadableStream(
               {
