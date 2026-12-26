@@ -522,8 +522,8 @@ private def hidden (self made : Json) (asked : Option String) : Prog Json := do
   Prog.fail (← Prog.effect "byeolTooOldToHide")
 
 /-- `#legacyImport`: during the cutover, the old prefix a disk starts from, less the isolated
-folders inside it, left out by name. A disk that listed it is sent only keys Byeol lacks, and one
-that is done nothing. A process without the old bucket's keys refuses to make a first disk, and so does
+folders inside it, left out by name. A disk that copies is asked again only when Byeol lacks
+keys, and one that is done never. A process without the old bucket's keys refuses to make a first disk, and so does
 any while that bucket is not named and there may be old files. -/
 private def legacyImport (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -541,14 +541,13 @@ private def legacyImport (call : Json) : Prog Json := do
   let copy := field status "import"
   let state := str (field copy "state")
   if truthy status && (!truthy copy || state == "complete") then return undef
-  let listed := truthy copy && state != "listing"
-  if listed && str (field copy "credentials") == "valid" then return undef
+  if state == "copying" && str (field copy "credentials") == "valid" then return undef
   let store ← Prog.effect "legacyStore" [ns]
   let location ← Prog.effect "plainLocation" [store]
   let keys ← Prog.effect "legacyKeys" [field store "prefix"]
   let credentials ← Prog.effect "plainCredentials" [keys]
   let parts := (["store", "region", "endpoint"].map fun name => (name, field location name)) ++
-    [("credentials", credentials), ("exclude_patterns", if listed then undef else .arr #[.str privateFolders])]
+    [("credentials", credentials), ("exclude_patterns", .arr #[.str privateFolders])]
   let present := parts.filter fun (_, value) => !isUndef value
   return Json.mkObj (present ++ [("$keys", .arr (present.map (Json.str ·.1)).toArray)])
 
@@ -571,7 +570,7 @@ def create (call : Json) : Prog Json := do
   let response ← callDisk (Twin.self call) "PUT" s!"?mode={diskRootMode}" headers payload
   settledEffect response "create disk"
   let answer ← hidden (Twin.self call) response
-    (if truthy (field legacy "exclude_patterns") then some "import" else none)
+    (if truthy legacy then some "import" else none)
   if truthy (field answer "import") then
     let _ ← Prog.effect "assertOpen" [field answer "import"]
   return undef

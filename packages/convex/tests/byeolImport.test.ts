@@ -570,8 +570,12 @@ test("an unfinished import gets keys again only when Byeol lacks valid ones", as
   status = { ...status, import: { ...copying, credentials: "missing" } };
   await disk.create();
 
+  // With the rule: a purge in between makes this the disk's first create.
   expect(calls[3]!.body).toMatchObject({
-    import: { store: "s3://platform-files/fs-copy" },
+    import: {
+      store: "s3://platform-files/fs-copy",
+      exclude_patterns: ["*/fs-[0-9a-f]{40}/"],
+    },
   });
   expect((await disk.summary())?.import).toEqual({
     state: "copying",

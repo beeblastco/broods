@@ -567,7 +567,7 @@ export class ByeolDisk {
     await settled(made, "create disk");
     const { import: from } = await this.#hidden(
       made,
-      legacy?.exclude_patterns ? "import" : undefined,
+      legacy ? "import" : undefined,
     );
     if (from) assertOpen(from);
   }
@@ -635,7 +635,7 @@ export class ByeolDisk {
   async #legacyImport(): Promise<
     | (ReturnType<typeof plainLocation> & {
         credentials: ByeolPlainKeys;
-        exclude_patterns?: string[];
+        exclude_patterns: string[];
       })
     | null
   > {
@@ -654,14 +654,18 @@ export class ByeolDisk {
     }
     if (status && (!status.import || status.import.state === "complete"))
       return null;
-    const listed = status?.import && status.import.state !== "listing";
-    if (listed && status.import?.credentials === "valid") return null;
+    if (
+      status?.import?.state === "copying" &&
+      status.import.credentials === "valid"
+    )
+      return null;
     const store = legacyStore(this.#namespace);
 
     return {
       ...plainLocation(store),
       credentials: plainCredentials(await legacyKeys(store.prefix)),
-      ...(listed ? {} : { exclude_patterns: [PRIVATE_FOLDERS] }),
+      // Byeol ignores it on a listed disk, and one purged since is made here.
+      exclude_patterns: [PRIVATE_FOLDERS],
     };
   }
 
