@@ -91,7 +91,85 @@ test("manual dispatch passes core's refusal and its wait headers through", async
   }
 });
 
+test("a job of an account that is not active does not run, and runs again once it is", async (): Promise<void> => {
+  const tt = t();
+  const { accountId, cronId } = await firstCron(tt);
+  await tt.run(async (ctx) => {
+    await cronSchedules.register(
+      ctx,
+      { kind: "interval", ms: HOUR_MS },
+      internal.agent.crons.dispatch,
+      { accountId: accountId, cronId: cronId },
+      cronId,
+    );
+    await ctx.db.patch(accountId, { status: "disabled" });
+  });
+  vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", "https://core.test");
+  vi.stubEnv("SERVICE_AUTH_SECRET", "test-service");
+  const post = vi.fn(
+    async (): Promise<Response> => new Response(null, { status: 204 }),
+  );
+  vi.stubGlobal("fetch", post);
+  const fire = (): Promise<null> =>
+    tt.action(internal.agent.crons.dispatch, {
+      accountId: accountId,
+      cronId: cronId,
+    });
+  try {
+    await fire();
+
+    expect(post).not.toHaveBeenCalled();
+    expect(await tt.run((ctx) => ctx.db.get(cronId))).toMatchObject({
+      status: "active",
+      lastStatus: "failed",
+      lastError: "The account was not active when this job was due.",
+    });
+
+    await tt.run((ctx) => ctx.db.patch(accountId, { status: "active" }));
+    expect(
+      await tt.run((ctx) => cronSchedules.get(ctx, { name: cronId })),
+    ).not.toBeNull();
+    await fire();
+
+    expect(post).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
 describe("sweepDeadRuns", () => {
+  test("a one-time job missed while the account was not active runs once it is resumed", async (): Promise<void> => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1) });
+    const tt = t();
+    const { accountId } = await seed(tt);
+    const cronId = await oneTimeCron(tt, accountId);
+    await tt.run((ctx) => ctx.db.patch(accountId, { status: "disabled" }));
+
+    await tt.action(internal.agent.crons.dispatch, {
+      accountId: accountId,
+      cronId: cronId,
+    });
+
+    const missed = await tt.run((ctx) => ctx.db.get(cronId));
+    expect(missed).toMatchObject({ status: "paused", lastStatus: "failed" });
+    expect(missed?.scheduledRunId).toBeUndefined();
+
+    await tt.run((ctx) => ctx.db.patch(accountId, { status: "active" }));
+    await tt.mutation(internal.agent.crons.update, {
+      accountId: accountId,
+      cronId: cronId,
+      patch: { status: "active" },
+    });
+
+    const resumed = await tt.run((ctx) => ctx.db.get(cronId));
+    const run = await tt.run((ctx) =>
+      ctx.db.system.get(resumed!.scheduledRunId!),
+    );
+    expect(run?.state.kind).toBe("pending");
+    expect(run?.scheduledTime).toBeLessThanOrEqual(Date.now());
+  });
+
   test("fails a run whose envelope expired long ago, and shows it on the cron", async () => {
     const tt = t();
     const { accountId, cronId } = await firstCron(tt);

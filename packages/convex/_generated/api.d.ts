@@ -4814,6 +4814,12 @@ export declare const internal: {
         },
         null
       >;
+      fireState: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; cronId: Id<"crons"> },
+        "gone" | "inactive" | "ready"
+      >;
       getById: FunctionReference<
         "query",
         "internal",
@@ -4848,12 +4854,6 @@ export declare const internal: {
           };
           updatedAt: number;
         } | null
-      >;
-      isLive: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; cronId: Id<"crons"> },
-        boolean
       >;
       list: FunctionReference<
         "query",
@@ -5011,6 +5011,7 @@ export declare const internal: {
           cronId: Id<"crons">;
           error: string;
           firedAt: number;
+          pauseOneTime?: boolean;
         },
         null
       >;
