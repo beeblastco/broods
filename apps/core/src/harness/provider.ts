@@ -39,6 +39,7 @@ import { createZai } from "@ai-sdk/zai";
 import { createLLMGateway } from "@llmgateway/ai-sdk-provider";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import {
+  createDownload,
   jsonSchema,
   Output,
   wrapLanguageModel,
@@ -48,6 +49,7 @@ import {
 } from "ai";
 import { createOllama, type OllamaProviderSettings } from "ai-sdk-ollama";
 import { createWorkersAI } from "workers-ai-provider";
+import { getHarnessPublicUrl } from "../shared/env.ts";
 import { isContextLengthError, toErrorMessage } from "../shared/errors.ts";
 import { publicHostFetch } from "../shared/http.ts";
 import {
@@ -65,13 +67,28 @@ import type {
   AgentProviderSettings,
 } from "../shared/domain/agent-config.ts";
 import { logInfo, logWarn } from "../shared/log.ts";
-import { unreadableMediaNote } from "../shared/media-types.ts";
+import { MEDIA_PATH_PREFIX } from "../shared/media-ticket.ts";
+import {
+  MAX_ATTACHMENT_BYTES,
+  unreadableMediaNote,
+} from "../shared/media-types.ts";
 import { chatgptFetch, chatgptMiddleware } from "./chatgpt.ts";
 
 // Responses API: a replayed assistant message references the item the provider holds, valid
 // only while it resolves with its reasoning item, so these keep reasoning in context.
 export const STORED_ITEM_PROVIDERS: ReadonlySet<AccountModelProviderName> =
   new Set(["azure", "openai"]);
+
+/** `experimental_download` for a message's file URL that the model cannot take itself. */
+export const downloadPromptMedia = createDownload({
+  fetch: Object.assign(
+    (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+      // Our own media links may sit on a self-hoster's private network.
+      isOwnMediaLink(input) ? fetch(input, init) : publicHostFetch(input, init),
+    { preconnect: fetch.preconnect },
+  ),
+  maxBytes: MAX_ATTACHMENT_BYTES,
+});
 
 // The AI SDK's default 2 retries span ~6s, shorter than a tokens-per-minute window.
 const DEFAULT_MODEL_MAX_RETRIES = 5;
@@ -993,7 +1010,10 @@ function withModelFetch<T extends AgentProviderSettings>(
     init?: BunFetchRequestInit,
   ): Promise<Response> => {
     const unbounded = { ...init, timeout: false };
-    const response = guarded
+    // Only an SDK's download of a file URL walks redirects by hand.
+    const checked =
+      init?.redirect === "manual" ? !isOwnMediaLink(input) : guarded;
+    const response = checked
       ? publicHostFetch(input, unbounded)
       : fetch(input, unbounded);
 
@@ -1001,6 +1021,16 @@ function withModelFetch<T extends AgentProviderSettings>(
   };
 
   return { ...settings, fetch: modelFetch as typeof fetch };
+}
+
+function isOwnMediaLink(input: string | URL | Request): boolean {
+  const baseUrl = getHarnessPublicUrl();
+  const url = new URL(input instanceof Request ? input.url : input);
+
+  return (
+    baseUrl !== undefined &&
+    url.href.startsWith(`${baseUrl}${MEDIA_PATH_PREFIX}`)
+  );
 }
 
 function requireModelProvider(
@@ -1031,7 +1061,8 @@ function requireProviderSettings(
   if (!providerConfig) {
     throw new Error(`config.provider.${providerName} is required`);
   }
-  if (!providerConfig.apiKey) {
+  // An SDK may trim the key, so a blank one counts as missing.
+  if (!providerConfig.apiKey?.trim()) {
     throw new Error(`config.provider.${providerName}.apiKey is required`);
   }
   if (providerName === "custom" && !customProviderBaseURL(providerConfig)) {

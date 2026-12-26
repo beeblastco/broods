@@ -280,7 +280,6 @@ export function dockProposals(
   return proposals;
 }
 
-/** The architecture change a proposal makes: the one source the canvas draws it from. */
 export function itemAction(item: SearchItem): CopilotAction {
   switch (item.target.type) {
     case "navigate":

@@ -1,4 +1,8 @@
-import { GitHubAdapter, type GitHubThreadId } from "@chat-adapter/github";
+import {
+  GitHubAdapter,
+  type GitHubAdapterConfig,
+  type GitHubThreadId,
+} from "@chat-adapter/github";
 import { ConsoleLogger, fromFullStream } from "chat";
 import { createSign } from "node:crypto";
 import { FETCH_TIMEOUT_MS } from "../harness/isolate/runner/pinned-fetch.mjs";
@@ -87,6 +91,14 @@ interface GitHubWebhookPayload {
 }
 
 class BroodsGitHubAdapter extends GitHubAdapter {
+  constructor(config: GitHubAdapterConfig) {
+    super(config);
+    // The adapter takes no fetch; this hook also covers the installation token request.
+    this.defaultOctokit?.hook.before("request", (request): void => {
+      request.request.fetch = channelApiFetch(config.apiUrl);
+    });
+  }
+
   verifyWebhookSignature(
     body: string,
     signature: string | null | undefined,
@@ -518,7 +530,7 @@ function createGitHubActions(
   source: GitHubSource,
   apiUrl?: string,
 ): ChannelActions {
-  const github = new GitHubAdapter({
+  const github = new BroodsGitHubAdapter({
     apiUrl: apiUrl,
     appId: appId,
     installationId: source.installationId,

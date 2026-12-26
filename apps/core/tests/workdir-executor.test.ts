@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { requestBodyText } from "./helpers/http.ts";
+import { requestBodyText, stubPublicDns } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { WorkdirSandboxExecutor as WorkdirExecutor } from "../src/harness/sandbox/workdir-executor.ts";
 import type { SandboxSnapshotRecord } from "../src/shared/convex/sandbox-snapshots.ts";
@@ -102,11 +102,9 @@ function isMountCheck(body: Record<string, unknown> | undefined): boolean {
 }
 
 function jsonResponse(payload: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
+  return new Response(payload === undefined ? null : JSON.stringify(payload), {
     status: status,
-    text: async () => (payload === undefined ? "" : JSON.stringify(payload)),
-  } as unknown as Response;
+  });
 }
 
 const fetchMock = mock(
@@ -312,8 +310,11 @@ async function newExecutor(
   return new WorkdirSandboxExecutor(safeConfig as never);
 }
 
+let restoreDns: () => void;
+
 beforeEach(() => {
   globalThis.fetch = fetchMock as unknown as typeof fetch;
+  restoreDns = stubPublicDns();
   fetchCalls = [];
   reconnectState = "running";
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
@@ -347,6 +348,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  restoreDns();
   setSystemTime();
 });
 

@@ -864,7 +864,8 @@ def runAgentLoop (call : Json) : Prog Json := do
   let deployment := Twin.env call "DEPLOYMENT_ENVIRONMENT"
   let streamArgs := obj
     ([("maxOutputTokens", toJson (16000 : Nat))] ++ entries modelSettings ++
-     [("model", wrapped), ("instructions", get turnContext "system"), ("messages", withEnv)] ++
+     [("model", wrapped), ("experimental_download", fn ""),
+      ("instructions", get turnContext "system"), ("messages", withEnv)] ++
      (if truthy modelOutput then [("output", modelOutput)] else []) ++
      (if !toolNames.isEmpty then [("tools", tools)] else []) ++
      (if truthy (get runtimeApproval "approval") then

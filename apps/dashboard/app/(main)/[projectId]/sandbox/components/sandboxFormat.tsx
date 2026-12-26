@@ -132,7 +132,7 @@ export function permissionModeBadge(
 }
 
 // Minutes past the hour ("3h 07m ago"): a sandbox's age tells idle from abandoned.
-export function relativeTime(ts: number | undefined, now = Date.now()): string {
+export function relativeTime(ts: number | undefined, now: number): string {
   if (!ts) return "—";
   const seconds = Math.max(0, Math.floor((now - ts) / 1000));
   if (seconds < 60) return `${seconds}s ago`;
