@@ -288,6 +288,19 @@ export function keyNamespace(key: string): string {
   return key.replace(/^(fs-.+)@[^/@]+$/, "$1");
 }
 
+/**
+ * Called before a sandbox is made for `key`: refuses a workspace's key from a call that does not
+ * name the workspace, as nothing would be mounted and its writes would answer ok and be lost.
+ */
+export function assertNamesWorkspace(
+  request: SandboxReservationRef,
+  key: string,
+  refusal = "The sandbox ended. It starts again, with its workspace, at the agent's next use",
+): void {
+  if (!request.namespace && keyNamespace(key) !== key)
+    throw new ClientError(refusal, "conflict");
+}
+
 /** `keyNamespace` of a request that may name its workspace itself. */
 export function requestNamespace(
   request: SandboxReservationRef,

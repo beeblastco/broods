@@ -2972,6 +2972,10 @@ paths:
           {
             description: Reservation does not belong to this account or sandbox config,
           }
+        "409":
+          {
+            description: "The sandbox of a workspace ended, so nothing was run: it starts again, with its workspace, at the agent's next use. Always the answer for a `worker` sandbox with a workspace, which only its agent can run commands in",
+          }
         "503":
           {
             description: "The sandbox holds a workspace and the file server is down or cannot be reached, so nothing was run. Retry in a few minutes",

@@ -102,6 +102,11 @@ const fetchMock = mock(
       });
     }
 
+    if (method === "POST" && path === "/v1/sandboxes")
+      return fetchResponse({ id: "sbx_new", state: "running", image: "base" });
+    if (method === "POST" && path === "/v1/sandboxes/sbx_new/exec")
+      return fetchResponse({ exit_code: 0, stdout: "", stderr: "" });
+
     return fetchResponse({ error: { code: "not_found", message: path } }, 404);
   },
 );
@@ -646,6 +651,33 @@ describe("account-manage sandbox endpoints", () => {
       claimedAt: Date.now(),
     });
     try {
+      expect((await exec("scratch")).status).toBe(200);
+    } finally {
+      getSandboxReservationRecordMock.mockResolvedValue(RESERVED);
+    }
+  });
+
+  it("refuses an exec for a workspace whose sandbox ended, as a new one would not have its files", async () => {
+    const workspace = "fs-0123456789abcdef0123456789abcdef01234567";
+    try {
+      for (const reserved of [{ ...RESERVED, externalId: "sbx_gone" }, null]) {
+        getSandboxReservationRecordMock.mockResolvedValue(reserved);
+        const response = await exec(`${workspace}@sb_1`);
+
+        expect(await responseJson(response)).toMatchObject({
+          error: { message: expect.stringContaining("agent's next use") },
+        });
+        expect(response.status).toBe(409);
+      }
+      expect(
+        fetchCalls.some(
+          (call) => call.method === "POST" && call.path === "/v1/sandboxes",
+        ),
+      ).toBe(false);
+      // Kept, so the sweep that ends expired reservations still finds it.
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+
+      // A sandbox of no workspace holds nothing a new one lacks.
       expect((await exec("scratch")).status).toBe(200);
     } finally {
       getSandboxReservationRecordMock.mockResolvedValue(RESERVED);

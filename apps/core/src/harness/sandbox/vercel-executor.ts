@@ -61,6 +61,7 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configString,
   isSandboxGoneError,
@@ -464,12 +465,15 @@ export class VercelSandboxExecutor implements SandboxExecutor {
           mountRoot: reserved.mountRoot ?? configured,
         };
       }
+      assertNamesWorkspace(request, key);
       // Gone, or past its lifetime: retired at acquire, never on a timer, so no command is cut.
       await this.release({
         namespace: request.namespace,
         reservationKey: key,
         expectedExternalId: storedName,
       });
+    } else {
+      assertNamesWorkspace(request, key);
     }
 
     // Fresh name: `getOrCreate` on a key-derived one could hand back a machine being swept.

@@ -5505,6 +5505,70 @@ describe("persistent acquire teardown", () => {
   );
 });
 
+describe("a workspace's sandbox that ended, used by its key alone", () => {
+  const gone = Object.assign(new Error("no such sandbox"), { statusCode: 404 });
+  const cases = [
+    {
+      provider: "lambda",
+      end: (): void => {
+        microvmGetResponses = [{ state: "TERMINATED" }];
+      },
+      created: (): number =>
+        microvmSendMock.mock.calls.filter(
+          (call) => call[0]._type === "RunMicrovm",
+        ).length,
+      options: {},
+    },
+    {
+      provider: "daytona",
+      end: (): void => {
+        daytonaGetError = gone;
+      },
+      created: (): number => daytonaCreateMock.mock.calls.length,
+      options: { workspaceRoot: "/mnt/workspaces" },
+    },
+    {
+      provider: "vercel",
+      end: (): void => {
+        vercelGetMock.mockImplementationOnce(async () => {
+          throw gone;
+        });
+      },
+      created: (): number => vercelCreateMock.mock.calls.length,
+      options: { token: "tok", teamId: "team_1", projectId: "prj_1" },
+    },
+  ];
+
+  it.each(cases)(
+    "$provider makes no sandbox without the workspace",
+    async ({ provider, end, created, options }) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const sandbox: SandboxExecutor = createSandboxExecutor({
+        provider: provider,
+        persistent: true,
+        options: options,
+      });
+      const request = {
+        code: "echo kept > a.txt",
+        reservationKey: `${NS}@sb_1`,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      };
+      storedSandboxExternalId = "sbx-ended";
+      end();
+
+      await expect(sandbox.run(request)).rejects.toThrow("agent's next use");
+      // Kept, so the sweep that ends expired reservations still finds it.
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+      storedSandboxExternalId = null;
+      await expect(sandbox.run(request)).rejects.toThrow("agent's next use");
+      expect(created()).toBe(0);
+    },
+  );
+});
+
 // The scripts run for real, on keys made as production makes them: both kinds look alike.
 describe("a persistent sandbox's scripts", () => {
   let host: ScriptHost;

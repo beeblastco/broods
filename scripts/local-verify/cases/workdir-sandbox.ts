@@ -15,6 +15,7 @@ import {
   mountsUnder,
   pollUntil,
   runToTerminal,
+  unmountWorkspace,
   type VerifyContext,
 } from "../harness.ts";
 import { adminClient } from "./workspace-sharing.ts";
@@ -33,6 +34,7 @@ export async function workdirSandbox(context: VerifyContext): Promise<void> {
   try {
     await withoutWorkspace(context, host);
     await withWorkspace(context, host);
+    await withEndedSandbox(context, host);
     await withoutFileSystem(context, host);
   } finally {
     host.stop();
@@ -193,6 +195,61 @@ async function withWorkspace(
       mount: mount,
       ended: ended,
     }),
+  );
+}
+
+// The host lost the machine: only the agent's own next use can make one with the workspace in it.
+async function withEndedSandbox(
+  context: VerifyContext,
+  host: FakeWorkdir,
+): Promise<void> {
+  const name = `workdir-ended-${context.runId}`;
+  const root = join(host.root, "ended");
+  const sandbox = await context.account.createSandbox({
+    name: name,
+    config: sandboxConfig(root),
+  });
+  const { workspaceId } = await context.account.createWorkspace({ name: name });
+  const { agentId } = await context.account.createAgent({
+    name: name,
+    config: {
+      ...context.fakeModel,
+      sandboxes: [sandbox.sandboxId],
+      workspaces: [{ name: "shared", workspaceId: workspaceId }],
+    },
+  });
+  const { accountId } = await context.account.getAccount();
+  const folder = isolatedWorkspaceNamespace(
+    await workspaceNamespace(accountId, workspaceId),
+    undefined,
+  );
+  const act = action(
+    context,
+    sandbox.sandboxId,
+    configScopedKey(folder, sandbox.sandboxId),
+  );
+  await bash(context, agentId, { command: "echo first > first.txt" });
+  const saved = await act("exec", { code: "sync -f .; cat first.txt" });
+  for (const machine of host.sandboxes.values()) machine.state = "deleted";
+  unmountWorkspace(`${root}/${folder}`);
+  const machines = states(host).length;
+  const refused = [
+    await act("exec", { code: "echo lost > lost.txt" }),
+    await act("exec", { code: "echo lost > lost.txt" }),
+  ];
+  const made = states(host).length - machines;
+  await bash(context, agentId, { command: "echo back > back.txt" });
+  const listed = await act("exec", { code: "ls" });
+  const ended = await act("terminate");
+  assertStep(
+    "once a workspace's sandbox ended, exec answers 409 and makes no machine, until the agent's next use starts one with the files",
+    saved.includes("first") &&
+      refused.every((answer) => answer.startsWith("409")) &&
+      made === 0 &&
+      listed.includes("back.txt") &&
+      listed.includes("first.txt") &&
+      ended.startsWith("200"),
+    JSON.stringify({ refused: refused, made: made, listed: listed }),
   );
 }
 

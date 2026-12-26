@@ -71,6 +71,7 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   EXEC_GRACE_MS,
   answerAfter,
   assertSnapshotBootable,
@@ -617,6 +618,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         resolveSandboxLifecycle(this.#config.lifecycle),
         reserved.claimedAt,
       );
+    if (expired || !reserved) assertNamesWorkspace(request, ns);
     if (expired) {
       // Not caught: a failed delete would leak the old sandbox once the new one claims the key.
       await this.release({
@@ -653,6 +655,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
         if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, ns);
         await this.release({
           namespace: request.namespace,
           reservationKey: ns,

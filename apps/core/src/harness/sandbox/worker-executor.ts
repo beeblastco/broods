@@ -34,6 +34,7 @@ import type {
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import { mountAttribution } from "./s3-mount.ts";
 import {
+  assertNamesWorkspace,
   execRunResult,
   mergeSandboxEnv,
   parseExecResponse,
@@ -70,6 +71,12 @@ export class WorkerSandboxExecutor implements SandboxExecutor {
   async run(request: SandboxRunRequest): Promise<SandboxRunResult> {
     const startedAt = Date.now();
     const key = sandboxReservationKey(request, this.#config);
+    if (key)
+      assertNamesWorkspace(
+        request,
+        key,
+        "A worker sandbox has its workspace only while a command of its agent runs, so only its agent can run one",
+      );
     const reserved =
       this.#config.persistent === true && key !== undefined
         ? await reservePlatformSandbox(

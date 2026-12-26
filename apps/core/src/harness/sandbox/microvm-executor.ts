@@ -102,6 +102,7 @@ import {
   queueMirrorWrite,
 } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configuredSandboxSpecs,
   configString,
@@ -991,6 +992,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         // Recreate only a VM gone for good. Replacing a still-allocated (e.g. suspended) one
         // leaks it and burns the MicroVM memory quota until nothing can launch.
         if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, key);
         await deleteSandboxInstance(
           PROVIDER,
           key,
@@ -1005,6 +1007,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
             ),
           );
       }
+    } else {
+      assertNamesWorkspace(request, key);
     }
     const created = await this.#runMicrovm(request);
     try {

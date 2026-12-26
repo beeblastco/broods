@@ -67,6 +67,7 @@ import type {
 } from "./types.ts";
 import { queueMirrorUpsert } from "./mirror-writes.ts";
 import {
+  assertNamesWorkspace,
   assertSnapshotBootable,
   configString,
   isSandboxGoneError,
@@ -486,6 +487,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       } catch (error) {
         // Recreate only when really gone: a transient error would orphan the live sandbox.
         if (!isSandboxGoneError(error)) throw error;
+        assertNamesWorkspace(request, ns);
         await revokeSandboxTokens(
           request.namespace ?? keyNamespace(ns),
           externalId,
@@ -497,6 +499,8 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           externalId,
         ).catch(() => {});
       }
+    } else {
+      assertNamesWorkspace(request, ns);
     }
     const sandbox = await this.#create(
       client,

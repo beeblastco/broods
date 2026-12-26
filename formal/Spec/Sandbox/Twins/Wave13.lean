@@ -830,6 +830,7 @@ private def acquire (call cfg request : Json) : M Acquired := do
       return { id := id, endpoint := endpoint, first := false, mountRoot := root, mountSub := reservedSub }
     | .error error =>
       if !truthy (← effect "isSandboxGoneError" [error]) then return ← raise error
+      let _ ← effect "assertNamesWorkspace" [request, keyJson]
       let _ ← outcomeOf "deleteSandboxInstance" [provider, keyJson, accountOf cfg, existing]
       if truthy reservedSub then
         let ns := field request "namespace"
@@ -837,6 +838,8 @@ private def acquire (call cfg request : Json) : M Acquired := do
         rawSpawn "revokeSandboxTokens" [ns, reservedSub]
         drain 4
         let _ ← effect "waitUntil" [promiseRef]
+  else
+    let _ ← effect "assertNamesWorkspace" [request, keyJson]
   let (id, endpoint, stream, root, sub) ← runMicrovm call cfg request
   let mounts := Json.mkObj ([("mountRoot", root), ("mountSub", sub)].filter (!isUndef ·.2))
   let claimed ← attemptM (effect "claimSandboxInstance"

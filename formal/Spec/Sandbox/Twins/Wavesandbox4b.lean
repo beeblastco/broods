@@ -538,6 +538,9 @@ private def workerRun (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let startedAt ← Prog.effect "Date.now"
   let key ← Prog.effect "sandboxReservationKey" [request, cfg]
+  if truthy key then
+    let _ ← Prog.effect "assertNamesWorkspace" [request, key,
+      jsStr "A worker sandbox has its workspace only while a command of its agent runs, so only its agent can run one"]
   let reserved ←
     if field cfg "persistent" == toJson true && !undef key then
       Prog.effect "reservePlatformSandbox" [jsStr "worker", accountOf cfg, key]

@@ -321,6 +321,18 @@ it("reports stored files as a kept sandbox and drops them on release", async ():
   expect(mirrored).toEqual(["delete acct:workspace"]);
 });
 
+it("refuses a command for a workspace that nobody names, as it would run without its files", async (): Promise<void> => {
+  stored = "fp-p-existing";
+
+  await expect(
+    new WorkerSandboxExecutor(config).run({
+      ...request,
+      reservationKey: "fs-0123abcd@sb_1",
+    }),
+  ).rejects.toThrow("only its agent");
+  expect(calls).toEqual([]);
+});
+
 it("mounts a workspace's disk through core with a token for that disk that dies with the call", async (): Promise<void> => {
   process.env.FILE_SYSTEM_URL = "http://file-system.test:7002";
   process.env.FILE_SYSTEM_ADMIN_SECRET =
