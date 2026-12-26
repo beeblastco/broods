@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 
+import type { WithoutSystemFields } from "convex/server";
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { internal } from "../_generated/api";
@@ -33,31 +34,38 @@ test("lists the sandboxes an account may be running, by key", async (): Promise<
     });
   const mine = await account("mine");
   const other = await account("other");
+  const row = (
+    reservationKey: string,
+    fields: Partial<Doc<"sandboxInstances">> = {},
+  ): WithoutSystemFields<Doc<"sandboxInstances">> => ({
+    accountId: mine,
+    provider: "lambda",
+    reservationKey: reservationKey,
+    externalId: `vm-${reservationKey}`,
+    name: "box",
+    specs: { vcpu: 1, memoryMb: 1024 },
+    status: "running",
+    createdAt: now,
+    lastUsedAt: now,
+    meteredUntil: now,
+    ...fields,
+  });
   const sandbox = (
     reservationKey: string,
     fields: Partial<Doc<"sandboxInstances">> = {},
   ): Promise<Id<"sandboxInstances">> =>
     t.run((ctx) =>
-      ctx.db.insert("sandboxInstances", {
-        accountId: mine,
-        provider: "lambda",
-        reservationKey: reservationKey,
-        externalId: `vm-${reservationKey}`,
-        name: "box",
-        specs: { vcpu: 1, memoryMb: 1024 },
-        status: "running",
-        createdAt: now,
-        lastUsedAt: now,
-        meteredUntil: now,
-        ...fields,
-      }),
+      ctx.db.insert("sandboxInstances", row(reservationKey, fields)),
     );
   // More suspended rows than one read takes must not hide the running ones.
-  await Promise.all(
-    Array.from({ length: 4000 }, (_, index) =>
-      sandbox(`old-${index}`, { status: "suspended" }),
-    ),
-  );
+  await t.run(async (ctx): Promise<void> => {
+    for (let index = 0; index < 4000; index += 1) {
+      await ctx.db.insert(
+        "sandboxInstances",
+        row(`old-${index}`, { status: "suspended" }),
+      );
+    }
+  });
   await sandbox("in-use");
   await sandbox("stopping", { status: "terminating" });
   await sandbox("long-idle-limit", {
