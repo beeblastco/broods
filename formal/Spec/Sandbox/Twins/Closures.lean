@@ -903,7 +903,7 @@ private def sendUpdateExecute (call : Json) : Prog Json := do
 
 /-! ## load-skill, stop-subagent, run-subagent and small wiring closures -/
 
-/-- `loadSkillTool/execute`: validates the input, loads the skill and reports what was loaded. -/
+/-- `loadSkillTool/execute`: validates the input, loads the skill and returns its prompt. -/
 private def loadSkillExecute (call : Json) : Prog Json := do
   let input := Twin.callArg call 0
   let skillPath := get input "path"
@@ -918,11 +918,7 @@ private def loadSkillExecute (call : Json) : Prog Json := do
         return ← Prog.throwError "Error" "resources must be an array of strings"
     | _ => return ← Prog.throwError "Error" "resources must be an array of strings"
   let result ← Prog.effect "loadSkillPrompt" [skillPath, resources]
-  let staged :=
-    if truthy (get result "stagedPath") then
-      s!". Skill files are staged for sandbox execution at {render (get result "stagedPath")}."
-    else ". No sandbox staging path is available for bundled helper files in this turn."
-  return toJson s!"Loaded skill {render (get result "path")}: {", ".intercalate ((listOf (get result "loadedPaths")).map render)}{staged}"
+  return get result "prompt"
 
 /-- `STOPPING_NOTE` in `stop-subagent.tool.ts`. -/
 private def stoppingNote : String :=

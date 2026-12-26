@@ -393,7 +393,6 @@ export class Session {
   // The reads a session that saves no history handed over: the write of its answer stores them.
   readonly unsavedToolResults = new Set<string>();
   private hasLoggedMissingMemoryFile = false;
-  private loadedSkillPrompts: SystemModelMessage[] = [];
   private subagentMetadataPromise: Promise<SubagentMetadata[]> | undefined;
   // Read once per run: a memory_save goes through the mount and reaches S3 minutes later.
   private memoryFilesPromise: Promise<MemoryFile[]> | undefined;
@@ -1060,14 +1059,8 @@ export class Session {
     allowedSkillPaths: string[],
     skillPath: string,
     resourcePaths?: string[],
-  ): Promise<{
-    path: string;
-    loadedPaths: string[];
-    stagedPath?: string;
-    stagedFiles: string[];
-    bytes: number;
-  }> {
-    const loaded = await loadConfiguredSkillPrompt(
+  ): ReturnType<typeof loadConfiguredSkillPrompt> {
+    return loadConfiguredSkillPrompt(
       this.accountId,
       allowedSkillPaths,
       skillPath,
@@ -1076,9 +1069,6 @@ export class Session {
         ? this.resolvedWorkspaces()[0]
         : undefined,
     );
-    this.loadedSkillPrompts.push(loaded.prompt);
-
-    return loaded;
   }
 
   // Sent after the history and never stored, so the prompt and history stay a cached prefix.
@@ -1321,7 +1311,6 @@ export class Session {
       ...schedulerSystem,
       ...skillsSystem,
       ...subagentSystem,
-      ...this.loadedSkillPrompts,
       ...promptMessages,
     ];
 

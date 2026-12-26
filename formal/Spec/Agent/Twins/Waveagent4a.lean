@@ -498,7 +498,7 @@ def loadConfiguredSkillPrompt (call : Json) : Prog Json := do
      stagedFields ++
      [("stagedFiles", if truthy staged then field staged "files" else arr []),
       ("bytes", field loaded "bytes"),
-      ("prompt", Json.mkObj [("role", str "system"), ("content", content)])])
+      ("prompt", content)])
 
 /-- `SKILL.md` first, then by path. `localeCompare` is taken as code-point order. -/
 private def bundleOrder (paths : List String) : List String :=
