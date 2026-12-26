@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
-const CLI = new URL("../src/cli/index.ts", import.meta.url).pathname;
+import { runCliProcess } from "./fixtures/run-cli.ts";
 
 const workdirs: string[] = [];
 
@@ -19,11 +19,8 @@ async function runCli(
   const cwd = await mkdtemp(join(tmpdir(), "broods-help-"));
   workdirs.push(cwd);
   if (envLocal) await writeFile(join(cwd, ".env.local"), envLocal);
-  const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, ...args],
+  return await runCliProcess(args, {
     cwd: cwd,
-    stdout: "pipe",
-    stderr: "pipe",
     // An unreachable base URL: a help path that still called out would hang.
     env: {
       PATH: process.env.PATH ?? "",
@@ -32,13 +29,6 @@ async function runCli(
       BROODS_BASE_URL: "http://127.0.0.1:1",
     },
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-
-  return { exitCode: exitCode, stdout: stdout, stderr: stderr };
 }
 
 test("the bare CLI lists commands and points at per-command help", async (): Promise<void> => {

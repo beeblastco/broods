@@ -545,6 +545,31 @@ export function rewriteEnvRefs(
   return rewriteEnvRefsValue(value, envNames) as Record<string, unknown>;
 }
 
+function remapWorkspaceRefs(
+  list: unknown[],
+  workspaceTable: Record<string, string>,
+  sandboxTable: Record<string, string>,
+): unknown[] {
+  return list.map((entry) => {
+    const ref = parseOr(configObject, entry);
+    if (!ref) return entry;
+    const workspaceId =
+      typeof ref.workspaceId === "string" && workspaceTable[ref.workspaceId]
+        ? workspaceTable[ref.workspaceId]
+        : ref.workspaceId;
+    const sandbox =
+      typeof ref.sandbox === "string" && sandboxTable[ref.sandbox]
+        ? sandboxTable[ref.sandbox]
+        : ref.sandbox;
+
+    return {
+      ...ref,
+      workspaceId: workspaceId,
+      ...(ref.sandbox !== undefined ? { sandbox: sandbox } : {}),
+    };
+  });
+}
+
 export function rewriteIdsToNames(
   config: Record<string, unknown>,
   names: {
@@ -571,24 +596,11 @@ export function rewriteIdsToNames(
     result.sandboxes = rewriteRefList(result.sandboxes, sandboxNames);
   }
   if (Array.isArray(result.workspaces)) {
-    result.workspaces = result.workspaces.map((entry) => {
-      const ref = parseOr(configObject, entry);
-      if (!ref) return entry;
-      const workspaceId =
-        typeof ref.workspaceId === "string" && workspaceNames[ref.workspaceId]
-          ? workspaceNames[ref.workspaceId]
-          : ref.workspaceId;
-      const sandbox =
-        typeof ref.sandbox === "string" && sandboxNames[ref.sandbox]
-          ? sandboxNames[ref.sandbox]
-          : ref.sandbox;
-
-      return {
-        ...ref,
-        workspaceId: workspaceId,
-        ...(ref.sandbox !== undefined ? { sandbox: sandbox } : {}),
-      };
-    });
+    result.workspaces = remapWorkspaceRefs(
+      result.workspaces,
+      workspaceNames,
+      sandboxNames,
+    );
   }
   const subagent = parseOr(configObject, result.subagent);
   if (subagent && Array.isArray(subagent.allowed)) {
@@ -659,24 +671,11 @@ export function rewriteResourceRefs(
     result.sandboxes = rewriteRefList(result.sandboxes, sandboxIds);
   }
   if (Array.isArray(result.workspaces)) {
-    result.workspaces = result.workspaces.map((entry) => {
-      const ref = parseOr(configObject, entry);
-      if (!ref) return entry;
-      const workspaceId =
-        typeof entry.workspaceId === "string" && workspaceIds[entry.workspaceId]
-          ? workspaceIds[entry.workspaceId]
-          : entry.workspaceId;
-      const sandbox =
-        typeof entry.sandbox === "string" && sandboxIds[entry.sandbox]
-          ? sandboxIds[entry.sandbox]
-          : entry.sandbox;
-
-      return {
-        ...entry,
-        workspaceId: workspaceId,
-        ...(entry.sandbox !== undefined ? { sandbox: sandbox } : {}),
-      };
-    });
+    result.workspaces = remapWorkspaceRefs(
+      result.workspaces,
+      workspaceIds,
+      sandboxIds,
+    );
   }
   if (Array.isArray(result.policies)) {
     result.policies = rewriteRefList(result.policies, policyIds);

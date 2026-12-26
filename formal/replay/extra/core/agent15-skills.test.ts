@@ -37,6 +37,7 @@ await mock.module(S3_PATH, (): object => ({
   deleteS3Object: async (_bucket: string, key: string): Promise<void> => {
     deletes.push(key);
   },
+  writeS3Object: async (): Promise<number> => 0,
 }));
 
 const { loadConfiguredSkillPrompt } =
