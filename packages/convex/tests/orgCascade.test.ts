@@ -108,6 +108,15 @@ test("org deletion has core remove the account, and retries until core answers",
           orgId: orgId,
           name: "Support bot",
           slug: "support-bot",
+          repo: {
+            installationId: 42,
+            repoId: 7,
+            fullName: "octo/support-bot",
+            rootDirectory: "",
+            productionBranch: "main",
+            deployKeyIds: [],
+            protectedSecrets: true,
+          },
           updatedAt: now,
         });
         await ctx.db.insert("usageProjectDays", {
@@ -174,6 +183,12 @@ test("org deletion has core remove the account, and retries until core answers",
       expect(await ctx.db.get(memberId)).toBeNull();
       expect((await ctx.db.get(accountId))?.status).toBe("disabled");
       expect(await ctx.db.get(projectId)).not.toBeNull();
+      // Another org can link the repo at once, however long core takes.
+      const linked = await ctx.db
+        .query("projects")
+        .withIndex("by_repoId", (q) => q.eq("repo.repoId", 7))
+        .collect();
+      expect(linked).toEqual([]);
     });
 
     await t.finishAllScheduledFunctions(() => vi.runAllTimers());

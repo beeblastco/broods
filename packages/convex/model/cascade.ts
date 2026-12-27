@@ -388,6 +388,15 @@ export async function purgeOrg(
     accountIds: accounts.map((account) => account._id),
   });
 
+  // A repo links to one project across every org, so it is given back before core is done.
+  const projects = await ctx.db
+    .query("projects")
+    .withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId))
+    .collect();
+  for (const project of projects) {
+    if (project.repo) await ctx.db.patch(project._id, { repo: undefined });
+  }
+
   const members = await ctx.db
     .query("orgMembers")
     .withIndex("by_orgId_and_userId", (q) => q.eq("orgId", orgId))
