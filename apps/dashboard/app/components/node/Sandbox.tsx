@@ -1,6 +1,9 @@
 "use client";
 
-import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  useCanvasFrames,
+  useSandboxInstances,
+} from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import {
   BaseNode,
@@ -11,7 +14,13 @@ import { ResourceChip } from "@/app/components/node/ResourceChip";
 import { useNow } from "@/app/hooks/useNow";
 import { MACHINE_LABEL, machineStateByName } from "@/app/lib/machineConnection";
 import { SANDBOX_PROVIDER_OPTIONS } from "@/app/lib/sandboxProviderOptions";
-import { sandboxMemberStatus, type MemberStatus } from "@/app/lib/memberStatus";
+import { formatDateTime } from "@/app/lib/formatTime";
+import {
+  lastUsedLabel,
+  sandboxLiveStatus,
+  sandboxMemberStatus,
+  type MemberStatus,
+} from "@/app/lib/memberStatus";
 import type { NodeProps } from "@xyflow/react";
 import { Box, Monitor } from "lucide-react";
 import { useMemo } from "react";
@@ -25,6 +34,7 @@ export function SandboxNode({
 }: NodeProps): React.JSX.Element {
   const nodeData = data as BaseNodeData;
   const { sandboxOrderNumbers, workspaceOnlySandboxIds } = useCanvasFrames();
+  const instancesBySandbox = useSandboxInstances();
   const featureRows = useMemo(() => {
     if (nodeData.config?.persistent !== true) {
       return undefined;
@@ -52,6 +62,12 @@ export function SandboxNode({
     );
   }
 
+  const instances = instancesBySandbox?.get(nodeData.resourceId ?? "") ?? [];
+  const lastUsedAt = Math.max(
+    0,
+    ...instances.map((instance) => instance.lastUsedAt),
+  );
+
   return (
     <BaseNode
       id={id}
@@ -60,6 +76,12 @@ export function SandboxNode({
       icon={<Box className="size-3.5" />}
       subtitle={providerLabel(nodeData)}
       featureRows={featureRows}
+      liveStatus={
+        instancesBySandbox
+          ? sandboxLiveStatus(instances.map((instance) => instance.status))
+          : undefined
+      }
+      statusEnd={lastUsedAt > 0 ? <LastUsed at={lastUsedAt} /> : undefined}
       note={orderSubtitle(
         null,
         sandboxOrderNumbers.get(id),
@@ -111,6 +133,18 @@ function MachineSandboxNode({
       liveStatus={status ?? undefined}
       showSideHandles={true}
     />
+  );
+}
+
+// Its own component, so the clock tick redraws this line and not the card.
+function LastUsed({ at }: { at: number }): React.JSX.Element {
+  return (
+    <span
+      title={`Last used ${formatDateTime(at)}`}
+      className="shrink-0 cursor-help text-xs leading-4 text-muted-foreground tabular-nums"
+    >
+      {lastUsedLabel(at, useNow())}
+    </span>
   );
 }
 

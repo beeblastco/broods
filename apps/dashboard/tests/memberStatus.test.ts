@@ -7,8 +7,10 @@ import {
   enabledMemberStatus,
   failedRunsLabel,
   lastRunLabel,
+  lastUsedLabel,
   mcpMemberStatus,
   nodeStatus,
+  sandboxLiveStatus,
   sandboxMemberStatus,
   summarizeMembers,
   workspaceMemberStatus,
@@ -107,6 +109,40 @@ describe("agentReadiness", () => {
         gatewayUp: true,
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("sandboxLiveStatus", () => {
+  test("running machines speak first, then failed, then suspended ones", () => {
+    expect(
+      sandboxLiveStatus(["suspended", "running", "error", "running"]),
+    ).toEqual({ color: "bg-success", label: "2 running", level: "ok" });
+    expect(sandboxLiveStatus(["suspended", "error"])).toEqual({
+      color: "bg-destructive",
+      label: "1 failed",
+      level: "error",
+    });
+    expect(sandboxLiveStatus(["suspending", "suspended"])).toMatchObject({
+      label: "2 suspended",
+      level: "idle",
+    });
+  });
+
+  test("a sandbox with no machine has not started, and a last one going says so", () => {
+    expect(sandboxLiveStatus([])).toMatchObject({
+      label: "Not started",
+      level: "idle",
+    });
+    expect(sandboxLiveStatus(["terminating"])).toMatchObject({
+      label: "Stopping",
+    });
+  });
+
+  test("the last-used line reads as the last-run line does", () => {
+    const now = Date.UTC(2026, 11, 27, 12);
+
+    expect(lastUsedLabel(now - 2 * 60_000, now)).toBe("used 2m ago");
+    expect(lastUsedLabel(now - 20_000, now)).toBe("used just now");
   });
 });
 

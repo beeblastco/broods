@@ -7,7 +7,7 @@ import {
   type MachineState,
 } from "@/app/lib/machineConnection";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
-import type { Id } from "@broods/convex/_generated/dataModel";
+import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 
 // A card's status and its failed counts share one line: "Config missing" beside "3 of 41" fits.
 const STATUS_LINE_MAX_CHARS = 21;
@@ -110,12 +110,12 @@ export function failedRunsLabel(
 
 /** An agent card's second line; `at` is null when nothing finished in the last 24 hours. */
 export function lastRunLabel(at: number | null, now: number): string {
-  if (at === null) return "No runs in 24h";
-  const age = formatAge(at, now);
-  if (age === "now") return "Last run just now";
+  return at === null ? "No runs in 24h" : sinceLabel("Last run", at, now);
+}
 
-  // `formatAge` names the day past a week, which takes no "ago".
-  return now - at < WEEK_MS ? `Last run ${age} ago` : `Last run ${age}`;
+/** A sandbox card's footer: when one of its machines last ran a command. */
+export function lastUsedLabel(at: number, now: number): string {
+  return sinceLabel("used", at, now);
 }
 
 /** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
@@ -157,7 +157,41 @@ export function nodeStatus({
   return live ?? null;
 }
 
-/** Only a computer has a live state: a cloud sandbox has none to show. */
+/** A cloud sandbox's live state, from its machines on this stage: the running ones speak first. */
+export function sandboxLiveStatus(
+  statuses: readonly Doc<"sandboxInstances">["status"][],
+): MemberStatus {
+  const running = statuses.filter((status) => status === "running").length;
+  if (running > 0) {
+    return { color: "bg-success", label: `${running} running`, level: "ok" };
+  }
+  const failed = statuses.filter((status) => status === "error").length;
+  if (failed > 0) {
+    return {
+      color: "bg-destructive",
+      label: `${failed} failed`,
+      level: "error",
+    };
+  }
+  const suspended = statuses.filter(
+    (status) => status === "suspending" || status === "suspended",
+  ).length;
+  if (suspended > 0) {
+    return {
+      color: IDLE_COLOR,
+      label: `${suspended} suspended`,
+      level: "idle",
+    };
+  }
+
+  return {
+    color: IDLE_COLOR,
+    label: statuses.length > 0 ? "Stopping" : "Not started",
+    level: "idle",
+  };
+}
+
+/** A computer's live state; a cloud sandbox reads `sandboxLiveStatus`. */
 export function sandboxMemberStatus(
   machine: MachineState | undefined,
 ): MemberStatus | null {
@@ -211,4 +245,12 @@ export function workspaceMemberStatus(
     label: WORKSPACE_STATE_LABEL[state.kind],
     level: "idle",
   };
+}
+
+function sinceLabel(what: string, at: number, now: number): string {
+  const age = formatAge(at, now);
+  if (age === "now") return `${what} just now`;
+
+  // `formatAge` names the day past a week, which takes no "ago".
+  return now - at < WEEK_MS ? `${what} ${age} ago` : `${what} ${age}`;
 }

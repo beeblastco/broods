@@ -12,6 +12,8 @@ import {
 import {
   AgentRunsProvider,
   CanvasFramesProvider,
+  SandboxInstancesProvider,
+  type SandboxInstancesValue,
 } from "@/app/components/canvas/CanvasFramesContext";
 import {
   CanvasNodeMenu,
@@ -142,7 +144,7 @@ import {
   workspaceOnlySandboxIds,
   type CanvasFrame,
 } from "@broods/convex/model/canvasFrames";
-import type { Id } from "@broods/convex/_generated/dataModel";
+import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import {
   addEdge,
   applyEdgeChanges,
@@ -263,6 +265,9 @@ type StageData = {
   machineConnections:
     | FunctionReturnType<typeof api.sandbox.machines.listForActiveOrg>
     | undefined;
+  sandboxInstances:
+    | FunctionReturnType<typeof api.sandbox.instances.listForActiveOrg>
+    | undefined;
 };
 
 export function Canvas({
@@ -283,6 +288,10 @@ export function Canvas({
     api.sandbox.machines.listForActiveOrg,
     stageArgs,
   );
+  const sandboxInstances = useQuery(
+    api.sandbox.instances.listForActiveOrg,
+    stageId ? { projectId: projectId, stageId: stageId } : "skip",
+  );
 
   // Keyed per stage, or a pending save writes the old stage's graph into the new one.
   // The queries live out here so their subscriptions survive the remount.
@@ -296,12 +305,27 @@ export function Canvas({
         canvasLayout={stageId ? canvasLayout : undefined}
         mcpServers={stageId ? mcpServers : undefined}
         machineConnections={stageId ? machineConnections : undefined}
+        sandboxInstances={stageId ? sandboxInstances : undefined}
       />
     </ReactFlowProvider>
   );
 }
 
 /** Whether the document was opened on the canvas, or on `/`, which forwards to it. */
+function instancesBySandbox(
+  instances: readonly Doc<"sandboxInstances">[],
+): SandboxInstancesValue {
+  const bySandbox = new Map<string, Doc<"sandboxInstances">[]>();
+  for (const instance of instances) {
+    if (!instance.sandboxConfigId) continue;
+    const rows = bySandbox.get(instance.sandboxConfigId) ?? [];
+    rows.push(instance);
+    bySandbox.set(instance.sandboxConfigId, rows);
+  }
+
+  return bySandbox;
+}
+
 function isLandingPage(): boolean {
   const landing = performance.getEntriesByType("navigation")[0]?.name;
 
@@ -562,12 +586,17 @@ function CanvasInner({
   canvasLayout,
   mcpServers,
   machineConnections,
+  sandboxInstances,
 }: {
   projectId: Id<"projects">;
 } & StageData): React.JSX.Element {
   const runsContext = useMemo(
     () => new Map((agentRuns ?? []).map((runs) => [runs.agentConfigId, runs])),
     [agentRuns],
+  );
+  const instancesContext = useMemo(
+    () => sandboxInstances && instancesBySandbox(sandboxInstances),
+    [sandboxInstances],
   );
   const { stageId } = useStage();
   const mcpServersByNode = useMemo(
@@ -1916,7 +1945,9 @@ function CanvasInner({
             >
               <CanvasFramesProvider value={framesContext}>
                 <AgentRunsProvider value={runsContext}>
-                  {flow}
+                  <SandboxInstancesProvider value={instancesContext ?? null}>
+                    {flow}
+                  </SandboxInstancesProvider>
                 </AgentRunsProvider>
               </CanvasFramesProvider>
             </ContextMenuTrigger>
