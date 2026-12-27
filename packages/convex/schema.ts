@@ -402,6 +402,9 @@ export const accountHookEventValidator = v.union(
 
 export const accountHooksFields = {
   accountId: v.id("accounts"),
+  // Unset on an account-wide row from before hooks had a stage; account/hookCopies.ts copies it.
+  projectId: v.optional(v.id("projects")),
+  stageId: v.optional(v.id("stages")),
   name: v.string(),
   description: v.optional(v.string()),
   events: v.array(accountHookEventValidator),
@@ -1705,10 +1708,9 @@ export default defineSchema({
     "accountId",
     "name",
   ]),
-  accountHooks: defineTable(accountHooksFields).index(
-    "by_accountId_and_status",
-    ["accountId", "status"],
-  ),
+  accountHooks: defineTable(accountHooksFields)
+    .index("by_accountId_and_status", ["accountId", "status"])
+    .index("by_stageId_and_status_and_name", ["stageId", "status", "name"]),
   mcp: defineTable(mcpFields)
     .index("by_accountId_and_status", ["accountId", "status"])
     .index("by_stageId_and_status_and_name", ["stageId", "status", "name"])

@@ -1,11 +1,12 @@
 import { type Infer, v } from "convex/values";
 import { getStageForWrite } from "../model/ownership/stage";
-import type { GeneratedIds } from "./types";
+import type { CliManifestResource, GeneratedIds } from "./types";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
   type MutationCtx,
+  type QueryCtx,
 } from "../_generated/server";
 import {
   ensureStageDeployment,
@@ -16,6 +17,8 @@ import { hasDashboardPermission } from "../model/access";
 import { userByAuthId } from "../model/ownership/org";
 import { accountCipher } from "../model/accountKeys";
 import { hexFromBytes, sha256Hex } from "../model/accountSecrets";
+import { hookRefIds } from "../model/hookRefs";
+import { configObject, parseOr } from "../model/storedJson";
 import { deploymentRegionValidator } from "../schema";
 import { refreshAgentConfigsForEnvironmentVariable } from "../model/agentSync";
 import {
@@ -1211,6 +1214,7 @@ export const validateManifestForStage = internalQuery({
       externalIds.mcp,
       args.manifest.stage,
     );
+    await assertHooksInStage(ctx, args.stageId, args.manifest.resources);
 
     return null;
   },
@@ -1370,6 +1374,25 @@ export const syncManifestBySecretHash = internalMutation({
     };
   },
 });
+
+// A listed hook runs with the agent, so its id must be this stage's or an account-wide one.
+async function assertHooksInStage(
+  ctx: QueryCtx,
+  stageId: Id<"stages">,
+  resources: CliManifestResource[],
+): Promise<void> {
+  for (const resource of resources) {
+    if (resource.kind !== "agent") continue;
+    for (const ref of hookRefIds(parseOr(configObject, resource.config, {}))) {
+      const hookId = ctx.db.normalizeId("accountHooks", ref);
+      const hook = hookId ? await ctx.db.get(hookId) : null;
+      if (hook?.stageId && hook.stageId !== stageId)
+        throw new ClientError(
+          `agent:${resource.name} lists hook ${ref}, which belongs to another stage`,
+        );
+    }
+  }
+}
 
 // Throttled: nearly every dashboard subscription reads the project doc, and `broods dev`
 // syncs on every save.

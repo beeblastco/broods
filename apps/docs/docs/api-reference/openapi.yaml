@@ -63,7 +63,7 @@ tags:
   - name: MCP servers
     description: Stage-scoped MCP servers agents connect to, external (url), hosted (bundle) or on a machine.
   - name: Hooks
-    description: Account-owned code hooks that run on agent lifecycle events.
+    description: Stage-scoped code hooks that run on agent lifecycle events.
   - name: Policies
     description: Account-owned reusable runtime authorization policies.
   - name: Channels
@@ -5597,12 +5597,19 @@ paths:
     get:
       tags:
         - Hooks
-      summary: List account hooks
+      summary: List hooks
+      description: >-
+        Lists the hooks of one project stage. Without `project` and `stage` it
+        lists every hook of the account, including hooks created before hooks
+        belonged to a stage, which have no `projectId` and `stageId`. Send both
+        parameters or neither.
       security:
         - BearerAuth: []
       parameters:
         - $ref: "#/components/parameters/PageLimit"
         - $ref: "#/components/parameters/PageCursor"
+        - { name: project, in: query, schema: { type: string } }
+        - { name: stage, in: query, schema: { type: string } }
       responses:
         "200":
           description: List of hooks
@@ -5625,13 +5632,22 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Project or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       tags:
         - Hooks
       summary: Create a hook
-      description: Uploads a hook bundle and registers it for the named lifecycle events. The bundle is stored by digest; `sha256` in the response is that digest.
+      description: Uploads a hook bundle to one project stage and registers it for the named lifecycle events. The name is unique per stage. The bundle is stored by digest; `sha256` in the response is that digest.
       security:
         - BearerAuth: []
+      parameters:
+        - { name: project, in: query, required: true, schema: { type: string } }
+        - { name: stage, in: query, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -5672,6 +5688,18 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Project or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A hook with this name already exists in the stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/hooks/{hookId}:
     get:
@@ -5750,6 +5778,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: Hook not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A hook with this name already exists in the stage
           content:
             application/json:
               schema:
@@ -8126,6 +8160,12 @@ components:
           type: string
         hookId:
           type: string
+        projectId:
+          type: string
+          description: Absent on a hook created before hooks belonged to a stage.
+        stageId:
+          type: string
+          description: Absent on a hook created before hooks belonged to a stage.
         name:
           type: string
         description:
@@ -9960,7 +10000,7 @@ components:
                 description: Optional allow-list; omitted means all events
         code:
           type: array
-          description: Code hooks (`POST /v1/hooks`) this agent runs.
+          description: Code hooks (`POST /v1/hooks`) this agent runs. List hooks of the agent's own stage.
           items:
             type: object
             required: [hookId]

@@ -115,15 +115,16 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
         byOwner === "synced",
       JSON.stringify({ refused: refused, synced: synced, byOwner: byOwner }),
     );
-    const hookName = `shared-${context.runId}`;
-    importRow(context, dir, "accountHooks", "name", {
+    const skillName = `shared-${context.runId}`;
+    importRow(context, dir, "cliExternalResources", "name", {
       accountId: first.deployment?.accountId ?? "",
-      name: hookName,
-      events: ["agent.finished"],
-      bundleStorageKey: `account-hooks/${hookName}.mjs`,
-      sha256: hookName,
-      status: "active",
-      createdAt: Date.now(),
+      projectId: projectDoc?._id ?? "",
+      stageId:
+        stages.find((row): boolean => row.kind === "production")?._id ?? "",
+      kind: "skill",
+      name: skillName,
+      externalId: `skills/${skillName}`,
+      config: {},
       updatedAt: Date.now(),
     });
     const base = manifest("v5");
@@ -136,11 +137,20 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
           resources: [
             ...base.resources,
             {
-              kind: "hook",
-              name: hookName,
+              kind: "skill",
+              name: skillName,
               config: {
-                events: ["agent.finished"],
-                bundle: "export default {};",
+                source: "files",
+                path: `skills/${skillName}`,
+                files: [
+                  {
+                    path: "SKILL.md",
+                    contentBase64: Buffer.from(
+                      `---\nname: ${skillName}\ndescription: Shared.\n---\n`,
+                    ).toString("base64"),
+                    contentType: "text/markdown",
+                  },
+                ],
               },
             },
           ],
@@ -152,9 +162,11 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
         (error: unknown): string => String(error),
       );
     assertStep(
-      "an apply ticket keeps a hook its stage did not deploy",
+      "an apply ticket keeps a skill another stage deployed",
       shared.includes("409") &&
-        shared.includes(`not deployed by this stage: hook:${hookName}`),
+        shared.includes(
+          `Managed by another stage of this account: skill:${skillName}`,
+        ),
       shared,
     );
   } finally {

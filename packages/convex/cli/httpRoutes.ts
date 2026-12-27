@@ -34,6 +34,7 @@ import {
   normalizeCreateCronInput,
 } from "../model/cronRules";
 import { putHookBundle, storeMcpBundle } from "../model/bundles";
+import { remapHookRefs } from "../model/hookRefs";
 import { remapKeys, stableJson, stripUndefined } from "../model/objects";
 import type { ProjectStageScope } from "../model/projectScope";
 import { uploadQuotaResponse, type UploadKind } from "../model/uploads";
@@ -127,8 +128,8 @@ type ExternalIds = Pick<GeneratedIds, "skills" | "hooks" | "mcp">;
 
 type StageRef = { secretHash: string; project: string; stage: string };
 
-// `kind:name` another stage manages: skills and hooks are account-wide rows keyed by name.
-type ForeignExternalResources = ReadonlySet<string>;
+// Skill names another stage manages: skills are account-wide and keyed by name.
+type ForeignSkills = ReadonlySet<string>;
 
 type DeclaredSkillFiles = z.output<typeof skillFileDeclarations>;
 
@@ -147,12 +148,10 @@ type PreparedExternal = {
   mcp: Array<{ name: string; input: McpInput }>;
 };
 
-// Hook name to the row this stage alone recorded.
-type OwnedHooks = ReadonlyMap<string, string>;
-
-// owned: names only this stage records, to the row it recorded; the only rows a prune removes.
+// owned: names this stage records, to the row it recorded; the only rows a prune removes. A
+// skill another stage records too is in neither stage's.
 type ExternalOwnership = {
-  foreign: ForeignExternalResources;
+  foreign: ForeignSkills;
   owned: Record<ExternalResourceKind, ReadonlyMap<string, string>>;
 };
 
@@ -476,64 +475,43 @@ export function stageCronByName<T extends { name: string; agentId: string }>(
 }
 
 // Refuses a name another stage manages, or one the account holds that this stage did not deploy.
-// Returns the hook rows this stage deployed: the only ones a fenced deploy may update.
-async function assertExternalNamesAllowed(
+async function assertSkillNamesAllowed(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   route: Extract<RouteParts, { kind: "manifest" }>,
   manifest: CliManifest,
-): Promise<OwnedHooks> {
-  const declared = (kind: "skill" | "hook"): string[] => [
+): Promise<void> {
+  const skills = [
     ...new Set(
       manifest.resources
-        .filter((entry) => entry.kind === kind)
+        .filter((entry) => entry.kind === "skill")
         .map((entry) => resourceName(entry.name)),
     ),
   ];
-  const skills = declared("skill");
-  const hooks = declared("hook");
-  if (skills.length === 0 && hooks.length === 0) return new Map();
+  if (skills.length === 0) return;
   const { foreign, owned } = await externalOwnership(ctx, accountId, route);
-  const managed = [
-    ...skills.map((name) => `skill:${name}`),
-    ...hooks.map((name) => `hook:${name}`),
-  ].filter((key) => foreign.has(key));
+  const managed = skills
+    .filter((name) => foreign.has(name))
+    .map((name) => `skill:${name}`);
   if (managed.length > 0)
     throw new ClientError(
       `Managed by another stage of this account: ${managed.join(", ")}. A project key or an Apply cannot change these names from this stage, even if it deployed them too. Rename them in this stage's code, or have an org owner or admin deploy it with \`broods login\``,
       "conflict",
     );
   const unowned = skills.filter((name) => !owned.skill.has(name));
-  const [rows, stored] = await Promise.all([
-    hooks.length > 0
-      ? ctx.runQuery(internal.account.hooks.list, { accountId: accountId })
-      : [],
+  const stored =
     unowned.length > 0
-      ? ctx.runAction(internal.aws.skills.existing, {
+      ? await ctx.runAction(internal.aws.skills.existing, {
           accountId: accountId,
           names: unowned,
         })
-      : [],
-  ]);
-  // By row id: a hook made again under a recorded name is not the one this stage deployed.
-  const otherHooks = hooks.filter((name) => {
-    const named = rows.filter((row) => row.name === name);
-
-    return (
-      named.length > 0 && !named.some((row) => row._id === owned.hook.get(name))
-    );
-  });
-  const taken = [
-    ...stored.map((name) => `skill:${name}`),
-    ...otherHooks.map((name) => `hook:${name}`),
-  ];
+      : [];
+  const taken = stored.map((name) => `skill:${name}`);
   if (taken.length > 0)
     throw new ClientError(
       `Already in this account and not deployed by this stage: ${taken.join(", ")}. A project key or an Apply cannot replace these. Rename them in this stage's code, or have an org owner or admin run \`broods login\` and deploy this stage once to take them over`,
       "conflict",
     );
-
-  return owned.hook;
 }
 
 function asOptionalRecord(value: unknown): Record<string, unknown> | null {
@@ -688,7 +666,9 @@ async function externalOwnership(
     { accountId: accountId, project: route.project, stage: route.stage },
   );
   const foreign = new Set(
-    rows.filter((row) => !row.own).map((row) => `${row.kind}:${row.name}`),
+    rows
+      .filter((row) => !row.own && row.kind === "skill")
+      .map((row) => row.name),
   );
   const owned: Record<ExternalResourceKind, Map<string, string>> = {
     skill: new Map(),
@@ -696,10 +676,7 @@ async function externalOwnership(
     mcp: new Map(),
   };
   for (const row of rows) {
-    if (
-      row.own &&
-      (row.kind === "mcp" || !foreign.has(`${row.kind}:${row.name}`))
-    )
+    if (row.own && (row.kind !== "skill" || !foreign.has(row.name)))
       owned[row.kind].set(row.name, row.externalId);
   }
 
@@ -778,13 +755,12 @@ async function handleManifestSync(
   const prune = body.prune === true || pruneOnly !== undefined;
   const originalManifest = manifest as CliManifest;
   const skills = parseSkills(originalManifest);
-  // The account key and a login token may move an account-wide name between stages
-  // (dev, then deploy); only a project key and an apply ticket are fenced.
+  // The account key and a login token may move a skill between stages (dev, then deploy);
+  // only a project key and an apply ticket are fenced.
   const fenced = "deployKeyId" in auth || "applyAuthId" in auth;
   // Before the held check, so a fenced key learns only that a name is taken, nothing of its files.
-  const ownedHooks = fenced
-    ? await assertExternalNamesAllowed(ctx, accountId, route, originalManifest)
-    : undefined;
+  if (fenced)
+    await assertSkillNamesAllowed(ctx, accountId, route, originalManifest);
   const held = skills.filter((skill) => "held" in skill);
   const refuseUnheld = async (): Promise<Response | null> => {
     const stale =
@@ -887,14 +863,7 @@ async function handleManifestSync(
         pruneOnly: pruneOnly,
       });
     try {
-      await syncExternalResources(
-        ctx,
-        accountId,
-        scope,
-        external,
-        externalIds,
-        ownedHooks,
-      );
+      await syncExternalResources(ctx, accountId, scope, external, externalIds);
     } catch (error) {
       // Or the fence refuses the retry. An unfenced deploy may have reached another stage's names.
       const written = writtenResources(originalManifest.resources, externalIds);
@@ -1101,8 +1070,8 @@ async function pruneExternalResources(
     });
   }
   if (hookIds.size > 0) {
-    const rows = await ctx.runQuery(internal.account.hooks.list, {
-      accountId: accountId,
+    const rows = await ctx.runQuery(internal.account.hooks.listForStage, {
+      stageId: stageId,
     });
     for (const hook of rows.filter((row) => hookIds.has(row._id))) {
       await ctx.runMutation(internal.account.hooks.remove, {
@@ -1144,24 +1113,8 @@ function rewriteExternalConfigRefs(
   if (mcp) {
     result.mcp = remapKeys(mcp, ids.mcp);
   }
-  const hooks = asOptionalRecord(result.hooks);
-  if (hooks && Array.isArray(hooks.code)) {
-    result.hooks = {
-      ...hooks,
-      code: hooks.code.map((entry) => {
-        const hook = asOptionalRecord(entry);
-        if (!hook) return entry;
-        const hookId =
-          typeof hook.hookId === "string" && ids.hooks[hook.hookId]
-            ? ids.hooks[hook.hookId]
-            : hook.hookId;
 
-        return { ...hook, hookId: hookId };
-      }),
-    };
-  }
-
-  return result;
+  return remapHookRefs(result, ids.hooks);
 }
 
 function rewriteExternalResourceRefs(
@@ -1317,36 +1270,25 @@ async function syncExternalResources(
   scope: ProjectStageScope,
   external: PreparedExternal,
   ids: ExternalIds,
-  ownedHooks: OwnedHooks | undefined,
 ): Promise<void> {
   await syncSkillResources(ctx, accountId, external.skills, ids.skills);
-  await syncHookResources(
-    ctx,
-    accountId,
-    external.hooks,
-    ids.hooks,
-    ownedHooks,
-  );
+  await syncHookResources(ctx, accountId, scope, external.hooks, ids.hooks);
   await syncMcpResources(ctx, accountId, scope, external.mcp, ids.mcp);
 }
 
 async function syncHookResources(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
+  scope: ProjectStageScope,
   desired: PreparedExternal["hooks"],
   ids: Record<string, string>,
-  owned: OwnedHooks | undefined,
 ): Promise<void> {
   if (desired.length === 0) return;
-  const existingHooks = await ctx.runQuery(internal.account.hooks.list, {
-    accountId: accountId,
-  });
-  // Fenced, a hook made since the check is not in here, and the create below refuses its name.
-  const existing = new Map(
-    existingHooks
-      .filter((hook) => !owned || owned.get(hook.name) === hook._id)
-      .map((hook) => [hook.name, hook]),
+  const existingHooks = await ctx.runQuery(
+    internal.account.hooks.listForStage,
+    { stageId: scope.stageId },
   );
+  const existing = new Map(existingHooks.map((hook) => [hook.name, hook]));
 
   for (const upload of desired) {
     const current = existing.get(upload.name);
@@ -1377,7 +1319,8 @@ async function syncHookResources(
     } else {
       ids[upload.name] = await ctx.runMutation(internal.account.hooks.create, {
         ...fields,
-        nameMustBeFree: owned !== undefined,
+        projectId: scope.projectId,
+        stageId: scope.stageId,
       });
     }
   }
