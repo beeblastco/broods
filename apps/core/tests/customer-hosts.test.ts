@@ -136,7 +136,7 @@ describe("a customer-set host", () => {
   });
 });
 
-// Bun's node:https skips the preload's socket guard, so this resolves as it does and never dials.
+// Resolves the host as node:https does, records it and never dials.
 function stubHttps(): { dialed: string[]; restore: () => void } {
   const dialed: string[] = [];
   const request = spyOn(https, "request").mockImplementation(((
