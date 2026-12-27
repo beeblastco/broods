@@ -320,7 +320,7 @@ export function validateSkillBundle(
   };
 }
 
-async function getSkillMetadata(
+export async function getSkillMetadata(
   accountId: string,
   skillName: string,
 ): Promise<SkillMetadata | null> {

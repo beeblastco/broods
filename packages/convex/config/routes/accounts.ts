@@ -369,13 +369,7 @@ async function updateAccountResponse(
   const patch = normalizeAccountUpdateInput(input);
   await ctx.runMutation(internal.account.accounts.update, {
     accountId: existing._id,
-    ...(patch.username !== undefined ? { username: patch.username } : {}),
-    ...(patch.description !== undefined
-      ? { description: patch.description }
-      : {}),
-    ...(patch.auditRetentionDays !== undefined
-      ? { auditRetentionDays: patch.auditRetentionDays }
-      : {}),
+    ...patch,
   });
   const updated: Doc<"accounts"> | null = await ctx.runQuery(
     internal.account.accounts.getById,

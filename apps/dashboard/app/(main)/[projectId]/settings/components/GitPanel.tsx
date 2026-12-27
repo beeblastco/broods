@@ -444,7 +444,6 @@ function MappingProblem({
   ) : null;
 }
 
-// A run in words: still deploying, deployed, or failed.
 function DeployWord({ deploy }: { deploy: Deploy }): React.JSX.Element {
   if (deploy.status !== "completed") {
     return <span className="text-info">Deploying</span>;
@@ -516,7 +515,6 @@ function linkedMapping(repo: GitStatus["repo"]): Mapping {
   };
 }
 
-// Why the mapping cannot be saved, or null.
 function mappingProblem(mapping: Mapping): string | null {
   if (mapping.development === OFF && mapping.production === OFF) {
     return "Pick a branch for at least one stage.";

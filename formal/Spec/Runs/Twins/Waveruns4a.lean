@@ -2,10 +2,6 @@ import Spec.Twin
 import Spec.Access.Twins.Js
 import Spec.Access.Twins.Crypto
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign4/runs4a.tsv`.
--/
-
 namespace Spec.Runs.Waveruns4a
 
 open Lean Spec
@@ -830,7 +826,7 @@ def createRunSpanTracker (_call : Json) : Prog Json :=
   pure (obj (["close", "closeOrphans", "get", "late", "open", "phase", "retry"].map
     fun name => (name, named name)))
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/handler.ts#commandOutcome" commandOutcome,
    Twin.traced "apps/core/src/harness/apply-runs.ts#handleApplyRunRequest" handleApplyRunRequest,

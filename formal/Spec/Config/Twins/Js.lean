@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Spec.Twin
+import Spec.Access.Twins.Js
 
 /-!
 JavaScript semantics the twins share: JSON access, `String.trim`, `JSON.stringify`, a small backtracking
@@ -11,13 +12,10 @@ namespace Spec.Js
 
 open Lean
 
+export Spec.Access.Js (entries isObjectLike truthy)
+
 /-- Recursion budget for JSON values, far deeper than any config. -/
 def depth : Nat := 256
-
-/-- `Object.entries`, in key order: the recording's insertion order is not visible to a twin. -/
-def entries : Json → List (String × Json)
-  | .obj kvs => kvs.toList
-  | _ => []
 
 /-- The own property `key`, or none for `undefined`. -/
 def field? (value : Json) (key : String) : Option Json :=
@@ -75,11 +73,6 @@ def isBool : Json → Bool
   | .bool _ => true
   | _ => false
 
-/-- `typeof value === "object" && value !== null`, arrays included. -/
-def isObjectLike : Json → Bool
-  | .obj _ | .arr _ => true
-  | _ => false
-
 def str? : Json → Option String
   | .str s => some s
   | _ => none
@@ -87,14 +80,6 @@ def str? : Json → Option String
 def arr? : Json → Option (List Json)
   | .arr items => some items.toList
   | _ => none
-
-/-- JavaScript truthiness of a JSON value. -/
-def truthy : Json → Bool
-  | .null => false
-  | .bool b => b
-  | .num n => n.mantissa != 0
-  | .str s => !s.isEmpty
-  | _ => true
 
 /-- JavaScript truthiness of a possibly undefined value. -/
 def truthyOpt : Option Json → Bool
@@ -160,10 +145,6 @@ def trimEnd (s : String) : String :=
 /-- `String.prototype.trim`. -/
 def trim (s : String) : String :=
   String.ofList (trimStartChars (trimStartChars s.toList).reverse).reverse
-
-/-- `String.prototype.startsWith` from character `start`. -/
-def startsWithAt (s : List Char) (prefixChars : List Char) : Bool :=
-  prefixChars.isPrefixOf s
 
 /-- `[...new Set(items)]`. -/
 def dedupe (items : List Json) : List Json :=

@@ -236,6 +236,13 @@ const CASES: readonly Case[] = [
     name: "typed non-null",
     body: `const o = { m: () => 2 } as { m?: () => number }; return o.m!();`,
   },
+  {
+    name: "discarded and kept promises",
+    body: `void later(1); void later(2).catch(() => {}); later(3).catch((): void => {});
+void later(4).catch((error) => take(error)); void later(5).catch(() => f(0)); void later(6).then(() => {}); void later(7).finally(() => {});
+const kept = later(8); const caught = later(9).catch(() => {}); take(later(10)); void Promise.all([later(11)]).catch(() => {});
+await later(12).catch(() => {}); await caught; return kept;`,
+  },
 ];
 
 const PREFIX = `
@@ -379,6 +386,29 @@ describe("instrumentation keeps behaviour", () => {
       "x.y",
       "x.y(f(1)).z",
     ]);
+  });
+
+  test("only a call whose answer and rejection nobody reads is discarded", async () => {
+    const index = CASES.findIndex(
+      (item) => item.name === "discarded and kept promises",
+    );
+    await run(join(ROOT, tracedName(index)));
+    const file = join(
+      TRACES,
+      `${encodeURIComponent(`${tracedName(index)}#target`)}.jsonl`,
+    );
+    const call = JSON.parse(
+      readFileSync(file, "utf8").split("\n")[0] ?? "",
+    ) as {
+      effects: { fn: string; args: unknown[]; nested: unknown }[];
+    };
+    const sites = call.effects.filter((effect) => effect.fn === "later");
+    expect(sites).toHaveLength(12);
+    expect(
+      sites
+        .filter((effect) => effect.nested === "detached")
+        .map((effect) => effect.args[0]),
+    ).toEqual([1, 2, 3]);
   });
 
   test("a callback's entry is recorded with what it was given", async () => {
