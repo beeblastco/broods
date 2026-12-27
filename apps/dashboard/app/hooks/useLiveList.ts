@@ -16,6 +16,8 @@ const NEAR_TOP_PX = 200;
 interface HeldRow {
   row: HTMLElement;
   top: number;
+  /** Where the box was scrolled to when this was noted. */
+  scrollTop: number;
 }
 
 interface VisibleRowsOptions<T> {
@@ -61,20 +63,30 @@ export function useSteadyScroll(openKey: string | null): {
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- DOM scroll listener
   useEffect(() => {
     const box = scroller.current;
-    box?.addEventListener("scroll", hold, { passive: true });
+    const onScroll = (): void => {
+      // The layout effect's own scroll is noted already, with what is still to be made up.
+      if (box?.scrollTop !== held.current?.scrollTop) hold();
+    };
+    box?.addEventListener("scroll", onScroll, { passive: true });
 
-    return () => box?.removeEventListener("scroll", hold);
+    return () => box?.removeEventListener("scroll", onScroll);
   }, [hold]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- moves the DOM scroll before paint
   useLayoutEffect(() => {
     const box = scroller.current;
     const before = held.current;
+    let short = 0;
     if (box && before?.row.isConnected) {
-      const moved = topIn(box, before.row) - before.top;
-      if (moved !== 0) box.scrollTop += moved;
+      const target = box.scrollTop + topIn(box, before.row) - before.top;
+      if (target !== box.scrollTop) box.scrollTop = target;
+      short = target - box.scrollTop;
     }
     hold();
+    // The browser rounds a scroll to whole pixels: carried over, or it adds up with every row.
+    const after = held.current;
+    if (after && after.row === before?.row && Math.abs(short) < 1)
+      after.top -= short;
   });
 
   return { scroller: scroller, reading: scrolled || openKey !== null };
@@ -200,7 +212,9 @@ function rowToHold(box: HTMLElement, openKey: string | null): HeldRow | null {
           )
         : undefined;
 
-  return row ? { row: row, top: topIn(box, row) } : null;
+  return row
+    ? { row: row, top: topIn(box, row), scrollTop: box.scrollTop }
+    : null;
 }
 
 function topIn(box: HTMLElement, row: HTMLElement): number {

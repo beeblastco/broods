@@ -72,6 +72,36 @@ for (const { name, pane, path, row } of LISTS) {
     });
     expect(await scrollTop(list)).toBeGreaterThan(0);
   });
+
+  test(`${name}: rows between two whole pixels high do not push the read row away bit by bit`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 700 });
+    const history = Array.from({ length: 40 }, (_, index) => row(index));
+    const send = await answerObservabilitySocket(page, {
+      logs: history.filter((entry) => "ts" in entry),
+      traces: history.filter((entry) => "spanId" in entry),
+    });
+    await page.goto(path);
+    const list = page.locator(pane).first();
+    const rows = list.locator("[data-row-key]");
+    await expect(rows).toHaveCount(40);
+    await page.addStyleTag({
+      content: "[data-row-key] { height: 36.563px !important; }",
+    });
+    await list.evaluate((box) => box.scrollTo(0, 300));
+    const key = await rows.nth(15).getAttribute("data-row-key");
+    const read = list.locator(`[data-row-key="${key}"]`);
+    const before = await read.boundingBox();
+    expect((before?.height ?? 0) % 1).toBeGreaterThan(0);
+
+    for (let id = 40; id < 60; id += 1) {
+      send(row(id));
+      await expect(rows).toHaveCount(id + 1);
+    }
+    const after = await read.boundingBox();
+    expect(Math.abs((after?.y ?? 0) - (before?.y ?? 0))).toBeLessThan(1);
+  });
 }
 
 // `locator` finds its row by position, so the row itself is held by its key while others land.
