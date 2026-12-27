@@ -1241,6 +1241,10 @@ describe("runtime persistence", () => {
     });
     await checkpoint("pod-a", 20, { handOver: true, resting: true });
     expect(await claim("pod-b")).toEqual([[20, used!.reservedUntil]]);
+    // It began to rest after its last checkpoint: a use since then would be missed.
+    await checkpoint("pod-b", 20);
+    await checkpoint("pod-b", 20, { handOver: true, resting: true });
+    expect(await claim("pod-b")).toEqual([[20, undefined]]);
     // The pod that lost it can neither move the position nor end the watch.
     expect(await checkpoint("pod-a", 5)).toEqual([]);
 

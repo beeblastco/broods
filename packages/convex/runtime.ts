@@ -877,9 +877,9 @@ export const checkpointJobWatches = internalMutation({
       const expiresAt =
         row.sandbox &&
         (await reservedUntil(ctx, row.sandbox, watch.resting !== true));
-      // The pod handing over never reads this answer, so what it saw before stays.
+      // The pod handing over never reads this answer, so only what it saw before may stand.
       const lastSeen = args.handOver
-        ? (row.jobWatch.restingReservedUntil ?? expiresAt)
+        ? row.jobWatch.restingReservedUntil
         : expiresAt;
       await ctx.db.patch(row._id, {
         jobWatch: {
