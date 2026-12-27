@@ -4413,7 +4413,10 @@ describe("isSandboxGoneError", () => {
     expect(isSandboxGoneError({ statusCode: 401 })).toBe(false);
     expect(isSandboxGoneError({ statusCode: 403 })).toBe(false);
     expect(isSandboxGoneError(new Error("connection reset"))).toBe(false);
-    for (const lookup of ["getaddrinfo ENOTFOUND api.e2b.app", "ENOTFOUND"]) {
+    for (const lookup of [
+      "getaddrinfo ENOTFOUND api.e2b.app",
+      "getaddrinfo ENOTFOUND notfound.internal",
+    ]) {
       expect(isSandboxGoneError(new TypeError(lookup))).toBe(false);
       expect(isSandboxGoneError(lookup)).toBe(false);
     }
