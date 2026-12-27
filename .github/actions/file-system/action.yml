@@ -1,5 +1,5 @@
 # The workspace file server for every job that runs local:up, which refuses to start without it.
-# Bump the version and its checksum together. There is no release yet, so the pin fails on purpose.
+# Bump the version and its checksum, from the release's SHA256SUMS, together.
 name: Install the file system
 description: Install FUSE and the pinned file system release, and set FILE_SYSTEM_BIN.
 
@@ -9,12 +9,9 @@ runs:
     - name: Install the pinned file system release and FUSE
       shell: bash
       env:
-        VERSION: PLACEHOLDER-no-file-system-release-yet
-        SHA256: PLACEHOLDER-no-file-system-release-yet
+        VERSION: v0.2.0
+        SHA256: 6d975c2420f506c9b6c884c77cfbad662295bcf3dabb8d2602dee94dfaccc5b7
       run: |
-        case "$VERSION $SHA256" in
-          *PLACEHOLDER*) echo "::error::The file system release is a placeholder in .github/actions/file-system: pin one from https://github.com/beeblastco/file-system/releases"; exit 1 ;;
-        esac
         sudo apt-get update -q && sudo apt-get install -y -q fuse3
         curl -fsSL -o "$RUNNER_TEMP/file-system" "https://github.com/beeblastco/file-system/releases/download/$VERSION/file-system-x86_64-unknown-linux-gnu"
         echo "$SHA256  $RUNNER_TEMP/file-system" | sha256sum -c -
