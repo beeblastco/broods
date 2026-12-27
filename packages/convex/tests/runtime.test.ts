@@ -112,13 +112,13 @@ describe("runtime persistence", () => {
     const accountId = await createActiveAccount(t);
     const conversationKey = conversationKeyFor(accountId);
     await t.run(async (ctx) => {
-      for (let index = 0; index < 2_049; index += 1) {
+      for (let index = 0; index < 1_025; index += 1) {
         await ctx.db.insert("runtimeConversationEvents", {
           accountId: accountId,
           conversationKey: conversationKey,
           cursor: String(index).padStart(4, "0"),
           event:
-            index === 2_048
+            index === 1_024
               ? { role: "system", content: "later compaction summary" }
               : { index: index },
         });
@@ -129,10 +129,10 @@ describe("runtime persistence", () => {
     const first = await t.query(internal.runtime.listConversationEvents, {
       conversationKey: conversationKey,
     });
-    expect(first.page).toHaveLength(2_048);
+    expect(first.page).toHaveLength(1_024);
     expect(first).toMatchObject({
       isDone: false,
-      continueCursor: "2047",
+      continueCursor: "1023",
     });
     const second = await t.query(internal.runtime.listConversationEvents, {
       conversationKey: conversationKey,
@@ -141,7 +141,7 @@ describe("runtime persistence", () => {
     expect(second).toEqual({
       page: [
         {
-          cursor: "2048",
+          cursor: "1024",
           event: { role: "system", content: "later compaction summary" },
         },
       ],
@@ -190,7 +190,7 @@ describe("runtime persistence", () => {
     const accountId = await createActiveAccount(t);
     const conversationKey = conversationKeyFor(accountId);
     await t.run(async (ctx) => {
-      for (let index = 0; index < 2_100; index += 1) {
+      for (let index = 0; index < 1_076; index += 1) {
         await ctx.db.insert("runtimeConversationEvents", {
           accountId: accountId,
           conversationKey: conversationKey,
@@ -204,9 +204,9 @@ describe("runtime persistence", () => {
       conversationKey: conversationKey,
       fromSystemPrefix: "<summary>",
     });
-    expect(newest.page).toHaveLength(2_048);
+    expect(newest.page).toHaveLength(1_024);
     expect(newest.page.at(0)?.cursor).toBe("0052");
-    expect(newest.page.at(-1)?.cursor).toBe("2099");
+    expect(newest.page.at(-1)?.cursor).toBe("1075");
     expect(newest).toMatchObject({ isDone: false, continueCursor: "0052" });
     const oldest = await t.query(internal.runtime.listConversationEvents, {
       conversationKey: conversationKey,
@@ -245,7 +245,7 @@ describe("runtime persistence", () => {
         ...args,
       });
       expect(page).toHaveLength(200);
-      expect(databaseCalls.mock.calls.length).toBeLessThan(10);
+      expect(databaseCalls.mock.calls.length).toBeLessThan(15);
     }
     databaseCalls.mockRestore();
   });
@@ -365,6 +365,28 @@ describe("runtime persistence", () => {
       cursors.slice(5),
     );
     expect(second).toMatchObject({ isDone: true, continueCursor: null });
+  });
+
+  test("asks for fewer rows when the next ones are large", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const conversationKey = conversationKeyFor(accountId);
+    await t.run(async (ctx) => {
+      for (let index = 0; index < 150; index += 1) {
+        await ctx.db.insert("runtimeConversationEvents", {
+          accountId: accountId,
+          conversationKey: conversationKey,
+          cursor: String(index).padStart(4, "0"),
+          event: { output: "x".repeat(index < 4 ? 100 * 1_024 : 10) },
+        });
+      }
+    });
+
+    const page = await t.query(internal.runtime.listConversationEvents, {
+      conversationKey: conversationKey,
+    });
+    expect(page.page).toHaveLength(100);
+    expect(page).toMatchObject({ isDone: false, continueCursor: "0099" });
   });
 
   test("rejects a harness checkpoint stored under another account", async () => {

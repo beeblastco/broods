@@ -1,4 +1,4 @@
-import { type Infer, v, type Value } from "convex/values";
+import { getConvexSize, type Infer, v, type Value } from "convex/values";
 import {
   internalMutation,
   internalQuery,
@@ -6,7 +6,7 @@ import {
   type QueryCtx,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { OrderedQuery } from "convex/server";
+import type { OrderedQuery, PaginationResult } from "convex/server";
 import type { DataModel, Doc, Id } from "./_generated/dataModel";
 import { sha256Hex } from "./model/accountSecrets";
 import {
@@ -34,11 +34,9 @@ import {
 
 const CONVERSATION_CLEAR_BATCH_SIZE = 100;
 // The per-query read limit counts bytes, and one tool result can outweigh 1000 text rows.
-const CONVERSATION_EVENT_PAGE = {
-  cursor: null,
-  maximumBytesRead: 4 * 1_024 * 1_024,
-  numItems: 2_048,
-};
+const CONVERSATION_EVENT_PAGE_BYTES = 4 * 1_024 * 1_024;
+// Convex loads every row a page asks for before it counts bytes, so large rows need small pages.
+const CONVERSATION_EVENT_PAGE_ROWS = { min: 100, max: 1_024, sample: 4 };
 // Sorts after every cursor: each starts with an ISO timestamp.
 const CURSOR_END = "\uffff";
 const DAY_SECONDS = 24 * 60 * 60;
@@ -51,7 +49,7 @@ const REPLACED_SANDBOX_ERROR =
 const RUNTIME_DELETE_BATCH_SIZE = 100;
 
 // Room for other system rows newer than the summary; each can be 1 MiB of the 16 MiB read limit.
-const SYSTEM_ROWS_NEAR_END = 8;
+const SYSTEM_ROWS_NEAR_END = 4;
 
 // Only core's sandbox sweeper may expire a reservation: the row is the sole copy of
 // `externalId`, so deleting it before the sandbox strands the machine.
@@ -294,14 +292,15 @@ export const listConversationEvents = internalQuery({
     const { afterCursor, conversationKey, role, stopAtRole } = args;
     const prefix = args.fromSystemPrefix;
     if (prefix === undefined) {
-      const { isDone, page } = await ctx.db
-        .query("runtimeConversationEvents")
-        .withIndex("by_conversationKey_and_cursor", (q) =>
-          q
-            .eq("conversationKey", conversationKey)
-            .gt("cursor", afterCursor ?? ""),
-        )
-        .paginate(CONVERSATION_EVENT_PAGE);
+      const { isDone, page } = await readEventPage(() =>
+        ctx.db
+          .query("runtimeConversationEvents")
+          .withIndex("by_conversationKey_and_cursor", (q) =>
+            q
+              .eq("conversationKey", conversationKey)
+              .gt("cursor", afterCursor ?? ""),
+          ),
+      );
 
       return {
         page: page.map(storedEvent),
@@ -342,9 +341,8 @@ export const listConversationEvents = internalQuery({
       ...(stopAtRole && !role ? await newest(stopAtRole, "").take(1) : []),
     ];
     const from = near.filter(ends).map((row) => row.cursor);
-    const read = await newest(role, from.sort().at(-1) ?? "").paginate(
-      CONVERSATION_EVENT_PAGE,
-    );
+    const start = from.sort().at(-1) ?? "";
+    const read = await readEventPage(() => newest(role, start));
     const end = read.page.findIndex(ends);
     const page = end < 0 ? read.page : read.page.slice(0, end + 1);
     const isDone = read.isDone || end >= 0;
@@ -356,6 +354,24 @@ export const listConversationEvents = internalQuery({
     };
   },
 });
+
+// One page of `rows`, sized from its first few rows so the backend loads little it will not return.
+async function readEventPage(
+  rows: () => OrderedQuery<DataModel["runtimeConversationEvents"]>,
+): Promise<PaginationResult<Doc<"runtimeConversationEvents">>> {
+  const { max, min, sample } = CONVERSATION_EVENT_PAGE_ROWS;
+  const first = await rows().take(sample);
+  const bytes = first.reduce((sum, row) => sum + getConvexSize(row), 0);
+  const fits = Math.ceil(
+    (CONVERSATION_EVENT_PAGE_BYTES * sample) / (bytes || 1),
+  );
+
+  return await rows().paginate({
+    cursor: null,
+    maximumBytesRead: CONVERSATION_EVENT_PAGE_BYTES,
+    numItems: Math.min(max, Math.max(min, fits)),
+  });
+}
 
 function storedEvent(row: Doc<"runtimeConversationEvents">): {
   cursor: string;
