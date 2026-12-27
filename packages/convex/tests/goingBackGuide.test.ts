@@ -15,6 +15,8 @@ const FIELDS_BEFORE = {
     "accountId workspaceId path filename tokenHash expiresAt createdAt",
   runtimeAsyncToolResults:
     "accountId resultId parentEventId conversationKey toolName toolCallId input status response error delivery principalChain completionTokenHash handback sandbox createdAt updatedAt expiresAt",
+  dreamFiles:
+    "accountId dreamId workspaceId namespace file before after beforeLine",
 } as const;
 
 test.each(Object.entries(FIELDS_BEFORE))(

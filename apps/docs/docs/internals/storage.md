@@ -298,7 +298,7 @@ Going back deletes nothing, but hides files both ways: the old version shows the
 1. Copy out what is needed from the new version: `api "$account" -f -o <file> "$CORE/v1/workspaces/$workspace/file?path=<path>" && echo saved`. Without `saved` the file is missing or cut short.
 2. Release every sandbox but the `worker` ones, which hold no mount and may hold a retired `disk` workspace's only files: `release "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "cloudflare daytona e2b lambda sandbox vercel"`.
 3. Bring back the workspaces in the trash, as in step 11 above: the old version has no trash and would show them. One whose purge stopped half way is refused, as disks of it are gone. The first command of step 11 now lists only those: finish each purge with the last one.
-4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, all but the upload and preview links, which the old version would answer as downloads. The `.all` files are what the tables held; a dashboard change made in those seconds is lost. The first `rewrite` stops them all, before any change, while a workspace is in the trash. After any other stop, put the `.all` files aside, as the next run writes them anew, and run all four again:
+4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, all but the upload and preview links, which the old version would answer as downloads. The `.all` files are what the tables held; a dashboard change made in those seconds is lost. The first `rewrite` stops them all, before any change, while a workspace is in the trash. After any other stop, put the `.all` files aside, as the next run writes them anew, and run all five again:
 
    ```bash
    rewrite() { # rewrite <table> <jq filter>; an empty table is left alone
@@ -308,10 +308,11 @@ Going back deletes nothing, but hides files both ways: the old version shows the
    rewrite workspaceConfigs 'if .deletedAt then error("in the trash: " + ._id) else del(.deletedAt, .fence, .forkedFrom, .pending, .trashedDisks) end' &&
      rewrite sandboxReservations 'del(.mountRoot, .mountSub, .unsavedSince)' &&
      rewrite workspaceDownloadTokens 'select(.kind == null)' &&
-     rewrite runtimeAsyncToolResults 'del(.jobWatch)' && echo "all four are rewritten"
+     rewrite runtimeAsyncToolResults 'del(.jobWatch)' &&
+     rewrite dreamFiles 'del(.diskIdentity)' && echo "all five are rewritten"
    ```
 
-5. Point core back at the old sandbox images, `MICROVM_IMAGE_IDENTIFIER` and `MICROVM_IMAGE_VERSION` first: the new ones refuse the old mount. Keep `$first` from the first cutover for the next step 8. Only after `all four are rewritten`, deploy the old Convex, then the old core.
+5. Point core back at the old sandbox images, `MICROVM_IMAGE_IDENTIFIER` and `MICROVM_IMAGE_VERSION` first: the new ones refuse the old mount. Keep `$first` from the first cutover for the next step 8. Only after `all five are rewritten`, deploy the old Convex, then the old core.
 
 Two kinds of config pass the old schema, but the old version does not run them as they are:
 
@@ -435,7 +436,7 @@ sequenceDiagram
 - The model has no tools here. It returns edits and core applies them, only to names inside `memory/`.
 - One writer per folder in a dream, because two writers lose each other's facts. Two agents on one workspace each dream over it, and each write names the version it read, so the newer file stays. The index is read and written again when another save came between. A line someone wrote since the dream read it stays, in an undo too.
 - A memory is removed only when every save of the same dream landed, since a merge moves its facts into one of them.
-- A dream does not bring back a closed conversation's folder: it skips a `conversation` folder that has no disk, and undo answers `409` when no folder it changed is left.
+- A dream does not bring back a closed conversation's folder: it skips a `conversation` folder that has no disk, and undo answers `409` when no folder it changed is left. A conversation that opens again gets a new disk with the same id, which must not get the old one's memories. So a dream compares the disk's `identity` before it writes, and stores it with the undo copies (`diskIdentity`), which undo compares.
 - Core runs two dreams at once and answers `503` to the rest. The nightly sweep asks again every two minutes for 12 hours.
 - `begin` reads the agent's rows in `taskUsage`, so a chat counts as new when a run in it finished. A subagent's chat is left out: it may act for one user of its parent, and its key does not say which. So is a scheduled job with `context: "inherited"`, which answers from another conversation.
 - `dreamFiles` holds the undo copies of the newest dream only. A row still `running` after an hour is marked failed by the next `begin`, and the next night covers the same chats. After three failed dreams that used tokens, those chats are given up.

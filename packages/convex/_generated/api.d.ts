@@ -5443,6 +5443,7 @@ export declare const internal: {
           after?: string;
           before?: string;
           beforeLine?: string;
+          diskIdentity?: string;
           file: string;
           namespace: string;
           workspaceId: Id<"workspaceConfigs">;
@@ -5544,6 +5545,7 @@ export declare const internal: {
             after?: string;
             before?: string;
             beforeLine?: string;
+            diskIdentity?: string;
             file: string;
             namespace: string;
             workspaceId: Id<"workspaceConfigs">;

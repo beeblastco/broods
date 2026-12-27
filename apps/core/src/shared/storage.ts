@@ -167,6 +167,8 @@ export interface DreamFile {
   before?: string;
   after?: string;
   beforeLine?: string;
+  /** The disk the folder had, so undo leaves one alone that was made in its place. */
+  diskIdentity?: string;
 }
 
 export interface DreamOutcome {

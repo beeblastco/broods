@@ -1504,6 +1504,8 @@ export const dreamFilesFields = {
   before: v.optional(v.string()),
   after: v.optional(v.string()),
   beforeLine: v.optional(v.string()),
+  // The disk the folder had: a closed conversation's folder may be made again.
+  diskIdentity: v.optional(v.string()),
 };
 
 export const cronRunWaitsFields = {
