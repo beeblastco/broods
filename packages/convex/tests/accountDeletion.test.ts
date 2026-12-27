@@ -5,6 +5,8 @@ import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { purgeUser } from "../model/cascade";
+import { EMPTY_USAGE } from "../model/pricing";
 // The package exports no schema or test helper, so register its built schema from disk.
 import stripeSchema from "../node_modules/@convex-dev/stripe/dist/component/schema.js";
 import schema from "../schema";
@@ -53,6 +55,8 @@ test("a past-due account deletion removes the user and their org, a cancelled on
   const t = convexTest(schema, modules);
   const leaving = await seedSoleOwner(t, LEAVING);
   const staying = await seedSoleOwner(t, STAYING);
+  await seedUsagePool(t, LEAVING);
+  await seedUsagePool(t, STAYING);
   await requestDeletion(t, [LEAVING, STAYING]);
   await t.mutation(internal.user.cancelAccountDeletion, { authId: STAYING });
 
@@ -65,6 +69,10 @@ test("a past-due account deletion removes the user and their org, a cancelled on
   expect(deleteUser.mock.calls).toEqual([[LEAVING]]);
   expect(await t.run(async (ctx) => ctx.db.get(leaving.userId))).toBe(null);
   expect(await t.run(async (ctx) => ctx.db.get(leaving.orgId))).toBe(null);
+  const pools = await t.run(async (ctx) =>
+    ctx.db.query("usagePools").collect(),
+  );
+  expect(pools.map(({ ownerAuthId }) => ownerAuthId)).toEqual([STAYING]);
   const kept = await t.run(async (ctx) => ctx.db.get(staying.userId));
   expect(kept?.deletionScheduledFor).toBe(undefined);
   expect(await t.run(async (ctx) => ctx.db.get(staying.orgId))).not.toBe(null);
@@ -226,6 +234,25 @@ test("an owner of an org with other members cannot request deletion", async (): 
   );
 });
 
+test("an owner removed while their org has other members leaves the usage totals that org still counts against", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const owner = await seedSoleOwner(t, LEAVING);
+  await addMember(t, owner.orgId, STAYING);
+  await seedUsagePool(t, LEAVING);
+
+  await t.run(async (ctx) => {
+    const user = await ctx.db.get(owner.userId);
+    if (user) await purgeUser(ctx, user);
+  });
+
+  expect(await t.run(async (ctx) => ctx.db.get(owner.userId))).toBe(null);
+  expect(await t.run(async (ctx) => ctx.db.get(owner.orgId))).not.toBe(null);
+  const pools = await t.run(async (ctx) =>
+    ctx.db.query("usagePools").collect(),
+  );
+  expect(pools.map(({ ownerAuthId }) => ownerAuthId)).toEqual([LEAVING]);
+});
+
 test("a member who joins after the request keeps the owner's account, and the request is dropped", async (): Promise<void> => {
   const t = convexTest(schema, modules);
   const owner = await seedSoleOwner(t, LEAVING);
@@ -334,6 +361,14 @@ async function seedSoleOwner(
       plan: "free",
       createdAt: Date.now(),
     });
+    await ctx.db.insert("accounts", {
+      orgId: orgId,
+      username: authId,
+      secretHash: "hash",
+      status: "active",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
     await ctx.db.insert("orgMembers", {
       orgId: orgId,
       userId: userId,
@@ -342,6 +377,20 @@ async function seedSoleOwner(
     });
 
     return { userId: userId, orgId: orgId };
+  });
+}
+
+async function seedUsagePool(
+  t: TestConvex<typeof schema>,
+  ownerAuthId: string,
+): Promise<void> {
+  await t.run(async (ctx) => {
+    await ctx.db.insert("usagePools", {
+      ownerAuthId: ownerAuthId,
+      month: "2026-12",
+      ...EMPTY_USAGE,
+      updatedAt: Date.now(),
+    });
   });
 }
 

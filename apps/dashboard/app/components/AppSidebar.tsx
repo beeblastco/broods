@@ -69,6 +69,7 @@ export function AppSidebar(): React.JSX.Element {
 
   return (
     <Sidebar
+      variant="inset"
       collapsible="icon"
       className="top-(--header-height) h-auto"
       data-hydrated={hydrated ? "true" : undefined}

@@ -121,7 +121,7 @@ async function jobLogs(
     agentId: agentId,
     conversationKey: project,
     eventId: `${project}-start`,
-    text: `BACKGROUND_BASH:${Buffer.from(`(${command})`).toString("base64")}`,
+    text: `BACKGROUND_BASH:${Buffer.from(command).toString("base64")}`,
   });
   const { accountId } = await context.account.getAccount();
   const [job] = convexResult(

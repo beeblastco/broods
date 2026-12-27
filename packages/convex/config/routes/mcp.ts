@@ -5,7 +5,6 @@ import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import { normalizeMcpInput } from "../../model/mcp";
 import { storeMcpBundle } from "../../model/bundles";
 import { uploadQuotaResponse } from "../../model/uploads";
-import type { ProjectStageScope } from "../../model/projectScope";
 import type { RolePrincipal } from "../../model/apiAuthorization";
 import { stableJson } from "../../model/objects";
 import {
@@ -14,6 +13,7 @@ import {
   jsonError,
   methodNotAllowed,
   collectionPage,
+  resolveStageScope,
   writeAudit,
 } from "./shared";
 
@@ -26,10 +26,6 @@ const MCP_DESTINATION_FIELDS = [
   "runtime",
   "oauth",
 ] as const;
-
-type McpScope =
-  | ({ ok: true } & ProjectStageScope)
-  | { ok: false; response: Response };
 
 export async function handleMcpRoute(
   ctx: ActionCtx,
@@ -105,8 +101,8 @@ async function handleMcpCollectionRoute(
   accountId: Id<"accounts">,
   actor: AuditActor,
 ): Promise<Response> {
-  const scope = await resolveMcpScope(ctx, req, accountId);
-  if (!scope.ok) return scope.response;
+  const scope = await resolveStageScope(ctx, req, accountId, "MCP servers");
+  if (scope instanceof Response) return scope;
 
   if (req.method === "GET") {
     const stageId = scope.stageId;
@@ -243,43 +239,6 @@ async function patchMcpRoute(
   return updated
     ? json(toPublicMcp(updated))
     : jsonError(404, "MCP server not found");
-}
-
-async function resolveMcpScope(
-  ctx: ActionCtx,
-  req: Request,
-  accountId: Id<"accounts">,
-): Promise<McpScope> {
-  const params = new URL(req.url).searchParams;
-  const project = params.get("project")?.trim();
-  const stage = params.get("stage")?.trim();
-  if (!project || !stage) {
-    return {
-      ok: false,
-      response: jsonError(
-        400,
-        "MCP servers are scoped to a stage: pass ?project=<slug>&stage=<name>",
-      ),
-    };
-  }
-
-  const scope = await ctx.runQuery(internal.account.mcp.resolveScope, {
-    accountId: accountId,
-    project: project,
-    stage: stage,
-  });
-  if (!scope) {
-    return {
-      ok: false,
-      response: jsonError(404, "Project or stage not found"),
-    };
-  }
-
-  return {
-    ok: true,
-    projectId: scope.projectId,
-    stageId: scope.stageId,
-  };
 }
 
 function toPublicMcp(record: Doc<"mcp">): Record<string, unknown> {

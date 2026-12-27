@@ -104,7 +104,7 @@
     "ws": "8.23.1"
   },
   "engines": {
-    "bun": ">=1.4.2"
+    "bun": ">=1.4.4"
   },
   "patchedDependencies": {
     "@ai-sdk/harness-claude-code@2.0.14": "patches/@ai-sdk%2Fharness-claude-code@2.0.14.patch",

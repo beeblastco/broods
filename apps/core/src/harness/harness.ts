@@ -561,8 +561,9 @@ export async function runAgentLoop(
             : {}),
         })
       : {};
-  if (tracingActive) {
-    otelRootSpan.setAttributes(rootRunningAttributes);
+  const publishRootRunning = (
+    attributes: Record<string, string | number | boolean>,
+  ): void => {
     void publishSpan({
       traceId: traceId,
       spanId: rootSpanId,
@@ -575,8 +576,12 @@ export async function runAgentLoop(
       endpointId: session.endpointId,
       agentId: session.agentId,
       conversationKey: session.conversationKey,
-      attributes: rootRunningAttributes,
+      attributes: attributes,
     });
+  };
+  if (tracingActive) {
+    otelRootSpan.setAttributes(rootRunningAttributes);
+    publishRootRunning(rootRunningAttributes);
   }
 
   if (turnContext.timings) {
@@ -974,20 +979,7 @@ export async function runAgentLoop(
       "agent.tool_count": Object.keys(tools).length,
     });
     otelRootSpan.setAttributes(rootRunningAttributes);
-    void publishSpan({
-      traceId: traceId,
-      spanId: rootSpanId,
-      name: rootSpanName,
-      kind: rootSpanKind,
-      startTimeMs: runStartedAt,
-      endTimeMs: runStartedAt,
-      durationMs: 0,
-      status: "running",
-      endpointId: session.endpointId,
-      agentId: session.agentId,
-      conversationKey: session.conversationKey,
-      attributes: rootRunningAttributes,
-    });
+    publishRootRunning(rootRunningAttributes);
   }
 
   const attemptTrackedModel = wrapLanguageModel({
@@ -1434,20 +1426,7 @@ export async function runAgentLoop(
         }
         const liveRoleCpu = sandboxCpu.roleAttributes();
         if (Object.keys(liveRoleCpu).length > 0) {
-          void publishSpan({
-            traceId: traceId,
-            spanId: rootSpanId,
-            name: rootSpanName,
-            kind: rootSpanKind,
-            startTimeMs: runStartedAt,
-            endTimeMs: runStartedAt,
-            durationMs: 0,
-            status: "running",
-            endpointId: session.endpointId,
-            agentId: session.agentId,
-            conversationKey: session.conversationKey,
-            attributes: { ...rootRunningAttributes, ...liveRoleCpu },
-          });
+          publishRootRunning({ ...rootRunningAttributes, ...liveRoleCpu });
         }
       }
       stepTiming.endActiveStep(stepNumber);
@@ -1641,37 +1620,14 @@ export async function runAgentLoop(
         // its caller reads it off `parentQuestion()` and records it.
         if (parentQuestion !== undefined) return;
 
-        if (modelOutput) {
-          finalResponse = (await modelOutput.parseCompleteOutput(
-            { text: text },
-            { response: response, usage: usage, finishReason: finishReason },
-          )) as JSONValue;
-          finalResponse = await foldAgentFinished(
-            hooks,
-            finalResponse,
-            finishReason,
-          );
-          await reply?.onFinalText(finalResponse);
-          await lifecycle.emit("agent.finished", {
-            finishReason: finishReason,
-            stepCount: stepCount,
-            toolCallCount: toolCallCount,
-            toolsUsed: toLifecycleValue(tools.toolsUsed),
-            toolUsage: toLifecycleValue(tools.toolUsage),
-            toolCalls: toLifecycleValue(tools.toolCalls),
-            response: toLifecycleValue(finalResponse),
-          });
-          await autoCompact(
-            steps.at(-1)?.usage.inputTokens,
-            false,
-            unpersisted,
-            cursors?.at(-1),
-          );
-
-          return;
-        }
-
-        finalResponse = await foldAgentFinished(hooks, finalText, finishReason);
+        const answer = modelOutput
+          ? ((await modelOutput.parseCompleteOutput(
+              { text: text },
+              { response: response, usage: usage, finishReason: finishReason },
+            )) as JSONValue)
+          : finalText;
+        if (modelOutput) finalResponse = answer;
+        finalResponse = await foldAgentFinished(hooks, answer, finishReason);
         await reply?.onFinalText(finalResponse);
         await lifecycle.emit("agent.finished", {
           finishReason: finishReason,
@@ -2556,7 +2512,7 @@ function hasTracePublisher(): boolean {
   return getSharedNatsConn() !== null;
 }
 
-function publishSpan(row: ObservabilitySpanRow): Promise<void> {
+export function publishSpan(row: ObservabilitySpanRow): Promise<void> {
   const connPromise = getSharedNatsConn();
   if (!connPromise) return Promise.resolve();
 
@@ -2580,7 +2536,7 @@ function publishSpan(row: ObservabilitySpanRow): Promise<void> {
     .catch(() => {});
 }
 
-async function recordTaskUsage(input: TaskUsageInput): Promise<void> {
+export async function recordTaskUsage(input: TaskUsageInput): Promise<void> {
   await getStorage().taskUsage.record(input);
 }
 
@@ -2988,7 +2944,7 @@ function recordCompactionTask(
 }
 
 // A noop tracer (OTel not initialised) has all-zero ids, so live NATS rows mint their own.
-function startRunRoot(
+export function startRunRoot(
   session: Session,
   name: string,
   startedAt: number,
@@ -3050,7 +3006,7 @@ function scheduleAttributes(session: Session): Record<string, string> {
   };
 }
 
-function sessionObservabilityScope(
+export function sessionObservabilityScope(
   session: Session,
 ): Parameters<typeof observabilityAttributes>[0] {
   return {

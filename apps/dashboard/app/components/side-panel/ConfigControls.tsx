@@ -1,7 +1,6 @@
 "use client";
 
 import { Switch } from "@/app/components/ui/switch";
-import { cn } from "@/app/lib/utils";
 import { Lock } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
@@ -76,13 +75,7 @@ export function CodeSetRow({
   locked: boolean;
 }): React.JSX.Element {
   return (
-    <div
-      data-code-set={locked || undefined}
-      className={cn(
-        className,
-        locked && "-mx-2 rounded-xl bg-muted px-2 py-1.5",
-      )}
-    >
+    <div data-code-set={locked || undefined} className={className}>
       {children}
     </div>
   );

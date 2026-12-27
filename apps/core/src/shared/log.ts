@@ -45,6 +45,19 @@ let cachedEnvSnapshot = new Map<string, string>();
 
 export function collectSecretValues(value: unknown): string[] {
   const secrets = new Set<string>();
+  const addEnvValue = (
+    envName: string | undefined,
+    envValue: unknown,
+  ): void => {
+    if (
+      typeof envValue === "string" &&
+      (!envName ||
+        isSecretKey(envName) ||
+        !PUBLIC_ENV_NAME_PATTERN.test(envName))
+    ) {
+      secrets.add(envValue);
+    }
+  };
 
   const visit = (current: unknown): void => {
     if (!current || typeof current !== "object") return;
@@ -66,39 +79,19 @@ export function collectSecretValues(value: unknown): string[] {
 
     for (const key in record) {
       const nested = record[key];
-      const isEnvContainer =
-        key === "env" ||
-        key === "envVars" ||
-        key === "environmentVariables" ||
-        key === "runtimeVariables" ||
-        ENV_CONTAINER_NAMES.has(key.toLowerCase().replace(/[-_]/g, ""));
+      const isEnvContainer = ENV_CONTAINER_NAMES.has(
+        key.toLowerCase().replace(/[-_]/g, ""),
+      );
       if (isEnvContainer && nested && typeof nested === "object") {
         if (Array.isArray(nested)) {
           for (const entry of nested) {
-            if (!entry || typeof entry !== "object" || !("value" in entry)) {
-              continue;
-            }
-            const envName = entryName(entry);
-            const envValue = entry.value;
-            if (
-              typeof envValue === "string" &&
-              (!envName ||
-                isSecretKey(envName) ||
-                !PUBLIC_ENV_NAME_PATTERN.test(envName))
-            ) {
-              secrets.add(envValue);
+            if (entry && typeof entry === "object" && "value" in entry) {
+              addEnvValue(entryName(entry), entry.value);
             }
           }
         } else {
           for (const [envName, envValue] of Object.entries(nested)) {
-            if (
-              typeof envValue === "string" &&
-              (!envName ||
-                isSecretKey(envName) ||
-                !PUBLIC_ENV_NAME_PATTERN.test(envName))
-            ) {
-              secrets.add(envValue);
-            }
+            addEnvValue(envName, envValue);
           }
         }
       }

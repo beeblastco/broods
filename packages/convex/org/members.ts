@@ -127,23 +127,11 @@ export const updateRole = mutation({
 
     const { caller } = await signedInUser(ctx);
 
-    const membership = await ctx.db.get(membershipId);
-    if (!membership) {
-      throw new Error("Membership not found");
-    }
-
-    const callerMembership = await requireOrgMember(
+    const { membership, callerMembership } = await managedMembership(
       ctx,
-      membership.orgId,
-      caller._id,
-    );
-    await requireDashboardPermission(
-      ctx,
-      membership.orgId,
       caller,
-      "members:write",
+      membershipId,
     );
-    assertCanTouchOwnerRole(callerMembership, membership.role);
     assertCanTouchOwnerRole(callerMembership, role);
     await assertWithinReach(ctx, membership.orgId, caller, role, args.roleId);
     await assertWithinReach(
@@ -188,23 +176,7 @@ export const remove = mutation({
 
     const { caller } = await signedInUser(ctx);
 
-    const membership = await ctx.db.get(membershipId);
-    if (!membership) {
-      throw new Error("Membership not found");
-    }
-
-    const callerMembership = await requireOrgMember(
-      ctx,
-      membership.orgId,
-      caller._id,
-    );
-    await requireDashboardPermission(
-      ctx,
-      membership.orgId,
-      caller,
-      "members:write",
-    );
-    assertCanTouchOwnerRole(callerMembership, membership.role);
+    const { membership } = await managedMembership(ctx, caller, membershipId);
     await assertWithinReach(
       ctx,
       membership.orgId,
@@ -337,6 +309,35 @@ export async function recordMemberAudit(
       roleId: membership.roleId,
     }),
   });
+}
+
+async function managedMembership(
+  ctx: MutationCtx,
+  caller: Doc<"users">,
+  membershipId: Id<"orgMembers">,
+): Promise<{
+  membership: Doc<"orgMembers">;
+  callerMembership: Doc<"orgMembers">;
+}> {
+  const membership = await ctx.db.get(membershipId);
+  if (!membership) {
+    throw new Error("Membership not found");
+  }
+
+  const callerMembership = await requireOrgMember(
+    ctx,
+    membership.orgId,
+    caller._id,
+  );
+  await requireDashboardPermission(
+    ctx,
+    membership.orgId,
+    caller,
+    "members:write",
+  );
+  assertCanTouchOwnerRole(callerMembership, membership.role);
+
+  return { membership: membership, callerMembership: callerMembership };
 }
 
 export async function signedInUser(

@@ -1045,7 +1045,7 @@ describe("SubagentCoordinator", () => {
     const coordinator = new SubagentCoordinator(
       parentSession(),
       {},
-      Date.now() + 10,
+      Date.now() + 500,
     );
     const internals = coordinator as unknown as CoordinatorInternals;
     internals.pending.set("subagent_1", new Promise<void>(() => {}));
@@ -1074,7 +1074,7 @@ describe("SubagentCoordinator", () => {
         renewConversationLease: async (): Promise<string> => "renewed",
       } as never,
       {},
-      Date.now() + 10,
+      Date.now() + 500,
     );
     const internals = coordinator as unknown as CoordinatorInternals;
 

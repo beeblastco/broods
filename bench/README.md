@@ -62,6 +62,11 @@ bun bench/bundles.ts --check dashboard|cli   # payload budgets, run where each i
   baseline's, since a different arch shifts the paths unevenly and the ratio
   cannot cancel that.
 
+A case that would fail is measured once more in a fresh process, and the faster
+number is graded. One process can run a single case far slower than the next
+one does, with a low spread, so its samples alone do not show it. A real
+regression is slow both times.
+
 A case whose own spread exceeds `noiseCeilingPct` reports as `NOISY` and never
 fails on drift; it still fails the ceiling when even its fastest sample is over
 it. Widen the case's sample, do not widen its threshold. A case whose runtime

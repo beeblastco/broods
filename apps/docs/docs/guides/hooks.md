@@ -101,6 +101,12 @@ hooks: {
 
 A subagent run fires hooks too. A predefined subagent runs its own hooks. A virtual subagent reuses the parent's. Either way its `ctx.state` is its own. The parent's view of a child is `onSubagentFinish`, which runs with the parent's state. Chat hooks never fire for subagents.
 
+## Hooks belong to a stage
+
+Each stage has its own copy of your hooks. A deploy changes the hooks of the stage it deploys to and no other, so you can try a new hook on development while production keeps the old one. `broods stage create <name> --from <stage>` copies the hooks too, and `broods stage delete` removes only that stage's.
+
+Over the API, `POST /v1/hooks?project=<slug>&stage=<name>` creates a hook on that stage. The name is unique per stage. A deploy updates the stage's hook of the same name, whoever created it.
+
 ## Rules
 
 - Hooks run in an isolated V8 sandbox with only `ctx`, `event` and JavaScript built-ins. No imports, no `require`, no Node modules, no variables from the surrounding file. Uploads that use them are rejected.

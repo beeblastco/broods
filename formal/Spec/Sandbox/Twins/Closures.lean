@@ -58,9 +58,16 @@ private def rethrowAsError (body : Prog Json) : Prog Json :=
     | some _ => Prog.fail cause
     | none => Prog.throwError "Error" (render cause)
 
+/-- What the regular expression class `\s` matches. -/
+private def isJsSpace (char : Char) : Bool :=
+  let code := char.toNat
+  (9 ≤ code && code ≤ 13) || code == 0x20 || code == 0xA0 || code == 0x1680 ||
+    (0x2000 ≤ code && code ≤ 0x200A) || code == 0x2028 || code == 0x2029 || code == 0x202F ||
+    code == 0x205F || code == 0x3000 || code == 0xFEFF
+
 /-- `.replace(/\s+/g, " ").trim()`: the words of a string joined by single spaces. -/
 private def collapseSpaces (text : String) : String :=
-  " ".intercalate ((text.splitToList Char.isWhitespace).filter fun word => word != "")
+  " ".intercalate ((text.splitToList isJsSpace).filter fun word => word != "")
 
 /-- A string property, or `""` when it is missing, as in `(value ?? "")`. -/
 private def textOr (value : Json) : String :=
@@ -175,6 +182,30 @@ private def bashExecute (call : Json) : Prog Json := do
 
 /-! ## memory.tool.ts -/
 
+/-- `cleanMemoryDescription`. -/
+private def cleanMemoryDescription (call : Json) : Prog Json :=
+  pure (toJson (collapseSpaces (render (Twin.callArg call 0))))
+
+/-- `cleanMemoryTitle`: brackets would break the index line's link. -/
+private def cleanMemoryTitle (call : Json) : Prog Json :=
+  pure (toJson (collapseSpaces
+    (String.map (fun c => if c == '[' || c == ']' then ' ' else c) (render (Twin.callArg call 0)))))
+
+/-- `memoryFileText`: one memory file, stamped with the time it was written. -/
+private def memoryFileText (call : Json) : Prog Json := do
+  let entry := Twin.callArg call 0
+  let now ← Prog.effect "new Date" []
+  let some modified := now.getInt?.toOption | Prog.unsupported "a fractional time"
+  pure (toJson ("\n".intercalate
+    ["---", s!"name: {render (get entry "slug")}", s!"description: {quoteJson (render (get entry "description"))}",
+     "metadata:", "  node_type: memory", s!"  type: {render (get entry "type")}",
+     s!"  originSessionId: {render (get entry "originSessionId")}", s!"  modified: {isoFromMillis modified}", "---",
+     "", render (get entry "content"), ""]))
+
+/-- `memoryIndexLine`. -/
+private def memoryIndexLine (call : Json) : Prog Json :=
+  pure (toJson s!"- [{render (Twin.callArg call 0)}]({render (Twin.callArg call 1)}.md) — {render (Twin.callArg call 2)}")
+
 /-- `memoryTool/execute`: writes one memory file and rebuilds the index line in one shell command. -/
 private def memoryExecute (call : Json) : Prog Json := do
   let context := Twin.moduleValue call "context"
@@ -187,9 +218,9 @@ private def memoryExecute (call : Json) : Prog Json := do
     let enabled ← Prog.effect "workspaceMemoryHarnessEnabled" [get ws "config"]
     if !truthy enabled then
       return ← toolError s!"Error: the memory harness is disabled for workspace {render (get ws "name")}"
-    let cleanTitle := collapseSpaces
-      (String.map (fun c => if c == '[' || c == ']' then ' ' else c) (textOr (get input "title")))
-    let cleanDescription := collapseSpaces (textOr (get input "description"))
+    let cleanTitle ← render <$> Prog.effect "cleanMemoryTitle" [toJson (textOr (get input "title"))]
+    let cleanDescription ← render <$>
+      Prog.effect "cleanMemoryDescription" [toJson (textOr (get input "description"))]
     if cleanTitle == "" then
       return ← toolError "Error: title must not be empty"
     if cleanDescription == "" then
@@ -201,19 +232,18 @@ private def memoryExecute (call : Json) : Prog Json := do
     let origin ← Prog.effect "channelScopeKeyFromConversation" [get context "conversationKey"]
     let slug ← Prog.effect "memorySlug" [toJson cleanTitle]
     let filePath := s!"memory/{render slug}.md"
-    let entry := "\n".intercalate
-      ["---", s!"name: {render slug}", s!"description: {quoteJson cleanDescription}", "metadata:",
-       "  node_type: memory", s!"  type: {memoryType}", s!"  originSessionId: {render origin}", "---",
-       "", textOr (get input "content"), ""]
-    let indexLine := s!"- [{cleanTitle}]({render slug}.md) — {cleanDescription}"
+    let entry ← Prog.effect "memoryFileText"
+      [literal [("slug", slug), ("description", toJson cleanDescription), ("type", toJson memoryType),
+        ("originSessionId", origin), ("content", toJson (textOr (get input "content")))]]
+    let indexLine ← Prog.effect "memoryIndexLine" [toJson cleanTitle, slug, toJson cleanDescription]
     let qFile ← Prog.effect "shellQuote" [toJson filePath]
     let qIndex ← Prog.effect "shellQuote" [toJson "memory/MEMORY.md"]
     let qHeader ← Prog.effect "shellQuote" [toJson "# Memory Index"]
     let qPattern ← Prog.effect "shellQuote" [toJson s!"^- \\[[^]]*]({render slug}\\.md) — "]
     let qDir ← Prog.effect "shellQuote" [toJson "memory"]
-    let encoded ← Prog.effect "toBase64" [toJson entry]
+    let encoded ← Prog.effect "toBase64" [entry]
     let qEntry ← Prog.effect "shellQuote" [encoded]
-    let qLine ← Prog.effect "shellQuote" [toJson indexLine]
+    let qLine ← Prog.effect "shellQuote" [indexLine]
     let code :=
       s!"index_body='' && if [ -f {render qIndex} ]; then index_body=$(grep -v {render qPattern} {render qIndex}); [ \"$?\" -le 1 ] || exit 1; fi && " ++
       s!"if [ -z \"$index_body\" ]; then index_body={render qHeader}; fi && " ++
@@ -1003,6 +1033,10 @@ private def tools : String := "apps/core/src/harness/tools/"
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced (tools ++ "bash.tool.ts#bashTool/execute") bashExecute,
+   Twin.traced (tools ++ "memory.tool.ts#cleanMemoryDescription") cleanMemoryDescription,
+   Twin.traced (tools ++ "memory.tool.ts#cleanMemoryTitle") cleanMemoryTitle,
+   Twin.traced (tools ++ "memory.tool.ts#memoryFileText") memoryFileText,
+   Twin.traced (tools ++ "memory.tool.ts#memoryIndexLine") memoryIndexLine,
    Twin.traced (tools ++ "memory.tool.ts#memoryTool/execute") memoryExecute,
    Twin.traced (tools ++ "schedule.tool.ts#cancelScheduleTool/execute") cancelScheduleExecute,
    Twin.traced (tools ++ "schedule.tool.ts#listSchedulesTool/execute") listSchedulesExecute,

@@ -1,9 +1,9 @@
 import { flattenFramedNodes } from "@/app/lib/canvasFrameNodes";
 import type { ProposedNode } from "@/app/lib/copilotActions";
-import { NODE_HEIGHT } from "@broods/convex/model/canvasLayout";
+import { NODE_HEIGHT, NODE_WIDTH } from "@broods/convex/model/canvasLayout";
 import type { Edge, Node } from "@xyflow/react";
 
-const COLUMN_GAP = 240;
+const COLUMN_GAP = NODE_WIDTH + 64;
 const ROW_GAP = NODE_HEIGHT + 40;
 const INERT = { deletable: false, focusable: false, selectable: false };
 

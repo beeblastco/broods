@@ -42,7 +42,7 @@ export function SandboxSnapshotSheet({
         </SheetHeader>
 
         <div className="px-4 pb-4">
-          <div className="rounded-lg border border-border bg-card px-4">
+          <div className="rounded-lg border border-border px-4">
             <DetailField
               label="Provider"
               value={formatProvider(snapshot.provider)}

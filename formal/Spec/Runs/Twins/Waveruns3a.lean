@@ -325,30 +325,36 @@ private def alreadyThere (error : Json) : Bool :=
   let message := (errorMessage error).toLower
   Access.Js.includes message "already in use" || Access.Js.includes message "already exists"
 
-/-- Shared shape of the two `ensure*Stream` functions: info then update, else add. A failed setup
-clears its memo, so only a settled one keeps the promise. -/
-private def ensureStream (call : Json) (memo nameKey updateLabel : String)
-    (config : Json → List (String × Json)) : Prog Json := do
-  if truthy (Twin.moduleValue call memo) then
-    return Twin.undefinedJson
-  let jsm ← Prog.effect "jetstreamManagerFor" [Twin.callArg call 0]
-  let _ := jsm
-  let n ← Wave12.names
-  let name := Wave12.nameOf n nameKey
-  let config := Json.mkObj (("name", toJson name) :: config n)
-  match ← Prog.attempt "jsm.streams.info" [toJson name] with
+/-- `createOrUpdateStream`: info then update, else add. -/
+def createOrUpdateStream (call : Json) : Prog Json := do
+  let config := Twin.callArg call 1
+  let name := field config "name"
+  match ← Prog.attempt "jsm.streams.info" [name] with
   | .ok _ =>
-    let _ ← Prog.attempt updateLabel [toJson name, config]
+    let _ ← Prog.attempt "jsm.streams.update" [name, config]
   | _ =>
     match ← Prog.attempt "jsm.streams.add" [config] with
     | .threw error _ => if !alreadyThere error then throw error
     | _ => pure ()
+  return Twin.undefinedJson
+
+/-- Shared shape of the two `ensure*Stream` functions. A failed setup clears its memo, so only a
+settled one keeps the promise. -/
+private def ensureStream (call : Json) (memo nameKey : String)
+    (config : Json → List (String × Json)) : Prog Json := do
+  if truthy (Twin.moduleValue call memo) then
+    return Twin.undefinedJson
+  let jsm ← Prog.effect "jetstreamManagerFor" [Twin.callArg call 0]
+  let n ← Wave12.names
+  let name := Wave12.nameOf n nameKey
+  let config := Json.mkObj (("name", toJson name) :: config n)
+  let _ ← Prog.effect "createOrUpdateStream" [jsm, config]
   Prog.setState ("module." ++ memo) promiseTag
   return Twin.undefinedJson
 
 /-- `ensureResponseStream`. -/
 def ensureResponseStream (call : Json) : Prog Json :=
-  ensureStream call "ensureStreamPromise" "responseStream" "jsm.streams.update" fun n =>
+  ensureStream call "ensureStreamPromise" "responseStream" fun n =>
     [("subjects", toJson [Wave12.nameOf n "responseSubjectWildcard"]),
      ("retention", "limits"), ("storage", "file"), ("discard", "old"),
      ("max_age", toJson (180000000000 : Nat)), ("max_msgs_per_subject", toJson (2000 : Nat)),
@@ -356,8 +362,7 @@ def ensureResponseStream (call : Json) : Prog Json :=
 
 /-- `ensureObservabilityStream`. -/
 def ensureObservabilityStream (call : Json) : Prog Json :=
-  ensureStream call "ensureObservabilityStreamPromise" "observabilityStream" "jsm.streams .update"
-    fun n =>
+  ensureStream call "ensureObservabilityStreamPromise" "observabilityStream" fun n =>
       [("subjects", field n "observabilitySubjects"),
        ("retention", "limits"), ("storage", "file"), ("discard", "old"),
        ("max_age", toJson (7200000000000 : Nat)), ("max_bytes", toJson (536870912 : Nat)),
@@ -546,7 +551,7 @@ def waitAndDrainAsyncWork (call : Json) : Prog Json := do
   let pending := if undef pending then field coordinator "pendingCount" else pending
   if nat pending == 0 then
     return ← Prog.effect "subagentCoordinator.drainCompletionsToParent"
-  let status ← Prog.effect "subagentCoordinator.waitForIdle" [Twin.param call 1]
+  let status ← Prog.effect "subagentCoordinator.waitForIdle" [Twin.callArg call 1]
   if status == "timeout" then
     Prog.effect "subagentCoordinator.drainCompletionsAndDetachToParent"
   else
@@ -617,7 +622,9 @@ def directAdmissionResponse (call : Json) : Prog Json := do
   let admission := Twin.callArg call 1
   if let some (status, message, code) := refusal (field admission "outcome") then
     return ← refuse status message code
-  let publicEventId ← Prog.effect "publicEventIdFromScoped" [field admission "eventId", event]
+  let publicEventId ← Prog.effect "publicEventIdForScope"
+    [field admission "eventId", field event "accountId", field event "agentId",
+     field event "publicEventId"]
   let runId := orElse (field admission "runId") (field event "runId")
   let statusUrl ← Prog.effect "directStatusUrl" [Json.mkObj [("runId", runId)]]
   Prog.effect "jsonResponse" [toJson (202 : Nat), Json.mkObj
@@ -626,13 +633,6 @@ def directAdmissionResponse (call : Json) : Prog Json := do
       ("status", orElse (field admission "status") "queued"),
       ("requestedMode", field event "requestedMode")] ++
      (if truthy statusUrl then [("statusUrl", statusUrl)] else []))]
-
-/-- `publicEventIdFromScoped`. -/
-def publicEventIdFromScoped (call : Json) : Prog Json :=
-  let event := Twin.callArg call 1
-  Prog.effect "publicEventIdForScope"
-    [Twin.callArg call 0, field event "accountId", field event "agentId",
-     field event "publicEventId"]
 
 /-- `bindAsyncToolResultSandbox`. -/
 def bindAsyncToolResultSandbox (call : Json) : Prog Json :=
@@ -699,6 +699,7 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/nats-publisher.ts#LiveNatsPublisher.close" close,
    Twin.traced "apps/core/src/harness/nats-publisher.ts#LiveNatsPublisher.publish" publish,
    Twin.traced "apps/core/src/shared/nats.ts#jetstreamManagerFor" jetstreamManagerFor,
+   Twin.traced "apps/core/src/shared/nats.ts#createOrUpdateStream" createOrUpdateStream,
    Twin.traced "apps/core/src/shared/nats.ts#ensureResponseStream" ensureResponseStream,
    Twin.traced "apps/core/src/shared/nats.ts#ensureObservabilityStream" ensureObservabilityStream,
    Twin.traced "apps/core/src/shared/convex/account-keys.ts#keyringFor" keyringFor,
@@ -713,7 +714,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/continuation.ts#waitUntilMs" waitUntilMs,
    Twin.traced "apps/core/src/harness/responses.ts#natsStartResponse" natsStartResponse,
    Twin.traced "apps/core/src/harness/responses.ts#directAdmissionResponse" directAdmissionResponse,
-   Twin.traced "apps/core/src/harness/responses.ts#publicEventIdFromScoped" publicEventIdFromScoped,
    Twin.traced "apps/core/src/harness/async-tool-result.ts#bindAsyncToolResultSandbox" bindAsyncToolResultSandbox,
    Twin.traced "apps/core/src/harness/async-tool-result.ts#markAsyncToolResultCompleted" markAsyncToolResultCompleted,
    Twin.traced "apps/core/src/harness/async-tool-result.ts#markAsyncToolHandback" markAsyncToolHandback,

@@ -104,10 +104,10 @@ router. -/
 def handleRequest (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let context := Twin.callArg call 1
-  if truthy (← Prog.effect "isAsyncWorkerInvocation" [event]) then
+  if field event "kind" == .str "direct-api-async-worker" then
     let _ ← Prog.effect "handleAsyncWorkerRequest" [field event "event", context]
     return noContent
-  if truthy (← Prog.effect "isNatsWorkerInvocation" [event]) then
+  if field event "kind" == .str "nats-worker" then
     let _ ← Prog.effect "handleNatsWorkerRequest" [field event "event", context]
     return noContent
   if truthy (← Prog.effect "isCronInvocation" [event]) then

@@ -310,7 +310,9 @@ const SHOWN_KEYS: ReadonlySet<string> = new Set([
   ...PREPARE_TIMINGS.map((timing) => timing.key),
   "agent.model_id",
   "agent.model_provider",
+  "agent.step_name",
   "agent.step_number",
+  "dream.change",
   "model.reasoning_stream_ms",
   "model.stream_ms",
   "model.text_stream_ms",
@@ -351,6 +353,7 @@ const KIND_BAR: Record<ObservabilitySpanRow["kind"], string> = {
   "tool.call": "bg-span-tool/70 dark:bg-span-tool",
   phase: "bg-span-phase/70 dark:bg-span-phase",
 };
+const DREAM_BAR = "bg-span-dream/70 dark:bg-span-dream";
 
 const TOOL_ICONS: ReadonlyArray<{ icon: LucideIcon; test: RegExp }> = [
   { icon: Terminal, test: /^(bash|shell|sh|exec|terminal|run_command)/i },
@@ -383,6 +386,7 @@ const CHANNEL_PREFIXES: ReadonlyArray<{ label: string; prefix: string }> = [
   { prefix: "gchat:", label: "Google Chat" },
   { prefix: "gh:", label: "GitHub" },
   { prefix: "linear:", label: "Linear" },
+  { prefix: "notion:", label: "Notion" },
   { prefix: "pancake:", label: "Pancake" },
   { prefix: "teams:", label: "Teams" },
   { prefix: "twilio:", label: "Twilio" },
@@ -391,6 +395,7 @@ const CHANNEL_PREFIXES: ReadonlyArray<{ label: string; prefix: string }> = [
   { prefix: "messenger:", label: "Messenger" },
   { prefix: "whatsapp:", label: "WhatsApp" },
   { prefix: "cron:", label: "Cron" },
+  { prefix: "dream:", label: "Dream" },
 ];
 
 const STATUS_ALIASES: Readonly<Record<string, SpanStatus>> = {
@@ -721,6 +726,9 @@ export function TracingPanel({
     rangeMs: rangeMs(range),
     window: timeWindow,
     agentId: namedAgent(filter, agents)?.id,
+    dreams: parseQuery(filter, ["channel"]).fields.some(
+      ({ value }) => value === "dream",
+    ),
     reading: steady.reading,
     open: openRef,
   });
@@ -1656,7 +1664,9 @@ function axisLabel(ms: number): string {
 function canContinue(group: SpanGroup): boolean {
   return (
     (group.root.kind === "task" || group.root.kind === "cron") &&
-    group.status === "error"
+    group.status === "error" &&
+    // A dream has no chat to continue: the next night reads what this one did not.
+    !isDream(group.root)
   );
 }
 
@@ -1826,9 +1836,15 @@ function isTaskRunning(root: ObservabilitySpanRow, now = Date.now()): boolean {
   );
 }
 
+function isDream(span: ObservabilitySpanRow): boolean {
+  return span.kind === "task" && taskChannel(span) === "Dream";
+}
+
 // Core can ship a span kind before this build knows it.
-function kindBar(kind: ObservabilitySpanRow["kind"]): string {
-  return KIND_BAR[kind] ?? KIND_BAR["tool.call"];
+function kindBar(span: ObservabilitySpanRow): string {
+  if (isDream(span)) return DREAM_BAR;
+
+  return KIND_BAR[span.kind] ?? KIND_BAR["tool.call"];
 }
 
 function listedModels(groups: SpanGroup[]): ModelRef[] {
@@ -1966,6 +1982,8 @@ function spanLabel(span: ObservabilitySpanRow): string {
     return typeof toolName === "string" ? toolName : "tool call";
   }
   if (span.kind === "model.step") {
+    const stepName = span.attributes?.["agent.step_name"];
+    if (typeof stepName === "string") return stepName;
     const stepNumber = span.attributes?.["agent.step_number"];
 
     return typeof stepNumber === "number" ? `step ${stepNumber + 1}` : "step";
@@ -2528,12 +2546,14 @@ function SpanDetails({
     [span],
   );
   const modelId = span.attributes?.["model.id"];
+  const change = attributeText(span.attributes?.["dream.change"]);
   const sealedError = span.attributes?.[`${SEALED_ERROR}${SEALED_SUFFIX}`];
 
   // minmax(0,1fr): a long unbroken payload would otherwise widen the track past the panel.
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
       <SpanTimings span={span} />
+      {change && <p className="text-sm">{change}</p>}
       {span.error && (
         <div className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
           {typeof sealedError === "string" ? (
@@ -2766,7 +2786,11 @@ function SpanLine({
   span: ObservabilitySpanRow;
 }): React.JSX.Element {
   if (isTaskRow) {
-    const name = span.kind === "cron" ? "scheduled run" : spanLabel(span);
+    const name = isDream(span)
+      ? "dream"
+      : span.kind === "cron"
+        ? "scheduled run"
+        : spanLabel(span);
 
     return (
       <span className="block min-w-0 truncate font-medium" title={name}>
@@ -2817,12 +2841,16 @@ function StepLine({
 
   return (
     <TraceLine>
-      <TraceTitle strong>{name}</TraceTitle>
-      {cost !== undefined && tokens !== undefined && (
-        <TraceDescription>{cost}</TraceDescription>
-      )}
+      <TraceTitle strong className="shrink-0">
+        {name}
+      </TraceTitle>
       {tokens !== undefined && (
-        <TraceDescription>{formatNumber(tokens)} tok</TraceDescription>
+        <TraceDescription className="min-w-0 shrink">
+          <span className="block truncate">
+            {cost !== undefined && <span className="mr-2">{cost}</span>}
+            {formatNumber(tokens)} tok
+          </span>
+        </TraceDescription>
       )}
       {hasChildren && (
         <button
@@ -3289,15 +3317,31 @@ const TaskListRow = memo(function TaskListRow({
       ? TASK_STATUS_WORD[status].toLowerCase()
       : null;
   const subagents = subagentNames === "" ? [] : subagentNames.split("\n");
+  const kindName = isDream(root)
+    ? "Dream"
+    : root.kind === "cron"
+      ? "Scheduled run"
+      : null;
 
   return (
     <div
       data-row-key={spanKey(root)}
       className={cn(
-        "flex h-7.5 items-center border-b border-border/40 text-sm transition-colors",
+        "relative flex h-7.5 items-center border-b border-border/40 text-sm transition-colors",
         isSelected ? "bg-accent" : "hover:bg-accent/50",
       )}
     >
+      {kindName && (
+        <span
+          title={kindName}
+          className={cn(
+            "absolute inset-y-2 left-0.5 w-0.75 rounded-full forced-color-adjust-none",
+            kindBar(root),
+          )}
+        >
+          <span className="sr-only">{kindName}</span>
+        </span>
+      )}
       <button
         type="button"
         id={`task-${root.traceId}`}
@@ -3615,7 +3659,7 @@ function TimelineBar({
   const barColor = failed
     ? "bg-destructive/70 dark:bg-destructive"
     : ((span.name === WAIT_SPAN_NAME ? WAIT_BAR[span.status] : undefined) ??
-      kindBar(span.kind));
+      kindBar(span));
   const end = runsToNow
     ? (scale.nowMs ?? scale.startMs + scale.spanMs)
     : Math.max(span.endTimeMs, span.startTimeMs);

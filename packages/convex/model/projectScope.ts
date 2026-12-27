@@ -152,6 +152,7 @@ export const STAGE_SCOPED_RESOURCE_TYPES = [
   "agents",
   "channels",
   "crons",
+  "hooks",
   "mcp",
   "policies",
   "sandboxes",
@@ -198,6 +199,8 @@ export async function resourceStageScope(
     }
     case "channels":
       return rowStageScope(accountId, await getRow(ctx, "channelRecords", id));
+    case "hooks":
+      return rowStageScope(accountId, await getRow(ctx, "accountHooks", id));
     case "mcp":
       return rowStageScope(accountId, await getRow(ctx, "mcp", id));
     case "policies":
@@ -240,6 +243,7 @@ async function agentStageScope(
 
 async function getRow<
   T extends
+    | "accountHooks"
     | "agentPolicies"
     | "agents"
     | "channelRecords"

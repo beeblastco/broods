@@ -15,6 +15,7 @@ import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import { toPublicAgentResponse } from "../../model/responses";
 import { fetchSlackChannelDirectory } from "../../model/slackDirectory";
 import type { RolePrincipal } from "../../model/apiAuthorization";
+import { hookRefIds } from "../../model/hookRefs";
 import type { StageScopedRef } from "../../model/projectScope";
 import {
   accountCipherForAction,
@@ -274,6 +275,7 @@ async function handleAgentCollectionRoute(
         encryptedConfig: config.encrypted.ciphertext,
         encryptionIv: config.encrypted.iv,
         encryptionTag: config.encrypted.tag,
+        dreaming: input.config?.dreaming === true,
         ...(config.source
           ? {
               encryptedSourceConfig: config.source.ciphertext,
@@ -361,7 +363,14 @@ async function patchAgentConfigRoute(
     patch.config,
   );
   await validateAgentReferences(ctx, accountId, patch.config);
-  await assertRefsInPin(ctx, accountId, role, agentConfigRefs(patch.config));
+  const listedHooks = new Set(hookRefIds(existingConfig));
+  await assertRefsInPin(ctx, accountId, role, [
+    ...agentConfigRefs(patch.config),
+    // Only the hooks it adds: the agent may still list an account-wide one, which has no stage.
+    ...hookRefIds(patch.config)
+      .filter((id) => !listedHooks.has(id))
+      .map((id) => ({ type: "hooks" as const, id: id })),
+  ]);
   await ctx.runMutation(internal.agent.agents.update, {
     accountId: accountId,
     agentId: agentId,
@@ -372,6 +381,7 @@ async function patchAgentConfigRoute(
     encryptedConfig: config.encrypted.ciphertext,
     encryptionIv: config.encrypted.iv,
     encryptionTag: config.encrypted.tag,
+    dreaming: patch.config.dreaming === true,
     ...(config.source
       ? {
           encryptedSourceConfig: config.source.ciphertext,

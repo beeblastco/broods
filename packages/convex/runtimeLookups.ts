@@ -139,26 +139,7 @@ export const deploymentByApiKeyHash = internalQuery({
     const account = await ctx.db.get(deployment.accountId);
     if (!account || account.status !== "active") return null;
 
-    return {
-      accountId: deployment.accountId,
-      projectId: deployment.projectId,
-      stageId: deployment.stageId,
-      endpointId: deployment.endpointId,
-      projectSlug: deployment.projectSlug,
-      stageSlug: deployment.stageSlug,
-      account: account,
-      ...(deployment.userTokenSecretCiphertext &&
-      deployment.userTokenSecretIv &&
-      deployment.userTokenSecretTag
-        ? {
-            userTokenSecret: {
-              ciphertext: deployment.userTokenSecretCiphertext,
-              iv: deployment.userTokenSecretIv,
-              tag: deployment.userTokenSecretTag,
-            },
-          }
-        : {}),
-    };
+    return deploymentPrincipalOf(deployment, account);
   },
 });
 
@@ -398,31 +379,38 @@ export const directDeploymentAndAgent = internalQuery({
     if (!account || account.status !== "active") return null;
 
     return {
-      deployment: {
-        accountId: deployment.accountId,
-        projectId: deployment.projectId,
-        stageId: deployment.stageId,
-        endpointId: deployment.endpointId,
-        projectSlug: deployment.projectSlug,
-        stageSlug: deployment.stageSlug,
-        account: account,
-        ...(deployment.userTokenSecretCiphertext &&
-        deployment.userTokenSecretIv &&
-        deployment.userTokenSecretTag
-          ? {
-              userTokenSecret: {
-                ciphertext: deployment.userTokenSecretCiphertext,
-                iv: deployment.userTokenSecretIv,
-                tag: deployment.userTokenSecretTag,
-              },
-            }
-          : {}),
-      },
+      deployment: deploymentPrincipalOf(deployment, account),
       agent: agent,
       agentDeployment: agent ? agentDeployment : null,
     };
   },
 });
+
+function deploymentPrincipalOf(
+  deployment: Doc<"agentDeployments">,
+  account: Doc<"accounts">,
+): Infer<typeof deploymentPrincipal> {
+  return {
+    accountId: deployment.accountId,
+    projectId: deployment.projectId,
+    stageId: deployment.stageId,
+    endpointId: deployment.endpointId,
+    projectSlug: deployment.projectSlug,
+    stageSlug: deployment.stageSlug,
+    account: account,
+    ...(deployment.userTokenSecretCiphertext &&
+    deployment.userTokenSecretIv &&
+    deployment.userTokenSecretTag
+      ? {
+          userTokenSecret: {
+            ciphertext: deployment.userTokenSecretCiphertext,
+            iv: deployment.userTokenSecretIv,
+            tag: deployment.userTokenSecretTag,
+          },
+        }
+      : {}),
+  };
+}
 
 async function runtimeDeployment(
   ctx: QueryCtx,

@@ -243,7 +243,7 @@ function AgentWireRow({
     <>
       <div
         data-code-set={locked || undefined}
-        className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2 data-code-set:bg-muted"
+        className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2"
       >
         <div className="flex flex-col">
           <span className="flex items-center gap-1 text-sm font-medium text-foreground">

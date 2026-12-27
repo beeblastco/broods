@@ -240,90 +240,81 @@ private def buildComment (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let number := get options "issueNumber"
   let body := get options "body"
+  let review := get options "target" == .str "pull_request_review_comment"
   let context ← Prog.effect "hydrateGitHubThreadContext"
-    [hydrateArgs options (get options "resource") number []]
+    [hydrateArgs options (get options "resource") number
+      (if review then [("includeReviewComments", .bool true)] else [])]
   let identity ← Prog.effect "githubIdentity"
     [get options "repoFullName", number, get (get options "payload") "sender"]
   let source := Json.mkObj
-    [("owner", get options "owner"), ("repo", get options "repo"),
-     ("installationId", get options "installationId"), ("threadId", get options "threadId"),
-     ("messageId", .str (show' (get options "commentId"))), ("issueNumber", number),
-     ("commentId", get options "commentId"), ("target", get options "target")]
+    ([("owner", get options "owner"), ("repo", get options "repo"),
+      ("installationId", get options "installationId"), ("threadId", get options "threadId"),
+      ("messageId", .str (show' (get options "commentId"))), ("issueNumber", number)] ++
+     (if review then [("pullNumber", number)] else []) ++
+     [("commentId", get options "commentId"), ("target", get options "target")])
   let key := s!"gh:{text (get options "repoFullName")}:{text (get options "resource")}:{show' number}"
   return messageResult (get options "eventId") (.str key) body identity (eventsWith context body) source
 
-private def buildReview (call : Json) : Prog Json := do
-  let options := Twin.callArg call 0
-  let number := get options "pullNumber"
-  let body := get options "body"
-  let context ← Prog.effect "hydrateGitHubThreadContext"
-    [hydrateArgs options (.str "pr") number [("includeReviewComments", .bool true)]]
-  let identity ← Prog.effect "githubIdentity"
-    [get options "repoFullName", number, get (get options "payload") "sender"]
-  let source := Json.mkObj
-    [("owner", get options "owner"), ("repo", get options "repo"),
-     ("installationId", get options "installationId"), ("threadId", get options "threadId"),
-     ("messageId", .str (show' (get options "commentId"))), ("issueNumber", number),
-     ("pullNumber", number), ("commentId", get options "commentId"),
-     ("target", .str "pull_request_review_comment")]
-  let key := s!"gh:{text (get options "repoFullName")}:pr:{show' number}"
-  return messageResult (get options "eventId") (.str key) body identity (eventsWith context body) source
-
-/-- The screening both comment events share. `none` means the event is ignored. -/
-private def commentBody (payload options number : Json) : Prog (Option String) := do
+/-- `commentToAnswer`: the screening both comment events share, null when the event is ignored. -/
+private def commentToAnswer (call : Json) : Prog Json := do
+  let payload := Twin.callArg call 0
+  let number := Twin.callArg call 1
   let relevant ← Prog.effect "isRelevantAction" [get payload "action"]
-  if !jsTruthy relevant then return none
+  if !jsTruthy relevant then return .null
   let comment := get payload "comment"
   let authorBot ← Prog.effect "isBotActor" [get (get comment "user") "type"]
-  if jsTruthy authorBot then return none
+  if jsTruthy authorBot then return .null
   let senderBot ← Prog.effect "isBotActor" [get (get payload "sender") "type"]
-  if jsTruthy senderBot then return none
+  if jsTruthy senderBot then return .null
   let body := jsTrim (text (get comment "body"))
-  if !jsTruthy number || !jsTruthy (get (get payload "installation") "id") || body == "" ||
-      !jsTruthy (get comment "id") then return none
-  let botName := get options "botUserName"
+  let installationId := get (get payload "installation") "id"
+  if !jsTruthy number || !jsTruthy installationId || body == "" ||
+      !jsTruthy (get comment "id") then return .null
+  let botName := Twin.callArg call 2
   if jsTruthy botName &&
-      (indexOf? body.toLower ("@" ++ (text botName).toLower)).isNone then return none
-  return some body
+      (indexOf? body.toLower ("@" ++ (text botName).toLower)).isNone then return .null
+  return Json.mkObj [("number", number), ("installationId", installationId),
+    ("commentId", get comment "id"), ("body", .str body)]
 
 private def parseIssueComment (call : Json) : Prog Json := do
   let payload := Twin.callArg call 1
   let options := Twin.callArg call 6
-  let number := get (get payload "issue") "number"
-  match ← commentBody payload options number with
-  | none => return ignored
-  | some body =>
-    let resource := if jsTruthy (get (get payload "issue") "pull_request") then "pr" else "issue"
-    let threadId ← Prog.effect "github.encodeThreadId" [Json.mkObj
-      [("owner", Twin.callArg call 3), ("repo", Twin.callArg call 4), ("prNumber", number),
-       ("type", .str resource)]]
-    Prog.effect "buildCommentMessage" [Json.mkObj
-      [("payload", payload), ("options", options), ("resource", .str resource),
-       ("owner", Twin.callArg call 3), ("repo", Twin.callArg call 4),
-       ("repoFullName", Twin.callArg call 5),
-       ("installationId", get (get payload "installation") "id"), ("issueNumber", number),
-       ("commentId", get (get payload "comment") "id"), ("threadId", threadId),
-       ("eventId", .str ("gh:" ++ text (Twin.callArg call 2))), ("body", .str body),
-       ("target", .str "issue_comment")]]
+  let screened ← Prog.effect "commentToAnswer"
+    [payload, get (get payload "issue") "number", get options "botUserName"]
+  if !jsTruthy screened then return ignored
+  let number := get screened "number"
+  let resource := if jsTruthy (get (get payload "issue") "pull_request") then "pr" else "issue"
+  let threadId ← Prog.effect "github.encodeThreadId" [Json.mkObj
+    [("owner", Twin.callArg call 3), ("repo", Twin.callArg call 4), ("prNumber", number),
+     ("type", .str resource)]]
+  Prog.effect "buildCommentMessage" [Json.mkObj
+    [("payload", payload), ("options", options), ("resource", .str resource),
+     ("owner", Twin.callArg call 3), ("repo", Twin.callArg call 4),
+     ("repoFullName", Twin.callArg call 5),
+     ("installationId", get screened "installationId"), ("issueNumber", number),
+     ("commentId", get screened "commentId"), ("threadId", threadId),
+     ("eventId", .str ("gh:" ++ text (Twin.callArg call 2))), ("body", get screened "body"),
+     ("target", .str "issue_comment")]]
 
 private def parseReviewComment (call : Json) : Prog Json := do
   let payload := Twin.callArg call 1
   let options := Twin.callArg call 6
-  let number := get (get payload "pull_request") "number"
-  match ← commentBody payload options number with
-  | none => return ignored
-  | some body =>
-    let comment := get payload "comment"
-    let reply := get comment "in_reply_to_id"
-    let threadId ← Prog.effect "github.encodeThreadId" [Json.mkObj
-      [("owner", Twin.callArg call 3), ("repo", Twin.callArg call 4), ("prNumber", number),
-       ("reviewCommentId", if nullish reply then get comment "id" else reply)]]
-    Prog.effect "buildReviewCommentMessage" [Json.mkObj
-      [("payload", payload), ("options", options), ("owner", Twin.callArg call 3),
-       ("repo", Twin.callArg call 4), ("repoFullName", Twin.callArg call 5),
-       ("installationId", get (get payload "installation") "id"), ("pullNumber", number),
-       ("commentId", get comment "id"), ("threadId", threadId),
-       ("eventId", .str ("gh:" ++ text (Twin.callArg call 2))), ("body", .str body)]]
+  let screened ← Prog.effect "commentToAnswer"
+    [payload, get (get payload "pull_request") "number", get options "botUserName"]
+  if !jsTruthy screened then return ignored
+  let number := get screened "number"
+  let reply := get (get payload "comment") "in_reply_to_id"
+  let threadId ← Prog.effect "github.encodeThreadId" [Json.mkObj
+    [("owner", Twin.callArg call 3), ("repo", Twin.callArg call 4), ("prNumber", number),
+     ("reviewCommentId", if nullish reply then get screened "commentId" else reply)]]
+  Prog.effect "buildCommentMessage" [Json.mkObj
+    [("payload", payload), ("options", options), ("resource", .str "pr"),
+     ("owner", Twin.callArg call 3), ("repo", Twin.callArg call 4),
+     ("repoFullName", Twin.callArg call 5),
+     ("installationId", get screened "installationId"), ("issueNumber", number),
+     ("commentId", get screened "commentId"), ("threadId", threadId),
+     ("eventId", .str ("gh:" ++ text (Twin.callArg call 2))), ("body", get screened "body"),
+     ("target", .str "pull_request_review_comment")]]
 
 /-- What differs between the issue and pull-request events. -/
 private structure Kind where
@@ -345,9 +336,9 @@ private def pullKind : Kind :=
     target := "pull_request" }
 
 private def openedMessage (kind : Kind) (call payload number : Json) : Prog Json := do
-  let owner := Twin.callArg call 3
-  let repo := Twin.callArg call 4
-  let full := Twin.callArg call 5
+  let owner := Twin.callArg call 4
+  let repo := Twin.callArg call 5
+  let full := Twin.callArg call 6
   let subject := get payload kind.field
   let threadId ← Prog.effect "github.encodeThreadId" [Json.mkObj
     ([("owner", owner), ("repo", repo), ("prNumber", number)] ++ kind.threadExtra)]
@@ -358,28 +349,30 @@ private def openedMessage (kind : Kind) (call payload number : Json) : Prog Json
     ([("owner", owner), ("repo", repo), ("installationId", get (get payload "installation") "id"),
       ("threadId", threadId), ("issueNumber", number), ("target", .str kind.target)] ++
      kind.sourceExtra number)
-  return messageResult (.str ("gh:" ++ text (Twin.callArg call 2)))
+  return messageResult (.str ("gh:" ++ text (Twin.callArg call 3)))
     (.str s!"gh:{text full}:{kind.segment}:{show' number}") body identity undef source
 
-private def parseThreadEvent (kind : Kind) (call : Json) : Prog Json := do
-  let payload := Twin.callArg call 1
+/-- `parseThreadEvent`: argument 0 names the resource. -/
+private def parseThreadEvent (call : Json) : Prog Json := do
+  let kind := if Twin.callArg call 0 == .str "issue" then issueKind else pullKind
+  let payload := Twin.callArg call 2
   let number := get (get payload kind.field) "number"
   if !jsTruthy number || !jsTruthy (get (get payload "installation") "id") then return ignored
   let action := get payload "action"
   if action == .str "closed" then
     return Json.mkObj [("kind", .str "cleanup"), ("ack", ack),
-      ("eventId", .str ("gh:" ++ text (Twin.callArg call 2))), ("channelName", .str "github"),
+      ("eventId", .str ("gh:" ++ text (Twin.callArg call 3))), ("channelName", .str "github"),
       ("conversationKey",
-        .str s!"gh:{text (Twin.callArg call 5)}:{kind.segment}:{show' number}")]
+        .str s!"gh:{text (Twin.callArg call 6)}:{kind.segment}:{show' number}")]
   if action == .str "assigned" then
-    let assigned ← Prog.effect "isBotAssignee" [payload, Twin.callArg call 7]
+    let assigned ← Prog.effect "isBotAssignee" [payload, Twin.callArg call 8]
     if !jsTruthy assigned then return ignored
     return ← openedMessage kind call payload number
   let relevant ← Prog.effect "isRelevantAction" [action]
   if !jsTruthy relevant then return ignored
   let senderBot ← Prog.effect "isBotActor" [get (get payload "sender") "type"]
   if jsTruthy senderBot then return ignored
-  if get (Twin.callArg call 6) kind.optionKey == .bool false then return ignored
+  if get (Twin.callArg call 7) kind.optionKey == .bool false then return ignored
   openedMessage kind call payload number
 
 /-- This file's twins. -/
@@ -391,10 +384,9 @@ def twins : List Twin :=
    Twin.traced (source "hydrateGitHubThreadContext") hydrate,
    Twin.traced (source "formatGitHubThreadContext") formatContext,
    Twin.traced (source "buildCommentMessage") buildComment,
-   Twin.traced (source "buildReviewCommentMessage") buildReview,
+   Twin.traced (source "commentToAnswer") commentToAnswer,
    Twin.traced (source "parseIssueCommentEvent") parseIssueComment,
    Twin.traced (source "parseReviewCommentEvent") parseReviewComment,
-   Twin.traced (source "parseIssuesEvent") (parseThreadEvent issueKind),
-   Twin.traced (source "parsePullRequestEvent") (parseThreadEvent pullKind)]
+   Twin.traced (source "parseThreadEvent") parseThreadEvent]
 
 end Spec.Channels.Wavechannels1.GitHub

@@ -51,7 +51,7 @@ export async function upsertSandboxInstance(
   const meta: SandboxRunMetadata = metadata ?? {};
   const ephemeral = options?.ephemeral === true;
   try {
-    const written: boolean = await adminMutation(
+    return await adminMutation(
       internal.sandbox.instances.upsert,
       {
         accountId: controlPlane.accountId,
@@ -82,8 +82,6 @@ export async function upsertSandboxInstance(
       },
       { skipQueue: true },
     );
-
-    return written;
   } catch (err) {
     logError("Sandbox instance upsert mirror failed (convex)", {
       error: err instanceof Error ? err.message : String(err),
@@ -125,7 +123,7 @@ export async function setSandboxInstanceStatus(
   options?: { observed?: boolean; errorMessage?: string },
 ): Promise<boolean> {
   try {
-    const changed: boolean = await adminMutation(
+    return await adminMutation(
       internal.sandbox.instances.setStatus,
       {
         accountId: accountId,
@@ -136,8 +134,6 @@ export async function setSandboxInstanceStatus(
       },
       { skipQueue: true },
     );
-
-    return changed;
   } catch (err) {
     logError("Sandbox instance status mirror failed (convex)", {
       error: err instanceof Error ? err.message : String(err),

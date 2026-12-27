@@ -146,6 +146,9 @@ jobs:
       PROJECT_NAME: ${{ vars.PROJECT_NAME }}
       PROJECT_OWNER_EMAIL: ${{ vars.PROJECT_OWNER_EMAIL }}
       RUNTIME_EGRESS_IPS: ${{ vars.RUNTIME_EGRESS_IPS }}
+      # Dev and production only, as in deploy.yaml: where the two differ, this run deletes that
+      # network or makes one.
+      FILE_SYSTEM_MOUNT_IPV6: ${{ (matrix.stage == 'dev' || startsWith(matrix.stage, 'production')) && vars.FILE_SYSTEM_MOUNT_IPV6 || '' }}
       # Mirrors deploy.yaml env block for SST/Pulumi to compose the same
       # identity, runtime, and Convex credentials it sees on a normal deploy.
       CI: "true"

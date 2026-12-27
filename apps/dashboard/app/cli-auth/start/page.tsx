@@ -10,11 +10,14 @@ import { approveCliLogin } from "@/app/cli-auth/start/actions";
 import { selfHosted } from "@/app/lib/selfHostSession";
 import {
   firstParam,
-  provisionedCaller,
+  provisionOrg,
   signedInAccessToken,
+  syncedCaller,
 } from "@/app/lib/serverPage";
 import { api } from "@broods/convex/_generated/api";
 import { withAuth } from "@workos-inc/authkit-nextjs";
+import type { ConvexHttpClient } from "convex/browser";
+import type { FunctionReturnType } from "convex/server";
 import Link from "next/link";
 
 // What Convex accepts as a challenge: a link cut short in copying is caught before the form.
@@ -32,6 +35,7 @@ const OUTCOMES = {
   },
 };
 
+type McpSignInOrgs = FunctionReturnType<typeof api.cli.auth.mcpSignInOrgs>;
 type SearchParams = Record<string, string | string[] | undefined>;
 
 export default async function CliAuthStartPage({
@@ -70,22 +74,8 @@ export default async function CliAuthStartPage({
     );
   }
 
-  const client = await provisionedCaller(accessToken);
-  const org = (await client.query(api.cli.auth.mcpSignInOrgs, {})).find(
-    ({ selected }) => selected,
-  );
-  if (!org) {
-    return (
-      <Failure description="Signing in the CLI needs membership in your current organization. Press Ctrl+C in the terminal, switch organizations in the dashboard, then run broods login again." />
-    );
-  }
-  if (!org.provisioned) {
-    return (
-      <Failure
-        description={`${org.name} has no active API account. Press Ctrl+C in the terminal, set it up under Organization > API Access, then run broods login again.`}
-      />
-    );
-  }
+  const org = await loginOrg(await syncedCaller(accessToken));
+  if (typeof org === "string") return <Failure description={org} />;
   const email = selfHosted ? undefined : (await withAuth()).user?.email;
   const named = firstParam(params.device);
   const device = named && DEVICE_PATTERN.test(named) ? named : undefined;
@@ -152,6 +142,40 @@ export default async function CliAuthStartPage({
       </form>
     </StatusPage>
   );
+}
+
+/** The organization a login lands in, with its API account made when missing, or why it cannot. */
+async function loginOrg(
+  client: ConvexHttpClient,
+): Promise<McpSignInOrgs[number] | string> {
+  // A first sign-in creates the user's own org, as the dashboard does.
+  await client.mutation(api.org.orgs.getOrCreate, {});
+  const current = async (): Promise<McpSignInOrgs[number] | undefined> =>
+    (await client.query(api.cli.auth.mcpSignInOrgs, {})).find(
+      ({ selected }) => selected,
+    );
+  const org = await current();
+  if (!org) {
+    return "Signing in the CLI needs membership in your current organization. Press Ctrl+C in the terminal, switch organizations in the dashboard, then run broods login again.";
+  }
+  if (!org.provisioned) {
+    try {
+      await provisionOrg(
+        client,
+        org.orgId,
+        async () => !(await current())?.provisioned,
+      );
+    } catch (error) {
+      console.error("[cli-auth] no API account could be made", error);
+
+      return `${org.name} has no API account yet. Press Ctrl+C in the terminal and ask an owner to set it up under Organization > API Access.`;
+    }
+  }
+  if (org.disabled) {
+    return `${org.name}'s API account is turned off. Press Ctrl+C in the terminal and ask support to turn it back on.`;
+  }
+
+  return org;
 }
 
 function Failure({ description }: { description: string }): React.JSX.Element {

@@ -69,7 +69,6 @@ export const commands: CommandHandler[] = [
     execute: async function (ctx) {
       return withIngressClearLease(
         ctx,
-        "clear",
         async (ownerEventId, ownerGeneration) => {
           for (
             let batchNumber = 0;
@@ -286,11 +285,10 @@ function stripCommandToken(content: string, token: string): string {
 
 async function withIngressClearLease(
   ctx: CommandContext,
-  verb: string,
   run: (ownerEventId: string, ownerGeneration: number) => Promise<string>,
 ): Promise<string> {
   if (!ctx.accountId || !ctx.agentId || !ctx.eventId) {
-    throw new Error(`${verb} requires account, agent, and event scope`);
+    throw new Error("clear requires account, agent, and event scope");
   }
   const ownerGeneration = await runtime.mutate("acquireIngressClear", {
     accountId: ctx.accountId,
@@ -300,7 +298,7 @@ async function withIngressClearLease(
     leaseTtlMs: INGRESS_CLEAR_LEASE_TTL_MS,
   });
   if (ownerGeneration === null) {
-    return `Cannot ${verb} while a turn or queued message is active. Try again after it finishes.`;
+    return "Cannot clear while a turn or queued message is active. Try again after it finishes.";
   }
   try {
     return await run(ctx.eventId, ownerGeneration);

@@ -24,7 +24,12 @@ test("a malformed hook answers 400", async () => {
   const t = errorTest();
   await seed(t);
 
-  const response = await send(t, "POST", "/v1/hooks", { events: [] });
+  const response = await send(
+    t,
+    "POST",
+    "/v1/hooks?project=demo-app&stage=development",
+    { events: [] },
+  );
 
   expect(response.status).toBe(400);
   expect(await errorOf(response)).toEqual({

@@ -83,6 +83,14 @@ const LIMIT_ROWS: LimitRow[] = [
     limit: (plan) => PLAN_LIMITS[plan].runsPerMinute,
   },
   {
+    key: "maxScheduledJobs",
+    label: "Scheduled jobs",
+    help: "Per organization. Paused jobs count too.",
+    limit: (plan) => PLAN_LIMITS[plan].maxScheduledJobs,
+    format: (limit) =>
+      Number.isFinite(limit) ? limit.toLocaleString() : "No limit",
+  },
+  {
     key: "maxOwnedOrgs",
     label: "Organizations you own",
     limit: (plan) => PLAN_LIMITS[plan].maxOwnedOrgs,

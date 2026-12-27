@@ -111,17 +111,6 @@ private def writeRequestBody (call : Json) : Prog Json := do
   else return ← Prog.throwError "Error" "init body must be a string or bytes"
   return Twin.undefinedJson
 
-private def forwardAbortSignal (call : Json) : Prog Json := do
-  let signal := Twin.callArg call 1
-  if !truthy signal then return Twin.undefinedJson
-  if truthy (field signal "$signal") then
-    Prog.drain (fun entered _ => if entered == "onAbort" then pure () else Prog.unsupported entered) 1
-    let _ ← Prog.attempt "child.kill" [toJson "SIGUSR2"]
-    return Twin.undefinedJson
-  let _ ← Prog.effect "abortSignal.addEventListener"
-    [toJson "abort", fn "onAbort", obj [("once", toJson true)]]
-  return fn ""
-
 private def otlpHeaders (call : Json) : Prog Json := do
   let mut result := obj []
   let raw := Twin.callArg call 0
@@ -414,10 +403,6 @@ private def killWorker (call : Json) : Prog Json := do
 private def isolatePoolEnabled (_ : Json) : Prog Json := do
   let value ← Prog.effect "optionalEnv" [toJson "ISOLATE_POOL"]
   return toJson (value != toJson "0")
-
-private def isolateRunnerNode (_ : Json) : Prog Json := do
-  let value ← Prog.effect "optionalEnv" [toJson "ISOLATE_RUNNER_NODE"]
-  return if nil value then toJson "node" else value
 
 private def isolateRunnerPath (_ : Json) : Prog Json := do
   let value ← Prog.effect "optionalEnv" [toJson "ISOLATE_RUNNER_PATH"]
@@ -1432,7 +1417,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#ipv4ToInt" ipv4ToInt,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#validateHttpUrl" validateHttpUrl,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#writeRequestBody" writeRequestBody,
-   Twin.traced "apps/core/src/harness/isolate/executor.ts#forwardAbortSignal" forwardAbortSignal,
    Twin.traced "apps/lambda/sandbox-log-forwarder.mjs#otlpHeaders" otlpHeaders,
    Twin.traced "apps/core/src/harness/mcp/client.ts#chainWithoutNames" chainWithoutNames,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#responseHeadersToRecord" responseHeadersToRecord,
@@ -1473,7 +1457,6 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/agentConfigCodec.ts#assertNoUnsupportedKeys" assertNoUnsupportedKeys,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#IsolateWorker.kill" killWorker,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#isolatePoolEnabled" isolatePoolEnabled,
-   Twin.traced "apps/core/src/harness/isolate/executor.ts#isolateRunnerNode" isolateRunnerNode,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#isolateRunnerPath" isolateRunnerPath,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#poolSize" poolSize,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#runnerTimeoutMs" runnerTimeoutMs,

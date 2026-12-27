@@ -386,7 +386,7 @@ async function waitAndDrainAsyncWork(
   subagentCoordinator: SubagentCoordinator,
   options: {
     onHeartbeat?: (pendingCount: number) => void | Promise<void>;
-  } = {},
+  },
 ): Promise<number> {
   if (subagentCoordinator.pendingCount === 0) {
     return subagentCoordinator.drainCompletionsToParent();

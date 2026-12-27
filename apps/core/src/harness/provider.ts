@@ -231,7 +231,7 @@ export function resolveConfiguredModel(
   }
   const providerConfig = requireProviderSettings(agentConfig, providerName);
   if (providerName === "custom") {
-    return resolveOpenAICompatibleModel(providerName, providerConfig, modelId);
+    return resolveOpenAICompatibleModel(providerConfig, modelId);
   }
 
   const createProvider = modelProviderFactories()[providerName] as (
@@ -945,7 +945,6 @@ function resolveChatGPTModel(
 }
 
 function resolveOpenAICompatibleModel(
-  providerName: "custom",
   providerConfig: AgentProviderSettings,
   modelId: string,
 ): ResolvedModelProvider {
@@ -962,7 +961,7 @@ function resolveOpenAICompatibleModel(
   });
 
   return {
-    providerName: providerName,
+    providerName: "custom",
     provider: provider,
     model: wrapLanguageModel({
       model: provider(modelId),
@@ -1260,11 +1259,14 @@ function createModelOutput(
 ): ModelOutputSpec {
   switch (output.type) {
     case "object":
-      return Output.object({
-        schema: jsonSchema(output.schema as never),
-        ...(output.name ? { name: output.name } : {}),
-        ...(output.description ? { description: output.description } : {}),
-      });
+      return {
+        ...Output.object({
+          schema: jsonSchema(output.schema as never),
+          ...(output.name ? { name: output.name } : {}),
+          ...(output.description ? { description: output.description } : {}),
+        }),
+        parsePartialOutput: parsePartialOutput,
+      };
     case "array":
       return Output.array({
         element: jsonSchema(output.element as never),
@@ -1278,11 +1280,24 @@ function createModelOutput(
         ...(output.description ? { description: output.description } : {}),
       });
     case "json":
-      return Output.json({
-        ...(output.name ? { name: output.name } : {}),
-        ...(output.description ? { description: output.description } : {}),
-      });
+      return {
+        ...Output.json({
+          ...(output.name ? { name: output.name } : {}),
+          ...(output.description ? { description: output.description } : {}),
+        }),
+        parsePartialOutput: parsePartialOutput,
+      };
   }
+}
+
+// Core reads only the complete output, but the SDK holds text back until the partial changes: at
+// 16 characters a frame, about 32 KB of answer fits the 2,000 frames kept for a reconnect.
+async function parsePartialOutput({
+  text,
+}: {
+  text: string;
+}): Promise<{ partial: number }> {
+  return { partial: Math.floor(text.length / 16) };
 }
 
 // A surviving `previousResponseId` would skip the very history this retry sends in full.

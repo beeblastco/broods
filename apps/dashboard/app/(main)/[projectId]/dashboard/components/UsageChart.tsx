@@ -62,7 +62,7 @@ interface Props {
   kind: "area" | "bars" | "line";
   height: number;
   series: UsageChartSeries[];
-  /** Per bin, per series; null is unknown. Memoize: a new array starts a transition. */
+  /** Per bin, per series; null is unknown. Memoize: a new array restarts a transition. */
   rows: Array<Array<number | null>>;
   bucketStarts: number[];
   binSeconds: number;

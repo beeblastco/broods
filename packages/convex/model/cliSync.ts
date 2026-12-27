@@ -15,6 +15,7 @@ import {
 import type { AccountCipher } from "./envelope";
 import { defaultSandboxOf } from "./agentRules";
 import { parseInput } from "./inputSchema";
+import { remapHookRefs } from "./hookRefs";
 import { configObject, parseOr } from "./storedJson";
 import { remapKeys } from "./objects";
 import { resolveProject, stageNameEquals } from "./projectScope";
@@ -628,27 +629,11 @@ export function rewriteIdsToNames(
   if (mcp) {
     result.mcp = remapKeys(mcp, mcpNames);
   }
-  const hooks = parseOr(configObject, result.hooks);
-  if (hooks && Array.isArray(hooks.code)) {
-    result.hooks = {
-      ...hooks,
-      code: hooks.code.map((entry) => {
-        const hook = parseOr(configObject, entry);
-        if (!hook) return entry;
-        const hookId =
-          typeof hook.hookId === "string" && hookNames[hook.hookId]
-            ? hookNames[hook.hookId]
-            : hook.hookId;
-
-        return { ...hook, hookId: hookId };
-      }),
-    };
-  }
   if (Array.isArray(result.policies)) {
     result.policies = rewriteRefList(result.policies, policyNames);
   }
 
-  return result;
+  return remapHookRefs(result, hookNames);
 }
 
 export function rewriteResourceRefs(

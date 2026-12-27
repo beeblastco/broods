@@ -13,12 +13,12 @@ import {
   burstUsage,
   ephemeralSandboxMaxMs,
   sandboxAccrual,
-  sandboxIdleMs,
   sandboxLaunchUsage,
   type UsageOrigin,
 } from "../model/usageMeter";
 import { getActiveAccountForUser } from "../model/activeCaller";
 import { isProjectSandboxInstance } from "../model/platformSandboxes";
+import { sandboxIdleMs } from "../model/sandboxIdle";
 import { EXTERNAL_SANDBOX_PROVIDERS } from "../model/sandboxProviders";
 import {
   SANDBOX_RESERVATION_TTL_SECONDS,

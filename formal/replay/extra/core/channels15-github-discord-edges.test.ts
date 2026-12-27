@@ -94,7 +94,7 @@ function json(status: number, body: unknown): Response {
   });
 }
 
-describe("parsePullRequestEvent", (): void => {
+describe("parseThreadEvent on pull_request", (): void => {
   test("ignores an event with no pull request number", async (): Promise<void> => {
     const parsed = await githubEvent(github(), "pull_request", {
       action: "opened",
@@ -130,7 +130,7 @@ describe("parsePullRequestEvent", (): void => {
   });
 });
 
-describe("parseIssuesEvent", (): void => {
+describe("parseThreadEvent on issues", (): void => {
   test("ignores an event with no issue number", async (): Promise<void> => {
     const parsed = await githubEvent(github(), "issues", {
       action: "opened",

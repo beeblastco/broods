@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   compareToBaselines,
+  confirmFailures,
   type BenchBaselineFile,
   type BenchEnvironment,
   type BenchMeasurement,
@@ -267,6 +268,43 @@ describe("compareToBaselines", () => {
 
     expect(orphaned).toEqual(["gated/tight", "watched/case"]);
   });
+});
+
+describe("confirmFailures", () => {
+  it.each([
+    { again: 105, kept: 105, failing: false },
+    { again: 150, kept: 140, failing: true },
+  ])(
+    "grades a failing case on the faster of two measurements: $again",
+    async ({ again, kept, failing }): Promise<void> => {
+      const asked: string[] = [];
+      const confirmed = await confirmFailures(
+        [
+          measurement({ name: "gated/case", nsPerOp: 140 }),
+          measurement({ name: "gated/tight", nsPerOp: 100 }),
+          measurement({ name: "watched/case", nsPerOp: 5_000 }),
+        ],
+        BASELINES,
+        SAME_MACHINE,
+        async (name): Promise<BenchMeasurement> => {
+          asked.push(name);
+
+          return measurement({ name: name, nsPerOp: again });
+        },
+      );
+
+      expect(asked).toEqual(["gated/case"]);
+      expect(confirmed.map((measured) => measured.nsPerOp)).toEqual([
+        kept,
+        100,
+        5_000,
+      ]);
+      expect(
+        compareToBaselines(confirmed, BASELINES, SAME_MACHINE).comparisons[0]
+          ?.failing,
+      ).toBe(failing);
+    },
+  );
 });
 
 function measurement(

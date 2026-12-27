@@ -13,6 +13,7 @@ const cascadeTest = (): TestConvex<typeof schema> =>
 type T = ReturnType<typeof cascadeTest>;
 type StageScopedTable = Extract<
   keyof DataModel,
+  | "accountHooks"
   | "agentConfigs"
   | "canvasLayouts"
   | "agentDeployments"
@@ -31,6 +32,7 @@ const AUTH_ID = "auth_owner";
 
 // Runtime and audit tables are swept per account, so they are absent on purpose.
 const STAGE_SCOPED_TABLES: StageScopedTable[] = [
+  "accountHooks",
   "agentConfigs",
   "canvasLayouts",
   "agentDeployments",
@@ -83,6 +85,18 @@ async function seedFullStage(t: T): Promise<{
       updatedAt: now,
     });
 
+    await ctx.db.insert("accountHooks", {
+      accountId: accountId,
+      projectId: projectId,
+      stageId: stageId,
+      name: "notify",
+      events: ["agent.finished"],
+      bundleStorageKey: "account-hooks/notify.mjs",
+      sha256: "notify",
+      status: "active" as const,
+      createdAt: now,
+      updatedAt: now,
+    });
     await ctx.db.insert("agentConfigs", {
       authId: AUTH_ID,
       name: "planner",

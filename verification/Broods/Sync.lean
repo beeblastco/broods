@@ -15,7 +15,7 @@ them with the local manifest.
 
 Simplifications: names are `Nat`, a config is its settings plus artifact bytes,
 env refs are already normalized, and the diff is unsorted (sorting is a
-permutation). The account-wide rows behind skills and hooks are in
+permutation). The rows behind skills, hooks and MCP servers are in
 `Broods.SyncExternal`, crons in `Broods.SyncCron`, env vars in `Broods.SyncEnv`,
 and two sessions at once in `Broods.SyncConcurrency`.
 -/
@@ -155,15 +155,17 @@ def syncOnly (store : Resource → Resource) (m : Manifest) (chosen : List (Kind
   (sync store m false s).filter
     (fun row => !row.cli || m.any (·.key == row.res.key) || !chosen.contains row.res.key)
 
-/-- `externalizeLargeMcpBundles` and `externalizeLargeSkills`: after the diff, a
-large MCP bundle or skill is uploaded and replaced by its storage handle; its
-`sha256` stays. A large skill the stage already `held` with the same snapshot is
-sent with neither bytes nor handle; `refused` and `putManifest` model the server's
-check of that claim and the CLI's one retry. -/
+/-- `externalizeMcpBundles` and `externalizeLargeSkills`: after the diff, a large MCP
+bundle or skill is uploaded and replaced by its storage handle; its `sha256` stays.
+A large skill, or an MCP bundle of any size, the stage already `held` is sent with
+neither bytes nor handle; `refused` and `putManifest` model the server's check of
+that claim and the CLI's one retry. -/
 def upload (large : Nat → Bool) (held : Resource → Bool) (r : Resource) : Resource :=
   match r.kind, r.config.bundle with
   | .mcp, some b =>
-    if large b then { r with config := { r.config with bundle := none, storage := some b } } else r
+    if held r then { r with config := { r.config with bundle := none } }
+    else if large b then { r with config := { r.config with bundle := none, storage := some b } }
+    else r
   | .skill, some b =>
     if !large b then r
     else if held r then { r with config := { r.config with bundle := none } }
@@ -184,22 +186,31 @@ def storeReal (large : Nat → Bool) (held : Resource → Bool) (normalize : Res
     (r : Resource) : Resource :=
   if r.kind.external then storeExternal (upload large held r) else normalize r
 
-/-- The held check before `handleManifestSync` claims a revision: the keys of large
-skills sent held whose files the account does not hold (`holds`), which the 409
-`skill_upload_required` names in `skills`. -/
+/-- What `upload` sends with neither bytes nor handle. -/
+def sentHeld (large : Nat → Bool) (held : Resource → Bool) (r : Resource) : Bool :=
+  match r.kind, r.config.bundle with
+  | .mcp, some _ => held r
+  | .skill, some b => large b && held r
+  | _, _ => false
+
+/-- The held check before `handleManifestSync` claims a revision: the keys of what was
+sent held and the server does not hold (`holds`: the account's files of a skill, the
+stage row's bundle of an MCP server), which the 409 `skill_upload_required` or
+`mcp_upload_required` names in `skills` and `mcp`. -/
 def refused (large : Nat → Bool) (held holds : Resource → Bool) (m : Manifest) :
     List (Kind × Nat) :=
-  (m.filter fun r => r.kind == .skill && r.config.bundle.any large && held r && !holds r).map
-    (·.key)
+  (m.filter fun r => sentHeld large held r && !holds r).map (·.key)
 
-/-- The retry's `held`: every skill the refusal named is uploaded, the rest unchanged. -/
+/-- The retry's `held`: everything the refusal named is sent whole, the rest unchanged. -/
 def retryHeld (large : Nat → Bool) (held holds : Resource → Bool) (m : Manifest) :
     Resource → Bool :=
   fun r => held r && !(refused large held holds m).contains r.key
 
 /-- `BroodsSyncClient.putManifest`: send; on a refusal, send once more with the named
-skills uploaded. A refusal writes nothing, so the retry meets the same state and the
-same `holds`; a second refusal fails the sync (`none`). -/
+skills and bundles whole. Only the check before the claim is modeled: it writes nothing, so the
+retry meets the same state and the same `holds`; a second refusal fails the sync (`none`). The
+server checks again under the stage lock, and a refusal there has moved the revision
+(`Broods.SyncConcurrency`, `putCheckedAt`). -/
 def putManifest (large : Nat → Bool) (held holds : Resource → Bool)
     (normalize : Resource → Resource) (m : Manifest) (prune : Bool) (s : State) :
     Option State :=
@@ -409,16 +420,18 @@ theorem sync_converges_real (large : Nat → Bool) (held : Resource → Bool)
     · exact storeExternal_snapshot large held r (by assumption)
     · exact hround r (by simpa using ‹¬r.kind.external = true›)
 
-/-- The retry is never refused: it holds back only skills the account holds. -/
+/-- The retry is never refused: it holds back only what the server holds. -/
 theorem refused_retry (large : Nat → Bool) (held holds : Resource → Bool) (m : Manifest) :
     refused large (retryHeld large held holds m) holds m = [] := by
-  simp only [refused, retryHeld, List.map_eq_nil_iff, List.filter_eq_nil_iff]
-  intro r hr
-  by_cases hc : (r.kind == .skill && r.config.bundle.any large && held r && !holds r) = true
-  · have : r.key ∈ (m.filter fun r => r.kind == .skill && r.config.bundle.any large &&
-        held r && !holds r).map (·.key) := List.mem_map_of_mem (List.mem_filter.mpr ⟨hr, hc⟩)
-    simp_all
-  · simp_all
+  simp only [refused, List.map_eq_nil_iff, List.filter_eq_nil_iff]
+  intro r hr h
+  have hs : sentHeld large held r = true ∧ retryHeld large held holds m r = true := by
+    revert h
+    unfold sentHeld
+    split <;> simp_all [retryHeld]
+  have : r.key ∈ refused large held holds m :=
+    List.mem_map_of_mem (List.mem_filter.mpr ⟨hr, by simp_all⟩)
+  simp_all [retryHeld]
 
 /-- So the sync with its one retry always lands, and converges as one sync does. -/
 theorem putManifest_converges (large : Nat → Bool) (held holds : Resource → Bool)
@@ -470,6 +483,16 @@ example :
       upload (· > 10) (fun _ => true) r = ⟨.skill, 1, ⟨0, none, none⟩⟩ ∧
       diff [r] (read (sync (storeReal (· > 10) (fun _ => false) id) [r] true [])) = [] ∧
       diff [r] (read (sync (storeReal (· > 10) (fun _ => true) id) [r] true [])) = [] := by
+  decide
+
+/-- An unchanged MCP bundle the stage holds carries no bytes whatever its size, and one
+whose row no longer holds it is refused once and then sent whole. -/
+example :
+    let r : Resource := ⟨.mcp, 1, ⟨0, some 42, none⟩⟩
+    upload (· > 100) (fun _ => true) r = ⟨.mcp, 1, ⟨0, none, none⟩⟩ ∧
+      diff [r] (read (sync (storeReal (· > 100) (fun _ => true) id) [r] true [])) = [] ∧
+      refused (· > 100) (fun _ => true) (fun _ => false) [r] = [r.key] ∧
+      upload (· > 100) (retryHeld (· > 100) (fun _ => true) (fun _ => false) [r]) r = r := by
   decide
 
 /-- Another stage replaced held skill `a`: the first send is refused naming only `a`,

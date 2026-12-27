@@ -182,18 +182,6 @@ export function directStatusUrl(
   return `${baseUrl}/v1/runs/${encodeURIComponent(event.runId)}`;
 }
 
-function publicEventIdFromScoped(
-  value: string | undefined,
-  event: DirectInboundEvent,
-): string {
-  return publicEventIdForScope(
-    value,
-    event.accountId,
-    event.agentId,
-    event.publicEventId,
-  );
-}
-
 export function directAdmissionResponse(
   event: DirectInboundEvent,
   admission: IngressAdmission,
@@ -218,7 +206,12 @@ export function directAdmissionResponse(
       { code: "idempotency_conflict" },
     );
   }
-  const publicEventId = publicEventIdFromScoped(admission.eventId, event);
+  const publicEventId = publicEventIdForScope(
+    admission.eventId,
+    event.accountId,
+    event.agentId,
+    event.publicEventId,
+  );
   // A duplicate gets the first admission's run id, so an idempotent POST names one run.
   const runId = admission.runId ?? event.runId;
   const statusUrl = directStatusUrl({ runId: runId });
