@@ -274,11 +274,12 @@ A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` run
 
 Core uses the pair for a closed sandbox that mounts a workspace. A closed one without a workspace stays on the shared connector, and an `allow-all` one keeps `FILE_SYSTEM_MOUNT_ADDRESS`. One of the two alone counts as none, and core logs a warning about it when it starts. A running sandbox keeps the network it started with. Open nothing else of the file server there: its API port takes the admin secret and no sandbox needs it.
 
-Without the pair, this read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show:
+Without the pair, this read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show. First define `rows` as in [Cutover import](storage.md#cutover-import). The count is whole only when it ends with `end of list`:
 
 ```bash
-npx convex data sandboxInstances --limit 8000 --format jsonl | jq -r 'select(.provider == "lambda" and
-  (.egress // "deny-all") != "allow-all" and .workspaceName != null) | .accountId' | sort | uniq -c
+rows sandboxInstances && jq -r 'select(.provider == "lambda" and (.egress // "deny-all") != "allow-all" and
+  .workspaceName != null) | .accountId' sandboxInstances.all > concerned && sort concerned | uniq -c &&
+  echo "end of list"
 ```
 
 ## Runbooks
