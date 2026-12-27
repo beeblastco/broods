@@ -510,8 +510,9 @@ describe("an AuthKit user at /mcp", () => {
     const t = loginTest();
     await seedOrg(t, "acme", { [AUTH_ID]: "owner" });
     await seedOrg(t, "globex", { [AUTH_ID]: "admin" });
-    await seedOrg(t, "initech", { [AUTH_ID]: "member" });
+    const initech = await seedOrg(t, "initech", { [AUTH_ID]: "member" });
     await t.run(async (ctx) => {
+      await ctx.db.patch(initech, { status: "disabled" });
       const user = await ctx.db
         .query("users")
         .withIndex("by_authId", (q) => q.eq("authId", AUTH_ID))
@@ -550,6 +551,7 @@ describe("an AuthKit user at /mcp", () => {
         role: "admin",
         selected: true,
         provisioned: true,
+        disabled: false,
       },
       {
         slug: "acme",
@@ -557,6 +559,7 @@ describe("an AuthKit user at /mcp", () => {
         role: "owner",
         selected: false,
         provisioned: true,
+        disabled: false,
       },
       {
         slug: "hooli",
@@ -564,6 +567,7 @@ describe("an AuthKit user at /mcp", () => {
         role: "owner",
         selected: false,
         provisioned: false,
+        disabled: false,
       },
       {
         slug: "initech",
@@ -571,6 +575,7 @@ describe("an AuthKit user at /mcp", () => {
         role: "member",
         selected: false,
         provisioned: true,
+        disabled: true,
       },
     ]);
   });

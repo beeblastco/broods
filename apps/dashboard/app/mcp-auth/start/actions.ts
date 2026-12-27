@@ -4,6 +4,7 @@ import {
   completeMcpSignIn,
   failurePath,
   loggedFailure,
+  MCP_SIGN_IN_PATH,
 } from "@/app/lib/mcpSignIn";
 import { provisionOrg, syncedCaller } from "@/app/lib/serverPage";
 import { api } from "@broods/convex/_generated/api";
@@ -27,7 +28,12 @@ export async function connectMcpClient(form: FormData): Promise<void> {
       (org) => org.slug === slug,
     );
   const org = await picked();
-  if (!org) redirect(failurePath("not-admin"));
+  // No longer theirs: back to the picker, which lists what is left.
+  if (!org) {
+    redirect(
+      `${MCP_SIGN_IN_PATH}?${new URLSearchParams({ external_auth_id: externalAuthId })}`,
+    );
+  }
   if (!org.provisioned) {
     try {
       await provisionOrg(
