@@ -31,6 +31,7 @@ import {
   holdsCredential,
   isServiceToken,
   resolveBearerAuth,
+  resolveDirectAuthAndAgent,
 } from "../src/shared/auth.ts";
 
 const ACCOUNT: AccountRecord = {
@@ -89,6 +90,21 @@ beforeEach(() => {
     agents: {
       getById: async (_accountId: string, agentId: string) =>
         agentsById[agentId] ?? null,
+    },
+    directLookups: {
+      deploymentAndAgent: async (apiKeyHash: string, agentId: string) =>
+        runtimeKeyHashes.has(apiKeyHash)
+          ? {
+              accountId: ACCOUNT.accountId,
+              endpointId: "env-endpoint",
+              projectSlug: "demo",
+              stageSlug: "development",
+              account: ACCOUNT,
+              ...(userTokenSecret ? { userTokenSecret: userTokenSecret } : {}),
+              agent: agentsById[agentId] ?? null,
+              agentDeployment: null,
+            }
+          : null,
     },
     agentDeployments: {
       getByApiKeyHash: async (apiKeyHash: string) =>
@@ -474,7 +490,14 @@ describe("resolveBearerAuth with a run token", () => {
   });
 });
 
-describe("runtime key with a user token", () => {
+describe.each([
+  ["resolveBearerAuth", resolveBearerAuth],
+  [
+    "resolveDirectAuthAndAgent",
+    async (headers: Record<string, string>) =>
+      (await resolveDirectAuthAndAgent(headers, AGENT.agentId))?.auth,
+  ],
+])("runtime key with a user token through %s", (_name, resolveAuth) => {
   const KEK = "core-test-kek";
   const SIGNING_SECRET = "bsig_stage-signing-secret";
   const runtimeKey = `Bearer ${DEPLOYMENT_API_KEY}`;
@@ -503,14 +526,14 @@ describe("runtime key with a user token", () => {
     );
 
     expect(
-      await resolveBearerAuth({
+      await resolveAuth({
         authorization: runtimeKey,
         [USER_TOKEN_HEADER]: token,
       }),
     ).toMatchObject({ kind: "deployment", user: { userId: "alice" } });
-    expect(
-      await resolveBearerAuth({ authorization: runtimeKey }),
-    ).not.toHaveProperty("user");
+    expect(await resolveAuth({ authorization: runtimeKey })).not.toHaveProperty(
+      "user",
+    );
   });
 
   it("refuses the whole key with a forged, expired or garbage token", async () => {
@@ -526,7 +549,7 @@ describe("runtime key with a user token", () => {
 
     for (const token of [forged, expired, "buat_garbage", ""]) {
       expect(
-        await resolveBearerAuth({
+        await resolveAuth({
           authorization: runtimeKey,
           [USER_TOKEN_HEADER]: token,
         }),
@@ -543,7 +566,7 @@ describe("runtime key with a user token", () => {
     );
 
     expect(
-      await resolveBearerAuth({
+      await resolveAuth({
         authorization: runtimeKey,
         [USER_TOKEN_HEADER]: token,
       }),
