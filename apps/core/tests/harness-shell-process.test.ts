@@ -221,18 +221,22 @@ describe("harness shell process", () => {
     "ends a command whose run was stopped while it was being launched",
     async () => {
       const controller = new AbortController();
+      const killed = Promise.withResolvers<void>();
+      const removed = Promise.withResolvers<void>();
       let root = "";
       const launch = HarnessShellProcess.start({
         executor: {
           exec: async function (command, options) {
             root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
-            // A slow kill writes its exit file late, when a cleanup may already have run.
+            // A slow kill, so a cleanup that does not wait for it leaves its exit file behind.
             const result = await bash.exec(
               command.replace("sleep 0.05", "sleep 0.5"),
             );
             if (command.includes("setsid")) {
               controller.abort(new Error("run stopped"));
             }
+            if (command.includes("kill -TERM")) killed.resolve();
+            if (command.startsWith("rm -f")) removed.resolve();
             // Both drivers look at the signal only once the sandbox has answered.
             options?.abortSignal?.throwIfAborted();
 
@@ -245,13 +249,8 @@ describe("harness shell process", () => {
       });
 
       await expect(launch).rejects.toThrow("run stopped");
-      const pid = (await bash.exec(`cat ${root}.pid`)).stdout.trim();
-      const gone = `for _ in $(seq 200); do ls ${root}.* 2>/dev/null || exit 0; sleep 0.01; done; exit 1`;
-      try {
-        expect((await bash.exec(gone)).exitCode).toBe(0);
-      } finally {
-        await bash.exec(`kill -KILL -${pid}; rm -f ${root}.*`);
-      }
+      await Promise.all([killed.promise, removed.promise]);
+      expect((await bash.exec(`ls ${root}.*`)).stdout).toBe("");
     },
   );
 
