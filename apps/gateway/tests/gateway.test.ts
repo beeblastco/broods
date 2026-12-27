@@ -3991,32 +3991,42 @@ test.each([
   },
 );
 
-test("observability relay sheds a log at once when the socket is backed up and too many are queued", async () => {
-  const encoder = new TextEncoder();
-  const sent: unknown[] = [];
-  const socket = {
-    readyState: WebSocket.OPEN,
-    getBufferedAmount: () => 10 * 1024 * 1024,
-    send: (value: string) => sent.push(JSON.parse(value)),
-  } as unknown as Bun.ServerWebSocket<
-    import("../src/observability.ts").ObservabilityGatewayData
-  >;
-  const messages = async function* () {
-    yield {
-      data: encoder.encode(
-        JSON.stringify({
-          ts: 1,
-          level: "ERROR",
-          eventType: "error",
-          message: "shed me",
-        }),
-      ),
+test.each([
+  ["too many rows are", 10_001, "shed me"],
+  ["too many bytes are", 40, "x".repeat(1024 * 1024)],
+])(
+  "observability relay sheds a log at once when the socket is backed up and %s queued",
+  async (_reason, queued, message) => {
+    const { socket, sent } = observabilitySocket();
+    socket.getBufferedAmount = (): number => 10 * 1024 * 1024;
+    const row = { level: "ERROR", message: message };
+    const messages = async function* () {
+      yield { data: new TextEncoder().encode(JSON.stringify(row)) };
     };
+
+    const queue = Object.assign(messages(), { getPending: () => queued });
+    const startedAt = Date.now();
+    await relayNatsMessages(socket, queue, "logs", { logsMinLevel: "INFO" });
+    expect(sent).toEqual([]);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  },
+);
+
+test("a log below the level asked for does not wait for a slow socket", async () => {
+  const { socket, sent } = observabilitySocket();
+  let drainChecks = 0;
+  socket.getBufferedAmount = (): number => {
+    drainChecks += 1;
+
+    return 0;
+  };
+  const messages = async function* () {
+    yield { data: new TextEncoder().encode(JSON.stringify({ level: "INFO" })) };
   };
 
-  const queue = Object.assign(messages(), { getPending: () => 10_001 });
-  await relayNatsMessages(socket, queue, "logs", { logsMinLevel: "INFO" });
+  await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "WARN" });
   expect(sent).toEqual([]);
+  expect(drainChecks).toBe(0);
 });
 
 test.each(["logs", "traces"] as const)(

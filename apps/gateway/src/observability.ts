@@ -123,8 +123,10 @@ const TEMPO_BACKFILL_CHUNK = 12;
 const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
-// nats.js queues a whole replay, so a slow logs reader waits only while this few rows are held.
+// nats.js queues a whole replay, so a slow logs reader waits only while its queue is small: the
+// gateway pod has 512 MiB for every socket.
 const OBS_MAX_QUEUED_LOGS = 10_000;
+const OBS_MAX_QUEUED_LOG_BYTES = 32 * 1024 * 1024;
 // Expiry is not fatal (the client reconnects with a fresh ticket); the CLI stops on 4401.
 const OBS_EXPIRED_CLOSE = { code: 4419, reason: "Stage session expired" };
 const OBS_REVOKED_CLOSE = {
@@ -258,30 +260,29 @@ export async function relayNatsMessages(
         if (!parsed || typeof parsed !== "object") continue;
 
         if (
+          stream === "logs" &&
+          !meetsMinLevel(parsed as ObservabilityLogEntry, state.logsMinLevel)
+        )
+          continue;
+
+        const queued = sub.getPending?.() ?? 0;
+        // The queue has no byte count: take this row's size for the rest.
+        if (
           stream === "traces" ||
-          (sub.getPending?.() ?? 0) <= OBS_MAX_QUEUED_LOGS
+          (queued <= OBS_MAX_QUEUED_LOGS &&
+            queued * msg.data.length <= OBS_MAX_QUEUED_LOG_BYTES)
         )
           await waitForObsDrain(socket);
         // A new subscribe or a close may have ended this one during the wait.
         if (obsState.get(socket)?.runs[stream] !== run) return;
 
-        if (stream === "logs") {
-          const entry = parsed as ObservabilityLogEntry;
-          if (!meetsMinLevel(entry, state.logsMinLevel)) continue;
-          const sent = sendObs(socket, {
-            type: "log",
-            entry: entry,
-            ...(whole ? sealedSeq(socket, msg.seq) : {}),
-          });
-          whole &&= sent;
-        } else {
-          const sent = sendObs(socket, {
-            type: "span",
-            entry: parsed as ObservabilitySpanRow,
-            ...(whole ? sealedSeq(socket, msg.seq) : {}),
-          });
-          whole &&= sent;
-        }
+        const sent = sendObs(socket, {
+          ...(stream === "logs"
+            ? { type: "log", entry: parsed as ObservabilityLogEntry }
+            : { type: "span", entry: parsed as ObservabilitySpanRow }),
+          ...(whole ? sealedSeq(socket, msg.seq) : {}),
+        });
+        whole &&= sent;
       } catch {
         continue;
       }
