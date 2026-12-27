@@ -358,12 +358,11 @@ def awsClient (call : Json) : Prog Json := do
   Prog.setState "module.defaultClient" client
   return client
 
-/-- `HarnessShellProcess.kill`, with its private `#kill` inlined. -/
+/-- `HarnessShellProcess.kill`, with its private `#kill` inlined. A failed kill is not remembered. -/
 def harnessKill (call : Json) : Prog Json := do
   let self := Twin.self call
   if !isUndef (Twin.field self "#killPromise") then
     return ← Prog.unsupported "a second kill awaits the first, whose result is not recorded"
-  Prog.setState "self.#killPromise" (Json.mkObj [("$opaque", toJson "Promise")])
   let root := str (Twin.field self "#root")
   let q (suffix : String) : Prog String := do
     let quoted ← Prog.effect "q" [toJson (root ++ suffix)]
@@ -383,6 +382,7 @@ def harnessKill (call : Json) : Prog Json := do
   if field result "exitCode" != toJson (0 : Nat) then
     let error ← Prog.effect "shellProcessError" [toJson "kill command", result]
     return ← Prog.fail error
+  Prog.setState "self.#killPromise" (Json.mkObj [("$opaque", toJson "Promise")])
   return undef
 
 /-- `MicrovmHarnessSession.spawnCommand`. -/
