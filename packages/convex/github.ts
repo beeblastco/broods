@@ -19,7 +19,7 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { authKit } from "./auth";
+import { requireAuthUser } from "./model/authUser";
 import { cliLoginTokenHash } from "./cli/auth";
 import { insertDeployKey } from "./deployKeys";
 import {
@@ -218,10 +218,7 @@ export const status = query({
     ctx,
     { projectId },
   ): Promise<Infer<typeof statusValidator>> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     return await readStatus(ctx, user.id, projectId);
   },
@@ -320,10 +317,7 @@ export const begin = mutation({
   },
   returns: v.object({ url: v.string() }),
   handler: async (ctx, { createRepo, returnTo }): Promise<{ url: string }> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     return await startSignIn(ctx, user.id, {
       createRepo: createRepo,
@@ -410,10 +404,7 @@ export const finish = action({
     returnTo?: string;
     installUrl?: string;
   }> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const app = requireGitHubApp();
     const signIn = await ctx.runMutation(internal.github.takeSignIn, {
@@ -506,10 +497,7 @@ export const listRepos = action({
   args: { projectId: v.optional(v.id("projects")) },
   returns: v.array(repoValidator),
   handler: async (ctx, { projectId }): Promise<GitHubRepo[]> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     return await listReposFor(ctx, user.id, projectId);
   },
@@ -615,10 +603,7 @@ export const inspectRepo = action({
     roots: Infer<typeof rootValidator>[];
     branches: string[];
   }> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     return await inspectFor(ctx, user.id, args);
   },
@@ -667,10 +652,7 @@ export const linkRepo = action({
   args: { projectId: v.id("projects"), target: linkTargetValidator },
   returns: projectRepoValidator,
   handler: async (ctx, { projectId, target }): Promise<ProjectRepo> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     return await linkFor(ctx, user.id, projectId, target);
   },
@@ -709,10 +691,7 @@ export const unlinkRepo = mutation({
   args: { projectId: v.id("projects") },
   returns: v.null(),
   handler: async (ctx, { projectId }): Promise<null> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     await clearLink(ctx, await requireLinkAccess(ctx, user.id, projectId));
 

@@ -8,6 +8,7 @@ import {
   stubPublicDns,
 } from "./helpers/http.ts";
 import { finishStep, streamParts, textDelta } from "./helpers/stream.ts";
+import type { ChannelAdapter } from "../src/shared/channels.ts";
 import { createDiscordChannel } from "../src/shared/discord-channel.ts";
 import { createPancakeChannel } from "../src/shared/pancake-channel.ts";
 import { createSlackChannel } from "../src/shared/slack-channel.ts";
@@ -36,13 +37,7 @@ describe("telegram channel actions", () => {
       telegramMessageResponse(51, "sticker"),
     );
 
-    const actions = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    ).actions(
+    const actions = telegramChannel().actions(
       createMessage({
         chatId: 123,
         messageId: "123:42",
@@ -92,13 +87,7 @@ describe("telegram channel actions", () => {
       telegramMediaGroupResponse(2),
     );
 
-    const actions = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    ).actions(
+    const actions = telegramChannel().actions(
       createMessage({
         chatId: 123,
         messageId: "123:42",
@@ -142,13 +131,7 @@ describe("telegram channel actions", () => {
     const fetchMock = installFetchMock();
     fetchMock.responses.push(telegramMessageResponse(62, "doc"));
 
-    const actions = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    ).actions(
+    const actions = telegramChannel().actions(
       createMessage({
         chatId: 123,
         messageId: "123:42",
@@ -182,13 +165,7 @@ describe("telegram channel actions", () => {
 
   it("hands a stream that fails back to the handler without posting", async () => {
     const fetchMock = installFetchMock();
-    const actions = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    ).actions(
+    const actions = telegramChannel().actions(
       createMessage({
         chatId: 123,
         messageId: "123:42",
@@ -216,13 +193,7 @@ describe("telegram channel actions", () => {
       jsonResponse({ ok: true, result: true }),
     );
 
-    const actions = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    ).actions(
+    const actions = telegramChannel().actions(
       createMessage({
         chatId: 123,
         messageId: "123:42",
@@ -299,13 +270,7 @@ describe("telegram channel actions", () => {
   // Throwing on an empty stream would skip the error reply, leaving the sender only a reaction.
   it("hands an empty Telegram stream back so the reply goes out as text", async (): Promise<void> => {
     const fetchMock = installFetchMock();
-    const actions = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    ).actions(
+    const actions = telegramChannel().actions(
       createMessage({
         chatId: 123,
         messageId: "123:42",
@@ -326,13 +291,7 @@ describe("telegram channel actions", () => {
       telegramMessageResponse(51, "second"),
     );
 
-    const actions = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    ).actions(
+    const actions = telegramChannel().actions(
       createMessage({
         chatId: 123,
         messageId: "123:42",
@@ -357,12 +316,7 @@ describe("discord channel actions", () => {
     const fetchMock = installFetchMock();
     fetchMock.responses.push(jsonResponse({ id: "message-1" }));
 
-    const actions = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    ).actions(
+    const actions = discordChannel().actions(
       createMessage({
         applicationId: "app-1",
         guildId: "guild-1",
@@ -400,12 +354,7 @@ describe("discord channel actions", () => {
     const fetchMock = installFetchMock();
     fetchMock.responses.push(jsonResponse({ id: "message-1" }));
 
-    const actions = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    ).actions(
+    const actions = discordChannel().actions(
       createMessage({
         applicationId: "app-1",
         guildId: "guild-1",
@@ -437,12 +386,7 @@ describe("discord channel actions", () => {
       new Response("", { status: 204 }),
     );
 
-    const actions = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    ).actions(
+    const actions = discordChannel().actions(
       createMessage({
         applicationId: "app-1",
         interactionToken: "interaction-token",
@@ -482,12 +426,7 @@ describe("discord channel actions", () => {
 
   it("rethrows an interaction failure when no channel id is available to fall back to", async () => {
     const fetchMock = installFetchMock();
-    const actions = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    ).actions(
+    const actions = discordChannel().actions(
       createMessage({
         applicationId: "app-1",
         interactionToken: "interaction-token",
@@ -504,12 +443,7 @@ describe("discord channel actions", () => {
 
   it("falls back to a bot-token channel post when the interaction token has expired", async () => {
     const fetchMock = installFetchMock();
-    const actions = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    ).actions(
+    const actions = discordChannel().actions(
       createMessage({
         applicationId: "app-1",
         interactionToken: "expired-token",
@@ -541,12 +475,7 @@ describe("discord channel actions", () => {
 
   it("surfaces a bot-token channel post failure", async () => {
     const fetchMock = installFetchMock();
-    const actions = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    ).actions(
+    const actions = discordChannel().actions(
       createMessage({
         applicationId: "app-1",
         interactionToken: "expired-token",
@@ -564,12 +493,7 @@ describe("discord channel actions", () => {
 
   it("throws when a Discord typing request fails", async () => {
     const fetchMock = installFetchMock();
-    const actions = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    ).actions(
+    const actions = discordChannel().actions(
       createMessage({
         applicationId: "app-1",
         interactionToken: "interaction-token",
@@ -586,12 +510,7 @@ describe("discord channel actions", () => {
 
   it("skips typing without a channel id and rejects invalid source payloads", async () => {
     const fetchMock = installFetchMock();
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    );
+    const adapter = discordChannel();
     const actions = adapter.actions(
       createMessage({
         applicationId: "app-1",
@@ -635,13 +554,7 @@ describe("slack channel actions", () => {
       }),
     );
 
-    const actions = createSlackChannel(
-      "bot-token",
-      "signing-secret",
-      null,
-      null,
-      "white_check_mark",
-    ).actions(
+    const actions = slackChannel("white_check_mark").actions(
       createMessage({
         teamId: "T1",
         channelId: "C1",
@@ -697,13 +610,7 @@ describe("slack channel actions", () => {
       jsonResponse({ ok: true }),
     );
 
-    const actions = createSlackChannel(
-      "bot-token",
-      "signing-secret",
-      null,
-      null,
-      "white_check_mark",
-    ).actions(
+    const actions = slackChannel("white_check_mark").actions(
       createMessage({
         teamId: "T1",
         channelId: "C1",
@@ -767,13 +674,7 @@ describe("slack channel actions", () => {
     const fetchMock = installFetchMock();
     fetchMock.responses.push(new Response("", { status: 200 }));
 
-    const actions = createSlackChannel(
-      "bot-token",
-      "signing-secret",
-      null,
-      null,
-      "white_check_mark",
-    ).actions(
+    const actions = slackChannel("white_check_mark").actions(
       createMessage({
         teamId: "T1",
         channelId: "C1",
@@ -804,12 +705,7 @@ describe("slack channel actions", () => {
       new Response("", { status: 200 }),
     );
     const responseUrl = "https://hooks.slack.test/response";
-    const actions = createSlackChannel(
-      "bot-token",
-      "signing-secret",
-      null,
-      null,
-    ).actions(
+    const actions = slackChannel().actions(
       createMessage({
         teamId: "T1",
         channelId: "C1",
@@ -873,7 +769,7 @@ describe("slack channel actions", () => {
     );
     const text = `${"a".repeat(24_000)}\n\nTrace: https://broods.test/t/1`;
 
-    await createSlackChannel("bot-token", "signing-secret", null, null, "eyes")
+    await slackChannel("eyes")
       .actions(createMessage({ teamId: "T1", channelId: "D1" }))
       .sendText(text);
 
@@ -895,13 +791,7 @@ describe("slack channel actions", () => {
       jsonResponse({ ok: true }),
     );
 
-    const actions = createSlackChannel(
-      "bot-token",
-      "signing-secret",
-      null,
-      null,
-      "white_check_mark",
-    ).actions(
+    const actions = slackChannel("white_check_mark").actions(
       createMessage({
         teamId: "T1",
         channelId: "C1",
@@ -946,12 +836,7 @@ describe("slack channel actions", () => {
 
   it("skips Slack reactions without a message timestamp and rejects invalid source payloads", async () => {
     const fetchMock = installFetchMock();
-    const adapter = createSlackChannel(
-      "bot-token",
-      "signing-secret",
-      null,
-      null,
-    );
+    const adapter = slackChannel();
     const actions = adapter.actions(
       createMessage({
         teamId: "T1",
@@ -974,12 +859,7 @@ describe("slack channel actions", () => {
 
   it("throws on Slack response_url and Web API failures", async () => {
     const fetchMock = installFetchMock();
-    const adapter = createSlackChannel(
-      "bot-token",
-      "signing-secret",
-      null,
-      null,
-    );
+    const adapter = slackChannel();
 
     const responseUrlActions = adapter.actions(
       createMessage({
@@ -1300,6 +1180,30 @@ describe("zalo channel actions", () => {
     ).toThrow("Invalid Zalo source payload");
   });
 });
+
+function telegramChannel(): ChannelAdapter {
+  return createTelegramChannel(
+    "bot-token",
+    "secret",
+    new Set(["123"]),
+    null,
+    "👀",
+  );
+}
+
+function discordChannel(): ChannelAdapter {
+  return createDiscordChannel("bot-token", TEST_DISCORD_PUBLIC_KEY, null, null);
+}
+
+function slackChannel(reactionEmoji?: string): ChannelAdapter {
+  return createSlackChannel(
+    "bot-token",
+    "signing-secret",
+    null,
+    null,
+    reactionEmoji,
+  );
+}
 
 function createMessage(source: Record<string, unknown>): {
   eventId: string;

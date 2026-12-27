@@ -8,11 +8,15 @@ name: Owner review
 on:
   pull_request:
     types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+  # Required, so it must report in the merge queue too. Skipped there, which passes: a pull
+  # request enters the queue only after this check passed on it.
+  merge_group:
 
 permissions: {}
 
 jobs:
   owner-review:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read

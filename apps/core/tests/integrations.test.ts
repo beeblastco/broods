@@ -249,27 +249,15 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -324,16 +312,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -361,24 +340,10 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return { statusCode: 202, body: "{}" };
-        },
+        handleDirectRequest: capture(handledEvents, 202, "{}"),
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-                stageTicket: STAGE_TICKET,
-              }
-            : null,
+        authResolver: deploymentAuth(STAGE_TICKET),
       },
     );
 
@@ -409,11 +374,7 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return { statusCode: 202, body: "{}" };
-        },
+        handleDirectRequest: capture(handledEvents, 202, "{}"),
       }),
       {
         authResolver: async (headers): Promise<AuthContext | null> =>
@@ -481,11 +442,7 @@ describe("direct API ingress", () => {
   it("scopes a public continue key like a run and refuses continue with events", async () => {
     const handledEvents: DirectInboundEvent[] = [];
     const handlers = createHandlers({
-      handleDirectRequest: async (event) => {
-        handledEvents.push(event);
-
-        return { statusCode: 202, body: "{}" };
-      },
+      handleDirectRequest: capture(handledEvents, 202, "{}"),
     });
 
     const accepted = await routeIncomingEvent(
@@ -538,15 +495,12 @@ describe("direct API ingress", () => {
         { authorization: "Bearer secret" },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
     );
 
@@ -579,16 +533,7 @@ describe("direct API ingress", () => {
       ),
       createHandlers(),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -619,16 +564,7 @@ describe("direct API ingress", () => {
       ),
       createHandlers(),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -1071,16 +1007,7 @@ describe("direct API ingress", () => {
       ),
       createHandlers(),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -1291,15 +1218,12 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
     );
 
@@ -1360,11 +1284,7 @@ describe("direct API ingress", () => {
         { authorization: "Bearer secret" },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return { statusCode: 202, body: "{}" };
-        },
+        handleDirectRequest: capture(handledEvents, 202, "{}"),
       }),
     );
 
@@ -1380,11 +1300,7 @@ describe("direct API ingress", () => {
   it("rejects an idempotency key that is not a string", async () => {
     const handledEvents: DirectInboundEvent[] = [];
     const handlers = createHandlers({
-      handleDirectRequest: async (event) => {
-        handledEvents.push(event);
-
-        return { statusCode: 202, body: "{}" };
-      },
+      handleDirectRequest: capture(handledEvents, 202, "{}"),
     });
     const numeric = await routeIncomingEvent(
       createEvent(
@@ -1443,15 +1359,12 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
     );
 
@@ -1513,15 +1426,12 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
     );
 
@@ -1692,16 +1602,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -1756,16 +1657,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -1978,16 +1870,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
         ingressStatusLoader: async () =>
           ingressStatus(
             scopedDirectEventId(
@@ -2036,16 +1919,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
         ingressStatusLoader: async () =>
           ingressStatus(
             scopedDirectEventId(
@@ -2077,11 +1951,7 @@ describe("direct API ingress", () => {
       stageTicket: { ...STAGE_TICKET, readOnly: true },
     };
     const handlers = createHandlers({
-      handleDirectRequest: async (event) => {
-        handledEvents.push(event);
-
-        return { statusCode: 202, body: "{}" };
-      },
+      handleDirectRequest: capture(handledEvents, 202, "{}"),
       handleStatusRequest: async () => ({ statusCode: 200, body: "{}" }),
     });
     const options: IntegrationRoutingOptions = {
@@ -2755,6 +2625,39 @@ function ingressStatus(
   };
 }
 
+function capture<E>(
+  events: E[],
+  statusCode: number,
+  body: string,
+  contentType?: string,
+): (event: E) => Promise<ResponseShape> {
+  return async (event) => {
+    events.push(event);
+
+    return {
+      statusCode: statusCode,
+      ...(contentType ? { headers: { "Content-Type": contentType } } : {}),
+      body: body,
+    };
+  };
+}
+
+function deploymentAuth(
+  stageTicket?: StageTicketScope,
+): NonNullable<IntegrationRoutingOptions["authResolver"]> {
+  return async (headers) =>
+    headers.authorization === "Bearer bsk_example"
+      ? {
+          kind: "deployment",
+          account: TEST_ACCOUNT,
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: "development",
+          ...(stageTicket ? { stageTicket: stageTicket } : {}),
+        }
+      : null;
+}
+
 function deploymentIngress(
   overrides: Partial<{
     accountId: string;
@@ -2888,11 +2791,7 @@ describe("run token (auth kind agent)", () => {
     const response = await routeIncomingEvent(
       createEvent(USER_TURN, { authorization: "Bearer brt_x" }),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handled.push(event);
-
-          return { statusCode: 200, body: "ok" };
-        },
+        handleDirectRequest: capture(handled, 200, "ok"),
       }),
       { authResolver: agentAuth },
     );
@@ -2909,11 +2808,7 @@ describe("run token (auth kind agent)", () => {
   it("leaves the router naming the key that asked on every run it does start", async () => {
     const handled: DirectInboundEvent[] = [];
     const handlers = createHandlers({
-      handleDirectRequest: async (event) => {
-        handled.push(event);
-
-        return { statusCode: 200, body: "ok" };
-      },
+      handleDirectRequest: capture(handled, 200, "ok"),
     });
     await routeIncomingEvent(
       createEvent(USER_TURN, { authorization: "Bearer secret" }),
@@ -2950,11 +2845,7 @@ describe("run token (auth kind agent)", () => {
     await routeIncomingEvent(
       createEvent(USER_TURN, { authorization: "Bearer token" }),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handled.push(event);
-
-          return { statusCode: 200, body: "ok" };
-        },
+        handleDirectRequest: capture(handled, 200, "ok"),
       }),
       {
         authResolver: async (): Promise<AuthContext> => ({
@@ -2991,11 +2882,7 @@ describe("run token (auth kind agent)", () => {
     await routeIncomingEvent(
       createEvent(USER_TURN, { authorization: "Bearer token" }),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handled.push(event);
-
-          return { statusCode: 200, body: "ok" };
-        },
+        handleDirectRequest: capture(handled, 200, "ok"),
       }),
       {
         authResolver: async (): Promise<AuthContext> => ({
@@ -3023,11 +2910,7 @@ describe("run token (auth kind agent)", () => {
       await routeIncomingEvent(
         createEvent(USER_TURN, { authorization: "Bearer token" }),
         createHandlers({
-          handleDirectRequest: async (event) => {
-            handled.push(event);
-
-            return { statusCode: 200, body: "ok" };
-          },
+          handleDirectRequest: capture(handled, 200, "ok"),
         }),
         { authResolver: async (): Promise<AuthContext> => caller },
       );
@@ -3053,11 +2936,7 @@ describe("run token (auth kind agent)", () => {
           { authorization: "Bearer token" },
         ),
         createHandlers({
-          handleDirectRequest: async (event) => {
-            handled.push(event);
-
-            return { statusCode: 200, body: "ok" };
-          },
+          handleDirectRequest: capture(handled, 200, "ok"),
         }),
         {
           agentLoader: async () => ({
@@ -3162,11 +3041,7 @@ describe("runtime key with a user token", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handled.push(event);
-
-          return { statusCode: 200, body: "ok" };
-        },
+        handleDirectRequest: capture(handled, 200, "ok"),
       }),
       {
         agentLoader: async () => agent,
@@ -3492,11 +3367,7 @@ describe("scoped key (auth kind role)", () => {
           { addDefaultAgentId: false },
         ),
         createHandlers({
-          handleDirectRequest: async (event) => {
-            handled.push(event);
-
-            return { statusCode: 200, body: "ok" };
-          },
+          handleDirectRequest: capture(handled, 200, "ok"),
         }),
         { authResolver: asKey() },
       );
