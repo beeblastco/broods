@@ -277,8 +277,8 @@ Core uses the pair for a closed sandbox that mounts a workspace. A closed one wi
 Without the pair, this read-only command, run in `packages/convex`, counts by account the sandboxes that exist now and are concerned. Sandbox configs are stored encrypted, so one that has no sandbox at this moment does not show. First define `rows` as in [Cutover import](storage.md#cutover-import). The count is whole only when it ends with `end of list`:
 
 ```bash
-rows sandboxInstances && jq -r 'select(.provider == "lambda" and (.egress // "deny-all") != "allow-all" and
-  .workspaceName != null) | .accountId' sandboxInstances.all > concerned && sort concerned | uniq -c &&
+rows sandboxInstances && jq -rs 'map(select(.provider == "lambda" and (.egress // "deny-all") != "allow-all" and
+  .workspaceName != null) | .accountId) | group_by(.)[] | "\(length) \(.[0])"' sandboxInstances.all &&
   echo "end of list"
 ```
 
