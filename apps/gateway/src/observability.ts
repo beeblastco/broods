@@ -132,6 +132,8 @@ const OBS_DRAIN_MAX_WAIT_MS = 5_000;
 // for a slow client, because dropping one makes the client load everything again.
 const OBS_LIST_MAX_WAIT_MS = 2 * 60 * 1000;
 const OBS_REPLAY_HOLD_MS = 2_000;
+// The rows sent ahead go out again with the replay, and everything else waits for them.
+const OBS_AHEAD_MAX_BYTES = 1024 * 1024;
 // nats.js queues a whole replay, so a slow logs reader waits only while its queue is small: the
 // gateway pod has 512 MiB for every socket.
 const OBS_MAX_QUEUED_LOGS = 10_000;
@@ -1249,6 +1251,7 @@ async function* countReplay(
   try {
     for await (const message of runningTasksFirst(messages, list, pending)) {
       yield message;
+      if (left === 0) continue;
       stall.refresh();
       if (!message.info) continue;
       left = message.info.pending > 0 ? left - 1 : 0;
@@ -1261,9 +1264,9 @@ async function* countReplay(
   }
 }
 
-// Holds the replay back until it is read, and sends its tasks still in progress ahead of it: a
-// proxy buffers megabytes, and what goes in first comes out first. They carry no cursor and no
-// info, because the replay sends them again.
+// Holds the replay back until it is read, and sends its tasks still in progress ahead of it, the
+// newest first: a proxy buffers megabytes, and what goes in first comes out first. They carry no
+// cursor and no info, because the replay sends them again.
 async function* runningTasksFirst(
   messages: ConsumerMessages,
   list: TraceList,
@@ -1293,10 +1296,17 @@ async function* runningTasksFirst(
   }
   // Awaited only after the held rows: a feed that fails before then would end the process.
   next.catch((): void => {});
-  yield* running.values();
+  let ahead = 0;
+  for (const row of [...running.values()].reverse()) {
+    if (ahead >= OBS_AHEAD_MAX_BYTES) break;
+    ahead += row.data.length;
+    yield row;
+  }
   running.clear();
   list.announced.resolve();
-  yield* held.splice(0);
+  // Popped, so that a slow client does not keep the rows it already has in memory.
+  held.reverse();
+  while (held.length > 0) yield held.pop()!;
   for (let read = await next; !read.done; read = await source.next())
     yield read.value;
 }

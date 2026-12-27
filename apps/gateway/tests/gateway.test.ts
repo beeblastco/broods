@@ -3035,7 +3035,7 @@ test.each([
       status: "running" as const,
     })),
     drainMs: { a: 50_000, b: 50_000, c: 50_000, closer: 0 },
-    outcome: ["a", "b", "c", "a", "b", "c", "closer"],
+    outcome: ["c", "b", "a", "a", "b", "c", "closer"],
   },
   {
     name: "ends the socket when the client stops taking replay rows",
@@ -3071,7 +3071,10 @@ test.each([
     const stalls = new Map<unknown, number>(Object.entries(drainMs ?? {}));
     const client = tracesClient({
       took: (what): void => {
-        client.fullUntil = Date.now() + (stalls.get(what) ?? 0);
+        client.fullUntil = Math.max(
+          client.fullUntil,
+          Date.now() + (stalls.get(what) ?? 0),
+        );
         if (what === "closer") later?.forEach((row) => live.publish(row));
       },
     });
@@ -3245,6 +3248,25 @@ test("while Tempo hangs, a task still running goes first, without a cursor, then
       .filter((message) => message.type === "span")
       .map((message) => message.seq !== undefined),
   ).toEqual([false, true, true, true, true, true]);
+});
+
+test("the newest running tasks go first, up to about 1 MB", async () => {
+  const tasks = Array.from({ length: 30 }, (_, index) => ({
+    traceId: `r${index}`,
+    kind: "task" as const,
+    spanId: `r${index}`,
+    status: "running" as const,
+    name: "x".repeat(64_000),
+  }));
+  const client = tracesClient({});
+  await client.subscribe(liveTraceStream(tasks).nats);
+  await waitForCondition(() => client.seen.includes("closer"));
+
+  const ids = tasks.map(({ traceId }) => traceId);
+  expect(client.seen.filter((what) => ids.includes(String(what)))).toEqual([
+    ...ids.toReversed().slice(0, 17),
+    ...ids,
+  ]);
 });
 
 test("the history waits for the running tasks of a replay that is slower than Tempo", async () => {
@@ -5894,6 +5916,7 @@ test.each([
       return await tempo(input);
     }) as typeof fetch;
     let seen = 0;
+    let failures = 0;
     let outcome: unknown;
     const read = async (): Promise<string> => {
       for await (const chunk of fetchTempoBackfill(
@@ -5904,6 +5927,7 @@ test.each([
         { from: 0, to: 60_000 },
       )) {
         seen += chunk.rows.length;
+        failures += chunk.failures;
         await pass(readMs);
       }
 
@@ -5921,6 +5945,7 @@ test.each([
 
       expect(outcome).toBe(ends ? "TimeoutError" : "complete");
       expect(seen).toBe(rows);
+      expect(failures).toBe(lost ? 1 : 0);
     } finally {
       globalThis.fetch = originalFetch;
     }
