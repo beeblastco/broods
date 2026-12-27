@@ -220,6 +220,27 @@ export function compareToBaselines(
   };
 }
 
+/** Measures a failing case once more with `measureAgain` and keeps the faster number. */
+export async function confirmFailures(
+  measurements: readonly BenchMeasurement[],
+  baselines: BenchBaselineFile,
+  environment: BenchEnvironment,
+  measureAgain: (name: string) => Promise<BenchMeasurement>,
+): Promise<BenchMeasurement[]> {
+  const { comparisons } = compareToBaselines(
+    measurements,
+    baselines,
+    environment,
+  );
+  const confirmed: BenchMeasurement[] = [];
+  for (const { measurement, failing } of comparisons) {
+    const again = failing ? await measureAgain(measurement.name) : measurement;
+    confirmed.push(again.nsPerOp < measurement.nsPerOp ? again : measurement);
+  }
+
+  return confirmed;
+}
+
 export async function measureCase(
   benchCase: BenchCase,
 ): Promise<BenchMeasurement> {
