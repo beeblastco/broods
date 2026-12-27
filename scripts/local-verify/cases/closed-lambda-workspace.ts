@@ -113,6 +113,7 @@ async function withOwnBucket(
       JSON.stringify({ reached: reached, keys: keys }),
     );
   } finally {
+    await account.deleteSandbox(sandbox.sandboxId);
     await account.deleteWorkspace(workspaceId, { purge: true });
     await account.deleteEnvVar("CLOSED_KEY_ID").catch((): boolean => false);
     await account.deleteEnvVar("CLOSED_SECRET").catch((): boolean => false);
@@ -145,6 +146,7 @@ async function withoutWorkspace(
       reached.output.trim() === "",
     JSON.stringify({ run: run, vms: [...host.vms], reached: reached }),
   );
+  await context.account.deleteSandbox(sandbox.sandboxId);
 }
 
 async function bash(
