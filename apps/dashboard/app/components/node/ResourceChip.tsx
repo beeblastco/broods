@@ -51,9 +51,9 @@ export function ResourceChip({
     <div
       data-slot="resource-chip"
       data-expanded={expanded}
-      // w-44 h-11 = FRAME_CHIP_WIDTH × FRAME_CHIP_HEIGHT; open, h-24 = FRAME_MEMBER_CARD_HEIGHT.
+      // w-56 h-11 = FRAME_CHIP_WIDTH × FRAME_CHIP_HEIGHT; open, h-24 = FRAME_MEMBER_CARD_HEIGHT.
       className={cn(
-        "relative flex w-44 cursor-pointer flex-col rounded-md border border-border bg-card transition-colors hover:border-foreground/25",
+        "relative flex w-56 cursor-pointer flex-col rounded-md border border-border bg-card transition-colors hover:border-foreground/25",
         expanded ? "h-24 px-3 py-2.5" : "h-11 justify-center gap-0.5 px-1.5",
         renaming && "nodrag nopan",
       )}

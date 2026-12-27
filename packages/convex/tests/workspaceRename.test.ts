@@ -1,184 +1,312 @@
-import {
-  CopyObjectCommand,
-  DeleteObjectCommand,
-  HeadObjectCommand,
-  ListObjectsV2Command,
-  PutObjectCommand,
-} from "@aws-sdk/client-s3";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
+import { copyS3Object, readS3Bytes, type S3ObjectInfo } from "../model/s3";
 import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 
-const fake = vi.hoisted(() => ({
-  objects: new Map<string, string>(),
-  calls: [] as string[],
-  inFlight: 0,
-  peakInFlight: 0,
-  refused: "",
+const objects = vi.hoisted(() => new Map<string, string>());
+const clock = vi.hoisted(() => ({ lastModified: "" }));
+let writesLeft = Infinity;
+// How S3 ends the ETag of a multipart upload, as every file a sandbox writes is; a copy has none.
+const MULTIPART = "-1";
+const HUGE = "huge";
+const OVER_COPY_LIMIT = "over";
+const SIZES = vi.hoisted((): Record<string, number> => ({
+  huge: 2 ** 30,
+  over: 5 * 2 ** 30 + 1,
 }));
 
-vi.mock("../model/aws", () => ({
-  assumeScopedS3Credentials: vi.fn(),
-  s3Client: vi.fn(async () => ({
-    send: async (command: object): Promise<object> => {
-      // S3 reads a copy's source when the request arrives, and writes the result later.
-      const source = copySource(command);
-      fake.inFlight += 1;
-      fake.peakInFlight = Math.max(fake.peakInFlight, fake.inFlight);
-      await new Promise((resolve) => setTimeout(resolve, 1));
-      fake.inFlight -= 1;
+const info = vi.hoisted(() => (key: string): S3ObjectInfo => {
+  const etag = objects.get(key) ?? "";
 
-      return answer(command, source);
+  return {
+    key: key,
+    etag: etag,
+    lastModified: clock.lastModified,
+    size: SIZES[etag.slice(0, 4)] ?? etag.replace("-1", "").length,
+  };
+});
+
+vi.mock("../model/s3", async (importOriginal) => ({
+  forEachS3: (await importOriginal<typeof import("../model/s3")>()).forEachS3,
+  copyS3Object: vi.fn(
+    async (_from: string, source: string, _to: string, key: string) => {
+      spendWrite();
+      objects.set(key, (objects.get(source) ?? "missing").replace("-1", ""));
     },
-  })),
+  ),
+  deleteS3Object: vi.fn(async (_bucket: string, key: string) => {
+    spendWrite();
+    objects.delete(key);
+  }),
+  ensureS3DirectoryMarkers: vi.fn(),
+  listS3Prefix: vi.fn(async (_bucket: string, prefix: string) =>
+    [...objects.keys()]
+      .filter((key) => key.startsWith(prefix))
+      .sort()
+      .map(info),
+  ),
+  findS3Object: vi.fn(async (_bucket: string, key: string) =>
+    objects.has(key) ? info(key) : null,
+  ),
+  readS3Bytes: vi.fn(async (_bucket: string, key: string) =>
+    new TextEncoder().encode(objects.get(key)?.replace("-1", "")),
+  ),
 }));
 
-// Small enough that the 41 sources take two pages.
-const PAGE = 30;
 const REF = { accountId: "account_a", workspaceId: "workspace_a" };
 const ROOT = `${await workspaceNamespace(REF.accountId, REF.workspaceId)}/`;
 
 beforeEach(() => {
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
-  fake.objects.clear();
-  fake.calls.length = 0;
-  fake.peakInFlight = 0;
-  fake.refused = "";
+  objects.clear();
+  clock.lastModified = "before";
+  vi.mocked(readS3Bytes).mockClear();
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
+test.each<{
+  name: string;
+  files: Record<string, string>;
+  move: [string, string];
+  message: string;
+}>([
+  {
+    name: "a file onto a file",
+    files: { "x.txt": "new", "y.txt": "old" },
+    move: ["x.txt", "y.txt"],
+    message: "y.txt already exists",
+  },
+  {
+    name: "a file onto a folder",
+    files: { x: "file", "b/y.txt": "old" },
+    move: ["x", "b"],
+    message: "b already exists",
+  },
+  {
+    name: "a folder onto a file",
+    files: { "a/x.txt": "new", b: "old" },
+    move: ["a", "b"],
+    message: "b already exists",
+  },
+  {
+    name: "a folder into one that holds the same file",
+    files: { "a/x.txt": "new", "b/x.txt": "old", "b/z.txt": "other" },
+    move: ["a", "b"],
+    message: "b/x.txt already exists",
+  },
+  {
+    name: "a folder into one where its file is a folder",
+    files: { "a/x": "file", "b/x/y.txt": "old" },
+    move: ["a", "b"],
+    message: "b/x already exists",
+  },
+  {
+    name: "a folder into one where its folder is a file",
+    files: { "a/x/": "", "a/x/y.txt": "new", "b/x": "old" },
+    move: ["a", "b"],
+    message: "b/x already exists",
+  },
+  {
+    name: "a folder up while it holds a folder of its own name",
+    files: { "a/b/x.txt": "outer", "a/b/b/y.txt": "inner" },
+    move: ["a/b", "a"],
+    message: "Rename a/b/b first",
+  },
+  {
+    name: "a file into a folder whose name is a file",
+    files: { "x.txt": "new", notes: "old" },
+    move: ["x.txt", "notes/x.txt"],
+    message: "notes already exists",
+  },
+  {
+    name: "a folder two levels below a file",
+    files: { "a/x.txt": "new", b: "old" },
+    move: ["a", "b/c/d"],
+    message: "b already exists",
+  },
+  {
+    name: "the only file of a folder onto its name, while the folder's marker is there",
+    files: { "a/": "", "a/b": "file" },
+    move: ["a/b", "a"],
+    message: "a already exists",
+  },
+  {
+    name: "a file onto another of the same length",
+    files: { x: "one", y: "two" },
+    move: ["x", "y"],
+    message: "y already exists",
+  },
+  {
+    name: "a file whose name ends in a slash onto another",
+    files: { "a/": "one", "a/x.txt": "x", "b/": "two" },
+    move: ["a", "b"],
+    message: "b/ already exists",
+  },
+])("moving $name is refused and changes nothing", async (row) => {
+  fill(row.files);
+
+  await expect(
+    renameWorkspacePath(REF, row.move[0], row.move[1]),
+  ).rejects.toMatchObject({
+    data: { code: "conflict", message: expect.stringContaining(row.message) },
+  });
+
+  expect(files()).toEqual(row.files);
 });
 
-test("a folder rename writes each marker once and deletes after the last copy", async () => {
-  fillSource();
+test("a folder with a file over the copy limit is refused before anything moves", async () => {
+  const before = { "a/x.txt": "x", "a/y.bin": OVER_COPY_LIMIT };
+  fill(before);
 
-  expect(await renameWorkspacePath(REF, "src", "lib")).toBe(41);
-
-  const markers = fake.calls.filter((call) => call.startsWith("put"));
-  expect(markers.sort()).toEqual([
-    `put ${ROOT}`,
-    `put ${ROOT}lib/`,
-    `put ${ROOT}lib/d0/`,
-    `put ${ROOT}lib/d1/`,
-  ]);
-  expect(
-    fake.calls.findLastIndex((call) => call.startsWith("copy")),
-  ).toBeLessThan(fake.calls.findIndex((call) => call.startsWith("delete")));
-  expect(fake.peakInFlight).toBe(16);
-  expect(fake.objects.get(`${ROOT}lib/d1/f39`)).toBe("39");
-  expect(sources()).toBe(0);
-});
-
-test("a refused copy deletes no source and leaves no call running", async () => {
-  fillSource();
-  fake.refused = `copy ${ROOT}lib/d0/f4`;
-
-  await expect(renameWorkspacePath(REF, "src", "lib")).rejects.toThrow(
-    "AccessDenied",
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
+    "a/y.bin is over 5 GiB",
   );
 
-  expect(fake.inFlight).toBe(0);
-  expect(sources()).toBe(41);
-  const started = fake.calls.length;
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(fake.calls.length).toBe(started);
-  expect(started).toBeLessThan(41);
+  expect(files()).toEqual(before);
 });
 
-test("a refused delete fails the rename but still deletes the other sources", async () => {
-  fillSource();
-  fake.refused = `delete ${ROOT}src/d0/f0`;
+test("a folder is refused before anything moves when a new path is too long to store", async () => {
+  // Two bytes each in UTF-8, so the character count alone looks short enough.
+  const name = "é".repeat((1024 - ROOT.length - "a/".length) / 2);
+  const before = { "a/1.txt": "x", [`a/${name}`]: "y" };
+  fill(before);
 
-  await expect(renameWorkspacePath(REF, "src", "lib")).rejects.toThrow(
-    "AccessDenied",
+  await expect(renameWorkspacePath(REF, "a", "long")).rejects.toThrow(
+    `a/${name} would get a path over 1024 bytes`,
   );
 
-  expect(sources()).toBe(1);
+  expect(files()).toEqual(before);
 });
 
-// Known loss: the inner files overwrite the outer ones before those are read.
-test("a folder moved up into its parent ends the same on every run", async () => {
-  for (let index = 0; index < 10; index += 1) {
-    fake.objects.set(`${ROOT}a/b/b/f${index}`, `inner ${index}`);
-    fake.objects.set(`${ROOT}a/b/f${index}`, `outer ${index}`);
+test("a file moves within a folder that shares its name with a file", async () => {
+  fill({ a: "file", "a/x.txt": "x" });
+
+  await renameWorkspacePath(REF, "a/x.txt", "a/y.txt");
+
+  expect(files()).toEqual({ a: "file", "a/y.txt": "x" });
+});
+
+test("a file too large to read twice is refused when its ETag differs", async () => {
+  fill({ x: `${HUGE}${MULTIPART}`, y: HUGE });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "y already exists",
+  );
+
+  expect(readS3Bytes).not.toHaveBeenCalled();
+});
+
+test.each([
+  { name: "to a new name", from: "a", to: "b", etag: "" },
+  { name: "up onto its parent", from: "c/a", to: "c", etag: "" },
+  { name: "of sandbox files", from: "a", to: "b", etag: MULTIPART },
+])("a folder move $name cut off halfway can be run again", async (row) => {
+  const names = ["x.txt", "y/z.txt", "z.txt"];
+  for (let cut = 0; cut < names.length * 2; cut += 1) {
+    objects.clear();
+    fill(
+      Object.fromEntries(
+        names.map((name) => [`${row.from}/${name}`, `${name}${row.etag}`]),
+      ),
+    );
+    writesLeft = cut;
+
+    await expect(renameWorkspacePath(REF, row.from, row.to)).rejects.toThrow(
+      "cut off",
+    );
+    writesLeft = Infinity;
+    await renameWorkspacePath(REF, row.from, row.to);
+
+    expect(files()).toEqual(
+      Object.fromEntries(names.map((name) => [`${row.to}/${name}`, name])),
+    );
   }
+});
+
+test.each([
+  { file: "y.txt", edited: "a/y.txt" },
+  { file: "y.txt", edited: "b/y.txt" },
+  { file: "z/", edited: "a/z/" },
+])(
+  "an equal $file is kept when $edited is edited during the move",
+  async ({ file, edited }) => {
+    const body = file.endsWith("/") ? "" : "y";
+    // 16 files move at a time, so the one after them is looked up after the edit.
+    for (let index = 0; index < 16; index += 1)
+      fill({ [`a/x${index}.txt`]: "x" });
+    fill({ [`a/${file}`]: body, [`b/${file}`]: body });
+    vi.mocked(copyS3Object).mockImplementationOnce(async () => {
+      fill({ [edited]: "edited" });
+    });
+
+    await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
+      `a/${file} or its copy changed during the move`,
+    );
+
+    expect(files()).toMatchObject({ [`a/${file}`]: expect.any(String) });
+    expect(files()[edited]).toBe("edited");
+  },
+);
+
+test("an upload that rewrites a folder marker during the move does not stop it", async () => {
+  fill({ "a/x.txt": "x", "a/z/": "", "b/z/": "" });
+  vi.mocked(copyS3Object).mockImplementationOnce(async () => {
+    fill({ "b/x.txt": "x", "b/z/new.txt": "new" });
+    clock.lastModified = "after";
+  });
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(files()).toEqual({ "b/x.txt": "x", "b/z/": "", "b/z/new.txt": "new" });
+});
+
+test("a file already copied is only deleted, and not read when its ETag says so", async () => {
+  fill({ x: "same", y: "same" });
+
+  await renameWorkspacePath(REF, "x", "y");
+
+  expect(files()).toEqual({ y: "same" });
+  expect(readS3Bytes).not.toHaveBeenCalled();
+});
+
+test("a file can take the name of the folder it leaves empty", async () => {
+  fill({ "a/b": "file" });
 
   await renameWorkspacePath(REF, "a/b", "a");
 
-  const files = [...fake.objects].filter(([key]) => !key.endsWith("/"));
-  expect(Object.fromEntries(files)).toEqual(
-    Object.fromEntries(
-      Array.from({ length: 10 }, (_, index) => [
-        `${ROOT}a/f${index}`,
-        `inner ${index}`,
-      ]),
-    ),
-  );
+  expect(files()).toEqual({ a: "file" });
 });
 
-// 40 files in two folders, the first of which has its own marker.
-function fillSource(): void {
-  fake.objects.set(`${ROOT}src/d0/`, "");
-  for (let index = 0; index < 40; index += 1) {
-    fake.objects.set(`${ROOT}src/d${index % 2}/f${index}`, String(index));
-  }
+test("a folder joins one that holds other files", async () => {
+  fill({
+    "a/": "",
+    "a/x.txt": "x",
+    "b/": "own marker",
+    "b/y.txt": "y",
+    "b-2/x.txt": "z",
+  });
+
+  expect(await renameWorkspacePath(REF, "a", "b")).toBe(2);
+
+  expect(files()).toEqual({
+    "b/": "own marker",
+    "b/x.txt": "x",
+    "b/y.txt": "y",
+    "b-2/x.txt": "z",
+  });
+});
+
+function files(): Record<string, string> {
+  return Object.fromEntries(
+    [...objects].map(([key, body]) => [key.slice(ROOT.length), body]),
+  );
 }
 
-function answer(command: object, source?: string): object {
-  if (command instanceof ListObjectsV2Command) {
-    const prefix = command.input.Prefix ?? "";
-    const after = command.input.ContinuationToken ?? "";
-    const keys = [...fake.objects.keys()]
-      .filter((key) => key.startsWith(prefix) && key > after)
-      .sort();
-    const page = keys.slice(0, PAGE);
-
-    return {
-      Contents: page.map((key) => ({ Key: key })),
-      ...(keys.length > PAGE ? { NextContinuationToken: page.at(-1) } : {}),
-    };
-  }
-  if (command instanceof HeadObjectCommand) {
-    if (fake.objects.has(command.input.Key ?? "")) return { ContentLength: 1 };
-    throw Object.assign(new Error("missing"), { name: "NotFound" });
-  }
-  if (command instanceof PutObjectCommand) {
-    fake.calls.push(`put ${command.input.Key}`);
-    fake.objects.set(command.input.Key ?? "", "");
-
-    return {};
-  }
-  if (command instanceof CopyObjectCommand) {
-    const { Key: key = "" } = command.input;
-    fake.calls.push(`copy ${key}`);
-    refuse(`copy ${key}`);
-    fake.objects.set(key, source ?? "missing");
-
-    return {};
-  }
-  if (!(command instanceof DeleteObjectCommand)) {
-    throw new Error(`unexpected ${command.constructor.name}`);
-  }
-  fake.calls.push(`delete ${command.input.Key}`);
-  refuse(`delete ${command.input.Key}`);
-  fake.objects.delete(command.input.Key ?? "");
-
-  return {};
+function spendWrite(): void {
+  if (writesLeft === 0) throw new Error("cut off");
+  writesLeft -= 1;
 }
 
-function copySource(command: object): string | undefined {
-  if (!(command instanceof CopyObjectCommand)) return undefined;
-  const { CopySource: source = "" } = command.input;
-
-  return fake.objects.get(source.slice(source.indexOf("/") + 1));
-}
-
-function refuse(call: string): void {
-  if (call === fake.refused) throw new Error("AccessDenied");
-}
-
-function sources(): number {
-  return [...fake.objects.keys()].filter((key) => key.startsWith(`${ROOT}src/`))
-    .length;
+function fill(entries: Record<string, string>): void {
+  for (const [path, body] of Object.entries(entries))
+    objects.set(`${ROOT}${path}`, body);
 }

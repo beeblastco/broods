@@ -644,7 +644,8 @@ private def thirdTwins : List Twin := [
   Twin.traced (media "assertWithinLimit") (fun c => do
     let limit ← Prog.effect "limitForMediaType" [if (a c 1) == .null then Twin.undefinedJson else a c 1]
     if nat (a c 0) > nat limit then
-      return ← Prog.throwError "Error" s!"file is larger than {(nat limit + 524288) / 1048576} MB"
+      let shown ← Prog.effect "formatBytes" [limit]
+      return ← Prog.throwError "Error" s!"file is larger than {text shown}"
     return Twin.undefinedJson),
   Twin.traced (media "audioTranscript") (fun c => do
     if !live (a c 2) || !(text (a c 1)).startsWith "audio/" then return Twin.undefinedJson
@@ -660,10 +661,11 @@ private def thirdTwins : List Twin := [
   pureTwin (core "discord-channel" "gatewayAck") (fun _ => Json.mkObj [
     ("kind", .str "response"), ("response", Json.mkObj [("statusCode", toJson (200 : Nat)),
       ("headers", Json.mkObj [("Content-Type", .str "application/json")]), ("body", .str "{\"ok\":true}")])]),
-  pureTwin (core "discord-channel" "unsupportedInteractionResponse") (fun _ => Json.mkObj [
+  pureTwin (core "discord-channel" "ephemeralReply") (fun c => Json.mkObj [
     ("kind", .str "response"), ("response", Json.mkObj [("statusCode", toJson (200 : Nat)),
       ("headers", Json.mkObj [("Content-Type", .str "application/json")]),
-      ("body", .str "{\"type\":4,\"data\":{\"content\":\"Unsupported interaction.\",\"flags\":64}}")])])
+      ("body", .str ("{\"type\":4,\"data\":{\"content\":" ++ (a c 0).compress ++
+        ",\"flags\":64}}"))])])
 ]
 
 
@@ -1245,11 +1247,6 @@ private def eventCallback (c : Json) : Prog Json := do
   if get parsed "kind" == .str "ignore" then return parsed
   let payload := get parsed "payload"
   let ignore := fun (reason : String) => Json.mkObj [("kind", .str "ignore"), ("reason", .str reason)]
-  if get payload "type" == .str "url_verification" && string (get payload "challenge") then
-    return Json.mkObj [("kind", .str "response"), ("reason", .str "url_verification"),
-      ("response", Json.mkObj [("statusCode", toJson (200 : Nat)),
-        ("headers", Json.mkObj [("Content-Type", .str "application/json")]),
-        ("body", .str (Json.mkObj [("challenge", get payload "challenge")]).compress)])]
   let event := get payload "event"
   if get payload "type" != .str "event_callback" then return ignore "invalid_event_callback"
   let isMessage ← Prog.effect "isSlackMessageEvent" [event]

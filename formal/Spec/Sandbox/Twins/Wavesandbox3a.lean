@@ -1,8 +1,6 @@
 import Spec.Twin
 
 /-!
-Twins for the functions listed in `.lake/worklist/assign3/sandbox3a.tsv`.
-
 The recorder cannot see `#private` fields, so a method whose effects carry `#config`, `#env`, `#shared`
 or `#reservationKey` has no twin here.
 -/
@@ -514,11 +512,12 @@ private def ensureS3DirectoryMarkers (call : Json) : Prog Json := do
   let mut prefix_ := ""
   for part in parts.dropLast do
     prefix_ := if prefix_.isEmpty then part else s!"{prefix_}/{part}"
-    let metadata ← Prog.effect "posixMetadata" [toJson "directory"]
-    let _ ← Prog.effect "putS3Object"
-      [Twin.callArg call 0, toJson s!"{prefix_}/", toJson "",
-       Json.mkObj
-         [("contentType", toJson "application/x-directory"), ("metadata", metadata)]]
+    if s!"{prefix_}/".startsWith (str (Twin.callArg call 2)) then
+      let metadata ← Prog.effect "posixMetadata" [toJson "directory"]
+      let _ ← Prog.effect "putS3Object"
+        [Twin.callArg call 0, toJson s!"{prefix_}/", toJson "",
+         obj [("contentType", toJson "application/x-directory"), ("metadata", metadata),
+           ("access", Twin.callArg call 3)]]
   return undef
 
 /-- `headS3Object`. -/
@@ -747,12 +746,11 @@ private def workdirDriver : String := sandboxDir ++ "workdir-harness-driver.ts#W
 private def microvmDriver : String := sandboxDir ++ "microvm-harness-driver.ts#MicrovmHarnessSession."
 private def s3 : String := core ++ "shared/s3.ts#"
 private def machineSocket : String := core ++ "shared/machine-socket.ts#"
-private def utils : String := sandboxDir ++ "utils.ts#"
 private def instances : String := core ++ "shared/convex/sandbox-instances.ts#"
 private def snapshots : String := core ++ "shared/convex/sandbox-snapshots.ts#"
 private def store : String := sandboxDir ++ "instance-store.ts#"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (core ++ "harness/tools/edit.tool.ts#editOnShell") editOnShell,
    Twin.traced (core ++ "shared/sandbox-snapshot-builds.ts#refreshBuildingSnapshots")

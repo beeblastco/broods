@@ -26,9 +26,10 @@ const HANDLE_OFFSET = 6;
 
 const PATH_STEP = 4;
 
-// Mirror NODE_WIDTH/HEIGHT, FRAME_CHIP_HEIGHT and FRAME_HEADER_HEIGHT/GAP/PADDING.
-const CARD_SIZE = { height: 96, width: 176 };
+// Mirror NODE_WIDTH/HEIGHT and the FRAME_* sizes of canvasFrames.ts.
+const CARD_SIZE = { height: 120, width: 224 };
 const CHIP_HEIGHT = 44;
+const OPEN_CHIP_HEIGHT = 96;
 const FRAME_HEADER = 28;
 const FRAME_GAP = 8;
 const FRAME_PADDING = 8;
@@ -82,13 +83,19 @@ test("groups of one are cards, chips sit inside frames, a collapsed frame is one
   }
 });
 
-test("a card names failed runs above its status, and says nothing when every run worked", async ({
+test("a card names failed runs beside its status, and says nothing when every run worked", async ({
   page,
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
   const card = fixture.locator('[data-id="support"] [data-slot="card"]');
-  await expect(card).toContainText("3 of 41 runs failed");
+  await expect(card).toContainText("3 of 41 failed");
+  await expect(card.locator('[data-slot="card-header"]')).toContainText(
+    "Last run",
+  );
+  await expect(fixture.locator('[data-id="coder"]')).not.toContainText(
+    "Last run",
+  );
   await expect(fixture.locator('[data-id="reviewer"]')).toContainText(
     "Healthy",
   );
@@ -97,17 +104,19 @@ test("a card names failed runs above its status, and says nothing when every run
   ).toHaveCount(0);
   await card.scrollIntoViewIfNeeded();
   await expect.poll(() => flowScale(fixture)).toBeLessThan(0.7);
-  const [frame, header, runs, status, badge] = await Promise.all([
-    boxOf(card),
+  const [header, runs, status, label, badge] = await Promise.all([
     boxOf(card.locator('[data-slot="card-header"]')),
     boxOf(card.locator('[data-slot="card-failed-runs"]')),
     boxOf(card.locator('[data-slot="card-status"]')),
+    boxOf(card.locator('[data-slot="card-status"]').getByText("Healthy")),
     boxOf(card.locator('[title^="Public access"]')),
   ]);
 
-  expect(header.y + header.height).toBeLessThan(runs.y);
-  expect(runs.y + runs.height).toBeLessThanOrEqual(status.y + 0.1);
-  expect(badge.y + badge.height).toBeLessThan(frame.y + frame.height);
+  expect(header.y + header.height).toBeLessThanOrEqual(status.y + 0.1);
+  expect(runs.y).toBeGreaterThanOrEqual(status.y);
+  expect(runs.y + runs.height).toBeLessThanOrEqual(status.y + status.height);
+  expect(label.x + label.width).toBeLessThan(runs.x);
+  expect(badge.y + badge.height).toBeLessThanOrEqual(header.y + header.height);
 });
 
 test("card text keeps one size however many rows the card has and however far it is zoomed", async ({
@@ -119,17 +128,17 @@ test("card text keeps one size however many rows the card has and however far it
     fixture.locator('[data-id="support"] [title^="Deployed "]'),
   ).toBeVisible();
   const opened = await flowScale(fixture);
-  expect(await cardTitleSizes(fixture)).toEqual([12]);
+  expect(await cardTitleSizes(fixture)).toEqual([14]);
 
   await fixture.locator(".react-flow__pane").hover();
   await page.keyboard.down("Control");
   await page.mouse.wheel(0, -400);
   await page.keyboard.up("Control");
   await expect.poll(() => flowScale(fixture)).toBeGreaterThan(opened * 1.2);
-  expect(await cardTitleSizes(fixture)).toEqual([12]);
+  expect(await cardTitleSizes(fixture)).toEqual([14]);
 });
 
-test("the deploy age shows whole beside a short status and gives way to a long one", async ({
+test("the deploy age shows whole beside a status and gives way to failed runs", async ({
   page,
 }) => {
   await openGallery(page);
@@ -144,16 +153,19 @@ test("the deploy age shows whole beside a short status and gives way to a long o
     return age.width > 0 && age.y + age.height <= status.y + status.height;
   };
 
-  await expect(fixture.locator('[data-id="support"]')).toContainText("Healthy");
-  expect(await shown("support")).toBe(true);
+  await expect(fixture.locator('[data-id="reviewer"]')).toContainText(
+    "Healthy",
+  );
+  expect(await shown("reviewer")).toBe(true);
+  expect(await shown("support")).toBe(false);
   await expect(fixture.locator('[data-id="coder"]')).toContainText(
     "Config missing",
   );
-  expect(await shown("coder")).toBe(false);
+  expect(await shown("coder")).toBe(true);
 
   await page.keyboard.press("Tab");
-  await fixture.locator('[data-id="coder"] [title^="Deployed "]').focus();
-  expect(await shown("coder")).toBe(true);
+  await fixture.locator('[data-id="support"] [title^="Deployed "]').focus();
+  expect(await shown("support")).toBe(true);
 });
 
 test("every card is one size, every group row another, whatever the card says", async ({
@@ -197,7 +209,7 @@ test("every card is one size, every group row another, whatever the card says", 
     .toEqual([CARD_SIZE.width, CARD_SIZE.height]);
 });
 
-test("clicking a chip opens it into a card and pushes the chips under it down", async ({
+test("clicking a chip opens it and pushes the chips under it down", async ({
   page,
 }) => {
   await openGallery(page);
@@ -212,7 +224,7 @@ test("clicking a chip opens it into a card and pushes the chips under it down", 
   );
   const notes = chipOf("notes");
   const repos = chipOf("repos");
-  const grown = CARD_SIZE.height - CHIP_HEIGHT;
+  const grown = OPEN_CHIP_HEIGHT - CHIP_HEIGHT;
   const secondSlot = async (): Promise<number[]> => {
     const [box, slot] = [await boxOf(frame), await boxOf(repos)];
 
@@ -233,7 +245,7 @@ test("clicking a chip opens it into a card and pushes the chips under it down", 
   await expect(notes).toHaveAttribute("data-expanded", "true");
   await expect
     .poll(secondSlot)
-    .toEqual([CARD_SIZE.height, before[1] + grown, before[2] + grown]);
+    .toEqual([OPEN_CHIP_HEIGHT, before[1] + grown, before[2] + grown]);
 
   await repos.click();
   await expect(notes).toHaveAttribute("data-expanded", "false");

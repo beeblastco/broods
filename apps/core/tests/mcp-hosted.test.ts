@@ -149,14 +149,7 @@ describe("hosted MCP invoke", () => {
     process.env.TOOL_BUNDLES_BUCKET_NAME = "bundles";
     process.env.TOOL_RUNNER_FUNCTION_NAME = "mcp-runner";
     process.env.MCP_TENANT_ISOLATION = "true";
-    const frames = new TextEncoder().encode(
-      `${JSON.stringify({ t: "final", id: "1", result: ok("{}") })}\n{"t":"end"}\n`,
-    );
-    const send = spyOn(LambdaClient.prototype, "send").mockImplementation(
-      async (): Promise<{
-        EventStream: InvokeWithResponseStreamResponseEvent[];
-      }> => ({ EventStream: [{ PayloadChunk: { Payload: frames } }] }),
-    );
+    const send = mockLambda("{}");
 
     try {
       const response = await hostedMcpFetch({
@@ -210,15 +203,7 @@ describe("hosted MCP metering", () => {
   });
 
   it("charges one request for an invoke Lambda accepted", async () => {
-    process.env.TOOL_RUNNER_FUNCTION_NAME = "mcp-runner";
-    const frames = new TextEncoder().encode(
-      `${JSON.stringify({ t: "final", id: "1", result: ok("{}") })}\n{"t":"end"}\n`,
-    );
-    const send = spyOn(LambdaClient.prototype, "send").mockImplementation(
-      async (): Promise<{
-        EventStream: InvokeWithResponseStreamResponseEvent[];
-      }> => ({ EventStream: [{ PayloadChunk: { Payload: frames } }] }),
-    );
+    const send = mockLambda("{}");
 
     try {
       await hostedMcpFetch({ record: hostedRecord() })(URL, {
@@ -244,16 +229,8 @@ describe("hosted MCP metering", () => {
   });
 
   it("keeps a Workers-capable row on Lambda when the deployment runs no Worker", async (): Promise<void> => {
-    process.env.TOOL_RUNNER_FUNCTION_NAME = "mcp-runner";
     delete process.env.CLOUDFLARE_MCP_URL;
-    const frames = new TextEncoder().encode(
-      `${JSON.stringify({ t: "final", id: "1", result: ok("lambda") })}\n{"t":"end"}\n`,
-    );
-    const send = spyOn(LambdaClient.prototype, "send").mockImplementation(
-      async (): Promise<{
-        EventStream: InvokeWithResponseStreamResponseEvent[];
-      }> => ({ EventStream: [{ PayloadChunk: { Payload: frames } }] }),
-    );
+    const send = mockLambda("lambda");
 
     try {
       const response = await hostedMcpFetch({

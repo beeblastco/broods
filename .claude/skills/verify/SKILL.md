@@ -20,6 +20,8 @@ Then use the changed part the way a user would, from a fresh clone (`bun install
 | `verification/` or mirrored code                         | the Lean commands below                                                                                     |
 | `formal/`                                                | `bun formal/scripts/conform.ts --all`, `bun formal/scripts/check.ts`, `bun formal/scripts/twin-controls.ts` |
 
+If the open PR changes `formal/`, read its Formal spec check instead of running that row: CI runs all three, and locally they take the machine for about 10 minutes. If it does not, that check never runs, so run the row.
+
 ## Local stack (no cloud)
 
 ```bash

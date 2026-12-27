@@ -126,5 +126,3 @@ attempts. Six failed resume dials in a row, counted apart from attempts and clea
 READY/RESUMED, forget the session; the next dial is prompt, later ones keep the grown backoff.
 A single process is required for global socket ownership; cross-process uniqueness is not proved.
 -/
-namespace Spec.Channels
-end Spec.Channels

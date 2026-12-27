@@ -338,7 +338,7 @@ export function createDiscordChannel(
       }
       // The forwarder credential skips the signature check: only gateway events may use it.
       if (DISCORD_GATEWAY_TOKEN_HEADER in req.headers) {
-        return unsupportedInteractionResponse();
+        return ephemeralReply("Unsupported interaction.");
       }
 
       if (payload.type === 1) {
@@ -370,7 +370,7 @@ export function createDiscordChannel(
         !payload.channel_id ||
         !payload.data?.name
       ) {
-        return unsupportedInteractionResponse();
+        return ephemeralReply("Unsupported interaction.");
       }
 
       if (!payload.guild_id) {
@@ -378,17 +378,7 @@ export function createDiscordChannel(
           channelId: payload.channel_id,
         });
 
-        return {
-          kind: "response",
-          response: {
-            statusCode: 200,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              type: 4,
-              data: { content: "Discord DMs are disabled.", flags: 64 },
-            }),
-          },
-        };
+        return ephemeralReply("Discord DMs are disabled.");
       }
 
       const interactionUser = payload.member?.user?.id ?? payload.user?.id;
@@ -397,17 +387,7 @@ export function createDiscordChannel(
           userId: interactionUser,
         });
 
-        return {
-          kind: "response",
-          response: {
-            statusCode: 200,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              type: 4,
-              data: { content: "You are not allowed here.", flags: 64 },
-            }),
-          },
-        };
+        return ephemeralReply("You are not allowed here.");
       }
 
       // Key a command in a thread as the gateway path does, or /new clears the wrong one.
@@ -417,17 +397,7 @@ export function createDiscordChannel(
           channelId: thread.channelId,
         });
 
-        return {
-          kind: "response",
-          response: {
-            statusCode: 200,
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              type: 4,
-              data: { content: "This channel is not allowed.", flags: 64 },
-            }),
-          },
-        };
+        return ephemeralReply("This channel is not allowed.");
       }
 
       const command = discord.parseCommand(
@@ -439,7 +409,7 @@ export function createDiscordChannel(
         command.text,
       );
       if (!resolvedCommand) {
-        return unsupportedInteractionResponse();
+        return ephemeralReply("Unsupported interaction.");
       }
 
       const threadId = discord.encodeThreadId(thread);
@@ -1046,16 +1016,13 @@ function toDiscordSource(source: Record<string, unknown>): DiscordSource {
   };
 }
 
-function unsupportedInteractionResponse(): ChannelParseResult {
+function ephemeralReply(content: string): ChannelParseResult {
   return {
     kind: "response",
     response: {
       statusCode: 200,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: 4,
-        data: { content: "Unsupported interaction.", flags: 64 },
-      }),
+      body: JSON.stringify({ type: 4, data: { content: content, flags: 64 } }),
     },
   };
 }

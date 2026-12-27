@@ -1,7 +1,6 @@
 import type { HarnessAgentSkill } from "@ai-sdk/harness/agent";
 import { MAX_CONFIGURED_SKILLS } from "@broods/convex/model/skillLimits";
 import { MAX_SKILL_METADATA_BYTES } from "@broods/convex/model/skillRules";
-import type { SystemModelMessage } from "ai";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
 import { logWarn } from "../shared/log.ts";
 import {
@@ -180,7 +179,7 @@ export async function loadConfiguredSkillPrompt(
   stagedPath?: string;
   stagedFiles: string[];
   bytes: number;
-  prompt: SystemModelMessage;
+  prompt: string;
 }> {
   if (!allowedSkillPaths.includes(skillPath)) {
     throw new Error(`Skill is not configured for this agent: ${skillPath}`);
@@ -202,10 +201,7 @@ export async function loadConfiguredSkillPrompt(
     ...(staged ? { stagedPath: staged.stagedPath } : {}),
     stagedFiles: staged?.files ?? [],
     bytes: loaded.bytes,
-    prompt: {
-      role: "system",
-      content: formatLoadedSkillPrompt(loaded, staged),
-    },
+    prompt: formatLoadedSkillPrompt(loaded, staged),
   };
 }
 
@@ -431,9 +427,26 @@ async function stageSkillFiles(
   await ensureS3DirectoryMarkers(
     target.bucket,
     destinationPrefix,
+    target.prefix,
     target.access,
   );
   await deleteStaleStagedSkillFiles(target, destinationPrefix, sourcePathSet);
+  const folders = new Set([destinationPrefix]);
+  for (const file of sourceFiles) {
+    let folder = destinationPrefix;
+    for (const part of file.path.split("/").filter(Boolean).slice(0, -1)) {
+      folder += `${part}/`;
+      folders.add(folder);
+    }
+  }
+  await Promise.all(
+    [...folders].map((folder) =>
+      writeS3Object(target.bucket, folder, "", {
+        contentType: "application/x-directory",
+        access: target.access,
+      }),
+    ),
+  );
   await Promise.all(
     sourceFiles.map(async (file) => {
       const destinationKey = `${destinationPrefix}${file.path}`;
@@ -441,11 +454,6 @@ async function stageSkillFiles(
         contentType: contentTypeForSkillPath(file.path),
         executable: isExecutableSkillPath(file.path),
       };
-      await ensureS3DirectoryMarkers(
-        target.bucket,
-        destinationKey,
-        target.access,
-      );
       // A bucket reached with its own credentials cannot read the skills bucket to copy.
       if (!target.access) {
         await copyS3Object(

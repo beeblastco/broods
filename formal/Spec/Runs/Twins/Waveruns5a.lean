@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Access.Twins.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/runs5a.tsv`.
--/
-
 namespace Spec.Runs.Waveruns5a
 
 open Lean Spec
@@ -108,10 +104,10 @@ router. -/
 def handleRequest (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let context := Twin.callArg call 1
-  if truthy (← Prog.effect "isAsyncWorkerInvocation" [event]) then
+  if field event "kind" == .str "direct-api-async-worker" then
     let _ ← Prog.effect "handleAsyncWorkerRequest" [field event "event", context]
     return noContent
-  if truthy (← Prog.effect "isNatsWorkerInvocation" [event]) then
+  if field event "kind" == .str "nats-worker" then
     let _ ← Prog.effect "handleNatsWorkerRequest" [field event "event", context]
     return noContent
   if truthy (← Prog.effect "isCronInvocation" [event]) then
@@ -435,7 +431,7 @@ def admitChannelMessage (call : Json) : Prog Json := do
           ("principal", principal)]]
   startChannelWorker event scope session (field ingested "turnEvents") generation
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/handler.ts#handleRequest" handleRequest,
    Twin.traced "apps/core/src/harness/handler.ts#routeCoreRequest" routeCoreRequest,

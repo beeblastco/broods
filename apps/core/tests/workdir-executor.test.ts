@@ -224,6 +224,7 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
 // mock.module replaces the whole module: a missing export the executor or the microvm
 // executor imports is a SyntaxError at import time.
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: mock(async (): Promise<void> => {}),
   upsertSandboxInstance: upsertSandboxInstanceMock,
   setSandboxInstanceStatus: mock(async (): Promise<void> => {}),
@@ -1901,6 +1902,32 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     reconnectState = "standby";
     const info = await executor.getInstanceInfo({ namespace: NS });
     expect(info).toEqual({ externalId: "sbx_stored", state: "suspended" });
+  });
+
+  it("keeps a live sandbox when its host name fails to resolve for a moment", async () => {
+    storedSandboxExternalId = "sbx_live";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    // The words Bun 1.4 gives a failed lookup, on the first request only.
+    fetchMock.mockImplementationOnce(async (): Promise<Response> => {
+      throw Object.assign(new TypeError("getaddrinfo ENOTFOUND workdir.test"), {
+        code: "ENOTFOUND",
+      });
+    });
+
+    await expect(
+      executor.run({
+        code: "pwd",
+        namespace: NS,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("ENOTFOUND");
+    expect(fetchCalls).toEqual([]);
+    expect(storedSandboxExternalId).toBe("sbx_live");
   });
 
   it("releases a reserved sandbox and drops its instance record", async () => {

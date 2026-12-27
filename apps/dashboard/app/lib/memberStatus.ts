@@ -1,5 +1,6 @@
 import { STATUS_TONE_BG } from "@/app/components/StatusDot";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
+import { formatAge } from "@/app/lib/formatTime";
 import {
   MACHINE_STATE_LABEL,
   MACHINE_TONE,
@@ -7,6 +8,9 @@ import {
 } from "@/app/lib/machineConnection";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
+
+// A card's status and its failed counts share one line: "Config missing" beside "3 of 41" fits.
+const STATUS_LINE_MAX_CHARS = 21;
 
 const IDLE_COLOR = "bg-muted-foreground";
 
@@ -89,6 +93,26 @@ export function enabledMemberStatus(enabled: boolean): MemberStatus {
   return enabled
     ? { color: "bg-success", label: "Enabled", level: "ok" }
     : { color: IDLE_COLOR, label: "Disabled", level: "idle" };
+}
+
+/** A card's failed-runs line: the total goes when it would cut the status beside it. */
+export function failedRunsLabel(
+  failed: number,
+  total: number,
+  statusChars: number,
+): string {
+  const counts = `${failed} of ${total}`;
+  const fits = statusChars + counts.length <= STATUS_LINE_MAX_CHARS;
+
+  return `${fits ? counts : failed} failed`;
+}
+
+/** An agent card's second line; `at` is null when nothing finished in the last 24 hours. */
+export function lastRunLabel(at: number | null, now: number): string {
+  if (at === null) return "No runs in 24h";
+  const age = formatAge(at, now);
+
+  return age === "now" ? "Last run just now" : `Last run ${age} ago`;
 }
 
 /** Disabled wins; a server on a computer not connected says so in amber, as its card does. */

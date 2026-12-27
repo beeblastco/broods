@@ -402,6 +402,9 @@ export const accountHookEventValidator = v.union(
 
 export const accountHooksFields = {
   accountId: v.id("accounts"),
+  // Unset on an account-wide row from before hooks had a stage; account/hookCopies.ts copies it.
+  projectId: v.optional(v.id("projects")),
+  stageId: v.optional(v.id("stages")),
   name: v.string(),
   description: v.optional(v.string()),
   events: v.array(accountHookEventValidator),
@@ -1286,6 +1289,26 @@ export const reservedSandboxValidator = v.object({
   reservationKey: v.string(),
   externalId: v.string(),
 });
+// Held while core follows a background job: who reads it, how far, and where its lines belong.
+export const jobWatchValidator = v.object({
+  owner: v.string(),
+  leaseExpiresAt: v.number(),
+  shippedBytes: v.number(),
+  // `shippedBytes` is inside a line too long to keep.
+  droppingLine: v.optional(v.boolean()),
+  // Keyed hash of the secrets redacted at launch.
+  secretsHash: v.string(),
+  // The launching run ended without sensitive content. Only then may another pod ship.
+  isRunClean: v.optional(v.boolean()),
+  // Set while the watch rests: the reservation's expiry it last saw, so the next pod rests too
+  // unless the machine was used in between.
+  restingReservedUntil: v.optional(v.number()),
+  project: v.string(),
+  stage: v.string(),
+  sandboxName: v.string(),
+  traceId: v.optional(v.string()),
+});
+
 export const runtimeAsyncToolResultsFields = {
   accountId: v.id("accounts"),
   resultId: v.string(),
@@ -1308,6 +1331,7 @@ export const runtimeAsyncToolResultsFields = {
   handback: v.optional(handbackValidator),
   // A settle after the reservation stopped naming this machine fails the row.
   sandbox: v.optional(reservedSandboxValidator),
+  jobWatch: v.optional(jobWatchValidator),
   createdAt: v.string(),
   updatedAt: v.string(),
   expiresAt: v.number(),
@@ -1687,10 +1711,9 @@ export default defineSchema({
     "accountId",
     "name",
   ]),
-  accountHooks: defineTable(accountHooksFields).index(
-    "by_accountId_and_status",
-    ["accountId", "status"],
-  ),
+  accountHooks: defineTable(accountHooksFields)
+    .index("by_accountId_and_status", ["accountId", "status"])
+    .index("by_stageId_and_status_and_name", ["stageId", "status", "name"]),
   mcp: defineTable(mcpFields)
     .index("by_accountId_and_status", ["accountId", "status"])
     .index("by_stageId_and_status_and_name", ["stageId", "status", "name"])
@@ -1736,6 +1759,11 @@ export default defineSchema({
       "accountId",
       "projectId",
       "stageId",
+    ])
+    .index("by_accountId_and_status_and_lastUsedAt", [
+      "accountId",
+      "status",
+      "lastUsedAt",
     ])
     .index("by_externalId", ["externalId"])
     .index("by_lastUsedAt", ["lastUsedAt"])
@@ -1892,6 +1920,7 @@ export default defineSchema({
       "status",
       "updatedAt",
     ])
+    .index("by_jobWatch_leaseExpiresAt", ["jobWatch.leaseExpiresAt"])
     .index("by_expiresAt", ["expiresAt"]),
   sandboxReservations: defineTable(sandboxReservationsFields)
     .index("by_provider_and_reservationKey", ["provider", "reservationKey"])

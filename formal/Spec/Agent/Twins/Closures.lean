@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Access.Twins.Js
 
 /-!
 Twins of closures in the agent harness that run after the function that made them has returned.
@@ -263,25 +264,6 @@ private def deadlineShouldStop (call : Json) : Prog Json := do
   setModule "windingDown" (Twin.moduleValue call "windingDown") (toJson (!yielded))
   return toJson yielded
 
-private def pad (width : Nat) (n : Int) : String :=
-  let digits := toString n.toNat
-  String.ofList (List.replicate (width - digits.length) '0') ++ digits
-
-/-- `new Date(ms).toISOString()`, by the days-to-civil algorithm. -/
-private def isoFromMillis (ms : Int) : String :=
-  let day := ms / 86400000
-  let rest := ms - day * 86400000
-  let z := day + 719468
-  let era := z / 146097
-  let doe := z - era * 146097
-  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
-  let mp := (5 * doy + 2) / 153
-  let d := doy - (153 * mp + 2) / 5 + 1
-  let m := if mp < 10 then mp + 3 else mp - 9
-  let y := yoe + era * 400 + (if m <= 2 then 1 else 0)
-  s!"{pad 4 y}-{pad 2 m}-{pad 2 d}T{pad 2 (rest / 3600000)}:{pad 2 (rest / 60000 % 60)}:{pad 2 (rest / 1000 % 60)}.{pad 3 (rest % 1000)}Z"
-
 private def truthy (value : Json) : Bool :=
   !(undef value || value == Json.null || value == toJson false || value == toJson "" ||
     value == toJson (0 : Nat))
@@ -297,7 +279,7 @@ private def lifecycleEmit (call : Json) : Prog Json := do
   let session := Twin.moduleValue call "session"
   let now ← Prog.effect "new Date"
   let event := obj
-    [("type", type), ("timestamp", toJson (isoFromMillis (int now))),
+    [("type", type), ("timestamp", toJson (Access.Js.isoOfMillis (int now))),
      ("accountId", if truthy (field session "accountId") then field session "accountId" else Twin.undefinedJson),
      ("agentId", if truthy (field session "agentId") then field session "agentId" else Twin.undefinedJson),
      ("eventId", field session "eventId"), ("conversationKey", field session "conversationKey"),

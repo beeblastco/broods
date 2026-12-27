@@ -1,8 +1,35 @@
 import { Buffer } from "node:buffer";
-import type { SandboxJobCallback, SandboxJobStatus } from "./types.ts";
+import type {
+  SandboxJobCallback,
+  SandboxJobRead,
+  SandboxJobReadRequest,
+  SandboxJobStatus,
+} from "./types.ts";
 import { shellQuote } from "./utils.ts";
 
 const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
+// Linux reports process times in 1/100 s to programs, whatever the kernel's own tick is.
+const CPU_TICKS_PER_SECOND = 100;
+// CPU of the job's session and of every descendant, so a child in a session of its own counts.
+const CPU_TICKS_SCRIPT = [
+  "declare -A up ses cpu own",
+  "for s in /proc/[0-9]*/stat; do",
+  '  IFS= read -rd "" l 2>/dev/null < "$s"; [ -n "$l" ] || continue',
+  "  p=${l%% *}; f=(${l##*) })",
+  "  up[$p]=${f[1]}; ses[$p]=${f[3]}; cpu[$p]=$((f[11] + f[12] + f[13] + f[14]))",
+  "done 2>/dev/null",
+  "own[$1]=1; n=0; more=1",
+  "while [ $more = 1 ]; do more=0",
+  '  for p in "${!cpu[@]}"; do',
+  '    if [ -z "${own[$p]}" ] && { [ "${ses[$p]}" = "$1" ] || [ -n "${own[${up[$p]}]}" ]; }; then own[$p]=1; more=1; fi',
+  "  done",
+  "done",
+  'for p in "${!own[@]}"; do n=$((n + ${cpu[$p]:-0})); done',
+  "echo $n",
+].join("\n");
+
+// `kill -0` also finds a dead process that the machine's init never reaped.
+const JOB_ALIVE = `kill -0 "$j" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$j/status" 2>/dev/null`;
 
 export interface LaunchOptions {
   maxConcurrentJobs: number;
@@ -25,6 +52,7 @@ export function callbackSnippet(
     `__CB_URL=${shellQuote(callback.url)}`,
     `__CB_LOG=${shellQuote(logFile)}`,
     `__CB_CODE="$__rc"`,
+    `__CB_TOKEN="\${__token:-$__CB_TOKEN}"`,
   ].join(" ");
   const py = [
     `import json,os,urllib.request`,
@@ -60,10 +88,13 @@ export function launchScript(
   assertSafeJobId(jobId);
   const q = shellQuote;
   const f = (ext: string): string => q(`${jobsDir}/${jobId}.${ext}`);
+  // Taken out of the env first, so a job that prints its env does not print the token.
   const wrapper = [
+    `__token="$__CB_TOKEN"; unset __CB_TOKEN`,
     `echo $$ > ${f("pid")}`,
     `cd ${q(workDir)}`,
-    `{\n${code}\n} > ${f("log")} 2>&1`,
+    // Its own shell: an `exit` or `kill $$` in the job must not end the wrapper.
+    `bash -c ${q(code)} > ${f("log")} 2>&1`,
     `__rc=$?`,
     `echo $__rc > ${f("exit")}`,
     ...(options.callback
@@ -75,7 +106,7 @@ export function launchScript(
 
   return [
     `mkdir -p ${q(jobsDir)}`,
-    `__running=$(ls ${q(jobsDir)}/*.running 2>/dev/null | wc -l)`,
+    `__running=$(${liveJobCountScript(jobsDir)})`,
     `if [ "$__running" -ge ${options.maxConcurrentJobs} ]; then echo "background job limit reached (${options.maxConcurrentJobs} concurrent)" >&2; exit 1; fi`,
     `cat ${q(BOOT_ID_FILE)} > ${f("running")} 2>/dev/null || : > ${f("running")}`,
     `setsid bash -c "$(printf %s ${q(wrapperB64)} | base64 -d)" < /dev/null > /dev/null 2>&1 &`,
@@ -136,6 +167,30 @@ export function logsScript(
   return `tail -c ${bytes} ${shellQuote(`${jobsDir}/${jobId}.log`)} 2>/dev/null || true`;
 }
 
+export function parseJobRead(jobId: string, stdout: string): SandboxJobRead {
+  const [status = "", chunk = "", used = ""] = stdout.split("\n");
+  // A cut-off reply is no news of the job; only the script's own words may settle it.
+  if (!/^(running|unknown|done \d+)$/.test(status.trim())) {
+    throw new Error("job read returned no status");
+  }
+  const { state, exitCode } = parseJobStatus(jobId, status);
+  const usage = /^(\d+) (\d+)$/.exec(used.trim());
+
+  return {
+    state: state,
+    exitCode: exitCode,
+    chunk: Buffer.from(chunk, "base64"),
+    ...(usage
+      ? {
+          usage: {
+            cpuSeconds: Number(usage[1]) / CPU_TICKS_PER_SECOND,
+            outputBytes: Number(usage[2]),
+          },
+        }
+      : {}),
+  };
+}
+
 export function parseJobStatus(
   jobId: string,
   stdout: string,
@@ -155,6 +210,21 @@ export function parseJobStatus(
   return { jobId: jobId, state: text === "running" ? "running" : "unknown" };
 }
 
+// State first: a job seen as done has written all of its output. base64 keeps the offset exact.
+export function readScript(
+  jobsDir: string,
+  request: SandboxJobReadRequest,
+): string {
+  const log = shellQuote(`${jobsDir}/${request.jobId}.log`);
+  const pid = shellQuote(`${jobsDir}/${request.jobId}.pid`);
+
+  return [
+    statusScript(jobsDir, request.jobId),
+    `tail -c ${request.offset < 0 ? -request.offset : `+${request.offset + 1}`} ${log} 2>/dev/null | head -c ${request.maxBytes} | base64 | tr -d '\\n'; echo`,
+    `echo "$(bash -c ${shellQuote(CPU_TICKS_SCRIPT)} cpu "$(cat ${pid} 2>/dev/null)" 2>/dev/null) $(wc -c < ${log} 2>/dev/null | tr -d ' ')"`,
+  ].join("\n");
+}
+
 export function statusScript(jobsDir: string, jobId: string): string {
   assertSafeJobId(jobId);
   const f = (ext: string): string => shellQuote(`${jobsDir}/${jobId}.${ext}`);
@@ -169,7 +239,7 @@ export function statusScript(jobsDir: string, jobId: string): string {
     `  stored=$(cat ${f("running")} 2>/dev/null);`,
     `  current=$(cat ${shellQuote(BOOT_ID_FILE)} 2>/dev/null);`,
     `  if [ -n "$current" ] && [ -n "$stored" ] && [ "$stored" != "$current" ]; then state="done 137";`,
-    `  elif [ -f ${f("pid")} ] && ! kill -0 "$(cat ${f("pid")})" 2>/dev/null; then state="done 137";`,
+    `  elif [ -f ${f("pid")} ] && { j=$(cat ${f("pid")}); ! { ${JOB_ALIVE}; }; }; then state="done 137";`,
     `  else state=running; fi;`,
     `fi;`,
     `if [ -s ${f("exit")} ]; then echo "done $(cat ${f("exit")})"; else echo "$state"; fi`,
@@ -187,7 +257,7 @@ export function liveJobCountScript(jobsDir: string): string {
     '  s=$(cat "$r" 2>/dev/null)',
     '  if [ -n "$b" ] && [ -n "$s" ] && [ "$s" != "$b" ]; then continue; fi',
     '  p="${r%.running}.pid"',
-    '  if [ ! -f "$p" ] || kill -0 "$(cat "$p")" 2>/dev/null; then n=$((n + 1)); fi',
+    `  if [ ! -f "$p" ] || { j=$(cat "$p"); ${JOB_ALIVE}; }; then n=$((n + 1)); fi`,
     "done",
     'echo "$n"',
   ].join("\n");

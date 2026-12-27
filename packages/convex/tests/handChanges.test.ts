@@ -389,11 +389,13 @@ async function handChanges(t: T): Promise<{
   unchecked: "busy" | "old" | null;
   changes: Array<{ at: number; [key: string]: unknown }>;
 } | null> {
-  return await t.query(internal.cli.sync.handChangesBySecretHash, {
+  const read = await t.query(internal.cli.sync.handChangesBySecretHash, {
     secretHash: await sha256Hex(ACCOUNT_KEY),
     project: "hand",
     stage: "production",
   });
+
+  return read?.handChanges ?? null;
 }
 
 async function otherStage(t: T, scope: Scope): Promise<Id<"stages">> {

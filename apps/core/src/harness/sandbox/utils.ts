@@ -40,6 +40,9 @@ const ERROR_FIELDS = z.looseObject({
   code: z.optional(z.unknown()),
 });
 
+const SANDBOX_GONE_MESSAGE =
+  /not ?found|does not exist|no such|already (deleted|destroyed)/i;
+
 const textEncoder = new TextEncoder();
 
 const PREFIX_SLUG_LENGTH = 31;
@@ -143,20 +146,17 @@ export function configuredSandboxSpecs(
 export function isSandboxGoneError(error: unknown): boolean {
   if (error instanceof SandboxGoneError) return true;
   const fields = parseOr(ERROR_FIELDS, error);
-  if (!fields) {
-    return (
-      typeof error === "string" &&
-      /not ?found|does not exist|no such/i.test(error)
-    );
-  }
-  const status = fields.statusCode ?? fields.status ?? fields.code;
+  const status = fields?.statusCode ?? fields?.status ?? fields?.code;
   if (status === 404 || status === 410) {
     return true;
   }
-  const message = typeof fields.message === "string" ? fields.message : "";
+  const message = fields ? fields.message : error;
 
-  return /not ?found|does not exist|no such|already (deleted|destroyed)/i.test(
-    message,
+  // ENOTFOUND is a host name that did not resolve, which says nothing about the sandbox.
+  return (
+    typeof message === "string" &&
+    !message.includes("ENOTFOUND") &&
+    SANDBOX_GONE_MESSAGE.test(message)
   );
 }
 

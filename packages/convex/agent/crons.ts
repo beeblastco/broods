@@ -31,6 +31,7 @@ import {
   unregisterSchedule,
 } from "../model/cronSchedules";
 import { getProjectForRole } from "../model/ownership/project";
+import { accountOrg, isManagedService, PLAN_LIMITS } from "../model/planLimits";
 import {
   agentInProject,
   cronsInProject,
@@ -111,6 +112,7 @@ export const create = internalMutation({
     const normalized = normalizeCreateCronInput(args.input);
     assertCronContext(normalized);
     const agent = await getOwnedAgent(ctx, args.accountId, normalized.agentId);
+    await assertRoomForCron(ctx, args.accountId);
 
     const now = Date.now();
     const cronId = await ctx.db.insert("crons", {
@@ -251,19 +253,14 @@ export const list = internalQuery({
   },
   returns: v.array(cronDoc),
   handler: (ctx, { accountId, agentId }): Promise<Doc<"crons">[]> =>
-    agentId
-      ? ctx.db
-          .query("crons")
-          .withIndex("by_accountId_and_agentId", (q) =>
-            q.eq("accountId", accountId).eq("agentId", agentId),
-          )
-          .collect()
-      : ctx.db
-          .query("crons")
-          .withIndex("by_accountId_and_agentId", (q) =>
-            q.eq("accountId", accountId),
-          )
-          .collect(),
+    ctx.db
+      .query("crons")
+      .withIndex("by_accountId_and_agentId", (q) => {
+        const byAccount = q.eq("accountId", accountId);
+
+        return agentId ? byAccount.eq("agentId", agentId) : byAccount;
+      })
+      .collect(),
 });
 
 export const listPage = internalQuery({
@@ -685,6 +682,27 @@ export const update = internalMutation({
 });
 
 // Null while the run may still settle itself, or waits on a person.
+// Paused jobs count too: resuming one is an update, which nothing checks.
+async function assertRoomForCron(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+): Promise<void> {
+  if (!isManagedService()) return;
+  const org = await accountOrg(ctx, accountId);
+  const limit = PLAN_LIMITS[org?.plan ?? "free"].maxScheduledJobs;
+  if (!Number.isFinite(limit)) return;
+  const crons = await ctx.db
+    .query("crons")
+    .withIndex("by_accountId_and_agentId", (q) => q.eq("accountId", accountId))
+    .take(limit);
+  if (crons.length < limit) return;
+
+  throw new ClientError(
+    `This organization has ${limit.toLocaleString("en-US")} scheduled jobs, the most Hobby allows. Delete the ones you no longer need, or upgrade to Pro for no limit.`,
+    "payment_required",
+  );
+}
+
 async function deadRunOutcome(
   ctx: QueryCtx,
   run: Doc<"cronRuns">,

@@ -1,10 +1,6 @@
 import Spec.Channels.Twins.Wavechannels8a
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign6/channels6a.tsv`.
--/
-
 namespace Spec.Channels.Wavechannels6a
 
 open Lean Spec
@@ -68,7 +64,7 @@ where
       Spec.Channels.Wavechannels8a.stateChange "module.channelAgentLists" lists next
       return agents
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/integrations.ts#cachedChannelAgentList" cachedChannelAgentList]
 

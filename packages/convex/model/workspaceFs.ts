@@ -13,6 +13,7 @@ import {
   deleteS3Object,
   deleteS3Prefix,
   ensureS3DirectoryMarkers,
+  findS3Object,
   forEachS3,
   getS3ObjectUrl,
   listS3Prefix,
@@ -20,6 +21,7 @@ import {
   s3ObjectExists,
   s3ObjectSize,
   writeS3Object,
+  type S3ObjectInfo,
 } from "./s3";
 import {
   MAX_WORKSPACE_FILE_BYTES,
@@ -30,6 +32,12 @@ import {
   type WorkspaceStorageConfig,
 } from "./workspaceRules";
 import { ClientError } from "./clientError";
+
+// Two files are held in memory to compare them; larger ones only compare by ETag.
+const MAX_COMPARED_BYTES = 16 * 1024 * 1024;
+// S3 copies a larger object only in parts.
+const MAX_COPIED_BYTES = 5 * 1024 ** 3;
+const MAX_KEY_BYTES = 1024;
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -51,6 +59,11 @@ interface WorkspaceFsTarget {
   bucket: string;
   prefix: string;
   access: S3Access;
+}
+
+interface Move {
+  from: S3ObjectInfo;
+  to: string;
 }
 
 export async function deleteWorkspacePath(
@@ -168,44 +181,105 @@ export async function renameWorkspacePath(
   const target = await resolveTarget(ref);
   const sourceKey = `${target.prefix}${path}`;
   const destinationKey = `${target.prefix}${newPath}`;
-  const exact = await s3ObjectExists(target.bucket, sourceKey, target.access);
-  const descendants = await listS3Prefix(
-    target.bucket,
-    `${sourceKey}/`,
-    target.access,
-  );
-  if (!exact && descendants.length === 0)
-    throw new ClientError("Workspace path not found", "not_found");
-
-  const moves = [
-    ...(exact ? [{ from: sourceKey, to: destinationKey }] : []),
-    ...descendants.map(({ key }) => ({
-      from: key,
-      to: `${destinationKey}${key.slice(sourceKey.length)}`,
-    })),
-  ];
-  const markers = await ensureS3DirectoryMarkers(
-    target.bucket,
-    moves.map(({ to }) => to),
-    target.access,
-  );
-  // Moving a folder up can overwrite an unread file. One at a time is repeatable, not safe.
-  const sources = new Set(moves.map(({ from }) => from));
-  const overlaps = moves.some(({ to }) => sources.has(to));
-  await forEachS3(
-    moves.filter(({ to }) => !markers.has(to)),
-    ({ from, to }) =>
-      copyS3Object(target.bucket, from, target.bucket, to, {}, target.access),
-    overlaps ? 1 : undefined,
-  );
-  // One refused delete must not leave the other sources behind.
-  const refused: unknown[] = [];
-  await forEachS3(moves, ({ from }) =>
-    deleteS3Object(target.bucket, from, target.access).catch((error) =>
-      refused.push(error),
+  const above = foldersOf(destinationKey, target.prefix);
+  const sourceAbove = new Set(foldersOf(sourceKey, target.prefix));
+  const [sources, taken, filesAbove, markersAbove] = await Promise.all([
+    objectsAt(target, sourceKey),
+    objectsAt(target, destinationKey),
+    // The source already sits below these, so a file of that name is no new clash.
+    existingKeys(
+      target,
+      above.filter((key) => !sourceAbove.has(key)),
     ),
+    existingKeys(target, [
+      ...(target.prefix ? [target.prefix] : []),
+      ...above.map((key) => `${key}/`),
+    ]),
+  ]);
+  if (sources.size === 0)
+    throw new ClientError("Workspace path not found", "not_found");
+  const moves = [...sources.values()].map((from) => ({
+    from: from,
+    to: `${destinationKey}${from.key.slice(sourceKey.length)}`,
+  }));
+  // Run again after a cut, such a move could not tell a moved file from one still to move.
+  const returning = moves.find(({ to }) =>
+    `${to}/`.startsWith(`${sourceKey}/`),
   );
-  if (refused.length > 0) throw refused[0];
+  if (returning) {
+    const [name] = returning.from.key.slice(sourceKey.length + 1).split("/");
+    throw new ClientError(
+      `${path}/${name} would land inside ${path} again. Rename ${path}/${name} first`,
+      "conflict",
+    );
+  }
+  const tooLarge = moves.find(
+    ({ from }) => (from.size ?? 0) > MAX_COPIED_BYTES,
+  );
+  if (tooLarge)
+    throw new ClientError(
+      `${tooLarge.from.key.slice(target.prefix.length)} is over 5 GiB, too large to move, so this move changed nothing`,
+    );
+  const tooLong = moves.find(({ to }) => Buffer.byteLength(to) > MAX_KEY_BYTES);
+  if (tooLong)
+    throw new ClientError(
+      `${tooLong.from.key.slice(target.prefix.length)} would get a path over ${MAX_KEY_BYTES} bytes, too long to store, so this move changed nothing`,
+    );
+  const blocker =
+    filesAbove[0] ?? (await findBlocker(target, moves, taken, destinationKey));
+  if (blocker !== undefined)
+    throw new ClientError(
+      `${blocker.slice(target.prefix.length)} already exists, so this move changed nothing`,
+      "conflict",
+    );
+
+  // Each source goes right after its own copy, so running a cut off move again finishes it.
+  const marked = new Set([
+    ...taken.keys(),
+    ...markersAbove,
+    // A marker that moves can have content, which an empty one written beside it would replace.
+    ...moves.map(({ to }) => to),
+  ]);
+  await forEachS3(moves, async ({ from, to }): Promise<void> => {
+    const copy = taken.get(to);
+    if (!copy) {
+      await ensureS3DirectoryMarkers(
+        target.bucket,
+        to,
+        target.prefix,
+        target.access,
+        marked,
+      );
+      await copyS3Object(
+        target.bucket,
+        from.key,
+        target.bucket,
+        to,
+        target.access,
+      );
+    } else {
+      const now = await Promise.all(
+        [from, copy].map((file) =>
+          findS3Object(target.bucket, file.key, target.access),
+        ),
+      );
+      if (
+        [from, copy].some(
+          (file, at) =>
+            now[at]?.size !== file.size ||
+            // An upload rewrites the empty markers above it, which changes nothing in them.
+            (file.size !== 0 &&
+              (now[at]?.etag !== file.etag ||
+                now[at]?.lastModified !== file.lastModified)),
+        )
+      )
+        throw new ClientError(
+          `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
+          "conflict",
+        );
+    }
+    await deleteS3Object(target.bucket, from.key, target.access);
+  });
 
   return moves.length;
 }
@@ -222,7 +296,12 @@ export async function uploadWorkspaceFile(
     throw new ClientError("Workspace uploads must not exceed 512 KiB");
   const target = await resolveTarget(ref);
   const key = `${target.prefix}${path}`;
-  await ensureS3DirectoryMarkers(target.bucket, [key], target.access);
+  await ensureS3DirectoryMarkers(
+    target.bucket,
+    key,
+    target.prefix,
+    target.access,
+  );
   await writeS3Object(
     target.bucket,
     key,
@@ -286,6 +365,93 @@ export async function workspaceFileDownloadUrl(
     throw new ClientError("Workspace file not found", "not_found");
 
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
+}
+
+/** The ones of `keys` that hold an object. */
+async function existingKeys(
+  target: WorkspaceFsTarget,
+  keys: string[],
+): Promise<string[]> {
+  const found = await Promise.all(
+    keys.map((key) => findS3Object(target.bucket, key, target.access)),
+  );
+
+  return found.flatMap((object) => (object ? [object.key] : []));
+}
+
+/** The first taken path a move would overwrite, or need as a folder where a file is, or reverse. */
+async function findBlocker(
+  target: WorkspaceFsTarget,
+  moves: Move[],
+  taken: Map<string, S3ObjectInfo>,
+  root: string,
+): Promise<string | undefined> {
+  const leaving = new Set(moves.map(({ from }) => from.key));
+  const takenFolders = new Set(
+    [...taken.keys()]
+      .filter((key) => !leaving.has(key))
+      .flatMap((key) => foldersOf(key, root)),
+  );
+  for (const { from, to } of moves) {
+    const file = foldersOf(to, root).find((folder) => taken.has(folder));
+    if (file !== undefined) return file;
+    if (isFolderMarker(from)) continue;
+    if (takenFolders.has(to)) return to;
+    // Equal content is what a cut off try of this move left behind.
+    const there = taken.get(to);
+    if (there && !(await isSameContent(target, from, there))) return to;
+  }
+
+  return undefined;
+}
+
+/** The folders `key` sits in, from `root` down: `b/c/d.txt` under `b` sits in `b` and `b/c`. */
+function foldersOf(key: string, root: string): string[] {
+  const folders: string[] = [];
+  for (
+    let at = key.indexOf("/", root.length);
+    at !== -1;
+    at = key.indexOf("/", at + 1)
+  )
+    folders.push(key.slice(0, at));
+
+  return folders;
+}
+
+// A bucket of the account's own can hold a file whose name ends in a slash.
+function isFolderMarker({ key, size }: S3ObjectInfo): boolean {
+  return key.endsWith("/") && size === 0;
+}
+
+async function isSameContent(
+  target: WorkspaceFsTarget,
+  a: S3ObjectInfo,
+  b: S3ObjectInfo,
+): Promise<boolean> {
+  if (a.size === undefined || a.size !== b.size) return false;
+  if (a.etag && a.etag === b.etag) return true;
+  // The ETag alone cannot tell: a file uploaded in parts gets another one when copied.
+  if (a.size > MAX_COMPARED_BYTES) return false;
+  const [left, right] = await Promise.all(
+    [a, b].map(({ key }) => readS3Bytes(target.bucket, key, target.access)),
+  );
+
+  return Buffer.compare(left!, right!) === 0;
+}
+
+/** The file at `key` and everything in the folder of that name. */
+async function objectsAt(
+  target: WorkspaceFsTarget,
+  key: string,
+): Promise<Map<string, S3ObjectInfo>> {
+  const [file, below] = await Promise.all([
+    findS3Object(target.bucket, key, target.access),
+    listS3Prefix(target.bucket, `${key}/`, target.access),
+  ]);
+
+  return new Map(
+    [...below, ...(file ? [file] : [])].map((object) => [object.key, object]),
+  );
 }
 
 // Mirrors core's resolveS3ReadTarget, without the per-conversation isolation suffix.

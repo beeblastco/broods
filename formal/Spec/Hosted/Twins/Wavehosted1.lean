@@ -22,40 +22,6 @@ private def failClient (message : String) : Prog Json := do
   let error ← Prog.effect "new ClientError" [toJson message]
   .fail error
 
-private def defaultMessage (call : Json) : Prog Json := do
-  let issue := Twin.callArg call 0
-  let code := text (field issue "code")
-  let message :=
-    if code == "invalid_value" then
-      "must be one of: " ++ ", ".intercalate ((items (field issue "values")).map fun v => if nil v then "" else text v)
-    else if code == "invalid_key" then
-      let message := field ((items (field issue "issues")).headD .null) "message"
-      if nil message then "is invalid" else text message
-    else if code == "unrecognized_keys" then
-      "has unknown option \"" ++ text ((items (field issue "keys")).headD Twin.undefinedJson) ++ "\""
-    else if code != "invalid_type" then "is invalid"
-    else
-      let expected := text (field issue "expected")
-      if expected == "object" || expected == "record" then "must be an object"
-      else if expected == "array" then "must be an array"
-      else if expected == "int" then "must be an integer"
-      else "must be a " ++ expected
-  return toJson message
-
-private def assertMetaCredentials (call : Json) : Prog Json := do
-  let config := Twin.callArg call 0
-  let path := text (Twin.callArg call 1)
-  let fields := (items (Twin.callArg call 2)).map text
-  match fields.find? (fun key => !undef (field config key)) with
-  | none => return Twin.undefinedJson
-  | some present =>
-    match fields.find? (fun key => Js.isStr (field config key) && (Js.trim (text (field config key))).isEmpty) with
-    | some empty => return ← failClient s!"{path}.{empty} must be a non-empty string"
-    | none =>
-      match fields.find? (fun key => undef (field config key)) with
-      | some missing => return ← failClient s!"{path}.{missing} is required when {path}.{present} is set"
-      | none => return Twin.undefinedJson
-
 private def sanitizeFetchInit (call : Json) : Prog Json := do
   let init := Twin.callArg call 0
   if nil init then return obj []
@@ -101,15 +67,6 @@ private def normalizeRequestHeaders (call : Json) : Prog Json := do
   else return ← Prog.throwError "Error" "init headers must be an object, array, or Headers"
   return result
 
-private def publicHttpsUrlProblem (call : Json) : Prog Json := do
-  match Url.parse (text (Twin.callArg call 0)) with
-  | .invalid => return toJson "must be a valid URL"
-  | .unknown reason => Prog.unsupported reason
-  | .ok url =>
-    if url.protocol != "https:" then return toJson "must use https"
-    let privateHost ← Prog.effect "isPrivateHostname" [toJson url.hostname]
-    return if truthy privateHost then toJson "must not point to a private or internal address" else Twin.undefinedJson
-
 private def parseRunnerFrame (call : Json) : Prog Json := do
   match Json.parse (Js.trim (text (Twin.callArg call 0))) with
   | .error _ => return .null
@@ -129,18 +86,6 @@ private def ipv4ToInt (call : Json) : Prog Json := do
       if octet > 255 then return .null
       value := value * 256 + octet
   return toJson value
-
-private def assertHarnessSupports (call : Json) : Prog Json := do
-  let config := Twin.callArg call 0
-  if !(items (Twin.callArg call 1)).isEmpty then
-    return ← failClient "config.policies is not supported with config.harness"
-  for (model, label) in [(field config "model", "config.model"),
-      (field (field config "subagent") "model", "config.subagent.model")] do
-    if truthy (field model "output") && field (field model "output") "type" != toJson "text" then
-      return ← failClient s!"{label}.output structured output is not supported with config.harness"
-    if !undef (field model "providerOptions") then
-      return ← failClient s!"{label}.providerOptions is not supported with config.harness; set {label}.reasoning"
-  return Twin.undefinedJson
 
 private def validateHttpUrl (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
@@ -165,17 +110,6 @@ private def writeRequestBody (call : Json) : Prog Json := do
     let _ ← Prog.effect "request.end" [body]
   else return ← Prog.throwError "Error" "init body must be a string or bytes"
   return Twin.undefinedJson
-
-private def forwardAbortSignal (call : Json) : Prog Json := do
-  let signal := Twin.callArg call 1
-  if !truthy signal then return Twin.undefinedJson
-  if truthy (field signal "$signal") then
-    Prog.drain (fun entered _ => if entered == "onAbort" then pure () else Prog.unsupported entered) 1
-    let _ ← Prog.attempt "child.kill" [toJson "SIGUSR2"]
-    return Twin.undefinedJson
-  let _ ← Prog.effect "abortSignal.addEventListener"
-    [toJson "abort", fn "onAbort", obj [("once", toJson true)]]
-  return fn ""
 
 private def otlpHeaders (call : Json) : Prog Json := do
   let mut result := obj []
@@ -292,13 +226,6 @@ private def sandboxMcpTarget (call : Json) : Prog Json := do
     return ← Prog.throwError "Error" s!"config.mcp.{server} runs on lambda sandbox \"{name}\", which must be persistent"
   return obj [("config", config), ("reservation", reservation), ("command", field record "command")]
 
-private def blobKeyId (call : Json) : Prog Json := do
-  let ciphertext := text (field (Twin.callArg call 0) "ciphertext")
-  if !ciphertext.startsWith "v2:" then return .null
-  match (ciphertext.splitOn ":").drop 1 with
-  | key :: _ :: _ => return toJson key
-  | _ => return .null
-
 private def base64Value (c : Char) : Option Nat :=
   let alphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".toList
   (alphabet.zipIdx.find? fun item => item.1 == (if c == '+' then '-' else if c == '/' then '_' else c)).map (·.2)
@@ -337,9 +264,6 @@ private def concatChunks (call : Json) : Prog Json := do
 private def base64UrlToBytes (call : Json) : Prog Json :=
   Prog.effect "Uint8Array.fromBase64" [Twin.callArg call 0, obj [("alphabet", toJson "base64url")]]
 
-private def bytesToBase64Url (call : Json) : Prog Json :=
-  pure (toJson ((text (field (Twin.callArg call 0) "$bytes")).replace "+" "-" |>.replace "/" "_" |>.replace "=" ""))
-
 private def toArrayBuffer (call : Json) : Prog Json := pure (Twin.callArg call 0)
 
 private def mergeCanvasSandboxes (call : Json) : Prog Json := do
@@ -370,22 +294,9 @@ private def isolateLogRecord (call : Json) : Prog Json := do
     (if Js.isStr tool then [("toolName", tool)] else []))
   return obj [("level", level), ("message", if nil (field frame "message") then toJson "" else field frame "message"), ("data", data)]
 
-private def providerBaseURL (call : Json) : Prog Json := do
-  let config := Twin.callArg call 0
-  let raw := if Js.isStr (field config "base_url") then field config "base_url" else field config "baseURL"
-  if nil raw then return Twin.undefinedJson
-  let trimmed := Js.trim (text raw)
-  return if trimmed.isEmpty then Twin.undefinedJson else toJson trimmed
-
 private def authorizationHeaderName (call : Json) : Prog Json :=
   pure (((Js.entries (Twin.callArg call 0)).find? fun item => item.1.toLower == "authorization").map
     (fun item => toJson item.1) |>.getD Twin.undefinedJson)
-
-private def workspaceOnLaterSandbox (call : Json) : Prog Json := do
-  if Twin.callArg call 1 == toJson (0 : Nat) then return Twin.undefinedJson
-  let index := (Js.nat? (Twin.callArg call 1)).getD 0
-  let sandbox := (items (Twin.callArg call 0)).getD index Twin.undefinedJson
-  return ((items (Twin.callArg call 2)).find? fun ref => field ref "sandbox" == sandbox).getD Twin.undefinedJson
 
 private def mcpRequestHeaders (call : Json) : Prog Json := do
   let connection := Twin.callArg call 0
@@ -449,14 +360,6 @@ private def mcpToolName (call : Json) : Prog Json :=
   pure (toJson (text (Twin.callArg call 0) ++ "__" ++ String.ofList
     ((text (Twin.callArg call 1)).toList.map fun c => if Js.isAsciiAlnum c || c == '_' || c == '-' then c else '_')))
 
-private def resolveRequestId (call : Json) : Prog Json := do
-  let inbound := Twin.callArg call 0
-  let value := text inbound
-  if Js.isStr inbound && !value.isEmpty && value.length ≤ 128 &&
-      value.toList.all (fun c => Js.isAsciiAlnum c || "._-".toList.contains c) then return inbound
-  Prog.effect "crypto.randomUUID"
-
-
 private def clampTtlMs (call : Json) : Prog Json := do
   match Twin.callArg call 0 with
   | .num n =>
@@ -501,10 +404,6 @@ private def isolatePoolEnabled (_ : Json) : Prog Json := do
   let value ← Prog.effect "optionalEnv" [toJson "ISOLATE_POOL"]
   return toJson (value != toJson "0")
 
-private def isolateRunnerNode (_ : Json) : Prog Json := do
-  let value ← Prog.effect "optionalEnv" [toJson "ISOLATE_RUNNER_NODE"]
-  return if nil value then toJson "node" else value
-
 private def isolateRunnerPath (_ : Json) : Prog Json := do
   let value ← Prog.effect "optionalEnv" [toJson "ISOLATE_RUNNER_PATH"]
   if nil value then return ← Prog.unsupported "module URL is not included in recorded arguments"
@@ -531,50 +430,6 @@ private def keyEncryptionKey (call : Json) : Prog Json :=
 private def needsRewrite (call : Json) : Prog Json := do
   let key ← Prog.effect "blobKeyId" [Twin.callArg call 0]
   return toJson (key != Twin.field (Twin.self call) "currentKeyId")
-
-private def assertCompleteChannels (call : Json) : Prog Json := do
-  let channels := Twin.callArg call 0
-  let gchat := field channels "gchat"
-  if !undef (field gchat "credentials") && undef (field gchat "endpointUrl") && undef (field gchat "googleChatProjectNumber") then
-    return ← failClient "config.channels.gchat needs endpointUrl or googleChatProjectNumber to verify webhooks"
-  let linear := field channels "linear"
-  if !undef (field linear "apiKey") then
-    if nil (field linear "userName") || (Js.trim (text (field linear "userName"))).isEmpty then
-      return ← failClient "config.channels.linear.userName is required: the display name of the member the API key belongs to"
-    if !truthy (field linear "webhookSecret") then
-      return ← failClient "config.channels.linear.webhookSecret is required when config.channels.linear.apiKey is set"
-  let teams := field channels "teams"
-  if !undef (field teams "appId") && field teams "appType" != toJson "MultiTenant" &&
-      (nil (field teams "appTenantId") || (Js.trim (text (field teams "appTenantId"))).isEmpty) then
-    return ← failClient "config.channels.teams.appTenantId is required unless appType is \"MultiTenant\""
-  for (name, fields) in [("instagram", ["accessToken", "accountId", "appSecret", "verifyToken"]),
-      ("messenger", ["appSecret", "pageAccessToken", "verifyToken"])] do
-    let config := field channels name
-    if truthy config then
-      let _ ← Prog.effect "assertMetaCredentials" [config, toJson ("config.channels." ++ name), toJson fields]
-  return Twin.undefinedJson
-
-private def assertRuntimeRefs (call : Json) : Prog Json := do
-  let config := Twin.callArg call 0
-  let options := Twin.callArg call 1
-  if !undef (field config "sandbox") then
-    return ← failClient "config.sandbox was removed; list sandbox ids in config.sandboxes, the first is the default"
-  let sandboxes := if nil (field config "sandboxes") then .arr #[] else field config "sandboxes"
-  let mut seen : List Json := []
-  for (sandbox, index) in (items sandboxes).zipIdx do
-    if seen.contains sandbox then
-      return ← failClient s!"config.sandboxes[{index}] \"{text sandbox}\" is listed more than once"
-    let args := [sandboxes, toJson index, field config "workspaces"]
-    let mounted ← Prog.effect "workspaceOnLaterSandbox" args
-    if truthy mounted then
-      return ← failClient s!"config.sandboxes[{index}] \"{text sandbox}\" also backs workspace \"{text (field mounted "name")}\"; only the first sandbox can back a workspace"
-    seen := seen ++ [sandbox]
-  if truthy (field options "patch") || !(items sandboxes).isEmpty || nil (field config "harness") then
-    return Twin.undefinedJson
-  let harness ← Prog.effect "HARNESS_TYPE.safeParse" [field config "harness"]
-  if truthy (field harness "success") then
-    return ← failClient s!"config.sandboxes needs at least one sandbox for the {text (field (field harness "data") "type")} harness; the first runs it"
-  return Twin.undefinedJson
 
 private def ipv4InCidr (call : Json) : Prog Json := do
   let parts := (text (Twin.callArg call 1)).splitOn "/"
@@ -885,13 +740,6 @@ private def resolveAllowedAddress (call : Json) : Prog Json := do
       if truthy denied then return ← blocked
   return normalized.headD Twin.undefinedJson
 
-private def placeholderPattern : Json :=
-  obj [("$regexp", toJson "/\\$\\{([A-Z][A-Z0-9_]*)\\}/g")]
-
-/-- `ENV_PLACEHOLDER_PATTERN_G`, which also takes lowercase names. -/
-private def anyCasePlaceholderPattern : Json :=
-  obj [("$regexp", toJson "/\\$\\{([A-Za-z_][A-Za-z0-9_]*)\\}/g")]
-
 /-- The name of a `${NAME}` at the start of `rest`, with what follows it. -/
 private def placeholderAt (anyCase : Bool) (rest : List Char) : Option (String × List Char) :=
   let lower (c : Char) : Bool := anyCase && 'a' ≤ c && c ≤ 'z'
@@ -906,18 +754,6 @@ private def placeholderAt (anyCase : Bool) (rest : List Char) : Option (String �
     else none
   | _ => none
 
-/-- `String.replace` of every placeholder that names an own variable. -/
-private def substituteText (anyCase : Bool) (variables : Json) : Nat → List Char → List Char
-  | 0, rest => rest
-  | _, [] => []
-  | fuel + 1, rest@(c :: tail) =>
-    match placeholderAt anyCase rest with
-    | some (name, after) =>
-      let value := field variables name
-      (if nil value then ("${" ++ name ++ "}").toList else (text value).toList) ++
-        substituteText anyCase variables fuel after
-    | none => c :: substituteText anyCase variables fuel tail
-
 /-- An object's entries in insertion order. The recorder writes `$keys` unless keys were sorted. -/
 private def insertionEntries (value : Json) : List (String × Json) :=
   match value.getObjVal? "$keys" with
@@ -927,32 +763,6 @@ private def insertionEntries (value : Json) : List (String × Json) :=
       | .str key => (value.getObjVal? key).toOption.map (key, ·)
       | _ => none
   | _ => Js.entries value
-
-private def substitutePlaceholders (call : Json) : Prog Json := do
-  let config := Twin.callArg call 0
-  let variables := Twin.callArg call 1
-  let pattern := Twin.callArg call 2
-  let anyCase := pattern == anyCasePlaceholderPattern
-  if pattern != placeholderPattern && !anyCase then
-    return ← Prog.unsupported "only the two env patterns are modelled"
-  if undef config then return config
-  if Js.isStr config then
-    let chars := (text config).toList
-    return toJson (String.ofList (substituteText anyCase variables (chars.length + 1) chars))
-  if Js.isArr config then
-    let mut result : List Json := []
-    for item in items config do
-      let value ← Prog.effect "substitutePlaceholders" [item, variables, pattern]
-      result := result ++ [value]
-    return .arr result.toArray
-  if Js.isObj config then
-    let mut result := obj []
-    for (key, value) in insertionEntries config do
-      if !["__proto__", "constructor", "prototype"].contains key then
-        let replaced ← Prog.effect "substitutePlaceholders" [value, variables, pattern]
-        result := Js.set result key replaced
-    return result
-  return config
 
 private def placeholderNames : Nat → List Char → List String
   | 0, _ => []
@@ -1111,7 +921,6 @@ private def createWrappedAccountKey (call : Json) : Prog Json := do
   let dek ← Prog.effect "crypto.getRandomValues" [encodeBytes (List.replicate 32 0)]
   Prog.effect "wrapAccountKey" [Twin.callArg call 0, Twin.callArg call 1, keyId, dek]
 
-/-- Whether `JSON.stringify` of this value cannot depend on key insertion order. -/
 private def encrypt (call : Json) : Prog Json := do
   let scope := Twin.callArg call 0
   let value := Twin.callArg call 1
@@ -1601,18 +1410,13 @@ private def otlpLogsRequest (call : Json) : Prog Json := do
 
 /-- These functions compute their answers from call arguments and explicit effect responses. -/
 def twins : List Spec.Twin :=
-  [Twin.traced "packages/convex/model/inputSchema.ts#defaultMessage" defaultMessage,
-   Twin.traced "packages/convex/model/agentRules.ts#assertMetaCredentials" assertMetaCredentials,
-   Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#sanitizeFetchInit" sanitizeFetchInit,
+  [Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#sanitizeFetchInit" sanitizeFetchInit,
    Twin.traced "apps/core/src/harness/mcp/client.ts#resolveOauth" resolveOauth,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#normalizeRequestHeaders" normalizeRequestHeaders,
-   Twin.traced "packages/convex/model/agentRules.ts#publicHttpsUrlProblem" publicHttpsUrlProblem,
    Twin.traced "apps/core/src/harness/frames.ts#parseRunnerFrame" parseRunnerFrame,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#ipv4ToInt" ipv4ToInt,
-   Twin.traced "packages/convex/model/agentRules.ts#assertHarnessSupports" assertHarnessSupports,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#validateHttpUrl" validateHttpUrl,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#writeRequestBody" writeRequestBody,
-   Twin.traced "apps/core/src/harness/isolate/executor.ts#forwardAbortSignal" forwardAbortSignal,
    Twin.traced "apps/lambda/sandbox-log-forwarder.mjs#otlpHeaders" otlpHeaders,
    Twin.traced "apps/core/src/harness/mcp/client.ts#chainWithoutNames" chainWithoutNames,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#responseHeadersToRecord" responseHeadersToRecord,
@@ -1623,21 +1427,17 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/mcp.ts#normalizeHeaders" normalizeHeaders,
    Twin.traced "packages/convex/model/mcp.ts#authorizationHeaderName" authorizationHeaderName,
    Twin.traced "apps/core/src/harness/mcp/sandbox.ts#sandboxMcpTarget" sandboxMcpTarget,
-   Twin.traced "packages/convex/model/envelope.ts#blobKeyId" blobKeyId,
    Twin.traced "packages/convex/model/envelope.ts#concatBytes" concatBytes,
    Twin.traced "packages/convex/model/envelope.ts#base64UrlToBytes" base64UrlToBytes,
-   Twin.traced "packages/convex/model/envelope.ts#bytesToBase64Url" bytesToBase64Url,
    Twin.traced "packages/convex/model/envelope.ts#toArrayBuffer" toArrayBuffer,
    Twin.traced "packages/convex/model/envelope.ts#AccountCipher.requireCurrentKeyId" requireCurrentKeyId,
    Twin.traced "packages/convex/model/envelope.ts#AccountCipher.aad" aad,
    Twin.traced "packages/convex/model/agentRules.ts#mergeCanvasSandboxes" mergeCanvasSandboxes,
-   Twin.traced "packages/convex/model/agentRules.ts#providerBaseURL" providerBaseURL,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#errorText" errorText,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#toolResult" toolResult,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#unknownTask" unknownTask,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#isolateLogRecord" isolateLogRecord,
    Twin.traced "apps/lambda/sandbox-log-forwarder.mjs#scoped" scopedSegment,
-   Twin.traced "packages/convex/model/sandboxMounts.ts#workspaceOnLaterSandbox" workspaceOnLaterSandbox,
    Twin.traced "apps/core/src/harness/mcp/client.ts#mcpRequestHeaders" mcpRequestHeaders,
    Twin.traced "apps/core/src/harness/mcp/client.ts#isImageLink" isImageLink,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#isRedirect" isRedirect,
@@ -1649,7 +1449,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/mcp/hosted.ts#hostedMcpTenantId" hostedMcpTenantId,
    Twin.traced "apps/core/src/harness/frames.ts#toolBundlesBucket" toolBundlesBucket,
    Twin.traced "apps/core/src/harness/mcp/mcp.tool.ts#mcpToolName" mcpToolName,
-   Twin.traced "packages/convex/model/requestId.ts#resolveRequestId" resolveRequestId,
    Twin.traced "apps/core/src/harness/mcp/client.ts#clampTtlMs" clampTtlMs,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#requireTaskCapability" requireTaskCapability,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#failedTask" failedTask,
@@ -1658,7 +1457,6 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/agentConfigCodec.ts#assertNoUnsupportedKeys" assertNoUnsupportedKeys,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#IsolateWorker.kill" killWorker,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#isolatePoolEnabled" isolatePoolEnabled,
-   Twin.traced "apps/core/src/harness/isolate/executor.ts#isolateRunnerNode" isolateRunnerNode,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#isolateRunnerPath" isolateRunnerPath,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#poolSize" poolSize,
    Twin.traced "apps/core/src/harness/isolate/executor.ts#runnerTimeoutMs" runnerTimeoutMs,
@@ -1666,8 +1464,6 @@ def twins : List Spec.Twin :=
    Twin.traced "packages/convex/model/envelope.ts#sha256" sha256,
    Twin.traced "packages/convex/model/envelope.ts#keyEncryptionKey" keyEncryptionKey,
    Twin.traced "packages/convex/model/envelope.ts#AccountCipher.needsRewrite" needsRewrite,
-   Twin.traced "packages/convex/model/agentRules.ts#assertCompleteChannels" assertCompleteChannels,
-   Twin.traced "packages/convex/model/agentRules.ts#assertRuntimeRefs" assertRuntimeRefs,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#ipv4InCidr" ipv4InCidr,
    Twin.traced "packages/convex/model/httpJson.ts#json" jsonResponse,
    Twin.traced "packages/convex/model/httpJson.ts#jsonError" jsonError,
@@ -1686,7 +1482,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#isDeniedAddress" isDeniedAddress,
    Twin.traced "apps/core/src/harness/mcp/mcp.tool.ts#mcpTools" mcpTools,
    Twin.traced "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#resolveAllowedAddress" resolveAllowedAddress,
-   Twin.traced "packages/convex/model/agentConfigCodec.ts#substitutePlaceholders" substitutePlaceholders,
    Twin.traced "packages/convex/model/agentConfigCodec.ts#collectEnvPlaceholderNames" collectEnvPlaceholderNames,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#taskFromRuns" taskFromRuns,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#nextRun" nextRun,

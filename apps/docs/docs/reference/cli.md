@@ -118,7 +118,7 @@ Authenticates through the dashboard in your browser and stores the token in `~/.
 broods login [--region <region>]
 ```
 
-It prints a link and a short code, then waits. Open the link on any device, check the page shows the same code as your terminal, and approve: the terminal logs in by itself. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
+It prints a link and a short code, then waits. Open the link on any device, type the code from your terminal on the page, and approve: the terminal logs in by itself. Never type a code from a login you did not start. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
 
 The hand-off uses PKCE, so only the CLI that started the login can collect it. Any org member can log in; the token is re-checked against their membership and role on every request. Owners and admins get every command. Another member gets only what their role allows (see [Security](../guides/security.md)). Remove the user and it stops working.
 
@@ -204,6 +204,7 @@ On every sync `dev`:
 - asks about each remote resource you removed from code and deletes only the ones you confirm
 - sends the stage revision it read, so a sync from another session in between refuses the write instead of overwriting it; `dev` then reads the stage again, reprints the diff and tries again, three attempts in all, and asks again before any delete
 - uploads each skill too large to send inline when anything in its definition changed since this stage last synced it, its files or a moved skill folder alike, or when the account no longer holds exactly those files (another stage or the dashboard may have replaced them); when the server names skills it does not hold, `dev` uploads only those and sends the manifest once more
+- sends each hosted MCP server's bundle only when the stage does not hold it already, as `deploy` does; an older server that does not say what it holds gets every bundle on every sync
 - regenerates `broods/_generated/`
 - writes a new user token signing secret to `.env.local` as `BROODS_USER_TOKEN_SECRET` when the stage has none yet, and warns when the stage has one this checkout does not hold (see [Signing secret](#signing-secret))
 - prints each channel's webhook URL
@@ -382,16 +383,16 @@ broods agent get my-agent  # model, sandboxes, workspaces, tools, channels, webh
 Backfills recent logs, then live-tails. Needs a `broods login` token and a deployed stage.
 
 ```bash
-broods logs [-n <n>] [--level <lvl>] [--all] [--json] [--sandbox <id>]
+broods logs [-n <n>] [--level <lvl>] [--all] [--json] [--sandbox <all|id>]
 ```
 
-| Flag             | Description                                                                                           |
-| ---------------- | ----------------------------------------------------------------------------------------------------- |
-| `-n`, `--limit`  | Backfill line count. Default 100                                                                      |
-| `--level <lvl>`  | Minimum level, `DEBUG`, `INFO`, `WARN` or `ERROR`. Default `WARN`                                     |
-| `--all`          | Every level. DEBUG comes from the backfill only                                                       |
-| `--json`         | Print each log line as JSON                                                                           |
-| `--sandbox <id>` | Tail one sandbox instance's guest output instead. The id is the UUID in the dashboard Instances sheet |
+| Flag                  | Description                                                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-n`, `--limit`       | Backfill line count. Default 100                                                                                                                                               |
+| `--level <lvl>`       | Minimum level, `DEBUG`, `INFO`, `WARN` or `ERROR`. Default `WARN`                                                                                                              |
+| `--all`               | Every level. DEBUG comes from the backfill only                                                                                                                                |
+| `--json`              | Print each log line as JSON                                                                                                                                                    |
+| `--sandbox <all\|id>` | Tail what background jobs print in this stage's sandboxes instead. An id, the UUID in the dashboard Instances sheet, tails what one `lambda` machine itself logs, not its jobs |
 
 The CLI trades your login token for a 15-minute stage session ticket and refreshes it on reconnect. The runtime key in `BROODS_API_KEY` cannot open logs, because logs carry every end user's chats. Code hook `console.*` lines appear here too, tagged `source: "user-code"`.
 
@@ -611,15 +612,15 @@ broods stage use staging
 broods stage delete staging [--yes]
 ```
 
-| Flag             | Description                                                                    |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `--from <stage>` | Deep-copy agent configs, MCP servers, canvas and every env var from that stage |
-| `--use`          | Switch to the new stage right away                                             |
-| `--yes`          | Skip the `delete` confirmation prompt                                          |
+| Flag             | Description                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------- |
+| `--from <stage>` | Deep-copy agent configs, hooks, MCP servers, canvas and every env var from that stage |
+| `--use`          | Switch to the new stage right away                                                    |
+| `--yes`          | Skip the `delete` confirmation prompt                                                 |
 
 - Without `--from` the new stage is empty. Cloned secrets live in both stages, so removing one later means removing it twice.
 - `use` writes `BROODS_STAGE` and refreshes `BROODS_API_KEY`, since the runtime key is per stage. Run `broods dev` afterwards to sync your resources there.
-- `delete` removes the stage with its agent configs, canvas, environment variables, keys, MCP servers, sandboxes and workspace files. Skills and hooks the stage deployed stay in the account, and another stage can manage them again on its next deploy. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
+- `delete` removes the stage with its agent configs, canvas, environment variables, keys, hooks, MCP servers, sandboxes and workspace files. Skills the stage deployed stay in the account. Another stage takes them over on its next deploy with a `broods login` or the account key; a project key deploy is [refused](../guides/deploying.md#skills-shared-by-the-account) until then. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
 - `development` and `production` are reserved names. Other names must be lowercase letters, digits and dashes, such as `staging` or `qa-2`, because they appear in URLs and log labels.
 
 ## machine

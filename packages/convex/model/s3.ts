@@ -9,6 +9,7 @@ import {
   ListObjectsV2Command,
   PutObjectCommand,
   type HeadObjectCommandOutput,
+  type _Object,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { s3Client, type S3Access } from "./aws";
@@ -32,12 +33,12 @@ export interface S3ObjectInfo {
   etag?: string;
 }
 
+/** The copy keeps the source's content type and POSIX metadata, as S3 does by default. */
 export async function copyS3Object(
   sourceBucket: string,
   sourceKey: string,
   destinationBucket: string,
   destinationKey: string,
-  options: { contentType?: string; executable?: boolean } = {},
   access?: S3Access,
 ): Promise<void> {
   const client = await s3Client(access);
@@ -46,12 +47,6 @@ export async function copyS3Object(
       Bucket: destinationBucket,
       Key: destinationKey,
       CopySource: `${sourceBucket}/${encodeURIComponent(sourceKey).replace(/%2F/g, "/")}`,
-      MetadataDirective: "REPLACE",
-      Metadata: posixMetadata(
-        destinationKey.endsWith("/") ? "directory" : "file",
-        options.executable === true,
-      ),
-      ...(options.contentType ? { ContentType: options.contentType } : {}),
     }),
   );
 }
@@ -118,40 +113,40 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
-// Writes every parent folder of `keys` once and returns the marker keys it wrote.
+// `root` ends in "/" or is empty. Keys scoped to a customer's prefix cannot write above it.
+// Skips the folders in `marked` and adds those it writes, so one set can serve many keys.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
-  keys: string[],
+  key: string,
+  root: string,
   access?: S3Access,
-): Promise<Set<string>> {
-  const markers = new Set<string>();
-  for (const key of keys) {
-    const parts = key.split("/").filter(Boolean);
-    parts.pop();
-    let marker = "";
-    for (const part of parts) {
-      marker += `${part}/`;
-      markers.add(marker);
-    }
-  }
-  await forEachS3([...markers], (marker) =>
-    writeS3Object(
+  marked: Set<string> = new Set(),
+): Promise<void> {
+  // Cut by one, as a marker's own key ends in a slash. Empty parts stay: `a//b` is not `a/b`.
+  const parts = key.slice(0, -1).split("/");
+  parts.pop();
+
+  let prefix = "";
+  for (const part of parts) {
+    prefix = prefix ? `${prefix}/${part}` : part;
+    const marker = `${prefix}/`;
+    if (!part || !marker.startsWith(root) || marked.has(marker)) continue;
+    // Before the write, so calls that run side by side do not write it twice.
+    marked.add(marker);
+    await writeS3Object(
       bucket,
       marker,
       "",
       { contentType: "application/x-directory" },
       access,
-    ),
-  );
-
-  return markers;
+    );
+  }
 }
 
-// Runs a few calls at a time. After a failure it starts no more and rejects once none is running.
+/** Runs a few at a time. After a failure it starts no more, and rejects once none is running. */
 export async function forEachS3<T>(
   items: T[],
-  run: (item: T) => Promise<unknown>,
-  concurrency = S3_CONCURRENCY,
+  run: (item: T) => Promise<void>,
 ): Promise<void> {
   const errors: unknown[] = [];
   let next = 0;
@@ -164,8 +159,25 @@ export async function forEachS3<T>(
       }
     }
   };
-  await Promise.all(Array.from({ length: concurrency }, work));
+  await Promise.all(Array.from({ length: S3_CONCURRENCY }, work));
   if (errors.length > 0) throw errors[0];
+}
+
+/** One object without its body. A list, because a role that may list only under a prefix gets 403,
+ * not 404, for a HEAD on a key that does not exist. */
+export async function findS3Object(
+  bucket: string,
+  key: string,
+  access?: S3Access,
+): Promise<S3ObjectInfo | null> {
+  const client = await s3Client(access);
+  const result = await client.send(
+    new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 }),
+  );
+  // The key itself sorts before every longer one.
+  const [item] = result.Contents ?? [];
+
+  return item?.Key === key ? objectInfo(item, key) : null;
 }
 
 export async function getS3ObjectUrl(
@@ -249,16 +261,7 @@ export async function listS3Prefix(
       if (!item.Key) {
         continue;
       }
-      objects.push({
-        key: item.Key,
-        ...(item.Size !== undefined ? { size: item.Size } : {}),
-        ...(item.LastModified !== undefined
-          ? { lastModified: item.LastModified.toISOString() }
-          : {}),
-        ...(item.ETag !== undefined
-          ? { etag: item.ETag.replace(/^"|"$/g, "") }
-          : {}),
-      });
+      objects.push(objectInfo(item, item.Key));
     }
 
     continuationToken = result.NextContinuationToken;
@@ -292,7 +295,7 @@ export async function s3ObjectExists(
   key: string,
   access?: S3Access,
 ): Promise<boolean> {
-  return (await s3ObjectSize(bucket, key, access)) !== null;
+  return (await findS3Object(bucket, key, access)) !== null;
 }
 
 export async function s3ObjectSize(
@@ -300,9 +303,9 @@ export async function s3ObjectSize(
   key: string,
   access?: S3Access,
 ): Promise<number | null> {
-  const head = await headS3Object(bucket, key, access);
+  const object = await findS3Object(bucket, key, access);
 
-  return head ? (head.ContentLength ?? 0) : null;
+  return object ? (object.size ?? 0) : null;
 }
 
 export async function writeS3Object(
@@ -335,6 +338,19 @@ export async function writeS3Object(
   );
 
   return size;
+}
+
+function objectInfo(item: _Object, key: string): S3ObjectInfo {
+  return {
+    key: key,
+    ...(item.Size !== undefined ? { size: item.Size } : {}),
+    ...(item.LastModified !== undefined
+      ? { lastModified: item.LastModified.toISOString() }
+      : {}),
+    ...(item.ETag !== undefined
+      ? { etag: item.ETag.replace(/^"|"$/g, "") }
+      : {}),
+  };
 }
 
 function posixMetadata(

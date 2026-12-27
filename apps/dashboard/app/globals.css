@@ -350,11 +350,11 @@ body {
   --chart-6: #233088;
   --chart-7: #a044a8;
   --chart-8: #5b2a0c;
-  --sidebar: var(--background);
+  --sidebar: var(--muted);
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #f4f4f4;
+  --sidebar-accent: var(--card);
   --sidebar-accent-foreground: var(--foreground);
   --sidebar-border: var(--border);
   --sidebar-ring: var(--ring);
@@ -367,7 +367,7 @@ body {
   --canvas-edge: rgba(0, 0, 0, 0.35);
   --canvas-grid: rgba(0, 0, 0, 0.16);
   --canvas-mount: var(--chart-5);
-  --canvas-bg: transparent;
+  --canvas-bg: var(--muted);
   --run-reasoning: var(--needs-input);
   /* Trace bars, drawn at 70%: 3:1 on the page. */
   --span-task: #233088;
@@ -523,6 +523,26 @@ body {
   svg {
     -webkit-user-drag: none;
   }
+}
+
+/* The header and sidebar are the ground a page lies on, so fills there step up to white. */
+.page-ground,
+[data-slot="sidebar"][data-variant="inset"] {
+  --accent: var(--sidebar-accent);
+  --muted: var(--sidebar-accent);
+}
+
+/* A page is one sheet on that ground; in dark it is one step above black. */
+.dark .page-sheet,
+.dark
+  [data-slot="sidebar"][data-variant="inset"]
+  ~ [data-slot="sidebar-inset"] {
+  --background: var(--card);
+}
+
+/* Cards sit one step above the black canvas, as white cards sit above the grey one. */
+.dark .react-flow {
+  --card: var(--popover);
 }
 
 /* Unlayered, because React Flow's own stylesheet turns the outline off. */

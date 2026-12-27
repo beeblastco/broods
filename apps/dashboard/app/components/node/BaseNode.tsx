@@ -7,14 +7,14 @@ import {
   type AgentRuns,
 } from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
-import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
-import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { DitherAvatarSVG } from "@/app/components/DitherAvatar";
 import { runTotals } from "@/app/components/RunStrip";
 import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { formatAge, formatDateTime } from "@/app/lib/formatTime";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
 import {
+  failedRunsLabel,
+  lastRunLabel,
   nodeStatus,
   type AgentReadiness,
   type StatusLabel,
@@ -52,6 +52,8 @@ const REMOVED_BORDER: Record<NonNullable<BaseNodeData["proposal"]>, string> = {
   remove: "border-dashed border-muted-foreground opacity-50",
 };
 
+const SECOND_LINE = "mt-0.5 truncate text-xs leading-4 text-muted-foreground";
+
 const STATE_TEXT_TONE: Record<WorkspaceSandboxState["kind"], string> = {
   inherited: "text-muted-foreground",
   override: "text-canvas-mount/90",
@@ -67,6 +69,7 @@ export function BaseNode({
   liveStatus,
   subtitle,
   featureRows,
+  note,
   runs,
   showSideHandles,
 }: {
@@ -78,6 +81,8 @@ export function BaseNode({
   liveStatus?: StatusLabel;
   subtitle?: React.ReactNode;
   featureRows?: { key: string; icon?: React.ReactNode; label: string }[];
+  /** A second line under the details, for a node with no runs. */
+  note?: string;
   /** An agent's finished runs of the last 24 hours; the card speaks up only when one failed. */
   runs?: AgentRuns;
   showSideHandles?: boolean;
@@ -156,7 +161,7 @@ export function BaseNode({
     <div
       data-slot="card"
       data-min-height={NODE_HEIGHT}
-      className={`relative w-44 h-(--card-height) flex flex-col rounded-lg border bg-card transition duration-200 hover:shadow-md ${borderClass}`}
+      className={`relative w-56 h-(--card-height) flex flex-col rounded-lg border bg-card shadow-xs transition duration-200 hover:shadow-md ${borderClass}`}
       style={{ "--card-height": `${NODE_HEIGHT}px` }}
     >
       {/* Keeps its id: xyflow previews an id-less handle's snap at the first one, a side. */}
@@ -180,14 +185,14 @@ export function BaseNode({
 
       {showSideHandles && (
         <>
-          {/* top-12 is SIDE_HANDLE_TOP (canvasEdgeRoutes.ts); MCP sides only anchor runs-on. */}
+          {/* top-15 is SIDE_HANDLE_TOP (canvasEdgeRoutes.ts); MCP sides only anchor runs-on. */}
           <Handle
             id="left"
             type="source"
             position={Position.Left}
             isConnectable={nodeType !== "mcp"}
             isConnectableEnd={sideHandlesConnectable}
-            className="top-12! bg-transparent! w-2.5! h-2.5! border-transparent!"
+            className="top-15! bg-transparent! w-2.5! h-2.5! border-transparent!"
           />
           <Handle
             id="right"
@@ -195,20 +200,20 @@ export function BaseNode({
             position={Position.Right}
             isConnectable={nodeType !== "mcp"}
             isConnectableEnd={sideHandlesConnectable}
-            className="top-12! bg-transparent! w-2.5! h-2.5! border-transparent!"
+            className="top-15! bg-transparent! w-2.5! h-2.5! border-transparent!"
           />
         </>
       )}
 
-      <div data-slot="card-header" className="px-3 pt-2.5">
+      <div data-slot="card-header" className="min-h-0 flex-1 px-3.5 pt-3.5">
         <div
           className={cn(
-            "flex items-center gap-1.5 min-w-0 text-xs font-medium",
+            "flex items-center gap-1.5 min-w-0 text-sm font-medium",
             renaming && "nodrag nopan",
           )}
         >
           {nodeType === "agent" ? (
-            <DitherAvatarSVG seed={data.label} size={14} className="shrink-0" />
+            <DitherAvatarSVG seed={data.label} size={16} className="shrink-0" />
           ) : data.properties?.color ? (
             <span
               className="inline-block size-3 rounded-full shrink-0 bg-(--dot-color)"
@@ -230,7 +235,7 @@ export function BaseNode({
             />
           ) : (
             <span
-              className="text-xs font-medium text-foreground truncate min-w-0"
+              className="text-sm font-medium text-foreground truncate min-w-0"
               title={data.label}
               onDoubleClick={
                 canWrite && onRenameNode && onRenaming
@@ -241,12 +246,15 @@ export function BaseNode({
               {data.label}
             </span>
           )}
-          {isCodeManagedOwner(data.managedBy) && (
-            <CodeManagedLock className="ml-auto" owner={data.managedBy} />
+          {showNetwork && (
+            <NetworkBadge
+              nodeType={nodeType}
+              on={isNetworkOn(nodeType, data)}
+            />
           )}
         </div>
         {details.length > 0 && (
-          <div className="mt-0.5 truncate text-2xs leading-4 text-muted-foreground">
+          <div className={SECOND_LINE}>
             {details.map(({ key, part }, index) => (
               <span key={key} className={cn(index > 0 && "ml-2")}>
                 {index > 0 && " "}
@@ -255,13 +263,16 @@ export function BaseNode({
             ))}
           </div>
         )}
+        {runs ? (
+          <LastRun at={runs.lastFinishedAt} />
+        ) : (
+          note && <div className={SECOND_LINE}>{note}</div>
+        )}
       </div>
-
-      <div className="mt-auto">{runs && <FailedRuns runs={runs} />}</div>
 
       <div
         data-slot="card-status"
-        className="flex shrink-0 items-center gap-1.5 px-3 pb-2"
+        className="flex h-9 shrink-0 items-center gap-2 overflow-hidden px-3.5"
       >
         {/* One line tall: an age with no room wraps out of sight, whole, until a key focuses it. */}
         <div className="relative flex h-4 min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1.5 overflow-clip">
@@ -275,8 +286,8 @@ export function BaseNode({
             />
           )}
         </div>
-        {showNetwork && (
-          <NetworkBadge nodeType={nodeType} on={isNetworkOn(nodeType, data)} />
+        {runs && (
+          <FailedRuns runs={runs} statusChars={status?.label.length ?? 0} />
         )}
       </div>
     </div>
@@ -328,7 +339,7 @@ export function NodeStatusLabel({
   return (
     <span className="flex min-w-0 items-center gap-1.5">
       <span className={cn("size-1.5 shrink-0 rounded-full", status.color)} />
-      <span className="truncate text-2xs leading-4 text-muted-foreground">
+      <span className="truncate text-xs leading-4 text-muted-foreground">
         {status.label}
       </span>
     </span>
@@ -360,32 +371,38 @@ function stateLine(state: WorkspaceSandboxState | undefined): string | null {
   );
 }
 
-function FailedRuns({ runs }: { runs: AgentRuns }): React.JSX.Element | null {
+function FailedRuns({
+  runs,
+  statusChars,
+}: {
+  runs: AgentRuns;
+  statusChars: number;
+}): React.JSX.Element | null {
   const { runs: total, failed } = runTotals(runs.hours);
   if (failed === 0) return null;
+  const summary = `${failed} of ${total} ${total === 1 ? "run" : "runs"} failed in the last 24 hours`;
 
   return (
-    <div
+    <span
       data-slot="card-failed-runs"
       title={
         runs.lastFinishedAt === null
-          ? "Last 24 hours"
-          : `Last 24 hours, last run ${formatDateTime(runs.lastFinishedAt)}`
+          ? summary
+          : `${summary}, last run ${formatDateTime(runs.lastFinishedAt)}`
       }
-      className="relative flex cursor-help px-3 tabular-nums"
+      className="shrink-0 cursor-help text-xs leading-4 text-destructive tabular-nums"
     >
-      <NodeStatusLabel
-        status={{
-          color: "bg-destructive",
-          label: `${failed} of ${total} ${total === 1 ? "run" : "runs"} failed`,
-        }}
-      />
-      <span className="sr-only">in the last 24 hours</span>
-    </div>
+      {failedRunsLabel(failed, total, statusChars)}
+      <span className="sr-only"> runs in the last 24 hours</span>
+    </span>
   );
 }
 
 // Its own component, so the clock tick redraws this line and not every card.
+function LastRun({ at }: { at: number | null }): React.JSX.Element {
+  return <div className={SECOND_LINE}>{lastRunLabel(at, useNow())}</div>;
+}
+
 function LastDeploy({
   deploy,
   onOpen,
@@ -397,7 +414,7 @@ function LastDeploy({
     <button
       type="button"
       title={`Deployed ${formatDateTime(deploy.createdAt)} by ${deploy.by}`}
-      className="nodrag ml-auto flex cursor-pointer items-center gap-1 bg-card text-2xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:absolute focus-visible:top-0 focus-visible:right-0 focus-visible:-outline-offset-1"
+      className="nodrag ml-auto flex cursor-pointer items-center gap-1 bg-card text-xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:absolute focus-visible:top-0 focus-visible:right-0 focus-visible:-outline-offset-1"
       onClick={(event) => {
         event.stopPropagation();
         onOpen();

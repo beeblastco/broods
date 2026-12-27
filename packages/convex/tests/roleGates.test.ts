@@ -3,11 +3,7 @@ import { convexTest } from "convex-test";
 import { describe, expect, test } from "vitest";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import {
-  assertNotForeign,
-  handleEnvRoute,
-  stageCronByName,
-} from "../cli/httpRoutes";
+import { handleEnvRoute, stageCronByName } from "../cli/httpRoutes";
 import type { OrgRole } from "../model/ownership/org";
 import { getProjectForRole } from "../model/ownership/project";
 import { getOwnedStage } from "../model/ownership/stage";
@@ -281,9 +277,6 @@ describe("stage-scoped sync of account-wide resources", () => {
       internal.cli.sync.listExternalResourcesForAccount,
       { accountId: accountId, project: "demo-app", stage: "development" },
     );
-    const foreign = new Set(
-      rows.filter((row) => !row.own).map((row) => `${row.kind}:${row.name}`),
-    );
 
     expect(rows).toEqual([
       {
@@ -293,12 +286,6 @@ describe("stage-scoped sync of account-wide resources", () => {
         externalId: `${accountId}/release-notes`,
       },
     ]);
-    expect(() => assertNotForeign(foreign, "skill", "release-notes")).toThrow(
-      /managed by another stage/,
-    );
-    expect(() =>
-      assertNotForeign(foreign, "hook", "release-notes"),
-    ).not.toThrow();
   });
 
   test("a cron name is only reused for this stage's own agents", () => {

@@ -213,11 +213,6 @@ private def proxyClose (call : Json) : Prog Json := do
     return ← Prog.unsupported "each socket's closed flag is written, then the socket is dropped from the set"
   clear "self.#routes" routes emptyMap
   clear "self.#routesByPort" routesByPort emptyMap
-  for socket in setItems connections do
-    let upstream := field (Twin.field socket "data") "upstream"
-    if !isUndef upstream then
-      let _ ← Prog.effect "socket.data.upstream?.close" [toJson (1001 : Nat), toJson "Harness session closed"]
-    let _ ← Prog.effect "socket.close" [toJson (1001 : Nat), toJson "Harness session closed"]
   clear "self.#connections" connections emptySet
   clear "self.#server" server undef
   if !isUndef server then Prog.spawn "server.stop" [toJson true]

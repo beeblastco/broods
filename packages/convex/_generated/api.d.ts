@@ -1356,6 +1356,7 @@ export declare const api: {
         "public",
         {},
         Array<{
+          disabled: boolean;
           name: string;
           orgId: Id<"orgs">;
           provisioned: boolean;
@@ -2833,12 +2834,6 @@ export declare const internal: {
           username: string;
         }>
       >;
-      remove: FunctionReference<
-        "mutation",
-        "internal",
-        { accountId: Id<"accounts"> },
-        null
-      >;
       removeBatch: FunctionReference<
         "mutation",
         "internal",
@@ -3277,6 +3272,96 @@ export declare const internal: {
         null
       >;
     };
+    hookCopies: {
+      accountWidePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Id<"accountHooks">>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+      copyStage: FunctionReference<
+        "mutation",
+        "internal",
+        { stageId: Id<"stages"> },
+        { copies: number; hookIds: Array<Id<"accountHooks">> }
+      >;
+      countStage: FunctionReference<
+        "query",
+        "internal",
+        { stageId: Id<"stages"> },
+        { copies: number; hookIds: Array<Id<"accountHooks">> }
+      >;
+      run: FunctionReference<
+        "action",
+        "internal",
+        { apply?: boolean },
+        {
+          agentsWithoutStage: number;
+          applied: boolean;
+          copies: number;
+          hooks: number;
+          stages: number;
+          unused: number;
+        }
+      >;
+      stagePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Id<"stages">>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+      strayAgentPage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Array<Id<"accountHooks">>>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+    };
     hooks: {
       create: FunctionReference<
         "mutation",
@@ -3300,7 +3385,9 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          projectId: Id<"projects">;
           sha256: string;
+          stageId: Id<"stages">;
         },
         Id<"accountHooks">
       >;
@@ -3331,7 +3418,9 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          projectId?: Id<"projects">;
           sha256: string;
+          stageId?: Id<"stages">;
           status: "active" | "deleted";
           updatedAt: number;
         } | null
@@ -3363,10 +3452,96 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          projectId?: Id<"projects">;
           sha256: string;
+          stageId?: Id<"stages">;
           status: "active" | "deleted";
           updatedAt: number;
         }>
+      >;
+      listForStage: FunctionReference<
+        "query",
+        "internal",
+        { stageId: Id<"stages"> },
+        Array<{
+          _creationTime: number;
+          _id: Id<"accountHooks">;
+          accountId: Id<"accounts">;
+          bundleStorageKey: string;
+          createdAt: number;
+          deletedAt?: number;
+          description?: string;
+          events: Array<
+            | "agent.started"
+            | "agent.step.finished"
+            | "agent.finished"
+            | "agent.failed"
+            | "agent.approval.required"
+            | "tool.call.started"
+            | "tool.call.finished"
+            | "tool.result"
+            | "subagent.task.started"
+            | "subagent.task.finished"
+            | "channel.message.received"
+            | "channel.message.sending"
+          >;
+          name: string;
+          projectId?: Id<"projects">;
+          sha256: string;
+          stageId?: Id<"stages">;
+          status: "active" | "deleted";
+          updatedAt: number;
+        }>
+      >;
+      listForStagePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          stageId: Id<"stages">;
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            _creationTime: number;
+            _id: Id<"accountHooks">;
+            accountId: Id<"accounts">;
+            bundleStorageKey: string;
+            createdAt: number;
+            deletedAt?: number;
+            description?: string;
+            events: Array<
+              | "agent.started"
+              | "agent.step.finished"
+              | "agent.finished"
+              | "agent.failed"
+              | "agent.approval.required"
+              | "tool.call.started"
+              | "tool.call.finished"
+              | "tool.result"
+              | "subagent.task.started"
+              | "subagent.task.finished"
+              | "channel.message.received"
+              | "channel.message.sending"
+            >;
+            name: string;
+            projectId?: Id<"projects">;
+            sha256: string;
+            stageId?: Id<"stages">;
+            status: "active" | "deleted";
+            updatedAt: number;
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
       >;
       listPage: FunctionReference<
         "query",
@@ -3408,7 +3583,9 @@ export declare const internal: {
               | "channel.message.sending"
             >;
             name: string;
+            projectId?: Id<"projects">;
             sha256: string;
+            stageId?: Id<"stages">;
             status: "active" | "deleted";
             updatedAt: number;
           }>;
@@ -4279,6 +4456,7 @@ export declare const internal: {
               | "agents"
               | "channels"
               | "crons"
+              | "hooks"
               | "mcp"
               | "policies"
               | "sandboxes"
@@ -4291,6 +4469,7 @@ export declare const internal: {
             | "agents"
             | "channels"
             | "crons"
+            | "hooks"
             | "mcp"
             | "policies"
             | "sandboxes"
@@ -4360,6 +4539,7 @@ export declare const internal: {
             | "agents"
             | "channels"
             | "crons"
+            | "hooks"
             | "mcp"
             | "policies"
             | "sandboxes"
@@ -5661,6 +5841,12 @@ export declare const internal: {
           path: string;
         }>
       >;
+      existing: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; names: Array<string> },
+        Array<string>
+      >;
       get: FunctionReference<
         "action",
         "internal",
@@ -5908,6 +6094,12 @@ export declare const internal: {
       },
       { nodeId: string; sandboxId: Id<"sandboxConfigs"> }
     >;
+    retidyLayouts: FunctionReference<
+      "mutation",
+      "internal",
+      { cursor?: string; dryRun?: boolean },
+      { cursor: string | null; moved: number }
+    >;
   };
   channel: {
     connections: {
@@ -5951,30 +6143,6 @@ export declare const internal: {
           workspaceRef?: string;
         },
         Id<"channelRecords">
-      >;
-      getById: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; channelRecordId: string },
-        {
-          _creationTime: number;
-          _id: Id<"channelRecords">;
-          accountId: Id<"accounts">;
-          config: any;
-          createdAt: number;
-          createdBy?: Id<"users">;
-          deletedAt?: number;
-          description?: string;
-          externalId: string;
-          managedBy?: "cli" | "dashboard" | "api";
-          name: string;
-          platform: string;
-          projectId?: Id<"projects">;
-          stageId?: Id<"stages">;
-          status: "active" | "deleted";
-          updatedAt: number;
-          workspaceRef?: string;
-        } | null
       >;
       list: FunctionReference<
         "query",
@@ -6581,6 +6749,12 @@ export declare const internal: {
         { revision: number; stageId: Id<"stages"> },
         null
       >;
+      forgetSkill: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; name: string },
+        null
+      >;
       getEnvBySecretHash: FunctionReference<
         "mutation",
         "internal",
@@ -6600,6 +6774,7 @@ export declare const internal: {
         "internal",
         { project: string; secretHash: string; stage: string },
         null | {
+          heldMcpBundles: Record<string, string>;
           ids: {
             agents: Record<string, string>;
             channelRecords: Record<string, string>;
@@ -6620,15 +6795,18 @@ export declare const internal: {
         "internal",
         { project: string; secretHash: string; stage: string },
         null | {
-          changes: Array<{
-            at: number;
-            by: string;
-            change: "added" | "changed" | "removed";
-            kind: "agent" | "sandbox" | "workspace";
-            name: string;
-          }>;
-          syncedAt: number;
-          unchecked: null | "busy" | "old";
+          handChanges: null | {
+            changes: Array<{
+              at: number;
+              by: string;
+              change: "added" | "changed" | "removed";
+              kind: "agent" | "sandbox" | "workspace";
+              name: string;
+            }>;
+            syncedAt: number;
+            unchecked: null | "busy" | "old";
+          };
+          heldMcpBundles: Record<string, string>;
         }
       >;
       listEnvBySecretHash: FunctionReference<
@@ -7290,6 +7468,24 @@ export declare const internal: {
     };
   };
   org: {
+    orgCleanup: {
+      purgeNextProject: FunctionReference<
+        "mutation",
+        "internal",
+        { orgId: Id<"orgs"> },
+        boolean
+      >;
+      run: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountIds: Array<Id<"accounts">>;
+          failures?: number;
+          orgId: Id<"orgs">;
+        },
+        null
+      >;
+    };
     orgs: {
       getByIdForKeyWriter: FunctionReference<
         "query",
@@ -7369,6 +7565,14 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        jobWatch?: {
+          owner: string;
+          project: string;
+          sandboxName: string;
+          secretsHash: string;
+          stage: string;
+          traceId?: string;
+        };
         resultId: string;
         sandbox: {
           externalId: string;
@@ -7387,6 +7591,23 @@ export declare const internal: {
       },
       null
     >;
+    checkpointJobWatches: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        handOver?: boolean;
+        owner: string;
+        watches: Array<{
+          droppingLine?: boolean;
+          ended?: boolean;
+          isRunClean?: boolean;
+          resting?: boolean;
+          resultId: string;
+          shippedBytes: number;
+        }>;
+      },
+      Array<{ reservedUntil?: number; resultId: string }>
+    >;
     claimEvent: FunctionReference<
       "mutation",
       "internal",
@@ -7397,6 +7618,82 @@ export declare const internal: {
         ttlSeconds: number;
       },
       boolean
+    >;
+    claimJobWatches: FunctionReference<
+      "mutation",
+      "internal",
+      { limit: number; owner: string },
+      Array<{
+        _creationTime: number;
+        _id: Id<"runtimeAsyncToolResults">;
+        accountId: Id<"accounts">;
+        conversationKey: string;
+        createdAt: string;
+        delivery?:
+          | { kind: "async" }
+          | {
+              connectionId: string;
+              kind: "nats";
+              publicConversationKey: string;
+              publicEventId: string;
+            }
+          | {
+              channelName: string;
+              identity?: {
+                channelId?: string;
+                threadId?: string;
+                userId?: string;
+                userName?: string;
+                userRoles?: Array<string>;
+                workspaceRef?: string;
+              };
+              kind: "channel";
+              source: Record<string, any>;
+            };
+        error?: string;
+        expiresAt: number;
+        handback?: "pending" | "detached" | "stored";
+        input: any;
+        jobWatch?: {
+          droppingLine?: boolean;
+          isRunClean?: boolean;
+          leaseExpiresAt: number;
+          owner: string;
+          project: string;
+          restingReservedUntil?: number;
+          sandboxName: string;
+          secretsHash: string;
+          shippedBytes: number;
+          stage: string;
+          traceId?: string;
+        };
+        parentEventId: string;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
+        response?: any;
+        resultId: string;
+        sandbox?: {
+          externalId: string;
+          provider:
+            | "sandbox"
+            | "lambda"
+            | "e2b"
+            | "daytona"
+            | "vercel"
+            | "cloudflare"
+            | "worker"
+            | "machine"
+            | "custom";
+          reservationKey: string;
+        };
+        status: "processing" | "completed" | "failed";
+        toolCallId: string;
+        toolName: string;
+        updatedAt: string;
+      }>
     >;
     claimSandboxReservation: FunctionReference<
       "mutation",
@@ -7688,6 +7985,19 @@ export declare const internal: {
         expiresAt: number;
         handback?: "pending" | "detached" | "stored";
         input: any;
+        jobWatch?: {
+          droppingLine?: boolean;
+          isRunClean?: boolean;
+          leaseExpiresAt: number;
+          owner: string;
+          project: string;
+          restingReservedUntil?: number;
+          sandboxName: string;
+          secretsHash: string;
+          shippedBytes: number;
+          stage: string;
+          traceId?: string;
+        };
         parentEventId: string;
         principalChain?: Array<
           | { channel?: string; id: string; kind: "user"; name?: string }
@@ -8041,6 +8351,19 @@ export declare const internal: {
           expiresAt: number;
           handback?: "pending" | "detached" | "stored";
           input: any;
+          jobWatch?: {
+            droppingLine?: boolean;
+            isRunClean?: boolean;
+            leaseExpiresAt: number;
+            owner: string;
+            project: string;
+            restingReservedUntil?: number;
+            sandboxName: string;
+            secretsHash: string;
+            shippedBytes: number;
+            stage: string;
+            traceId?: string;
+          };
           parentEventId: string;
           principalChain?: Array<
             | { channel?: string; id: string; kind: "user"; name?: string }
@@ -8108,6 +8431,19 @@ export declare const internal: {
         expiresAt: number;
         handback?: "pending" | "detached" | "stored";
         input: any;
+        jobWatch?: {
+          droppingLine?: boolean;
+          isRunClean?: boolean;
+          leaseExpiresAt: number;
+          owner: string;
+          project: string;
+          restingReservedUntil?: number;
+          sandboxName: string;
+          secretsHash: string;
+          shippedBytes: number;
+          stage: string;
+          traceId?: string;
+        };
         parentEventId: string;
         principalChain?: Array<
           | { channel?: string; id: string; kind: "user"; name?: string }
@@ -8260,6 +8596,19 @@ export declare const internal: {
         expiresAt: number;
         handback?: "pending" | "detached" | "stored";
         input: any;
+        jobWatch?: {
+          droppingLine?: boolean;
+          isRunClean?: boolean;
+          leaseExpiresAt: number;
+          owner: string;
+          project: string;
+          restingReservedUntil?: number;
+          sandboxName: string;
+          secretsHash: string;
+          shippedBytes: number;
+          stage: string;
+          traceId?: string;
+        };
         parentEventId: string;
         principalChain?: Array<
           | { channel?: string; id: string; kind: "user"; name?: string }
@@ -9294,7 +9643,9 @@ export declare const internal: {
           | "channel.message.sending"
         >;
         name: string;
+        projectId?: Id<"projects">;
         sha256: string;
+        stageId?: Id<"stages">;
         status: "active" | "deleted";
         updatedAt: number;
       } | null
@@ -9922,6 +10273,12 @@ export declare const internal: {
           workspaceName?: string;
         }>
       >;
+      listRunningKeys: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<string>
+      >;
       recordBurst: FunctionReference<
         "mutation",
         "internal",
@@ -10331,26 +10688,6 @@ export declare const internal: {
           name: string;
         },
         Id<"workspaceConfigs">
-      >;
-      getById: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; workspaceId: string },
-        {
-          _creationTime: number;
-          _id: Id<"workspaceConfigs">;
-          accountId: Id<"accounts">;
-          config: any;
-          createdAt: number;
-          description?: string;
-          managedBy?: "cli" | "dashboard" | "api";
-          name: string;
-          projectId?: Id<"projects">;
-          r2AccessKeyEnv?: string;
-          r2SecretAccessKeyEnv?: string;
-          stageId?: Id<"stages">;
-          updatedAt: number;
-        } | null
       >;
       list: FunctionReference<
         "query",
