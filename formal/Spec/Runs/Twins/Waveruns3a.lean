@@ -38,9 +38,18 @@ private def mapGet (map : Json) (key : Json) : Option Json :=
   (mapEntries map).findSome? fun entry =>
     if Twin.arg entry 0 == key then some (Twin.arg entry 1) else none
 
+/-- `Map.set`: replaces the value in place, or adds the key at the end. -/
+private def mapPut (map key value : Json) : Json :=
+  let entry := toJson [key, value]
+  let entries := mapEntries map
+  Json.mkObj [("$map", toJson (if (mapGet map key).isSome then
+    entries.map fun old => if Twin.arg old 0 == key then entry else old
+  else entries ++ [entry]))]
+
 /-- `MAX_INPROCESS_WORKERS` at its default and `MAX_PENDING_WORKER_RUNS`. -/
 private def queueCapacity : Nat := 8 + 1000
 private def maxWorkers : Nat := 8
+private def maxAccountSlots : Nat := 7
 private def queuedLeaseRenewMs : Nat := 300000
 
 /-- `workerQueueFull`: slots in use, queued runs and held places against the capacity. -/
@@ -49,11 +58,21 @@ def workerQueueFull (call : Json) : Prog Json :=
     (items (Twin.moduleValue call "pendingWorkerRuns")).length +
     nat (Twin.moduleValue call "heldQueuePlaces") >= queueCapacity)))
 
-/-- `enqueueWorker`: starts at once under the slot limit. The call to the entry's `start` is not an
-effect in the recordings, so the twin checks the path taken and not that call. -/
+/-- Whether `account` may take one more slot. -/
+def accountHasRoom (slots account : Json) : Bool :=
+  nat ((mapGet slots account).getD (toJson 0)) < maxAccountSlots
+
+/-- The slots held by account once `takeSlot` counts one more for `account`. -/
+def slotTaken (slots account : Json) : Json :=
+  mapPut slots account (toJson (nat ((mapGet slots account).getD (toJson 0)) + 1))
+
+/-- `enqueueWorker`: starts at once under the pod's and the account's slot limit. The call to the
+entry's `start` is not an effect in the recordings, so the twin checks the path taken and not that
+call or the slot it takes. -/
 def enqueueWorker (call : Json) : Prog Json := do
   let active := nat (Twin.moduleValue call "activeInProcessWorkers")
-  if active < maxWorkers then
+  if active < maxWorkers &&
+      accountHasRoom (Twin.moduleValue call "activeByAccount") (Twin.arg (Twin.callArg call 0) 3) then
     Prog.setState "module.activeInProcessWorkers" (toJson (active + 1))
     return Twin.undefinedJson
   if truthy (Twin.param call 1) then
@@ -69,12 +88,24 @@ def enqueueWorker (call : Json) : Prog Json := do
     let _ ← Prog.effect "queuedLeaseTimer.unref"
   return Twin.undefinedJson
 
-/-- `startNextWorker`: the timer stops once the shift empties the queue. -/
+/-- `fairestPendingRun`: the first queued run whose account holds the fewest slots, or -1 when none
+may take one more. -/
+def fairestPendingRun (call : Json) : Prog Json :=
+  let slots := Twin.moduleValue call "activeByAccount"
+  let held := (items (Twin.moduleValue call "pendingWorkerRuns")).map fun entry =>
+    nat ((mapGet slots (Twin.arg entry 3)).getD (toJson 0))
+  let fewest := held.foldl min maxAccountSlots
+  pure (if fewest < maxAccountSlots then toJson (held.idxOf fewest) else toJson (-1 : Int))
+
+/-- `startNextWorker`: starts nothing when no waiting account may take one more slot, and the timer
+stops once the removal empties the queue. -/
 def startNextWorker (call : Json) : Prog Json := do
   let timer := Twin.moduleValue call "queuedLeaseTimer"
   let waiting := items (Twin.moduleValue call "pendingWorkerRuns")
-  if !waiting.isEmpty then
-    Prog.setState "module.pendingWorkerRuns" (toJson waiting.tail)
+  let next ← Prog.effect "fairestPendingRun"
+  if next == toJson (-1 : Int) then
+    return Twin.undefinedJson
+  Prog.setState "module.pendingWorkerRuns" (toJson (waiting.eraseIdx (nat next)))
   if waiting.length <= 1 && truthy timer then
     let _ ← Prog.effect "clearInterval" [timer]
     Prog.setState "module.queuedLeaseTimer" Json.null
@@ -110,12 +141,7 @@ def trackOwner (call : Json) : Prog Json := do
   let owner := Twin.callArg call 0
   let old := Twin.moduleValue call "liveOwners"
   let key := field owner "conversationKey"
-  let entries := mapEntries old
-  let next := if (mapGet old key).isSome then
-    entries.map fun entry => if Twin.arg entry 0 == key then toJson [key, owner] else entry
-    else entries ++ [toJson [key, owner]]
-  let value := Json.mkObj [("$map", toJson next)]
-  Waveruns8a.changed "module.liveOwners" old value
+  Waveruns8a.changed "module.liveOwners" old (mapPut old key owner)
   let _ ← Prog.effect "cancelIdleCompaction" [key]
   return Twin.undefinedJson
 
@@ -237,11 +263,13 @@ def getConnection (call : Json) : Prog Json := do
     return ← Prog.throwError "Error" "NATS_URL is not configured"
   return connection
 
-/-- `LiveNatsPublisher.close`. -/
+/-- `LiveNatsPublisher.close`. A flush that fails or outlasts the 2 s wait is ignored. -/
 def close (call : Json) : Prog Json := do
   if !truthy (Twin.field (Twin.self call) "connectionPromise") then
     return Twin.undefinedJson
-  let _ ← Prog.attempt "connection.flush"
+  -- A race, so the slower of the two may still be pending.
+  let _ ← Prog.par
+    [("connection.flush", .arr #[]), ("Bun.sleep", .arr #[toJson (2000 : Nat)])] true .done
   return Twin.undefinedJson
 
 /-- `LiveNatsPublisher.publish`: never throws. A failed stream setup is only logged. -/
@@ -654,6 +682,7 @@ def emptySseResponse (_call : Json) : Prog Json := do
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/worker-queue.ts#workerQueueFull" workerQueueFull,
    Twin.traced "apps/core/src/harness/worker-queue.ts#enqueueWorker" enqueueWorker,
+   Twin.traced "apps/core/src/harness/worker-queue.ts#fairestPendingRun" fairestPendingRun,
    Twin.traced "apps/core/src/harness/worker-queue.ts#startNextWorker" startNextWorker,
    Twin.traced "apps/core/src/harness/worker-queue.ts#renewQueuedLeases" renewQueuedLeases,
    Twin.traced "apps/core/src/harness/worker-queue.ts#drainInProcessWorkers" drainInProcessWorkers,

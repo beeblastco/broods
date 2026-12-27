@@ -5,6 +5,7 @@ const MAX_PAYLOAD = 4096;
 const connections: FakeConnection[] = [];
 const originalNatsUrl = process.env.NATS_URL;
 const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+let isSilent = false;
 
 interface FakeConnection {
   options: Record<string, unknown>;
@@ -29,7 +30,9 @@ await mock.module("nats", (): Record<string, unknown> => ({
     return {
       info: { max_payload: MAX_PAYLOAD },
       closed: (): Promise<void> => closed,
-      flush: async (): Promise<void> => {},
+      flush: async (): Promise<void> => {
+        if (isSilent) await new Promise<never>((): void => {});
+      },
       // As JetStream does: a message id seen inside the duplicate window is dropped.
       publish: (
         subject: string,
@@ -55,6 +58,7 @@ const { getSharedNatsConn } = await import("../src/shared/nats.ts");
 const { LiveNatsPublisher } = await import("../src/harness/nats-publisher.ts");
 
 beforeEach((): void => {
+  isSilent = false;
   process.env.NATS_URL = "nats://nats.test:4222";
   process.env.DEPLOYMENT_ENVIRONMENT = "test";
 });
@@ -119,6 +123,21 @@ describe("LiveNatsPublisher", (): void => {
       },
     ]);
     expect(frames[1]!.sequence).toBe(2);
+  });
+
+  it("closes a finished run when NATS never answers the flush", async (): Promise<void> => {
+    const publisher = new LiveNatsPublisher({
+      accountId: "acct_1",
+      agentId: "agent_1",
+      conversationKey: "conversation-silent",
+      eventId: "event-1",
+      connectionId: "socket-1",
+    });
+    await publisher.publish({ type: "done" });
+    isSilent = true;
+
+    const closed = publisher.close().then((): string => "closed");
+    expect(await Promise.race([closed, Bun.sleep(4_000)])).toBe("closed");
   });
 
   it("keeps the payload of a frame of exactly max_payload and drops it one byte over", async (): Promise<void> => {

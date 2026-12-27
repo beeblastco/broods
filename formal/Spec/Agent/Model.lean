@@ -28,28 +28,6 @@ def gate (waiting : Bool) (i : GateInput) : Verdict × Bool :=
 def executes (present : Bool) (v : Verdict) (granted : Bool) : Bool :=
   present && (v == .allow || (v == .ask && granted))
 
-/-- broods_authz.rego: blocking enforce deny, then enforce allow-list; audit never opens enforce. -/
-def opaAllowed (enforcing blocking enforcingAllow : Bool) : Bool :=
-  !blocking && (!enforcing || enforcingAllow)
-
-/-- policy.ts: missing documents enforce deny-all; audit outages pass, unknown mode refuses. -/
-def channelInvoke (enabled account audit : Bool) (decision : Option Bool) : Bool :=
-  if !enabled || !account then true else decision.getD audit
-
-inductive ToolKind where
-  | bash | computer | browse | edit | other
-  deriving DecidableEq, Repr
-
-/-- compatibilityApprovalStatus, with workspace/machine permission resolution supplied as input. -/
-def compatibility (kind : ToolKind) (invalidSandbox bypass readAction evalMode editAsks configured : Bool) : Option Verdict :=
-  let asks := match kind with
-    | .bash => invalidSandbox || !bypass
-    | .computer => !readAction && !bypass
-    | .browse => evalMode && !bypass
-    | .edit => editAsks
-    | .other => configured
-  if asks then some .ask else none
-
 structure Principal where
   account : Nat
   agent : Nat
@@ -112,17 +90,6 @@ def autoCompact (enabled overflow : Bool) (last : Option Nat) (threshold : Nat :
 def idleCompact (enabled optedIn : Bool) (last : Nat) (threshold : Nat := 50000) : Bool :=
   enabled && optedIn && decide (threshold ≤ last)
 
-inductive Split where
-  | fail | truncate (chars : Nat) | halves (older newer : Nat)
-  deriving DecidableEq, Repr
-
-/-- summarizeBlocks: only length refusals split; a merge refusal propagates, never retries the merge. -/
-def splitSummary (lengthError : Bool) (blocks chars : Nat) : Split :=
-  if !lengthError then .fail
-  else if blocks == 1 then
-    if chars < 1000 then .fail else .truncate (chars / 2)
-  else .halves ((blocks + 1) / 2) (blocks / 2)
-
 structure Deadline where
   winding : Bool := false
   yielded : Bool := false
@@ -134,21 +101,6 @@ def deadline (s : Deadline) (due canYield : Bool) (questions steps maxTurn : Nat
   else
     let yields := canYield && (maxTurn == 0 || steps < maxTurn)
     (yields, { winding := !yields, yielded := yields })
-
-inductive Stop where
-  | none | maxTurn | question | yielded | stopped | stale | abort | providerError | finished
-  deriving DecidableEq, Repr
-
-/-- harness.ts:843 and prepareStep: first matching stop, with stream terminal events as inputs. -/
-def stopReason (maxTurn steps : Nat) (question yielded stopped stale aborted failed finished : Bool) : Stop :=
-  if maxTurn != 0 && steps ≥ maxTurn then .maxTurn
-  else if question then .question
-  else if yielded then .yielded
-  else if stopped then .stopped
-  else if stale then .stale
-  else if aborted then .abort
-  else if failed then .providerError
-  else if finished then .finished else .none
 
 /-- Finite completed-step fuel; zero maxTurn represents the explicitly unlimited setting. -/
 def remaining (maxTurn slots steps : Nat) : Nat := maxTurn * slots - steps
@@ -198,22 +150,6 @@ def ownEvents (run : Nat) (events : List RunEvent) : List MeterEvent :=
 def runUsage (run : Nat) (events : List RunEvent) : Totals :=
   (ownEvents run events).foldl meter {}
 
-/-- A metering system emits one run-local snapshot after each own event, for Spec.Private. -/
-def usageSystem : Spec.System where
-  State := List RunEvent
-  Input := RunEvent
-  Effect := Nat × Totals
-  init := []
-  step := fun s e => let next := s ++ [e]; (next, [(e.1, runUsage e.1 next)])
-
-/-- plan-limits.ts: budget precedes rate and unavailable/unenforced budgets fail open. -/
-def admit (enforced : Bool) (percent runs cap : Nat) : Nat :=
-  if !enforced then 0 else if percent ≥ 100 then 402 else if runs ≥ cap then 429 else 0
-
-/-- provider.ts retryingMiddleware catches creation errors once; stream error frames do not retry. -/
-def recoveryAttempts (creationError recoverable : Bool) : Nat :=
-  if creationError && recoverable then 2 else 1
-
 /-- hook-runner.ts: mutable field whitelist, prior to shallow last-writer merge in dispatcher. -/
 def hookFields (event : String) : List String :=
   if event == "agent.started" then ["system", "messages"]
@@ -248,10 +184,6 @@ abbrev recordingSystem : Spec.System where
   init := ()
   step := fun _ e => ((), [e])
 
-/-- subagentResults.ts uses the final separator, so ids may themselves contain colons. -/
-def handbackKey (asyncTool : Bool) (id status : String) : String :=
-  (if asyncTool then "async-tool:" else "subagent:") ++ id ++ ":" ++ status
-
 def terminalStatus (status : String) : Bool :=
   status == "completed" || status == "failed" || status == "awaiting_input"
 
@@ -274,11 +206,8 @@ def canonicalProvider (provider : String) : String :=
   else if ["openai", "azure"].any (fun key => (p.splitOn key).length > 1) then "openai"
   else p
 
-/-- planLimits.ts budgetLevel and capsReached use inclusive thresholds. -/
+/-- planLimits.ts budgetLevel uses inclusive thresholds. -/
 def budgetLevel (percent : Nat) : Nat := if percent ≥ 100 then 2 else if percent ≥ 80 then 1 else 0
-
-def capsReached (sandbox mcp storage egress percent : Nat) : Bool × Bool :=
-  (storage ≥ percent, sandbox ≥ percent || mcp ≥ percent || egress ≥ percent)
 
 /-- takeHarnessEntryBatch checks limits after inserting, including on the last available row. -/
 def takeEntryBatch (sizes : List Nat) (rows : Nat := 100) (bytes : Nat := 4194304) : List Nat × Bool :=
@@ -293,27 +222,6 @@ def takeEntryBatch (sizes : List Nat) (rows : Nat := 100) (bytes : Nat := 419430
 
 /-- withdrawYield clears only the yielded flag; windingDown is left untouched. -/
 def withdrawYield (s : Deadline) : Deadline := { s with yielded := false }
-
-/-- Subagents are one level deep: child config disables delegation; calls admit 1..10 tasks. -/
-def childDelegationEnabled : Bool := false
-
-def validTaskCount (n : Nat) : Bool := 1 ≤ n && n ≤ 10
-
-def messageTurnAllowed (used : Nat) : Bool := used < 40
-
-/-- Raw persistence appends calls before an approval result exists; projection supplies SDK repair. -/
-def persistRaw (stored incoming : List Item) : List Item := stored ++ incoming
-
-/-- Pending requests resolve their call id, and provider-executed calls are independent of results. -/
-def resolutionIds (parts : List Part) (pending : List Nat) : List Nat :=
-  parts.filterMap fun part => match part with
-    | .result id => some id
-    | .request id approval => if pending.contains approval then some id else none
-    | _ => none
-
-/-- Full assistant projection receives resolution ids extracted from the whole conversation. -/
-def projectConversation (sameModel : Bool) (parts : List Part) (pending : List Nat) (assistant : List Item) : List Item :=
-  project sameModel (resolutionIds parts pending) pending assistant
 
 structure ExecutionInput where
   waiting : Bool

@@ -100,44 +100,32 @@ function isResourceKind(
   );
 }
 
+const STAGE_LEAF_ROUTES = new Map<
+  string,
+  Exclude<RouteParts, { name: string }>["kind"]
+>([
+  ["manifest", "manifest"],
+  ["mcp-bundle-uploads", "mcpBundleUpload"],
+  ["skill-uploads", "skillUpload"],
+  ["logs", "logs"],
+  ["runtime-key", "runtimeKey"],
+  ["user-token-secret", "userTokenSecret"],
+  ["env", "envList"],
+  ["sandboxes", "sandboxAdd"],
+  ["hand-changes", "handChanges"],
+  ["deploys", "deploys"],
+]);
+
 function parseRoute(pathname: string): RouteParts | null {
   const parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const scoped = stageRouteParts(parts);
   if (!scoped) return null;
   const { project, stage, rest } = scoped;
 
-  if (rest.length === 1 && rest[0] === "manifest") {
-    return { kind: "manifest", project: project, stage: stage };
-  }
-  if (rest.length === 1 && rest[0] === "mcp-bundle-uploads") {
-    return { kind: "mcpBundleUpload", project: project, stage: stage };
-  }
-  if (rest.length === 1 && rest[0] === "skill-uploads") {
-    return { kind: "skillUpload", project: project, stage: stage };
-  }
+  const leaf = rest.length === 1 ? STAGE_LEAF_ROUTES.get(rest[0]) : undefined;
+  if (leaf) return { kind: leaf, project: project, stage: stage };
   if (rest.length === 2 && rest[0] === "env") {
     return { kind: "env", project: project, stage: stage, name: rest[1] };
-  }
-  if (rest.length === 1 && rest[0] === "logs") {
-    return { kind: "logs", project: project, stage: stage };
-  }
-  if (rest.length === 1 && rest[0] === "runtime-key") {
-    return { kind: "runtimeKey", project: project, stage: stage };
-  }
-  if (rest.length === 1 && rest[0] === "user-token-secret") {
-    return { kind: "userTokenSecret", project: project, stage: stage };
-  }
-  if (rest.length === 1 && rest[0] === "env") {
-    return { kind: "envList", project: project, stage: stage };
-  }
-  if (rest.length === 1 && rest[0] === "sandboxes") {
-    return { kind: "sandboxAdd", project: project, stage: stage };
-  }
-  if (rest.length === 1 && rest[0] === "hand-changes") {
-    return { kind: "handChanges", project: project, stage: stage };
-  }
-  if (rest.length === 1 && rest[0] === "deploys") {
-    return { kind: "deploys", project: project, stage: stage };
   }
   if (rest.length === 3 && rest[0] === "resources" && isResourceKind(rest[1])) {
     return {

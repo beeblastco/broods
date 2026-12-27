@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Config.Twins.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign3/hosted3a.tsv`.
--/
-
 namespace Spec.Hosted.Wavehosted3a
 
 open Lean Spec
@@ -875,7 +871,7 @@ private def clientErrorResponse (call : Json) : Prog Json := do
       [toJson status, field data "message", Json.mkObj [("code", code)]]
   | none => Prog.unsupported "a code clientErrorData never returns"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   let skill := "packages/convex/model/skillRules.ts#"
   let mcp := "packages/convex/model/mcp.ts#"

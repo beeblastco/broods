@@ -18,6 +18,7 @@ import {
 
 const DEFAULT_MAX_PAYLOAD_BYTES = 1024 * 1024;
 const ENCODER = new TextEncoder();
+const FLUSH_TIMEOUT_MS = 2_000;
 const TRUNCATED_FRAME_KEPT_FIELDS = [
   "id",
   "toolCallId",
@@ -56,7 +57,8 @@ export class LiveNatsPublisher implements NatsPublisher {
     if (!this.connectionPromise) return;
     try {
       const connection = await this.connectionPromise;
-      await connection.flush();
+      // The shared connection still sends what is queued, so a cut-off flush loses no frame.
+      await Promise.race([connection.flush(), Bun.sleep(FLUSH_TIMEOUT_MS)]);
     } catch {
       // The connect failure was already logged once.
     }

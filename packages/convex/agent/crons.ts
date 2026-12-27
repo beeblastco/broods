@@ -251,19 +251,14 @@ export const list = internalQuery({
   },
   returns: v.array(cronDoc),
   handler: (ctx, { accountId, agentId }): Promise<Doc<"crons">[]> =>
-    agentId
-      ? ctx.db
-          .query("crons")
-          .withIndex("by_accountId_and_agentId", (q) =>
-            q.eq("accountId", accountId).eq("agentId", agentId),
-          )
-          .collect()
-      : ctx.db
-          .query("crons")
-          .withIndex("by_accountId_and_agentId", (q) =>
-            q.eq("accountId", accountId),
-          )
-          .collect(),
+    ctx.db
+      .query("crons")
+      .withIndex("by_accountId_and_agentId", (q) => {
+        const byAccount = q.eq("accountId", accountId);
+
+        return agentId ? byAccount.eq("agentId", agentId) : byAccount;
+      })
+      .collect(),
 });
 
 export const listPage = internalQuery({

@@ -31,10 +31,13 @@ export async function handleDownloadRedeemRoute(
   });
   if (!resolved) return jsonError(404, "Not found");
 
-  const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
-    accountId: resolved.accountId,
-    workspaceId: resolved.workspaceId,
-  });
+  const workspace = await ctx.runQuery(
+    internal.runtimeLookups.workspaceConfigById,
+    {
+      accountId: resolved.accountId,
+      workspaceId: resolved.workspaceId,
+    },
+  );
   if (!workspace) return jsonError(404, "Not found");
 
   let url: string;
@@ -70,10 +73,13 @@ export async function handleWorkspaceDownloadLinkRoute(
   workspaceId: string,
 ): Promise<Response> {
   if (req.method !== "POST") return methodNotAllowed(["POST"]);
-  const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
-    accountId: accountId,
-    workspaceId: workspaceId,
-  });
+  const workspace = await ctx.runQuery(
+    internal.runtimeLookups.workspaceConfigById,
+    {
+      accountId: accountId,
+      workspaceId: workspaceId,
+    },
+  );
   if (!workspace) return jsonError(404, "Workspace not found");
 
   const body = (await req.json()) as {
@@ -138,10 +144,13 @@ export async function handleWorkspaceFilesRoute(
   actor: AuditActor,
   workspaceId: string,
 ): Promise<Response> {
-  const workspace = await ctx.runQuery(internal.workspace.configs.getById, {
-    accountId: accountId,
-    workspaceId: workspaceId,
-  });
+  const workspace = await ctx.runQuery(
+    internal.runtimeLookups.workspaceConfigById,
+    {
+      accountId: accountId,
+      workspaceId: workspaceId,
+    },
+  );
   if (!workspace) return jsonError(404, "Workspace not found");
   const target = {
     accountId: accountId,
@@ -289,7 +298,6 @@ function parseDownloadTtlSeconds(value: unknown): number | Response {
   if (value === undefined) return DEFAULT_DOWNLOAD_TOKEN_TTL_SECONDS;
   if (
     typeof value !== "number" ||
-    !Number.isFinite(value) ||
     !Number.isInteger(value) ||
     value < 1 ||
     value > MAX_DOWNLOAD_TOKEN_TTL_SECONDS
