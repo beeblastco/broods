@@ -193,27 +193,31 @@ const STALE_RUNNING_TASK_MS = 20 * 60 * 1000;
 const QUIET_RUN_MS = 60 * 1000;
 
 /**
- * The stage's live spans, for runs Convex has no usage row for yet. Asks for no stored traces up
- * front, but looks up a run gone quiet: with its last live span lost it would count twice.
+ * What the stage's running tasks used so far, which Convex has no usage row for yet. Asks for no
+ * stored traces up front, but looks up a run gone quiet: with its end lost it would count twice.
  */
-export function useLiveSpans(
+export function useLiveOverlay(
   projectSlug: string | undefined,
   stageSlug: string | undefined,
   apiKey: string | undefined,
-): ObservabilitySpanRow[] {
+): LiveOverlay {
   const { entries, fetchTrace, lookup } = useObservabilityStream({
     stream: "traces",
     projectSlug: projectSlug,
     stageSlug: stageSlug,
     apiKey: apiKey,
   });
-  const now = useNow();
+  const now = useNow(entries.some(isRunningRoot) ? undefined : null);
   const lookedUpRef = useRef(new Map<string, number>());
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- the observability WebSocket
   useEffect(() => {
     const lookedUp = lookedUpRef.current;
-    const quiet = runningRootSpans(entries, now).find(({ traceId }) => {
+    const running = runningRootSpans(entries, now);
+    for (const traceId of lookedUp.keys())
+      if (!running.some((root) => root.traceId === traceId))
+        lookedUp.delete(traceId);
+    const quiet = running.find(({ traceId }) => {
       const active = entries.reduce(
         (last, span) =>
           span.traceId === traceId ? Math.max(last, span.endTimeMs) : last,
@@ -228,7 +232,7 @@ export function useLiveSpans(
     if (quiet && fetchTrace(quiet.traceId)) lookedUp.set(quiet.traceId, now);
   }, [entries, fetchTrace, lookup, now]);
 
-  return entries;
+  return useMemo(() => liveOverlayFromTraces(entries, now), [entries, now]);
 }
 
 export function TokensUsagePanel({
@@ -244,11 +248,7 @@ export function TokensUsagePanel({
     void setView({ bin: bin });
   const [metric, setMetric] = useState<PerTaskMetric | null>(null);
 
-  const liveSpans = useLiveSpans(projectSlug, stageSlug, apiKey);
-  const liveOverlay = useMemo(
-    () => liveOverlayFromTraces(liveSpans),
-    [liveSpans],
-  );
+  const liveOverlay = useLiveOverlay(projectSlug, stageSlug, apiKey);
   const data = useQuery(api.logs.fetchUsageStats, {
     projectId: projectId,
     stageId: stageId ?? undefined,
@@ -863,8 +863,11 @@ function fillBucketsAcrossRange(
 
 // A call counts under its running root span, not the trace a subtask shares, so a
 // finished subtask stops counting once its usage row lands: no double count.
-function liveOverlayFromTraces(spans: ObservabilitySpanRow[]): LiveOverlay {
-  const runningRoots = runningRootSpans(spans, Date.now());
+function liveOverlayFromTraces(
+  spans: ObservabilitySpanRow[],
+  now: number,
+): LiveOverlay {
+  const runningRoots = runningRootSpans(spans, now);
   if (runningRoots.length === 0) return EMPTY_LIVE_OVERLAY;
   const runningRootsById = new Map(
     runningRoots.map((root) => [root.spanId, root]),
@@ -891,6 +894,10 @@ function liveOverlayFromTraces(spans: ObservabilitySpanRow[]): LiveOverlay {
   totals.modelUsage = modelUsage;
 
   return totals;
+}
+
+function isRunningRoot(span: ObservabilitySpanRow): boolean {
+  return isRootSpanKind(span.kind) && span.status === "running";
 }
 
 function mergeByBucket(buckets: Bucket[]): Counters[] {
@@ -921,9 +928,7 @@ function runningRootSpans(
 ): ObservabilitySpanRow[] {
   return spans.filter(
     (span) =>
-      isRootSpanKind(span.kind) &&
-      span.status === "running" &&
-      span.startTimeMs >= now - STALE_RUNNING_TASK_MS,
+      isRunningRoot(span) && span.startTimeMs >= now - STALE_RUNNING_TASK_MS,
   );
 }
 

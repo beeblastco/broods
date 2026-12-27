@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { PathParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -6,7 +6,7 @@ import type {
   ObservabilityClientMessage,
   ObservabilityServerMessage,
 } from "../../../packages/broods/src/observability-contracts";
-import { useLiveSpans } from "../app/(main)/[projectId]/dashboard/components/TokensUsagePanel";
+import { useLiveOverlay } from "../app/(main)/[projectId]/dashboard/components/TokensUsagePanel";
 import type { ObservabilitySpanRow } from "../app/hooks/useObservabilityStream";
 import { useTween } from "../app/hooks/useTween";
 import { STREAM_COMMIT_MS } from "../app/lib/perfReport";
@@ -26,7 +26,7 @@ let savedBaseUrl: string | undefined;
 let frames: Array<(now: number) => void> = [];
 let sockets: FakeSocket[] = [];
 let shown: number[][] = [];
-let spans: ObservabilitySpanRow[] = [];
+let running = 0;
 let root: Root;
 
 class FakeSocket {
@@ -161,12 +161,13 @@ test("a run gone quiet is looked up once, and its stored end replaces the runnin
   await act(() => Bun.sleep(STREAM_COMMIT_MS * 2));
   const lookups = [{ type: "fetchTrace", traceId: "lost" }];
   expect(socket.sent.slice(1)).toEqual(lookups);
+  expect(running).toBe(2);
 
   const ended = { ...run("lost", now - 120_000), status: "ok" as const };
   await act(() =>
     receive(socket, { type: "backfill", stream: "traces", entries: [ended] }),
   );
-  expect(spans.find((span) => span.traceId === "lost")?.status).toBe("ok");
+  expect(running).toBe(1);
   expect(socket.sent.slice(1)).toEqual(lookups);
 });
 
@@ -190,6 +191,26 @@ test("a run still going after its lookup is not asked for again at once", async 
   expect(socket.sent.slice(1)).toEqual([
     { type: "fetchTrace", traceId: "slow" },
   ]);
+});
+
+test("a run without an end stops counting after 20 minutes on an idle stage", async () => {
+  jest.useFakeTimers();
+  try {
+    await stream("ticket-1", "idle");
+    const [socket] = sockets;
+    await act(() => {
+      socket.onopen?.();
+      receive(socket, { type: "ready", seq: CURSOR });
+      receive(socket, live(run("dead", Date.now())));
+      jest.advanceTimersByTime(STREAM_COMMIT_MS * 2);
+    });
+    expect(running).toBe(1);
+
+    await act(() => jest.advanceTimersByTime(21 * 60_000));
+    expect(running).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 async function frame(now: number): Promise<void> {
@@ -221,13 +242,13 @@ function run(traceId: string, at: number): ObservabilitySpanRow {
   };
 }
 
-async function stream(apiKey: string): Promise<void> {
+async function stream(apiKey: string, stageSlug = "dev"): Promise<void> {
   await act(() =>
     root.render(
       createElement(
         PathParamsContext.Provider,
         { value: { projectId: "p1" } },
-        createElement(StreamProbe, { apiKey: apiKey }),
+        createElement(StreamProbe, { apiKey: apiKey, stageSlug: stageSlug }),
       ),
     ),
   );
@@ -237,8 +258,15 @@ async function tween(target: number[][]): Promise<void> {
   await act(() => root.render(createElement(TweenProbe, { target: target })));
 }
 
-function StreamProbe({ apiKey }: { apiKey: string }): null {
-  spans = useLiveSpans("shop", "dev", apiKey);
+// Rows are cached per stage, so a test that counts from zero takes its own.
+function StreamProbe({
+  apiKey,
+  stageSlug,
+}: {
+  apiKey: string;
+  stageSlug: string;
+}): null {
+  running = useLiveOverlay("shop", stageSlug, apiKey).invocations;
 
   return null;
 }
