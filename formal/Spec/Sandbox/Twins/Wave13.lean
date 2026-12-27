@@ -431,7 +431,7 @@ private def terminate (id : Json) : M Bool := do
   | .pending => unsupported "terminate never settled"
 
 private def delayMs (ms : Int) : M Unit := do
-  let _ ← effect "delay" [toJson ms]
+  let _ ← effect "Bun.sleep" [toJson ms]
 
 /-! ## Guest calls -/
 

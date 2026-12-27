@@ -610,14 +610,12 @@ private def closedProxy (proxy : Json) : Json :=
     |>.setObjVal! "#closePromise" (if isUndef (field fields "#closePromise") then promise else field fields "#closePromise")
   proxy.setObjVal! "$fields" next
 
-private def sessionTeardown (verb message : String) (call : Json) : Prog Json := do
+private def sessionTeardown (verb : String) (call : Json) : Prog Json := do
   let self := Twin.self call
   let _ ← Prog.effect "this.#proxy.close"
   let proxy := Twin.field self "#proxy"
   if closedProxy proxy != proxy then Prog.setState "self.#proxy" (closedProxy proxy)
   if truthy (Twin.field self "#shared") then return undef
-  if isUndef (field (Twin.field self "#executor") verb) then
-    return ← Prog.throwError "Error" message
   let _ ← Prog.effect s!"this.#executor.{verb}"
     [Json.mkObj [("reservationKey", Twin.field self "#reservationKey")]]
   return undef
@@ -917,8 +915,7 @@ def createSession (call : Json) : Prog Json := do
     let session ← driverSession self options reservation
     return Json.mkObj [("session", session), ("isFirstCreate", field reservation "isFirstCreate")]
   Prog.catchFail body (rethrowingUnsupported fun error => do
-    if truthy (field reservation "isFirstCreate") && field driver "shared" != toJson true &&
-        !isUndef (field (Twin.field self "#executor") "release") then
+    if truthy (field reservation "isFirstCreate") && field driver "shared" != toJson true then
       let _ ← Prog.attempt "this.#executor .release"
         [Json.mkObj [("reservationKey", field driver "reservationKey")]]
     Prog.fail error)
@@ -1394,10 +1391,8 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/shared/s3.ts#awsClient" awsClient,
    Twin.traced (sandboxDir ++ "harness-shell-process.ts#HarnessShellProcess.kill") harnessKill,
    Twin.traced (session ++ "spawnCommand") spawnCommand,
-   Twin.traced (session ++ "stop")
-     (sessionTeardown "suspend" "MicroVM Harness reservation cannot be suspended"),
-   Twin.traced (session ++ "destroy")
-     (sessionTeardown "release" "MicroVM Harness reservation cannot be released"),
+   Twin.traced (session ++ "stop") (sessionTeardown "suspend"),
+   Twin.traced (session ++ "destroy") (sessionTeardown "release"),
    Twin.traced (microvm ++ "MicrovmSandboxExecutor.getInstanceInfo") microvmInstanceInfo,
    Twin.traced (sandboxDir ++ "cloudflare-executor.ts#CloudflareSandboxExecutor.getInstanceInfo")
      cloudflareInstanceInfo,
