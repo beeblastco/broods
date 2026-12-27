@@ -272,7 +272,7 @@ export function formatDay(epochMs: number): string {
 export function formatPercent(percent: number): string {
   if (percent > 0 && percent < 1) return "<1%";
 
-  return `${Math.round(percent).toLocaleString()}%`;
+  return `${Math.round(percent).toLocaleString("en-US")}%`;
 }
 
 export function monthLabel(month: string): string {

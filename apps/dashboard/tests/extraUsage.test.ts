@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { type BudgetUsage, formatPercent } from "../app/lib/allowance";
 import {
   type ExtraUsage,
@@ -189,9 +189,13 @@ test("a failed payment names the oldest unpaid month, and only the owner can pay
   ).toEqual(["€61.64", "€6.00"]);
 });
 
-test("a percent far past 100 is written with a thousands separator", () => {
-  expect(formatPercent(2207)).toBe(`${(2207).toLocaleString()}%`);
-  expect(formatPercent(2207)).not.toBe("2207%");
+// A Dutch or German browser would print "2.207%", which reads like two percent.
+test("a percent far past 100 has a comma as its thousands separator in every browser language", () => {
+  const format = spyOn(Number.prototype, "toLocaleString");
+
+  expect(formatPercent(2207)).toBe("2,207%");
+  expect(format).toHaveBeenCalledWith("en-US");
+  format.mockRestore();
 });
 
 test("the plan table's extra prices are short enough for their column", () => {
