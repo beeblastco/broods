@@ -276,8 +276,20 @@ test("settles with the exit code when the machine pauses before the log tail is 
 
   expect(settled[0]).toMatchObject({
     status: "completed",
-    response: { exitCode: 0, logs: "" },
+    response: { exitCode: 0, logs: "[output could not be read]" },
   });
+});
+
+test("reads the settled output again after one failed read", async () => {
+  let failures = 1;
+  watch(async (request): Promise<SandboxJobRead> => {
+    if (request.offset < 0 && failures-- > 0) throw new Error("socket closed");
+
+    return { state: "completed", exitCode: 0, chunk: Buffer.from("done\n") };
+  });
+  await until(() => settled.length === 1);
+
+  expect(settled[0]?.response?.logs).toBe("done\n");
 });
 
 test("counts the CPU of a job's children, one in its own session included", async () => {

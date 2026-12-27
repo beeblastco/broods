@@ -1,8 +1,10 @@
 "use client";
 
 import { EmptyState } from "@/app/components/EmptyState";
+import { lazyComponent } from "@/app/components/LazyComponent";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
+import { chunk } from "@/app/lib/chunk";
 import { pickTab, SANDBOX_TABS } from "@/app/lib/navigation";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
@@ -16,10 +18,17 @@ import {
   type ConfiguredSandbox,
   SandboxInstancesTable,
 } from "./components/SandboxInstancesTable";
-import { SandboxLogsPanel } from "./components/SandboxLogsPanel";
+import type { SandboxLogsPanel as SandboxLogsPanelType } from "./components/SandboxLogsPanel";
 import type { SandboxObservabilityScope } from "./components/SandboxLogTail";
 import { SandboxPolicyTable } from "./components/SandboxPolicyTable";
 import { SandboxSnapshotsTable } from "./components/SandboxSnapshotsTable";
+
+const SandboxLogsPanel = lazyComponent(
+  chunk((): Promise<typeof SandboxLogsPanelType> =>
+    import("./components/SandboxLogsPanel").then((mod) => mod.SandboxLogsPanel),
+  ),
+  LogsLoading,
+);
 
 export function SandboxPage(): React.JSX.Element {
   const params = useParams<{ projectId: string }>();
@@ -163,4 +172,13 @@ function useObservabilityScope(
         keyResolving: session === undefined,
       }
     : deployment;
+}
+
+// Where the page's own loading line sits, so the text does not move when the panel takes over.
+function LogsLoading(): React.JSX.Element {
+  return (
+    <p className="mx-auto w-full max-w-6xl px-6 pt-6 text-sm text-muted-foreground">
+      Loading…
+    </p>
+  );
 }

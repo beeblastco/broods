@@ -554,13 +554,8 @@ async function settle(watch: JobWatch, read: SandboxJobRead): Promise<void> {
   const exitCode = read.exitCode ?? null;
   // Through `readJob`: `jobLogs` would resume a machine paused meanwhile. The exit code is known,
   // so a machine that can no longer be read does not change the result.
-  const tail = watch.canRedact
-    ? await readOutput(watch, -SETTLED_LOG_BYTES, SETTLED_LOG_BYTES).catch(
-        (): null => null,
-      )
-    : null;
   const logs = watch.canRedact
-    ? (tail?.chunk.toString("utf8") ?? "")
+    ? await settledLogs(watch)
     : "[output left out: a secret changed while the job ran]";
   await hooks?.settle({
     resultId: watch.resultId,
@@ -573,6 +568,19 @@ async function settle(watch: JobWatch, read: SandboxJobRead): Promise<void> {
         }),
     secretValues: watch.secretValues,
   });
+}
+
+// A stored result is final, so output that cannot be read must not pass for no output.
+async function settledLogs(watch: JobWatch): Promise<string> {
+  const readTail = (): Promise<SandboxJobRead> =>
+    readOutput(watch, -SETTLED_LOG_BYTES, SETTLED_LOG_BYTES);
+  const tail = await readTail()
+    .catch(readTail)
+    .catch((): null => null);
+
+  return tail === null || tail.state === "suspended"
+    ? "[output could not be read]"
+    : tail.chunk.toString("utf8");
 }
 
 // False when the result could not be stored, so the caller tries again.
