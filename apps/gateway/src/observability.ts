@@ -132,6 +132,8 @@ const OBS_DRAIN_MAX_WAIT_MS = 5_000;
 // for a slow client, because dropping one makes the client load everything again.
 const OBS_LIST_MAX_WAIT_MS = 2 * 60 * 1000;
 const OBS_REPLAY_HOLD_MS = 2_000;
+// For each tab that opens. Reading the held rows takes a few times their size.
+const OBS_REPLAY_HOLD_BYTES = 16 * 1024 * 1024;
 // The rows sent ahead go out again with the replay, and everything else waits for them.
 const OBS_AHEAD_MAX_BYTES = 1024 * 1024;
 // nats.js queues a whole replay, so a slow logs reader waits only while its queue is small: the
@@ -655,7 +657,8 @@ async function handleObservabilitySubscribe(
     (!sandboxId || range !== undefined) &&
     backfill !== undefined &&
     backfill > 0;
-  // A window that ended before the replay starts has no row in it, so its history does not wait.
+  // The replay goes by publish time and has few rows of a window that ended before it, those of
+  // tasks that published again later. So the history of such a window does not wait for it.
   const list: TraceList | undefined =
     stream === "traces" &&
     wantsHistory &&
@@ -1282,18 +1285,21 @@ async function* runningTasksFirst(
   const timeUp = Promise.withResolvers<void>();
   const timer = setTimeout(timeUp.resolve, OBS_REPLAY_HOLD_MS);
   const held: JsMsg[] = [];
+  let heldBytes = 0;
   const running = new Map<string, Pick<JsMsg, "data">>();
   let next = source.next();
   // The clock too, because rows that are already queued never give the timer a turn.
   while (
     held.length < pending &&
     held.at(-1)?.info.pending !== 0 &&
+    heldBytes < OBS_REPLAY_HOLD_BYTES &&
     Date.now() < holdUntil
   ) {
     const read = await Promise.race([next, timeUp.promise]);
     if (!read || read.done) break;
     const { data } = read.value;
     held.push(read.value);
+    heldBytes += data.length;
     next = source.next();
     const row = parseJson(decoder.decode(data)) as ObservabilitySpanRow | null;
     if (!row || !isRootSpanKind(row.kind)) continue;
