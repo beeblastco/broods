@@ -18,7 +18,7 @@ export function Header(): React.JSX.Element {
 
   // px-3 and the size-6 mark put the logo's circle on the sidebar icons' axis.
   return (
-    <header className="flex h-(--header-height) shrink-0 items-center gap-3 border-b border-border px-3">
+    <header className="page-ground flex h-(--header-height) shrink-0 items-center gap-3 border-b border-border px-3 md:border-b-0">
       <button
         type="button"
         aria-label="Toggle sidebar"
@@ -30,7 +30,7 @@ export function Header(): React.JSX.Element {
         <BroodsMark className="size-6" />
       </button>
 
-      <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 items-center gap-3 overflow-x-auto">
+      <div className="no-scrollbar fade-inline-end flex min-w-0 flex-1 items-center gap-3 overflow-x-auto py-1">
         <div className="h-4 w-px shrink-0 bg-border" />
         <OrgSwitcher />
         {role === "member" && (
