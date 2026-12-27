@@ -2777,9 +2777,10 @@ describe("createSandboxExecutor", () => {
   });
 
   it.each([
-    ["drops the record once the new MicroVM is stopped", false],
-    ["keeps the record when AWS refuses to stop the new MicroVM", true],
-  ])("after a claim that failed, %s", async (_name, refused) => {
+    ["committed, drops the record once the MicroVM is stopped", true, false],
+    ["committed, keeps and shows a MicroVM AWS will not stop", true, true],
+    ["never landed, shows no MicroVM that has no record", false, true],
+  ])("after a rejected claim that %s", async (_name, landed, refused) => {
     const send = microvmSendMock.getMockImplementation()!;
     microvmSendMock.mockImplementation(async (command) => {
       if (
@@ -2793,9 +2794,12 @@ describe("createSandboxExecutor", () => {
 
       return send(command);
     });
-    claimSandboxInstanceMock.mockImplementationOnce(async () => {
-      throw new Error("claim response lost");
-    });
+    claimSandboxInstanceMock.mockImplementationOnce(
+      async (_provider, _key, externalId): Promise<boolean> => {
+        if (landed) storedSandboxExternalId = externalId;
+        throw new Error("claim response lost");
+      },
+    );
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
@@ -2803,6 +2807,7 @@ describe("createSandboxExecutor", () => {
     const run = createSandboxExecutor({
       provider: "lambda",
       persistent: true,
+      controlPlane: { accountId: "acct_1", sandboxId: "sandbox_1" },
     }).run({
       code: "echo ok",
       namespace: microvmNamespace(),
@@ -2813,7 +2818,10 @@ describe("createSandboxExecutor", () => {
     await expect(run).rejects.toThrow("claim response lost");
     microvmSendMock.mockImplementation(send);
 
+    const kept = landed && refused;
     expect(deleteSandboxInstanceMock).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(storedSandboxExternalId).toBe(kept ? "microvm-1" : null);
+    expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(kept ? 1 : 0);
   });
 
   it("reports a missing reserved MicroVM as absent during status refresh", async () => {

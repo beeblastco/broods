@@ -2099,42 +2099,47 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
   });
 
   it.each([
-    ["drops the record once the new sandbox is deleted", null],
-    ["keeps the record when the host refuses to delete it", 500],
-  ])(
-    "after a claim that committed but rejected, %s",
-    async (_name, refusal) => {
-      failedDelete = refusal;
-      claimSandboxInstanceMock.mockImplementationOnce(
-        async (_provider, _key, externalId): Promise<boolean> => {
-          storedSandboxExternalId = externalId;
-          throw new Error("claim response lost");
-        },
-      );
-      const executor = await newExecutor({
-        provider: "sandbox",
-        persistent: true,
-        options: { workdirUrl: BASE },
-      });
+    ["committed, drops the record once the new sandbox is deleted", true, null],
+    [
+      "committed, keeps and shows a sandbox the host will not delete",
+      true,
+      500,
+    ],
+    ["never landed, shows no sandbox that has no record", false, 500],
+  ])("after a rejected claim that %s", async (_name, landed, refusal) => {
+    failedDelete = refusal;
+    claimSandboxInstanceMock.mockImplementationOnce(
+      async (_provider, _key, externalId): Promise<boolean> => {
+        if (landed) storedSandboxExternalId = externalId;
+        throw new Error("claim response lost");
+      },
+    );
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      controlPlane: { accountId: "acct_1", sandboxId: "sandbox_1" },
+      options: { workdirUrl: BASE },
+    });
 
-      await expect(
-        executor.acquireHarnessReservation({
-          reservationKey: "harness:session-1",
-        }),
-      ).rejects.toThrow("claim response lost");
+    await expect(
+      executor.acquireHarnessReservation({
+        reservationKey: "harness:session-1",
+      }),
+    ).rejects.toThrow("claim response lost");
 
-      expect(
-        fetchCalls.some(
-          (call) =>
-            call.method === "DELETE" && call.path === "/v1/sandboxes/sbx_new",
-        ),
-      ).toBe(true);
-      expect(deleteSandboxInstanceMock.mock.calls).toEqual(
-        refusal ? [] : [["sandbox", "harness:session-1", undefined, "sbx_new"]],
-      );
-      expect(storedSandboxExternalId).toBe(refusal ? "sbx_new" : null);
-    },
-  );
+    expect(
+      fetchCalls.some(
+        (call) =>
+          call.method === "DELETE" && call.path === "/v1/sandboxes/sbx_new",
+      ),
+    ).toBe(true);
+    expect(deleteSandboxInstanceMock.mock.calls).toEqual(
+      refusal ? [] : [["sandbox", "harness:session-1", "acct_1", "sbx_new"]],
+    );
+    const kept = landed && refusal !== null;
+    expect(storedSandboxExternalId).toBe(kept ? "sbx_new" : null);
+    expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(kept ? 1 : 0);
+  });
 
   it("cleans up a newly claimed reservation when its lifecycle fails", async () => {
     execResult = {

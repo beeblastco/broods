@@ -683,6 +683,16 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       }
     }
     const created = await this.#create(this.#createOptions(request, true));
+    const mirrorCreated = (): void => {
+      void queueMirrorUpsert({
+        controlPlane: this.#config.controlPlane,
+        provider: "sandbox",
+        reservationKey: ns,
+        externalId: created.id,
+        metadata: "metadata" in request ? request.metadata : undefined,
+        options: { specs: configuredSandboxSpecs(this.#config) },
+      });
+    };
     try {
       if (
         await claimSandboxInstance(
@@ -693,14 +703,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
           this.#config.controlPlane?.releaseAfterIdleSeconds,
         )
       ) {
-        void queueMirrorUpsert({
-          controlPlane: this.#config.controlPlane,
-          provider: "sandbox",
-          reservationKey: ns,
-          externalId: created.id,
-          metadata: "metadata" in request ? request.metadata : undefined,
-          options: { specs: configuredSandboxSpecs(this.#config) },
-        });
+        mirrorCreated();
 
         return { sandbox: created, isFirstCreate: true };
       }
@@ -715,16 +718,20 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             created.id,
           ),
         )
-        .catch((failure: unknown): void => {
+        .catch(async (failure: unknown): Promise<void> => {
           logWarn("workdir sandbox cleanup failed", {
             sandboxId: created.id,
             error: toErrorMessage(failure),
           });
-        });
+          // The owner can stop it only through its dashboard row, which needs a reservation.
+          const reserved = await getSandboxExternalId("sandbox", ns);
+          if (reserved === created.id) mirrorCreated();
+        })
+        .catch(() => {});
       throw error;
     }
     const winner = await getSandboxExternalId("sandbox", ns);
-    await created.delete().catch((error: unknown): void => {
+    await this.#deleteFromHost(created).catch((error: unknown): void => {
       logWarn("workdir sandbox delete failed", {
         sandboxId: created.id,
         error: toErrorMessage(error),

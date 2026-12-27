@@ -237,14 +237,16 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
   let created ← create call opts
   let accountId := controlPlaneField call "accountId"
   let idle := controlPlaneField call "releaseAfterIdleSeconds"
-  let claim : Prog (Option (Json × Bool)) := do
-    let claimed ← Prog.effect "claimSandboxInstance"
-      [toJson "sandbox", key, sandboxId created, accountId, idle]
-    if !truthy claimed then return none
+  let mirrorCreated : Prog Unit := do
     let specs ← Prog.effect "configuredSandboxSpecs" [config call]
     Prog.spawn "queueMirrorUpsert"
       [Tools.mirrorUpsert (field (config call) "controlPlane") (toJson "sandbox") key
         (sandboxId created) (metadataOf request) (some [("specs", specs)])]
+  let claim : Prog (Option (Json × Bool)) := do
+    let claimed ← Prog.effect "claimSandboxInstance"
+      [toJson "sandbox", key, sandboxId created, accountId, idle]
+    if !truthy claimed then return none
+    mirrorCreated
     return some (created, true)
   let claimed ← tryCatch claim fun error => do
     if isUnsupported error then Prog.fail error
@@ -253,13 +255,18 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
       Prog.effect "deleteSandboxInstance" [toJson "sandbox", key, accountId, sandboxId created]
     let _ ← tryCatch undo fun failure => do
       if isUnsupported failure then Prog.fail failure
-      Prog.effect "toErrorMessage" [failure]
+      let _ ← Prog.effect "toErrorMessage" [failure]
+      match ← Prog.attempt "getSandboxExternalId" [toJson "sandbox", key] with
+      | .ok reserved => if same reserved (sandboxId created) then mirrorCreated
+      | _ => pure ()
+      return Json.null
     Prog.fail error
   if let some reservation := claimed then return reservation
   let winner ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
-  match ← Prog.attempt "created.delete" with
-  | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
-  | _ => pure ()
+  tryCatch (deleteFromHost created) fun error => do
+    if isUnsupported error then Prog.fail error
+    let _ ← Prog.effect "toErrorMessage" [error]
+    pure ()
   if !truthy winner then
     Prog.throwError "Error" "failed to reserve workdir sandbox (lost create race)"
   return (← reconnect call winner, false)

@@ -971,6 +971,19 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       }
     }
     const created = await this.#runMicrovm(request);
+    const mirrorCreated = (): void => {
+      void queueMirrorUpsert({
+        controlPlane: this.#config.controlPlane,
+        provider: PROVIDER,
+        reservationKey: key,
+        externalId: created.microvmId,
+        metadata: request.metadata,
+        options: {
+          logStream: created.logStream,
+          specs: configuredSandboxSpecs(this.#config),
+        },
+      });
+    };
     try {
       if (
         await claimSandboxInstance(
@@ -981,17 +994,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
           this.#config.controlPlane?.releaseAfterIdleSeconds,
         )
       ) {
-        void queueMirrorUpsert({
-          controlPlane: this.#config.controlPlane,
-          provider: PROVIDER,
-          reservationKey: key,
-          externalId: created.microvmId,
-          metadata: request.metadata,
-          options: {
-            logStream: created.logStream,
-            specs: configuredSandboxSpecs(this.#config),
-          },
-        });
+        mirrorCreated();
 
         return { ...this.#cacheTarget(key, created), isFirstCreate: true };
       }
@@ -1006,6 +1009,11 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
             created.microvmId,
           ),
         )
+        .catch(async (): Promise<void> => {
+          // The owner can stop it only through its dashboard row, which needs a reservation.
+          const reserved = await getSandboxExternalId(PROVIDER, key);
+          if (reserved === created.microvmId) mirrorCreated();
+        })
         .catch(() => {});
       throw error;
     }
