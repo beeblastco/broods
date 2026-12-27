@@ -1023,13 +1023,8 @@ async function storeAttachment(
   const fallbackName = attachment.name ?? `${attachment.type}-${index + 1}`;
   let receivedBytes = 0;
   try {
-    if (
-      attachment.size !== undefined &&
-      attachment.size > limitForMediaType(claimed)
-    ) {
-      throw new Error(
-        `file is larger than ${formatBytes(limitForMediaType(claimed))}`,
-      );
+    if (attachment.size !== undefined) {
+      assertWithinLimit(attachment.size, claimed ?? null);
     }
     const bytes = await readAttachmentBytes(attachment);
     receivedBytes = bytes.byteLength;
