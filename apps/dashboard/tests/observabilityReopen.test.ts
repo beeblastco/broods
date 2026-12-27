@@ -17,6 +17,7 @@ import {
   historyEnd,
   useObservabilityStream,
 } from "../app/hooks/useObservabilityStream";
+import { STREAM_COMMIT_MS } from "../app/lib/perfReport";
 
 const NOW = Date.parse("2026-09-15T10:00:00Z");
 const MINUTE = 60_000;
@@ -36,8 +37,8 @@ interface Published {
 }
 interface View {
   agentId?: string;
+  backfill?: number;
   rangeMs?: number;
-  reading?: boolean;
   /** As `LoadMore` with the end of the list in view: loads what it may without a click. */
   endInView?: boolean;
 }
@@ -332,12 +333,12 @@ test("visits to a busy stage ask only for new rows and do not grow the list", ()
   for (let visit = 0; visit < 12; visit++) {
     unmount();
     advance(MINUTE);
-    publish(250);
+    publish(600);
     openList({ rangeMs: HOUR });
     advance(3_000);
   }
-  expect(sent).toBe(12 * 250);
-  expect(held.length).toBeLessThanOrEqual(2_000 + 2 * 50);
+  expect(sent).toBe(12 * 600);
+  expect(held.length).toBeLessThanOrEqual(5_000 + 2 * 50);
 });
 
 test("new rows join an open list by themselves, and are there when it is reopened", () => {
@@ -352,40 +353,39 @@ test("new rows join an open list by themselves, and are there when it is reopene
   expectEveryRow();
 });
 
-test("a list being read keeps the rows below, and another gets them back by scrolling", () => {
-  for (const reading of [true, false]) {
-    startStage(50);
-    openList({ rangeMs: HOUR, reading: reading });
-    advance(1_000);
-    advance(MINUTE);
-    publish(2_500);
-    advance(5_000);
-    if (reading) {
-      expectEveryRow();
-      expect(hasOlder).toBe(false);
-    } else {
-      expect(held).toHaveLength(2_000);
-      expect(hasOlder).toBe(true);
-      act(() => loadOlder());
-      const cut = held.at(-1)?.startTimeMs ?? 0;
-      expect(subscribes.at(-1)).toMatchObject({
-        historyOnly: true,
-        range: { to: cut + 1 },
-      });
-    }
-    unmount();
+test("rows a full list cuts while a page is on its way are still offered after it", () => {
+  startStage(0);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  publishApart(5_100);
+  advance(1_000);
+  // In one task, as a click between a trim and its render: the page is asked from the older cut.
+  act(() => {
+    publishApart(10);
+    jest.advanceTimersByTime(STREAM_COMMIT_MS);
+    loadOlder();
+  });
+  const asked = subscribes.at(-1)?.range?.to ?? 0;
+  const cut = held.at(-1)?.startTimeMs ?? 0;
+  expect(cut).toBeGreaterThan(asked);
+
+  for (let page = 0; hasOlder && page < 20; page++) {
+    advance(PAGE_MS);
+    act(() => loadOlder());
   }
+  expect(hasOlder).toBe(false);
+  expectEveryRow();
 });
 
 test("rows pushed out of a full list all come back by scrolling, also past looked-up ones", () => {
   startStage(0);
   openList({ rangeMs: HOUR });
   advance(1_000);
-  publishApart(2_100);
+  publishApart(5_100);
   advance(1_000);
-  expect(held).toHaveLength(2_000);
+  expect(held).toHaveLength(5_000);
   for (const id of ["5", "6"]) act(() => void fetchTrace(`trace-${id}`));
-  expect(held).toHaveLength(2_002);
+  expect(held).toHaveLength(5_002);
   publishApart(1);
   advance(1_000);
 
@@ -408,11 +408,11 @@ test("a tab nobody touches never asks for the rows a full list cut, but a click 
     subscribes.filter((message) => message.historyOnly).length;
   const walked = pages();
   for (let minute = 0; minute < 10; minute++) {
-    publishApart(300);
+    publishApart(600);
     advance(MINUTE);
   }
   expect(pages()).toBe(walked);
-  expect(held.length).toBeLessThanOrEqual(2_200);
+  expect(held.length).toBeLessThanOrEqual(5_200);
   expect(endButton).toBe("Load older");
 
   act(() => loadOlder());
@@ -426,10 +426,10 @@ test("a list whose end is in view loads its whole range, also when it is full an
   startStage(0);
   publishApart(150);
   advance(40 * MINUTE);
-  publishApart(2_100);
-  openList({ rangeMs: HOUR, endInView: true });
-  advance(3_000);
-  for (let page = 0; hasOlder && page < 100; page++) {
+  publishApart(5_100);
+  openList({ backfill: 500, rangeMs: HOUR, endInView: true });
+  advance(6_000);
+  for (let page = 0; hasOlder && page < 20; page++) {
     publish(1);
     advance(PAGE_MS);
   }
@@ -439,14 +439,14 @@ test("a list whose end is in view loads its whole range, also when it is full an
 
   // Full again, it makes room for the rows that came meanwhile and no more.
   advance(5_000);
-  expect(held.length).toBeGreaterThanOrEqual(150 + 2_100);
+  expect(held.length).toBeGreaterThanOrEqual(150 + 5_100);
 });
 
 test("a page of cut rows never asks for more than 30 days", () => {
   startStage(0);
   openList({ rangeMs: 30 * 24 * HOUR });
   advance(HOUR);
-  publishApart(2_100);
+  publishApart(5_100);
   advance(1_000);
   act(() => loadOlder());
 
@@ -462,9 +462,9 @@ test("dropping looked-up runs from before the range offers no older page", () =>
   for (const traceId of ["old-1", "old-2"])
     act(() => expect(fetchTrace(traceId)).toBe(true));
   expect(held).toHaveLength(2);
-  publish(2_001);
-  advance(5_000);
-  expect(held).toHaveLength(2_002);
+  publish(5_001);
+  advance(6_000);
+  expect(held).toHaveLength(5_002);
   expect(hasOlder).toBe(false);
 });
 
@@ -492,16 +492,15 @@ function fakeNode(nodeType: number, ownerDocument?: Document): object {
   };
 }
 
-function List({ agentId, endInView, rangeMs, reading }: View): null {
+function List({ agentId, backfill = 50, endInView, rangeMs }: View): null {
   const list = useObservabilityStream({
     stream: "traces",
     projectSlug: "demo",
     stageSlug: "dev",
     apiKey: "stage-ticket",
-    backfill: 50,
+    backfill: backfill,
     rangeMs: rangeMs,
     agentId: agentId,
-    reading: reading,
   });
   const end = historyEnd({ ...list, remaining: 0 });
   useLayoutEffect(() => onCommit());

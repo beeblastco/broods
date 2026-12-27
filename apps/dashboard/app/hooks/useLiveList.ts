@@ -207,12 +207,13 @@ export function windowAfter<T>(
   if (last === undefined) return { from: from, to: to };
   const landed = at - indexes.get(keyOf(last))!;
   const nextTo = to + landed;
+  // Not `from + landed`: a late row can land between the drawn ones.
+  const first = rows.findIndex((row) => indexes.has(keyOf(row)));
+  // A full list drops rows at its end, so `to` can lie past it.
+  const end = Math.min(nextTo, rows.length);
 
   return {
-    from: Math.max(
-      0,
-      Math.min(from + landed, Math.max(from, nextTo - 2 * pageSize)),
-    ),
+    from: Math.min(first, Math.max(from, end - 2 * pageSize)),
     to: nextTo,
   };
 }

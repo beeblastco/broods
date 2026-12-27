@@ -130,7 +130,6 @@ export function SandboxLogsPanel({
     window: timeWindow,
     minLevel: "DEBUG",
     allSandboxes: true,
-    reading: steady.reading,
     open: openRef,
   });
   const bounds = useMemo(

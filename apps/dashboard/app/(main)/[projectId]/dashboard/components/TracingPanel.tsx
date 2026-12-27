@@ -730,7 +730,6 @@ export function TracingPanel({
     dreams: parseQuery(filter, ["channel"]).fields.some(
       ({ value }) => value === "dream",
     ),
-    reading: steady.reading,
     open: openRef,
   });
 

@@ -183,7 +183,6 @@ export function MonitoringPanel({
     rangeMs: rangeMs(range),
     window: timeWindow,
     minLevel: wantsDebug ? "DEBUG" : "INFO",
-    reading: steady.reading,
     open: openRef,
   });
 

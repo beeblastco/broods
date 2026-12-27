@@ -2,7 +2,6 @@
 
 import { useParams } from "next/navigation";
 import { resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
-import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { STREAM_COMMIT_MS } from "@/app/lib/perfReport";
 import {
   useCallback,
@@ -64,8 +63,6 @@ interface UseObservabilityStreamOptions {
   agentId?: string;
   /** Trace history comes from dreams alone; live rows are still every run's. */
   dreams?: boolean;
-  /** Someone reads further down or has a row open: new rows push out no old ones for longer. */
-  reading?: boolean;
   /** What the viewer has open, as trace ids or log `entryKey`s: new rows never push it out. */
   open?: RefObject<readonly string[]>;
 }
@@ -99,8 +96,7 @@ const RECONNECT_MAX_DELAY_MS = 60_000;
 const ONLINE_REDIAL_GAP_MS = 15_000;
 // The gateway revoked the stage session: redialling with it only counts auth failures.
 const REVOKED_CLOSE_CODE = 4401;
-const MAX_ENTRIES = 2_000;
-const MAX_READING_ENTRIES = 10_000;
+const MAX_ENTRIES = 5_000;
 // Longer than a list whose end is in view takes to ask for its next page.
 const PAGE_GAP_MS = 1_000;
 const WAITING_STATUSES: ReadonlySet<ObservabilitySpanRow["status"]> = new Set([
@@ -196,7 +192,6 @@ export function useObservabilityStream(
     agentId,
     dreams = false,
     rangeMs,
-    reading = false,
     open,
     window: timeWindow,
   } = options;
@@ -222,8 +217,6 @@ export function useObservabilityStream(
   const entriesRef = useRef(entries);
   // Rows history has added since the list opened: they are not cut for live ones.
   const loadedRef = useRef(0);
-  const readingRef = useRef(reading);
-  useLatestRef(readingRef, reading);
   const historyBusyRef = useRef(false);
   const pagedAtRef = useRef(0);
   const historyRangeRef = useRef<{ from: number; to: number } | undefined>(
@@ -335,9 +328,7 @@ export function useObservabilityStream(
     if (cursor && batch.length < liveRef.current.length) cursor.whole = false;
     liveRef.current = [];
     const listed = mergeLive(entriesRef.current, batch);
-    const limit =
-      (readingRef.current ? MAX_READING_ENTRIES : MAX_ENTRIES) +
-      loadedRef.current;
+    const limit = MAX_ENTRIES + loadedRef.current;
     // A page on its way says where the one after it starts, and a list whose end is in view asks
     // for that one at once: nothing is cut before they are in.
     const isPaging = Date.now() - pagedAtRef.current < PAGE_GAP_MS;
@@ -503,12 +494,18 @@ export function useObservabilityStream(
             setHistory(msg.error ? "failed" : "loaded");
             historyBusyRef.current = false;
             pagedAtRef.current = Date.now();
-            if (!msg.error)
-              setOlder(
+            if (!msg.error) {
+              const next =
                 msg.nextTo === undefined
                   ? undefined
-                  : { to: msg.nextTo, cut: false },
+                  : { to: msg.nextTo, cut: false };
+              // Rows cut after the page was asked for lie before it.
+              setOlder((current) =>
+                current && expected && current.to > expected.to
+                  ? current
+                  : next,
               );
+            }
             if (cursorRef.current) cursorRef.current.historyLoaded = !msg.error;
           }
           if (msg.error) setError(msg.error);

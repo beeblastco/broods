@@ -35,6 +35,37 @@ test("rows landing above a list being read push out no drawn row, and draw one p
   expect(windowNearTop(drawn, 0, PAGE)).toEqual({ from: 0, to: PAGE });
 });
 
+test("a late row landing between the drawn ones pushes none of them out", () => {
+  const drawn: RowWindow = { from: 0, to: 2 * PAGE };
+  const rows = Array.from({ length: 300 }, (_, index) => 300 - index);
+  const read = rows.slice(drawn.from, drawn.to);
+  for (const late of [1, 20]) {
+    const next = [
+      ...rows.slice(0, 5),
+      ...Array.from({ length: late }, (_, index) => 1_000 + index),
+      ...rows.slice(5),
+    ];
+    const { from, to } = windowAfter(drawn, rows, next, String, PAGE);
+
+    expect(next.slice(from, to)).toEqual(expect.arrayContaining(read));
+  }
+});
+
+test("a window at the end of a full list keeps its rows while each new one drops an old one", () => {
+  let drawn: RowWindow = { from: 100, to: 300 };
+  let rows = Array.from({ length: 300 }, (_, index) => 300 - index);
+  const read = rows[150];
+  for (let landed = 1; landed <= 140; landed++) {
+    const next = [300 + landed, ...rows.slice(0, -1)];
+    drawn = windowAfter(drawn, rows, next, String, PAGE);
+    rows = next;
+  }
+
+  const visible = rows.slice(drawn.from, drawn.to);
+  expect(visible).toContain(read);
+  expect(visible).toHaveLength(2 * PAGE);
+});
+
 test("a window follows the rows it still draws, and stays put when none is left", () => {
   const drawn: RowWindow = { from: 20, to: 40 };
   const rows = Array.from({ length: 60 }, (_, index) => index);
@@ -42,7 +73,7 @@ test("a window follows the rows it still draws, and stays put when none is left"
 
   expect(
     windowAfter(drawn, rows, [...landed, ...rows.slice(0, 30)], String, PAGE),
-  ).toEqual({ from: 340 - 2 * PAGE, to: 340 });
+  ).toEqual({ from: 330 - 2 * PAGE, to: 340 });
   expect(windowAfter(drawn, rows, rows.slice(45), String, PAGE)).toEqual(drawn);
   expect(windowAfter({ from: 0, to: PAGE }, [], rows, String, PAGE)).toEqual({
     from: 0,
