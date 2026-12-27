@@ -27,6 +27,9 @@ GitHub | SDK x-hub-signature-256 | x-github-event/delivery, action, sender, repo
 issue/comment/pull_request/discussion; ping responds, configured event/action and allow lists gate.
 Linear | signature + webhookTimestamp via SDK | type, action, data, actor, webhookTimestamp;
 configured events/actions gate, issue/comment source identifies the reply destination.
+Notion | SDK X-Notion-Signature with verificationToken; before it is set, only the unsigned
+handshake, which never runs | type, entity.id, authors, workspace_id; comment read back by id,
+bot authors ignored, page and user allow lists gate.
 Twilio | SDK signature over configured public URL and form body | MessageSid, From, To, Body,
 NumMedia, MediaUrl/ContentType; missing public URL refuses verification; sender/channel gate.
 Zalo | secret header constant-time equality | envelope data, event_name, message.chat.id,

@@ -20,12 +20,13 @@ def userConversationPrefixText : String := "bsu:"
 
 /-- `RESERVED_CONVERSATION_PREFIXES` in `apps/core/src/shared/runtime-keys.ts:53`. -/
 def reservedConversationPrefixes : List String :=
-  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "slack:", "teams:",
-    "tg:", "twilio:", "discord:", "pancake:", "zalo:", "instagram:", "messenger:", "whatsapp:"]
+  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "notion:", "slack:",
+    "teams:", "tg:", "twilio:", "discord:", "pancake:", "zalo:", "instagram:", "messenger:",
+    "whatsapp:"]
 
 /-- `RESERVED_EVENT_ID_PREFIXES` in `apps/core/src/shared/runtime-keys.ts:36`. -/
 def reservedEventIdPrefixes : List String :=
-  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "slack:",
+  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "linear:", "notion:", "slack:",
     "slack-command:", "teams:", "tg:", "twilio:", "discord:", "pancake:", "subagent~", "zalo:",
     "instagram:", "messenger:", "whatsapp:"]
 
@@ -485,6 +486,7 @@ def adapterGuards : List AdapterGuard :=
     { name := "gchat", required := ["credentials"] },
     { name := "github", required := ["webhookSecret", "appId", "privateKey"] },
     { name := "linear", required := ["apiKey", "webhookSecret", "userName"] },
+    { name := "notion", required := ["token"] },
     { name := "slack", required := ["botToken", "signingSecret"] },
     { name := "discord", required := ["botToken", "publicKey"] },
     { name := "pancake", required := ["pageId", "pageAccessToken", "webhookSecret"] },
@@ -533,6 +535,7 @@ private def factoryTwins : List Spec.Twin :=
     factoryTwin "createGoogleChatChannelFromConfig" "gchat",
     factoryTwin "createGitHubChannelFromConfig" "github",
     factoryTwin "createLinearChannelFromConfig" "linear",
+    factoryTwin "createNotionChannelFromConfig" "notion",
     factoryTwin "createSlackChannelFromConfig" "slack",
     factoryTwin "createDiscordChannelFromConfig" "discord",
     factoryTwin "createPancakeChannelFromConfig" "pancake",
