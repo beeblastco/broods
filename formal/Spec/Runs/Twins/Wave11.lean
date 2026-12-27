@@ -137,7 +137,8 @@ def workspaceConfigFromConvex (call : Json) : Prog Json := do
   return Json.mkObj (
     [("accountId", field d "accountId"), ("workspaceId", field d "_id"), ("name", field d "name")] ++
     whenTruthy d "description" "description" ++
-    [("config", settled), ("createdAt", iso d "createdAt"), ("updatedAt", iso d "updatedAt")])
+    [("config", settled), ("fence", orElse (field d "fence") (toJson (0 : Nat))),
+     ("createdAt", iso d "createdAt"), ("updatedAt", iso d "updatedAt")])
 
 /-- `channelRecordFromConvex`. -/
 def channelRecordFromConvex (call : Json) : Prog Json :=

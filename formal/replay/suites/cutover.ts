@@ -161,8 +161,8 @@ export const suite: Suite = {
     {
       name: "an ended conversation's disk goes to the trash",
       file: INTEGRATIONS,
-      find: "          purge: true,\n          before: closedAt,\n",
-      replace: "          before: closedAt,\n",
+      find: "          purge: true,\n          fence: fence,\n",
+      replace: "          fence: fence,\n",
     },
     {
       name: "an ended conversation's folder goes in whatever state it is",

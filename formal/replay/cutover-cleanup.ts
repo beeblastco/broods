@@ -33,6 +33,7 @@ export class Cleanups {
     const row = {
       workspaceId: workspace,
       config: { isolation: "conversation", storage: { provider: "s3" } },
+      fence: 0,
     };
     setStorageForTests({
       sandboxConfigs: {

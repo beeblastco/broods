@@ -169,6 +169,30 @@ test("a workspace that is deleted while a close runs comes back from the trash w
   );
 });
 
+test("a close from before a delete takes no folder that a restore brought back and then died", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  const base = closing.namespace.slice(0, closing.namespace.indexOf("/"));
+  await folderWith(base, "shared.md");
+  let trashed = 0;
+  onFirst("DELETE", id, async (): Promise<void> => {
+    trashed = await destroyFileSystemWorkspace(base, { fence: 1 });
+    await fetch(
+      `${process.env.FILE_SYSTEM_URL}/v1/disks/${id}/undelete?fence=2`,
+      { method: "POST" },
+    );
+  });
+
+  await closing.run();
+
+  await undeleteFileSystemWorkspace(base, {
+    fence: 3,
+    before: Date.now(),
+    expected: trashed,
+  });
+  expect([...fileSystem.disks.keys()].sort()).toEqual([base, id].sort());
+});
+
 test("a close whose workspace is in the trash says that the folder stays", async () => {
   const closing = closeIssue(undefined, () => latest);
   const id = await folderWith(closing.namespace, "old.md");

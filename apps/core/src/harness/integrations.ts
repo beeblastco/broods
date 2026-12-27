@@ -125,7 +125,7 @@ import {
   scopedDirectEventId,
 } from "../shared/runtime-keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
-import type { WorkspaceStorageConfig } from "../shared/domain/workspace-config.ts";
+import type { WorkspaceConfigRecord } from "../shared/domain/workspace-config.ts";
 import { deleteLegacyFiles } from "../shared/legacy-import.ts";
 import {
   accountReservationKeys,
@@ -1862,7 +1862,7 @@ async function cleanupChannelPartitions(options: {
       const outcome = await deleteClosedFolder(
         options.accountId,
         namespace,
-        record.config.storage,
+        record,
         closedAt,
         isReopened,
       );
@@ -1891,12 +1891,13 @@ async function cleanupChannelPartitions(options: {
 }
 
 // Reads the disk's state first and then asks for a new message: one that comes later writes past
-// that state, and the file server refuses the purge. A run of before the close may write past it
-// too, so it is tried again. An own bucket's files are the customer's objects and go with the disk.
+// that state, and the file server refuses the purge, as after a delete or restore of the workspace.
+// A run of before the close may write past it too, so it is tried again. An own bucket's files are
+// the customer's objects and go with the disk.
 async function deleteClosedFolder(
   accountId: string,
   namespace: string,
-  storage: WorkspaceStorageConfig | undefined,
+  { config: { storage }, fence }: WorkspaceConfigRecord,
   closedAt: number,
   isReopened: () => Promise<boolean>,
 ): Promise<{ deleted: number; released: number; kept?: string }> {
@@ -1919,6 +1920,7 @@ async function deleteClosedFolder(
     const isGone = mark
       ? (await disk.destroy({
           purge: true,
+          fence: fence,
           before: closedAt,
           since: mark,
           files: Boolean(storage?.bucket),

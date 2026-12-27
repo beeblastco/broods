@@ -1284,6 +1284,7 @@ function createFakeStorage() {
           name: n.name,
           ...(n.description ? { description: n.description } : {}),
           config: n.config,
+          fence: 0,
           createdAt: stamp,
           updatedAt: stamp,
         };

@@ -69,7 +69,7 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
     Prog.drain (fun _ _ => do let _ ← latestMessage) closePasses
-    match ← Prog.attempt "deleteClosedFolder" [accountId, isolated, member config "storage", closedAt,
+    match ← Prog.attempt "deleteClosedFolder" [accountId, isolated, record, closedAt,
         Json.mkObj [("$fn", toJson "isReopened")]] with
     | .ok _ => pure ()
     | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
@@ -77,12 +77,12 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
   return Twin.undefinedJson
 
 /-- `deleteClosedFolder`: reads which disk it is and how often it changed, asks for a new message, and
-purges the disk only as it was then. One in the trash stays, and is said so. A run of before the close may write past that, so it is tried
+purges the disk only as it was then, by the fence of the workspace's row. One in the trash stays, and is said so. A run of before the close may write past that, so it is tried
 again, `closePasses` times in all. -/
 private def deleteClosedFolder (call : Json) : Prog Json := do
   let accountId := Twin.callArg call 0
   let ns := Twin.callArg call 1
-  let storage := Twin.callArg call 2
+  let storage := member (member (Twin.callArg call 2) "config") "storage"
   let own := (member storage "bucket").getStr?.toOption.any (!·.isEmpty)
   let answer (deleted released : Nat) (kept : List (String × Json)) : Json :=
     Json.mkObj ([("deleted", toJson deleted), ("released", toJson released)] ++ kept)
@@ -104,7 +104,7 @@ private def deleteClosedFolder (call : Json) : Prog Json := do
       deleted := deleted + number (← Prog.effect "deleteLegacyFiles" [ns])
     let isGone ← if mark == .null then (· == .null) <$> Prog.effect "disk.mark" [] else
       (· != toJson "overtaken") <$> Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true),
-        ("before", Twin.callArg call 3), ("since", mark), ("files", .bool own)]]
+        ("fence", member (Twin.callArg call 2) "fence"), ("before", Twin.callArg call 3), ("since", mark), ("files", .bool own)]]
     if isGone then
       return answer deleted released []
   return answer deleted released [("kept", toJson "it still changes")]

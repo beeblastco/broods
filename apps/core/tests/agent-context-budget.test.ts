@@ -76,6 +76,7 @@ const workspace: WorkspaceConfigRecord = {
     storage: { provider: "s3" },
     checkpoints: { tool: true },
   }),
+  fence: 0,
   createdAt: CREATED_AT,
   updatedAt: CREATED_AT,
 };

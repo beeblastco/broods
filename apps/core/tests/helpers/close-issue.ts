@@ -38,6 +38,7 @@ export function closeIssue(
       getById: async () => ({
         workspaceId: "ws_issue",
         config: { isolation: "conversation", storage: storage },
+        fence: 0,
       }),
       mintBucketCredentials: async () => ({
         accessKeyId: "key",
