@@ -27,6 +27,8 @@ import {
 import {
   historyEnd,
   isRootSpanKind,
+  parentTraceOf,
+  taskKey,
   useObservabilityStream,
   type ObservabilitySpanRow,
   type TaskWaitingOn,
@@ -1876,14 +1878,6 @@ function ownerOf(
   return undefined;
 }
 
-function parentTraceOf(span: ObservabilitySpanRow): string | undefined {
-  const parentTraceId = span.attributes?.["parent.trace_id"];
-
-  return span.kind === "subtask" && typeof parentTraceId === "string"
-    ? parentTraceId || undefined
-    : undefined;
-}
-
 // A sensitive MCP tool's run keeps a keyed hash of each input and output, and maybe a sealed copy.
 function isContentHash(value: string): boolean {
   return value.startsWith("hmac-sha256:");
@@ -2155,13 +2149,6 @@ function taskRuns(group: SpanGroup): ObservabilitySpanRow[] {
       span === group.root ||
       (isRootSpanKind(span.kind) && span.kind !== "subtask"),
   );
-}
-
-function taskKey(root: ObservabilitySpanRow): string {
-  const taskId =
-    root.attributes?.["task.root_id"] ?? root.attributes?.["task.id"];
-
-  return typeof taskId === "string" && taskId ? taskId : root.traceId;
 }
 
 function timelinePct(ms: number, scale: TimelineScale): number {

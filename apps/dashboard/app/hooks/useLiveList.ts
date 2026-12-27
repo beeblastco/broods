@@ -33,7 +33,7 @@ interface VisibleRowsOptions<T> {
 
 interface SteadyScroll {
   scroller: RefObject<HTMLDivElement | null>;
-  /** The list is scrolled, or a row is open. */
+  /** The list is scrolled, or the open row is in view. */
   reading: boolean;
   /** Runs after each render, before paint. The held row goes back to its place when the drawn rows
    * or the open one changed, and only then. */
@@ -59,12 +59,13 @@ interface VisibleRows<T> extends RowWindow {
 export function useSteadyScroll(openKey: string | null): SteadyScroll {
   const scroller = useRef<HTMLDivElement>(null);
   const held = useRef<HeldRow | null>(null);
-  const [scrolled, setScrolled] = useState(false);
+  const [reading, setReading] = useState(false);
   const hold = useCallback((): void => {
     const box = scroller.current;
     held.current = box && rowToHold(box, openKey);
-    setScrolled(box !== null && box.scrollTop > 0);
-  }, [openKey]);
+    const next = held.current !== null || (box?.scrollTop ?? 0) > 0;
+    if (next !== reading) setReading(next);
+  }, [openKey, reading]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- DOM scroll listener
   useEffect(() => {
@@ -104,7 +105,7 @@ export function useSteadyScroll(openKey: string | null): SteadyScroll {
 
   return {
     scroller: scroller,
-    reading: scrolled || openKey !== null,
+    reading: reading,
     settle: settle,
   };
 }

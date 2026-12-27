@@ -97,6 +97,10 @@ const ONLINE_REDIAL_GAP_MS = 15_000;
 const REVOKED_CLOSE_CODE = 4401;
 const MAX_ENTRIES = 2_000;
 const MAX_READING_ENTRIES = 10_000;
+const WAITING_STATUSES: ReadonlySet<ObservabilitySpanRow["status"]> = new Set([
+  "waiting",
+  "needs_input",
+]);
 // The gateway's own replay window: a cursor older than this may have aged out of the stream.
 const RESUME_WINDOW_MS = 30 * 60 * 1000;
 
@@ -674,21 +678,40 @@ export function mergeBackfill<
   return combined;
 }
 
-/** The newest `limit` rows, whatever is `open` or still running, and the rest of each run kept:
- * its first row names it. */
+/** The newest `limit` rows, whatever is `open`, running or waiting for someone, and the rest of
+ * each task kept: its first row names it. */
 export function keepNewest<
   T extends ObservabilityLogEntry | ObservabilitySpanRow,
 >(listed: T[], limit: number, open: readonly string[]): T[] {
   if (listed.length <= limit) return listed;
-  const kept = new Set(open);
+  const taskOf = tasksByRun(listed);
+  const kept = new Set(open.map(taskOf));
+  const answered = new Set<string>();
   listed.forEach((entry, index) => {
-    if (index < limit || ("spanId" in entry && entry.status === "running"))
-      kept.add(runKey(entry));
+    const task = taskOf(runKey(entry));
+    if (index < limit) kept.add(task);
+    if (!("spanId" in entry)) return;
+    if (entry.status === "running") kept.add(task);
+    if (!isRootSpanKind(entry.kind)) return;
+    // A run that asked keeps its status after the answer, which is a newer run of the same task.
+    const asked = entry.kind === "subtask" ? entry.traceId : task;
+    if (WAITING_STATUSES.has(entry.status) && !answered.has(asked))
+      kept.add(task);
+    answered.add(asked);
   });
 
   return listed.filter(
-    (entry, index) => index < limit || kept.has(runKey(entry)),
+    (entry, index) => index < limit || kept.has(taskOf(runKey(entry))),
   );
+}
+
+/** The run that started this subagent. */
+export function parentTraceOf(span: ObservabilitySpanRow): string | undefined {
+  const parentTraceId = span.attributes?.["parent.trace_id"];
+
+  return span.kind === "subtask" && typeof parentTraceId === "string"
+    ? parentTraceId || undefined
+    : undefined;
 }
 
 // Same list as applying the batch one entry at a time in arrival order.
@@ -739,6 +762,14 @@ export function resumeSeqFor(
     : undefined;
 }
 
+/** The task a run belongs to: a resume shares it with the run that asked. */
+export function taskKey(root: ObservabilitySpanRow): string {
+  const taskId =
+    root.attributes?.["task.root_id"] ?? root.attributes?.["task.id"];
+
+  return typeof taskId === "string" && taskId ? taskId : root.traceId;
+}
+
 function cacheStream(key: string, cached: CachedStream): void {
   STREAM_CACHE.delete(key);
   STREAM_CACHE.set(key, cached);
@@ -754,6 +785,31 @@ function failedLookup(
   error: string,
 ): TraceLookup | null {
   return lookup?.loading ? { loading: false, error: error } : lookup;
+}
+
+/** Finds the task a run is listed under, as `groupSpans` groups them. */
+function tasksByRun(
+  listed: readonly (ObservabilityLogEntry | ObservabilitySpanRow)[],
+): (run: string) => string {
+  const tasks = new Map<string, string>();
+  const parents = new Map<string, string>();
+  for (const entry of listed) {
+    if (!("spanId" in entry) || !isRootSpanKind(entry.kind)) continue;
+    const parent = parentTraceOf(entry);
+    if (parent) parents.set(entry.traceId, parent);
+    else tasks.set(entry.traceId, taskKey(entry));
+  }
+
+  return (run) => {
+    const path = new Set<string>();
+    let top = run;
+    while (!tasks.has(top) && !path.has(top)) {
+      path.add(top);
+      top = parents.get(top) ?? top;
+    }
+
+    return tasks.get(top) ?? top;
+  };
 }
 
 /** The run a span belongs to; a log line stands alone. */

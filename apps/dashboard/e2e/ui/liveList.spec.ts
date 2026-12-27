@@ -129,6 +129,28 @@ for (const { name, pane, path, row } of LISTS) {
     }
     await expect(rows.first()).toContainText("row 339");
   });
+
+  test(`${name}: the very top goes on showing the newest rows while a row further down is open`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 700 });
+    const history = Array.from({ length: 40 }, (_, index) => row(index));
+    const send = await answerObservabilitySocket(page, {
+      logs: history.filter((entry) => "ts" in entry),
+      traces: history.filter((entry) => "spanId" in entry),
+    });
+    await page.goto(path);
+    const list = page.locator(pane).first();
+    const rows = list.locator("[data-row-key]");
+    await expect(rows).toHaveCount(40);
+    await rows.nth(35).getByText("row 4").click();
+    await list.evaluate((box) => box.scrollTo(0, 0));
+
+    // More than two pages of either list.
+    for (let id = 40; id < 300; id += 1) send(row(id));
+    await expect(rows.first()).toContainText("row 299");
+    expect(await scrollTop(list)).toBe(0);
+  });
 }
 
 // How far off the first row in view is after a scroll up that should move it by `px`.

@@ -134,6 +134,38 @@ test("a full list never drops a run that is still going, or what the viewer has 
   ]);
 });
 
+test("a full list keeps a task that still waits for the user, with every run it is made of", () => {
+  const run = (
+    traceId: string,
+    startTimeMs: number,
+    status: ObservabilitySpanRow["status"],
+    attributes: ObservabilitySpanRow["attributes"],
+    kind: ObservabilitySpanRow["kind"] = "task",
+  ): ObservabilitySpanRow => ({
+    ...span("root", startTimeMs, status),
+    traceId: traceId,
+    attributes: attributes,
+    kind: kind,
+  });
+  const newest = run("newest", 90, "ok", { "task.id": "new" });
+  const asks = run("asks", 60, "needs_input", { "task.root_id": "open" });
+  const helper = run(
+    "helper",
+    50,
+    "ok",
+    { "parent.trace_id": "first" },
+    "subtask",
+  );
+  const first = run("first", 40, "waiting", { "task.id": "open" });
+  // Answered long ago: the run that asked still says so, the one after it does not.
+  const answer = run("answer", 30, "ok", { "task.root_id": "done" });
+  const asked = run("asked", 20, "needs_input", { "task.id": "done" });
+  const listed = [newest, asks, helper, first, answer, asked];
+
+  expect(keepNewest(listed, 1, [])).toEqual([newest, asks, helper, first]);
+  expect(keepNewest(listed, 1, ["asked"])).toEqual(listed);
+});
+
 test("a straggler older than the newest row sorts into place", () => {
   const merged = mergeLive(
     [log("c", 30), log("a", 10)],
