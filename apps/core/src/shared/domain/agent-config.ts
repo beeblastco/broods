@@ -292,6 +292,7 @@ export interface AgentChannelsConfig {
   telegram?: AgentTelegramChannelConfig;
   gchat?: AgentGoogleChatChannelConfig;
   github?: AgentGitHubChannelConfig;
+  gmail?: AgentGmailChannelConfig;
   linear?: AgentLinearChannelConfig;
   notion?: AgentNotionChannelConfig;
   slack?: AgentSlackChannelConfig;
@@ -579,6 +580,31 @@ export interface AgentGoogleChatChannelConfig {
   googleChatProjectNumber?: string;
   workspaceAddOnServiceAccountEmail?: string;
   userName?: string;
+  trace?: "enabled" | "disabled";
+  partition?: ChannelPartition;
+  [key: string]: unknown;
+}
+
+// One mailbox, read through a Gmail watch whose Pub/Sub push subscription posts to the webhook.
+// `allowedUserIds` lists sender addresses; replies are drafts unless `autoSend` is true.
+export interface AgentGmailChannelConfig {
+  allowedChannelIds?: string[];
+  allowedUserIds?: string[];
+  id?: string;
+  /** Push subscription token audience. Defaults to the webhook URL, as Pub/Sub does. */
+  audience?: string;
+  autoSend?: boolean;
+  clientId?: string;
+  clientSecret?: string;
+  /** The address the refresh token was granted for. */
+  mailbox?: string;
+  refreshToken?: string;
+  /** The push subscription's service account, which signs every delivery. */
+  serviceAccountEmail?: string;
+  /** `projects/{project}/subscriptions/{name}`. */
+  subscription?: string;
+  /** `projects/{project}/topics/{name}`, where the Gmail watch publishes. */
+  topicName?: string;
   trace?: "enabled" | "disabled";
   partition?: ChannelPartition;
   [key: string]: unknown;

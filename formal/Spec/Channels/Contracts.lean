@@ -25,6 +25,8 @@ Teams | bearer JWT verified for appId and serviceUrl | type, text, from/recipien
 conversation, serviceUrl, channelData, attachments; only admitted message activities run.
 GitHub | SDK x-hub-signature-256 | x-github-event/delivery, action, sender, repository,
 issue/comment/pull_request/discussion; ping responds, configured event/action and allow lists gate.
+Gmail | Google-signed Pub/Sub push token for audience, serviceAccountEmail and subscription |
+emailAddress, historyId; inbox listed since the publish time, mailbox and sender allow lists gate.
 Linear | signature + webhookTimestamp via SDK | type, action, data, actor, webhookTimestamp;
 configured events/actions gate, issue/comment source identifies the reply destination.
 Notion | SDK X-Notion-Signature with verificationToken; before it is set, only the unsigned

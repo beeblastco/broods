@@ -67,6 +67,26 @@ private def createGitHub (c : Json) : Prog Json := do
      obj [("triggerOnIssueOpen", get ch "triggerOnIssueOpen"),
           ("triggerOnPROpen", get ch "triggerOnPROpen")]]
 
+/-- `id.toLowerCase()` on each listed id; ASCII only, like the ids the corpus holds. -/
+private def lowered (v : Json) : Json :=
+  if isUndef v then v else .arr ((items v).map (fun id => .str (text id).toLower)).toArray
+
+private def createGmail (c : Json) : Prog Json := do
+  let ch := channelOf c "gmail"
+  if !allLive ch ["clientId", "clientSecret", "refreshToken", "mailbox", "serviceAccountEmail",
+      "subscription"] then return .null
+  let channels ← Prog.effect "reachSet" [lowered (get ch "allowedChannelIds")]
+  let users ← Prog.effect "reachSet" [lowered (get ch "allowedUserIds")]
+  let publicBaseUrl ← Prog.effect "getHarnessPublicUrl"
+  Prog.effect "createGmailChannel"
+    [obj [("allowedChannelIds", channels), ("allowedUserIds", users),
+      ("audience", get ch "audience"), ("autoSend", .bool (get ch "autoSend" == .bool true)),
+      ("clientId", get ch "clientId"), ("clientSecret", get ch "clientSecret"),
+      ("mailbox", get ch "mailbox"), ("publicBaseUrl", publicBaseUrl),
+      ("refreshToken", get ch "refreshToken"),
+      ("serviceAccountEmail", get ch "serviceAccountEmail"),
+      ("subscription", get ch "subscription")]]
+
 private def createLinear (c : Json) : Prog Json := do
   let ch := channelOf c "linear"
   if !allLive ch ["apiKey", "webhookSecret", "userName"] then return .null
@@ -401,6 +421,7 @@ def twins : List Spec.Twin :=
   [Twin.traced (integrations "createTelegramChannelFromConfig") createTelegram,
    Twin.traced (integrations "createGoogleChatChannelFromConfig") createGoogleChat,
    Twin.traced (integrations "createGitHubChannelFromConfig") createGitHub,
+   Twin.traced (integrations "createGmailChannelFromConfig") createGmail,
    Twin.traced (integrations "createLinearChannelFromConfig") createLinear,
    Twin.traced (integrations "createNotionChannelFromConfig") createNotion,
    Twin.traced (integrations "createSlackChannelFromConfig") createSlack,
