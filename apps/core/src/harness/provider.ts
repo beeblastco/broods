@@ -1260,11 +1260,14 @@ function createModelOutput(
 ): ModelOutputSpec {
   switch (output.type) {
     case "object":
-      return Output.object({
-        schema: jsonSchema(output.schema as never),
-        ...(output.name ? { name: output.name } : {}),
-        ...(output.description ? { description: output.description } : {}),
-      });
+      return {
+        ...Output.object({
+          schema: jsonSchema(output.schema as never),
+          ...(output.name ? { name: output.name } : {}),
+          ...(output.description ? { description: output.description } : {}),
+        }),
+        parsePartialOutput: parsePartialOutput,
+      };
     case "array":
       return Output.array({
         element: jsonSchema(output.element as never),
@@ -1278,11 +1281,24 @@ function createModelOutput(
         ...(output.description ? { description: output.description } : {}),
       });
     case "json":
-      return Output.json({
-        ...(output.name ? { name: output.name } : {}),
-        ...(output.description ? { description: output.description } : {}),
-      });
+      return {
+        ...Output.json({
+          ...(output.name ? { name: output.name } : {}),
+          ...(output.description ? { description: output.description } : {}),
+        }),
+        parsePartialOutput: parsePartialOutput,
+      };
   }
+}
+
+// Core reads only the complete output, but the SDK holds text back until the partial changes: at
+// 16 characters a frame, about 32 KB of answer fits the 2,000 frames kept for a reconnect.
+async function parsePartialOutput({
+  text,
+}: {
+  text: string;
+}): Promise<{ partial: number }> {
+  return { partial: Math.floor(text.length / 16) };
 }
 
 // A surviving `previousResponseId` would skip the very history this retry sends in full.
