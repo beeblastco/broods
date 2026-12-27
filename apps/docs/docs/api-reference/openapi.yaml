@@ -4048,7 +4048,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: Already undone, still running, not the newest dream that changed memory, or its folder no longer exists
+          description: Already undone, still running, not the newest dream that changed memory, its folder no longer exists, or a workspace it changed is in the trash
           content:
             application/json:
               schema:
