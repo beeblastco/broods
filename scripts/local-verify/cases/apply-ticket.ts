@@ -5,6 +5,7 @@ import type { Doc } from "../../../packages/convex/_generated/dataModel.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { sealApplyTicket } from "../../../packages/convex/model/applyTicket.ts";
 import { OK_AGENT, assertStep, type VerifyContext } from "../harness.ts";
+import { skillResource } from "./large-skill-sync.ts";
 import { importRow, seedMember } from "./trace-reveal.ts";
 
 // The compile sandbox's credential: it deploys one stage as the member who applied, nothing else.
@@ -134,26 +135,7 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
       .putManifest(
         {
           ...base,
-          resources: [
-            ...base.resources,
-            {
-              kind: "skill",
-              name: skillName,
-              config: {
-                source: "files",
-                path: `skills/${skillName}`,
-                files: [
-                  {
-                    path: "SKILL.md",
-                    contentBase64: Buffer.from(
-                      `---\nname: ${skillName}\ndescription: Shared.\n---\n`,
-                    ).toString("base64"),
-                    contentType: "text/markdown",
-                  },
-                ],
-              },
-            },
-          ],
+          resources: [...base.resources, skillResource(skillName, 1024)],
         },
         true,
       )
