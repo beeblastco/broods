@@ -81,6 +81,15 @@ def isClaudeModel (modelId : String) : Bool :=
   let lower := modelId.toLower
   startsWith lower "claude-" || includes lower ".claude-"
 
+/-- A Claude id Bedrock takes no cache point on: 1, 2, Instant, and 3 but for 3.5 Haiku and 3.7. -/
+def isUncachedBedrockClaude (modelId : String) : Bool :=
+  (modelId.toLower.splitOn ".").any fun segment =>
+    let rest := segment.toList.drop "claude-".length
+    let next (text : String) : Bool := text.toList.isPrefixOf rest
+    startsWith segment "claude-" &&
+      ((next "v" && ((rest.drop 1).head?.map Char.isDigit).getD false) || next "instant" ||
+        (next "3-" && !next "3-5-haiku" && !next "3-7-"))
+
 /-- `servedModelId`: what follows the id's last slash. -/
 def servedModelId (modelId : Json) : String :=
   match modelId with
@@ -114,6 +123,12 @@ def customCacheOptions (agentConfig : Json) (conversationKey : String) : Json :=
     withDefaultOption configured "openaiCompatible" "cache_control" ephemeral
   else configured
 
+/-- `openRouterCacheControl`: the first mark set under any name the OpenRouter provider reads. -/
+def openRouterCacheControl (providerOptions : Json) : Option Json :=
+  let marks := ["openrouter", "anthropic"].flatMap fun provider =>
+    ["cacheControl", "cache_control"].map fun field => (get providerOptions provider, field)
+  (marks.find? fun mark => has mark.fst mark.snd).map fun mark => get mark.fst mark.snd
+
 private def storedItemProviders : List String :=
   ["openai", "azure"]
 
@@ -126,6 +141,16 @@ def providerOptionsFromModelConfig (agentConfig : Json) (conversationKey : Json)
     if provider == "anthropic" then
       withDefaultOption configured "anthropic" "cacheControl" ephemeral
     else if provider == "custom" then customCacheOptions agentConfig key
+    else if provider == "bedrock" then
+      let modelId := (str? (get model "modelId")).getD ""
+      if isClaudeModel modelId && !isUncachedBedrockClaude modelId then
+        withDefaultOption configured "bedrock" "cachePoint" (Json.mkObj [("type", "default")])
+      else configured
+    else if provider == "openrouter" then
+      if startsWith ((str? (get model "modelId")).getD "") "anthropic/" &&
+          (openRouterCacheControl configured).isNone then
+        withDefaultOption configured "openrouter" "cacheControl" ephemeral
+      else configured
     else if !storedItemProviders.contains provider && provider != "chatgpt" then configured
     else withDefaultOption configured "openai" "promptCacheKey" (toJson (promptCacheKey key))
   | _, _ => configured
@@ -146,11 +171,17 @@ def cacheBreakpoint (agentConfig providerOptions : Json) : Json :=
       takesPromptCacheBreakpoints (get (get agentConfig "model") "modelId") then
     Json.mkObj [("openai", Json.mkObj
       [("promptCacheBreakpoint", Json.mkObj [("mode", "explicit")])])]
+  else if provider == .str "bedrock" && has (get providerOptions "bedrock") "cachePoint" then
+    Json.mkObj [("bedrock", Json.mkObj
+      [("cachePoint", get (get providerOptions "bedrock") "cachePoint")])]
   else
     let anthropic := get providerOptions "anthropic"
-    if has anthropic "cacheControl" then
-      Json.mkObj [("anthropic", Json.mkObj [("cacheControl", get anthropic "cacheControl")])]
-    else .null
+    match provider == .str "openrouter", openRouterCacheControl providerOptions with
+    | true, some mark => Json.mkObj [("openrouter", Json.mkObj [("cacheControl", mark)])]
+    | _, _ =>
+      if has anthropic "cacheControl" then
+        Json.mkObj [("anthropic", Json.mkObj [("cacheControl", get anthropic "cacheControl")])]
+      else .null
 
 /-- `customProviderBaseURL`: `base_url`, then `baseURL`, trimmed, with blank read as absent. -/
 def customProviderBaseURL (settings : Json) : Option String :=

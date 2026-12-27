@@ -11,6 +11,7 @@ import {
 import {
   FRAME_CHIP_HEIGHT,
   FRAME_CHIP_WIDTH,
+  FRAME_MEMBER_CARD_HEIGHT,
 } from "@broods/convex/model/canvasFrames";
 import {
   NODE_HEIGHT,
@@ -115,7 +116,7 @@ describe("buildFramedGraph", () => {
     ).toMatchObject({ route: { gutter: null } });
   });
 
-  test("the open chip takes a card's slot and pushes the chip under it down", () => {
+  test("the open chip takes a taller slot and pushes the chip under it down", () => {
     const { nodes } = buildFramedGraph(
       NODES,
       EDGES,
@@ -128,9 +129,11 @@ describe("buildFramedGraph", () => {
 
     expect(nodes.find((item) => item.id === "spare")?.position).toEqual({
       x: 8,
-      y: 28 + NODE_HEIGHT + 8,
+      y: 28 + FRAME_MEMBER_CARD_HEIGHT + 8,
     });
-    expect(frame?.height).toBe(28 + NODE_HEIGHT + 8 + FRAME_CHIP_HEIGHT + 8);
+    expect(frame?.height).toBe(
+      28 + FRAME_MEMBER_CARD_HEIGHT + 8 + FRAME_CHIP_HEIGHT + 8,
+    );
   });
 
   test("dragging a frame with a chip open saves the packed slots", () => {
