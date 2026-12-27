@@ -47,7 +47,7 @@ export function CopilotDockPanel({
   };
 
   return (
-    <aside className="page-sheet flex w-96 shrink-0 flex-col border-l border-border bg-background md:mr-2 md:mb-2 md:rounded-lg md:border md:shadow-xs">
+    <aside className="page-sheet flex w-96 shrink-0 flex-col border-l border-border bg-background md:mr-2 md:rounded-t-lg md:border md:shadow-xs">
       <div ref={thread} className="flex-1 overflow-y-auto px-3 py-3">
         {messages.length === 0 ? (
           <div className="flex flex-col gap-2">
