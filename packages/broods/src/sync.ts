@@ -368,7 +368,11 @@ export class BroodsSyncClient {
             unknown
           >;
           const config = { ...rest, sha256: sha256Hex(bundle) };
-          if (held[resource.name] === config.sha256) {
+          // Without its bundle, a config that also names another connection would pass as that one.
+          const only = [rest.url, rest.sandbox, rest.bundleStorageId].every(
+            (value): boolean => value === undefined,
+          );
+          if (only && held[resource.name] === config.sha256) {
             return { ...resource, config: config };
           }
           if (Buffer.byteLength(bundle) <= INLINE_MCP_BUNDLE_BYTES) {
