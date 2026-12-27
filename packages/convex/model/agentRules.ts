@@ -1225,7 +1225,8 @@ const GMAIL_RECEIVE_KEYS = [
 ] as const;
 
 function assertCompleteChannels(channels: AgentChannelsConfig): void {
-  const { gchat, gmail, linear, notion, teams, instagram, messenger } = channels;
+  const { gchat, gmail, linear, notion, teams, instagram, messenger } =
+    channels;
   if (
     gchat?.credentials !== undefined &&
     gchat.endpointUrl === undefined &&
