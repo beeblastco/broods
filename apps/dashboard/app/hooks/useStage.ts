@@ -1,7 +1,7 @@
 "use client";
 
 import { api } from "@broods/convex/_generated/api";
-import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { Id } from "@broods/convex/_generated/dataModel";
 import { defaultStage } from "@broods/convex/model/defaultStage";
 import { useQuery } from "convex/react";
 import { useParams, usePathname, useSearchParams } from "next/navigation";
@@ -24,7 +24,7 @@ export function useStage(): {
   const stages = useQuery(
     api.dashboardReads.stages,
     projectId ? { projectId: projectId } : "skip",
-  ) as Doc<"stages">[] | undefined;
+  );
 
   const stageParam = searchParams.get("stage");
   const defaultStageId = defaultStage(stages ?? [])?._id ?? null;

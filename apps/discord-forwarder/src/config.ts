@@ -32,10 +32,8 @@ export interface ForwarderConfig {
 function configPlanesEnv(): ConfigPlane[] {
   return parseConfigPlanes(requireEnv(PLANES_ENV)).map(
     (plane): ConfigPlane => ({
-      convexUrl: plane.convexUrl,
+      ...plane,
       deployKey: requireEnv(deployKeyEnvName(plane.name)),
-      name: plane.name,
-      webhookBaseUrl: plane.webhookBaseUrl,
     }),
   );
 }

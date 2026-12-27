@@ -74,3 +74,18 @@ test("a dashboard agent's Details fields stay plain and editable", async ({
     plain.getByRole("button", { name: "Google Chat" }),
   ).toBeVisible();
 });
+
+test("a refused channel save shows its error", async ({ page }) => {
+  const uncaught: string[] = [];
+  page.on("pageerror", (error) => uncaught.push(error.message));
+  await openGallery(page, "code-set");
+  const plain = fixture(page, "details-dashboard");
+
+  await plain.getByRole("button", { name: "Google Chat" }).click();
+  await expect(plain.getByRole("alert")).toHaveText("Channel config refused.");
+  const token = plain.getByLabel("Bot token", { exact: true });
+  await token.fill("123:abc");
+  await token.blur();
+  await expect(plain.getByRole("alert")).toHaveText("Channel config refused.");
+  expect(uncaught).toEqual([]);
+});

@@ -26,10 +26,6 @@ def truthy : Json → Bool
   | .num number => number.mantissa != 0
   | _ => true
 
-/-- Truthiness of a property read. -/
-def truthyProp (value : Json) (key : String) : Bool :=
-  (prop value key).any truthy
-
 /-- `typeof value === "object"` for a value that is not null: an object or an array. -/
 def isObjectLike : Json → Bool
   | .obj _ => true
@@ -396,6 +392,24 @@ private def daysFromCivil (year month day : Nat) : Int :=
   let doy := (153 * shifted + 2) / 5 + day - 1
   let doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
   era * 146097 + doe - 719468
+
+/-- `new Date(ms).toISOString()`, by the days-to-civil algorithm. -/
+def isoOfMillis (ms : Int) : String :=
+  let pad (width : Nat) (n : Int) : String :=
+    let digits := toString n.toNat
+    String.ofList (List.replicate (width - digits.length) '0') ++ digits
+  let day := ms / 86400000
+  let rest := ms - day * 86400000
+  let z := day + 719468
+  let era := z / 146097
+  let doe := z - era * 146097
+  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp := (5 * doy + 2) / 153
+  let d := doy - (153 * mp + 2) / 5 + 1
+  let m := if mp < 10 then mp + 3 else mp - 9
+  let y := yoe + era * 400 + (if m <= 2 then 1 else 0)
+  s!"{pad 4 y}-{pad 2 m}-{pad 2 d}T{pad 2 (rest / 3600000)}:{pad 2 (rest / 60000 % 60)}:{pad 2 (rest / 1000 % 60)}.{pad 3 (rest % 1000)}Z"
 
 /-- Exactly `n` ASCII digits at the front of `cs`, and what follows them. -/
 private def takeDigits (n : Nat) (cs : List Char) : Option (Nat × List Char) := do

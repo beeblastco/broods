@@ -65,26 +65,6 @@ export const create = internalMutation({
   },
 });
 
-// v.string(), not v.id: a foreign id resolves to null instead of throwing at the adapter.
-export const getById = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    channelRecordId: v.string(),
-  },
-  returns: v.union(channelRecordDoc, v.null()),
-  handler: async (ctx, args): Promise<Doc<"channelRecords"> | null> => {
-    const normalized = ctx.db.normalizeId(
-      "channelRecords",
-      args.channelRecordId,
-    );
-    if (!normalized) return null;
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) return null;
-
-    return doc;
-  },
-});
-
 // Includes tombstones: core's removeAllForAccount must see the dead rows.
 export const list = internalQuery({
   args: { accountId: v.id("accounts") },

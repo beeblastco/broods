@@ -371,25 +371,6 @@ private def opaqueRef (name : String) : Json :=
 private def enterExecutor : Prog Unit :=
   Prog.drain (fun _ _ => pure ()) 1
 
-private def pad (width : Nat) (n : Int) : String :=
-  let digits := toString n.toNat
-  String.ofList (List.replicate (width - digits.length) '0') ++ digits
-
-/-- `new Date(ms).toISOString()`, by the days-to-civil algorithm. -/
-private def isoFromMillis (ms : Int) : String :=
-  let day := ms / 86400000
-  let rest := ms - day * 86400000
-  let z := day + 719468
-  let era := z / 146097
-  let doe := z - era * 146097
-  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
-  let mp := (5 * doy + 2) / 153
-  let d := doy - (153 * mp + 2) / 5 + 1
-  let m := if mp < 10 then mp + 3 else mp - 9
-  let y := yoe + era * 400 + (if m <= 2 then 1 else 0)
-  s!"{pad 4 y}-{pad 2 m}-{pad 2 d}T{pad 2 (rest / 3600000)}:{pad 2 (rest / 60000 % 60)}:{pad 2 (rest / 1000 % 60)}.{pad 3 (rest % 1000)}Z"
-
 private def hexUpper (n : Nat) : Char :=
   "0123456789ABCDEF".toList.getD n '0'
 
@@ -435,9 +416,9 @@ private def lostResultWindows (args : Json) : Json :=
   let grace : Int := 2 * 60000
   let maxAge : Int := 24 * 3600000
   let abandon : Int := max (15 * 60000) (10 * 60000) + 3 * 60000 + grace
-  obj [("updatedAfter", toJson (isoFromMillis (now - maxAge))),
+  obj [("updatedAfter", toJson (Access.Js.isoOfMillis (now - maxAge))),
     ("finishedBefore", fnRef "finishedBefore"),
-    ("abandonedBefore", toJson (isoFromMillis (now - abandon)))]
+    ("abandonedBefore", toJson (Access.Js.isoOfMillis (now - abandon)))]
 
 private def toDispatch (call : Json) : Prog Json := do
   let task := Twin.callArg call 0
@@ -1162,7 +1143,7 @@ private def scheduledRunHeader (call : Json) : Prog Json := do
     else "It keeps firing on this schedule until someone cancels it."
   let description := field job "description"
   let why := if truthy description then s!"Why it exists: {str description}\n" else ""
-  let firedAt := isoFromMillis (num (field (Twin.callArg call 1) "$date"))
+  let firedAt := Access.Js.isoOfMillis (num (field (Twin.callArg call 1) "$date"))
   let carryOut := if field job "context" == toJson "inherited"
     then s!"The messages before this one are a copy of conversation {str (field job "conversationKey")}. This run is separate: nothing you answer here reaches that conversation. Carry the instructions out."
     else "Carry them out, then answer in this conversation the way you normally would."

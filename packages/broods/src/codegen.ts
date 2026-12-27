@@ -45,27 +45,19 @@ function idsForManifest(
   ids: GeneratedIds,
   manifest: CliManifest,
 ): GeneratedIds {
-  const namesByKind = {
-    agents: namesForKind(manifest, "agent"),
-    workspaces: namesForKind(manifest, "workspace"),
-    sandboxes: namesForKind(manifest, "sandbox"),
-    crons: namesForKind(manifest, "cron"),
-    skills: namesForKind(manifest, "skill"),
-    mcp: namesForKind(manifest, "mcp"),
-    policies: namesForKind(manifest, "policy"),
-    channelRecords: namesForKind(manifest, "channelRecord"),
-  };
-
   return {
-    agents: pickIds(ids.agents, namesByKind.agents),
-    workspaces: pickIds(ids.workspaces, namesByKind.workspaces),
-    sandboxes: pickIds(ids.sandboxes, namesByKind.sandboxes),
-    crons: pickIds(ids.crons, namesByKind.crons),
-    skills: pickIds(ids.skills, namesByKind.skills),
+    agents: pickIds(ids.agents, namesForKind(manifest, "agent")),
+    workspaces: pickIds(ids.workspaces, namesForKind(manifest, "workspace")),
+    sandboxes: pickIds(ids.sandboxes, namesForKind(manifest, "sandbox")),
+    crons: pickIds(ids.crons, namesForKind(manifest, "cron")),
+    skills: pickIds(ids.skills, namesForKind(manifest, "skill")),
     hooks: {},
-    mcp: pickIds(ids.mcp, namesByKind.mcp),
-    policies: pickIds(ids.policies, namesByKind.policies),
-    channelRecords: pickIds(ids.channelRecords, namesByKind.channelRecords),
+    mcp: pickIds(ids.mcp, namesForKind(manifest, "mcp")),
+    policies: pickIds(ids.policies, namesForKind(manifest, "policy")),
+    channelRecords: pickIds(
+      ids.channelRecords,
+      namesForKind(manifest, "channelRecord"),
+    ),
   };
 }
 

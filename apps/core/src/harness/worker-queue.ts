@@ -6,6 +6,7 @@ import {
 } from "../shared/env.ts";
 import type { RequestContext } from "../shared/http.ts";
 import { logError, logWarn } from "../shared/log.ts";
+import { parseAccountAgentScopedKey } from "../shared/runtime-keys.ts";
 import {
   DEFAULT_CONVERSATION_LEASE_TTL_MS,
   renewIngressOwner,
@@ -13,6 +14,8 @@ import {
 } from "./ingress.ts";
 
 const MAX_INPROCESS_WORKERS = positiveIntegerEnv("MAX_INPROCESS_WORKERS", 8);
+// One account never holds the last slot, so it alone cannot make another account wait.
+const MAX_ACCOUNT_SLOTS = Math.max(1, MAX_INPROCESS_WORKERS - 1);
 const WORKER_SLOT_GRACE_MS = 5_000;
 const MAX_PENDING_WORKER_RUNS = 1000;
 export const WORKER_QUEUE_FULL = "In-process worker queue is full";
@@ -23,8 +26,10 @@ type PendingWorkerRun = [
   kind: string,
   start: () => void,
   lease: LiveOwner | undefined,
+  account: string,
 ];
 const pendingWorkerRuns: PendingWorkerRun[] = [];
+const activeByAccount = new Map<string, number>();
 
 let activeInProcessWorkers = 0;
 let heldQueuePlaces = 0;
@@ -34,12 +39,15 @@ let renewingQueuedLeases = false;
 
 type InProcessWorkerRun = (context: RequestContext) => Promise<unknown>;
 
+/** Runs without a lease count as one account. */
 export function dispatchInProcessWorker(
   kind: string,
   run: InProcessWorkerRun,
   lease?: LiveOwner,
 ): void {
   const runAbort = new AbortController();
+  const account =
+    parseAccountAgentScopedKey(lease?.conversationKey ?? "")?.accountId ?? "";
   let slotsUsed = 0;
   let releaseSlot: (() => void) | undefined;
   // Settles the tracked promise on an overrun, so a stuck run never blocks the shutdown drain.
@@ -52,6 +60,7 @@ export function dispatchInProcessWorker(
   };
   const takeSlot = (): void => {
     activeInProcessWorkers += 1;
+    activeByAccount.set(account, (activeByAccount.get(account) ?? 0) + 1);
     slotsUsed += 1;
     context.deadlineMs = Date.now() + WORKER_TIMEOUT_BUDGET_MS;
     if (slotsUsed >= MAX_RUN_SLOTS) delete context.yieldSlot;
@@ -70,6 +79,9 @@ export function dispatchInProcessWorker(
       clearTimeout(slotTimer);
       releaseSlot = undefined;
       activeInProcessWorkers -= 1;
+      const active = (activeByAccount.get(account) ?? 1) - 1;
+      if (active > 0) activeByAccount.set(account, active);
+      else activeByAccount.delete(account);
       startNextWorker();
     };
   };
@@ -87,6 +99,7 @@ export function dispatchInProcessWorker(
             resolve();
           },
           heldLease,
+          account,
         ],
         // A run stopped mid-turn holding its lease is never load-shed.
         false,
@@ -125,6 +138,7 @@ export function dispatchInProcessWorker(
         inProcessWorkers.add(worker);
       },
       lease,
+      account,
     ],
     !placed,
   );
@@ -204,7 +218,10 @@ export function workerQueueFull(): boolean {
 }
 
 function enqueueWorker(entry: PendingWorkerRun, loadShed = true): void {
-  if (activeInProcessWorkers < MAX_INPROCESS_WORKERS) {
+  if (
+    activeInProcessWorkers < MAX_INPROCESS_WORKERS &&
+    (activeByAccount.get(entry[3]) ?? 0) < MAX_ACCOUNT_SLOTS
+  ) {
     entry[1]();
 
     return;
@@ -223,10 +240,27 @@ function enqueueWorker(entry: PendingWorkerRun, loadShed = true): void {
 }
 
 function startNextWorker(): void {
-  const next = pendingWorkerRuns.shift();
+  const place = fairestPendingRun();
+  if (place < 0) return;
+  const [next] = pendingWorkerRuns.splice(place, 1);
   if (pendingWorkerRuns.length === 0 && queuedLeaseTimer) {
     clearInterval(queuedLeaseTimer);
     queuedLeaseTimer = undefined;
   }
   next?.[1]();
+}
+
+// The longest-waiting run of the account with the fewest slots, or -1 when no waiting account may
+// take one more.
+function fairestPendingRun(): number {
+  let fairest = -1;
+  let fewest = MAX_ACCOUNT_SLOTS;
+  for (const [index, [, , , account]] of pendingWorkerRuns.entries()) {
+    const active = activeByAccount.get(account) ?? 0;
+    if (active >= fewest) continue;
+    fairest = index;
+    fewest = active;
+  }
+
+  return fairest;
 }

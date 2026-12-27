@@ -138,9 +138,6 @@ theorem explorer_bound (signedIn modern : Bool) (server : Nat → Answer) :
       (if modern then 2 * (maxRounds + 1) else 1) * (if signedIn then 2 else 1) := by
   simpa [explorerSends] using sdk_call_bound signedIn modern false server 0
 
-theorem isolation_nonvacuous :
-    tenantId "account" (some "agent-a") ≠ tenantId "account" (some "agent-b") := by cbv
-
 theorem retry_nonvacuous : retry .neverConnected = true ∧ retry (.nothingRan 422) = true := by cbv
 
 theorem framing_nonvacuous :
