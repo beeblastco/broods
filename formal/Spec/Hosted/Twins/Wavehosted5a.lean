@@ -260,24 +260,6 @@ private def withClient (call : Json) : Prog Json := do
   | .threw error _ => .fail error
   | .pending => Prog.unsupported "the operation never settled"
 
-/-- `clientErrorData`. -/
-private def clientErrorData (call : Json) : Prog Json := do
-  let failure := field (Twin.callArg call 0) "$error"
-  if field failure "name" != toJson "ConvexError" then
-    return .null
-  let data := field (field failure "fields") "data"
-  match data with
-  | .obj _ =>
-    if undef data || undef (field data "code") || undef (field data "message") then
-      return .null
-    if !isStr (field data "message") then
-      return .null
-    let known ← Prog.effect "isClientErrorCode" [field data "code"]
-    if !truthy known then
-      return .null
-    return obj [("code", field data "code"), ("message", field data "message")]
-  | _ => return .null
-
 private def rpcSchema : Json := opaque_ "ZodMiniRecord"
 
 /-- JavaScript `<` on strings, by code unit, for ids that are ASCII. -/
@@ -534,7 +516,6 @@ def twins : List Spec.Twin :=
    Twin.traced (harness ++ "mcp/client.ts#listingAge") listingAge,
    Twin.traced (harness ++ "mcp/client.ts#connectClient") connectClient,
    Twin.traced (harness ++ "mcp/client.ts#withClient") withClient,
-   Twin.traced "packages/convex/model/clientError.ts#clientErrorData" clientErrorData,
    Twin.traced "apps/core/src/accounts/mcp-service.ts#handleMcpServiceRpc" handleMcpServiceRpc,
    Twin.traced "apps/core/src/accounts/mcp-service.ts#explorerSandboxTarget" explorerSandboxTarget,
    Twin.traced "apps/core/src/accounts/mcp-service.ts#connectedAgents" connectedAgents,
