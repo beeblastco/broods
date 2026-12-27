@@ -81,7 +81,7 @@ Server, organization, project and stage together decide where a command writes. 
 
 On GitHub, [link the repo](github.md) and Broods writes the workflow and secrets for you. For any other CI:
 
-Create a project key (`bpdk_...`) for the project and stage in the dashboard. It can sync only that stage. It can set and list environment variables but never read them, and it cannot replace [skills or hooks the stage did not deploy](#skills-and-hooks-shared-by-the-account).
+Create a project key (`bpdk_...`) for the project and stage in the dashboard. It can sync only that stage. It can set and list environment variables but never read them, and it cannot replace [skills the stage did not deploy](#skills-shared-by-the-account).
 
 ```yaml title=".github/workflows/deploy.yaml"
 - run: bunx broods deploy
@@ -93,12 +93,12 @@ Create a project key (`bpdk_...`) for the project and stage in the dashboard. It
 
 `BROODS_TOKEN` holds the project key. With `BROODS_BASE_URL` it replaces a stored login. Set production secrets with `broods env set` from a trusted machine, or from CI with an org admin login.
 
-### Skills and hooks shared by the account
+### Skills shared by the account
 
-Skills and hooks belong to the whole account, so agents on every stage can use the same one. A deploy with a project key, or Apply on the dashboard, creates new names and updates the ones its own stage deployed. It is refused with `409`, before it changes anything, when a name in your code is already taken by:
+Skills belong to the whole account, so agents on every stage can use the same one. Every other resource, [hooks](hooks.md#hooks-belong-to-a-stage) included, belongs to one stage. A deploy with a project key, or Apply on the dashboard, creates new names and updates the ones its own stage deployed. It is refused with `409`, before it changes anything, when a name in your code is already taken by:
 
-- another stage's deploy, even if this stage deployed it too. Rename it in this stage's code. An inline hook is named `<agent>-hooks`, so rename its agent. Two stages built from the same folder, such as a linked repository, share every name: have an org owner or admin deploy both with `broods login`.
-- a skill or hook made on the dashboard or through the account API, or left behind by a deleted stage. Rename it, or have an org owner or admin run `broods login` and deploy the stage once. That replaces the content and hands the name to the stage, so later project key deploys can update it.
+- another stage's deploy, even if this stage deployed it too. Rename it in this stage's code. Two stages built from the same folder, such as a linked repository, share every name: have an org owner or admin deploy both with `broods login`.
+- a skill made on the dashboard or through the account API, or left behind by a deleted stage. Rename it, or have an org owner or admin run `broods login` and deploy the stage once. That replaces the content and hands the name to the stage, so later project key deploys can update it.
 
 A deploy with the account key or a `broods login` token is never refused for this. If you use one to deploy the same name to two stages, both stages' project keys are refused from then on. To give the name to one stage, rename it in the other stage's code and deploy that stage with `--prune`.
 

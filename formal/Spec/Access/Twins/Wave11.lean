@@ -49,32 +49,9 @@ private def openObservabilityTicket (call : Json) : Prog Json := do
   | some expiresAt, some now => return if expiresAt > now then data else Json.null
   | _, _ => Prog.unsupported "expiry or clock is not an integer"
 
-/-- `deleteWorkspaceFilesystem`: a bucketless workspace needs the platform bucket, else there is nothing to delete. -/
-private def deleteWorkspaceFilesystem (call : Json) : Prog Json := do
-  let accountId := Twin.callArg call 0
-  let workspaceId := Twin.callArg call 1
-  let storage := Twin.callArg call 2
-  let bucket := member storage "bucket"
-  let hasBucket := match bucket with
-    | .str text => !text.isEmpty
-    | _ => false
-  if !hasBucket then
-    let platform ← Prog.effect "optionalEnv" [toJson "FILESYSTEM_BUCKET_NAME"]
-    let present := match platform with
-      | .str text => !text.isEmpty
-      | _ => false
-    if !present then
-      return intJson 0
-  let base ← Prog.effect "workspaceNamespace" [accountId, workspaceId]
-  let context ← Prog.effect "workspaceReadContext" [storage, base]
-  let target ← Prog.effect "resolveS3ReadTarget" [context]
-  Prog.effect "deleteS3Prefix"
-    [member target "bucket", member target "prefix", member target "access"]
-
 /-- This file's twins. -/
 def twins : List Spec.Twin :=
   [Twin.traced "packages/convex/model/observabilityTicket.ts#observabilityTicketExpiry" observabilityTicketExpiry,
-   Twin.traced "packages/convex/model/observabilityTicket.ts#openObservabilityTicket" openObservabilityTicket,
-   Twin.traced "apps/core/src/accounts/cleanup.ts#deleteWorkspaceFilesystem" deleteWorkspaceFilesystem]
+   Twin.traced "packages/convex/model/observabilityTicket.ts#openObservabilityTicket" openObservabilityTicket]
 
 end Spec.Access.Wave11

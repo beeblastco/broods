@@ -700,6 +700,7 @@ export const mcpSignInOrgs = query({
       role: orgMembersFields.role,
       selected: v.boolean(),
       provisioned: v.boolean(),
+      disabled: v.boolean(),
     }),
   ),
   handler: async (
@@ -712,6 +713,7 @@ export const mcpSignInOrgs = query({
       role: OrgRole;
       selected: boolean;
       provisioned: boolean;
+      disabled: boolean;
     }[]
   > => {
     const authUser = await authKit.getAuthUser(ctx);
@@ -724,18 +726,22 @@ export const mcpSignInOrgs = query({
     const orgs = await memberOrgs(ctx, user);
 
     const listed = await Promise.all(
-      orgs.map(async ({ _id, name, role, slug }) => ({
-        orgId: _id,
-        slug: slug,
-        name: name,
-        role: role,
-        selected: _id === selected,
-        provisioned:
-          (await ctx.db
-            .query("accounts")
-            .withIndex("by_orgId", (q) => q.eq("orgId", _id))
-            .first()) !== null,
-      })),
+      orgs.map(async ({ _id, name, role, slug }) => {
+        const account = await ctx.db
+          .query("accounts")
+          .withIndex("by_orgId", (q) => q.eq("orgId", _id))
+          .first();
+
+        return {
+          orgId: _id,
+          slug: slug,
+          name: name,
+          role: role,
+          selected: _id === selected,
+          provisioned: account !== null,
+          disabled: account?.status === "disabled",
+        };
+      }),
     );
 
     return listed.sort(

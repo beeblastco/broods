@@ -644,7 +644,8 @@ private def thirdTwins : List Twin := [
   Twin.traced (media "assertWithinLimit") (fun c => do
     let limit ← Prog.effect "limitForMediaType" [if (a c 1) == .null then Twin.undefinedJson else a c 1]
     if nat (a c 0) > nat limit then
-      return ← Prog.throwError "Error" s!"file is larger than {(nat limit + 524288) / 1048576} MB"
+      let shown ← Prog.effect "formatBytes" [limit]
+      return ← Prog.throwError "Error" s!"file is larger than {text shown}"
     return Twin.undefinedJson),
   Twin.traced (media "audioTranscript") (fun c => do
     if !live (a c 2) || !(text (a c 1)).startsWith "audio/" then return Twin.undefinedJson

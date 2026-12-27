@@ -777,6 +777,7 @@ export const bindAsyncToolResultSandbox = internalMutation({
         "droppingLine",
         "isRunClean",
         "leaseExpiresAt",
+        "restingReservedUntil",
         "shippedBytes",
       ),
     ),
@@ -873,20 +874,26 @@ export const checkpointJobWatches = internalMutation({
         await ctx.db.patch(row._id, { jobWatch: undefined });
         continue;
       }
+      const expiresAt =
+        row.sandbox &&
+        (await reservedUntil(ctx, row.sandbox, watch.resting !== true));
+      // The pod handing over never reads this answer, so only what it saw before may stand.
+      const lastSeen = args.handOver
+        ? row.jobWatch.restingReservedUntil
+        : expiresAt;
       await ctx.db.patch(row._id, {
         jobWatch: {
           ...row.jobWatch,
           shippedBytes: watch.shippedBytes,
           droppingLine: watch.droppingLine,
           isRunClean: watch.isRunClean,
+          restingReservedUntil: watch.resting ? lastSeen : undefined,
           leaseExpiresAt: args.handOver ? 1 : Date.now() + JOB_WATCH_LEASE_MS,
         },
       });
       held.push({
         resultId: watch.resultId,
-        reservedUntil:
-          row.sandbox &&
-          (await reservedUntil(ctx, row.sandbox, watch.resting !== true)),
+        reservedUntil: expiresAt,
       });
     }
 

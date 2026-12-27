@@ -51,6 +51,7 @@ export function capsReached(
 export interface PlanLimits {
   caps: ResourceCaps;
   maxOwnedOrgs: number;
+  maxScheduledJobs: number;
   runsPerMinute: number;
 }
 
@@ -59,6 +60,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
   free: {
     caps: { sandboxHours: 9, hostedMcpHours: 16, storageGb: 10, egressGb: 15 },
     maxOwnedOrgs: 1,
+    maxScheduledJobs: 1_000,
     runsPerMinute: 600,
   },
   pro: {
@@ -69,6 +71,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
       egressGb: 30,
     },
     maxOwnedOrgs: 10,
+    maxScheduledJobs: Infinity,
     runsPerMinute: 5_000,
   },
 };

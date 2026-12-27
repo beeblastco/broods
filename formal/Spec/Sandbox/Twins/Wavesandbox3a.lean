@@ -367,7 +367,7 @@ private def microvmWriteFile (call : Json) : Prog Json := do
     [toJson s!"mkdir -p {quotedDir} && printf %s {quotedContent} | base64 -d > {quotedPath}",
      if isUndef signal then undef else obj [("abortSignal", signal)]]
   if num? (field result "exitCode") != some 0 then
-    Prog.fail (← Prog.effect "microvmError" [toJson "write file", result])
+    Prog.fail (← Prog.effect "shellProcessError" [toJson "write file", result, toJson "MicroVM"])
   return undef
 
 /-- The most chunks one read takes in this model. The TypeScript loop has no bound. -/
@@ -514,11 +514,12 @@ private def ensureS3DirectoryMarkers (call : Json) : Prog Json := do
   let mut prefix_ := ""
   for part in parts.dropLast do
     prefix_ := if prefix_.isEmpty then part else s!"{prefix_}/{part}"
-    let metadata ← Prog.effect "posixMetadata" [toJson "directory"]
-    let _ ← Prog.effect "putS3Object"
-      [Twin.callArg call 0, toJson s!"{prefix_}/", toJson "",
-       Json.mkObj
-         [("contentType", toJson "application/x-directory"), ("metadata", metadata)]]
+    if s!"{prefix_}/".startsWith (str (Twin.callArg call 2)) then
+      let metadata ← Prog.effect "posixMetadata" [toJson "directory"]
+      let _ ← Prog.effect "putS3Object"
+        [Twin.callArg call 0, toJson s!"{prefix_}/", toJson "",
+         obj [("contentType", toJson "application/x-directory"), ("metadata", metadata),
+           ("access", Twin.callArg call 3)]]
   return undef
 
 /-- `headS3Object`. -/

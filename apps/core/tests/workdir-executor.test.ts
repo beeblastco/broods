@@ -2301,6 +2301,32 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     expect(info).toEqual({ externalId: "sbx_stored", state: "suspended" });
   });
 
+  it("keeps a live sandbox when its host name fails to resolve for a moment", async () => {
+    storedSandboxExternalId = "sbx_live";
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    // The words Bun 1.4 gives a failed lookup, on the first request only.
+    fetchMock.mockImplementationOnce(async (): Promise<Response> => {
+      throw Object.assign(new TypeError("getaddrinfo ENOTFOUND workdir.test"), {
+        code: "ENOTFOUND",
+      });
+    });
+
+    await expect(
+      executor.run({
+        code: "pwd",
+        namespace: NS,
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("ENOTFOUND");
+    expect(fetchCalls).toEqual([]);
+    expect(storedSandboxExternalId).toBe("sbx_live");
+  });
+
   it("releases a reserved sandbox and drops its instance record", async () => {
     storedSandboxExternalId = "sbx_stored";
     const executor = await newExecutor({

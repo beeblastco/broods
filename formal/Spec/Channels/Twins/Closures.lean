@@ -713,11 +713,11 @@ private def githubParse (call : Json) : Prog Json := do
      ("privateKey", mod call "privateKey"), ("botUserName", botUserName)]
   match event with
   | .str "issues" =>
-    Prog.effect "parseIssuesEvent" ([github] ++ delivery ++ [mod call "options", botUserName])
+    Prog.effect "parseThreadEvent" ([.str "issue", github] ++ delivery ++ [mod call "options", botUserName])
   | .str "issue_comment" =>
     Prog.effect "parseIssueCommentEvent" ([github] ++ delivery ++ [credentials])
   | .str "pull_request" =>
-    Prog.effect "parsePullRequestEvent" ([github] ++ delivery ++ [mod call "options", botUserName])
+    Prog.effect "parseThreadEvent" ([.str "pull_request", github] ++ delivery ++ [mod call "options", botUserName])
   | .str "pull_request_review_comment" =>
     Prog.effect "parseReviewCommentEvent" ([github] ++ delivery ++ [credentials])
   | _ => pure (ignoreResult none)

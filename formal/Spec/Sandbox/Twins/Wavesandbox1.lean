@@ -1399,8 +1399,8 @@ private def upsertSandboxInstance (call : Json) : Prog Json := do
 on Microvm and Workdir executors, in the order the wrapper binds them. -/
 private def executorMethods (className : String) : Option (List String) :=
   match className with
-  | "E2BSandboxExecutor" | "DaytonaSandboxExecutor" => some ["runBackground"]
-  | "VercelSandboxExecutor" => some ["runBackground"]
+  | "E2BSandboxExecutor" | "VercelSandboxExecutor" => some ["runBackground"]
+  | "DaytonaSandboxExecutor" => some ["runBackground", "readJob"]
   | "MicrovmSandboxExecutor" => some ["runBackground", "readJob", "resume", "postReserved",
       "acquireHarnessReservation", "resumeHarnessReservation", "runHarnessCommand"]
   | "CloudflareSandboxExecutor" => some []

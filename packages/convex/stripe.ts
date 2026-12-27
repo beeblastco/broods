@@ -23,6 +23,7 @@ import {
   syncUserPlan,
 } from "./model/orgBilling";
 import { getActiveOrgForUser, userByAuthId } from "./model/ownership/org";
+import { isManagedService } from "./model/planLimits";
 import { planValidator } from "./schema";
 
 // Each customer deleted within 24 hours of its creation costs one attempt.
@@ -79,6 +80,15 @@ export const createCheckoutSession = action({
             : []),
         ],
         allow_promotion_codes: true,
+        // Stripe shows this above the Pay button. The terms are the hosted service's own.
+        ...(isManagedService() && {
+          custom_text: {
+            submit: {
+              message:
+                "By paying you confirm that you buy Broods for your business or profession and accept the [terms](https://broods.app/terms).",
+            },
+          },
+        }),
       },
     });
 

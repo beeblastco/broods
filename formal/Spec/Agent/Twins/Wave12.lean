@@ -87,9 +87,8 @@ def resolveTranscriptionModel (call : Json) : Prog Json := do
 /-- `resolveOpenAICompatibleModel`: a compatible client for a custom endpoint, wrapped in the
 middleware stack, the tool image move built for this endpoint and model. -/
 def resolveOpenAICompatibleModel (call : Json) : Prog Json := do
-  let providerName := Twin.callArg call 0
-  let settings := Twin.callArg call 1
-  let modelId := Twin.callArg call 2
+  let settings := Twin.callArg call 0
+  let modelId := Twin.callArg call 1
   let withFetch ← Prog.effect "withModelFetch" [settings]
   let openAIConfig := (entries withFetch).filter fun entry => entry.1 != "base_url"
   let configuredBase ← Prog.effect "customProviderBaseURL" [settings]
@@ -106,7 +105,7 @@ def resolveOpenAICompatibleModel (call : Json) : Prog Json := do
        ("middleware", .arr #[members ["transformParams"], members ["wrapStream"],
          members ["wrapGenerate", "wrapStream"], moved,
          members ["wrapGenerate", "wrapStream"], members ["transformParams"]])]]
-  return Json.mkObj [("providerName", providerName), ("provider", provider), ("model", model)]
+  return Json.mkObj [("providerName", toJson "custom"), ("provider", provider), ("model", model)]
 
 /-- `resolveConfiguredModel`: the provider's factory builds the model and the retry middleware wraps
 it; ChatGPT and custom endpoints have their own resolvers. -/
@@ -118,7 +117,7 @@ def resolveConfiguredModel (call : Json) : Prog Json := do
     return ← Prog.effect "resolveChatGPTModel" [modelId, Twin.callArg call 1]
   let providerConfig ← Prog.effect "requireProviderSettings" [config, providerName]
   if providerName == toJson "custom" then
-    return ← Prog.effect "resolveOpenAICompatibleModel" [providerName, providerConfig, modelId]
+    return ← Prog.effect "resolveOpenAICompatibleModel" [providerConfig, modelId]
   let factories ← Prog.effect "modelProviderFactories"
   if isUndef (field factories (text providerName)) then
     return ← Prog.unsupported "no factory is registered for this provider"

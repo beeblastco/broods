@@ -147,6 +147,30 @@ export function getSharedNatsConn(): Promise<NatsConnection> | null {
   return _natsConnPromise;
 }
 
+// Only the limit knobs are mutable after creation, so update applies them in place.
+async function createOrUpdateStream(
+  jsm: JetStreamManager,
+  config: Parameters<JetStreamManager["streams"]["add"]>[0] & { name: string },
+): Promise<void> {
+  try {
+    await jsm.streams.info(config.name);
+    await jsm.streams.update(config.name, config).catch(() => {});
+
+    return;
+  } catch {}
+  try {
+    await jsm.streams.add(config);
+  } catch (err) {
+    if (
+      !/already in use|already exists/i.test(
+        err instanceof Error ? err.message : String(err),
+      )
+    ) {
+      throw err;
+    }
+  }
+}
+
 let ensureStreamPromise: Promise<void> | undefined;
 
 export async function ensureResponseStream(
@@ -156,7 +180,6 @@ export async function ensureResponseStream(
     ensureStreamPromise = (async () => {
       const jsm = await jetstreamManagerFor(connection);
       const names = natsNames();
-      // Only the limit knobs are mutable after creation, so update applies them in place.
       const config = {
         name: names.responseStream,
         subjects: [names.responseSubjectWildcard],
@@ -167,23 +190,7 @@ export async function ensureResponseStream(
         max_msgs_per_subject: RESPONSE_STREAM_MAX_MSGS_PER_SUBJECT,
         duplicate_window: RESPONSE_STREAM_DUPLICATE_WINDOW_MS * NANOS_PER_MS,
       };
-      try {
-        await jsm.streams.info(names.responseStream);
-        await jsm.streams.update(names.responseStream, config).catch(() => {});
-
-        return;
-      } catch {}
-      try {
-        await jsm.streams.add(config);
-      } catch (err) {
-        if (
-          !/already in use|already exists/i.test(
-            err instanceof Error ? err.message : String(err),
-          )
-        ) {
-          throw err;
-        }
-      }
+      await createOrUpdateStream(jsm, config);
     })().catch((err) => {
       ensureStreamPromise = undefined;
       throw err;
@@ -212,25 +219,7 @@ export async function ensureObservabilityStream(
         max_bytes: OBSERVABILITY_STREAM_MAX_BYTES,
         max_msgs_per_subject: OBSERVABILITY_STREAM_MAX_MSGS_PER_SUBJECT,
       };
-      try {
-        await jsm.streams.info(names.observabilityStream);
-        await jsm.streams
-          .update(names.observabilityStream, config)
-          .catch(() => {});
-
-        return;
-      } catch {}
-      try {
-        await jsm.streams.add(config);
-      } catch (err) {
-        if (
-          !/already in use|already exists/i.test(
-            err instanceof Error ? err.message : String(err),
-          )
-        ) {
-          throw err;
-        }
-      }
+      await createOrUpdateStream(jsm, config);
     })().catch((err) => {
       ensureObservabilityStreamPromise = undefined;
       throw err;

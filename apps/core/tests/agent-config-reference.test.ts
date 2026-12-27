@@ -782,6 +782,7 @@ const AGENT_CONFIG = z.looseObject({
   policies: z.nullish(nonEmptyStrings),
   publicAccess: optionalBoolean,
   allowRunOverrides: optionalBoolean,
+  dreaming: optionalBoolean,
 });
 
 const AGENT_RUNTIME_REFS = z.looseObject({
@@ -1054,6 +1055,7 @@ const FULL_CONFIGS: readonly ConfigValue[] = [
     policies: ["policy_a", "policy_b", "policy_a"],
     publicAccess: true,
     allowRunOverrides: false,
+    dreaming: true,
     custom: { kept: true },
   },
   {

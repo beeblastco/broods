@@ -481,12 +481,17 @@ async function insertHook(
   tt: T,
   accountId: Id<"accounts">,
   name: string,
+  stage: string = STAGE,
 ): Promise<Id<"accountHooks">> {
+  const scope = await stageScope(tt, stage);
+
   return await tt.run(async (ctx) => {
     const now = Date.now();
 
     return await ctx.db.insert("accountHooks", {
       accountId: accountId,
+      projectId: scope.projectId,
+      stageId: scope.stageId,
       name: name,
       events: ["agent.finished"],
       bundleStorageKey: `hooks/${name}.mjs`,
@@ -503,15 +508,7 @@ async function insertMcpServer(
   accountId: Id<"accounts">,
   name: string,
 ): Promise<Id<"mcp">> {
-  const scope = await tt.mutation(internal.cli.sync.ensureScopeBySecretHash, {
-    secretHash: await sha256Hex(SECRET),
-    project: PROJECT,
-    stage: STAGE,
-  });
-  await tt.mutation(internal.cli.sync.finishManifestSync, {
-    stageId: scope.stageId,
-    revision: scope.revision,
-  });
+  const scope = await stageScope(tt, STAGE);
 
   return await tt.mutation(internal.account.mcp.create, {
     accountId: accountId,
@@ -554,7 +551,7 @@ async function recordHook(
   stage: string,
   name: string,
 ): Promise<void> {
-  const hookId = await insertHook(tt, accountId, name);
+  const hookId = await insertHook(tt, accountId, name, stage);
   await tt.mutation(internal.cli.sync.recordExternalResourcesBySecretHash, {
     secretHash: await sha256Hex(SECRET),
     project: PROJECT,
@@ -589,15 +586,7 @@ async function recordMcpServer(
 
 async function recordSkill(tt: T, stage: string, name: string): Promise<void> {
   const secretHash = await sha256Hex(SECRET);
-  const scope = await tt.mutation(internal.cli.sync.ensureScopeBySecretHash, {
-    secretHash: secretHash,
-    project: PROJECT,
-    stage: stage,
-  });
-  await tt.mutation(internal.cli.sync.finishManifestSync, {
-    stageId: scope.stageId,
-    revision: scope.revision,
-  });
+  await stageScope(tt, stage);
   const storageId = await tt.run(
     async (ctx) => await ctx.storage.store(new Blob(["# skill"])),
   );
@@ -623,4 +612,25 @@ async function seedAccount(tt: T): Promise<Id<"accounts">> {
   const secretHash = await sha256Hex(SECRET);
 
   return await seedOwnerAccount(tt, secretHash, "auth_owner");
+}
+
+/** The stage's ids, creating the project and stage on first use. */
+async function stageScope(
+  tt: T,
+  stage: string,
+): Promise<{ projectId: Id<"projects">; stageId: Id<"stages"> }> {
+  const { projectId, revision, stageId } = await tt.mutation(
+    internal.cli.sync.ensureScopeBySecretHash,
+    {
+      secretHash: await sha256Hex(SECRET),
+      project: PROJECT,
+      stage: stage,
+    },
+  );
+  await tt.mutation(internal.cli.sync.finishManifestSync, {
+    stageId: stageId,
+    revision: revision,
+  });
+
+  return { projectId: projectId, stageId: stageId };
 }

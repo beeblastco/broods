@@ -23,8 +23,8 @@ const SIDE_FAN_INSET = 8;
 
 const SIDE_FAN_SPACING = 24;
 
-// Card side handles sit at `top-12` in `BaseNode.tsx`; a shorter box has them at its middle.
-const SIDE_HANDLE_TOP = 48;
+// Card side handles sit at `top-15` in `BaseNode.tsx`; a shorter box has them at its middle.
+const SIDE_HANDLE_TOP = 60;
 
 const STEP_TRIES = 5;
 

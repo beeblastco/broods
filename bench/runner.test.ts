@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   compareToBaselines,
+  confirmFailures,
   type BenchBaselineFile,
   type BenchEnvironment,
   type BenchMeasurement,
@@ -266,6 +267,70 @@ describe("compareToBaselines", () => {
     );
 
     expect(orphaned).toEqual(["gated/tight", "watched/case"]);
+  });
+
+  it("convicts a case that got 40% slower on a host 14% faster than the baseline's", () => {
+    const { comparisons } = compareToBaselines(
+      SUITE_NAMES.map((name, index) =>
+        measurement({ name: name, nsPerOp: index === 0 ? 86 * 1.4 : 86 }),
+      ),
+      SUITE_BASELINES,
+      SAME_MACHINE,
+    );
+
+    expect(comparisons[0]?.deltaPct).toBeCloseTo(40, 5);
+    expect(comparisons.map(({ failing }) => failing)).toEqual([
+      true,
+      ...SUITE_NAMES.slice(1).map(() => false),
+    ]);
+  });
+});
+
+describe("confirmFailures", () => {
+  const second = (
+    ...measurements: BenchMeasurement[]
+  ): ReturnType<typeof confirmFailures> =>
+    confirmFailures(
+      compareToBaselines(
+        [
+          measurement({ name: "gated/case", nsPerOp: 160 }),
+          measurement({ name: "gated/tight", nsPerOp: 100 }),
+        ],
+        BASELINES,
+        SAME_MACHINE,
+      ).comparisons,
+      compareToBaselines(measurements, BASELINES, SAME_MACHINE).comparisons,
+      BASELINES.policy,
+    );
+
+  it("clears a failing case that comes back as a clear pass", () => {
+    const [cleared] = second(measurement({ name: "gated/case", nsPerOp: 105 }));
+    expect(cleared?.failing).toBe(false);
+    expect(cleared?.measurement.nsPerOp).toBe(105);
+  });
+
+  it.each([
+    ["slow again, though faster", { nsPerOp: 140, rsdPct: 2 }],
+    ["slow with a wide spread", { nsPerOp: 159, rsdPct: 16 }],
+    ["a pass with a wide spread", { nsPerOp: 105, rsdPct: 16 }],
+    ["right under its allowance", { nsPerOp: 125 }],
+    ["skipped", { nsPerOp: 0, skipped: true }],
+  ])("keeps a failing case red when it comes back %s", (_name, again) => {
+    const [kept] = second(measurement({ name: "gated/case", ...again }));
+    expect(kept?.failing).toBe(true);
+    expect(kept?.measurement.nsPerOp).toBe(160);
+  });
+
+  it("keeps a failing case red when the second run has no number for it", () => {
+    expect(second()[0]?.failing).toBe(true);
+  });
+
+  it("leaves a case that passed the first run alone", () => {
+    const [, passed] = second(
+      measurement({ name: "gated/tight", nsPerOp: 140 }),
+    );
+    expect(passed?.failing).toBe(false);
+    expect(passed?.measurement.nsPerOp).toBe(100);
   });
 });
 

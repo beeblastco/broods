@@ -581,6 +581,7 @@ export declare const api: {
             browser?: Record<string, any> | null;
             channels?: Record<string, any> | null;
             denyTools?: Array<string>;
+            dreaming?: boolean;
             harness?: {
               activeTools?: Array<string>;
               debug?: {
@@ -686,6 +687,7 @@ export declare const api: {
             browser?: Record<string, any> | null;
             channels?: Record<string, any> | null;
             denyTools?: Array<string>;
+            dreaming?: boolean;
             harness?: {
               activeTools?: Array<string>;
               debug?: {
@@ -1012,6 +1014,38 @@ export declare const api: {
         "public",
         { projectId: Id<"projects">; stageId: Id<"stages"> },
         { createdAt?: number; hint: string } | null
+      >;
+    };
+    dreams: {
+      recent: FunctionReference<
+        "query",
+        "public",
+        { configId: Id<"agentConfigs"> },
+        Array<{
+          agentId: Id<"agents">;
+          canUndo: boolean;
+          changes: Array<{
+            kind: "learned" | "fixed" | "merged" | "removed";
+            note: string;
+            title: string;
+          }>;
+          chatsRead: number;
+          costUsd?: number;
+          dreamId: Id<"dreams">;
+          error?: string;
+          finishedAt?: string;
+          startedAt: string;
+          status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
+          undoneAt?: string;
+        }>
+      >;
+      undo: FunctionReference<
+        "action",
+        "public",
+        { configId: Id<"agentConfigs">; dreamId: Id<"dreams"> },
+        null
       >;
     };
     policies: {
@@ -1356,6 +1390,7 @@ export declare const api: {
         "public",
         {},
         Array<{
+          disabled: boolean;
           name: string;
           orgId: Id<"orgs">;
           provisioned: boolean;
@@ -2833,12 +2868,6 @@ export declare const internal: {
           username: string;
         }>
       >;
-      remove: FunctionReference<
-        "mutation",
-        "internal",
-        { accountId: Id<"accounts"> },
-        null
-      >;
       removeBatch: FunctionReference<
         "mutation",
         "internal",
@@ -3277,6 +3306,96 @@ export declare const internal: {
         null
       >;
     };
+    hookCopies: {
+      accountWidePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Id<"accountHooks">>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+      copyStage: FunctionReference<
+        "mutation",
+        "internal",
+        { stageId: Id<"stages"> },
+        { copies: number; hookIds: Array<Id<"accountHooks">> }
+      >;
+      countStage: FunctionReference<
+        "query",
+        "internal",
+        { stageId: Id<"stages"> },
+        { copies: number; hookIds: Array<Id<"accountHooks">> }
+      >;
+      run: FunctionReference<
+        "action",
+        "internal",
+        { apply?: boolean },
+        {
+          agentsWithoutStage: number;
+          applied: boolean;
+          copies: number;
+          hooks: number;
+          stages: number;
+          unused: number;
+        }
+      >;
+      stagePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Id<"stages">>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+      strayAgentPage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Array<Id<"accountHooks">>>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+    };
     hooks: {
       create: FunctionReference<
         "mutation",
@@ -3300,8 +3419,9 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
-          nameMustBeFree?: boolean;
+          projectId: Id<"projects">;
           sha256: string;
+          stageId: Id<"stages">;
         },
         Id<"accountHooks">
       >;
@@ -3332,7 +3452,9 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          projectId?: Id<"projects">;
           sha256: string;
+          stageId?: Id<"stages">;
           status: "active" | "deleted";
           updatedAt: number;
         } | null
@@ -3364,10 +3486,96 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          projectId?: Id<"projects">;
           sha256: string;
+          stageId?: Id<"stages">;
           status: "active" | "deleted";
           updatedAt: number;
         }>
+      >;
+      listForStage: FunctionReference<
+        "query",
+        "internal",
+        { stageId: Id<"stages"> },
+        Array<{
+          _creationTime: number;
+          _id: Id<"accountHooks">;
+          accountId: Id<"accounts">;
+          bundleStorageKey: string;
+          createdAt: number;
+          deletedAt?: number;
+          description?: string;
+          events: Array<
+            | "agent.started"
+            | "agent.step.finished"
+            | "agent.finished"
+            | "agent.failed"
+            | "agent.approval.required"
+            | "tool.call.started"
+            | "tool.call.finished"
+            | "tool.result"
+            | "subagent.task.started"
+            | "subagent.task.finished"
+            | "channel.message.received"
+            | "channel.message.sending"
+          >;
+          name: string;
+          projectId?: Id<"projects">;
+          sha256: string;
+          stageId?: Id<"stages">;
+          status: "active" | "deleted";
+          updatedAt: number;
+        }>
+      >;
+      listForStagePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          stageId: Id<"stages">;
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            _creationTime: number;
+            _id: Id<"accountHooks">;
+            accountId: Id<"accounts">;
+            bundleStorageKey: string;
+            createdAt: number;
+            deletedAt?: number;
+            description?: string;
+            events: Array<
+              | "agent.started"
+              | "agent.step.finished"
+              | "agent.finished"
+              | "agent.failed"
+              | "agent.approval.required"
+              | "tool.call.started"
+              | "tool.call.finished"
+              | "tool.result"
+              | "subagent.task.started"
+              | "subagent.task.finished"
+              | "channel.message.received"
+              | "channel.message.sending"
+            >;
+            name: string;
+            projectId?: Id<"projects">;
+            sha256: string;
+            stageId?: Id<"stages">;
+            status: "active" | "deleted";
+            updatedAt: number;
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
       >;
       listPage: FunctionReference<
         "query",
@@ -3409,7 +3617,9 @@ export declare const internal: {
               | "channel.message.sending"
             >;
             name: string;
+            projectId?: Id<"projects">;
             sha256: string;
+            stageId?: Id<"stages">;
             status: "active" | "deleted";
             updatedAt: number;
           }>;
@@ -4280,6 +4490,7 @@ export declare const internal: {
               | "agents"
               | "channels"
               | "crons"
+              | "hooks"
               | "mcp"
               | "policies"
               | "sandboxes"
@@ -4292,6 +4503,7 @@ export declare const internal: {
             | "agents"
             | "channels"
             | "crons"
+            | "hooks"
             | "mcp"
             | "policies"
             | "sandboxes"
@@ -4361,6 +4573,7 @@ export declare const internal: {
             | "agents"
             | "channels"
             | "crons"
+            | "hooks"
             | "mcp"
             | "policies"
             | "sandboxes"
@@ -4517,6 +4730,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4537,6 +4751,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4558,6 +4773,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4608,6 +4824,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4629,6 +4846,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4654,6 +4872,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -4688,6 +4907,7 @@ export declare const internal: {
             accountId: Id<"accounts">;
             createdAt: number;
             description?: string;
+            dreaming?: boolean;
             encryptedConfig?: string;
             encryptedSourceConfig?: string;
             encryptionIv?: string;
@@ -4726,6 +4946,7 @@ export declare const internal: {
           agentId: string;
           clearSourceConfig?: boolean;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -5089,6 +5310,182 @@ export declare const internal: {
         "mutation",
         "internal",
         { apiKeyHash: string; usedAt: number },
+        null
+      >;
+    };
+    dreams: {
+      authorizeUndo: FunctionReference<
+        "query",
+        "internal",
+        { configId: Id<"agentConfigs">; dreamId: Id<"dreams"> },
+        {
+          accountId: Id<"accounts">;
+          actor: {
+            agentId?: string;
+            chain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
+            email?: string;
+            id?: string;
+            kind:
+              | "dashboardUser"
+              | "apiAccountSecret"
+              | "accountApiKey"
+              | "admin"
+              | "service"
+              | "cli"
+              | "deployKey"
+              | "role"
+              | "agent";
+            name?: string;
+          };
+        }
+      >;
+      begin: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; agentId: Id<"agents"> },
+        {
+          conversationKeys: Array<string>;
+          dreamId: Id<"dreams">;
+          since: number;
+        } | null
+      >;
+      dispatch: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountId: Id<"accounts">;
+          agentId: Id<"agents">;
+          retryUntil?: number;
+        },
+        { refusal?: { message: string; status: number }; started: boolean }
+      >;
+      filesToUndo: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; dreamId: string },
+        Array<{
+          after?: string;
+          before?: string;
+          beforeLine?: string;
+          file: string;
+          namespace: string;
+          workspaceId: Id<"workspaceConfigs">;
+        }> | null
+      >;
+      finish: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          cacheWriteTokens: number;
+          cachedInputTokens: number;
+          changes: Array<{
+            kind: "learned" | "fixed" | "merged" | "removed";
+            note: string;
+            title: string;
+          }>;
+          chatsRead: number;
+          dreamId: Id<"dreams">;
+          error?: string;
+          inputTokens: number;
+          modelId?: string;
+          modelProvider?: string;
+          outputTokens: number;
+          status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
+        },
+        null
+      >;
+      isDue: FunctionReference<
+        "query",
+        "internal",
+        { agentId: Id<"agents"> },
+        boolean
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts">; agentId: string },
+        Array<{
+          agentId: Id<"agents">;
+          canUndo: boolean;
+          changes: Array<{
+            kind: "learned" | "fixed" | "merged" | "removed";
+            note: string;
+            title: string;
+          }>;
+          chatsRead: number;
+          costUsd?: number;
+          dreamId: Id<"dreams">;
+          error?: string;
+          finishedAt?: string;
+          startedAt: string;
+          status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
+          undoneAt?: string;
+        }>
+      >;
+      markUndone: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          actor: {
+            agentId?: string;
+            chain?: Array<
+              | { channel?: string; id: string; kind: "user"; name?: string }
+              | {
+                  keyKind: "account" | "deployment" | "cron" | "role";
+                  kind: "api";
+                }
+              | { agentId: string; kind: "agent" }
+            >;
+            email?: string;
+            id?: string;
+            kind:
+              | "dashboardUser"
+              | "apiAccountSecret"
+              | "accountApiKey"
+              | "admin"
+              | "service"
+              | "cli"
+              | "deployKey"
+              | "role"
+              | "agent";
+            name?: string;
+          };
+          dreamId: Id<"dreams">;
+        },
+        null
+      >;
+      pruneExpired: FunctionReference<"mutation", "internal", {}, null>;
+      saveFiles: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          dreamId: Id<"dreams">;
+          files: Array<{
+            after?: string;
+            before?: string;
+            beforeLine?: string;
+            file: string;
+            namespace: string;
+            workspaceId: Id<"workspaceConfigs">;
+          }>;
+        },
+        null
+      >;
+      sweep: FunctionReference<
+        "mutation",
+        "internal",
+        { cursor?: string },
         null
       >;
     };
@@ -5915,6 +6312,12 @@ export declare const internal: {
       },
       { nodeId: string; sandboxId: Id<"sandboxConfigs"> }
     >;
+    retidyLayouts: FunctionReference<
+      "mutation",
+      "internal",
+      { cursor?: string; dryRun?: boolean },
+      { cursor: string | null; moved: number }
+    >;
   };
   channel: {
     connections: {
@@ -5941,6 +6344,39 @@ export declare const internal: {
         "mutation",
         "internal",
         { accountId: Id<"accounts"> },
+        null
+      >;
+    };
+    gmail: {
+      renewAll: FunctionReference<"action", "internal", {}, null>;
+      target: FunctionReference<
+        "query",
+        "internal",
+        { rowId: Id<"channelEndpoints"> },
+        {
+          clientId: string;
+          clientSecret: string;
+          mailbox: string;
+          refreshToken: string;
+          topicName: string;
+        } | null
+      >;
+      targets: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<{
+          clientId: string;
+          clientSecret: string;
+          mailbox: string;
+          refreshToken: string;
+          topicName: string;
+        }>
+      >;
+      watch: FunctionReference<
+        "action",
+        "internal",
+        { attempt?: number; rowId: Id<"channelEndpoints"> },
         null
       >;
     };
@@ -6589,6 +7025,7 @@ export declare const internal: {
         "internal",
         { project: string; secretHash: string; stage: string },
         null | {
+          heldMcpBundles: Record<string, string>;
           ids: {
             agents: Record<string, string>;
             channelRecords: Record<string, string>;
@@ -6609,15 +7046,18 @@ export declare const internal: {
         "internal",
         { project: string; secretHash: string; stage: string },
         null | {
-          changes: Array<{
-            at: number;
-            by: string;
-            change: "added" | "changed" | "removed";
-            kind: "agent" | "sandbox" | "workspace";
-            name: string;
-          }>;
-          syncedAt: number;
-          unchecked: null | "busy" | "old";
+          handChanges: null | {
+            changes: Array<{
+              at: number;
+              by: string;
+              change: "added" | "changed" | "removed";
+              kind: "agent" | "sandbox" | "workspace";
+              name: string;
+            }>;
+            syncedAt: number;
+            unchecked: null | "busy" | "old";
+          };
+          heldMcpBundles: Record<string, string>;
         }
       >;
       listEnvBySecretHash: FunctionReference<
@@ -7279,6 +7719,24 @@ export declare const internal: {
     };
   };
   org: {
+    orgCleanup: {
+      purgeNextProject: FunctionReference<
+        "mutation",
+        "internal",
+        { orgId: Id<"orgs"> },
+        boolean
+      >;
+      run: FunctionReference<
+        "action",
+        "internal",
+        {
+          accountIds: Array<Id<"accounts">>;
+          failures?: number;
+          orgId: Id<"orgs">;
+        },
+        null
+      >;
+    };
     orgs: {
       getByIdForKeyWriter: FunctionReference<
         "query",
@@ -7453,6 +7911,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          restingReservedUntil?: number;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -7783,6 +8242,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          restingReservedUntil?: number;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -8148,6 +8608,7 @@ export declare const internal: {
             leaseExpiresAt: number;
             owner: string;
             project: string;
+            restingReservedUntil?: number;
             sandboxName: string;
             secretsHash: string;
             shippedBytes: number;
@@ -8227,6 +8688,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          restingReservedUntil?: number;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -8391,6 +8853,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          restingReservedUntil?: number;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -9431,7 +9894,9 @@ export declare const internal: {
           | "channel.message.sending"
         >;
         name: string;
+        projectId?: Id<"projects">;
         sha256: string;
+        stageId?: Id<"stages">;
         status: "active" | "deleted";
         updatedAt: number;
       } | null
@@ -9446,6 +9911,7 @@ export declare const internal: {
         accountId: Id<"accounts">;
         createdAt: number;
         description?: string;
+        dreaming?: boolean;
         encryptedConfig?: string;
         encryptedSourceConfig?: string;
         encryptionIv?: string;
@@ -9575,6 +10041,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;
@@ -9606,6 +10073,7 @@ export declare const internal: {
           accountId: Id<"accounts">;
           createdAt: number;
           description?: string;
+          dreaming?: boolean;
           encryptedConfig?: string;
           encryptedSourceConfig?: string;
           encryptionIv?: string;

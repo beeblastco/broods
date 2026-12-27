@@ -231,7 +231,7 @@ export function resolveConfiguredModel(
   }
   const providerConfig = requireProviderSettings(agentConfig, providerName);
   if (providerName === "custom") {
-    return resolveOpenAICompatibleModel(providerName, providerConfig, modelId);
+    return resolveOpenAICompatibleModel(providerConfig, modelId);
   }
 
   const createProvider = modelProviderFactories()[providerName] as (
@@ -945,7 +945,6 @@ function resolveChatGPTModel(
 }
 
 function resolveOpenAICompatibleModel(
-  providerName: "custom",
   providerConfig: AgentProviderSettings,
   modelId: string,
 ): ResolvedModelProvider {
@@ -962,7 +961,7 @@ function resolveOpenAICompatibleModel(
   });
 
   return {
-    providerName: providerName,
+    providerName: "custom",
     provider: provider,
     model: wrapLanguageModel({
       model: provider(modelId),

@@ -189,6 +189,7 @@ export function watchLaunchedJob(job: {
     canRedact: true,
     offset: 0,
     droppingLine: false,
+    resting: false,
   };
 
   return {
@@ -247,6 +248,8 @@ function addWatch(
     | "canRedact"
     | "offset"
     | "droppingLine"
+    | "resting"
+    | "reservedUntil"
   >,
 ): void {
   const now = Date.now();
@@ -263,7 +266,16 @@ function addWatch(
     nextAt: now,
     waitMs: READ_MIN_MS,
     reading: false,
-    resting: false,
+    // Rested on the pod before this one: a read now would restart the machine's idle time.
+    ...(watch.resting
+      ? {
+          quiet: {
+            cpuSeconds: 0,
+            outputBytes: watch.offset,
+            since: now - QUIET_MS,
+          },
+        }
+      : {}),
   });
 }
 
@@ -309,11 +321,8 @@ async function follow(watch: JobWatch): Promise<void> {
   const room = ships(watch)
     ? Math.max(0, Math.min(JOB_READ_BYTES, JOB_LOG_CAP_BYTES - watch.offset))
     : 0;
-  const isLeftAlone =
-    watch.resting &&
-    watch.quiet !== undefined &&
-    Date.now() - watch.quiet.since >= QUIET_MS;
-  const read = await readOutput(watch, watch.offset, room, isLeftAlone);
+  const leftAlone = isLeftAlone(watch);
+  const read = await readOutput(watch, watch.offset, room, leftAlone);
   // Another pod holds it now, and it reads the same bytes.
   if (!watches.has(watch.resultId)) return;
   if (read.state === "suspended") {
@@ -325,7 +334,7 @@ async function follow(watch: JobWatch): Promise<void> {
 
     return;
   }
-  if (isLeftAlone) {
+  if (leftAlone) {
     watch.waitMs = RETRY_MAX_MS;
     watch.isFailing = false;
 
@@ -348,6 +357,14 @@ async function follow(watch: JobWatch): Promise<void> {
   else if (rests) watch.waitMs = RETRY_MAX_MS;
   else if (bytes > 0) watch.waitMs = READ_MIN_MS;
   else watch.waitMs = Math.min(Math.max(watch.waitMs, 1_000) * 2, READ_MAX_MS);
+}
+
+function isLeftAlone(watch: JobWatch): boolean {
+  return (
+    watch.resting &&
+    watch.quiet !== undefined &&
+    Date.now() - watch.quiet.since >= QUIET_MS
+  );
 }
 
 // A machine that cannot report usage is followed as if the job were busy.
@@ -513,6 +530,8 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
     canRedact: canRedact,
     offset: row.jobWatch.shippedBytes,
     droppingLine: row.jobWatch.droppingLine === true,
+    resting: row.jobWatch.restingReservedUntil !== undefined,
+    reservedUntil: row.jobWatch.restingReservedUntil,
   });
 }
 
@@ -530,7 +549,10 @@ function saveWatches(
       shippedBytes: watch.offset,
       ...(watch.droppingLine ? { droppingLine: true } : {}),
       ...(watch.ended ? { ended: true } : {}),
-      ...(watch.resting ? { resting: true } : {}),
+      // Just used, or paused: the next pod must read the job once to know what it does now.
+      ...((handOver ? isLeftAlone(watch) : watch.resting)
+        ? { resting: true }
+        : {}),
       ...(watch.isRunOver() && !watch.isSensitive()
         ? { isRunClean: true }
         : {}),

@@ -70,7 +70,7 @@ function workspaceChipStatus(
 
   return {
     color: status.color,
-    text: [`↳ ${workspaceStateText(state.kind, state.sandboxLabels)}`, shared]
+    text: [workspaceStateText(state.kind, state.sandboxLabels), shared]
       .filter(Boolean)
       .join(" · "),
     title: state.sandboxLabels.join(", "),

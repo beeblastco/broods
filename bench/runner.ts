@@ -1,7 +1,11 @@
 const BYTES_PER_OP_ITERATION_CAP = 20_000;
 const BYTES_PER_OP_ITERATION_FLOOR = 1_000;
+// A failing case clears only this far inside its allowance: right under it is still suspect.
+export const CLEAR_SHARE = 0.75;
 const DEFAULT_SAMPLES = 21;
 const MACHINE_RATIO_MIN_CASES = 5;
+// On a host faster than the baseline's, a real slowdown shows only in part on the raw clock.
+const RAW_CLOCK_SHARE = 0.5;
 const WARMUP_SAMPLES = 3;
 
 export type BenchGate = "blocking" | "informational";
@@ -129,13 +133,14 @@ export function compareToBaselines(
 
     const deltaPct =
       (measurement.nsPerOp / baseline.nsPerOp / machineRatio - 1) * 100;
-    const maxRegressionPct =
-      baseline.maxRegressionPct ?? baselines.policy.defaultMaxRegressionPct;
+    const maxRegressionPct = allowancePct(baseline, baselines.policy);
     const blocking = baseline.gate === "blocking";
     const overCeiling = measurement.nsPerOp > baseline.ceilingNs;
-    // The median ratio cannot know which paths lagged: slower only if slower by both clocks.
+    // The median ratio cannot know which paths lagged, so the raw clock must agree in part.
     const rawDeltaPct = (measurement.nsPerOp / baseline.nsPerOp - 1) * 100;
-    const regressed = Math.min(deltaPct, rawDeltaPct) > maxRegressionPct;
+    const regressed =
+      deltaPct > maxRegressionPct &&
+      rawDeltaPct > maxRegressionPct * RAW_CLOCK_SHARE;
 
     // Noise only inflates a sample: a fastest sample over the ceiling is the regression itself.
     if (measurement.minNsPerOp > baseline.ceilingNs) {
@@ -220,6 +225,32 @@ export function compareToBaselines(
   };
 }
 
+/** Clears a failing case only when `second`, a whole run of its own, has it as a clear pass. */
+export function confirmFailures(
+  first: readonly BenchComparison[],
+  second: readonly BenchComparison[],
+  policy: BenchPolicy,
+): BenchComparison[] {
+  const clearPasses = new Map(
+    second
+      .filter(
+        ({ baseline, deltaPct, measurement, status }) =>
+          (status === "ok" || status === "improved") &&
+          measurement.rsdPct <= policy.noiseCeilingPct &&
+          baseline !== null &&
+          deltaPct !== null &&
+          deltaPct <= allowancePct(baseline, policy) * CLEAR_SHARE,
+      )
+      .map((comparison) => [comparison.measurement.name, comparison]),
+  );
+
+  return first.map((comparison) =>
+    comparison.failing
+      ? (clearPasses.get(comparison.measurement.name) ?? comparison)
+      : comparison,
+  );
+}
+
 export async function measureCase(
   benchCase: BenchCase,
 ): Promise<BenchMeasurement> {
@@ -293,6 +324,10 @@ export function formatNs(nanoseconds: number): string {
   if (nanoseconds >= 1_000) return `${(nanoseconds / 1_000).toFixed(2)}us`;
 
   return `${nanoseconds.toFixed(1)}ns`;
+}
+
+function allowancePct(baseline: BenchBaseline, policy: BenchPolicy): number {
+  return baseline.maxRegressionPct ?? policy.defaultMaxRegressionPct;
 }
 
 // Every result lands here so the optimizer cannot delete the call being timed.

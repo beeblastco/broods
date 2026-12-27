@@ -288,7 +288,7 @@ interface StoredConversationEvent extends StoredEventBase {
   message: ModelMessage;
 }
 
-interface StoredConversationEntry {
+export interface StoredConversationEntry {
   createdAt: string;
   event: StoredConversationEvent;
 }
@@ -375,7 +375,7 @@ export class Session {
   readonly #userCredential: string | undefined;
   // Set for good once a steer from anyone but the run's requester joins it.
   #startedByUnknown: boolean;
-  private readonly agentConfig: AgentConfig;
+  readonly agentConfig: AgentConfig;
   private readonly persist: boolean;
   private messageSequence = 0;
   private lastSystemCursor: string | null = null;
@@ -1149,6 +1149,35 @@ export class Session {
     this.toolResultReads.set(toolCallId, resultId);
   }
 
+  /** What a dream reads of this chat: its newest rows after `since`, and the folder it saves to. */
+  async dreamSource(since: string): Promise<{
+    entries: StoredConversationEntry[];
+    workspace: ResolvedWorkspace | undefined;
+  }> {
+    const { workspaces } = await this.ensureResolvedRuntime();
+    const workspace = workspaces.find(
+      ({ config, sandbox }) => sandbox && workspaceMemoryHarnessEnabled(config),
+    );
+
+    // Two pages hold more text than a dream reads of one chat; a long chat's rest is let go.
+    let pages: StoredConversationEntry[][] = [];
+    let cursor = workspace ? since : null;
+    while (cursor !== null) {
+      const result = await runtime.query("listConversationEvents", {
+        conversationKey: this.conversationKey,
+        afterCursor: cursor,
+      });
+      const page = result.page.map((row) => ({
+        createdAt: row.cursor,
+        event: loadedEvent(row.event),
+      }));
+      pages = [...pages.slice(-1), page];
+      cursor = result.isDone ? null : result.continueCursor;
+    }
+
+    return { entries: pages.flat(), workspace: workspace };
+  }
+
   /** The agent's own secret values, which every log line and span of its runs drops. */
   secretValues(): string[] {
     const secrets = collectSecretValues([
@@ -1254,65 +1283,37 @@ export class Session {
       this.loadSkillMetadata(),
       this.loadSubagentMetadata(),
     ]);
-    const memorySystem: SystemModelMessage[] =
-      memoryFiles.length === 0
-        ? []
-        : [
-            {
-              role: "system",
-              content: formatMemorySystemPrompt(memoryFiles),
-            },
-          ];
+    const systemIf = (
+      on: boolean,
+      content: () => string,
+    ): SystemModelMessage[] =>
+      on ? [{ role: "system", content: content() }] : [];
+    const memorySystem = systemIf(memoryFiles.length > 0, () =>
+      formatMemorySystemPrompt(memoryFiles),
+    );
     const memoryToolEnabled = this.isMemoryToolEnabled();
-    const workspaceHarnessSystem: SystemModelMessage[] =
-      this.enableDefaultHarness()
-        ? [
-            {
-              role: "system",
-              content: formatWorkspaceHarnessSystemPrompt(
-                this.resolvedWorkspaces(),
-                memoryToolEnabled,
-              ),
-            },
-          ]
-        : [];
-    const memoryHarnessSystem: SystemModelMessage[] = memoryToolEnabled
-      ? [
-          {
-            role: "system",
-            content: formatMemoryHarnessSystemPrompt(
-              channelScopeKeyFromConversation(this.conversationKey),
-            ),
-          },
-        ]
-      : [];
-    const schedulerSystem: SystemModelMessage[] =
-      this.agentConfig.scheduler?.enabled === true
-        ? [
-            {
-              role: "system",
-              content: formatSchedulerSystemPrompt(),
-            },
-          ]
-        : [];
-    const skillsSystem: SystemModelMessage[] =
-      skillMetadata.length > 0
-        ? [
-            {
-              role: "system",
-              content: formatSkillsSystemPrompt(skillMetadata),
-            },
-          ]
-        : [];
-    const subagentSystem: SystemModelMessage[] =
-      this.agentConfig.subagent?.enabled === true
-        ? [
-            {
-              role: "system",
-              content: formatSubagentSystemPrompt(subagentMetadata),
-            },
-          ]
-        : [];
+    const workspaceHarnessSystem = systemIf(this.enableDefaultHarness(), () =>
+      formatWorkspaceHarnessSystemPrompt(
+        this.resolvedWorkspaces(),
+        memoryToolEnabled,
+      ),
+    );
+    const memoryHarnessSystem = systemIf(memoryToolEnabled, () =>
+      formatMemoryHarnessSystemPrompt(
+        channelScopeKeyFromConversation(this.conversationKey),
+      ),
+    );
+    const schedulerSystem = systemIf(
+      this.agentConfig.scheduler?.enabled === true,
+      () => formatSchedulerSystemPrompt(),
+    );
+    const skillsSystem = systemIf(skillMetadata.length > 0, () =>
+      formatSkillsSystemPrompt(skillMetadata),
+    );
+    const subagentSystem = systemIf(
+      this.agentConfig.subagent?.enabled === true,
+      () => formatSubagentSystemPrompt(subagentMetadata),
+    );
 
     const stored = [
       ...agentSystemMessages(this.agentConfig.agent?.system),

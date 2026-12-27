@@ -68,6 +68,24 @@ def isMessagingSid (value : String) : Bool :=
   | 'M' :: 'G' :: rest => rest.length == 32 && rest.all isHexDigit
   | _ => false
 
+/-- JavaScript's `\s`: ECMAScript white space and line terminators. -/
+def isJsSpace (c : Char) : Bool :=
+  [' ', '\t', '\n', '\x0B', '\x0C', '\r', '\u00A0', '\u1680', '\u2028', '\u2029', '\u202F',
+    '\u205F', '\u3000', '\uFEFF'].contains c || ('\u2000' ≤ c && c ≤ '\u200A')
+
+/-- `/^[^\s@]+@[^\s@]+$/`. -/
+def isEmailAddress (value : String) : Bool :=
+  match value.splitOn "@" with
+  | [local_, domain] =>
+    !local_.isEmpty && !domain.isEmpty && !value.toList.any isJsSpace
+  | _ => false
+
+/-- `/^projects\/[^/]+\/{kind}\/[^/]+$/`. -/
+def isProjectPath (kind value : String) : Bool :=
+  match value.splitOn "/" with
+  | ["projects", project, kind', name] => kind' == kind && !project.isEmpty && !name.isEmpty
+  | _ => false
+
 /-- `/^\+[1-9]\d{1,14}$/`. -/
 def isE164 (value : String) : Bool :=
   match value.toList with
@@ -427,9 +445,23 @@ def channelsSchema : Schema :=
         [("apiUrl", optUrl), ("webhookSecret", optionalString), ("appId", optionalString),
          ("privateKey", optionalString), ("botUserName", optionalString),
          ("botUserId", .optional (Spec.Zod.positiveInteger 9007199254740991))])),
+     ("gmail", .nullish (channelSchema
+        [("audience", optionalString), ("autoSend", optionalBoolean),
+         ("clientId", optionalString), ("clientSecret", optionalString),
+         ("mailbox", optPattern isEmailAddress "must be an email address"),
+         ("refreshToken", optionalString),
+         ("serviceAccountEmail", optPattern isEmailAddress "must be an email address"),
+         ("subscription", optPattern (isProjectPath "subscriptions")
+            "must be projects/{project}/subscriptions/{name}"),
+         ("topicName", optPattern (isProjectPath "topics") "must be projects/{project}/topics/{name}")])),
      ("linear", .nullish (channelSchema
         [("apiKey", optionalString), ("apiUrl", optUrl), ("userName", optionalString),
          ("webhookSecret", optionalString)])),
+     ("notion", .nullish (channelSchema
+        [("keywords", .optional nonEmptyStrings),
+         ("mentionMode", .optional (.enum ["mention", "all-comments", "keyword"] none)),
+         ("token", optionalString), ("userName", optionalString),
+         ("verificationToken", optionalString)])),
      ("slack", .nullish (channelSchema
         [("apiUrl", optUrl), ("botToken", optionalString), ("signingSecret", optionalString),
          ("reactionEmoji", optionalString)])),
@@ -578,7 +610,8 @@ def agentConfig : Schema :=
      ("browser", .nullish enabledSwitch),
      ("policies", .nullish nonEmptyStrings),
      ("publicAccess", optionalBoolean),
-     ("allowRunOverrides", optionalBoolean)]
+     ("allowRunOverrides", optionalBoolean),
+     ("dreaming", optionalBoolean)]
     none
 
 /-- `AGENT_RUNTIME_REFS`. -/
@@ -663,6 +696,33 @@ def metaCredentialsProblem (config : Json) (path : String) (fields : List String
       (fields.find? (fun field => !has config field)).map fun missing =>
         s!"{path}.{missing} is required when {path}.{present} is set"
 
+def notionKeywordsMessage : String :=
+  "config.channels.notion.keywords must list at least one word when mentionMode is \"keyword\""
+
+/-- The Gmail rules of `assertCompleteChannels`: a sender allow list, one naming senders for
+`autoSend`, and the whole receiving set once the grant is there. -/
+def gmailProblem (gmail : Json) : Out :=
+  let senders : Option (List Json) :=
+    match field? gmail "allowedUserIds" with
+    | none | some .null => some []
+    | some (.arr items) => some items.toList
+    | _ => none
+  match senders with
+  | none => .unknown "gmail.allowedUserIds is not a list"
+  | some senders =>
+    if field? gmail "autoSend" == some (.bool true) &&
+        (senders.isEmpty || senders.contains (.str "*")) then
+      .threw ("config.channels.gmail.autoSend needs allowedUserIds that name senders, " ++
+        "not * or an empty list")
+    else if has gmail "refreshToken" then
+      let required := ["clientId", "clientSecret", "mailbox", "serviceAccountEmail",
+        "subscription", "topicName"]
+      let missing := required.filter (fun key => !truthy (get gmail key)) ++
+        (if senders.isEmpty then ["allowedUserIds"] else [])
+      if missing.isEmpty then .ok .null
+      else .threw s!"config.channels.gmail needs {", ".intercalate missing} to receive mail"
+    else .ok .null
+
 /-- `assertCompleteChannels`. -/
 def completeChannelsProblem (channels : Json) : Out :=
   let gchat := get channels "gchat"
@@ -676,6 +736,7 @@ def completeChannelsProblem (channels : Json) : Out :=
   if has gchat "credentials" && !has gchat "endpointUrl" && !has gchat "googleChatProjectNumber" then
     .threw "config.channels.gchat needs endpointUrl or googleChatProjectNumber to verify webhooks"
   else
+    (gmailProblem (get channels "gmail")).bind fun _ =>
     let linearStep : Out :=
       if has linear "apiKey" then
         match blankOrAbsent (field? linear "userName") with
@@ -690,6 +751,16 @@ def completeChannelsProblem (channels : Json) : Out :=
           else .ok .null
       else .ok .null
     linearStep.bind fun _ =>
+      let notion := get channels "notion"
+      let notionStep : Out :=
+        if field? notion "mentionMode" == some (.str "keyword") then
+          match field? notion "keywords" with
+          | some (.arr words) =>
+            if words.isEmpty then .threw notionKeywordsMessage else .ok .null
+          | none | some .null => .threw notionKeywordsMessage
+          | _ => .unknown "notion.keywords is not a list"
+        else .ok .null
+      notionStep.bind fun _ =>
       let teamsStep : Out :=
         if has teams "appId" && field? teams "appType" != some (.str "MultiTenant") then
           match blankOrAbsent (field? teams "appTenantId") with

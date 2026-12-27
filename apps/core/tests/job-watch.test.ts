@@ -351,6 +351,7 @@ test("leaves an idle job's machine alone until it is used or resumed", async () 
   reservedUntil = 2;
   await skip(20_000);
   await until(() => lines.includes("GET /used"));
+  expect(checkpoints.at(-1)?.watches[0]?.resting).toBe(true);
 
   // A status call resumes a paused machine without moving it.
   await skip(16 * 60_000);
@@ -547,6 +548,77 @@ test.each([
   // The byte each line starts at, whichever pod read it.
   expect(ids).toEqual(["job_1:6", "job_1:14"].slice(2 - expected.length));
   expect(settled[0]?.response?.logs).toContain(result);
+});
+
+test.each([
+  ["left alone", 1, true],
+  ["just used", 2, undefined],
+])("hands over a machine that was %s", async (_name, expiry, resting) => {
+  let jobReads = 0;
+  claimable = [claimedRow(6)];
+  claimable[0]!.jobWatch!.restingReservedUntil = 1;
+  reservedUntil = expiry;
+  let reads = 0;
+  start(async (request) => {
+    reads += 1;
+    if (!request.machineOnly) jobReads += 1;
+
+    return request.machineOnly
+      ? { state: "running", chunk: Buffer.alloc(0) }
+      : runningRead("first\n", request, 0.1);
+  });
+  await until(() => reads > 0);
+  await skip(20_000);
+  await until(() => jobReads > 0 || expiry === 1);
+  await stopJobWatcher();
+
+  expect(checkpoints.at(-1)).toMatchObject({ handOver: true });
+  expect(checkpoints.at(-1)?.watches[0]?.resting).toBe(resting);
+});
+
+test("a machine used between two pods is read again at once", async () => {
+  claimable = [claimedRow(6)];
+  claimable[0]!.jobWatch!.restingReservedUntil = 1;
+  reservedUntil = 2;
+  let reads = 0;
+  start(
+    async (request) => {
+      reads += 1;
+
+      return request.machineOnly
+        ? { state: "running", chunk: Buffer.alloc(0) }
+        : runningRead("first\nsecond\n", request, 0.1);
+    },
+    [SECRET],
+  );
+  await until(() => reads > 0);
+  await skip(20_000);
+  await until(() => lines.includes("second"));
+});
+
+test("a job taken over while idle keeps its machine alone until it is used", async () => {
+  const asked: ("job" | "machine")[] = [];
+  claimable = [claimedRow(6)];
+  claimable[0]!.jobWatch!.restingReservedUntil = 1;
+  start(
+    async (request): Promise<SandboxJobRead> => {
+      asked.push(request.machineOnly ? "machine" : "job");
+
+      return request.machineOnly
+        ? { state: "running", chunk: Buffer.alloc(0) }
+        : runningRead("first\nsecond\n", request, 0.1);
+    },
+    [SECRET],
+  );
+  await until(() => asked.length > 0);
+  await skip(14 * 60_000);
+  await skip(31_000);
+  expect(new Set(asked)).toEqual(new Set(["machine"]));
+  expect(checkpoints.at(-1)?.watches[0]?.resting).toBe(true);
+
+  reservedUntil = 2;
+  await skip(20_000);
+  await until(() => lines.includes("second"));
 });
 
 function claimedRow(shippedBytes: number): AsyncToolResultRecord {

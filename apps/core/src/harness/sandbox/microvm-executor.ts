@@ -177,7 +177,7 @@ const EXEC_RETRY: GuestRetry = {
 // Only a connection that never opened: a reset or 502/503 can follow a call the guest ran.
 const GUEST_ROUTE_RETRY: GuestRetry = {
   fetchError: (err: unknown): boolean =>
-    err instanceof Error && "code" in err && err.code === "ConnectionRefused",
+    err instanceof Error && "code" in err && err.code === "ECONNREFUSED",
   warmingStatus: false,
 };
 

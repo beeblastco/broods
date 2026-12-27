@@ -43,6 +43,14 @@ crons.interval(
   internal.agent.crons.pruneExpiredRuns,
   {},
 );
+// 03:00 UTC, when most agents are quiet; one with no new chat costs nothing.
+crons.cron("dream", "0 3 * * *", internal.agent.dreams.sweep, {});
+crons.interval(
+  "prune dream history",
+  { hours: 24 },
+  internal.agent.dreams.pruneExpired,
+  {},
+);
 crons.interval(
   "prune runtime persistence",
   { hours: 1 },
@@ -132,6 +140,14 @@ crons.interval(
   "crawl model prices",
   { hours: 1 },
   internal.modelPrices.crawl.run,
+  {},
+);
+
+// A Gmail watch lapses after seven days; renewing daily leaves room for misses.
+crons.interval(
+  "renew gmail watches",
+  { hours: 24 },
+  internal.channel.gmail.renewAll,
   {},
 );
 

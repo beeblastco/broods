@@ -1,6 +1,9 @@
 "use client";
 
-import { FIT_VIEW_OPTIONS } from "@/app/components/canvas/CanvasControl";
+import {
+  CANVAS_MIN_ZOOM,
+  FIT_VIEW_OPTIONS,
+} from "@/app/components/canvas/CanvasControl";
 import {
   CanvasFramesProvider,
   type CanvasFramesValue,
@@ -17,7 +20,7 @@ import {
   agreedSandboxOrderNumbers,
   workspaceOnlySandboxIds,
 } from "@broods/convex/model/canvasFrames";
-import { GRID } from "@broods/convex/model/canvasLayout";
+import { applyTidyLayout, GRID } from "@broods/convex/model/canvasLayout";
 import {
   Background,
   ConnectionMode,
@@ -57,8 +60,13 @@ export function DeployCanvasView({
   const { resolvedTheme } = useTheme();
   const canvas = useQuery(api.stageDeploys.canvas, { deployId: deploy.id });
   const graph = useMemo(() => {
-    const nodes = (canvas?.nodes ?? []) as Node[];
     const edges = (canvas?.edges ?? []) as Edge[];
+    // A deploy saved before the card grew holds positions too tight for today's card.
+    const nodes = applyTidyLayout(
+      (canvas?.nodes ?? []) as Node[],
+      edges,
+      frames.mcpServers,
+    );
     const framed = buildFramedGraph(
       nodes,
       edges,
@@ -121,6 +129,7 @@ export function DeployCanvasView({
               connectionMode={ConnectionMode.Loose}
               fitView
               fitViewOptions={FIT_VIEW_OPTIONS}
+              minZoom={CANVAS_MIN_ZOOM}
               maxZoom={1.5}
               nodesConnectable={false}
               nodesDraggable={false}
