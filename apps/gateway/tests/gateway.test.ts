@@ -3083,6 +3083,62 @@ test.each([
   },
 );
 
+test.each([
+  { name: "throws halfway", failure: "throw", failedRows: ["r1"] },
+  { name: "ends halfway", failure: "end", failedRows: ["r1"] },
+  { name: "never opens", failure: "open", failedRows: [] },
+] as const)(
+  "a replay that $name drops the socket instead of closing the list, and a reconnect gets every row",
+  async ({ failure, failedRows }) => {
+    const originalFetch = globalThis.fetch;
+    const originalTempoUrl = process.env.TEMPO_URL;
+    process.env.TEMPO_URL = "http://tempo.example";
+    globalThis.fetch = tempoFetch(tempoSearchHits(3));
+    const live = liveTraceStream(["r1", "r2", "r3"], 1_000, failure);
+    const first = observabilitySocket();
+    const second = observabilitySocket();
+    const closes: Array<number | undefined> = [];
+    first.socket.close = (code?: number): void => {
+      closes.push(code);
+      Object.assign(first.socket, { readyState: WebSocket.CLOSED });
+      cleanupObservabilitySocket(first.socket);
+    };
+    const liveRows = (sent: Array<Record<string, unknown>>): string[] =>
+      sent
+        .filter((message) => message.type === "span")
+        .map((message) => (message.entry as { traceId: string }).traceId);
+    const isCloser = (message: Record<string, unknown>): boolean =>
+      message.type === "backfill" && message.more !== true;
+    const subscribe = JSON.stringify({
+      type: "subscribe",
+      stream: "traces",
+      backfill: 10,
+    });
+
+    openObservabilitySocket(first.socket);
+    openObservabilitySocket(second.socket);
+    try {
+      await handleObservabilityMessage(first.socket, subscribe, live.nats);
+      await waitForCondition(
+        () => closes.length > 0 || first.sent.some(isCloser),
+        100,
+        () => JSON.stringify(first.sent),
+      );
+      expect(first.sent.some(isCloser)).toBe(false);
+      expect(closes).toEqual([1011]);
+      expect(liveRows(first.sent)).toEqual([...failedRows]);
+
+      await handleObservabilityMessage(second.socket, subscribe, live.nats);
+      await waitForGatewayMessage(second.sent, isCloser);
+      expect(liveRows(second.sent)).toEqual(["r1", "r2", "r3"]);
+    } finally {
+      cleanupObservabilitySocket(second.socket);
+      globalThis.fetch = originalFetch;
+      process.env.TEMPO_URL = originalTempoUrl;
+    }
+  },
+);
+
 test("a quiet stage shows its running task without waiting for the history", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -4633,10 +4689,11 @@ function countingNats(): {
 }
 
 // A traces stream whose sequence 1 is the first trace id, open to rows published later. It reports
-// a busy stage's backlog unless told otherwise.
+// a busy stage's backlog unless told otherwise, and `failure` breaks its first read once.
 function liveTraceStream(
   traceIds: string[],
   backlog = 1_000,
+  failure?: "throw" | "end" | "open",
 ): {
   nats: () => Promise<NatsConnection>;
   publish: (traceId: string) => void;
@@ -4651,10 +4708,17 @@ function liveTraceStream(
       async () => {
         let stopped = false;
         pulls += 1;
+        const broken = pulls === 1 ? failure : undefined;
+        if (broken === "open") throw new Error("NATS is down");
 
         return {
           [Symbol.asyncIterator]: async function* () {
             for (let seq = start; !stopped;) {
+              if (broken && seq > start) {
+                if (broken === "throw") throw new Error("NATS is down");
+
+                return;
+              }
               if (seq > rows.length) {
                 await Promise.resolve();
                 await new Promise((resolve) => setTimeout(resolve, 5));

@@ -132,11 +132,9 @@ const OBS_REVOKED_CLOSE = {
   code: 4401,
   reason: "Unauthorized; the stage session was revoked",
 };
+// The client redials and loads the list again; a closer would call it complete with rows missing.
+const OBS_REPLAY_FAILED_CLOSE = { code: 1011, reason: "Live replay failed" };
 const OBS_REVALIDATE_MS = 60_000;
-const LIVE_UNAVAILABLE = {
-  type: "error",
-  error: "Live observability transport is unavailable.",
-} as const;
 const obsState = new WeakMap<
   Bun.ServerWebSocket<ObservabilityGatewayData>,
   ObservabilitySocketState
@@ -613,7 +611,10 @@ async function handleObservabilitySubscribe(
     return;
   }
   if (!live) {
-    sendObs(socket, LIVE_UNAVAILABLE);
+    sendObs(socket, {
+      type: "error",
+      error: "Live observability transport is unavailable.",
+    });
 
     return;
   }
@@ -1089,6 +1090,13 @@ async function startLiveSubscription(
       afterSequence: afterSeq,
     });
     const isCurrent = (): boolean => state.runs[stream] === run;
+    const failReplay = (): void => {
+      if (isCurrent())
+        socket.close(
+          OBS_REPLAY_FAILED_CLOSE.code,
+          OBS_REPLAY_FAILED_CLOSE.reason,
+        );
+    };
     let messages: ConsumerMessages | undefined;
     const relay = async (): Promise<void> => {
       const opened = await consumer.consume();
@@ -1100,7 +1108,9 @@ async function startLiveSubscription(
       messages = opened;
       void relayNatsMessages(
         socket,
-        turns ? inTurn(opened, turns, isCurrent) : opened,
+        turns
+          ? inTurn(opened, turns, isCurrent, pending > 0, failReplay)
+          : opened,
         stream,
         state,
       );
@@ -1113,10 +1123,7 @@ async function startLiveSubscription(
         .then((): Promise<void> | undefined =>
           isCurrent() ? relay() : undefined,
         )
-        .catch((): void => {
-          turns.replayed();
-          if (isCurrent()) sendObs(socket, LIVE_UNAVAILABLE);
-        });
+        .catch(failReplay);
     } else await relay();
     const live: LiveSubscription = {
       unsubscribe: (): void => {
@@ -1189,16 +1196,20 @@ async function* inTurn(
   messages: ConsumerMessages,
   turns: TraceTurns,
   isCurrent: () => boolean,
+  replaying: boolean,
+  failReplay: () => void,
 ): AsyncGenerator<JsMsg> {
   try {
     for await (const message of messages) {
       await turns.replayTurn();
       if (!isCurrent()) return;
       yield message;
-      if (message.info.pending === 0) turns.replayed();
+      if (message.info.pending > 0) continue;
+      replaying = false;
+      turns.replayed();
     }
   } finally {
-    turns.replayed();
+    if (replaying) failReplay();
   }
 }
 
