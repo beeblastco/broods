@@ -223,14 +223,7 @@ jobs:
           echo "BROODS_TEST_ISOLATE_RUNNER_PATH=/tmp/broods-ivm/runner.mjs" >> "$GITHUB_ENV"
 
       - name: Check performance against baselines
-        run: |
-          set +e
-          for round in 1 2 3 4 5; do
-            echo "ROUND $round"
-            bun bench/run.ts --check --out bench-result.json 2>&1 | grep -v "^  measured"
-            echo "ROUND $round EXIT ${PIPESTATUS[0]}"
-          done
-          exit 1
+        run: bun bench/run.ts --check --out bench-result.json
 
       - name: Record this runner's numbers
         # Built from the run just graded, never measured twice and never
