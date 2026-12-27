@@ -1703,12 +1703,9 @@ describe("WorkdirSandboxExecutor.run", () => {
     },
   );
 
-  it.each([
-    { state: "failed", dropped: true },
-    { state: "running", dropped: false },
-  ])(
-    "takes an unclear answer to the delete of a $state sandbox as deleted: $dropped",
-    async ({ state, dropped }): Promise<void> => {
+  it.each([{ state: "failed" }, { state: "running" }])(
+    "keeps a $state sandbox when the answer to its delete is unclear",
+    async ({ state }): Promise<void> => {
       storedSandboxExternalId = "sbx_stored";
       reconnectState = state;
       failedDelete = 500;
@@ -1717,15 +1714,15 @@ describe("WorkdirSandboxExecutor.run", () => {
         persistent: true,
         options: { workdirUrl: BASE },
       });
-      const release = executor.release({ namespace: NS });
 
-      if (dropped) await release;
-      else await expect(release).rejects.toThrow("no such file");
-      expect(storedSandboxExternalId === "sbx_stored").toBe(!dropped);
+      await expect(executor.release({ namespace: NS })).rejects.toThrow(
+        "no such file",
+      );
+      expect(storedSandboxExternalId === "sbx_stored").toBe(true);
     },
   );
 
-  it("replaces a failed sandbox whose delete gets an unclear answer", async (): Promise<void> => {
+  it("does not replace a failed sandbox whose delete gets an unclear answer", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     reconnectState = "failed";
     failedDelete = 500;
@@ -1735,13 +1732,15 @@ describe("WorkdirSandboxExecutor.run", () => {
       options: { workdirUrl: BASE },
     });
 
-    await executor.run({
-      code: "echo again",
-      reservationKey: "tool:acct_1",
-      timeoutSeconds: 30,
-      outputLimitBytes: 4096,
-    });
-    expect(storedSandboxExternalId === "sbx_new").toBe(true);
+    await expect(
+      executor.run({
+        code: "echo again",
+        reservationKey: "tool:acct_1",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("no such file");
+    expect(storedSandboxExternalId === "sbx_stored").toBe(true);
   });
 
   it("keeps the record when the host does not answer a delete in time", async (): Promise<void> => {

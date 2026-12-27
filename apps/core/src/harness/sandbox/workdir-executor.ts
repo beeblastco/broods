@@ -778,15 +778,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
   }
 
   async #deleteFromHost(sandbox: Sandbox): Promise<void> {
-    const state = mapWorkdirState(sandbox.state);
-    // workdir keeps the record of a deleted sandbox and refuses a second delete.
-    if (state === "terminating") return;
+    // workdir keeps the record of a deleted sandbox.
+    if (mapWorkdirState(sandbox.state) === "terminating") return;
     try {
       await this.#withinReconnectBudget(sandbox.id, () => sandbox.delete());
     } catch (error) {
-      if (hostAnswersGone(error)) return;
-      // One the host calls failed cannot run again, and a strict check here would keep it for good.
-      if (state !== "error" || !isSandboxGoneError(error)) throw error;
+      // Also for one the host calls failed: a pause that went wrong can leave it running.
+      if (!hostAnswersGone(error)) throw error;
     }
   }
 

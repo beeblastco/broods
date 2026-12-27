@@ -215,7 +215,7 @@ def reconnect (call externalId : Json) : Prog Json :=
 def lookUp (externalId : Json) : Prog Json :=
   withinReconnectBudget externalId (awaitEffect "this.#client.sandboxes.get" [externalId])
 
-/-- `#deleteFromHost`: the host's "not_found" means gone, and for a failed sandbox any error that reads so. -/
+/-- `#deleteFromHost`: only the host's "not_found" settles a delete that failed. -/
 def deleteFromHost (sandbox : Json) : Prog Unit := do
   let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
   if same state (toJson "terminating") then return
@@ -223,9 +223,7 @@ def deleteFromHost (sandbox : Json) : Prog Unit := do
     (withinReconnectBudget (sandboxId sandbox) (awaitEffect "sandbox.delete" []))
     fun error => do
       if isUnsupported error then Prog.fail error
-      if truthy (← Prog.effect "hostAnswersGone" [error]) then return Json.null
-      if !same state (toJson "error") then Prog.fail error
-      if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+      if !truthy (← Prog.effect "hostAnswersGone" [error]) then Prog.fail error
       return Json.null
 
 private def metadataOf (request : Json) : Json := field request "metadata"
