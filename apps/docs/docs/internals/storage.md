@@ -233,12 +233,12 @@ A list below is whole only when it ends with `end of list`. Without that line a 
    )
    ```
 
-   A file over 64 MiB, or with white space at either end of its path, goes in through a mount in the same pause. That needs Linux with `fuse3` and the server's `file-system`, and the mount address in `MOUNT`. `token` needs the server's `FILE_SYSTEM_TOKEN_SECRET`, or let it run that command in the server's pod. Leave out `--tls` when the server has none.
+   A file over 64 MiB, or with white space at either end of its path, goes in through a mount in the same pause. That needs Linux with `fuse3` and the server's `file-system`, and the mount address in `MOUNT`. `token` needs the server's `FILE_SYSTEM_TOKEN_SECRET`, or let it run that command in the server's pod. Leave out `--tls` when the server has none. Saving may take 1800 s, enough at 5 Mbit/s for the 1 GiB a mount can hold unsent: raise it for a slower line, and the 14400 s of the token when the download takes hours. Below 3 Mbit/s no wait may help: a mount sends up to 16 MiB at once and starts it again when no answer comes for 60 s. Ctrl-C takes the copy back, for which the mount first sends what it holds; a second one stops that and prints what to run later.
 
-   A file in a private folder belongs on that folder's own disk, never on the shared one, where everyone in the workspace can read it. So name the folder too, as step 7 prints it: `mount_in agent/fs-…/big.bin agent/fs-…`. One in `unowned` has no disk: its files stay in the bucket. So does a path no disk can hold, with an empty, `.` or `..` part. To replace a file that is there, compare the two and delete it first.
+   A file in a private folder belongs on that folder's own disk, never on the shared one, where everyone in the workspace can read it. So name the folder too, as step 7 prints it: `mount_in agent/fs-…/big.bin agent/fs-…`. One in `unowned` has no disk: its files stay in the bucket. So does a path no disk can hold, with an empty, `.` or `..` part, and a shared file below an `fs-<40 hex>` folder at another depth (`a/b/fs-…/x`), refused with `no disk found`. To replace a file that is there, compare the two and delete it first.
 
    ```bash
-   token() { file-system token "$1" 3600; }
+   token() { file-system token "$1" 14400; }
    mount_in() ( # mount_in <path> [private folder]
      no() { echo "NOT copied: '$path', $1" >&2; exit 1; }
      path=$1 folder=$(sed -nE 's#^((.*/)?fs-[0-9a-f]{40})/.*#\1#p' <<< "$1") id=${disk:?} rest=$1
@@ -249,14 +249,14 @@ A list below is whole only when it ends with `end of list`. Without that line a 
          "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null |
          jq -er --arg folder "$folder" '.disks[] | select(.folder == $folder) | .disk') || no "no disk found for '$folder'"
      fi
-     umask 0; root=$(realpath "$(mktemp -d)"); to="$root/$rest"; part= ok=
-     FILE_SYSTEM_TOKEN=$(token "$id") file-system session up --server "${MOUNT:?}" --tls "$root" || { rmdir "$root"; no "no mount"; }
+     trap : INT; umask 0; root=$(realpath "$(mktemp -d)"); to="$root/$rest"; part= ok=
+     FILE_SYSTEM_TOKEN=$(token "$id") file-system session up --server "${MOUNT:?}" --tls "$root" || { file-system session down --clear "$root"; no "no mount"; }
      [ "$(realpath -m "$to")" = "$to" ] && [ ! -e "$to" ] && mkdir -p "$(dirname "$to")" && part=$(mktemp "$to.XXXXXX") &&
        size=$(aws s3api head-object --bucket "$BUCKET" --key "$disk/$path" --query ContentLength --output text) &&
        aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$path" "$part" && [ "$(wc -c < "$part")" -eq "$size" ] &&
-       file-system session flush "$root" && mv -n "$part" "$to" && [ ! -e "$part" ] && ok=1
+       file-system session flush --timeout 1800 "$root" && mv -nT "$part" "$to" && [ ! -e "$part" ] && ok=1
      [ "$ok" ] || rm -f "$part"
-     file-system session down --clear "$root" || no "not saved: run 'file-system session down --clear $root' once the server answers, before the pause ends"
+     file-system session down --clear --timeout 1800 "$root" || no "not saved: run 'file-system session down --clear $root' once the server answers, before the pause ends"
      [ "$ok" ] || no "see above, or it is there already"
      echo "copied: '$path' to disk $id"
    )
