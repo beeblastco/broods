@@ -404,12 +404,6 @@ export async function writeS3Object(
   } = {},
 ): Promise<number> {
   const size = typeof body === "string" ? body.length : body.byteLength;
-  logDebug("s3.write start", {
-    bucket: bucket,
-    key: key,
-    contentType: options.contentType,
-    size: size,
-  });
   try {
     await putS3Object(bucket, key, body, {
       createOnly: options.createOnly,
@@ -420,7 +414,6 @@ export async function writeS3Object(
       ),
       access: options.access,
     });
-    logDebug("s3.write success", { bucket: bucket, key: key, result: size });
 
     return size;
   } catch (err) {
