@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { internal } from "../_generated/api";
 import type { DataModel, Id } from "../_generated/dataModel";
 import schema from "../schema";
 import { deleteStageContents, duplicateStageContents } from "../stage";
@@ -272,6 +273,72 @@ describe("deleteStageContents", () => {
     }
 
     expect(orphaned).toEqual([]);
+  });
+
+  test("hands the stage's machines to the next sweep and leaves other stages' alone", async () => {
+    const t = cascadeTest();
+    const { accountId, projectId, stageId } = await seedFullStage(t);
+    const expiresAt = Math.floor(Date.now() / 1000) + 3_600;
+    await t.run(async (ctx) => {
+      const now = Date.now();
+      const otherStageId = await ctx.db.insert("stages", {
+        authId: AUTH_ID,
+        projectId: projectId,
+        name: "Development",
+        kind: "development" as const,
+        isDefault: true,
+        updatedAt: now,
+      });
+      for (const [name, stage] of [
+        ["doomed", stageId],
+        ["kept", otherStageId],
+      ] as const) {
+        const machine = {
+          accountId: accountId,
+          provider: "lambda" as const,
+          reservationKey: `fs-${name}`,
+          externalId: `vm-${name}`,
+        };
+        await ctx.db.insert("sandboxReservations", {
+          ...machine,
+          expiresAt: expiresAt,
+        });
+        await ctx.db.insert("sandboxInstances", {
+          ...machine,
+          projectId: projectId,
+          stageId: stage,
+          name: name,
+          status: "running" as const,
+          specs: { vcpu: 1, memoryMb: 2_048, storageGb: 8 },
+          createdAt: now,
+          lastUsedAt: now,
+        });
+      }
+      await deleteStageContents(ctx, (await ctx.db.get(stageId))!);
+    });
+    // A run still going saves its machine once more, under the key it knows.
+    await t.mutation(internal.runtime.saveSandboxReservation, {
+      accountId: accountId,
+      provider: "lambda",
+      reservationKey: "fs-doomed",
+      externalId: "vm-doomed",
+    });
+
+    const expired = await t.query(
+      internal.runtime.listExpiredSandboxReservations,
+      { limit: 10 },
+    );
+    expect(expired.map((row) => [row.reservationKey, row.externalId])).toEqual([
+      ["teardown:vm-doomed", "vm-doomed"],
+    ]);
+    // Core still finds whose credentials started it, although its config is gone.
+    const target = await t.query(internal.runtime.getSandboxReleaseTarget, {
+      accountId: accountId,
+      provider: "lambda",
+      reservationKey: "teardown:vm-doomed",
+      externalId: "vm-doomed",
+    });
+    expect(target.instance?.ownCredentials).toBe(false);
   });
 
   test("a copied stage's server starts signed out", async () => {

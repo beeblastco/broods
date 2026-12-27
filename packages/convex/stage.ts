@@ -395,6 +395,8 @@ export async function deleteStageContents(
     .collect();
   for (const policy of policies) await ctx.db.delete(policy._id);
 
+  if (accountId) await leaveMachinesToSweeper(ctx, accountId, stage);
+
   const sandboxes = await ctx.db
     .query("sandboxConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
@@ -680,6 +682,36 @@ async function hasStageContents(
     .first();
 
   return Boolean(variable);
+}
+
+// Under a key no run or job watch renews, so core's next sweep ends each machine.
+async function leaveMachinesToSweeper(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  stage: Doc<"stages">,
+): Promise<void> {
+  const instances = await ctx.db
+    .query("sandboxInstances")
+    .withIndex("by_accountId_projectId_and_stageId", (q) =>
+      q
+        .eq("accountId", accountId)
+        .eq("projectId", stage.projectId)
+        .eq("stageId", stage._id),
+    )
+    .collect();
+  for (const { provider, reservationKey, externalId } of instances) {
+    const reservation = await ctx.db
+      .query("sandboxReservations")
+      .withIndex("by_provider_and_reservationKey", (q) =>
+        q.eq("provider", provider).eq("reservationKey", reservationKey),
+      )
+      .unique();
+    if (reservation?.externalId !== externalId) continue;
+    await ctx.db.patch(reservation._id, {
+      reservationKey: `teardown:${externalId}`,
+      expiresAt: 0,
+    });
+  }
 }
 
 function stripSystemFields<T extends object>(
