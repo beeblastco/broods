@@ -11,6 +11,7 @@ import {
 import {
   FRAME_CHIP_HEIGHT,
   FRAME_CHIP_WIDTH,
+  FRAME_MEMBER_CARD_HEIGHT,
 } from "@broods/convex/model/canvasFrames";
 import {
   NODE_HEIGHT,
@@ -34,17 +35,17 @@ const NONE = new Set<string>();
 // Members sit on their slots; wiki inherits cloud, the agent's first sandbox.
 const NODES: Node[] = [
   node("agent", "agent", { x: 200, y: 0 }),
-  node("cloud", "sandbox", { x: 8, y: 172 }),
-  node("spare", "sandbox", { x: 8, y: 224 }),
+  node("cloud", "sandbox", { x: 8, y: 196 }),
+  node("spare", "sandbox", { x: 8, y: 248 }),
   node(
     "mac",
     "sandbox",
-    { x: 480, y: 144 },
+    { x: 576, y: 168 },
     { config: { provider: "machine" } },
   ),
-  node("notes", "workspace", { x: 248, y: 172 }),
-  node("wiki", "workspace", { x: 248, y: 224 }),
-  node("blender", "mcp", { x: 720, y: 144 }),
+  node("notes", "workspace", { x: 296, y: 196 }),
+  node("wiki", "workspace", { x: 296, y: 248 }),
+  node("blender", "mcp", { x: 848, y: 168 }),
 ];
 
 const EDGES: Edge[] = [
@@ -115,7 +116,7 @@ describe("buildFramedGraph", () => {
     ).toMatchObject({ route: { gutter: null } });
   });
 
-  test("the open chip takes a card's slot and pushes the chip under it down", () => {
+  test("the open chip takes a taller slot and pushes the chip under it down", () => {
     const { nodes } = buildFramedGraph(
       NODES,
       EDGES,
@@ -128,14 +129,16 @@ describe("buildFramedGraph", () => {
 
     expect(nodes.find((item) => item.id === "spare")?.position).toEqual({
       x: 8,
-      y: 28 + NODE_HEIGHT + 8,
+      y: 28 + FRAME_MEMBER_CARD_HEIGHT + 8,
     });
-    expect(frame?.height).toBe(28 + NODE_HEIGHT + 8 + FRAME_CHIP_HEIGHT + 8);
+    expect(frame?.height).toBe(
+      28 + FRAME_MEMBER_CARD_HEIGHT + 8 + FRAME_CHIP_HEIGHT + 8,
+    );
   });
 
   test("dragging a frame with a chip open saves the packed slots", () => {
     const next = applyFramedNodeChanges(
-      [{ id: CLOUD_FRAME, position: { x: 0, y: 144 }, type: "position" }],
+      [{ id: CLOUD_FRAME, position: { x: 0, y: 168 }, type: "position" }],
       NODES,
       EDGES,
       SERVERS,
@@ -229,8 +232,8 @@ describe("buildFramedGraph", () => {
     // The CLI stores workspace-left to sandbox-right whatever the layout.
     const nodes = [
       node("agent", "agent", { x: 0, y: 0 }),
-      node("docs", "workspace", { x: 0, y: 144 }),
-      node("box", "sandbox", { x: 240, y: 144 }),
+      node("docs", "workspace", { x: 0, y: 168 }),
+      node("box", "sandbox", { x: 240, y: 168 }),
     ];
     const edges: Edge[] = [
       edge("agent", "docs"),
@@ -262,9 +265,9 @@ describe("buildFramedGraph", () => {
     const nodes = [
       node("one", "agent", { x: 0, y: 0 }),
       node("two", "agent", { x: 480, y: 0 }),
-      node("a", "sandbox", { x: 0, y: 144 }),
-      node("b", "sandbox", { x: 480, y: 144 }),
-      node("docs", "workspace", { x: 240, y: 144 }),
+      node("a", "sandbox", { x: 0, y: 168 }),
+      node("b", "sandbox", { x: 480, y: 168 }),
+      node("docs", "workspace", { x: 240, y: 168 }),
     ];
     const edges = [
       edge("one", "a"),
@@ -289,7 +292,7 @@ describe("buildFramedGraph", () => {
   });
 
   test("fans runs-on edges of two servers on one computer apart", () => {
-    const nodes = [...NODES, node("render", "mcp", { x: 720, y: 288 })];
+    const nodes = [...NODES, node("render", "mcp", { x: 848, y: 312 })];
     const servers: StageMcpServer[] = [
       ...SERVERS,
       {
@@ -405,7 +408,7 @@ describe("buildFramedGraph", () => {
     );
 
     expect(nodes.find((item) => item.id === "notes")?.hidden).toBe(true);
-    expect(nodes.find((item) => item.id === WORKSPACE_FRAME)?.height).toBe(96);
+    expect(nodes.find((item) => item.id === WORKSPACE_FRAME)?.height).toBe(120);
     expect(
       edges
         .filter((item) => item.type === "mount")
@@ -435,7 +438,7 @@ describe("buildFramedGraph", () => {
   });
 
   test("leaves MCP nodes as cards until the server list has loaded", () => {
-    const withGithub = [...NODES, node("github", "mcp", { x: 960, y: 144 })];
+    const withGithub = [...NODES, node("github", "mcp", { x: 1120, y: 168 })];
     const { frames } = buildFramedGraph(
       withGithub,
       [...EDGES, edge("agent", "github")],
@@ -474,7 +477,7 @@ describe("buildFramedGraph", () => {
 
   test("rebuilds only the edge whose gutter flips when the agent crosses its target", () => {
     // A skill under the cloud frame takes a gutter on the agent's side.
-    const nodes = [...NODES, node("deep", "skill", { x: 0, y: 360 })];
+    const nodes = [...NODES, node("deep", "skill", { x: 0, y: 384 })];
     const edges = [...EDGES, edge("agent", "deep")];
     const first = buildFramedGraph(nodes, edges, SERVERS, NONE, null, null);
     const dragged = nodes.map((item) =>
@@ -498,7 +501,7 @@ describe("buildFramedGraph", () => {
       .filter((item) => !first.edges.includes(item))
       .map((item) => item.id);
 
-    expect(gutterOf(first)).toBeGreaterThan(176);
+    expect(gutterOf(first)).toBeGreaterThan(224);
     expect(gutterOf(afterDrag)).toBeLessThan(0);
     expect(rebuilt).toEqual(["xy-edge__agent-deep"]);
   });
@@ -540,7 +543,7 @@ describe("applyFramedNodeChanges", () => {
 
     expect(next.find((item) => item.id === "extra")?.position).toEqual({
       x: 8,
-      y: 276,
+      y: 300,
     });
   });
 });

@@ -66,12 +66,6 @@ export async function copyS3Object(
   destinationKey: string,
   options: { contentType?: string; executable?: boolean } = {},
 ): Promise<void> {
-  logDebug("s3.copy start", {
-    sourceBucket: sourceBucket,
-    sourceKey: sourceKey,
-    destinationBucket: destinationBucket,
-    destinationKey: destinationKey,
-  });
   try {
     await awsClient().send(
       new CopyObjectCommand({
@@ -86,12 +80,6 @@ export async function copyS3Object(
         ...(options.contentType ? { ContentType: options.contentType } : {}),
       }),
     );
-    logDebug("s3.copy success", {
-      sourceBucket: sourceBucket,
-      sourceKey: sourceKey,
-      destinationBucket: destinationBucket,
-      destinationKey: destinationKey,
-    });
   } catch (err) {
     logError("s3.copy failed", {
       sourceBucket: sourceBucket,
@@ -174,9 +162,11 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
+// `root` ends in "/" or is empty. Keys scoped to a customer's prefix cannot write above it.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
   key: string,
+  root: string,
   access?: S3Access,
 ): Promise<void> {
   const parts = key.split("/").filter(Boolean);
@@ -185,6 +175,7 @@ export async function ensureS3DirectoryMarkers(
   let prefix = "";
   for (const part of parts) {
     prefix = prefix ? `${prefix}/${part}` : part;
+    if (!`${prefix}/`.startsWith(root)) continue;
     await putS3Object(bucket, `${prefix}/`, "", {
       contentType: "application/x-directory",
       metadata: posixMetadata("directory"),
@@ -262,7 +253,6 @@ export async function listS3Prefix(
   prefix: string,
   access?: S3Access,
 ): Promise<S3ObjectInfo[]> {
-  logDebug("s3.list start", { bucket: bucket, prefix: prefix });
   const objects: S3ObjectInfo[] = [];
   let continuationToken: string | undefined;
 
@@ -295,12 +285,6 @@ export async function listS3Prefix(
 
       continuationToken = result.NextContinuationToken;
     } while (continuationToken);
-
-    logDebug("s3.list success", {
-      bucket: bucket,
-      prefix: prefix,
-      count: objects.length,
-    });
   } catch (err) {
     logError("s3.list failed", {
       bucket: bucket,
@@ -423,12 +407,6 @@ export async function writeS3Object(
   } = {},
 ): Promise<number> {
   const size = typeof body === "string" ? body.length : body.byteLength;
-  logDebug("s3.write start", {
-    bucket: bucket,
-    key: key,
-    contentType: options.contentType,
-    size: size,
-  });
   try {
     await putS3Object(bucket, key, body, {
       createOnly: options.createOnly,
@@ -439,7 +417,6 @@ export async function writeS3Object(
       ),
       access: options.access,
     });
-    logDebug("s3.write success", { bucket: bucket, key: key, result: size });
 
     return size;
   } catch (err) {

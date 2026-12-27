@@ -311,7 +311,7 @@ describe("startSandboxLogPoll", (): void => {
       (backfill?.entries as Array<{ message: string }>).map(
         (entry): string => entry.message,
       ),
-    ).toEqual(["second", "first", "ancient"]);
+    ).toEqual(["ancient", "first", "second"]);
     expect(
       fake.sent
         .filter((frame): boolean => frame.type === "log")

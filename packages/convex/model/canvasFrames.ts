@@ -5,7 +5,7 @@ import type { LayoutEdge, LayoutNode, LayoutPosition } from "./canvasLayout";
 import type { McpPlacement, McpTransport } from "./mcp";
 
 // `NODE_WIDTH` of `canvasLayout.ts`, inlined because that module imports this one.
-export const FRAME_CHIP_WIDTH = 176;
+export const FRAME_CHIP_WIDTH = 224;
 
 export const FRAME_CHIP_HEIGHT = 44;
 
@@ -13,7 +13,7 @@ export const FRAME_GAP = 8;
 
 export const FRAME_HEADER_HEIGHT = 28;
 
-// `NODE_HEIGHT` of `canvasLayout.ts`, so an open chip is a card; inlined like the width.
+// Shorter than `NODE_HEIGHT`: an open chip grows its frame into the gap tidy leaves under it.
 export const FRAME_MEMBER_CARD_HEIGHT = 96;
 
 export const FRAME_PADDING = 8;
