@@ -273,12 +273,18 @@ test("each resource is its own line at its own price", async () => {
       stripe.lines.map((line) => [line.metadata.resource, line.amount]),
     ),
   ).toEqual({ sandboxHours: 64, storageGb: 100, egressGb: 45 });
+  // The names are the website's: sandbox time, hosted MCP time, file downloads, files.
   expect(
-    stripe.lines.find((line) => line.metadata.resource === "sandboxHours")
-      ?.description,
-  ).toBe(
-    "Extra sandbox time: 3.20 h at €0.20 per hour of 1 CPU and 2 GB of memory",
-  );
+    Object.fromEntries(
+      stripe.lines.map((line) => [line.metadata.resource, line.description]),
+    ),
+  ).toEqual({
+    sandboxHours:
+      "Extra sandbox time: 3.20 h at €0.20 per hour of 1 CPU and 2 GB of memory",
+    storageGb:
+      "Extra files, the month's average size: 20.00 GB at €0.05 per GB per month",
+    egressGb: "Extra file downloads: 4.50 GB at €0.10 per GB",
+  });
 });
 
 test("a Hobby owner is never charged, however much the meter holds", async () => {

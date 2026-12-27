@@ -53,11 +53,11 @@ const LINES: Record<
   },
   hostedMcpHours: { name: "Extra hosted MCP time", amount: "h", per: "hour" },
   storageGb: {
-    name: "Extra storage, the month's average size",
+    name: "Extra files, the month's average size",
     amount: "GB",
     per: "GB per month",
   },
-  egressGb: { name: "Extra outgoing traffic", amount: "GB", per: "GB" },
+  egressGb: { name: "Extra file downloads", amount: "GB", per: "GB" },
 };
 
 const pendingChargeValidator = v.object({
