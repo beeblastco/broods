@@ -123,9 +123,10 @@ afterEach((): void => {
 });
 
 describe("account workspace filesystems", (): void => {
-  test("a workspace on its own bucket is emptied under its own prefix", async (): Promise<void> => {
-    delete process.env["FILESYSTEM_BUCKET_NAME"];
+  test("only the platform bucket is cleared, whatever storage a workspace names", async (): Promise<void> => {
+    process.env["FILESYSTEM_BUCKET_NAME"] = "platform-bucket";
     install([
+      { workspaceId: "ws_disk", config: { storage: { provider: "disk" } } },
       {
         workspaceId: "ws_own",
         config: {
@@ -141,29 +142,14 @@ describe("account workspace filesystems", (): void => {
         },
       },
     ]);
-    listPages = [{ Contents: [{ Key: "tenant/a" }, { Key: "tenant/b" }] }];
 
     const summary = await deleteAccountRuntimeData(ACCOUNT as never);
 
-    expect(summary.filesystemObjectsDeleted).toBe(2);
-    const listed = sent.find((command) => command.name === "list");
-    expect(listed?.input["Bucket"]).toBe("own-bucket");
-    expect(String(listed?.input["Prefix"])).toMatch(/^tenant\//);
-  });
-
-  test("a named bucket without its own credentials is refused before any delete", async (): Promise<void> => {
-    delete process.env["FILESYSTEM_BUCKET_NAME"];
-    install([
-      {
-        workspaceId: "ws_bare",
-        config: { storage: { bucket: "own-bucket", prefix: "tenant/" } },
-      },
+    expect(summary.filesystemObjectsDeleted).toBe(0);
+    expect(sent.map((command) => command.input["Bucket"])).toEqual([
+      "platform-bucket",
+      "platform-bucket",
     ]);
-
-    await expect(deleteAccountRuntimeData(ACCOUNT as never)).rejects.toThrow(
-      "a named bucket is only reached with its own credentials",
-    );
-    expect(sent.filter((command) => command.name !== "list")).toEqual([]);
   });
 
   test("a managed workspace is emptied in the platform bucket", async (): Promise<void> => {
