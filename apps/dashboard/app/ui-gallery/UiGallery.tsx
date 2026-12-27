@@ -11,6 +11,7 @@ import {
   CONNECTION_RADIUS,
 } from "@/app/components/canvas/Canvas";
 import {
+  CANVAS_MIN_ZOOM,
   CanvasControls,
   FIT_VIEW_OPTIONS,
 } from "@/app/components/canvas/CanvasControl";
@@ -896,6 +897,7 @@ function CanvasConnectFixture(): React.JSX.Element {
             connectionRadius={CONNECTION_RADIUS}
             fitViewOptions={FIT_VIEW_OPTIONS}
             maxZoom={FIT_VIEW_OPTIONS.maxZoom}
+            minZoom={CANVAS_MIN_ZOOM}
             nodesDraggable={false}
             // fitView on mount reads the nodes as zero-sized here; fit once they are measured.
             onInit={(instance) => {
@@ -1042,6 +1044,7 @@ function CanvasDropFixture(): React.JSX.Element {
             connectionMode={ConnectionMode.Loose}
             fitViewOptions={FIT_VIEW_OPTIONS}
             maxZoom={FIT_VIEW_OPTIONS.maxZoom}
+            minZoom={CANVAS_MIN_ZOOM}
             onInit={(instance) => {
               void instance.fitView(FIT_VIEW_OPTIONS);
             }}
@@ -1195,6 +1198,7 @@ function CanvasFramesFixture({
             fitView
             fitViewOptions={FIT_VIEW_OPTIONS}
             maxZoom={FIT_VIEW_OPTIONS.maxZoom}
+            minZoom={CANVAS_MIN_ZOOM}
             nodesDraggable={false}
             onNodeClick={(_event, node) =>
               setExpandedMemberId(node.type === "frame" ? null : node.id)

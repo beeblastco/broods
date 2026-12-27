@@ -9,8 +9,9 @@ import {
 import type { FlatGraph } from "../app/lib/canvasFrameEdits";
 import { deriveGroups } from "../app/lib/canvasFrameNodes";
 
-// The cloud frame holding alpha and bravo spans (240, 144) to (432, 276).
-const BESIDE_FIRST_CHIP = { x: 460, y: 144 };
+// The cloud frame holding alpha and bravo spans (240, 144) to (480, 276).
+// y puts the dragged card's middle at 192, above the first chip's middle.
+const BESIDE_FIRST_CHIP = { x: 508, y: 132 };
 
 const CLOUD_FRAME = "frame:agent:sandbox:cloud";
 
@@ -24,7 +25,7 @@ const NODES: Node[] = [
   node("agent", "agent", { x: 240, y: 0 }, { agentConfigId: "cfg" }),
   node("alpha", "sandbox", { x: 248, y: 172 }),
   node("bravo", "sandbox", { x: 248, y: 224 }),
-  node("notes", "workspace", { x: 488, y: 172 }),
+  node("notes", "workspace", { x: 536, y: 172 }),
   node("lone", "sandbox", { x: 960, y: 480 }),
 ];
 
@@ -43,8 +44,8 @@ describe("canvasDropTarget", () => {
 
   test("the slot follows the cursor down the frame", () => {
     // A chip's middle is the boundary: 194 for alpha's slot, 246 for bravo's.
-    expect(dropAt("lone", { x: 460, y: 148 })?.slot).toBe(1);
-    expect(dropAt("lone", { x: 460, y: 200 })?.slot).toBe(2);
+    expect(dropAt("lone", { x: 508, y: 136 })?.slot).toBe(1);
+    expect(dropAt("lone", { x: 508, y: 188 })?.slot).toBe(2);
   });
 
   test("a collapsed group takes the card last, having no slot to aim at", () => {
@@ -54,7 +55,7 @@ describe("canvasDropTarget", () => {
       graph: { edges: EDGES, mcpServers: [], nodes: NODES },
       nodeId: "lone",
       // Nearer, since a collapsed frame is one card wide and tall.
-      position: { x: 450, y: 144 },
+      position: { x: 498, y: 144 },
     });
 
     expect(drop?.frameId).toBe(CLOUD_FRAME);
@@ -63,7 +64,7 @@ describe("canvasDropTarget", () => {
   });
 
   test("a card too far from any group is offered none", () => {
-    expect(dropAt("lone", { x: 560, y: 144 })).toBeNull();
+    expect(dropAt("lone", { x: 608, y: 144 })).toBeNull();
   });
 
   test("a workspace over a sandbox frame is refused in one sentence", () => {
@@ -186,7 +187,7 @@ describe("canvasDropTarget", () => {
       expandedMemberId: null,
       graph: graph,
       nodeId: "lone",
-      position: { x: 460, y: 200 },
+      position: { x: 508, y: 188 },
     });
 
     expect(top?.slot).toBe(0);
@@ -226,14 +227,14 @@ describe("canvasDropTarget", () => {
     const nodes = [
       node("agent", "agent", { x: 240, y: 0 }, { agentConfigId: "cfg" }),
       node("alpha", "sandbox", { x: 248, y: 172 }),
-      node("lone", "sandbox", { x: 440, y: 172 }),
+      node("lone", "sandbox", { x: 488, y: 172 }),
     ];
     const drop = canvasDropTarget({
       collapsedFrames: NONE,
       expandedMemberId: null,
       graph: { edges: [edge("agent", "alpha")], mcpServers: [], nodes: nodes },
       nodeId: "lone",
-      position: { x: 440, y: 172 },
+      position: { x: 488, y: 172 },
     });
 
     expect(drop?.frameId).toBeNull();
@@ -246,7 +247,7 @@ describe("canvasDropTarget", () => {
     const nodes = [
       node("agent", "agent", { x: 240, y: 0 }, { agentConfigId: "cfg" }),
       node("alpha", "sandbox", { x: 248, y: 172 }),
-      node("notes", "workspace", { x: 440, y: 172 }),
+      node("notes", "workspace", { x: 488, y: 172 }),
     ];
 
     expect(
@@ -259,7 +260,7 @@ describe("canvasDropTarget", () => {
           nodes: nodes,
         },
         nodeId: "notes",
-        position: { x: 440, y: 172 },
+        position: { x: 488, y: 172 },
       }),
     ).toBeNull();
   });

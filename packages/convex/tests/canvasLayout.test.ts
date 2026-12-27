@@ -174,8 +174,13 @@ describe("tidyCanvasLayout", () => {
     }
     const boxes = [...boardBoxes(nodes, edges, positions).values()];
     for (const box of boxes) expect(box.y % GRID).toBe(0);
+    // Several buses share a stretch here, so the first service row sits below SERVICE_TOP.
+    const serviceTop = Math.min(
+      ...boxes.filter((box) => box.y > 0).map((box) => box.y),
+    );
+    expect(serviceTop).toBeGreaterThanOrEqual(SERVICE_TOP);
     const row = boxes
-      .filter((box) => box.y === SERVICE_TOP)
+      .filter((box) => box.y === serviceTop)
       .sort((a, b) => a.x - b.x);
     const gaps = row
       .slice(1)
@@ -555,10 +560,10 @@ describe("findFreePosition", () => {
   it("steps down the dot grid to the first row that clears a taken spot", () => {
     const occupied = [card({ x: 240, y: 96 })];
 
-    // Five 24px steps: the first offset past the card height plus margin.
+    // Six 24px steps: the first offset past the card height plus margin.
     expect(findFreePosition({ x: 242, y: 98 }, occupied)).toEqual({
       x: 240,
-      y: 216,
+      y: 240,
     });
   });
 

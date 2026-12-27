@@ -33,7 +33,12 @@ import {
   assertCronContext,
   normalizeCreateCronInput,
 } from "../model/cronRules";
-import { putHookBundle, storeMcpBundle } from "../model/bundles";
+import {
+  heldMcpBundle,
+  putHookBundle,
+  storeMcpBundle,
+  type StoredMcpBundle,
+} from "../model/bundles";
 import { remapKeys, stableJson, stripUndefined } from "../model/objects";
 import type { ProjectStageScope } from "../model/projectScope";
 import { uploadQuotaResponse, type UploadKind } from "../model/uploads";
@@ -144,7 +149,8 @@ type PreparedExternal = {
       }
   >;
   hooks: RequiredAccountHookUpload[];
-  mcp: Array<{ name: string; input: McpInput }>;
+  // `held`: sent with its sha256 alone, because the stage's row already stores that bundle.
+  mcp: Array<{ name: string; input: McpInput; held?: StoredMcpBundle }>;
 };
 
 // Hook name to the row this stage alone recorded.
@@ -265,7 +271,15 @@ export async function handleHandChangesRoute(
     stage: route.stage,
   });
 
-  return json(result ?? { syncedAt: null, changes: [], unchecked: null });
+  // `deploy` reads only this before it syncs, so it answers what the stage holds too.
+  return json({
+    ...(result?.handChanges ?? {
+      syncedAt: null,
+      changes: [],
+      unchecked: null,
+    }),
+    heldMcpBundles: result?.heldMcpBundles ?? {},
+  });
 }
 
 export function handleLogsRoute(req: Request): Response {
@@ -706,6 +720,32 @@ async function externalOwnership(
   return { foreign: foreign, owned: owned };
 }
 
+// By server name, from the stage's own rows: what a sync may name by sha256 instead of sending.
+async function heldMcpBundles(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  route: { project: string; stage: string },
+): Promise<Map<string, StoredMcpBundle>> {
+  const scope = await ctx.runQuery(internal.account.mcp.resolveScope, {
+    accountId: accountId,
+    project: route.project,
+    stage: route.stage,
+  });
+  const rows = scope
+    ? await ctx.runQuery(internal.account.mcp.listForStage, {
+        stageId: scope.stageId,
+      })
+    : [];
+
+  return new Map(
+    rows.flatMap((row): Array<[string, StoredMcpBundle]> => {
+      const held = heldMcpBundle(row);
+
+      return held ? [[row.name, held]] : [];
+    }),
+  );
+}
+
 async function handleManifestSync(
   ctx: ActionCtx,
   req: Request,
@@ -778,6 +818,12 @@ async function handleManifestSync(
   const prune = body.prune === true || pruneOnly !== undefined;
   const originalManifest = manifest as CliManifest;
   const skills = parseSkills(originalManifest);
+  const mcpNames = originalManifest.resources
+    .filter((entry) => entry.kind === "mcp")
+    .map((entry) => entry.name);
+  // The held bundle is looked up by name, so two of one name would both get it.
+  const twice = mcpNames.find((name, index) => mcpNames.indexOf(name) < index);
+  if (twice) throw new ClientError(`mcp:${twice} is declared twice`);
   // The account key and a login token may move an account-wide name between stages
   // (dev, then deploy); only a project key and an apply ticket are fenced.
   const fenced = "deployKeyId" in auth || "applyAuthId" in auth;
@@ -786,8 +832,10 @@ async function handleManifestSync(
     ? await assertExternalNamesAllowed(ctx, accountId, route, originalManifest)
     : undefined;
   const held = skills.filter((skill) => "held" in skill);
+  const namedMcp = originalManifest.resources.filter(namesMcpBundle);
+  let heldMcp = new Map<string, StoredMcpBundle>();
   const refuseUnheld = async (): Promise<Response | null> => {
-    const stale =
+    const staleSkills =
       held.length > 0
         ? await ctx.runAction(internal.aws.skills.unheld, {
             accountId: accountId,
@@ -799,16 +847,31 @@ async function handleManifestSync(
             })),
           })
         : [];
+    if (namedMcp.length > 0) {
+      heldMcp = await heldMcpBundles(ctx, accountId, route);
+    }
+    const staleMcp = namedMcp
+      .filter(
+        ({ name, config }) =>
+          heldMcp.get(name)?.sha256 !== asOptionalRecord(config)?.sha256,
+      )
+      .map(({ name }) => name);
 
-    return stale.length > 0
+    return staleSkills.length + staleMcp.length > 0
       ? json(
           {
             ...apiErrorBody(
               409,
-              `The account does not hold the files of skill ${stale.join(", ")}; upload them`,
-              { code: "skill_upload_required" },
+              `The account does not hold the files of ${[
+                ...staleSkills.map((name) => `skill ${name}`),
+                ...staleMcp.map((name) => `MCP server ${name}`),
+              ].join(", ")}; upload them`,
+              staleSkills.length > 0
+                ? { code: "skill_upload_required" }
+                : { code: "mcp_upload_required" },
             ),
-            skills: stale,
+            skills: staleSkills,
+            mcp: staleMcp,
           },
           409,
         )
@@ -869,6 +932,7 @@ async function handleManifestSync(
       ctx,
       originalManifest,
       skills,
+      new Map(namedMcp.map(({ name }) => [name, heldMcp.get(name)!])),
       claimed,
     );
     await validateManifest(ctx, scope, originalManifest);
@@ -1012,6 +1076,8 @@ async function handleManifestSync(
         ...result,
         ids: { ...result.ids, ...externalIds, crons: cronIds },
       }),
+      // Only the read before a sync answers this.
+      heldMcpBundles: undefined,
       warnings: { ...result.warnings, reservedResources: reservedResources },
       deployment: deployment,
       revision: scope.revision,
@@ -1051,6 +1117,19 @@ function manifestMatchesRoute(
   const candidate = manifest as { project?: unknown; stage?: unknown };
 
   return candidate.project === route.project && candidate.stage === route.stage;
+}
+
+// An MCP server sent with its bundle's sha256 and nothing that says where it runs.
+function namesMcpBundle(resource: CliManifest["resources"][number]): boolean {
+  const config = asOptionalRecord(resource.config);
+
+  return (
+    resource.kind === "mcp" &&
+    typeof config?.sha256 === "string" &&
+    [config.url, config.bundle, config.bundleStorageId, config.sandbox].every(
+      (value) => value === undefined,
+    )
+  );
 }
 
 function optionalStringField(value: unknown): string | undefined {
@@ -1440,6 +1519,7 @@ async function prepareExternalResources(
   ctx: ActionCtx,
   manifest: CliManifest,
   skills: PreparedExternal["skills"],
+  heldMcp: ReadonlyMap<string, StoredMcpBundle>,
   claimed: Array<Id<"_storage">>,
 ): Promise<PreparedExternal> {
   for (const skill of skills) {
@@ -1487,6 +1567,7 @@ async function prepareExternalResources(
   for (const resource of manifest.resources.filter(
     (entry) => entry.kind === "mcp",
   )) {
+    const held = heldMcp.get(resource.name);
     // env() refs (an oauth secret) register as `${NAME}`, never the value.
     const config = rewriteEnvRefs(
       asRecord(resource.config, `mcp:${resource.name}`),
@@ -1500,10 +1581,11 @@ async function prepareExternalResources(
           : {}),
         ...config,
       },
-      { requireConnection: true },
+      { requireConnection: held === undefined },
     );
+    if (held) input.transport = "hosted";
     assertMcpRow({ ...input, transport: input.transport ?? "http" });
-    mcp.push({ name: resource.name, input: input });
+    mcp.push({ name: resource.name, input: input, held: held });
   }
 
   return { skills: skills, hooks: hooks, mcp: mcp };
@@ -1527,14 +1609,10 @@ async function syncMcpResources(
     existingServers.map((server) => [server.name, server]),
   );
 
-  for (const { name, input } of desired) {
+  for (const { name, input, held } of desired) {
     const current = existing.get(name);
-    const storedBundle = await storeMcpBundle(
-      ctx,
-      accountId,
-      input,
-      current ?? null,
-    );
+    const storedBundle =
+      held ?? (await storeMcpBundle(ctx, accountId, input, current ?? null));
     const patch = {
       name: input.name!,
       ...(input.transport !== undefined ? { transport: input.transport } : {}),
