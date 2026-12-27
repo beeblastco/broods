@@ -13,6 +13,8 @@ const SUFFIX_HEX_LENGTH = 20;
 // s more.
 const WRITER_GRACE_MS = 15_000;
 const DESTROY_RETRY_MS = 500;
+const STILL_FAST =
+  "The workspace's disk could not be made safe, so a save would count before it is in the bucket. Retry in a few seconds";
 const WAIT_SECONDS = {
   // Over the file server's own 45 s wait for a mount to share its lease, with time to send 64 MiB.
   answer: 90,
@@ -362,7 +364,8 @@ export interface FileSystemDiskSettings {
    */
   saves?: {
     asked: WorkspaceSaves | undefined;
-    apply: (disk: string) => Promise<unknown>;
+    /** `isWaited`: answers once the disk does as the workspace says, and fails when it cannot. */
+    apply: (disk: string, isWaited: boolean) => Promise<unknown>;
   };
 }
 
@@ -657,9 +660,12 @@ export class FileSystemDisk {
       tokens_from: tokensFrom,
     } = await this.#hidden(made, legacy ? "import" : undefined);
     if (from) assertOpen(from);
+    // Waited for where the disk is still fast, or a save would count early. Else it is only slower.
+    const isEarly = ack === "local";
     if (saves && ack && ack !== ackOf(saves.asked))
-      await saves.apply(this.id).catch((error: unknown): void => {
+      await saves.apply(this.id, isEarly).catch((error: unknown): void => {
         console.warn(`the saves setting of ${this.id} is not set yet`, error);
+        if (isEarly) throw new ClientError(STILL_FAST, "service_unavailable");
       });
 
     return tokensFrom ?? 0;

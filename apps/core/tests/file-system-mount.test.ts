@@ -463,6 +463,38 @@ test("a revoke the file server does not answer is handed to Convex, which tries 
   }
 });
 
+test("a mount of a safe workspace waits until its disk no longer answers saves early", async () => {
+  const owner = { accountId: "acct_1", workspaceId: "ws_1" };
+  const disk = "/v1/disks/fs-early?mode=511";
+  const mount = async (): Promise<string | undefined> => {
+    await fileSystemMountTarget({ provider: "s3", owner: owner }, "fs-early");
+
+    return acks.get(disk);
+  };
+  process.env.CONVEX_URL = "https://convex.test";
+  process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
+  resetConvexClientForTests();
+  acks.set(disk, "local");
+  let isDown = false;
+  answerConvex(async (path): Promise<void> => {
+    if (path !== "aws/workspaceFiles:applySaves") return;
+    await Bun.sleep(20);
+    if (isDown) throw new Error("convex is down");
+    acks.set(disk, "store");
+  });
+  try {
+    expect(await mount()).toBe("store");
+
+    acks.set(disk, "local");
+    isDown = true;
+    await expect(mount()).rejects.toThrow("could not be made safe");
+  } finally {
+    delete process.env.CONVEX_URL;
+    delete process.env.CONVEX_DEPLOY_KEY;
+    resetConvexClientForTests();
+  }
+});
+
 test("a run sets no disk's saves itself: it asks the config plane, and only about a disk that does otherwise", async () => {
   const owner = { accountId: "acct_1", workspaceId: "ws_1" };
   const fast = { provider: "s3" as const, saves: "fast" as const };
@@ -629,13 +661,13 @@ describe("plain disk keys the file server lost", () => {
 });
 
 /** Answers Convex calls with null and hands them to `take`; the rest goes to the file server. */
-function answerConvex(take: (path: string, args: unknown) => void): void {
+function answerConvex(take: (path: string, args: unknown) => unknown): void {
   const answer = globalThis.fetch;
   globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
     if (!String(url).startsWith("https://convex.test"))
       return await answer(String(url), init);
     const { path, args } = JSON.parse(init?.body as string);
-    take(path, args[0]);
+    await take(path, args[0]);
 
     return Response.json({ status: "success", value: null });
   }) as typeof fetch;

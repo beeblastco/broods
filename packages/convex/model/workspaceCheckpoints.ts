@@ -152,7 +152,9 @@ export async function forkWorkspace(
     const branch = await workspaceNamespace(ref.accountId, forkId);
     await disk.branch(name, branch);
     // A branch starts with the settings of a disk nobody asked anything of.
-    const made = await fileSystemDisk(branch, undefined, ref.settings);
+    const made = await fileSystemDisk(branch, undefined, {
+      limits: ref.settings?.limits,
+    });
     await made.create();
     await made.setSaves(ref.storage?.saves);
 

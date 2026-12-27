@@ -7,7 +7,7 @@ import type { WorkspaceStorageConfig } from "./workspaceRules";
 
 /** What a managed disk made for this workspace gets; its plan is read only when one is made. */
 export function diskSettings(
-  ctx: Pick<ActionCtx, "runQuery" | "scheduler">,
+  ctx: Pick<ActionCtx, "runAction" | "runQuery" | "scheduler">,
   ref: { accountId: string; workspaceId: string },
   storage: Pick<WorkspaceStorageConfig, "saves"> | undefined,
 ): FileSystemDiskSettings {
@@ -20,12 +20,18 @@ export function diskSettings(
       ),
     saves: {
       asked: storage?.saves,
-      apply: (disk) =>
-        ctx.scheduler.runAfter(0, internal.aws.workspaceFiles.applySaves, {
+      apply: (disk, isWaited): Promise<unknown> => {
+        const { applySaves } = internal.aws.workspaceFiles;
+        const args = {
           accountId: ref.accountId as Id<"accounts">,
           workspaceId: ref.workspaceId as Id<"workspaceConfigs">,
           disk: disk,
-        }),
+        };
+
+        return isWaited
+          ? ctx.runAction(applySaves, args)
+          : ctx.scheduler.runAfter(0, applySaves, args);
+      },
     },
   };
 }

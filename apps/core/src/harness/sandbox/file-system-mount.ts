@@ -411,15 +411,21 @@ export function refreshPlainDisks(): void {
   }
 }
 
-// Nobody waits for it: a new disk is safe until it lands, so only slower.
+// Not waited for, a disk that should be fast is only slower until it lands.
 function applySaves(
   owner: NonNullable<WorkspaceStorageConfig["owner"]>,
 ): NonNullable<FileSystemDiskSettings["saves"]>["apply"] {
-  return async (disk): Promise<void> => {
-    void adminAction(internal.aws.workspaceFiles.applySaves, {
+  return async (disk, isWaited): Promise<void> => {
+    const applied = adminAction(internal.aws.workspaceFiles.applySaves, {
       ...owner,
       disk: disk,
-    }).catch((error: unknown): void => {
+    });
+    if (isWaited) {
+      await applied;
+
+      return;
+    }
+    void applied.catch((error: unknown): void => {
       logWarn("The saves setting of a disk is not set yet", {
         ...owner,
         disk: disk,

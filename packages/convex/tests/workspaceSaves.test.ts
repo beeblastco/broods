@@ -156,11 +156,8 @@ test("a disk that never heard of a change to safe saves is safe from its next us
       diskSettings(ctx, ref, undefined),
     );
     await disk.create();
+    expect(fileSystem.settings.get(seeded.disk)?.ack).toBe("store");
   });
-  await vi.advanceTimersByTimeAsync(1);
-  await t.finishInProgressScheduledFunctions();
-
-  expect(fileSystem.settings.get(seeded.disk)?.ack).toBe("store");
 });
 
 test("a fork saves as its workspace does", async () => {
