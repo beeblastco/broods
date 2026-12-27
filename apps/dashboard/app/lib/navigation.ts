@@ -41,6 +41,7 @@ export const DASHBOARD_TABS = [
 
 export const SANDBOX_TABS = [
   { id: "instances", label: "Instances" },
+  { id: "logs", label: "Logs" },
   { id: "snapshots", label: "Snapshots" },
   { id: "security", label: "Security" },
   { id: "networking", label: "Networking" },
@@ -97,7 +98,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
   {
     icon: Box,
-    keywords: ["sandbox", "machines", "snapshots", "instances", "terminal"],
+    keywords: [
+      "sandbox",
+      "machines",
+      "snapshots",
+      "instances",
+      "terminal",
+      "logs",
+    ],
     label: "Sandbox",
     segment: "/sandbox",
     tabs: SANDBOX_TABS,

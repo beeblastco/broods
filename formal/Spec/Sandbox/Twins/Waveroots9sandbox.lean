@@ -96,7 +96,8 @@ private def sandboxSection (context agentConfig sandboxContext : Json) (hasBackg
       [("background", obj
         ([("eventId", get session "eventId"), ("conversationKey", conversationKey)]
           ++ optional "delivery" (get session "delivery")
-          ++ [("startedBy", fn "startedBy")]
+          ++ [("startedBy", fn "startedBy"), ("isSensitive", fn "isSensitive"),
+              ("isRunOver", fn "isRunOver")]
           ++ optional "onDetachedResult" (get context "onDetachedResult")))]
     else []
   let mut tools := obj []

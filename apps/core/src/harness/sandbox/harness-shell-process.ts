@@ -168,16 +168,20 @@ export class HarnessShellProcess {
       // The wrapper goes first, so a launch reported as failed can no longer start its command.
       `[ -s ${q(`${root}.pid`)} ] || { { kill -KILL "$!" -"$!"; wait "$!"; } 2>/dev/null; rm -f ${q(root)}.*; exit 1; }`,
     ].join("\n");
-    const result = await options.executor.exec(launch, {
-      ...(options.env ? { env: options.env } : {}),
-      ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
-    });
+    // No abort signal: a launch dropped halfway leaves a command that nothing can kill.
+    const result = await options.executor.exec(
+      launch,
+      options.env ? { env: options.env } : undefined,
+    );
     if (result.exitCode !== 0) {
       throw shellProcessError("spawn command", result);
     }
 
     const process = new HarnessShellProcess(options.executor, root, options);
-    if (options.abortSignal) void process.wait().catch(() => {});
+    if (options.abortSignal) {
+      void process.wait().catch(() => {});
+      options.abortSignal.throwIfAborted();
+    }
 
     return process;
   }
@@ -240,7 +244,8 @@ export class HarnessShellProcess {
     const result = await this.#executor.exec(
       [
         `if [ -f ${q(`${this.#root}.pid`)} ]; then kill -TERM -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; sleep 0.05; kill -KILL -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; fi`,
-        `[ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
+        // Without `.running` the command already ended, and its files may be gone.
+        `[ ! -f ${q(`${this.#root}.running`)} ] || [ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
         `rm -f ${q(`${this.#root}.running`)}`,
       ].join("; "),
     );
@@ -457,6 +462,7 @@ function raceWithAbort<T>(
 ): Promise<T> {
   if (!abortSignal) return promise;
   if (abortSignal.aborted) {
+    void promise.catch(() => {});
     void Promise.resolve(onAbort()).catch(() => {});
 
     return Promise.reject(
