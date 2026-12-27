@@ -9,6 +9,7 @@ import {
   ListObjectsV2Command,
   PutObjectCommand,
   type HeadObjectCommandOutput,
+  type _Object,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { s3Client, type S3Access } from "./aws";
@@ -137,6 +138,23 @@ export async function ensureS3DirectoryMarkers(
   }
 }
 
+/** One object without its body. A list, because a role that may list only under a prefix gets 403,
+ * not 404, for a HEAD on a key that does not exist. */
+export async function findS3Object(
+  bucket: string,
+  key: string,
+  access?: S3Access,
+): Promise<S3ObjectInfo | null> {
+  const client = await s3Client(access);
+  const result = await client.send(
+    new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 }),
+  );
+  // The key itself sorts before every longer one.
+  const [item] = result.Contents ?? [];
+
+  return item?.Key === key ? objectInfo(item, key) : null;
+}
+
 export async function getS3ObjectUrl(
   bucket: string,
   key: string,
@@ -218,16 +236,7 @@ export async function listS3Prefix(
       if (!item.Key) {
         continue;
       }
-      objects.push({
-        key: item.Key,
-        ...(item.Size !== undefined ? { size: item.Size } : {}),
-        ...(item.LastModified !== undefined
-          ? { lastModified: item.LastModified.toISOString() }
-          : {}),
-        ...(item.ETag !== undefined
-          ? { etag: item.ETag.replace(/^"|"$/g, "") }
-          : {}),
-      });
+      objects.push(objectInfo(item, item.Key));
     }
 
     continuationToken = result.NextContinuationToken;
@@ -261,7 +270,7 @@ export async function s3ObjectExists(
   key: string,
   access?: S3Access,
 ): Promise<boolean> {
-  return (await s3ObjectSize(bucket, key, access)) !== null;
+  return (await findS3Object(bucket, key, access)) !== null;
 }
 
 export async function s3ObjectSize(
@@ -269,9 +278,9 @@ export async function s3ObjectSize(
   key: string,
   access?: S3Access,
 ): Promise<number | null> {
-  const head = await headS3Object(bucket, key, access);
+  const object = await findS3Object(bucket, key, access);
 
-  return head ? (head.ContentLength ?? 0) : null;
+  return object ? (object.size ?? 0) : null;
 }
 
 export async function writeS3Object(
@@ -304,6 +313,19 @@ export async function writeS3Object(
   );
 
   return size;
+}
+
+function objectInfo(item: _Object, key: string): S3ObjectInfo {
+  return {
+    key: key,
+    ...(item.Size !== undefined ? { size: item.Size } : {}),
+    ...(item.LastModified !== undefined
+      ? { lastModified: item.LastModified.toISOString() }
+      : {}),
+    ...(item.ETag !== undefined
+      ? { etag: item.ETag.replace(/^"|"$/g, "") }
+      : {}),
+  };
 }
 
 function posixMetadata(

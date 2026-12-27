@@ -1,5 +1,10 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { copyS3Object, ensureS3DirectoryMarkers } from "../model/s3";
+import {
+  copyS3Object,
+  ensureS3DirectoryMarkers,
+  readS3Bytes,
+  type S3ObjectInfo,
+} from "../model/s3";
 import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 
@@ -7,6 +12,17 @@ const objects = vi.hoisted(() => new Map<string, string>());
 let writesLeft = Infinity;
 // How S3 ends the ETag of a multipart upload, as every file a sandbox writes is; a copy has none.
 const MULTIPART = "-1";
+const HUGE = "huge";
+
+const info = vi.hoisted(() => (key: string): S3ObjectInfo => {
+  const etag = objects.get(key) ?? "";
+
+  return {
+    key: key,
+    etag: etag,
+    size: etag.startsWith("huge") ? 2 ** 40 : etag.replace("-1", "").length,
+  };
+});
 
 vi.mock("../model/s3", () => ({
   copyS3Object: vi.fn(
@@ -24,10 +40,13 @@ vi.mock("../model/s3", () => ({
     [...objects.keys()]
       .filter((key) => key.startsWith(prefix))
       .sort()
-      .map((key) => ({ key: key, etag: objects.get(key) })),
+      .map(info),
   ),
-  headS3Object: vi.fn(async (_bucket: string, key: string) =>
-    objects.has(key) ? { ETag: `"${objects.get(key)}"` } : null,
+  findS3Object: vi.fn(async (_bucket: string, key: string) =>
+    objects.has(key) ? info(key) : null,
+  ),
+  readS3Bytes: vi.fn(async (_bucket: string, key: string) =>
+    new TextEncoder().encode(objects.get(key)?.replace("-1", "")),
   ),
 }));
 
@@ -38,6 +57,7 @@ beforeEach(() => {
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
   objects.clear();
   vi.mocked(ensureS3DirectoryMarkers).mockClear();
+  vi.mocked(readS3Bytes).mockClear();
 });
 
 test.each<{
@@ -100,6 +120,18 @@ test.each<{
     move: ["a", "b/c/d"],
     message: "b already exists",
   },
+  {
+    name: "the only file of a folder onto its name, while the folder's marker is there",
+    files: { "a/": "", "a/b": "file" },
+    move: ["a/b", "a"],
+    message: "a already exists",
+  },
+  {
+    name: "a file onto another of the same length",
+    files: { x: "one", y: "two" },
+    move: ["x", "y"],
+    message: "y already exists",
+  },
 ])("moving $name is refused and changes nothing", async (row) => {
   fill(row.files);
 
@@ -112,22 +144,23 @@ test.each<{
   expect(files()).toEqual(row.files);
 });
 
-test("files with no ETag are never taken for equal", async () => {
-  fill({ "a/x.txt": "", "b/x.txt": "" });
+test("a file too large to read twice is refused when its ETag differs", async () => {
+  fill({ x: `${HUGE}${MULTIPART}`, y: HUGE });
 
-  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
-    "b/x.txt already exists",
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "y already exists",
   );
+
+  expect(readS3Bytes).not.toHaveBeenCalled();
 });
 
 test.each([
-  { name: "to a new name", from: "a", to: "b", etag: "", step: 1 },
-  { name: "up onto its parent", from: "c/a", to: "c", etag: "", step: 1 },
-  // Every second write: a file copied but not yet deleted has another ETag, so it is refused.
-  { name: "of sandbox files", from: "a", to: "b", etag: MULTIPART, step: 2 },
+  { name: "to a new name", from: "a", to: "b", etag: "" },
+  { name: "up onto its parent", from: "c/a", to: "c", etag: "" },
+  { name: "of sandbox files", from: "a", to: "b", etag: MULTIPART },
 ])("a folder move $name cut off halfway can be run again", async (row) => {
   const names = ["x.txt", "y/z.txt", "z.txt"];
-  for (let cut = 0; cut < names.length * 2; cut += row.step) {
+  for (let cut = 0; cut < names.length * 2; cut += 1) {
     objects.clear();
     fill(
       Object.fromEntries(
@@ -165,12 +198,13 @@ test.each(["a/y.txt", "b/y.txt"])(
   },
 );
 
-test("a file already copied is only deleted", async () => {
+test("a file already copied is only deleted, and not read when its ETag says so", async () => {
   fill({ x: "same", y: "same" });
 
   await renameWorkspacePath(REF, "x", "y");
 
   expect(files()).toEqual({ y: "same" });
+  expect(readS3Bytes).not.toHaveBeenCalled();
 });
 
 test("a file can take the name of the folder it leaves empty", async () => {

@@ -1,6 +1,7 @@
 // Buckets, namespaces and limits match core's workdir mount, own buckets included.
 // Node runtime only: import from `"use node"` actions alone.
 
+import { isDeepStrictEqual } from "node:util";
 import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { assumeScopedS3Credentials, type S3Access } from "./aws";
@@ -9,13 +10,14 @@ import {
   deleteS3Object,
   deleteS3Prefix,
   ensureS3DirectoryMarkers,
+  findS3Object,
   getS3ObjectUrl,
-  headS3Object,
   listS3Prefix,
   readS3Bytes,
   s3ObjectExists,
   s3ObjectSize,
   writeS3Object,
+  type S3ObjectInfo,
 } from "./s3";
 import {
   MAX_WORKSPACE_FILE_BYTES,
@@ -26,6 +28,9 @@ import {
   type WorkspaceStorageConfig,
 } from "./workspaceRules";
 import { ClientError } from "./clientError";
+
+// Two files are held in memory to compare them; larger ones only compare by ETag.
+const MAX_COMPARED_BYTES = 16 * 1024 * 1024;
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -47,6 +52,11 @@ interface WorkspaceFsTarget {
   bucket: string;
   prefix: string;
   access?: S3Access;
+}
+
+interface Move {
+  from: S3ObjectInfo;
+  to: string;
 }
 
 export async function deleteWorkspacePath(
@@ -165,27 +175,26 @@ export async function renameWorkspacePath(
   const sourceKey = `${target.prefix}${path}`;
   const destinationKey = `${target.prefix}${newPath}`;
   const [sources, taken, filesAbove] = await Promise.all([
-    etagsAt(target, sourceKey),
-    etagsAt(target, destinationKey),
+    objectsAt(target, sourceKey),
+    objectsAt(target, destinationKey),
     Promise.all(
       foldersOf(destinationKey, target.prefix).map(async (key) =>
-        (await headS3Object(target.bucket, key, target.access)) ? key : null,
+        (await findS3Object(target.bucket, key, target.access)) ? key : null,
       ),
     ),
   ]);
   if (sources.size === 0)
     throw new ClientError("Workspace path not found", "not_found");
-  const moves = [...sources].map(([key, etag]) => ({
-    from: key,
-    to: `${destinationKey}${key.slice(sourceKey.length)}`,
-    etag: etag,
+  const moves = [...sources.values()].map((from) => ({
+    from: from,
+    to: `${destinationKey}${from.key.slice(sourceKey.length)}`,
   }));
   // Run again after a cut, such a move could not tell a moved file from one still to move.
   const returning = moves.find(({ to }) =>
     `${to}/`.startsWith(`${sourceKey}/`),
   );
   if (returning) {
-    const [name] = returning.from.slice(sourceKey.length + 1).split("/");
+    const [name] = returning.from.key.slice(sourceKey.length + 1).split("/");
     throw new ClientError(
       `${path}/${name} would land inside ${path} again. Rename ${path}/${name} first`,
       "conflict",
@@ -193,7 +202,7 @@ export async function renameWorkspacePath(
   }
   const blocker =
     filesAbove.find((key) => key !== null) ??
-    findBlocker(moves, taken, destinationKey);
+    (await findBlocker(target, moves, taken, destinationKey));
   if (blocker !== undefined)
     throw new ClientError(
       `${blocker.slice(target.prefix.length)} already exists, so this move changed nothing`,
@@ -202,15 +211,16 @@ export async function renameWorkspacePath(
 
   // Each source goes right after its own copy, so running a cut off move again finishes it.
   const markedFolders = new Set(taken.keys());
-  for (const { from, to, etag } of moves) {
-    if (!taken.has(to)) {
+  for (const { from, to } of moves) {
+    const copy = taken.get(to);
+    if (!copy) {
       const folder = to.slice(0, to.lastIndexOf("/", to.length - 2) + 1);
       if (!markedFolders.has(folder))
         await ensureS3DirectoryMarkers(target.bucket, to, target.access);
       markedFolders.add(folder);
       await copyS3Object(
         target.bucket,
-        from,
+        from.key,
         target.bucket,
         to,
         {},
@@ -218,17 +228,20 @@ export async function renameWorkspacePath(
       );
     } else if (!to.endsWith("/")) {
       const now = await Promise.all(
-        [from, to].map((key) =>
-          headS3Object(target.bucket, key, target.access),
+        [from, copy].map(async (file) =>
+          isDeepStrictEqual(
+            await findS3Object(target.bucket, file.key, target.access),
+            file,
+          ),
         ),
       );
-      if (now.some((file) => bareEtag(file?.ETag) !== etag))
+      if (now.includes(false))
         throw new ClientError(
-          `${from.slice(target.prefix.length)} or its copy changed during the move. Run it again`,
+          `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
           "conflict",
         );
     }
-    await deleteS3Object(target.bucket, from, target.access);
+    await deleteS3Object(target.bucket, from.key, target.access);
   }
 
   return moves.length;
@@ -312,45 +325,27 @@ export async function workspaceFileDownloadUrl(
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
 }
 
-// As `listS3Prefix` gives them: S3 sends ETags in quotes.
-function bareEtag(etag: string | undefined): string | undefined {
-  return etag?.replace(/^"|"$/g, "");
-}
-
-/** The file at `key` and everything in the folder of that name, each with its ETag. */
-async function etagsAt(
-  target: WorkspaceFsTarget,
-  key: string,
-): Promise<Map<string, string | undefined>> {
-  const [file, below] = await Promise.all([
-    headS3Object(target.bucket, key, target.access),
-    listS3Prefix(target.bucket, `${key}/`, target.access),
-  ]);
-  const etags = new Map(below.map((object) => [object.key, object.etag]));
-  if (file) etags.set(key, bareEtag(file.ETag));
-
-  return etags;
-}
-
 /** The first taken path a move would overwrite, or need as a folder where a file is, or reverse. */
-function findBlocker(
-  moves: { from: string; to: string; etag: string | undefined }[],
-  taken: Map<string, string | undefined>,
+async function findBlocker(
+  target: WorkspaceFsTarget,
+  moves: Move[],
+  taken: Map<string, S3ObjectInfo>,
   root: string,
-): string | undefined {
-  const leaving = new Set(moves.map(({ from }) => from));
+): Promise<string | undefined> {
+  const leaving = new Set(moves.map(({ from }) => from.key));
   const takenFolders = new Set(
     [...taken.keys()]
       .filter((key) => !leaving.has(key))
       .flatMap((key) => foldersOf(key, root)),
   );
-  for (const { to, etag } of moves) {
+  for (const { from, to } of moves) {
     const file = foldersOf(to, root).find((folder) => taken.has(folder));
     if (file !== undefined) return file;
     if (to.endsWith("/")) continue;
     if (takenFolders.has(to)) return to;
     // Equal content is what a cut off try of this move left behind.
-    if (taken.has(to) && (!etag || taken.get(to) !== etag)) return to;
+    const there = taken.get(to);
+    if (there && !(await isSameContent(target, from, there))) return to;
   }
 
   return undefined;
@@ -367,6 +362,37 @@ function foldersOf(key: string, root: string): string[] {
     folders.push(key.slice(0, at));
 
   return folders;
+}
+
+async function isSameContent(
+  target: WorkspaceFsTarget,
+  a: S3ObjectInfo,
+  b: S3ObjectInfo,
+): Promise<boolean> {
+  if (a.size === undefined || a.size !== b.size) return false;
+  if (a.etag && a.etag === b.etag) return true;
+  // The ETag alone cannot tell: a file uploaded in parts gets another one when copied.
+  if (a.size > MAX_COMPARED_BYTES) return false;
+  const [left, right] = await Promise.all(
+    [a, b].map(({ key }) => readS3Bytes(target.bucket, key, target.access)),
+  );
+
+  return Buffer.compare(left!, right!) === 0;
+}
+
+/** The file at `key` and everything in the folder of that name. */
+async function objectsAt(
+  target: WorkspaceFsTarget,
+  key: string,
+): Promise<Map<string, S3ObjectInfo>> {
+  const [file, below] = await Promise.all([
+    findS3Object(target.bucket, key, target.access),
+    listS3Prefix(target.bucket, `${key}/`, target.access),
+  ]);
+
+  return new Map(
+    [...below, ...(file ? [file] : [])].map((object) => [object.key, object]),
+  );
 }
 
 // Mirrors core's resolveS3ReadTarget, without the per-conversation isolation suffix.
