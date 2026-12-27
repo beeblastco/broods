@@ -221,21 +221,22 @@ test("a streamed chat answer stays under its byte ceiling", async (): Promise<vo
   }
 });
 
-test("a reconnect resumes from the last cursor instead of replaying", async (): Promise<void> => {
+test("a reconnect and a reopened list resume from the last cursor instead of replaying", async (): Promise<void> => {
   const first = await wireClient(OBSERVABILITY_PATH);
-  let cursor = "";
+  const cursors: string[] = [];
   try {
     first.send({ type: "subscribe", stream: "traces", backfill: TRACE_COUNT });
     for (;;) {
       const message = JSON.parse(
         (await first.next()).text,
       ) as ObservabilityServerMessage;
-      if (message.type === "span") cursor = message.seq ?? cursor;
+      if (message.type === "span") cursors.push(message.seq ?? "");
       if (message.type === "backfill" && !message.more) break;
     }
   } finally {
     first.close();
   }
+  const cursor = cursors.at(-1);
   expect(cursor).toHaveLength(22);
 
   const second = await wireClient(OBSERVABILITY_PATH);
@@ -255,6 +256,22 @@ test("a reconnect resumes from the last cursor instead of replaying", async (): 
     );
   } finally {
     second.close();
+  }
+
+  // A reopened list reads its history again, and only the three rows after its cursor.
+  const reopened = await wireClient(OBSERVABILITY_PATH);
+  try {
+    reopened.send({
+      type: "subscribe",
+      stream: "traces",
+      backfill: TRACE_COUNT,
+      afterSeq: cursors.at(-4),
+    });
+    const rows = await readBackfill(reopened);
+
+    expect(rows.length).toBe(traces.flat().length + 3);
+  } finally {
+    reopened.close();
   }
 });
 

@@ -63,7 +63,6 @@ import { subagentModel } from "./subagent-model.ts";
 import { subagentResume } from "./subagent-resume.ts";
 import { subagentStop } from "./subagent-stop.ts";
 import { traceFetch } from "./trace-fetch.ts";
-import { traceResume } from "./trace-resume.ts";
 import { traceReveal } from "./trace-reveal.ts";
 import { trailingSlash } from "./trailing-slash.ts";
 import { userToken } from "./user-token.ts";
@@ -82,7 +81,6 @@ export const verifyCases: readonly VerifyCase[] = [
   websocketAttachAbort,
   websocketRuntimeKey,
   traceFetch,
-  traceResume,
   directRunStage,
   userToken,
   queuedFollowup,

@@ -322,6 +322,23 @@ test("rows held back come back held back, and only while they are not listed", (
   expectEveryRow();
 });
 
+test("rows held back do not come back once their run left the range", () => {
+  startStage(2);
+  publish(1, 50 * MINUTE);
+  const { at, row } = published[2];
+  published.push({ at: at, row: { ...row, spanId: "step", startTimeMs: at } });
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  expect(newCount).toBe(3);
+  unmount();
+
+  advance(20 * MINUTE);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "4");
+  expect(newCount).toBe(2);
+});
+
 function advance(ms: number): void {
   act(() => {
     jest.advanceTimersByTime(ms);

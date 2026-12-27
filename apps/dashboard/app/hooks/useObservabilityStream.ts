@@ -175,9 +175,12 @@ export function useObservabilityStream(
   const streamScopeKey = `${stream}|${projectId}|${stageSlug ?? ""}|${allSandboxes ? "*" : (sandboxId ?? "")}|${minLevel ?? ""}|${agentId ?? ""}`;
   const connKey = `${streamScopeKey}|${rangeMs ?? ""}|${timeWindow?.from ?? ""}|${timeWindow?.to ?? ""}`;
 
+  // A picked window stands still; a preset range moves on while the list is closed.
+  const rollingMs = timeWindow ? undefined : rangeMs;
+
   const [entries, setEntries] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >(() => cachedStream(connKey).entries);
+  >(() => cachedStream(connKey, rollingMs).entries);
   const [status, setStatus] = useState<ObservabilityStreamStatus>("idle");
   const [history, setHistory] = useState<ObservabilityHistoryStatus>("none");
   const [error, setError] = useState<string | null>(null);
@@ -185,10 +188,10 @@ export function useObservabilityStream(
   const [nextTo, setNextTo] = useState<number | undefined>();
   const [pending, setPending] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >(() => cachedStream(connKey).pending);
+  >(() => cachedStream(connKey, rollingMs).pending);
   // Set with the rows it covers, so one commit caches both.
   const [heldCursor, setHeldCursor] = useState<ResumeCursor | null>(
-    () => cachedStream(connKey).cursor,
+    () => cachedStream(connKey, rollingMs).cursor,
   );
   const entriesRef = useRef(entries);
   const pendingRef = useRef<(ObservabilityLogEntry | ObservabilitySpanRow)[]>(
@@ -209,7 +212,7 @@ export function useObservabilityStream(
     scope: streamScopeKey,
   });
   if (connKey !== previousConnection.key) {
-    const cached = cachedStream(connKey);
+    const cached = cachedStream(connKey, rollingMs);
     setPreviousConnection({ key: connKey, scope: streamScopeKey });
     setEntries(
       previousConnection.scope === streamScopeKey
@@ -228,7 +231,7 @@ export function useObservabilityStream(
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- commit timer, cut before paint
   useLayoutEffect(() => {
     scopeRef.current = connKey;
-    const cached = cachedStream(connKey);
+    const cached = cachedStream(connKey, rollingMs);
     entriesRef.current = cached.entries;
     pendingRef.current = cached.pending;
     cursorRef.current = cached.cursor && { ...cached.cursor };
@@ -238,7 +241,7 @@ export function useObservabilityStream(
       commitTimerRef.current = null;
       liveRef.current = [];
     };
-  }, [connKey]);
+  }, [connKey, rollingMs]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- module-level STREAM_CACHE
   useEffect(() => {
@@ -758,12 +761,23 @@ export function resumeSeqFor(
 }
 
 // Rows a view held back stay held back, unless some were dropped: then the full load brings them.
-function cachedStream(key: string): CachedStream {
+// A run is listed by its start, so one that started before the range goes with all its rows.
+function cachedStream(key: string, rollingMs = Infinity): CachedStream {
   const cached = STREAM_CACHE.get(key);
+  const pending = cached?.cursor?.whole ? cached.pending : [];
+  const from = Date.now() - rollingMs;
+  const outside = new Set(
+    pending
+      .filter((entry) => entryTime(entry) < from)
+      .map((entry) => ("spanId" in entry ? entry.traceId : entryKey(entry))),
+  );
 
   return {
     entries: cached?.entries ?? [],
-    pending: cached?.cursor?.whole ? cached.pending : [],
+    pending: pending.filter(
+      (entry) =>
+        !outside.has("spanId" in entry ? entry.traceId : entryKey(entry)),
+    ),
     cursor: cached?.cursor ?? null,
   };
 }
