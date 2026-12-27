@@ -1639,6 +1639,24 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     ).toBe(true);
   });
 
+  it("starts a harness machine that shares the agent's sandbox, and starts it again once it ended", async (): Promise<void> => {
+    const { sharedHarnessKey } = await import("./helpers/reservation-keys.ts");
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+    const reservation = { reservationKey: sharedHarnessKey("sandbox") };
+
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+    reconnectState = "deleted";
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+  });
+
   it("reports whether a Harness reservation won the existing atomic create claim", async () => {
     const executor = await newExecutor({
       provider: "sandbox",

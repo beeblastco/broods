@@ -30,7 +30,10 @@ import {
   MICROVM_SHELL_AUTH_HEADER,
   microvmShellConnection,
 } from "../harness/sandbox/microvm-executor.ts";
-import { keyNamespace } from "../harness/sandbox/utils.ts";
+import {
+  assertNamesWorkspace,
+  keyNamespace,
+} from "../harness/sandbox/utils.ts";
 import { workdirTerminalTarget } from "../harness/sandbox/workdir-executor.ts";
 import {
   queueMirrorRemove,
@@ -471,6 +474,9 @@ async function execSandbox(
     limits.maxOutputLimitBytes,
   );
   const result = await auditedSandboxCall(context, async () => {
+    // A config that is no longer persistent runs every command in a new sandbox.
+    if (context.config.persistent !== true)
+      assertNamesWorkspace(context.ref, context.reservationKey);
     await assertFileServerAnswers(context);
 
     return await context.executor.run({

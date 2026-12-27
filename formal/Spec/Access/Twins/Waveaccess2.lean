@@ -1148,6 +1148,8 @@ private def execSandbox (call : Json) : Prog Json := do
   let result ← callThrough context "context.executor.run"
     (obj [("code", .str code), ("reservationKey", key), ("timeoutSeconds", timeoutSeconds), ("outputLimitBytes", outputLimit)])
     (first := do
+      if field config "persistent" != .bool true then
+        if let .threw _ _ ← Prog.attempt "assertNamesWorkspace" [field context "ref", key] then return false
       match ← Prog.attempt "assertFileServerAnswers" [context] with
       | .ok _ => return true
       | _ => return false)

@@ -288,6 +288,11 @@ export function keyNamespace(key: string): string {
   return key.replace(/^(fs-.+)@[^/@]+$/, "$1");
 }
 
+/** False for a harness machine's key, which goes on with `:` after its first hash. */
+export function isWorkspaceKey(key: string): boolean {
+  return /^fs-[^:/@]+(?:\/.+)?@[^/@]+$/.test(key);
+}
+
 /**
  * Called before a sandbox is made for `key`: refuses a workspace's key from a call that does not
  * name the workspace, as nothing would be mounted and its writes would answer ok and be lost.
@@ -297,7 +302,7 @@ export function assertNamesWorkspace(
   key: string,
   refusal = "The sandbox ended. It starts again, with its workspace, at the agent's next use",
 ): void {
-  if (!request.namespace && keyNamespace(key) !== key)
+  if (!request.namespace && isWorkspaceKey(key))
     throw new ClientError(refusal, "conflict");
 }
 

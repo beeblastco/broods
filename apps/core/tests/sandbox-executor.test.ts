@@ -5700,6 +5700,74 @@ describe("a workspace's sandbox that ended, used by its key alone", () => {
       expect(created()).toBe(0);
     },
   );
+
+  it.each(cases.filter(({ provider }) => provider !== "lambda"))(
+    "$provider starts a shared machine of no workspace, and starts it again once it ended",
+    async ({ provider, end, created, options }) => {
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const { sharedHarnessKey } =
+        await import("./helpers/reservation-keys.ts");
+      const sandbox = createSandboxExecutor({
+        provider: provider,
+        persistent: true,
+        options: options,
+      });
+      const request = {
+        code: "echo hi",
+        reservationKey: sharedHarnessKey("lambda"),
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      };
+
+      await sandbox.run(request);
+      end();
+      await sandbox.run(request);
+      expect(created()).toBe(2);
+    },
+  );
+
+  it("lambda starts a harness machine, and starts it again once it ended", async () => {
+    const { sharedHarnessKey } = await import("./helpers/reservation-keys.ts");
+    const { MicrovmSandboxExecutor } =
+      await import("../src/harness/sandbox/microvm-executor.ts");
+    const executor = new MicrovmSandboxExecutor({
+      provider: "lambda",
+      persistent: true,
+    });
+    const reservation = { reservationKey: sharedHarnessKey("lambda") };
+
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+    microvmGetResponses = [{ state: "TERMINATED" }];
+    expect(await executor.acquireHarnessReservation(reservation)).toMatchObject(
+      { isFirstCreate: true },
+    );
+  });
+
+  it("refuses the key of every workspace folder, and only those", async () => {
+    const { sharedHarnessKey, workspaceKeys } =
+      await import("./helpers/reservation-keys.ts");
+    const { assertNamesWorkspace } =
+      await import("../src/harness/sandbox/utils.ts");
+    const { agentSandboxReservationKey } =
+      await import("../src/shared/workspaces.ts");
+
+    for (const key of workspaceKeys()) {
+      expect(() => assertNamesWorkspace({ reservationKey: key }, key)).toThrow(
+        "agent's next use",
+      );
+    }
+    for (const key of [
+      agentSandboxReservationKey("acct_1", "agent_1", "sb_1"),
+      sharedHarnessKey("lambda"),
+      sharedHarnessKey("sandbox"),
+    ]) {
+      assertNamesWorkspace({ reservationKey: key }, key);
+    }
+  });
 });
 
 // The scripts run for real, on keys made as production makes them: both kinds look alike.

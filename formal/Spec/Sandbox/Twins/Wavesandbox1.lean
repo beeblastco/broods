@@ -1722,10 +1722,11 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
        [namespace_, get (get (Twin.callArg c 1) "controlPlane") "sandboxConfigId"]),
    plain (sandbox "utils" "configScopedKey") (fun a =>
      if truthy (Twin.arg a 1) then toJson s!"{text (Twin.arg a 0)}@{text (Twin.arg a 1)}" else Twin.arg a 0),
+   plain (sandbox "utils" "isWorkspaceKey") (fun a => toJson (Wavesandbox4a.isWorkspaceKey (text (Twin.arg a 0)))),
    Twin.traced (sandbox "utils" "assertNamesWorkspace") (fun c => do
      let key := Twin.callArg c 1
      if truthy (get (Twin.callArg c 0) "namespace") then return Twin.undefinedJson
-     if (← Prog.effect "keyNamespace" [key]) == key then return Twin.undefinedJson
+     if !truthy (← Prog.effect "isWorkspaceKey" [key]) then return Twin.undefinedJson
      let refusal := if (Twin.callArg c 2) == Twin.undefinedJson
        then toJson "The sandbox ended. It starts again, with its workspace, at the agent's next use"
        else Twin.callArg c 2

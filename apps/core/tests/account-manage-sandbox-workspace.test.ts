@@ -696,6 +696,9 @@ describe("account-manage sandbox endpoints", () => {
         });
         expect(response.status).toBe(409);
       }
+      // The config stopped being persistent, so a command gets a sandbox of its own.
+      const ephemeral = await exec(`${workspace}@sb_1`, {}, false);
+      expect(ephemeral.status).toBe(409);
       expect(
         fetchCalls.some(
           (call) => call.method === "POST" && call.path === "/v1/sandboxes",
@@ -1325,6 +1328,7 @@ function createFakeStorage() {
 async function exec(
   reservationKey: string,
   input: Record<string, unknown> = {},
+  persistent = true,
 ): Promise<Response> {
   process.env.SERVICE_AUTH_SECRET = "service-secret";
   process.env.WORKDIR_URL = "https://workdir.example.com";
@@ -1332,7 +1336,7 @@ async function exec(
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   const created = await seedSandbox({
     provider: "sandbox",
-    persistent: true,
+    persistent: persistent,
     options: { reservationKey: reservationKey },
   });
 
