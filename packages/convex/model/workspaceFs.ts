@@ -272,18 +272,16 @@ export async function renameWorkspacePath(
         target.access,
       );
     } else {
-      const now = await Promise.all(
-        [from, copy].map((file) =>
-          findS3Object(target.bucket, file.key, target.access),
-        ),
-      );
+      let changed = false;
+      for (const file of [from, copy]) {
+        const now = await findS3Object(target.bucket, file.key, target.access);
+        changed ||=
+          now?.size !== file.size ||
+          // An upload rewrites the empty markers above it, which changes nothing in them.
+          (!isFolderMarker(file) && now?.etag !== file.etag);
+      }
       if (
-        [from, copy].some(
-          (file, at) =>
-            now[at]?.size !== file.size ||
-            // An upload rewrites the empty markers above it, which changes nothing in them.
-            (!isFolderMarker(file) && now[at]?.etag !== file.etag),
-        ) ||
+        changed ||
         // The ETag says nothing about these.
         (!isFolderMarker(from) && !(await hasSameHeaders(target, from.key, to)))
       )
