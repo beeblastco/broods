@@ -639,11 +639,16 @@ private def closeExpired (call : Json) : Prog Json := do
 private def socketReady (socket : Json) : Json :=
   if isOpaque socket then Twin.field socket "readyState" else f socket "readyState"
 
-private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog Json
+/-- The limit is asked again at every look, because history can end or a turn can change meanwhile. -/
+private def hasRoom : Prog Bool := do
+  let buffered ← Prog.effect "socket.getBufferedAmount"
+  let limit ← Prog.effect "maxBufferedBytes"
+  return n buffered <= n limit
+
+private def drainPolls (socket : Json) (deadline : Float) : Nat → Prog Json
   | 0 => Prog.unsupported "more drain polls than the model allows"
   | fuel + 1 => do
-    let buffered ← Prog.effect "socket.getBufferedAmount"
-    if n buffered <= limit then return undef
+    if (← hasRoom) then return undef
     let stop ← Prog.effect "shouldStop"
     if truth stop then return undef
     let now ← Prog.effect "Date.now"
@@ -662,17 +667,14 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
           | some ("wake", _) => do
             let _ ← Prog.effect "clearTimeout" [timer]
             let _ ← Prog.effect "resolve"
-            drainPolls socket limit deadline fuel
+            drainPolls socket deadline fuel
           | _ => Prog.unsupported "drain timer did not wake"
 
 private def waitDrain (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
-  let limit := if u (Twin.callArg call 1) then 524288.0 else n (Twin.callArg call 1)
-  let maxWait := if u (Twin.callArg call 3) then 5000.0 else n (Twin.callArg call 3)
   let now ← Prog.effect "Date.now"
-  let _ ← drainPolls socket limit (n now + maxWait) 1024
-  let left ← Prog.effect "socket.getBufferedAmount"
-  return toJson (if n left <= limit then true else false)
+  let _ ← drainPolls socket (n now + n (Twin.callArg call 3)) 1024
+  return toJson (← hasRoom)
 
 private def openObsSocket (call : Json) : Prog Json := do
   let promise := Json.mkObj [("$opaque", j "Promise"), ("$fields", Json.mkObj [])]

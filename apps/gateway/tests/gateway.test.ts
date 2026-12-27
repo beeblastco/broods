@@ -3013,7 +3013,7 @@ test("two traces subscribes in a row keep only the newer one", async () => {
   }
 });
 
-test("on a busy link trace history goes out before the replay and closes after it, and a row published meanwhile follows", async () => {
+test("on a busy link trace history and the replay take turns, and a row published meanwhile does not wait for the rest", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
@@ -3040,12 +3040,12 @@ test("on a busy link trace history goes out before the replay and closes after i
     expect(sent.map((message) => message.type)).toEqual([
       "ready",
       "backfill",
-      "backfill",
-      "backfill",
       "span",
       "span",
-      "backfill",
       "span",
+      "backfill",
+      "backfill",
+      "backfill",
     ]);
     const cursors = sent
       .filter((message) => message.seq !== undefined)
@@ -3323,6 +3323,76 @@ test.each([
     }
 
     expect(seen).toEqual([...outcome]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
+test.each([
+  {
+    name: "a trace as long as three replay rows lets three go",
+    tracesFirst: 0,
+    order: "TrrrTrrrTrrrTrrrrC",
+  },
+  {
+    name: "a replay that comes after two traces gets one turn, not two",
+    tracesFirst: 2,
+    order: "TTrrrTrrrTrrrrC",
+  },
+])("on a link that is never idle, $name", async ({ tracesFirst, order }) => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const search = tempoFetch(tempoSearchHits(4));
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const url = requestUrl(input);
+    if (url.includes("/api/search")) return search(input);
+
+    return json({
+      batches: [
+        tempoBatch({
+          traceId: url.slice(url.lastIndexOf("/") + 1),
+          spanId: "root",
+          name: "x".repeat(5_000),
+        }),
+      ],
+    });
+  }) as typeof fetch;
+  const replay = Array.from(
+    { length: tracesFirst === 0 ? 13 : 10 },
+    (_, index) => ({ traceId: `r${index}`, name: "x".repeat(2_000) }),
+  );
+  const live = liveTraceStream(tracesFirst === 0 ? replay : [], replay.length);
+  const { socket, sent } = observabilitySocket();
+  const seen = (): string =>
+    sent
+      .filter((message) => message.type !== "ready")
+      .map((message) =>
+        message.type === "span" ? "r" : message.more ? "T" : "C",
+      )
+      .join("");
+  socket.getBufferedAmount = (): number =>
+    seen().length >= tracesFirst ? 1 : 0;
+  const send = socket.send.bind(socket);
+  socket.send = (value: string): number => {
+    const count = send(value);
+    if (tracesFirst > 0 && seen() === "T".repeat(tracesFirst))
+      for (const row of replay) live.publish(row);
+
+    return count;
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      live.nats,
+    );
+    await waitForCondition(() => seen().endsWith("C"), 300, seen);
+    expect(seen()).toBe(order);
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;
@@ -4833,7 +4903,7 @@ test("a replaced subscribe lets go of its replay while the socket is still full"
       messages(),
       "traces",
       { logsMinLevel: "INFO" },
-      { replaying: true, historyPending: false },
+      { replaying: true, rowRoom: () => 0 },
     );
     await settleMicrotasks();
     jest.advanceTimersByTime(20);
@@ -5268,7 +5338,7 @@ function liveTraceStream(
   failure?: "throw" | "end" | "hang",
 ): {
   nats: () => Promise<NatsConnection>;
-  publish: (traceId: string) => void;
+  publish: (row: string | Partial<ObservabilitySpanRow>) => void;
 } {
   const encoder = new TextEncoder();
   const rows = [...published];
