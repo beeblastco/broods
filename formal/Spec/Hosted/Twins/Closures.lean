@@ -201,17 +201,6 @@ def mcpExecute (call : Json) : Prog Json := do
        ("toolDefinition", Twin.moduleValue call "remote"), ("onRetry", named "onRetry")] ++
        (if sandbox then [("onCpuUsec", named "onCpuUsec")] else []))]
 
-/-- `forwardAbortSignal`'s `onAbort`: signals the child, ignoring a failure. -/
-def forwardAbort (_call : Json) : Prog Json := do
-  let _ ← Prog.attempt "child.kill" [toJson "SIGUSR2"]
-  return Twin.undefinedJson
-
-/-- `forwardAbortSignal`'s returned detach: removes the abort listener. -/
-def detachAbort (call : Json) : Prog Json := do
-  let _ ← Prog.effect "abortSignal.removeEventListener"
-    [toJson "abort", Twin.moduleValue call "onAbort"]
-  return Twin.undefinedJson
-
 /-- `flushBatch`'s abort listener: aborts the batch once every live call has been aborted. -/
 def batchAbort (call : Json) : Prog Json := do
   let live := match Twin.moduleValue call "live" with | .arr items => items.size | _ => 0
@@ -240,10 +229,22 @@ private def notifyExit (state : Json) : Prog Unit := do
   if Access.Js.truthy (field state "onExit") && !undef (field state "onExit") then
     let _ ← Prog.effect "state.onExit" []
 
+/-- Leaves out a listener call whose `state.onExit` settles the run: that changes `state` itself, and
+the recorder does not attribute the change to it. A dying child settles it when its frames already
+ended or it was stopped (LIMITS L607). -/
+private def refuseSettling (state : Json) (settles : Bool) : Prog Unit := do
+  if settles && Access.Js.truthy (field state "onExit") then
+    Prog.unsupported "state.onExit settles the run"
+
+/-- Whether a run settles as soon as its child is dead. -/
+private def endedOrStopped (state : Json) : Bool :=
+  Access.Js.truthy (field state "drained") || Access.Js.truthy (field state "stopReason")
+
 /-- `spawnChild`'s `error` listener: marks the child dead and keeps the error as its stderr. -/
 def childError (call : Json) : Prog Json := do
   enter "arg1"
   let state := Twin.moduleValue call "state"
+  refuseSettling state (endedOrStopped state)
   let error := Twin.callArg call 0
   let message := match field error "$error" with
     | .null => none
@@ -262,11 +263,22 @@ def childError (call : Json) : Prog Json := do
 def childExit (call : Json) : Prog Json := do
   enter "arg1"
   let state := Twin.moduleValue call "state"
+  refuseSettling state (endedOrStopped state)
   let exit := Json.mkObj [("code", Twin.callArg call 0), ("signal", Twin.callArg call 1)]
   Prog.setState "module.state" (merge (plain state) [("dead", toJson true), ("exit", exit)])
   if Twin.moduleValue call "warm" == state then
     Prog.setState "module.warm" Json.null
   let _ ← Prog.effect "killGroup" [Twin.moduleValue call "child"]
+  notifyExit state
+  return Twin.undefinedJson
+
+/-- `spawnChild`'s frames `end` listener: marks the frames ended, which can precede the exit. A run
+settles here when the exit came first. -/
+def childFramesEnd (call : Json) : Prog Json := do
+  enter "arg1"
+  let state := Twin.moduleValue call "state"
+  refuseSettling state (Access.Js.truthy (field state "dead"))
+  Prog.setState "module.state" (merge (plain state) [("drained", toJson true)])
   notifyExit state
   return Twin.undefinedJson
 
@@ -281,11 +293,10 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#createTaskServer/arg2~3" tasksUpdate,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#createTaskServer/arg2~4" tasksCancel,
    Twin.traced "apps/core/src/harness/mcp/mcp.tool.ts#mcpTools/execute" mcpExecute,
-   Twin.traced "apps/core/src/harness/isolate/executor.ts#forwardAbortSignal/onAbort" forwardAbort,
-   Twin.traced "apps/core/src/harness/isolate/executor.ts#forwardAbortSignal/return" detachAbort,
    Twin.traced "apps/core/src/harness/mcp/hosted.ts#flushBatch/arg1" batchAbort,
    Twin.traced "apps/lambda/handler.mjs#spawnChild/arg1" childStderr,
    Twin.traced "apps/lambda/handler.mjs#spawnChild/arg1~2" childError,
-   Twin.traced "apps/lambda/handler.mjs#spawnChild/arg1~3" childExit]
+   Twin.traced "apps/lambda/handler.mjs#spawnChild/arg1~3" childExit,
+   Twin.traced "apps/lambda/handler.mjs#spawnChild/arg1~4" childFramesEnd]
 
 end Spec.Hosted.Closures

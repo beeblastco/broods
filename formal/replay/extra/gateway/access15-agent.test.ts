@@ -64,7 +64,10 @@ const originalFetch = globalThis.fetch;
 const sockets: AgentSocket[] = [];
 
 function limits(timeoutMs: number): GatewayLimits {
-  return { runStartTimeoutMs: timeoutMs } as unknown as GatewayLimits;
+  return {
+    backpressureBytes: 1024 * 1024,
+    runStartTimeoutMs: timeoutMs,
+  } as unknown as GatewayLimits;
 }
 
 function json(status: number, body: unknown): Response {
@@ -90,6 +93,7 @@ function makeSocket(): { socket: AgentSocket; frames: Frame[] } {
       return text.length;
     },
     close: (): void => {},
+    getBufferedAmount: (): number => 0,
   } as unknown as AgentSocket;
   sockets.push(socket);
 
@@ -156,7 +160,13 @@ function connection(fake: FakeStream): NatsConnection {
     }),
     jetstream: (): unknown => ({
       consumers: {
-        get: async (): Promise<unknown> => ({ consume: fake.consume }),
+        get: async (): Promise<unknown> => ({
+          consume: async (): Promise<unknown> => ({
+            closed: (): Promise<void> => new Promise<never>(() => {}),
+            ...(await fake.consume()),
+          }),
+          delete: async (): Promise<boolean> => true,
+        }),
       },
     }),
   } as unknown as NatsConnection;

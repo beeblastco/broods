@@ -2759,8 +2759,7 @@ describe("runAgentLoop", () => {
     installHarnessEnv();
     const { runAgentLoop } = await import("../src/harness/harness.ts");
     const loadSkillPrompt = mock(async () => ({
-      path: "acct_test/support-flow",
-      loadedPaths: ["SKILL.md"],
+      prompt: '<loaded-skill path="acct_test/support-flow">',
       bytes: 120,
     }));
 
@@ -2821,9 +2820,7 @@ describe("runAgentLoop", () => {
         path: "acct_test/support-flow",
         resources: [],
       }),
-    ).resolves.toBe(
-      "Loaded skill acct_test/support-flow: SKILL.md. No sandbox staging path is available for bundled helper files in this turn.",
-    );
+    ).resolves.toBe('<loaded-skill path="acct_test/support-flow">');
     expect(loadSkillPrompt).toHaveBeenCalledWith(
       ["acct_test/support-flow"],
       "acct_test/support-flow",
@@ -3184,6 +3181,12 @@ describe("runAgentLoop", () => {
         },
       }),
     ).rejects.toThrow("config.provider.openai.apiKey is required");
+    await expect(
+      runAgentLoop(session, turn, {
+        provider: { bedrock: { apiKey: "  ", region: "eu-west-1" } },
+        model: { provider: "bedrock", modelId: "anthropic.claude" },
+      }),
+    ).rejects.toThrow("config.provider.bedrock.apiKey is required");
   });
 
   it("creates Bedrock and Vercel providers from agent provider config", async () => {

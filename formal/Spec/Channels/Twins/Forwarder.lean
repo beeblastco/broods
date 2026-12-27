@@ -110,7 +110,7 @@ private def parseConfigPlanesTwin : Spec.Twin where
           | none => Spec.Twin.unsupported "a plane URL is outside the URL model"
           | some (.error message) => Spec.Twin.threw message
           | some (.ok planes) =>
-            let names := planes.map fun plane => field plane "name"
+            let names := planes.filterMap fun plane => (str? (field plane "name")).map String.toUpper
             if (uniq names).length != planes.length then
               Spec.Twin.threw s!"{planesEnv} has duplicate plane names"
             else jarr planes

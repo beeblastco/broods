@@ -190,15 +190,9 @@ export class BroodsSandboxProvider {
     options.abortSignal?.throwIfAborted();
     const { session: driverSession, isFirstCreate } =
       await this.#driver.createSession({
-        ...(options.sessionId !== undefined
-          ? { sessionId: options.sessionId }
-          : {}),
-        ...(options.identity !== undefined
-          ? { identity: options.identity }
-          : {}),
-        ...(options.abortSignal !== undefined
-          ? { abortSignal: options.abortSignal }
-          : {}),
+        sessionId: options.sessionId,
+        identity: options.identity,
+        abortSignal: options.abortSignal,
       });
     const session = new BroodsNetworkSandboxSession(
       driverSession,
@@ -208,12 +202,9 @@ export class BroodsSandboxProvider {
 
     if (options.onFirstCreate && isFirstCreate) {
       try {
-        await options.onFirstCreate(
-          session.restricted(),
-          options.abortSignal !== undefined
-            ? { abortSignal: options.abortSignal }
-            : {},
-        );
+        await options.onFirstCreate(session.restricted(), {
+          abortSignal: options.abortSignal,
+        });
       } catch (setupError) {
         try {
           await session.destroy();
@@ -343,9 +334,7 @@ class BroodsSandboxSession implements Experimental_SandboxSession {
 
     return await this.session.readFile({
       path: this.path(options.path),
-      ...(options.abortSignal !== undefined
-        ? { abortSignal: options.abortSignal }
-        : {}),
+      abortSignal: options.abortSignal,
     });
   }
 
@@ -429,9 +418,7 @@ class BroodsSandboxSession implements Experimental_SandboxSession {
     const result = await this.session.runCommand({
       command: command,
       env: { BROODS_SANDBOX_PATH: this.path(options.path) },
-      ...(options.abortSignal !== undefined
-        ? { abortSignal: options.abortSignal }
-        : {}),
+      abortSignal: options.abortSignal,
     });
     if (result.exitCode !== 0) {
       throw new Error(
@@ -613,10 +600,8 @@ async function collectStream(
         ? await Promise.race([read, abortPromise])
         : await read;
       if (done) break;
-      if (value) {
-        chunks.push(value);
-        total += value.byteLength;
-      }
+      chunks.push(value);
+      total += value.byteLength;
     }
   } finally {
     if (abortSignal && onAbort)

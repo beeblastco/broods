@@ -1,7 +1,11 @@
 import { v } from "convex/values";
-import type { Id } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
-import { internalMutation, internalQuery } from "../_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  type QueryCtx,
+} from "../_generated/server";
 import { purgeUser } from "../model/cascade";
 import { sharedOwnedOrgs } from "../model/ownership/org";
 
@@ -12,10 +16,7 @@ export const listSoleOwnedAccounts = internalQuery({
   args: { authId: v.string() },
   returns: v.array(v.id("accounts")),
   handler: async (ctx, args): Promise<Id<"accounts">[]> => {
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_authId", (q) => q.eq("authId", args.authId))
-      .first();
+    const user = await firstUserByAuthId(ctx, args.authId);
     if (!user) return [];
 
     const orgs = await ctx.db
@@ -82,10 +83,7 @@ export const release = internalMutation({
   args: { authId: v.string() },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_authId", (q) => q.eq("authId", args.authId))
-      .first();
+    const user = await firstUserByAuthId(ctx, args.authId);
     if (!user) return null;
 
     await ctx.db.patch(user._id, {
@@ -101,10 +99,7 @@ export const finalize = internalMutation({
   args: { authId: v.string() },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_authId", (q) => q.eq("authId", args.authId))
-      .first();
+    const user = await firstUserByAuthId(ctx, args.authId);
     if (!user) return null;
 
     await purgeUser(ctx, user);
@@ -117,10 +112,7 @@ export const scheduleRetry = internalMutation({
   args: { authId: v.string() },
   returns: v.union(v.null(), v.number()),
   handler: async (ctx, args): Promise<number | null> => {
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_authId", (q) => q.eq("authId", args.authId))
-      .first();
+    const user = await firstUserByAuthId(ctx, args.authId);
     if (!user) return null;
 
     const attempts = (user.workosDeletionAttempts ?? 0) + 1;
@@ -136,3 +128,13 @@ export const scheduleRetry = internalMutation({
     return Math.min(60 * 60 * 1000, 60 * 1000 * 2 ** (attempts - 1));
   },
 });
+
+async function firstUserByAuthId(
+  ctx: QueryCtx,
+  authId: string,
+): Promise<Doc<"users"> | null> {
+  return await ctx.db
+    .query("users")
+    .withIndex("by_authId", (q) => q.eq("authId", authId))
+    .first();
+}

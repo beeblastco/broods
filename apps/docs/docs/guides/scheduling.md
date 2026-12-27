@@ -46,6 +46,8 @@ The cron form is `cron(minutes hours day-of-month month day-of-week year)`. One 
 
 A one-time `at(...)` job deletes itself, and its run history, once its run finishes. Read its result from the conversation, not the job. Recurring jobs live until you delete them.
 
+On broods.app an organization on Hobby can have 1,000 scheduled jobs, paused ones included. Pro and a self-hosted Broods have no limit.
+
 ## Where the answer goes
 
 `conversationKey` decides which conversation the run continues:
@@ -112,7 +114,7 @@ const runs = await account.listCronRuns(cron.cronId, { limit: 10 });
 await account.deleteCron(cron.cronId); // deletes its run history too
 ```
 
-Jobs report `status`, `lastInvokedAt`, `lastStatus` and `lastError`. Paused jobs are skipped. The same operations are on `/v1/crons`. See the [API reference](/api-reference).
+Jobs report `status`, `lastInvokedAt`, `lastStatus` and `lastError`. Paused jobs are skipped. A disabled account's jobs do not run either, and `lastError` shows the latest miss. Once the account is active, repeating jobs run again at their next time. A one-time job that was missed is paused: resume it to run it at once, or delete it. The same operations are on `/v1/crons`. See the [API reference](/api-reference).
 
 ## Let the agent schedule work
 

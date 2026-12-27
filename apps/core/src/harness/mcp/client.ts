@@ -74,6 +74,9 @@ const MAX_CACHE_ENTRIES = 256;
 // Past this age an expired listing is refetched before use, however long the server was quiet.
 const MAX_STALE_MS = 24 * 60 * 60_000;
 const MAX_TTL_MS = 60 * 60_000;
+// A listing that took this long to fail is not retried for as long again, so turns close together
+// do not each wait on a server that hangs.
+const SLOW_FAILURE_MS = 5_000;
 
 // A step's parallel calls trip a per-minute cap together and a model retry would trip it again,
 // so core waits what the message names ("retry after 47s"), else backs off, and retries itself.
@@ -302,19 +305,28 @@ export async function listMcpTools(
     }
     toolListCache.delete(key);
   }
+  const startedAt = Date.now();
   const pending = fetchListing().then((result) => {
-    const entry = toolListCache.get(key);
-    if (entry) Object.assign(entry, listingAge(result));
+    Object.assign(entry, listingAge(result));
 
     return result.tools;
   });
-  pending.catch(() => toolListCache.delete(key));
+  pending.catch((): void => {
+    // The key does not name the VM, so one VM's failure must not answer for another.
+    const tookMs = connection.sandbox ? 0 : Date.now() - startedAt;
+    if (tookMs >= SLOW_FAILURE_MS) {
+      entry.expiresAt = startedAt + 2 * tookMs;
+    } else if (toolListCache.get(key) === entry) {
+      toolListCache.delete(key);
+    }
+  });
   pruneCache(toolListCache);
-  toolListCache.set(key, {
+  const entry: CachedListing = {
     tools: pending,
     expiresAt: Date.now() + DEFAULT_TTL_MS,
     staleUntil: 0,
-  });
+  };
+  toolListCache.set(key, entry);
 
   return await pending;
 }

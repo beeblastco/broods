@@ -141,7 +141,8 @@ export async function readWorkspaceFile(
   const key = `${target.prefix}${path}`;
   // Sized first, so a multi-gigabyte file is refused without pulling it into memory.
   const size = await s3ObjectSize(target.bucket, key, target.access);
-  if (size === null) throw new ClientError("Workspace file not found");
+  if (size === null)
+    throw new ClientError("Workspace file not found", "not_found");
   if (size > MAX_WORKSPACE_FILE_BYTES)
     throw new ClientError("Workspace files over 512 KiB cannot be previewed");
 
@@ -169,12 +170,25 @@ export async function renameWorkspacePath(
     target.access,
   );
   if (!exact && descendants.length === 0)
-    throw new ClientError("Workspace path not found");
+    throw new ClientError("Workspace path not found", "not_found");
+  // Moving up into a parent can land on a file of the same move, and S3 cannot swap the two.
+  const sources = new Set(descendants.map((object) => object.key));
+  if (exact) sources.add(sourceKey);
+  const overlap = descendants.find(
+    ({ key }) =>
+      !key.endsWith("/") &&
+      sources.has(`${destinationKey}${key.slice(sourceKey.length)}`),
+  );
+  if (overlap)
+    throw new ClientError(
+      `${overlap.key.slice(target.prefix.length)} would overwrite another file in this move. Rename ${path} to an unused name first, then move it to ${newPath}`,
+    );
 
   if (exact) {
     await ensureS3DirectoryMarkers(
       target.bucket,
       destinationKey,
+      target.prefix,
       target.access,
     );
     await copyS3Object(
@@ -182,19 +196,22 @@ export async function renameWorkspacePath(
       sourceKey,
       target.bucket,
       destinationKey,
-      {},
       target.access,
     );
   }
   for (const object of descendants) {
     const moved = `${destinationKey}${object.key.slice(sourceKey.length)}`;
-    await ensureS3DirectoryMarkers(target.bucket, moved, target.access);
+    await ensureS3DirectoryMarkers(
+      target.bucket,
+      moved,
+      target.prefix,
+      target.access,
+    );
     await copyS3Object(
       target.bucket,
       object.key,
       target.bucket,
       moved,
-      {},
       target.access,
     );
   }
@@ -220,7 +237,12 @@ export async function uploadWorkspaceFile(
     throw new ClientError("Workspace uploads must not exceed 512 KiB");
   const target = await resolveTarget(ref);
   const key = `${target.prefix}${path}`;
-  await ensureS3DirectoryMarkers(target.bucket, key, target.access);
+  await ensureS3DirectoryMarkers(
+    target.bucket,
+    key,
+    target.prefix,
+    target.access,
+  );
   await writeS3Object(
     target.bucket,
     key,
@@ -281,7 +303,7 @@ export async function workspaceFileDownloadUrl(
   const target = await resolveTarget(ref);
   const key = `${target.prefix}${path}`;
   if (!(await s3ObjectExists(target.bucket, key, target.access)))
-    throw new ClientError("Workspace file not found");
+    throw new ClientError("Workspace file not found", "not_found");
 
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
 }

@@ -5,6 +5,8 @@ on:
     branches: ["dev", "main"]
   pull_request:
     branches: ["dev", "main"]
+  # The merge queue tests a pull request on top of the dev it will land on.
+  merge_group:
   schedule:
     - cron: "35 17 * * 2"
 
@@ -37,9 +39,21 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The merge commit and its base parent, enough to diff the pull request.
+          fetch-depth: 2
+
+      # The actions scan reads only .github. Its steps skip, not the job: the check is required
+      # under its matrix name, which a skipped matrix job never reports.
+      - id: workflows
+        if: matrix.language == 'actions' && github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: .github
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: steps.workflows.outputs.changed != 'false'
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -51,6 +65,7 @@ jobs:
               - "**/*.test.ts"
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: steps.workflows.outputs.changed != 'false'
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{matrix.language}}"

@@ -1,10 +1,9 @@
+import { BroodsClient } from "broods";
 import { api } from "./broods/_generated/api.ts";
 import Bun from "bun";
 import { createSign } from "node:crypto";
 
-const host = process.env.BROODS_HOST;
-if (!host) throw new Error("BROODS_HOST is required (set it in .env.local)");
-const baseUrl = host.replace(/\/+$/, "");
+const client = new BroodsClient();
 
 // The returned refresh token supersedes the old one, so the caller must persist it.
 async function rotateSlackConfigToken(
@@ -141,9 +140,8 @@ function base64UrlEncode(value: string | Buffer): string {
 const slackRef = api.channels?.slack;
 
 if (slackRef) {
-  const webhookUrl = `${baseUrl}${slackRef.webhookPath}`;
-  const configToken =
-    process.env.SLACK_CONFIG_TOKEN ?? process.env.SLACK_APP_CONFIG_TOKEN;
+  const webhookUrl = client.channelWebhookUrl(slackRef);
+  const configToken = process.env.SLACK_CONFIG_TOKEN;
   const configRefreshToken = process.env.SLACK_CONFIG_REFRESH_TOKEN;
   const appId = process.env.SLACK_APP_ID;
   // A manifest update replaces the app's name, so it must be the one you want.
@@ -202,6 +200,12 @@ if (slackRef) {
           {
             command: "/clear",
             description: "Clear conversation context and start fresh",
+            url: webhookUrl,
+            should_escape: false,
+          },
+          {
+            command: "/compact",
+            description: "Compact conversation context into a summary",
             url: webhookUrl,
             should_escape: false,
           },
@@ -266,16 +270,11 @@ if (slackRef) {
     console.log("  1. Event Subscriptions → enable → paste URL as Request URL");
     console.log(`  2. Subscribe to bot events: ${botEvents.join(", ")}`);
     console.log(
-      "  3. Add Slash Commands (/new, /clear, /help) pointing to the same URL",
+      "  3. Add Slash Commands (/new, /clear, /compact, /help) pointing to the same URL",
     );
     console.log(
       "\nTo auto-register, add SLACK_CONFIG_TOKEN, SLACK_CONFIG_REFRESH_TOKEN, and SLACK_APP_ID to .env.local",
     );
-    if (process.env.SLACK_APP_TOKEN?.startsWith("xapp-")) {
-      console.log(
-        "Note: SLACK_APP_TOKEN is an xapp token; Slack does not accept it for apps.manifest.update.",
-      );
-    }
   }
 } else {
   console.log("No Slack channel defined, skipping Slack registration.");
@@ -284,7 +283,7 @@ if (slackRef) {
 const telegramRef = api.channels?.telegram;
 
 if (telegramRef) {
-  const telegramUrl = `${baseUrl}${telegramRef.webhookPath}`;
+  const telegramUrl = client.channelWebhookUrl(telegramRef);
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
   const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
 
@@ -319,7 +318,7 @@ if (telegramRef) {
 const githubRef = api.channels?.github;
 
 if (githubRef) {
-  const githubUrl = `${baseUrl}${githubRef.webhookPath}`;
+  const githubUrl = client.channelWebhookUrl(githubRef);
   const appId = process.env.GITHUB_APP_ID;
   const privateKey = process.env.GITHUB_PRIVATE_KEY;
   const webhookSecret = process.env.GITHUB_WEBHOOK_SECRET;

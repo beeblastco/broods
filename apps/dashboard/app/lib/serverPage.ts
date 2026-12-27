@@ -7,11 +7,6 @@ import { withAuth } from "@workos-inc/authkit-nextjs";
 import { ConvexHttpClient } from "convex/browser";
 import { redirect } from "next/navigation";
 
-/**
- * The signed-in caller's Convex token. A self-hosted session token is
- * the Convex token itself; the proxy already sent a signed-out caller to the
- * key page with the page as `returnTo`.
- */
 export async function signedInAccessToken(): Promise<string> {
   if (!selfHosted)
     return (await withAuth({ ensureSignedIn: true })).accessToken;
@@ -38,27 +33,6 @@ export function firstParam(
   value: string | string[] | undefined,
 ): string | undefined {
   return Array.isArray(value) ? value[0] : value;
-}
-
-/**
- * A Convex client for the caller whose user row and active org exist, with the org's API
- * account provisioned: what `broods login` needs before it hands out access.
- */
-export async function provisionedCaller(
-  accessToken: string,
-): Promise<ConvexHttpClient> {
-  const client = await syncedCaller(accessToken);
-  const org = await client.mutation(api.org.orgs.getOrCreate, {});
-  if (org.needsProvision) {
-    await provisionOrg(
-      client,
-      org.orgId,
-      async () =>
-        (await client.mutation(api.org.orgs.getOrCreate, {})).needsProvision,
-    );
-  }
-
-  return client;
 }
 
 /** Creates `orgId`'s API account; `stillMissing` tells a lost race from a real failure. */

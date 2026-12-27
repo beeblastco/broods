@@ -31,6 +31,7 @@ import {
   unregisterSchedule,
 } from "../model/cronSchedules";
 import { getProjectForRole } from "../model/ownership/project";
+import { accountOrg, isManagedService, PLAN_LIMITS } from "../model/planLimits";
 import {
   agentInProject,
   cronsInProject,
@@ -58,6 +59,8 @@ const PAUSED_RUN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // Rows from before `ingressEventId` have no envelope to read, so only age can end them.
 const UNTRACKED_RUN_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DEAD_RUN_ERROR = "The run stopped before it recorded an outcome.";
+const INACTIVE_ACCOUNT_ERROR =
+  "The account was not active when this job was due.";
 const UNANSWERED_RUN_ERROR =
   "The run waited for an approval or an answer that never came.";
 
@@ -109,6 +112,7 @@ export const create = internalMutation({
     const normalized = normalizeCreateCronInput(args.input);
     assertCronContext(normalized);
     const agent = await getOwnedAgent(ctx, args.accountId, normalized.agentId);
+    await assertRoomForCron(ctx, args.accountId);
 
     const now = Date.now();
     const cronId = await ctx.db.insert("crons", {
@@ -188,16 +192,15 @@ export const dispatch = internalAction({
   args: { accountId: v.id("accounts"), cronId: v.id("crons") },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const live = await ctx.runQuery(internal.agent.crons.isLive, {
+    const state = await ctx.runMutation(internal.agent.crons.openFire, {
       accountId: args.accountId,
       cronId: args.cronId,
     });
-    if (!live) {
-      // The row is gone: retire the schedule rather than fire at a deleted job forever.
+    if (state === "gone") {
+      // Retire the schedule rather than fire at a deleted job forever.
       await deleteRegistrationIfExists(ctx, args.cronId);
-
-      return null;
     }
+    if (state !== "ready") return null;
 
     const service = serviceEnv();
     const response = await fetch(`${service.url}/v1/cron-runs`, {
@@ -243,16 +246,6 @@ export const getById = internalQuery({
     getOwnedByString(ctx, accountId, cronId),
 });
 
-export const isLive = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    cronId: v.id("crons"),
-  },
-  returns: v.boolean(),
-  handler: async (ctx, { accountId, cronId }): Promise<boolean> =>
-    (await getOwned(ctx, accountId, cronId)) !== null,
-});
-
 export const list = internalQuery({
   args: {
     accountId: v.id("accounts"),
@@ -260,19 +253,14 @@ export const list = internalQuery({
   },
   returns: v.array(cronDoc),
   handler: (ctx, { accountId, agentId }): Promise<Doc<"crons">[]> =>
-    agentId
-      ? ctx.db
-          .query("crons")
-          .withIndex("by_accountId_and_agentId", (q) =>
-            q.eq("accountId", accountId).eq("agentId", agentId),
-          )
-          .collect()
-      : ctx.db
-          .query("crons")
-          .withIndex("by_accountId_and_agentId", (q) =>
-            q.eq("accountId", accountId),
-          )
-          .collect(),
+    ctx.db
+      .query("crons")
+      .withIndex("by_accountId_and_agentId", (q) => {
+        const byAccount = q.eq("accountId", accountId);
+
+        return agentId ? byAccount.eq("agentId", agentId) : byAccount;
+      })
+      .collect(),
 });
 
 export const listPage = internalQuery({
@@ -391,6 +379,45 @@ export const listRunsPage = internalQuery({
       )
       .order("desc")
       .paginate(paginationOpts);
+  },
+});
+
+/**
+ * Whether a job whose time has come may run. A miss while the account is not active is recorded:
+ * a repeating job stays scheduled, a one-time job is paused, so that resuming it runs it at once.
+ */
+export const openFire = internalMutation({
+  args: {
+    accountId: v.id("accounts"),
+    cronId: v.id("crons"),
+  },
+  returns: v.union(v.literal("gone"), v.literal("ready"), v.literal("skipped")),
+  handler: async (
+    ctx,
+    { accountId, cronId },
+  ): Promise<"gone" | "ready" | "skipped"> => {
+    const cron = await getOwned(ctx, accountId, cronId);
+    if (!cron) return "gone";
+    if (cron.status !== "active") return "skipped";
+    const account = await ctx.db.get(accountId);
+    if (account?.status === "active") return "ready";
+    const next =
+      cron.scheduledRunId && (await ctx.db.system.get(cron.scheduledRunId));
+    // Rescheduled after this fire began: the new one is still to come.
+    if (next?.state.kind === "pending") return "skipped";
+    const now = Date.now();
+    await ctx.db.patch(cronId, {
+      ...(isOneTimeSchedule(cron.scheduleExpression)
+        ? { status: "paused", scheduledRunId: undefined }
+        : {}),
+      lastRunId: undefined,
+      lastStatus: "failed",
+      lastError: INACTIVE_ACCOUNT_ERROR,
+      lastInvokedAt: now,
+      updatedAt: now,
+    });
+
+    return "skipped";
   },
 });
 
@@ -655,6 +682,27 @@ export const update = internalMutation({
 });
 
 // Null while the run may still settle itself, or waits on a person.
+// Paused jobs count too: resuming one is an update, which nothing checks.
+async function assertRoomForCron(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+): Promise<void> {
+  if (!isManagedService()) return;
+  const org = await accountOrg(ctx, accountId);
+  const limit = PLAN_LIMITS[org?.plan ?? "free"].maxScheduledJobs;
+  if (!Number.isFinite(limit)) return;
+  const crons = await ctx.db
+    .query("crons")
+    .withIndex("by_accountId_and_agentId", (q) => q.eq("accountId", accountId))
+    .take(limit);
+  if (crons.length < limit) return;
+
+  throw new ClientError(
+    `This organization has ${limit.toLocaleString("en-US")} scheduled jobs, the most Hobby allows. Delete the ones you no longer need, or upgrade to Pro for no limit.`,
+    "payment_required",
+  );
+}
+
 async function deadRunOutcome(
   ctx: QueryCtx,
   run: Doc<"cronRuns">,

@@ -41,6 +41,7 @@ export const DASHBOARD_TABS = [
 
 export const SANDBOX_TABS = [
   { id: "instances", label: "Instances" },
+  { id: "logs", label: "Logs" },
   { id: "snapshots", label: "Snapshots" },
   { id: "security", label: "Security" },
   { id: "networking", label: "Networking" },
@@ -97,7 +98,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
   {
     icon: Box,
-    keywords: ["sandbox", "machines", "snapshots", "instances", "terminal"],
+    keywords: [
+      "sandbox",
+      "machines",
+      "snapshots",
+      "instances",
+      "terminal",
+      "logs",
+    ],
     label: "Sandbox",
     segment: "/sandbox",
     tabs: SANDBOX_TABS,
@@ -173,10 +181,12 @@ export function pickTab<T extends readonly NavTab[]>(
 
 /** `href` as a path on `base`'s origin, resolved as a browser would; null when it leaves. */
 export function sameOriginPath(href: string, base: string): string | null {
+  if (!URL.canParse(href, base)) return null;
   const url = new URL(href, base);
+  const path = `${url.pathname}${url.search}${url.hash}`;
 
-  return url.origin === new URL(base).origin
-    ? `${url.pathname}${url.search}${url.hash}`
+  return url.origin === new URL(base).origin && /^\/(?!\/)/.test(path)
+    ? path
     : null;
 }
 

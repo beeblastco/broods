@@ -64,7 +64,7 @@ const SORT_KEY: Record<Column, (policy: PolicyRow) => SortKey> = {
 
 interface Props {
   projectId: Id<"projects">;
-  stageId: Id<"stages"> | null;
+  stageId: Id<"stages"> | null | undefined;
 }
 
 export function PoliciesPanel({
@@ -75,11 +75,11 @@ export function PoliciesPanel({
   const policies = useQuery(
     api.agent.policies.listForStage,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
-  ) as Policy[] | undefined;
+  );
   const usageCounts = useQuery(
     api.agent.policies.usageCounts,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
-  ) as Record<string, number> | undefined;
+  );
   const removePolicy = useMutation(api.agent.policies.remove);
   const rows = useMemo(
     () =>
@@ -117,7 +117,7 @@ export function PoliciesPanel({
     }
   }
 
-  if (policies === undefined && stageId) {
+  if (policies === undefined && stageId !== null) {
     return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
   const total = policies?.length ?? 0;
@@ -253,7 +253,6 @@ export function PoliciesPanel({
   );
 }
 
-// Creates a policy when `policy` is absent, edits it otherwise.
 function PolicyDialog({
   projectId,
   stageId,

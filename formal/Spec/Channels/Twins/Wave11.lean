@@ -37,7 +37,6 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
   if member partition "by" != toJson "conversation" then
     return Twin.undefinedJson
   let _ ← Prog.effect "getStorage"
-  let mut deleted : Nat := 0
   for ref in items (member (member options "agentConfig") "workspaces") do
     let record ← Prog.effect "storage.workspaceConfigs.getById" [accountId, member ref "workspaceId"]
     let config := member record "config"
@@ -51,12 +50,12 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
       [base, toJson "conversation",
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
-    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, .arr #[isolated]]
+    let keys ← Prog.effect "accountReservationKeys" [accountId, isolated]
+    let _ ← Prog.effect "releaseReservedSandboxes" [accountId, keys]
     let context ← Prog.effect "workspaceReadContext" [member config "storage", isolated]
     let target ← Prog.effect "resolveS3ReadTarget" [context]
-    let removed ← Prog.effect "deleteS3Prefix"
+    let _ ← Prog.effect "deleteS3Prefix"
       [member target "bucket", member target "prefix", member target "access"]
-    deleted := deleted + number removed
   return Twin.undefinedJson
 
 /-- `setLogService`: later log lines carry this service name. -/
@@ -180,12 +179,22 @@ private def pancakeAuthenticate (call : Json) : Prog Json := do
 /-- `PANCAKE_TEXT_LIMIT` in `pancake-channel.ts`. -/
 private def pancakeTextLimit : Nat := 1900
 
+private def truthyJson (value : Json) : Bool :=
+  match value with
+  | .null => false
+  | .bool flag => flag
+  | .str text => !text.isEmpty
+  | .num number => number.mantissa != 0
+  | other => !isUndefined other
+
 /-- `createPancakeActions`'s `sendText`: each chunk goes to the Pancake API in order. -/
 private def pancakeSendText (call : Json) : Prog Json := do
   let chunks ← Prog.effect "chunkChannelText" [Twin.callArg call 0, toJson pancakeTextLimit]
   for chunk in items chunks do
-    let _ ← Prog.effect "sendPancakeMessage"
-      [mod call "pageAccessToken", mod call "source", chunk, mod call "senderId"]
+    let sender := mod call "senderId"
+    let _ ← Prog.effect "postPancakeMessage"
+      [mod call "pageAccessToken", mod call "source", Json.mkObj ([("message", chunk)] ++
+        (if truthyJson sender then [("sender_id", sender)] else []))]
   return Twin.undefinedJson
 
 /-- `createPancakeActions`'s `sendAttachments`, shared by `sendFiles` and `sendImages`. -/
@@ -211,14 +220,6 @@ private def telegramSendAttachments (call : Json) : Prog Json := do
 /-- `createInstagramChannel`'s `ownerId`: the configured account. -/
 private def instagramOwnerId (call : Json) : Prog Json :=
   pure (member (mod call "options") "accountId")
-
-private def truthyJson (value : Json) : Bool :=
-  match value with
-  | .null => false
-  | .bool flag => flag
-  | .str text => !text.isEmpty
-  | .num number => number.mantissa != 0
-  | other => !isUndefined other
 
 /-- `createSlackActions`'s `sendFiles`: each file's name and bytes, then one upload into the thread.
 The first name is read alone; after that the byte reads and the later names overlap. -/

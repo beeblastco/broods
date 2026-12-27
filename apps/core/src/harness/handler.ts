@@ -165,6 +165,7 @@ import {
   routesToProtectedResource,
 } from "./mcp/authkit.ts";
 import { handleMcpRequest } from "./mcp-tasks.ts";
+import type { JobSettlement } from "./job-watch.ts";
 import { LiveNatsPublisher } from "./nats-publisher.ts";
 import { createSandboxExecutor } from "./sandbox/index.ts";
 import { sandboxJobRef } from "./tools/async-status.tool.ts";
@@ -367,13 +368,13 @@ async function handleRequest(
     | CronInvocation,
   context?: RequestContext,
 ): Promise<Response> {
-  if (isAsyncWorkerInvocation(event)) {
+  if ("kind" in event && event.kind === "direct-api-async-worker") {
     await handleAsyncWorkerRequest(event.event, context);
 
     return new Response(null, { status: 204 });
   }
 
-  if (isNatsWorkerInvocation(event)) {
+  if ("kind" in event && event.kind === "nats-worker") {
     await handleNatsWorkerRequest(event.event, context);
 
     return new Response(null, { status: 204 });
@@ -623,7 +624,7 @@ async function handleSandboxJobCompletionRequest(
 }
 
 // A job callback arrives outside any run, so rebuild the redaction set and workspaces it used.
-async function asyncToolRowRuntime(
+export async function asyncToolRowRuntime(
   row: AsyncToolResultRecord,
 ): Promise<{ secretValues: string[]; workspaces: ResolvedWorkspace[] }> {
   const scope = parseAccountAgentFromScopedKey(row.parentEventId);
@@ -633,7 +634,8 @@ async function asyncToolRowRuntime(
   if (!scope || !agent) {
     return { secretValues: [], workspaces: [] };
   }
-  const agentConfig = toRuntimeAgentConfig(agent.config);
+  const agentConfig =
+    (await channelRunConfig(row, scope)) ?? toRuntimeAgentConfig(agent.config);
   try {
     const { sandboxes, workspaces } = await resolveAgentRuntime(agentConfig, {
       accountId: scope.accountId,
@@ -652,6 +654,44 @@ async function asyncToolRowRuntime(
 
     return { secretValues: collectSecretValues(agentConfig), workspaces: [] };
   }
+}
+
+// A channel adds its credentials and its own workspaces to the config a run gets.
+async function channelRunConfig(
+  row: AsyncToolResultRecord,
+  scope: { accountId: string; agentId: string },
+): Promise<AgentConfig | null> {
+  if (row.delivery?.kind !== "channel") return null;
+  try {
+    const target = await getConversationDispatchTarget({
+      accountId: scope.accountId,
+      agentId: scope.agentId,
+      conversationKey: row.conversationKey,
+    });
+    if (!target) return null;
+    const { agentConfig } = await loadChannelSessionConfig({
+      accountId: scope.accountId,
+      agentId: scope.agentId,
+      target: target,
+    });
+
+    return agentConfig;
+  } catch (err) {
+    logWarn("Background job channel no longer resolves", {
+      resultId: row.resultId,
+      error: toErrorMessage(err),
+    });
+
+    return null;
+  }
+}
+
+/** Settles a job the watcher saw end; a job already reported by its callback is left alone. */
+export async function settleWatchedJob(
+  settlement: JobSettlement,
+): Promise<void> {
+  const settled = await settleAsyncToolResultFromCallback(settlement);
+  if (settled) await continueAfterAsyncToolSettlement(settled);
 }
 
 // The job's namespace is its workspace's, or a conversation folder under it.
@@ -1084,22 +1124,9 @@ async function handleDirectRequest(
           ? { publicDeploymentIngress: event.publicDeploymentIngress }
           : {}),
       };
-  const admission = await acceptIngress({
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: event.runId,
-    conversationKey: event.conversationKey,
-    events: event.events,
-    requestedMode: event.requestedMode,
-    idempotencyKey: event.idempotencyKey,
-    delivery: delivery,
-    configRef: event.configRef,
-    ...(event.ephemeralSystem
-      ? { ephemeralSystem: event.ephemeralSystem }
-      : {}),
-    ...senderFields(event),
-  });
+  const admission = await acceptIngress(
+    directIngressCandidate(event, delivery),
+  );
   await dispatchRecoveredIngress(event, admission);
   if (NO_RUN_OUTCOMES.has(admission.outcome)) refundRun(plan, event.accountId);
   if (admission.outcome !== "owner") {
@@ -1287,16 +1314,8 @@ async function handleAsyncRequest(
     );
   }
 
-  const admission = await acceptIngress({
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: event.runId,
-    conversationKey: event.conversationKey,
-    events: event.events,
-    requestedMode: event.requestedMode,
-    idempotencyKey: event.idempotencyKey,
-    delivery: {
+  const admission = await acceptIngress(
+    directIngressCandidate(event, {
       kind: "async",
       publicEventId: event.publicEventId,
       publicConversationKey: event.publicConversationKey,
@@ -1304,13 +1323,8 @@ async function handleAsyncRequest(
       ...(event.publicDeploymentIngress
         ? { publicDeploymentIngress: event.publicDeploymentIngress }
         : {}),
-    },
-    configRef: event.configRef,
-    ...(event.ephemeralSystem
-      ? { ephemeralSystem: event.ephemeralSystem }
-      : {}),
-    ...senderFields(event),
-  });
+    }),
+  );
   await dispatchRecoveredIngress(event, admission);
   if (NO_RUN_OUTCOMES.has(admission.outcome)) refundRun(plan, event.accountId);
   if (admission.outcome !== "owner") {
@@ -2455,6 +2469,28 @@ function senderFields(
   };
 }
 
+function directIngressCandidate(
+  event: DirectInboundEvent,
+  delivery: IngressDelivery,
+): IngressCandidate {
+  return {
+    accountId: event.accountId,
+    agentId: event.agentId,
+    eventId: event.eventId,
+    runId: event.runId,
+    conversationKey: event.conversationKey,
+    events: event.events,
+    requestedMode: event.requestedMode,
+    idempotencyKey: event.idempotencyKey,
+    delivery: delivery,
+    configRef: event.configRef,
+    ...(event.ephemeralSystem
+      ? { ephemeralSystem: event.ephemeralSystem }
+      : {}),
+    ...senderFields(event),
+  };
+}
+
 async function failOwnedIngress(
   event: DirectInboundEvent,
   error: string,
@@ -2671,12 +2707,27 @@ export async function dispatchAppliedIngress(
   };
   let pendingResultCreated = false;
   try {
-    event.agentConfig = await loadAppliedIngressConfig({
-      accountId: base.accountId,
-      agentId: base.agentId,
-      conversationKey: event.conversationKey,
-      configRef: next.configRef,
-    });
+    // A run recovered after a restart brings no stage, so its agent's deployment names it.
+    const [deployment, agentConfig] = await Promise.all([
+      base.endpointId
+        ? undefined
+        : getStorage().agentDeployments.getByAgentId?.(
+            base.accountId,
+            base.agentId,
+          ),
+      loadAppliedIngressConfig({
+        accountId: base.accountId,
+        agentId: base.agentId,
+        conversationKey: event.conversationKey,
+        configRef: next.configRef,
+      }),
+    ]);
+    event.agentConfig = agentConfig;
+    if (deployment) {
+      event.endpointId = deployment.endpointId;
+      event.projectSlug = deployment.projectSlug;
+      event.stageSlug = deployment.stageSlug;
+    }
     if (delivery.kind === "websocket") {
       await invokeNatsWorker(event);
     } else {
@@ -2852,20 +2903,7 @@ async function admitInternalContinuation(
 ): Promise<{ admission: IngressAdmission; owned: DirectInboundEvent | null }> {
   const admission = await acceptIngress({
     ...fence,
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: event.runId,
-    conversationKey: event.conversationKey,
-    events: event.events,
-    requestedMode: event.requestedMode,
-    idempotencyKey: event.idempotencyKey,
-    delivery: delivery,
-    configRef: event.configRef,
-    ...(event.ephemeralSystem
-      ? { ephemeralSystem: event.ephemeralSystem }
-      : {}),
-    ...senderFields(event),
+    ...directIngressCandidate(event, delivery),
   });
   await dispatchRecoveredIngress(event, admission);
   if (admission.outcome !== "owner") {
@@ -3410,24 +3448,6 @@ function parseAccountAgentFromScopedKey(
   const match = value.match(/^acct:([^:]+):agent:([^:]+):/);
 
   return match ? { accountId: match[1]!, agentId: match[2]! } : null;
-}
-
-function isAsyncWorkerInvocation(
-  event: unknown,
-): event is AsyncWorkerInvocation {
-  return Boolean(
-    event &&
-    typeof event === "object" &&
-    (event as { kind?: unknown }).kind === "direct-api-async-worker",
-  );
-}
-
-function isNatsWorkerInvocation(event: unknown): event is NatsWorkerInvocation {
-  return Boolean(
-    event &&
-    typeof event === "object" &&
-    (event as { kind?: unknown }).kind === "nats-worker",
-  );
 }
 
 function isCronInvocation(event: unknown): event is CronInvocation {

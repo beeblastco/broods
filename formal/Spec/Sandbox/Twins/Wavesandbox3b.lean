@@ -1,20 +1,11 @@
 import Spec.Twin
-
-/-!
-Twins for the functions listed in `.lake/worklist/assign3/sandbox3b.tsv`.
--/
+import Spec.Sandbox.Twins.Prelude
 
 namespace Spec.Sandbox.Wavesandbox3b
 
 open Lean Spec
+open Spec.Sandbox.Prelude (field isNullish isUndef items str)
 
-private def field (j : Json) (k : String) : Json :=
-  (j.getObjVal? k).toOption.getD Twin.undefinedJson
-
-private def str (j : Json) : String := j.getStr?.toOption.getD ""
-private def items (j : Json) : List Json := j.getArr?.toOption.getD #[] |>.toList
-private def undef (j : Json) : Bool := j == Twin.undefinedJson
-private def nullish (j : Json) : Bool := undef j || j == .null
 private def nonEmpty (j : Json) : Bool := str j != ""
 private def num (n : Int) : Json := toJson n
 private def intOf (j : Json) : Option Int := j.getInt?.toOption
@@ -117,7 +108,7 @@ private def assumeScopedMountCredentials (call : Json) : Prog Json := do
       s!"workspace S3 mount prefix must end with \"/\", got {(toJson pref).compress}"
   else
   let attribution := field params "attribution"
-  let attributed := !nullish attribution
+  let attributed := !isNullish attribution
   let identity ←
     if attributed then Prog.effect "sessionIdentity" [attribution] else pure Twin.undefinedJson
   let role := field params "roleArn"
@@ -216,12 +207,12 @@ private def isMachineConnected (call : Json) : Prog Json := do
 /-- `machineServingMcp`: the row's own stage first, then the account-level record. -/
 private def machineServingMcp (call : Json) : Prog Json := do
   let record := Twin.callArg call 0
-  let sandbox := if nullish (field record "sandbox") then "" else str (field record "sandbox")
+  let sandbox := if isNullish (field record "sandbox") then "" else str (field record "sandbox")
   let named := ((mapEntries (connections call)).map (·.2)).filter fun entry =>
     field (Twin.field (field entry "socket") "data") "accountId" == field record "accountId" &&
       str (field entry "name") == sandbox
   let found := (named.find? fun entry => field entry "stageId" == field record "stageId").orElse
-    fun _ => named.find? fun entry => undef (field entry "stageId")
+    fun _ => named.find? fun entry => isUndef (field entry "stageId")
   match found with
   | none =>
     conflict
@@ -267,7 +258,7 @@ private def sandboxTimeoutSeconds (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let limits ← Prog.effect "workspaceSandboxLimits" [field config "provider"]
   let given := Twin.callArg call 1
-  let preferred := if nullish given then field limits "defaultTimeoutSeconds" else given
+  let preferred := if isNullish given then field limits "defaultTimeoutSeconds" else given
   let max := field limits "maxTimeoutSeconds"
   match intOf preferred, intOf max with
   | some a, some b =>
@@ -285,21 +276,6 @@ private def machineState (call : Json) : Prog Json := do
     pure (toJson (if connected == toJson true then ", connected"
       else s!", offline: the person must run `broods machine {str (field entry "name")}`"))
 
-/-- What `withholdTools` leaves in `tools`, by name: each denied tool goes, and a stand-in hands
-back the sandbox tools it replaced unless those are denied too. -/
-def withholdToolNames (names denied : List String) (standIns : Json)
-    (sandboxTools : List String) : List String :=
-  names.foldl (init := names) fun kept toolName =>
-    let standIn := mapGet standIns toolName
-    let runsAs := (standIn.map (fun one => items (field one "runsAs"))).getD []
-    if !denied.contains toolName && !runsAs.any (fun name => denied.contains (str name)) then
-      kept
-    else
-      let replaces := (standIn.map (fun one => items (field one "replaces"))).getD []
-      let back := (replaces.map str).filter fun name =>
-        sandboxTools.contains name && !denied.contains name
-      kept.filter (· != toolName) ++ back.filter (!kept.contains ·)
-
 /-- An object's own keys, in `$keys` order when the recorder gave one. -/
 private def ownKeys (value : Json) : List String :=
   match value with
@@ -309,7 +285,8 @@ private def ownKeys (value : Json) : List String :=
     | _ => kvs.keys.filter fun key => key != "$keys" && key != "$fields"
   | _ => []
 
-/-- What `withholdTools` leaves in `tools` and in `standIns`, as `withholdToolNames` decides it. -/
+/-- What `withholdTools` leaves in `tools` and in `standIns`: each denied tool goes, and a stand-in
+hands back the sandbox tools it replaced unless those are denied too. -/
 private def withheld (names denied : List String) (standIns sandboxTools : Json)
     (tools : List (String × Json)) : List (String × Json) × Array Json :=
   names.foldl (init := (tools, (items (field standIns "$map")).toArray))
@@ -321,7 +298,7 @@ private def withheld (names denied : List String) (standIns sandboxTools : Json)
       else
         let restored := ((standIn.map (fun one => items (field one "replaces"))).getD []).map str
         let back := restored.filter fun name =>
-          !denied.contains name && !undef (field sandboxTools name)
+          !denied.contains name && !isUndef (field sandboxTools name)
         (back.foldl (fun out name => out.filter (·.1 != name) ++ [(name, field sandboxTools name)])
           (kept.filter (·.1 != toolName)),
          entries.filter (fun entry => str (Twin.arg entry 0) != toolName))
@@ -341,27 +318,6 @@ private def withholdTools (call : Json) : Prog Json := do
 private def fn (name : String) : Json := Json.mkObj [("$fn", toJson name)]
 
 private def opaque_ (name : String) : Json := Json.mkObj [("$opaque", toJson name)]
-
-private def base64Alphabet : Array Char :=
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toList.toArray
-
-/-- Standard padded base64. -/
-private def base64Encode (bytes : List UInt8) : String :=
-  let at_ (n : Nat) : Char := base64Alphabet.getD n '='
-  let rec go (fuel : Nat) (rest : List Nat) (out : List Char) : List Char :=
-    match fuel, rest with
-    | 0, _ | _, [] => out.reverse
-    | fuel + 1, [a] => go fuel [] ('=' :: '=' :: at_ (a % 4 * 16) :: at_ (a / 4) :: out)
-    | fuel + 1, [a, b] =>
-      go fuel [] ('=' :: at_ (b % 16 * 4) :: at_ (a % 4 * 16 + b / 16) :: at_ (a / 4) :: out)
-    | fuel + 1, a :: b :: c :: tail =>
-      go fuel tail
-        (at_ (c % 64) :: at_ (b % 16 * 4 + c / 64) :: at_ (a % 4 * 16 + b / 16) :: at_ (a / 4) :: out)
-  String.ofList (go (bytes.length + 1) (bytes.map (·.toNat)) [])
-
-private def hexByte (b : UInt8) : String :=
-  let digit (n : Nat) : Char := "0123456789abcdef".toList.getD n '0'
-  String.ofList [digit (b.toNat / 16), digit (b.toNat % 16)]
 
 private def base36Digit (n : Nat) : Char :=
   "0123456789abcdefghijklmnopqrstuvwxyz".toList.getD n '0'
@@ -417,7 +373,7 @@ private def liveJobCountScript (call : Json) : Prog Json := do
      "  s=$(cat \"$r\" 2>/dev/null)",
      "  if [ -n \"$b\" ] && [ -n \"$s\" ] && [ \"$s\" != \"$b\" ]; then continue; fi",
      "  p=\"${r%.running}.pid\"",
-     "  if [ ! -f \"$p\" ] || kill -0 \"$(cat \"$p\")\" 2>/dev/null; then n=$((n + 1)); fi",
+     "  if [ ! -f \"$p\" ] || { j=$(cat \"$p\"); kill -0 \"$j\" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' \"/proc/$j/status\" 2>/dev/null; }; then n=$((n + 1)); fi",
      "done",
      "echo \"$n\""]))
 
@@ -486,9 +442,9 @@ private def runSandboxBackground (call : Json) : Prog Json := do
   let config := Twin.callArg call 0
   let options := Twin.callArg call 3
   let executor ← Prog.effect "createSandboxExecutor" [config]
-  if !undef (field executor "$opaque") then
+  if !isUndef (field executor "$opaque") then
     Prog.unsupported "a class instance's methods are not recorded"
-  else if undef (field executor "runBackground") then
+  else if isUndef (field executor "runBackground") then
     Prog.throwError "Error" "this sandbox provider does not support background jobs"
   else
     let limits ← Prog.effect "workspaceSandboxLimits" [field config "provider"]
@@ -499,7 +455,7 @@ private def runSandboxBackground (call : Json) : Prog Json := do
        field limits "maxOutputLimitBytes"]
     let optional (name : String) : List (String × Json) :=
       let value := field options name
-      if nullish value || value == toJson false then [] else [(name, value)]
+      if isNullish value || value == toJson false then [] else [(name, value)]
     Prog.effect "executor.runBackground" [Json.mkObj
       ([("code", Twin.callArg call 2), ("namespace", Twin.callArg call 1),
         ("jobId", field options "jobId")] ++ optional "callback" ++ optional "metadata" ++
@@ -507,7 +463,7 @@ private def runSandboxBackground (call : Json) : Prog Json := do
 
 /-- `startSandboxSweeper`. -/
 private def startSandboxSweeper (call : Json) : Prog Json := do
-  if !undef (Twin.moduleValue call "sweeper") then
+  if !isUndef (Twin.moduleValue call "sweeper") then
     pure Twin.undefinedJson
   else
     let interval ← Prog.effect "positiveIntegerEnv"
@@ -528,10 +484,10 @@ private def startSandboxSweeper (call : Json) : Prog Json := do
 private def stopSandboxSweeper (call : Json) : Prog Json := do
   let first := Twin.moduleValue call "firstSweep"
   let sweeper := Twin.moduleValue call "sweeper"
-  if !undef first then
+  if !isUndef first then
     let _ ← Prog.effect "clearTimeout" [first]
     Prog.setState "module.firstSweep" Json.null
-  if !undef sweeper then
+  if !isUndef sweeper then
     let _ ← Prog.effect "clearInterval" [sweeper]
     Prog.setState "module.sweeper" Json.null
   pure Twin.undefinedJson
@@ -580,7 +536,7 @@ private def workspaceEnvRefFields (call : Json) : Prog Json :=
   let name (key : String) : Json :=
     if isR2 then optionalJson (envRefName (str (field auth key))) else Twin.undefinedJson
   let present := [("r2AccessKeyEnv", name "accessKeyId"),
-    ("r2SecretAccessKeyEnv", name "secretAccessKey")].filter (fun entry => !undef entry.2)
+    ("r2SecretAccessKeyEnv", name "secretAccessKey")].filter (fun entry => !isUndef entry.2)
   pure (Json.mkObj present)
 
 /-- `normalizeWorkspaceStorageAuth`: r2 keys must be env references, never values. -/
@@ -598,7 +554,7 @@ private def normalizeWorkspaceStorageAuth (call : Json) : Prog Json := do
         ("secretAccessKey", toJson secretAccessKey)])
   else if kind == toJson "assumeRole" then
     pure (Json.mkObj [("type", kind), ("roleArn", toJson (jsTrim (str (field value "roleArn"))))])
-  else if nullish value then
+  else if isNullish value then
     pure Twin.undefinedJson
   else
     pure (Json.mkObj [("type", toJson "managed")])
@@ -631,8 +587,8 @@ private def normalizeUpdateWorkspaceConfigInput (call : Json) : Prog Json := do
       let text := jsTrim (str description)
       if text == "" then Twin.undefinedJson else toJson text
   pure (Json.mkObj
-    ((if undef name then [] else [("name", toJson (jsTrim (str name)))]) ++
-     (if undef description || undef trimmedDescription then []
+    ((if isUndef name then [] else [("name", toJson (jsTrim (str name)))]) ++
+     (if isUndef description || isUndef trimmedDescription then []
       else [("description", trimmedDescription)]) ++
      [("config", config)]))
 
@@ -647,7 +603,7 @@ private def isWorkspaceIsolation (call : Json) : Prog Json :=
   let value := Twin.callArg call 0
   pure (toJson (value == toJson "conversation" || value == toJson "agent"))
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [
    Twin.traced "apps/core/src/harness/sandbox/s3-mount.ts#assumeScopedMountCredentials"

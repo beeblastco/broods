@@ -6,7 +6,7 @@ import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { useStage } from "@/app/hooks/useStage";
 import { api } from "@broods/convex/_generated/api";
-import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -23,7 +23,7 @@ export function DangerPanel({ projectId, stageId }: Props): React.JSX.Element {
   });
   const stages = useQuery(api.dashboardReads.stages, {
     projectId: projectId,
-  }) as Doc<"stages">[] | undefined;
+  });
   const removeProject = useMutation(api.project.remove);
   const removeStage = useMutation(api.stage.remove);
   const { setStageId } = useStage();

@@ -26,6 +26,7 @@ import type {
   SandboxEnvLayers,
   SandboxExecutorConfig,
   SandboxProvider,
+  SandboxReservationRef,
   SandboxRunPrincipal,
   SandboxRunRequest,
   SandboxRunResult,
@@ -38,6 +39,9 @@ const ERROR_FIELDS = z.looseObject({
   status: z.optional(z.unknown()),
   code: z.optional(z.unknown()),
 });
+
+const SANDBOX_GONE_MESSAGE =
+  /not ?found|does not exist|no such|already (deleted|destroyed)/i;
 
 const textEncoder = new TextEncoder();
 
@@ -142,20 +146,17 @@ export function configuredSandboxSpecs(
 export function isSandboxGoneError(error: unknown): boolean {
   if (error instanceof SandboxGoneError) return true;
   const fields = parseOr(ERROR_FIELDS, error);
-  if (!fields) {
-    return (
-      typeof error === "string" &&
-      /not ?found|does not exist|no such/i.test(error)
-    );
-  }
-  const status = fields.statusCode ?? fields.status ?? fields.code;
+  const status = fields?.statusCode ?? fields?.status ?? fields?.code;
   if (status === 404 || status === 410) {
     return true;
   }
-  const message = typeof fields.message === "string" ? fields.message : "";
+  const message = fields ? fields.message : error;
 
-  return /not ?found|does not exist|no such|already (deleted|destroyed)/i.test(
-    message,
+  // ENOTFOUND is a host name that did not resolve, which says nothing about the sandbox.
+  return (
+    typeof message === "string" &&
+    !message.includes("ENOTFOUND") &&
+    SANDBOX_GONE_MESSAGE.test(message)
   );
 }
 
@@ -235,11 +236,32 @@ export function sandboxNamePrefix(reservationKey: string): string {
   return `fp-p-${slugFor(reservationKey, undefined, PREFIX_SLUG_LENGTH)}-${shortHash(reservationKey)}`;
 }
 
-export function sandboxReservationKey(request: {
-  reservationKey?: string;
-  namespace?: string;
-}): string | undefined {
-  return request.reservationKey ?? request.namespace;
+/**
+ * The key a call reserves its machine under. A workspace's key names the sandbox config too: two
+ * configs on one workspace differ in network, image or credentials, so each has a machine. A
+ * `worker` is no machine but the stored files of a `disk` workspace, which its configs share.
+ */
+export function sandboxReservationKey(
+  request: SandboxReservationRef,
+  config: Pick<SandboxExecutorConfig, "controlPlane" | "provider">,
+): string | undefined {
+  const { namespace, reservationKey } = request;
+  if (reservationKey || !namespace) return reservationKey;
+  if (config.provider === "worker") return namespace;
+
+  return configScopedKey(namespace, config.controlPlane?.sandboxConfigId);
+}
+
+export function configScopedKey(
+  key: string,
+  sandboxConfigId: string | undefined,
+): string {
+  return sandboxConfigId ? `${key}@${sandboxConfigId}` : key;
+}
+
+/** The workspace, or folder of one, that a reservation key names: folders go by it. */
+export function keyNamespace(key: string): string {
+  return key.replace(/^(fs-.+)@[^/@]+$/, "$1");
 }
 
 export function shellQuote(value: string): string {

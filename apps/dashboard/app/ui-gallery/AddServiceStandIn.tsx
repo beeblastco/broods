@@ -40,7 +40,6 @@ export function AddServiceStandIn(): React.JSX.Element {
           key={item}
           size="sm"
           variant="outline"
-          className="cursor-pointer"
           onClick={() => {
             setKind(item);
             setOpen(true);

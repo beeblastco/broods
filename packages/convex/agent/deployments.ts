@@ -4,17 +4,13 @@ import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
-  internalQuery,
   mutation,
   query,
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
 import { authKit, type AuthUser, deriveName } from "../auth";
-import {
-  agentDeploymentScopeValidator,
-  runtimeCredential,
-} from "../runtimeLookups";
+import { runtimeCredential } from "../runtimeLookups";
 import { accountCipher, accountCipherForWrite } from "../model/accountKeys";
 import {
   auditDetailsJson,
@@ -34,8 +30,9 @@ import {
 } from "../model/accountSecrets";
 import { refreshAccountChannelEndpoints } from "../model/channelEndpoints";
 import { userByAuthId } from "../model/ownership/org";
-import { getOwnedStage, getStageForWrite } from "../model/ownership/stage";
+import { getOwnedStage } from "../model/ownership/stage";
 import { getProjectForWrite } from "../model/ownership/project";
+import { activeDeployment } from "../model/usageEndpoints";
 import { USER_TOKEN_SECRET_PREFIX } from "../model/userToken";
 import {
   sealStageSessionTicket,
@@ -119,46 +116,6 @@ export const ensureForStage = mutation({
   },
 });
 
-export const getByAgentId = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    agentId: v.string(),
-  },
-  returns: v.union(agentDeploymentScopeValidator, v.null()),
-  handler: async (ctx, args) => {
-    const runtimeAgentId = ctx.db.normalizeId("agents", args.agentId);
-    if (!runtimeAgentId) return null;
-    const runtimeAgent = await ctx.db.get(runtimeAgentId);
-    if (!runtimeAgent || runtimeAgent.accountId !== args.accountId) return null;
-
-    const config = await ctx.db
-      .query("agentConfigs")
-      .withIndex("by_agentId", (q) => q.eq("agentId", args.agentId))
-      .unique();
-    if (!config) return null;
-
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_projectId_and_stageId_and_status", (q) =>
-        q
-          .eq("projectId", config.projectId)
-          .eq("stageId", config.stageId)
-          .eq("status", "active"),
-      )
-      .unique();
-    if (!deployment || deployment.accountId !== args.accountId) return null;
-
-    return {
-      accountId: deployment.accountId,
-      projectId: deployment.projectId,
-      stageId: deployment.stageId,
-      endpointId: deployment.endpointId,
-      projectSlug: deployment.projectSlug,
-      stageSlug: deployment.stageSlug,
-    };
-  },
-});
-
 export const getForStage = query({
   args: { projectId: v.id("projects"), stageId: v.id("stages") },
   returns: v.union(stageDeploymentView, v.null()),
@@ -184,7 +141,8 @@ export const getForStage = query({
   },
 });
 
-// Any member may mint this, so core never accepts it for a machine sandbox claim.
+// Any member may mint this, production included: it reads and runs a stage, never edits its config.
+// So core never accepts it for a machine sandbox claim.
 export const mintStageSession = mutation({
   args: { projectId: v.id("projects"), stageId: v.id("stages") },
   returns: v.union(
@@ -198,9 +156,10 @@ export const mintStageSession = mutation({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    const stage = await getStageForWrite(ctx, authUser.id, stageId);
-    if (!stage || stage.projectId !== projectId) return null;
-    const admin = await getStageForWrite(ctx, authUser.id, stageId, "admin");
+    const project = await getProjectForWrite(ctx, authUser.id, projectId);
+    const stage = await getOwnedStage(ctx, authUser.id, stageId);
+    if (!project || stage?.projectId !== projectId) return null;
+    const admin = await getOwnedStage(ctx, authUser.id, stageId, "admin");
     const session = await mintStageSessionTicket(ctx, projectId, stageId, {
       ...(admin ? { admin: true as const } : {}),
       viewer: { kind: "dashboardUser", authId: authUser.id },
@@ -784,22 +743,6 @@ async function runtimeKeyFields(
     apiKeyIv: blob.iv,
     apiKeyTag: blob.tag,
   };
-}
-
-export async function activeDeployment(
-  ctx: QueryCtx,
-  projectId: Id<"projects">,
-  stageId: Id<"stages">,
-): Promise<Doc<"agentDeployments"> | null> {
-  return await ctx.db
-    .query("agentDeployments")
-    .withIndex("by_projectId_and_stageId_and_status", (q) =>
-      q
-        .eq("projectId", projectId)
-        .eq("stageId", stageId)
-        .eq("status", "active"),
-    )
-    .first();
 }
 
 function endpointIdForStage(stageId: Id<"stages">): string {

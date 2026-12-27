@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CANVAS_MIN_ZOOM,
   CanvasControls,
   CanvasDeploysButton,
   FIT_VIEW_OPTIONS,
@@ -12,6 +13,8 @@ import {
 import {
   AgentRunsProvider,
   CanvasFramesProvider,
+  SandboxInstancesProvider,
+  type SandboxInstancesValue,
 } from "@/app/components/canvas/CanvasFramesContext";
 import {
   CanvasNodeMenu,
@@ -112,7 +115,7 @@ import {
   connectionRefusal,
   type ConnectionGraph,
 } from "@/app/lib/canvasConnections";
-import { onCanvasAction } from "@/app/lib/canvasActions";
+import { canvasRefusal, onCanvasAction } from "@/app/lib/canvasActions";
 import { toErrorMessage } from "@/app/lib/errors";
 import { MOTION_MS, prefersReducedMotion } from "@/app/lib/motion";
 import { reportPerf } from "@/app/lib/perfReport";
@@ -142,7 +145,7 @@ import {
   workspaceOnlySandboxIds,
   type CanvasFrame,
 } from "@broods/convex/model/canvasFrames";
-import type { Id } from "@broods/convex/_generated/dataModel";
+import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import {
   addEdge,
   applyEdgeChanges,
@@ -165,8 +168,9 @@ import {
   type OnNodeDrag,
   type OnNodesChange,
 } from "@xyflow/react";
+import type { OptimisticLocalStore } from "convex/browser";
 import { useAction, useMutation, useQuery } from "convex/react";
-import type { FunctionReturnType } from "convex/server";
+import type { FunctionArgs, FunctionReturnType } from "convex/server";
 import { Group } from "lucide-react";
 import { useTheme } from "next-themes";
 import dynamic from "next/dynamic";
@@ -216,8 +220,8 @@ const AddServiceDialog = dynamic(
   { loading: (): null => null },
 );
 
-// React Flow's 20px misses a drop on a card's body; 100 reaches a 176x96 card's middle.
-export const CONNECTION_RADIUS = 100;
+// React Flow's 20px misses a drop on a card's body; 128 spans a 224x120 card from its handles.
+export const CONNECTION_RADIUS = 128;
 
 export const CANVAS_NODE_TYPES = {
   agent: AgentNode,
@@ -262,6 +266,9 @@ type StageData = {
   machineConnections:
     | FunctionReturnType<typeof api.sandbox.machines.listForActiveOrg>
     | undefined;
+  sandboxInstances:
+    | FunctionReturnType<typeof api.sandbox.instances.listForActiveOrg>
+    | undefined;
 };
 
 export function Canvas({
@@ -282,6 +289,10 @@ export function Canvas({
     api.sandbox.machines.listForActiveOrg,
     stageArgs,
   );
+  const sandboxInstances = useQuery(
+    api.sandbox.instances.listForActiveOrg,
+    stageId ? { projectId: projectId, stageId: stageId } : "skip",
+  );
 
   // Keyed per stage, or a pending save writes the old stage's graph into the new one.
   // The queries live out here so their subscriptions survive the remount.
@@ -295,9 +306,24 @@ export function Canvas({
         canvasLayout={stageId ? canvasLayout : undefined}
         mcpServers={stageId ? mcpServers : undefined}
         machineConnections={stageId ? machineConnections : undefined}
+        sandboxInstances={stageId ? sandboxInstances : undefined}
       />
     </ReactFlowProvider>
   );
+}
+
+function instancesBySandbox(
+  instances: readonly Doc<"sandboxInstances">[],
+): SandboxInstancesValue {
+  const bySandbox = new Map<string, Doc<"sandboxInstances">[]>();
+  for (const instance of instances) {
+    if (!instance.sandboxConfigId) continue;
+    const rows = bySandbox.get(instance.sandboxConfigId) ?? [];
+    rows.push(instance);
+    bySandbox.set(instance.sandboxConfigId, rows);
+  }
+
+  return bySandbox;
 }
 
 /** Whether the document was opened on the canvas, or on `/`, which forwards to it. */
@@ -352,6 +378,33 @@ function hydrateEncodedHandleEdge(
   }
 
   return edge;
+}
+
+function applyLayoutSave(
+  localStore: OptimisticLocalStore,
+  args: FunctionArgs<typeof api.canvas.saveLayout>,
+): void {
+  // A bare URL reads the stage-less entry, which mirrors only the default stage.
+  const layout = {
+    nodes: args.nodes,
+    edges: args.edges,
+    updatedAt: args.seen ?? 0,
+  };
+  localStore.setQuery(
+    api.canvas.getByProject,
+    { projectId: args.projectId, stageId: args.stageId },
+    layout,
+  );
+  const stages = localStore.getQuery(api.dashboardReads.stages, {
+    projectId: args.projectId,
+  });
+  if (stages && defaultStage(stages)?._id === args.stageId) {
+    localStore.setQuery(
+      api.canvas.getByProject,
+      { projectId: args.projectId },
+      layout,
+    );
+  }
 }
 
 function hydrateMountEdge(edge: Edge): Edge {
@@ -534,12 +587,17 @@ function CanvasInner({
   canvasLayout,
   mcpServers,
   machineConnections,
+  sandboxInstances,
 }: {
   projectId: Id<"projects">;
 } & StageData): React.JSX.Element {
   const runsContext = useMemo(
     () => new Map((agentRuns ?? []).map((runs) => [runs.agentConfigId, runs])),
     [agentRuns],
+  );
+  const instancesContext = useMemo(
+    () => sandboxInstances && instancesBySandbox(sandboxInstances),
+    [sandboxInstances],
   );
   const { stageId } = useStage();
   const mcpServersByNode = useMemo(
@@ -588,7 +646,8 @@ function CanvasInner({
   // The live canvas sits under a past deploy's view: nothing edits what is not on screen.
   const pastShown =
     deploys.picked !== null && deploys.picked.status !== "failed";
-  const canWrite = useOrgRole().canWrite && !pastShown;
+  const refusedWrite = canvasRefusal(useOrgRole().role, pastShown);
+  const canWrite = refusedWrite === null;
   const nextId = useRef(1);
   const canvasContainerRef = useRef<HTMLDivElement | null>(null);
   const lastRightClick = useRef<FlowPosition | null>(null);
@@ -644,31 +703,12 @@ function CanvasInner({
     },
     [collapsedFrames, collapsedKey],
   );
-  const saveLayoutMutation = useMutation(
-    api.canvas.saveLayout,
-  ).withOptimisticUpdate((localStore, args) => {
-    // A bare URL reads the stage-less entry, which mirrors only the default stage.
-    const layout = {
-      nodes: args.nodes,
-      edges: args.edges,
-      updatedAt: args.seen ?? 0,
-    };
-    localStore.setQuery(
-      api.canvas.getByProject,
-      { projectId: args.projectId, stageId: args.stageId },
-      layout,
-    );
-    const stages = localStore.getQuery(api.dashboardReads.stages, {
-      projectId: args.projectId,
-    });
-    if (stages && defaultStage(stages)?._id === args.stageId) {
-      localStore.setQuery(
-        api.canvas.getByProject,
-        { projectId: args.projectId },
-        layout,
-      );
-    }
-  });
+  const saveLayout = useMutation(api.canvas.saveLayout);
+  // One function for the page's life: every card reads callbacks built on it.
+  const saveLayoutMutation = useMemo(
+    () => saveLayout.withOptimisticUpdate(applyLayoutSave),
+    [saveLayout],
+  );
   const updateRuntimeRefs = useMutation(api.agent.config.updateRuntimeRefs);
   const updateSubagentRefs = useMutation(api.agent.config.updateSubagentRefs);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1333,8 +1373,8 @@ function CanvasInner({
     setDeleteOpen(true);
   }, []);
 
-  const onNodeClick: NodeMouseHandler = useCallback(
-    (_event, node) => {
+  const pickNode = useCallback(
+    (node: Node): void => {
       clearRefusal();
       if (node.type === "frame") {
         setSelectedNode(null);
@@ -1345,6 +1385,10 @@ function CanvasInner({
       openNode(node.id);
     },
     [clearRefusal, openNode],
+  );
+  const onNodeClick: NodeMouseHandler = useCallback(
+    (_event, node) => pickNode(node),
+    [pickNode],
   );
 
   const onPaneClick = useCallback(() => {
@@ -1410,7 +1454,8 @@ function CanvasInner({
   useEffect(
     () =>
       onCanvasAction(async (action): Promise<string | undefined> => {
-        if (!canWrite) return "Members read the canvas but cannot change it.";
+        if (refusedWrite) return refusedWrite;
+        if (action.kind === "checkWrite") return undefined;
         if (action.kind === "connect") {
           const connection = dockConnection(nodesRef.current, action);
           if (typeof connection === "string") return connection;
@@ -1462,11 +1507,11 @@ function CanvasInner({
       }),
     [
       addNode,
-      canWrite,
       editGraph,
       getConnectionGraph,
       onConnect,
       projectId,
+      refusedWrite,
       saveMcp,
       stageId,
     ],
@@ -1758,7 +1803,7 @@ function CanvasInner({
       if (litIds.has(n.id)) return n;
       let dimmed = dimmedNodeCache.get(n);
       if (!dimmed) {
-        dimmed = { ...n, style: { ...n.style, opacity: 0.25 } };
+        dimmed = { ...n, style: { ...n.style, opacity: 0.5 } };
         dimmedNodeCache.set(n, dimmed);
       }
 
@@ -1781,6 +1826,19 @@ function CanvasInner({
       return dimmed;
     });
   }, [framedGraph.edges, litIds]);
+
+  // A focused card opens as a click opens it. Once open, Enter is left to rename.
+  function onCardKeyDown(event: React.KeyboardEvent<HTMLElement>): void {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (!(event.target instanceof HTMLElement)) return;
+    if (!event.target.matches(".react-flow__node")) return;
+    const id = event.target.dataset.id;
+    const node = displayNodes.find((item) => item.id === id);
+    if (!node || node.id === selectedNode?.id) return;
+    event.preventDefault();
+    pickNode(node);
+  }
 
   const proposed = useProposedNodes();
   const drawn = useMemo(
@@ -1805,6 +1863,7 @@ function CanvasInner({
       onNodesDelete={onNodesDelete}
       onEdgesDelete={onEdgesDeleteHandler}
       onNodeClick={onNodeClick}
+      onKeyDown={onCardKeyDown}
       onPaneClick={onPaneClick}
       onMoveStart={(event) => {
         if (event) window.clearTimeout(recenterTimer.current);
@@ -1819,6 +1878,7 @@ function CanvasInner({
       connectionRadius={CONNECTION_RADIUS}
       fitView
       fitViewOptions={FIT_VIEW_OPTIONS}
+      minZoom={CANVAS_MIN_ZOOM}
       maxZoom={1.5}
       deleteKeyCode={null}
       colorMode={resolvedTheme === "dark" ? "dark" : "light"}
@@ -1887,7 +1947,9 @@ function CanvasInner({
             >
               <CanvasFramesProvider value={framesContext}>
                 <AgentRunsProvider value={runsContext}>
-                  {flow}
+                  <SandboxInstancesProvider value={instancesContext ?? null}>
+                    {flow}
+                  </SandboxInstancesProvider>
                 </AgentRunsProvider>
               </CanvasFramesProvider>
             </ContextMenuTrigger>
@@ -2004,6 +2066,7 @@ function CanvasInner({
             {(state) =>
               state && (
                 <DeploysPanel
+                  closing={!deploys.open}
                   projectId={projectId}
                   stageId={stageId}
                   state={state}

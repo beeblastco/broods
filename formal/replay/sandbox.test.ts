@@ -355,7 +355,14 @@ test("G401 cached externalId returns after concurrent provider deletion", async 
     await refreshing;
     await releasePlatformSandbox(
       "worker",
-      "account",
+      {
+        provider: "worker",
+        controlPlane: {
+          accountId: "account",
+          name: "worker",
+          specs: { vcpu: 1, memoryMb: 1, storageGb: 1 },
+        },
+      },
       { namespace: "key", expectedExternalId: "physical-old" },
       async (): Promise<void> => {
         deleted = true;

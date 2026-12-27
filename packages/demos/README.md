@@ -58,7 +58,7 @@ to `gateway.broods.app`), so this swaps only the base URL. See
 
 - `basic-stream`: stream an agent over SSE.
 - `basic-async`: start a run with `background: true`, then poll by the returned run id.
-- `cron`: create a scheduled agent run with the SDK cron helper. To restrict a run, add `tools: { activeTools: [] }` and an enforcing `agent.invoke` rule matching `trigger` equal to `cron` and the project's `cronName`.
+- `cron`: declare a daily job, fire it now and print its run. To restrict a run, add `tools: { activeTools: [] }` and an enforcing `agent.invoke` rule matching `trigger` equal to `cron` and the project's `cronName`.
 - `websocket`: stream a deployed endpoint and steer its active run with a correlated control message.
 - `structure-output`: stream a run whose answer is parsed as structured output.
 - `structure-output-async`: the same structured answer from a background run, polled by run id.

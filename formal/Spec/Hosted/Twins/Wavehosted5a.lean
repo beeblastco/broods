@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Hosted.Model
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/hosted5a.tsv`.
--/
-
 namespace Spec.Hosted.Wavehosted5a
 
 open Lean Spec
@@ -65,6 +61,14 @@ private def numGt (left right : Json) : Bool :=
   match left, right with
   | .num a, .num b => decide (b < a)
   | _, _ => false
+
+/-- `startedAt + 2 * tookMs`: a slow failure is remembered for as long as it took. -/
+private def doubledWait (startedAt failedAt : Json) : Json :=
+  toJson (2 * ((failedAt.getInt?).toOption.getD 0) - ((startedAt.getInt?).toOption.getD 0))
+
+/-- What the recorder writes for a promise held in the cache. -/
+private def promise : Json :=
+  obj [("$opaque", toJson "Promise"), ("$fields", obj [])]
 
 /-- Enters the callbacks an instrumented call hands back, which perform no effects themselves. -/
 private def drainSilent : Prog Unit :=
@@ -153,15 +157,22 @@ private def listMcpTools (call : Json) : Prog Json := do
         Prog.unsupported "a stale cached listing is a promise the recording cannot read"
       else
         pure (mapDelete cache key)
+  let startedAt ← Prog.effect "Date.now"
   if !truthy (field connection "sandbox") then listToolsCallback
   let outcome ← Prog.attempt listingFn listingArgs
   let _ ← Prog.effect "pruneCache" [cache]
   let _ ← Prog.effect "Date.now"
   if let .threw _ _ := outcome then
-    if current.isSome then Prog.setState "module.toolListCache" cache
+    let failedAt ←
+      if truthy (field connection "sandbox") then pure startedAt else Prog.effect "Date.now"
+    if numGt (addNumbers startedAt (toJson (5000 : Nat))) failedAt then
+      if current.isSome then Prog.setState "module.toolListCache" cache
+    else
+      Prog.setState "module.toolListCache" (mapSet cache key (obj [("tools", promise),
+        ("expiresAt", doubledWait startedAt failedAt), ("staleUntil", toJson (0 : Nat))]))
   let listing ← finishListing connection outcome
   let age ← Prog.effect "listingAge" [listing]
-  let entry := obj [("tools", obj [("$opaque", toJson "Promise"), ("$fields", obj [])]),
+  let entry := obj [("tools", promise),
     ("expiresAt", field age "expiresAt"), ("staleUntil", field age "staleUntil")]
   Prog.setState "module.toolListCache" (mapSet cache key entry)
   return field listing "tools"
@@ -248,24 +259,6 @@ private def withClient (call : Json) : Prog Json := do
   | .ok value => return value
   | .threw error _ => .fail error
   | .pending => Prog.unsupported "the operation never settled"
-
-/-- `clientErrorData`. -/
-private def clientErrorData (call : Json) : Prog Json := do
-  let failure := field (Twin.callArg call 0) "$error"
-  if field failure "name" != toJson "ConvexError" then
-    return .null
-  let data := field (field failure "fields") "data"
-  match data with
-  | .obj _ =>
-    if undef data || undef (field data "code") || undef (field data "message") then
-      return .null
-    if !isStr (field data "message") then
-      return .null
-    let known ← Prog.effect "isClientErrorCode" [field data "code"]
-    if !truthy known then
-      return .null
-    return obj [("code", field data "code"), ("message", field data "message")]
-  | _ => return .null
 
 private def rpcSchema : Json := opaque_ "ZodMiniRecord"
 
@@ -517,13 +510,12 @@ private def handleMcpRequest (call : Json) : Prog Json := do
 
 private def harness : String := "apps/core/src/harness/"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (harness ++ "mcp/client.ts#listMcpTools") listMcpTools,
    Twin.traced (harness ++ "mcp/client.ts#listingAge") listingAge,
    Twin.traced (harness ++ "mcp/client.ts#connectClient") connectClient,
    Twin.traced (harness ++ "mcp/client.ts#withClient") withClient,
-   Twin.traced "packages/convex/model/clientError.ts#clientErrorData" clientErrorData,
    Twin.traced "apps/core/src/accounts/mcp-service.ts#handleMcpServiceRpc" handleMcpServiceRpc,
    Twin.traced "apps/core/src/accounts/mcp-service.ts#explorerSandboxTarget" explorerSandboxTarget,
    Twin.traced "apps/core/src/accounts/mcp-service.ts#connectedAgents" connectedAgents,

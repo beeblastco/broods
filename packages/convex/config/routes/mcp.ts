@@ -5,7 +5,6 @@ import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import { normalizeMcpInput } from "../../model/mcp";
 import { storeMcpBundle } from "../../model/bundles";
 import { uploadQuotaResponse } from "../../model/uploads";
-import type { ProjectStageScope } from "../../model/projectScope";
 import type { RolePrincipal } from "../../model/apiAuthorization";
 import { stableJson } from "../../model/objects";
 import {
@@ -14,6 +13,7 @@ import {
   jsonError,
   methodNotAllowed,
   collectionPage,
+  resolveStageScope,
   writeAudit,
 } from "./shared";
 
@@ -26,10 +26,6 @@ const MCP_DESTINATION_FIELDS = [
   "runtime",
   "oauth",
 ] as const;
-
-type McpScope =
-  | ({ ok: true } & ProjectStageScope)
-  | { ok: false; response: Response };
 
 export async function handleMcpRoute(
   ctx: ActionCtx,
@@ -105,8 +101,8 @@ async function handleMcpCollectionRoute(
   accountId: Id<"accounts">,
   actor: AuditActor,
 ): Promise<Response> {
-  const scope = await resolveMcpScope(ctx, req, accountId);
-  if (!scope.ok) return scope.response;
+  const scope = await resolveStageScope(ctx, req, accountId, "MCP servers");
+  if (scope instanceof Response) return scope;
 
   if (req.method === "GET") {
     const stageId = scope.stageId;
@@ -132,21 +128,17 @@ async function handleMcpCollectionRoute(
       projectId: scope.projectId,
       stageId: scope.stageId,
       name: input.name!,
-      ...(input.transport !== undefined ? { transport: input.transport } : {}),
-      ...(input.url !== undefined ? { url: input.url } : {}),
-      ...(input.sandbox !== undefined ? { sandbox: input.sandbox } : {}),
-      ...(input.command !== undefined ? { command: input.command } : {}),
+      transport: input.transport,
+      url: input.url,
+      sandbox: input.sandbox,
+      command: input.command,
       ...storedBundle,
-      ...(input.description !== undefined
-        ? { description: input.description }
-        : {}),
-      ...(input.headers !== undefined ? { headers: input.headers } : {}),
-      ...(input.oauth !== undefined ? { oauth: input.oauth } : {}),
-      ...(input.allowedTools !== undefined
-        ? { allowedTools: input.allowedTools }
-        : {}),
-      ...(input.sensitive !== undefined ? { sensitive: input.sensitive } : {}),
-      ...(input.runtime !== undefined ? { runtime: input.runtime } : {}),
+      description: input.description,
+      headers: input.headers,
+      oauth: input.oauth,
+      allowedTools: input.allowedTools,
+      sensitive: input.sensitive,
+      runtime: input.runtime,
     });
     const created = await ctx.runQuery(internal.account.mcp.getById, {
       accountId: accountId,
@@ -210,23 +202,19 @@ async function patchMcpRoute(
   await ctx.runMutation(internal.account.mcp.update, {
     accountId: accountId,
     serverId: serverId,
-    ...(input.name !== undefined ? { name: input.name } : {}),
-    ...(input.description !== undefined
-      ? { description: input.description }
-      : {}),
-    ...(input.transport !== undefined ? { transport: input.transport } : {}),
-    ...(input.url !== undefined ? { url: input.url } : {}),
-    ...(input.sandbox !== undefined ? { sandbox: input.sandbox } : {}),
-    ...(input.command !== undefined ? { command: input.command } : {}),
+    name: input.name,
+    description: input.description,
+    transport: input.transport,
+    url: input.url,
+    sandbox: input.sandbox,
+    command: input.command,
     ...storedBundle,
-    ...(input.headers !== undefined ? { headers: input.headers } : {}),
-    ...(input.oauth !== undefined ? { oauth: input.oauth } : {}),
-    ...(input.allowedTools !== undefined
-      ? { allowedTools: input.allowedTools }
-      : {}),
-    ...(input.sensitive !== undefined ? { sensitive: input.sensitive } : {}),
-    ...(input.runtime !== undefined ? { runtime: input.runtime } : {}),
-    ...(input.disabled !== undefined ? { disabled: input.disabled } : {}),
+    headers: input.headers,
+    oauth: input.oauth,
+    allowedTools: input.allowedTools,
+    sensitive: input.sensitive,
+    runtime: input.runtime,
+    disabled: input.disabled,
   });
   const updated = await ctx.runQuery(internal.account.mcp.getById, {
     accountId: accountId,
@@ -253,43 +241,6 @@ async function patchMcpRoute(
     : jsonError(404, "MCP server not found");
 }
 
-async function resolveMcpScope(
-  ctx: ActionCtx,
-  req: Request,
-  accountId: Id<"accounts">,
-): Promise<McpScope> {
-  const params = new URL(req.url).searchParams;
-  const project = params.get("project")?.trim();
-  const stage = params.get("stage")?.trim();
-  if (!project || !stage) {
-    return {
-      ok: false,
-      response: jsonError(
-        400,
-        "MCP servers are scoped to a stage: pass ?project=<slug>&stage=<name>",
-      ),
-    };
-  }
-
-  const scope = await ctx.runQuery(internal.account.mcp.resolveScope, {
-    accountId: accountId,
-    project: project,
-    stage: stage,
-  });
-  if (!scope) {
-    return {
-      ok: false,
-      response: jsonError(404, "Project or stage not found"),
-    };
-  }
-
-  return {
-    ok: true,
-    projectId: scope.projectId,
-    stageId: scope.stageId,
-  };
-}
-
 function toPublicMcp(record: Doc<"mcp">): Record<string, unknown> {
   return {
     accountId: record.accountId,
@@ -297,25 +248,21 @@ function toPublicMcp(record: Doc<"mcp">): Record<string, unknown> {
     projectId: record.projectId,
     stageId: record.stageId,
     name: record.name,
-    ...(record.description !== undefined
-      ? { description: record.description }
-      : {}),
+    description: record.description,
     transport: record.transport,
-    ...(record.url !== undefined ? { url: record.url } : {}),
-    ...(record.sandbox !== undefined ? { sandbox: record.sandbox } : {}),
-    ...(record.command !== undefined ? { command: record.command } : {}),
-    ...(record.sha256 !== undefined ? { sha256: record.sha256 } : {}),
+    url: record.url,
+    sandbox: record.sandbox,
+    command: record.command,
+    sha256: record.sha256,
     ...(record.transport === "hosted"
       ? { runtime: record.runtime ?? "auto" }
       : {}),
-    ...(record.headers !== undefined ? { headers: record.headers } : {}),
+    headers: record.headers,
     // Safe to echo like headers: the secret fields hold ${NAME} refs.
-    ...(record.oauth !== undefined ? { oauth: record.oauth } : {}),
+    oauth: record.oauth,
     connected: record.connection !== undefined,
-    ...(record.allowedTools !== undefined
-      ? { allowedTools: record.allowedTools }
-      : {}),
-    ...(record.sensitive !== undefined ? { sensitive: record.sensitive } : {}),
+    allowedTools: record.allowedTools,
+    sensitive: record.sensitive,
     disabled: record.disabled ?? false,
     status: record.status,
     createdAt: new Date(record.createdAt).toISOString(),

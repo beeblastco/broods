@@ -16,7 +16,15 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { performance } from "node:perf_hooks";
 import { stripVTControlCharacters } from "node:util";
-import { collectEnvRefNames, compileProject } from "../manifest.ts";
+import {
+  collectEnvRefNames,
+  compileProject,
+  outlineProject,
+  type CompiledProject,
+  type CompileOptions,
+  type ManifestOutline,
+  type ProjectOutline,
+} from "../manifest.ts";
 import type {
   CliManifest,
   CliPruneTarget,
@@ -88,6 +96,7 @@ import {
   MAX_OBSERVABILITY_BACKFILL,
   type LogLevel,
   type ObservabilityLogEntry,
+  type SandboxLogData,
   type ObservabilitySpanRow,
 } from "../observability-contracts.ts";
 import {
@@ -97,6 +106,7 @@ import {
   type ResourceUsageOptions,
   type UsageResource,
 } from "../account.ts";
+import { errorEnvelope } from "../api-error.ts";
 import {
   CONNECTION_TYPES,
   CONNECTION_TYPE_NAMES,
@@ -109,6 +119,7 @@ import {
   GLOBAL_OPTIONS,
   hasFlag,
   loginWithBrowser,
+  optionNames,
   optionValue,
   positionalArgs,
   promptConfirm,
@@ -206,7 +217,15 @@ const COMMAND_VERBS: Record<string, readonly string[]> = {
   env: ["set", "get", "list", "rm", "sync"],
   github: ["status", "repos", "link", "unlink", "connect"],
   keys: KEYS_VERBS,
-  machine: ["setup", "status", "start", "stop", "uninstall", "agents"],
+  machine: [
+    "setup",
+    "status",
+    "start",
+    "stop",
+    "no-sleep",
+    "uninstall",
+    "agents",
+  ],
   org: ["list", "use", "create"],
   project: ["list", "delete"],
   sandbox: SANDBOX_VERBS,
@@ -243,7 +262,7 @@ const COMMAND_HELP: Record<string, string> = {
   agent: `Usage: broods agent <list|get> [name]
 
 Subcommands:
-  list                 List the agents in the current project/stage scope
+  list                 List the agents your code declares and their deploy status
   get <name>           Show an agent's model, sandboxes, workspaces, tools and channels
 
 ${GLOBAL_OPTIONS}`,
@@ -342,7 +361,7 @@ ${GLOBAL_OPTIONS}`,
   login: `Usage: broods login [options]
 
 Prints a link and a short code, then waits. Open the link on any
-device, check it shows the same code, and approve. Stores the token in
+device, type the code there, and approve. Stores the token in
 ~/.broods/config.json.
 
 Options:
@@ -365,14 +384,16 @@ Options:
   --level <lvl>         Minimum log level DEBUG|INFO|WARN|ERROR (default: WARN)
   --all                 Show every level (DEBUG from the backfill only)
   --json                Print each log line as JSON
-  --sandbox <id>        Tail one sandbox instance's guest output instead. The id
-                        is the last segment of the instance's log stream
-                        (dashboard Instances sheet).
+  --sandbox <all|id>    Tail what background jobs print in this stage's sandboxes
+                        instead, each line with its sandbox and job. An id (the
+                        UUID in the dashboard Instances sheet) tails what one
+                        lambda machine itself logs, not its jobs.
 
 ${GLOBAL_OPTIONS}`,
   machine: `Usage: broods machine <sandbox> [options]
        broods machine setup [name] [options]
        broods machine <status|start|stop|uninstall>
+       broods machine no-sleep <on|off>
        broods machine agents [list | add <agentId>... | remove <agentId>...]
 
 setup turns this computer into one agents reach without a terminal open. It
@@ -438,6 +459,7 @@ Options:
   --deny-apps <ids>     Comma-separated bundle ids blocked from screen control
   --allow-apps <ids>    Bundle ids removed from the default sensitive-app blocklist (* clears all)
   --mcp <file>          Serve the stdio MCP servers listed in this .mcp.json
+  --no-bash             Refuse bash commands, for a computer that only hosts MCP servers
   --force               Take the record over from another daemon, even one on this computer
   --doctor [--request]  Check the macOS permissions computer use needs; --request prompts for them
 
@@ -602,7 +624,7 @@ Auth comes from the environment, same as the SDK. Prefer a role session
 BROODS_ACCOUNT_SECRET (the account key) is the full-tenant fallback. Mint a
 session with the assume-role tool, or with the account key from another
 client. With only a stored \`broods login\`, the org, project and stage tools
-still register.
+and the run, log, trace, usage, bill and audit reads still register.
 
 rotate-secret, delete-project and delete-stage stay unregistered unless
 BROODS_MCP_ALLOW_DESTRUCTIVE=1 is exported in the shell: no role policy
@@ -648,6 +670,8 @@ async function main(): Promise<void> {
 
     return;
   }
+
+  if (help) assertKnownOptions(command, help, args);
 
   // `dev` runs a `dev --once` child per sync: an update there would replace the running CLI.
   if (
@@ -786,6 +810,20 @@ async function main(): Promise<void> {
         `Unknown command: ${command}\n\n${renderHelp(args, HELP_PLAIN)}`,
       );
   }
+}
+
+// A command does what its help says: an option that is not in there must not be dropped quietly.
+function assertKnownOptions(
+  command: string,
+  help: string,
+  args: string[],
+): void {
+  const known = new Set(help.match(/(?<![\w-])--?[a-z][\w-]*/gi));
+  const unknown = optionNames(args).find((name): boolean => !known.has(name));
+  if (unknown)
+    throw new Error(
+      `Unknown option ${unknown} for broods ${command}.\n\n${help}`,
+    );
 }
 
 function commandHelp(command: string): string {
@@ -975,8 +1013,9 @@ async function logout(args: string[]): Promise<void> {
     headers: { Authorization: `Bearer ${auth.token}` },
   });
   if (!response.ok && response.status !== 401) {
+    const body = await response.text();
     throw new Error(
-      `Logout failed: ${response.status} ${await response.text()}`,
+      `Logout failed: ${response.status} ${errorEnvelope(body).message ?? body}`,
     );
   }
   await removeStoredAuth(auth.baseUrl);
@@ -1709,7 +1748,7 @@ async function deploy(args: string[]): Promise<void> {
 }
 
 async function deploys(args: string[]): Promise<void> {
-  const { manifest, config } = await compileProject({
+  const { manifest, config } = await outlineProject({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "deploy",
@@ -1837,7 +1876,7 @@ async function dev(args: string[]): Promise<void> {
     BROODS_RELOAD_ENV: "1",
   };
 
-  const { compiled, auth } = await loadDevTarget(args);
+  const { compiled, auth } = await loadDevTarget(args, outlineProject);
   printDevTarget(args, compiled, auth);
   await warnOnOutdatedCli();
 
@@ -2455,7 +2494,7 @@ async function syncDev(
   args: string[],
   showTarget: boolean,
 ): Promise<RemoteManifestResponse> {
-  const { compiled, auth } = await loadDevTarget(args);
+  const { compiled, auth } = await loadDevTarget(args, compileProject);
   if (showTarget) {
     printDevTarget(args, compiled, auth);
     await warnOnOutdatedCli();
@@ -2465,17 +2504,27 @@ async function syncDev(
     token: auth.token,
   });
 
+  const { project, stage } = compiled.manifest;
+  const [refs, first] = await Promise.all([
+    inspectEnvRefs(client, compiled.manifest),
+    client.getManifest(project, stage),
+  ]);
   // The sync rejects unresolved env refs, so .env.local values go up first.
   const pushed = await pushLocalEnvVars(
     client,
     compiled.manifest,
-    await askForUnresolvedEnv(await inspectEnvRefs(client, compiled.manifest)),
+    await askForUnresolvedEnv(refs),
   );
   if (pushed.length > 0) printEnvSync(pushed);
 
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await syncDevOnce(client, compiled);
+      const remote =
+        attempt === 1 && pushed.length === 0
+          ? first
+          : await client.getManifest(project, stage);
+
+      return await syncDevOnce(client, compiled, remote);
     } catch (error) {
       if (
         !(error instanceof ManifestConflictError) ||
@@ -2489,10 +2538,10 @@ async function syncDev(
 
 async function syncDevOnce(
   client: BroodsSyncClient,
-  compiled: Awaited<ReturnType<typeof compileProject>>,
+  compiled: CompiledProject,
+  remote: RemoteManifestResponse | null,
 ): Promise<RemoteManifestResponse> {
   const { manifest, resourceAliases, channels } = compiled;
-  const remote = await client.getManifest(manifest.project, manifest.stage);
   const diff = diffManifests(manifest, remote?.manifest ?? null);
   printDiffEntries(
     diff.filter((entry): boolean => entry.operation !== "delete"),
@@ -2577,7 +2626,7 @@ async function syncDevOnce(
 }
 
 function printChannelEndpoints(
-  channels: Awaited<ReturnType<typeof compileProject>>["channels"],
+  channels: CompiledProject["channels"],
   result: RemoteManifestResponse,
 ): void {
   const deployment = result.deployment;
@@ -2618,7 +2667,7 @@ interface EnvRef {
 // `BROODS_*` configure the CLI itself and never belong in a stage's variable store.
 async function inspectEnvRefs(
   client: BroodsSyncClient,
-  manifest: CliManifest,
+  manifest: ManifestOutline,
 ): Promise<EnvRef[]> {
   const names = collectEnvRefNames(manifest).filter(
     (name): boolean => !name.startsWith("BROODS_"),
@@ -2658,7 +2707,7 @@ async function askForUnresolvedEnv(refs: EnvRef[]): Promise<EnvRef[]> {
 
 async function pushLocalEnvVars(
   client: BroodsSyncClient,
-  manifest: CliManifest,
+  manifest: ManifestOutline,
   refs: EnvRef[],
 ): Promise<string[]> {
   const pushable = refs
@@ -2706,11 +2755,14 @@ function namesInState(refs: EnvRef[], state: EnvRefState): string[] {
     .map((ref): string => ref.name);
 }
 
-async function loadDevTarget(args: string[]): Promise<{
-  compiled: Awaited<ReturnType<typeof compileProject>>;
+async function loadDevTarget<Project extends ProjectOutline>(
+  args: string[],
+  load: (options: CompileOptions) => Promise<Project>,
+): Promise<{
+  compiled: Project;
   auth: Awaited<ReturnType<typeof requireAuth>>;
 }> {
-  const compiled = await compileProject({
+  const compiled = await load({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "dev",
@@ -2724,7 +2776,7 @@ async function loadDevTarget(args: string[]): Promise<{
 
 function printDevTarget(
   args: string[],
-  { manifest, config }: Awaited<ReturnType<typeof compileProject>>,
+  { manifest, config }: ProjectOutline,
   auth: Awaited<ReturnType<typeof requireAuth>>,
 ): void {
   const runtime = loadBroodsRuntimeConfig();
@@ -2782,7 +2834,7 @@ async function envCommand(args: string[]): Promise<void> {
     );
   }
 
-  const { manifest, config } = await compileProject({
+  const { manifest, config } = await outlineProject({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "dev",
@@ -2860,7 +2912,7 @@ async function addSandbox(args: string[]): Promise<void> {
 
 async function syncEnvFromLocal(
   client: BroodsSyncClient,
-  manifest: CliManifest,
+  manifest: ManifestOutline,
   target: string,
 ): Promise<void> {
   const refs = await inspectEnvRefs(client, manifest);
@@ -2968,6 +3020,11 @@ function formatObservabilityEntry(entry: ObservabilityLogEntry): string {
   const time = new Date(entry.ts).toISOString().slice(11, 23);
   const level = entry.level.padEnd(5);
   const message = stripVTControlCharacters(entry.message);
+  if (entry.eventType === "sandbox") {
+    const { sandbox = "-", jobId = "-" } = (entry.data ?? {}) as SandboxLogData;
+
+    return `${time} ${stripVTControlCharacters(sandbox)} ${jobId} ${message}`;
+  }
 
   return `${time} ${level} ${entry.eventType} ${message}`;
 }
@@ -3065,6 +3122,7 @@ async function machine(args: string[]): Promise<void> {
     await runMachineDaemon({
       allowApps: allowApps,
       baseUrl: baseUrl,
+      bash: !hasFlag(args, "--no-bash"),
       computer: computer,
       credential: credential,
       cwd: cwd,
@@ -3224,13 +3282,17 @@ async function machineDoctor(request: boolean): Promise<void> {
 async function logs(args: string[]): Promise<void> {
   const session = await openStageSession(args);
   const { project, stage } = session;
-  const sandboxId = optionValue(args, "--sandbox");
-  if (hasFlag(args, "--sandbox") && !isSandboxLogId(sandboxId))
+  const sandbox = optionValue(args, "--sandbox");
+  if (
+    hasFlag(args, "--sandbox") &&
+    sandbox !== "all" &&
+    !isSandboxLogId(sandbox)
+  )
     throw new Error(
-      "--sandbox needs the instance log id, the UUID shown in the dashboard Instances sheet.",
+      "--sandbox needs `all`, or the instance log id: the UUID shown in the dashboard Instances sheet.",
     );
-  // Guest lines carry no level (the bridge stamps INFO), so WARN would show nothing.
-  const minLevel: LogLevel = sandboxId ? "DEBUG" : resolveMinLevel(args);
+  // Guest lines carry no level (all are stamped INFO), so WARN would show nothing.
+  const minLevel: LogLevel = sandbox ? "DEBUG" : resolveMinLevel(args);
   const limit = Number(
     optionValue(args, "--limit") ?? optionValue(args, "-n") ?? 100,
   );
@@ -3252,7 +3314,7 @@ async function logs(args: string[]): Promise<void> {
   // stderr under --json, so stdout carries only entries.
   (jsonMode ? console.error : console.log)(
     `Logs for ${project}/${stage}` +
-      (sandboxId ? ` sandbox ${sandboxId}` : "") +
+      (sandbox ? ` sandbox ${sandbox}` : "") +
       ` [${minLevel}+]` +
       levelHint(minLevel) +
       ` (backfill ${limit}), Ctrl+C to stop`,
@@ -3262,7 +3324,11 @@ async function logs(args: string[]): Promise<void> {
     for await (const entry of subscribeObservabilityLogs(session, {
       backfill: limit,
       minLevel: minLevel,
-      ...(sandboxId ? { sandboxId: sandboxId } : {}),
+      ...(sandbox === "all"
+        ? { allSandboxes: true }
+        : sandbox
+          ? { sandboxId: sandbox }
+          : {}),
       signal: controller.signal,
       onReconnect: printReconnect,
     })) {
@@ -3608,10 +3674,10 @@ interface AgentWithId {
 }
 
 async function loadAgentsWithIds(args: string[]): Promise<{
-  manifest: CliManifest;
+  manifest: ManifestOutline;
   agents: AgentWithId[];
 }> {
-  const { manifest, config } = await compileProject({
+  const { manifest, config } = await outlineProject({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "dev",
@@ -3632,6 +3698,18 @@ async function loadAgentsWithIds(args: string[]): Promise<{
     }));
 
   return { manifest: manifest, agents: agents };
+}
+
+function unknownAgentError(name: string, manifest: ManifestOutline): Error {
+  const names = manifest.resources
+    .filter((resource): boolean => resource.kind === "agent")
+    .map((resource): string => resource.name);
+
+  return new Error(
+    names.length > 0
+      ? `No agent named "${name}" in ${PROJECT_DIR}/. Found: ${names.join(", ")}.`
+      : `No agents declared in ${PROJECT_DIR}/.`,
+  );
 }
 
 async function agentList(args: string[]): Promise<void> {
@@ -3659,7 +3737,7 @@ async function agentGet(
   if (!name) throw new Error(`Missing agent name.\n\n${commandHelp("agent")}`);
   const { manifest, agents } = await loadAgentsWithIds(args);
   const agent = agents.find((entry): boolean => entry.name === name);
-  if (!agent) throw new Error(`Unknown local agent: ${name}`);
+  if (!agent) throw unknownAgentError(name, manifest);
 
   // Lazy: zod loads for the two commands that read a manifest branch, not for every command.
   const { agentModelLabel, CONFIG_BRANCH, SUBAGENT_REFS, WEBHOOK_LIST } =
@@ -3745,7 +3823,7 @@ async function run(args: string[]): Promise<void> {
       "A prompt is required when output is redirected: broods run <agent> <prompt>. Run it in a terminal to chat without one.",
     );
   }
-  const { manifest, config } = await compileProject({
+  const { manifest, config } = await outlineProject({
     project: optionValue(args, "--project"),
     stage: optionValue(args, "--stage"),
     command: "dev",
@@ -3757,7 +3835,7 @@ async function run(args: string[]): Promise<void> {
     (resource): boolean =>
       resource.kind === "agent" && resource.name === agentName,
   );
-  if (!agent) throw new Error(`Unknown local agent: ${agentName}`);
+  if (!agent) throw unknownAgentError(agentName, manifest);
   const syncClient = new BroodsSyncClient({
     baseUrl: auth.baseUrl,
     token: auth.token,

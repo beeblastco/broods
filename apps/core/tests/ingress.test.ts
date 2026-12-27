@@ -51,6 +51,7 @@ import {
   resetStorageForTests,
   setStorageForTests,
 } from "../src/shared/storage.ts";
+import { fillerLease } from "./helpers/filler-lease.ts";
 
 const originalMutate = runtime.mutate.bind(runtime);
 const originalQuery = runtime.query.bind(runtime);
@@ -1049,6 +1050,7 @@ describe("channel senders", (): void => {
     senders = [];
     setStorageForTests({
       agents: { getById: async (): Promise<AgentRecord> => agentRecord({}) },
+      agentDeployments: { getByAgentId: async (): Promise<null> => null },
     } as never);
     runtime.query = (async (name: string): Promise<[] | null> =>
       name === "listPendingAsyncToolResults" ? [] : null) as never;
@@ -1273,6 +1275,7 @@ describe("channel senders", (): void => {
           new Promise<void>((resolve) => {
             releases.push(resolve);
           }),
+        fillerLease(slot),
       );
     }
 

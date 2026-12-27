@@ -486,13 +486,15 @@ private def lokiQuery (call : Json) : Prog Json := do
   let stage ← Prog.effect "quoteLabel" [f scope "stageSlug"]
   let tenant := "account_id=" ++ s account ++ ",project=" ++ s project ++ ",stage=" ++ s stage
   let sandbox := Twin.callArg call 2
-  let selector ← if truth sandbox then pure ("{" ++ tenant ++ "}") else do
-    let service ← Prog.effect "quoteLabel" [j "broods-sandbox"]
-    pure ("{" ++ tenant ++ ",service_name!=" ++ s service ++ "}")
-  let filters ← if truth sandbox then do
+  let service ← Prog.effect "quoteLabel" [j "broods-sandbox"]
+  let isAll := s sandbox == "*"
+  let isOne := truth sandbox && !isAll
+  let selector := if isOne then "{" ++ tenant ++ "}" else
+    "{" ++ tenant ++ ",service_name" ++ (if isAll then "=" else "!=") ++ s service ++ "}"
+  let filters ← if isOne then do
       let sandbox ← Prog.effect "quoteLabel" [sandbox]
       pure ["sandbox_id=" ++ s sandbox]
-    else pure []
+    else pure (if isAll then ["source=\"sandbox-job\""] else [])
   let below := (["DEBUG", "INFO", "WARN", "ERROR"].filter fun value => level (j value) < level (Twin.callArg call 1))
   let filters := filters ++ (if below.isEmpty then [] else ["level!~\"(?i)(" ++ String.intercalate "|" below ++ ")\""])
   pure (j (String.intercalate " | " (selector :: filters)))
@@ -643,6 +645,8 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
     if socketReady socket != num 1 then return undef
     let buffered ← Prog.effect "socket.getBufferedAmount"
     if n buffered <= limit then return undef
+    let full ← Prog.effect "isQueueFull"
+    if truth full then return undef
     let now ← Prog.effect "Date.now"
     if n now >= deadline then return undef
     Prog.input fun
@@ -742,10 +746,8 @@ private def lokiLogs (call : Json) : Prog Json := do
       let ns := (s (Twin.arg value 0)).toInt?.getD 0
       let line := Twin.arg value 1
       let ts := Js.floatJson (Float.ofInt (ns.tdiv 1000000))
-      let entry ← if sandbox then
-          pure (Json.mkObj [("ts", ts), ("level", j "INFO"), ("eventType", j "sandbox"),
-            ("message", line), ("accountId", f scope "accountId")])
-        else Prog.effect "lokiLogEntry" [f stream "stream", line, ts, f scope "accountId"]
+      let entry ← Prog.effect (if sandbox then "sandboxLogEntry" else "lokiLogEntry")
+        [f stream "stream", line, ts, f scope "accountId"]
       rows := rows ++ [Json.mkObj [("ns", big ns), ("entry", entry)]]
   pure (toJson rows)
 
@@ -919,7 +921,8 @@ private def observabilityMessage (call : Json) : Prog Json := do
   let _ ← Prog.effect "handleObservabilitySubscribe"
     [socket, scopeOf socket, f parsed "stream", f parsed "backfill",
      toJson (f parsed "liveOnly" == toJson true), orElse (f parsed "minLevel") (j "INFO"),
-     Twin.callArg call 2, f parsed "sandboxId", toJson (f parsed "historyOnly" == toJson true),
+     Twin.callArg call 2, if truth (f parsed "allSandboxes") then j "*" else f parsed "sandboxId",
+     toJson (f parsed "historyOnly" == toJson true),
      f parsed "agentId", cursor, range]
   pure undef
 
@@ -976,7 +979,8 @@ private def sendObservability (call : Json) : Prog Json := do
   match ← Prog.attempt "socket.send"
       [j (Twin.jsonStringify 16 payload), f (socketData socket) "compress"] with
   | .threw _ _ => pure (toJson false)
-  | _ => pure (toJson true)
+  | .ok written => pure (toJson (written != num 0))
+  | .pending => Prog.unsupported "an unfinished send"
 
 private def waveTwins : List Twin :=
   [Twin.traced "apps/gateway/src/utils.ts#mapWithConcurrency" mapConcurrent,

@@ -59,6 +59,7 @@ flowchart TD
 ```
 
 - The budget wrapper also guards `runBackground`, `resume` and `postReserved`.
+- The same wrapper holds an account to `MAX_ACCOUNT_SANDBOXES` (200) running sandboxes (`account-limit.ts`). A call on a sandbox that already runs always passes; a call that would start or resume one more is refused. Core counts in memory and reads `sandboxInstances` (`listRunningKeys`) once per account after a start, then only when the count looks full, so a reused sandbox adds no Convex call. A suspended or idle sandbox does not count, nor does one on the account's own provider key or on `machine`, `custom` or `worker`. When the read fails, the call goes through.
 - `SandboxCapacityError` comes only from a refused create: MicroVM `InsufficientCapacityException`, `ServiceQuotaExceededException`, `ThrottlingException`, `TooManyRequestsException`, and the workdir and Daytona admission refusals. Validation refuses a fallback on a `persistent` config, a fallback equal to `provider`, and a `machine` or `custom` fallback.
 - Limits come from `packages/convex/model/sandboxRules.ts`: `timeout` 30 s default, capped by `WORKSPACE_SANDBOX_MAX_TIMEOUT_SECONDS` and `WORKSPACE_SANDBOX_LAMBDA_MAX_TIMEOUT_SECONDS`; output capped by `WORKSPACE_SANDBOX_MAX_OUTPUT_LIMIT_BYTES`. A blocking call also stays inside `REQUEST_TIMEOUT_BUDGET_MS` in `src/server.ts`. Background jobs are bound by neither.
 - Env: `mergeSandboxEnv()` in `utils.ts` starts from the account's `envVars`. Only a harness shell command on `lambda` adds a per-call layer (`requestEnv`), and `RESERVED_SANDBOX_ENV_KEYS` (`PATH`, `HOME`, `LD_PRELOAD`, `NODE_OPTIONS`, the `__CB_*` callback slots and the rest) are dropped from it. The `BROODS_*` identity names are dropped from both, then the run's `BROODS_*` identity is set on top.
@@ -122,12 +123,12 @@ sequenceDiagram
 
 ## Reservations
 
-A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine.
+A `persistent: true` config reserves one machine per key. Keys are hashed and account-scoped in `src/shared/workspaces.ts`, so no key an author writes can name another account's machine. Every key names its sandbox config: one machine never serves two configs, which may differ in network, image or credentials. A workspace's key is `<namespace>@<sandboxConfigId>` (`configScopedKey`), on a `worker` the bare namespace, because there the reservation is the `disk` workspace itself, and `keyNamespace` reads the namespace back for the mount folder and the job markers, so paths do not depend on the config.
 
 ```mermaid
 flowchart TD
   CFG["agent sandbox, persistent: true"] --> AR["agentSandboxReservation()"]
-  AR -->|"options.reservationKey set"| PIN["pinnedSandboxReservationKey()<br/>accountId:pinned:key"]
+  AR -->|"options.reservationKey set"| PIN["pinnedSandboxReservationKey()<br/>accountId:sandboxId:pinned:key"]
   AR -->|"unset"| AGT["agentSandboxReservationKey()<br/>accountId:agentId:sandboxId"]
   PIN --> OPT["options.reservationKey"]
   AGT --> OPT
@@ -136,7 +137,7 @@ flowchart TD
   HAS -->|"no"| RK["request.reservationKey"]
   OPT --> RK
   MCPR["lambda MCP row"] -->|"same target as bash"| HAS
-  NSK --> KEY["sandboxReservationKey()<br/>reservationKey, else namespace"]
+  NSK --> KEY["sandboxReservationKey()<br/>reservationKey, else namespace@sandboxConfigId"]
   RK --> KEY
   KEY --> REG[("sandboxReservations<br/>provider and key")]
 ```
@@ -335,9 +336,16 @@ stateDiagram-v2
   failed --> stored: saved history holds it, or a run that saves none read it
 ```
 
-- `lambda`, workdir, Daytona and Vercel keep markers under `<workspace root>/.fp-jobs/<reservation key>`, at most 10 running (`MAX_CONCURRENT_BACKGROUND_JOBS`). E2B uses its native `background: true` command, so it has callback delivery but no logs or stop.
-- A MicroVM resume keeps the boot id, so a resumed job still reads as running. A recreate or scale-to-zero changes it, so the job reads as failed.
-- The callback runs the image's `python3` and needs egress to `PUBLIC_BASE_URL`. Without it the job still runs and polling still works. Idle scale-down never pauses a sandbox with a running job.
+- `lambda`, workdir, Daytona and Vercel keep markers under `<workspace root>/.fp-jobs/<namespace or key>`, at most 10 running (`MAX_CONCURRENT_BACKGROUND_JOBS`). E2B uses its native `background: true` command, so it has callback delivery but no logs or stop.
+- A MicroVM resume keeps the boot id, so a resumed job still reads as running. A recreate or scale-to-zero changes it, so the job reads as failed. So does a job whose process died without an exit code, reaped or not.
+- The callback runs the image's `python3` and needs egress to `PUBLIC_BASE_URL`. Without it the job still runs and polling still works.
+- Core follows each `lambda`, workdir and Daytona job itself (`src/harness/job-watch.ts`). It reads `<job>.log` from the last byte it shipped through the executor's `readJob`, every 2 s while there is output and up to every 10 s when quiet, at most 16 reads at once, and settles the row when the job exits. So a `deny-all` job still reports back, unless it ends while its watch rests (below). `readJob` never resumes a paused machine.
+- Those reads and the reservation renewal keep the machine up while a job runs. After 24 h core lets go and the idle timeout applies again.
+- Daytona's idle stop does not see a detached job, so it is off while one runs. Core therefore follows a quiet Daytona job to its end instead of resting. Each read refreshes the usage row, and the read that sees the job end turns the idle stop back on, with or without a callback. A read that finds the machine stopped marks the row `suspended`, which ends its billing. After 24 h core lets go here too, and Daytona's own 24 h stop applies.
+- Each read also reports the CPU time of the job's processes and the size of its output. After 15 minutes with no new output and under 9 s of CPU, the watch rests: every 30 s it asks the provider only whether the machine is up, runs nothing on it and does not renew the reservation, so the provider pauses the machine. A machine that cannot report this is followed as if busy.
+- A resting watch reads again for 2 minutes when a run or a job call moves the reservation, checked every 20 s, or when a paused machine is up again. A MicroVM run on a cached endpoint does not move the reservation, so there it can take 3 minutes longer.
+- A job that ends while its watch rests is settled by its callback. Without egress it is settled once the machine is used again, or failed when the machine is released first.
+- The read position and a 60 s lease live on the row's `jobWatch`. Core saves them every 20 s, a shutdown hands them over, and another pod claims a lapsed lease with `claimJobWatches`. A takeover repeats at most 20 s of lines, under the same `logId`, and a watch that rested keeps resting unless the machine was used in between.
 
 ## Lambda MicroVM
 
@@ -413,6 +421,8 @@ The harness's own credentials never enter the VM. Stateless runs skip the mount 
 - `apps/core/sst.config.ts` provisions the `MicrovmArtifacts` bucket, the `microvm-build` and `microvm-execution` roles, the `/broods/:stage/microvms` log group with its forwarder subscription, and the NAT-less `SandboxNetwork` VPC with the `microvm-egress` connector. Not in `ap-southeast-1` (`microvmPrereqsEnabled()`).
 - Network: `allow-all` uses default internet egress. `deny-all` and `restricted` attach the shared egress connector, which has no NAT; its S3 gateway endpoint reaches only the managed workspace bucket. Per-account allowlists cannot apply, so `allowDomains` and `allowCidrs` are rejected. Without `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`, `deny-all` fails to launch.
 
+The second closed network, for closed sandboxes that mount a workspace, exists when the deploy had `FILE_SYSTEM_MOUNT_IPV6`. It has no internet gateway and no NAT. Its route table and its security group each allow one IPv6 address, the security group only on port 7070 (TLS), and its S3 gateway endpoint allows reads and writes in `sandbox-snapshots/` only. AWS does not let a security group filter its name server, so such a sandbox may still look up names. Core does not use this network yet.
+
 There is no API to promote a running VM into an image, so a snapshot is an image build:
 
 ```mermaid
@@ -445,7 +455,7 @@ The capture script is `microvm-snapshot.ts`. It skips `/proc`, `/sys`, `/dev`, `
 
 ### Isolation levels
 
-A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNamespace` in `src/shared/workspaces.ts`). The full namespace is the reservation key, the S3 prefix and the STS session policy scope, so each level is its own VM, prefix and credentials.
+A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNamespace` in `src/shared/workspaces.ts`). The full namespace is the S3 prefix and the STS session policy scope and, with the sandbox config, the reservation key, so each level is its own VM, prefix and credentials.
 
 | Level          | Namespace                             | Who shares it                                   |
 | -------------- | ------------------------------------- | ----------------------------------------------- |
@@ -464,7 +474,7 @@ A workspace's `isolation` picks the namespace a run mounts (`isolatedWorkspaceNa
 
 ## Workdir (`sandbox` provider)
 
-- Core reaches the workdir control plane at `WORKDIR_URL` with `WORKDIR_API_KEY`, unless `options.workdirUrl` and `options.apiKey` override them. Images are referenced by name in `config.snapshot`. One node serves every account, so an image id another account or stage registered is refused before the create (see [Snapshot stage lock](#snapshot-stage-lock)).
+- Core reaches the workdir control plane at `WORKDIR_URL` with `WORKDIR_API_KEY`, unless `options.workdirUrl` and `options.apiKey` override them. An override must resolve to a public address (see [Outbound requests](security.md#outbound-requests)); `WORKDIR_URL` may be private. Images are referenced by name in `config.snapshot`. One node serves every account, so an image id another account or stage registered is refused before the create (see [Snapshot stage lock](#snapshot-stage-lock)).
 - Sizes are create-time resources with vCPU clamped to 0.5, 1, 2 or 4; explicit `options.cpu`, `memoryMb` and `diskGb` win. `options.docker: true` enables docker-in-sandbox, on this provider only.
 - Every command runs as `timeout -k 5 :seconds bash -c ...`, since the workdir API has no exec timeout.
 - Reconnecting to a reserved sandbox (get, then resume when stopped) gives up after 60 s (`RECONNECT_BUDGET_MS`), since the SDK sets no request timeout. The call fails before its command runs. The resume may still finish, and the next call on that sandbox waits for it first, since the host reports it as `resuming`.
@@ -480,7 +490,7 @@ Credentials fall back to deployment env: `DAYTONA_API_KEY`, `DAYTONA_REGION`; `E
 | Max lifetime      | not mapped; the 24 h `timeoutSeconds` stop is re-armed | not mapped                                | checked at acquire, retires and recreates                           |
 | `config.snapshot` | image name or `img_` id; `options.image` is pulled     | `template`                                | `source` snapshot for `snap_`, else image                           |
 | Snapshot verb     | `sandbox.captureImage`, `broods-<uuid>` name           | `Sandbox.createSnapshot`                  | `sandbox.snapshot({ expiration: 0 })`                               |
-| Network           | `networkPolicy`, domain lists ignored with a warning   | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
+| Network           | `networkPolicy`, no domain list beside an S3 mount     | `allow-all` only                          | `allow-all`, `deny-all`, or domain and CIDR allowlists              |
 
 - Daytona needs an image with `mount-s3`, built by `bun run daytona:s3-snapshot` (`apps/core/scripts/daytona-s3-snapshot.ts`). It assumes the `sandbox-s3mount` role (`SANDBOX_MOUNT_ROLE_ARN`) for prefix-scoped credentials.
 - Each snapshot verb finishes before it answers, so the row is `active` at once.
@@ -647,7 +657,7 @@ flowchart TD
 - Claude Code, Codex and Pi run on harness-v2 adapters: the adapter runs in core and starts the CLI (Pi: single commands) in the sandbox, with no bridge. Deep Agents and OpenCode run on harness-v1 adapters, whose bridge listens on port 4321 in the sandbox. Deep Agents has no v2 adapter; OpenCode's runs its engine inside core, too much memory for the pod.
 - After each turn a harness-v2 session is parked with `agent.exportCheckpoint()`. `harness-checkpoint.ts` compresses it, seals it with a key derived from `STAGE_TICKET_SECRET` for that account and conversation, and `harnessCheckpoints.save` stores the bytes as a Convex file that the `runtimeHarnessSessions` row points at. Each save deletes the file before it. The checkpoint holds the SDK's whole event log and grows with the conversation: `Harness checkpoint sealed` logs its size every turn, as stored (`bytes`) and unpacked (`rawBytes`). Past 32 MiB unpacked or 10 MiB stored nothing is saved, a warning is logged and the next turn starts fresh.
 - The harness-v1 checkpoint is only identifiers, stored in the row as `resumeState`.
-- Pi's conversation is in its checkpoint, so when its machine is released `openAiSdkHarnessSession` resumes the same session on a fresh machine. The other adapters keep the conversation in the CLI's own store on the machine, so a released machine, or an adapter version bump, which moves the conversation to a new one, starts a fresh session.
+- Pi's conversation is in its checkpoint, so when its machine is released `openAiSdkHarnessSession` resumes the same session on a fresh machine. The other adapters keep the conversation in the CLI's own store on the machine, so a released machine, or an adapter version bump or another sandbox config, which moves the conversation to a new one, starts a fresh session. The row's `machine` says where the session's files are: going back to a sandbox config whose machine is still there starts a fresh session on it too.
 - `prompt-images.ts` shrinks every prompt image over 1 MiB of base64 before a harness-v2 turn: the SDK refuses a prompt over 16 MiB and keeps each image in the checkpoint.
 - A user message sent while an approval waits steers the turn and answers the approval with a refusal (`streamHarnessTurn`). Cancelling the turn instead makes Claude Code run the waiting call again without its approval.
 - Neither provider streams processes, so `harness-shell-process.ts` runs the adapter detached and file-spooled; short shell calls poll its output in 180 KiB chunks every 25 ms.

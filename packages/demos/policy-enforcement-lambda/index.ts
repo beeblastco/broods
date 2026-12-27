@@ -59,11 +59,6 @@ async function runDemo(
           `\n\x1b[31m[Tool Error: ${chunk.toolName}] ${JSON.stringify(chunk.error)}\x1b[0m\n`,
         );
         break;
-      case "error":
-        process.stdout.write(
-          `\n\x1b[31m[Error: ${JSON.stringify(chunk.error)}]\x1b[0m\n`,
-        );
-        break;
       case "finish":
         process.stdout.write(
           `\n\x1b[37m[Finished: ${chunk.finishReason}]\x1b[0m\n`,

@@ -12,6 +12,7 @@ import {
   conversationLastSequence,
   conversationReplaySnapshot,
   readConversationStream,
+  RESPONSE_STREAM_MAX_AGE_MS,
   retainedMessageSubject,
   streamResponseSubject,
   type NatsConnection,
@@ -70,6 +71,7 @@ type ReplaySnapshot = Awaited<ReturnType<typeof conversationReplaySnapshot>>;
 // nats is set only when the turn started at once; a queued turn streams on the requested key.
 type CoreStartResponse = IngressHttpResponse & { nats?: ConversationScope };
 type FollowedExecution = {
+  backpressureBytes: number;
   connection: NatsConnection;
   scope: ConversationScope;
   eventId: string;
@@ -117,6 +119,8 @@ const STATUS_POLL_MAX_INTERVAL_MS = 5_000;
 // A control has no frames to reset its backoff, so it caps lower.
 const CONTROL_POLL_MAX_INTERVAL_MS = 2_000;
 const STATUS_QUIET_MS = 3_000;
+const READER_WAIT_MS = 20;
+const READER_STALL_MS = 30_000;
 const NATS_TAIL_GRACE_POLLS = 4;
 const NATS_TAIL_MAX_WAIT_MS = 10_000;
 
@@ -377,6 +381,7 @@ async function runCoreStream(
       }
     }
     await followExecution(socket, abort.signal, {
+      backpressureBytes: limits.backpressureBytes,
       connection: connection,
       scope: payload.nats ?? scope,
       eventId: payload.eventId,
@@ -406,64 +411,115 @@ async function followExecution(
   signal: AbortSignal,
   execution: FollowedExecution,
 ): Promise<void> {
-  const messages = await readConversationStream({
+  // Half the limit Bun closes the socket at, so the other half is room for a frame of any kind.
+  const maxBuffered = execution.backpressureBytes / 2;
+  let messages = await readConversationStream({
     connection: execution.connection,
     ...execution.scope,
     startSequence: execution.startSequence,
   }).catch(() => null);
+  let following = true;
+  // The sequence of a frame that found no room, until it is sent. 0 when there is none.
+  let owed = 0;
+  let streamOpen = false;
   let lastConsumedSequence = execution.initialConsumedSequence;
   let sawDone = false;
   let sawError = false;
+  let readerWaits = 0;
   let lastFrameAt = 0;
   let pollGapMs = STATUS_POLL_INTERVAL_MS;
   let nextPollAt = 0;
   let streamSettled = messages === null;
   const closeOnAbort = () => void messages?.close().catch(() => {});
-  if (messages) {
-    signal.addEventListener("abort", closeOnAbort, { once: true });
-  }
-  const stream = messages
-    ? (async () => {
-        try {
-          for await (const natsMessage of messages) {
-            if (signal.aborted) break;
-            lastConsumedSequence = Math.max(
-              lastConsumedSequence,
-              natsMessage.seq,
-            );
-            const event = decodeNatsStreamEvent(natsMessage.data);
-            if (!event || event.headers.eventId !== execution.eventId) {
-              continue;
-            }
-            lastFrameAt = Date.now();
-            pollGapMs = STATUS_POLL_INTERVAL_MS;
-            nextPollAt = 0;
-            if (typeof event.data.type === "string") {
-              sendAgentTest(socket, {
-                type: "output",
-                eventId: execution.eventId,
-                cursor: formatCursor(
-                  execution.snapshot.generation,
-                  natsMessage.seq,
-                  execution.eventKey,
-                ),
-                replay: execution.isReplay(natsMessage.seq),
-                data: event.data as WebSocketServerMessage,
-              });
-            }
-            if (event.data.type === "done") {
-              sawDone = true;
-              break;
-            }
-            if (event.data.type === "error") {
-              sawError = true;
-            }
-          }
-        } finally {
-          streamSettled = true;
-        }
-      })().catch(() => {})
-    : Promise.resolve();
+  signal.addEventListener("abort", closeOnAbort, { once: true });
+  // Sends until the client is behind, and answers the size of the frame that found no room.
+  const relay = async (
+    reader: NonNullable<typeof messages>,
+  ): Promise<number | null> => {
+    for await (const natsMessage of reader) {
+      if (signal.aborted) break;
+      const { seq, data } = natsMessage;
+      // The stream dropped the frame between the check and the reader's start.
+      if (owed && seq !== owed) {
+        socket.terminate();
+        break;
+      }
+      const event = decodeNatsStreamEvent(data);
+      const wanted = event?.headers.eventId === execution.eventId;
+      const buffered = socket.getBufferedAmount();
+      if (wanted && buffered > 0 && buffered + data.length > maxBuffered) {
+        owed = seq;
+
+        return data.length;
+      }
+      owed = 0;
+      lastConsumedSequence = Math.max(lastConsumedSequence, seq);
+      if (!event || !wanted) continue;
+      lastFrameAt = Date.now();
+      pollGapMs = STATUS_POLL_INTERVAL_MS;
+      nextPollAt = 0;
+      if (typeof event.data.type === "string") {
+        sendAgentTest(socket, {
+          type: "output",
+          eventId: execution.eventId,
+          cursor: formatCursor(
+            execution.snapshot.generation,
+            seq,
+            execution.eventKey,
+          ),
+          replay: execution.isReplay(seq),
+          data: event.data as WebSocketServerMessage,
+        });
+      }
+      if (event.data.type === "done") {
+        sawDone = true;
+        break;
+      }
+      if (event.data.type === "error") {
+        sawError = true;
+      }
+    }
+
+    return null;
+  };
+  // A NATS reader queues without a limit, so none stays open while the client is behind.
+  const stream = (async (): Promise<void> => {
+    while (messages) {
+      const unsentBytes = await relay(messages);
+      if (unsentBytes === null || !following) return;
+      // A closed reader keeps its queue, so let go of it before the wait.
+      messages = null;
+      await waitForReader(
+        socket,
+        signal,
+        unsentBytes,
+        maxBuffered / 2,
+        (): void => {
+          readerWaits += 1;
+        },
+      );
+      if (signal.aborted) return;
+      // Before the reader opens, because an open reader queues while nobody reads it.
+      if (await retainedMessageSubject(execution.connection, owed)) {
+        messages = await readConversationStream({
+          connection: execution.connection,
+          ...execution.scope,
+          startSequence: owed,
+        }).catch(() => null);
+      }
+      if (signal.aborted || !following) {
+        await messages?.close();
+
+        return;
+      }
+      // The frame aged out or NATS did not answer: cut the client off, never skip output silently.
+      if (!messages) socket.terminate();
+    }
+  })()
+    .catch(() => {})
+    .finally((): void => {
+      streamSettled = true;
+    });
 
   const seed = execution.seedStatus;
   let terminal =
@@ -490,6 +546,8 @@ async function followExecution(
       const fingerprint = statusFingerprint(status);
       if (fingerprint !== previous) {
         previous = fingerprint;
+        await waitForReader(socket, signal, 0, maxBuffered);
+        if (signal.aborted || sawDone) break;
         sendAgentTest(socket, {
           type: "status",
           requestId: execution.statusRequestId,
@@ -512,25 +570,39 @@ async function followExecution(
         terminal = status;
       }
     }
-    if (terminal && !sawDone && messages) {
-      await waitForNatsTail({
-        connection: execution.connection,
-        ...execution.scope,
-        initialBoundary: execution.snapshot.lastSequence,
-        lastConsumedSequence: () => lastConsumedSequence,
-        sawDone: () => sawDone,
-        signal: signal,
-        streamSettled: () => streamSettled,
-      });
+    if (terminal && !sawDone) {
+      let waited: number;
+      // Again while the relay waits on a slow reader: its replay may outlast one tail wait.
+      do {
+        waited = readerWaits;
+        await waitForNatsTail({
+          connection: execution.connection,
+          ...execution.scope,
+          initialBoundary: Math.max(execution.snapshot.lastSequence, owed),
+          lastConsumedSequence: () => lastConsumedSequence,
+          sawDone: () => sawDone,
+          signal: signal,
+          streamSettled: () => streamSettled,
+        });
+      } while (readerWaits > waited);
+      streamOpen = !streamSettled;
     }
   } finally {
-    if (messages) {
-      signal.removeEventListener("abort", closeOnAbort);
-      await messages.close().catch(() => {});
-    }
+    following = false;
+    signal.removeEventListener("abort", closeOnAbort);
+    await messages?.close().catch(() => {});
     await stream;
   }
-  if (signal.aborted || sawDone || sawError || !terminal) return;
+  if (signal.aborted || sawDone || !terminal) return;
+  // Output is missing: cut the client off, so it reconnects for the rest.
+  if (
+    owed ||
+    (streamOpen && lastConsumedSequence < execution.snapshot.lastSequence)
+  )
+    return socket.terminate();
+  if (sawError) return;
+  await waitForReader(socket, signal, 0, maxBuffered);
+  if (signal.aborted) return;
 
   sendTerminalFrame(
     socket,
@@ -818,6 +890,7 @@ async function attachCoreStream(
       snapshot,
       replayFrom,
       eventKey,
+      limits.backpressureBytes,
     );
   } catch (error) {
     if (!abort.signal.aborted)
@@ -837,6 +910,7 @@ async function followAttachedExecution(
   snapshot: ReplaySnapshot,
   replayFrom: number | null,
   eventKey: string,
+  backpressureBytes: number,
 ): Promise<void> {
   const buffered = snapshot.bufferedCount > 0;
   let startSequence: number | undefined = snapshot.lastSequence + 1;
@@ -850,6 +924,7 @@ async function followAttachedExecution(
   }
 
   await followExecution(socket, active.abort.signal, {
+    backpressureBytes: backpressureBytes,
     connection: connection,
     scope: {
       accountId: socket.data.accountId,
@@ -997,6 +1072,36 @@ function sendAgentTest(
   payload: WebSocketServerMessage,
 ): void {
   socket.send(JSON.stringify(payload), socket.data.compress);
+}
+
+// Until the socket is empty or has room for `bytes`. A client is cut off when it takes nothing for
+// READER_STALL_MS, or needs longer than the stream keeps the frame it waits for.
+async function waitForReader(
+  socket: Bun.ServerWebSocket<AgentTestGatewayData>,
+  signal: AbortSignal,
+  bytes: number,
+  maxBuffered: number,
+  onWait?: () => void,
+): Promise<void> {
+  let buffered = socket.getBufferedAmount();
+  const startedAt = Date.now();
+  let drainedAt = startedAt;
+  while (!signal.aborted && buffered > 0 && buffered + bytes > maxBuffered) {
+    const now = Date.now();
+    if (
+      now - drainedAt > READER_STALL_MS ||
+      now - startedAt > RESPONSE_STREAM_MAX_AGE_MS
+    ) {
+      socket.terminate();
+
+      return;
+    }
+    onWait?.();
+    await Bun.sleep(READER_WAIT_MS);
+    const left = socket.getBufferedAmount();
+    if (left < buffered) drainedAt = Date.now();
+    buffered = left;
+  }
 }
 
 function sendTerminalFrame(

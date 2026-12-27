@@ -29,14 +29,13 @@ const STDERR_TAIL_CHARS = 16 * 1024;
 export async function* streamIsolatePayload(
   accountId: string | undefined,
   runPayload: Record<string, unknown>,
-  options: { abortSignal?: AbortSignal } = {},
 ): AsyncGenerator<unknown, void, void> {
   if (isolatePoolEnabled()) {
-    yield* streamViaPool(accountId, runPayload, options.abortSignal);
+    yield* streamViaPool(accountId, runPayload);
 
     return;
   }
-  yield* streamViaOneShot(accountId, runPayload, options.abortSignal);
+  yield* streamViaOneShot(accountId, runPayload);
 }
 
 function isolatePoolEnabled(): boolean {
@@ -52,44 +51,20 @@ function runnerTimeoutMs(): number {
   );
 }
 
-// SIGUSR2 aborts the run inside the isolate without killing the (possibly shared) worker.
-function forwardAbortSignal(
-  child: ChildProcessWithoutNullStreams,
-  abortSignal: AbortSignal | undefined,
-): (() => void) | undefined {
-  if (!abortSignal) return undefined;
-  const onAbort = (): void => {
-    try {
-      child.kill("SIGUSR2");
-    } catch {}
-  };
-  if (abortSignal.aborted) {
-    onAbort();
-
-    return undefined;
-  }
-  abortSignal.addEventListener("abort", onAbort, { once: true });
-
-  return () => abortSignal.removeEventListener("abort", onAbort);
-}
-
 let activeIsolateRuns = 0;
 const isolateWaiters: Array<() => void> = [];
 
 async function* streamViaOneShot(
   accountId: string | undefined,
   runPayload: Record<string, unknown>,
-  abortSignal?: AbortSignal,
 ): AsyncGenerator<unknown, void, void> {
   const release = await acquireIsolateSlot();
   let child: ChildProcessWithoutNullStreams | undefined;
-  let detachAbort: (() => void) | undefined;
   try {
-    child = spawn(isolateRunnerNode(), [isolateRunnerPath()], {
+    child = spawn("node", [isolateRunnerPath()], {
       stdio: ["pipe", "pipe", "pipe"],
       env: RUNNER_ENV,
     });
-    detachAbort = forwardAbortSignal(child, abortSignal);
 
     const queue = new FrameQueue();
     const request = JSON.stringify(runPayload) + "\n";
@@ -194,7 +169,6 @@ async function* streamViaOneShot(
       throw new Error(`isolate runner did not return a result: ${detail}`);
     }
   } finally {
-    detachAbort?.();
     child?.kill();
     release();
   }
@@ -301,7 +275,7 @@ class IsolateWorker {
   constructor() {
     // A start prewarm drops must not be an unhandled rejection; acquireWorker reads it.
     this.ready.catch(() => {});
-    this.child = spawn(isolateRunnerNode(), [isolateRunnerPath(), "--pool"], {
+    this.child = spawn("node", [isolateRunnerPath(), "--pool"], {
       stdio: ["pipe", "pipe", "pipe"],
       env: RUNNER_ENV,
     });
@@ -528,7 +502,6 @@ let callCounter = 0;
 async function* streamViaPool(
   accountId: string | undefined,
   runPayload: Record<string, unknown>,
-  abortSignal?: AbortSignal,
 ): AsyncGenerator<unknown, void, void> {
   const tenantId = accountId ?? "anonymous";
   const worker = await acquireWorker(tenantId);
@@ -539,7 +512,6 @@ async function* streamViaPool(
     tenantId: tenantId,
     payload: runPayload,
   };
-  const detachAbort = forwardAbortSignal(worker.child, abortSignal);
 
   let terminalReceived = false;
   const guard = setTimeout(() => {
@@ -585,14 +557,9 @@ async function* streamViaPool(
       }
     }
   } finally {
-    detachAbort?.();
     clearTimeout(guard);
     releaseWorker(worker, tenantId);
   }
-}
-
-function isolateRunnerNode(): string {
-  return optionalEnv("ISOLATE_RUNNER_NODE") ?? "node";
 }
 
 function isolateRunnerPath(): string {

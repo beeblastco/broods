@@ -18,6 +18,8 @@ import { type FormEvent, useRef, useState } from "react";
 const CRITICAL_SAFETY_PHRASE =
   "I understand that it will delete all data and can't undo";
 
+const REVERSIBLE_VERBS = new Set(["Disconnect", "Remove", "Unlink"]);
+
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -81,7 +83,8 @@ export function DeleteConfirmDialog({
               {verb} {resourceType}
             </DialogTitle>
             <DialogDescription>
-              This action cannot be undone. Type the following to confirm.
+              {!REVERSIBLE_VERBS.has(verb) && "This action cannot be undone. "}
+              Type the following to confirm.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">

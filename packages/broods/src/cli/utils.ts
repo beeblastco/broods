@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { stdin as input, stdout as output } from "node:process";
 import type { Interface, ReadLineOptions } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { errorEnvelope } from "../api-error.ts";
 import {
   gatewayUrlForDashboard,
   readStoredAuth,
@@ -31,11 +32,14 @@ export const GLOBAL_OPTIONS = `Global options:
   -h, --help            Show this help`;
 
 const VALUE_OPTIONS = new Set([
+  "--action",
   "--agent",
   "--agents",
+  "--allow-apps",
   "--base-url",
   "--cwd",
   "--dashboard-url",
+  "--deny-apps",
   "--description",
   "--development-branch",
   "--example",
@@ -56,6 +60,7 @@ const VALUE_OPTIONS = new Set([
   "--resource",
   "--sandbox",
   "--service",
+  "--status",
   "--to",
   "-n",
 ]);
@@ -107,6 +112,19 @@ export function optionValue(args: string[], name: string): string | undefined {
   return undefined;
 }
 
+/** The options given, without their values. A flag that takes no value keeps its `=value`. */
+export function optionNames(args: string[]): string[] {
+  const names: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    const name = /^(--?[a-z][\w-]*)(?:=|$)/i.exec(arg)?.[1];
+    if (name) names.push(VALUE_OPTIONS.has(name) ? name : arg);
+    if (VALUE_OPTIONS.has(arg)) index += 1;
+  }
+
+  return names;
+}
+
 export function positionalArgs(args: string[]): string[] {
   const positional: string[] = [];
 
@@ -131,15 +149,17 @@ export async function loginWithBrowser(
   const dashboard = stripTrailingSlash(dashboardUrl);
   // PKCE: only this process, holding the verifier, can collect the approved login.
   const codeVerifier = randomBytes(32).toString("base64url");
-  const code = loginCode();
-  const baseUrl = await loginBaseUrl(dashboard);
+  const codeChallenge = createHash("sha256")
+    .update(codeVerifier)
+    .digest("base64url");
+  const code = loginCode(codeChallenge);
+  const { baseUrl, typesCode } = await loginConfig(dashboard);
   const startUrl =
     `${dashboard}/cli-auth/start?` +
     new URLSearchParams({
-      code_challenge: createHash("sha256")
-        .update(codeVerifier)
-        .digest("base64url"),
-      code: code,
+      code_challenge: codeChallenge,
+      // Only a dashboard from before typed codes reads the code from the link.
+      ...(typesCode ? {} : { code: code }),
       device: hostname().slice(0, 64),
     });
   print(`Open this link on any device to sign in:\n  ${startUrl}`);
@@ -516,9 +536,10 @@ export async function waitWithTimeout<T>(
 }
 
 // 8 consonants: no vowels to spell a word, none of the letters read as another.
-function loginCode(): string {
+// The dashboard works the same code out of the link, so the person must read it here.
+export function loginCode(codeChallenge: string): string {
   const letters = Array.from(
-    randomBytes(8),
+    createHash("sha256").update(codeChallenge).digest().subarray(0, 8),
     (byte): string => LOGIN_CODE_ALPHABET[byte % LOGIN_CODE_ALPHABET.length]!,
   ).join("");
 
@@ -526,7 +547,9 @@ function loginCode(): string {
 }
 
 // The dashboard names the API host the login is collected from and used against.
-async function loginBaseUrl(dashboard: string): Promise<string> {
+async function loginConfig(
+  dashboard: string,
+): Promise<{ baseUrl: string; typesCode: boolean }> {
   const response = await cliFetch(`${dashboard}/cli-auth/config`, {});
   if (response.status >= 500) {
     throw new Error(
@@ -536,6 +559,7 @@ async function loginBaseUrl(dashboard: string): Promise<string> {
   // A dashboard from before this route answers with its sign-in page, not JSON.
   const config = (await response.json().catch((): null => null)) as {
     base_url?: unknown;
+    typed_code?: unknown;
   } | null;
   if (!response.ok || typeof config?.base_url !== "string") {
     throw new Error(
@@ -543,7 +567,10 @@ async function loginBaseUrl(dashboard: string): Promise<string> {
     );
   }
 
-  return stripTrailingSlash(config.base_url);
+  return {
+    baseUrl: stripTrailingSlash(config.base_url),
+    typesCode: config.typed_code === true,
+  };
 }
 
 // Lazy: only a prompt needs readline.
@@ -576,8 +603,9 @@ async function pollLogin(
       response.status !== 429 &&
       response.status < 500
     ) {
+      const body = await response.text();
       throw new Error(
-        `Login failed: ${response.status} ${await response.text()}`,
+        `Login failed: ${response.status} ${errorEnvelope(body).message ?? body}\nRun \`broods login\` again.`,
       );
     }
     await new Promise(

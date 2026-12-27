@@ -17,6 +17,10 @@ export type SandboxProvider = (typeof SANDBOX_PROVIDERS)[number];
 export const STATELESS_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
   new Set<SandboxProvider>(["machine", "custom"]);
 
+/** Not machines a deployment starts, so they do not count toward an account's running ones. */
+export const EXTERNAL_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
+  new Set<SandboxProvider>(["custom", "machine", "worker"]);
+
 export const PLATFORM_WORKER_SANDBOX_PROVIDERS: ReadonlySet<SandboxProvider> =
   new Set<SandboxProvider>(["cloudflare", "worker"]);
 

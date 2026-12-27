@@ -206,7 +206,10 @@ describe("relayNatsMessages", (): void => {
     fake.buffer.buffered = 1024 * 1024;
     await relayNatsMessages(
       fake.socket,
-      natsMessages([{ level: "ERROR", message: "y" }]),
+      // Too many queued to wait for the tab.
+      Object.assign(natsMessages([{ level: "ERROR", message: "y" }]), {
+        getPending: (): number => 10_001,
+      }),
       "logs",
       { logsMinLevel: "INFO" },
     );
@@ -308,7 +311,7 @@ describe("startSandboxLogPoll", (): void => {
       (backfill?.entries as Array<{ message: string }>).map(
         (entry): string => entry.message,
       ),
-    ).toEqual(["second", "first", "ancient"]);
+    ).toEqual(["ancient", "first", "second"]);
     expect(
       fake.sent
         .filter((frame): boolean => frame.type === "log")

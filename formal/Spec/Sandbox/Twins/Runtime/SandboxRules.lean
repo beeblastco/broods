@@ -703,12 +703,6 @@ def sandboxRulesTwins : List Spec.Twin :=
       else pure (.str "account"),
     twin "packages/convex/model/sandboxProviders.ts#supportsS3WorkspaceMount" fun args => do
       pure (.bool (supportsS3WorkspaceMount (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1))),
-    twin "packages/convex/model/workspaceRules.ts#assertStorageEndpoint" fun args => do
-      match Spec.Twin.arg args 0, Spec.Twin.arg args 1 with
-      | .str value, .str label =>
-        assertStorageEndpoint value label
-        pure .null
-      | _, _ => unsup "endpoint or label is not a string",
     twin "packages/convex/model/workspaceRules.ts#isClusterEndpoint" fun args => do
       match Spec.Twin.arg args 0 with
       | .str value => pure (.bool (← isClusterEndpoint value))

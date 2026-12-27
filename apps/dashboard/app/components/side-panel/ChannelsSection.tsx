@@ -13,6 +13,7 @@ import {
   readAgentBranch,
   type FlatAgentConfig,
 } from "@/app/lib/agentConfigCodec";
+import { toErrorMessage } from "@/app/lib/errors";
 import type { Doc } from "@broods/convex/_generated/dataModel";
 import { Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -499,6 +500,14 @@ export function ChannelsSection({
     null,
   );
   const [isDeletingChannel, setIsDeletingChannel] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  function save(kind: string, config: ChannelConfig): void {
+    setSaveError(null);
+    onUpdateChannel(kind, config).catch((err: unknown): void => {
+      setSaveError(toErrorMessage(err));
+    });
+  }
 
   function commitField(kind: string, field: ChannelField, raw: string): void {
     const current = (channels[kind] as ChannelConfig | undefined) ?? {};
@@ -507,7 +516,7 @@ export function ChannelsSection({
       field.path ?? [field.key],
       parseFieldValue(field.type, raw),
     );
-    void onUpdateChannel(kind, next);
+    save(kind, next);
   }
 
   async function handleDeleteChannel(): Promise<void> {
@@ -633,13 +642,18 @@ export function ChannelsSection({
                 size="sm"
                 variant="outline"
                 className="h-8 cursor-pointer"
-                onClick={() => void onUpdateChannel(channel.kind, {})}
+                onClick={() => save(channel.kind, {})}
               >
                 <Plus className="size-3" />
                 {channel.label}
               </Button>
             ))}
           </div>
+        )}
+        {saveError && (
+          <p role="alert" className="text-sm text-destructive">
+            {saveError}
+          </p>
         )}
       </div>
 

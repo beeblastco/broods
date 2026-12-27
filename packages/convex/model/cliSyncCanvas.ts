@@ -404,11 +404,10 @@ function indexExistingCanvas(
   const byId = new Map<string, CanvasNode>();
   for (const node of nodes) {
     byId.set(node.id, node);
-    const data = parseOr(configObject, node.data, {});
-    if (typeof data.agentConfigId === "string")
-      byAgentConfigId.set(data.agentConfigId, node);
-    if (typeof data.resourceId === "string")
-      byResourceId.set(data.resourceId, node);
+    if (typeof node.data.agentConfigId === "string")
+      byAgentConfigId.set(node.data.agentConfigId, node);
+    if (typeof node.data.resourceId === "string")
+      byResourceId.set(node.data.resourceId, node);
   }
 
   return {
@@ -636,17 +635,17 @@ function mergeCanvasEdges(
 
 function normalizeCanvasEdge(edge: CanvasEdge): CanvasEdge {
   return {
-    id: String(edge.id),
-    source: String(edge.source),
-    target: String(edge.target),
+    id: edge.id,
+    source: edge.source,
+    target: edge.target,
   };
 }
 
 function normalizeCanvasNode(node: CanvasNode): CanvasNode {
   return {
-    id: String(node.id),
+    id: node.id,
     type: node.type,
-    position: node.position ?? { x: 0, y: 0 },
+    position: node.position,
     data: parseOr(configObject, node.data, {}),
   };
 }
@@ -746,7 +745,7 @@ function upsertCanvasNode(options: {
     // `persistCanvasLayout`'s tidy pass assigns every position.
     position: { x: 0, y: 0 },
     data: {
-      ...parseOr(configObject, existing?.data, {}),
+      ...existing?.data,
       ...data,
     },
   };

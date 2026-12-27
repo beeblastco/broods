@@ -23,12 +23,12 @@ export function ShortcutOverlay(): React.JSX.Element {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
         </DialogHeader>
 
-        <div className="grid grid-cols-2 gap-x-8 gap-y-5">
+        <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
           {SHORTCUT_SCOPES.map((scope) => (
             <section key={scope} className="flex flex-col gap-1">
               <h3 className="text-sm font-medium text-muted-foreground">

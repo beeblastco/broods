@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { createHmac, generateKeyPairSync } from "node:crypto";
+import type { ChannelAdapter } from "../src/shared/channels.ts";
 import { createGitHubChannel } from "../src/shared/github-channel.ts";
-import { requestUrl } from "./helpers/http.ts";
+import { normalizeHeaders, requestUrl } from "./helpers/http.ts";
 
 describe("github channel adapter", () => {
   const originalFetch = globalThis.fetch;
@@ -18,13 +19,7 @@ describe("github channel adapter", () => {
       installation: { id: 99 },
     });
 
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-    );
+    const adapter = githubAdapter();
 
     expect(
       adapter.authenticate(
@@ -48,13 +43,7 @@ describe("github channel adapter", () => {
   });
 
   it("responds to ping events", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-    );
+    const adapter = githubAdapter();
 
     const parsed = await adapter.parse(
       createRequest(JSON.stringify({ zen: "pong" }), {
@@ -72,13 +61,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores repositories outside the allow list", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      new Set(["owner/allowed"]),
-    );
+    const adapter = githubAdapter({ users: new Set(["owner/allowed"]) });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -99,13 +82,7 @@ describe("github channel adapter", () => {
   });
 
   it("normalizes issue events into issue conversation keys", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-    );
+    const adapter = githubAdapter();
 
     const parsed = await adapter.parse(
       createRequest(
@@ -144,13 +121,7 @@ describe("github channel adapter", () => {
   });
 
   it("routes pull request issue comments into pr conversation keys", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-    );
+    const adapter = githubAdapter();
 
     const parsed = await adapter.parse(
       createRequest(
@@ -195,13 +166,7 @@ describe("github channel adapter", () => {
   });
 
   it("normalizes closed issue and pull request events into cleanup results", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-    );
+    const adapter = githubAdapter();
 
     const issue = await adapter.parse(
       createRequest(
@@ -249,13 +214,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores issue comments from bot actors", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-    );
+    const adapter = githubAdapter();
 
     const parsed = await adapter.parse(
       createRequest(
@@ -282,15 +241,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores issue comments without @-mention when botUserName is configured", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -317,15 +268,7 @@ describe("github channel adapter", () => {
   });
 
   it("accepts issue comments with @-mention when botUserName is configured", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -388,15 +331,10 @@ describe("github channel adapter", () => {
         },
       ]),
     ]);
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      testPrivateKey(),
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({
+      botUserName: "my-bot",
+      privateKey: testPrivateKey(),
+    });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -499,15 +437,10 @@ describe("github channel adapter", () => {
         },
       ]),
     ]);
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      testPrivateKey(),
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({
+      botUserName: "my-bot",
+      privateKey: testPrivateKey(),
+    });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -577,15 +510,10 @@ describe("github channel adapter", () => {
         ? jsonResponse(200, { number: 10, title: "T", state: "open" })
         : jsonResponse(200, []);
     }) as typeof fetch;
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      testPrivateKey(),
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({
+      botUserName: "my-bot",
+      privateKey: testPrivateKey(),
+    });
 
     await adapter.parse(
       createRequest(
@@ -617,15 +545,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores review comments without @-mention when botUserName is configured", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -652,15 +572,7 @@ describe("github channel adapter", () => {
   });
 
   it("triggers on issue assigned to bot user", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -687,15 +599,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores issue assigned to non-bot user", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -717,13 +621,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores issue assigned when botUserName is not configured", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-    );
+    const adapter = githubAdapter();
 
     const parsed = await adapter.parse(
       createRequest(
@@ -745,15 +643,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores issue assigned by a bot actor", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -775,15 +665,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores issues and pull requests a bot sender opens or edits", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
     const bot = { login: "dependabot[bot]", type: "Bot" };
     const events = [
       {
@@ -824,15 +706,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores an edited issue, pull request or comment from a person", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
     const comment = {
       id: 55,
       body: "@my-bot please help, typo fixed",
@@ -871,15 +745,7 @@ describe("github channel adapter", () => {
   });
 
   it("triggers on PR assigned to bot user", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -906,15 +772,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores PR assigned to non-bot user", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-    );
+    const adapter = githubAdapter({ botUserName: "my-bot" });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -936,17 +794,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores opened issue when triggerOnIssueOpen is false", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      undefined,
-      undefined,
-      { triggerOnIssueOpen: false },
-    );
+    const adapter = githubAdapter({ options: { triggerOnIssueOpen: false } });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -967,17 +815,7 @@ describe("github channel adapter", () => {
   });
 
   it("ignores opened PR when triggerOnPROpen is false", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      undefined,
-      undefined,
-      { triggerOnPROpen: false },
-    );
+    const adapter = githubAdapter({ options: { triggerOnPROpen: false } });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -998,17 +836,10 @@ describe("github channel adapter", () => {
   });
 
   it("triggers on assigned issue even when triggerOnIssueOpen is false", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-      undefined,
-      { triggerOnIssueOpen: false },
-    );
+    const adapter = githubAdapter({
+      botUserName: "my-bot",
+      options: { triggerOnIssueOpen: false },
+    });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -1030,17 +861,10 @@ describe("github channel adapter", () => {
   });
 
   it("triggers on assigned PR even when triggerOnPROpen is false", async () => {
-    const adapter = createGitHubChannel(
-      "webhook-secret",
-      "app-id",
-      "private-key",
-      null,
-      null,
-      undefined,
-      "my-bot",
-      undefined,
-      { triggerOnPROpen: false },
-    );
+    const adapter = githubAdapter({
+      botUserName: "my-bot",
+      options: { triggerOnPROpen: false },
+    });
 
     const parsed = await adapter.parse(
       createRequest(
@@ -1096,29 +920,6 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
-function normalizeHeaders(
-  headers: RequestInit["headers"] | undefined,
-): Record<string, string> {
-  if (!headers) {
-    return {};
-  }
-
-  if (headers instanceof Headers) {
-    return Object.fromEntries(headers.entries());
-  }
-
-  if (Array.isArray(headers)) {
-    return Object.fromEntries(headers);
-  }
-
-  return Object.fromEntries(
-    Object.entries(headers).map(([key, value]) => [
-      key.toLowerCase(),
-      String(value),
-    ]),
-  );
-}
-
 function testPrivateKey(): string {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 
@@ -1158,4 +959,25 @@ function createRepository(): {
 
 function sign(body: string): string {
   return `sha256=${createHmac("sha256", "webhook-secret").update(body).digest("hex")}`;
+}
+
+function githubAdapter(
+  setup: {
+    botUserName?: string;
+    privateKey?: string;
+    users?: Set<string>;
+    options?: Parameters<typeof createGitHubChannel>[8];
+  } = {},
+): ChannelAdapter {
+  return createGitHubChannel(
+    "webhook-secret",
+    "app-id",
+    setup.privateKey ?? "private-key",
+    null,
+    setup.users ?? null,
+    undefined,
+    setup.botUserName,
+    undefined,
+    setup.options,
+  );
 }

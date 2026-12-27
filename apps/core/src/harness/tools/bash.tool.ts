@@ -9,12 +9,13 @@ import {
   createDetachedAsyncToolResult,
   markAsyncToolResultFailed,
 } from "../async-tool-result.ts";
+import { watchLaunchedJob } from "../job-watch.ts";
 import { generateJobId } from "../sandbox/jobs.ts";
 import type {
   SandboxExecutorConfig,
   SandboxJobCallback,
 } from "../sandbox/types.ts";
-import { shellQuote } from "../sandbox/utils.ts";
+import { sandboxReservationKey, shellQuote } from "../sandbox/utils.ts";
 import {
   bashSandboxTarget,
   disallowedRuntimeCommand,
@@ -40,6 +41,7 @@ import {
 } from "./filesystem-utils.ts";
 import { toolError } from "./utils.ts";
 
+const BIND_RETRY_DELAYS_MS = [0, 1_000, 5_000];
 const THROWAWAY_NOTE =
   "Nothing written there reaches durable storage, so use it for throwaway work";
 
@@ -259,17 +261,33 @@ async function dispatchBackground(
         ...(callback ? { callback: callback } : {}),
       },
     );
-    // Only the launch knows the machine; a job that reports before this settles unfenced.
-    void bindAsyncToolResultSandbox(resultId, {
+    const machine = {
       provider: ws.sandbox.provider,
-      reservationKey: ws.namespace,
+      reservationKey: sandboxReservationKey(
+        { namespace: ws.namespace },
+        ws.sandbox,
+      )!,
       externalId: handle.externalId,
-    }).catch((error: unknown) => {
-      logWarn("Background job left unfenced: sandbox binding failed", {
-        resultId: resultId,
-        error: toErrorMessage(error),
-      });
+    };
+    const jobWatch = watchLaunchedJob({
+      resultId: resultId,
+      jobId: jobId,
+      command: command,
+      sandboxName: ws.name,
+      config: ws.sandbox,
+      sandbox: machine,
+      isSensitive: context.background.isSensitive,
+      isRunOver: context.background.isRunOver,
     });
+    // Only the launch knows the machine; a job that reports before this settles unfenced.
+    void bindJob(resultId, machine, jobWatch?.record)
+      .then(() => jobWatch?.start())
+      .catch((error: unknown) => {
+        logWarn("Background job left unfenced: sandbox binding failed", {
+          resultId: resultId,
+          error: toErrorMessage(error),
+        });
+      });
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);
     await markAsyncToolResultFailed({ resultId: resultId, error: error }).catch(
@@ -296,6 +314,22 @@ async function dispatchBackground(
     `Started background job ${jobId} (statusId: ${resultId}). ${delivery} ` +
     controls
   );
+}
+
+// Unbound, a job whose network blocks the callback never reports, so a short outage is waited out.
+async function bindJob(
+  ...args: Parameters<typeof bindAsyncToolResultSandbox>
+): Promise<void> {
+  for (const [attempt, delayMs] of BIND_RETRY_DELAYS_MS.entries()) {
+    await Bun.sleep(delayMs);
+    try {
+      await bindAsyncToolResultSandbox(...args);
+
+      return;
+    } catch (error) {
+      if (attempt === BIND_RETRY_DELAYS_MS.length - 1) throw error;
+    }
+  }
 }
 
 function inputSchema(context: SandboxToolContext): JSONSchema7 {

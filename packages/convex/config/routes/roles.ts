@@ -1,7 +1,6 @@
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
-import type { AccountLogin } from "../../cli/auth";
 import {
   ACCOUNT_KEY_PREFIX,
   CLI_TOKEN_PREFIX,
@@ -25,6 +24,7 @@ import {
   methodNotAllowed,
   collectionPage,
   parseJsonRequest,
+  requestAccountLogin,
   unauthorizedResponse,
   writeAudit,
 } from "./shared";
@@ -208,10 +208,7 @@ export async function resolveAccountCaller(
   const tokenHash = await sha256Hex(token);
 
   if (token.startsWith(CLI_TOKEN_PREFIX)) {
-    const login: AccountLogin | null = await ctx.runMutation(
-      internal.cli.auth.resolveAccountLogin,
-      { tokenHash: tokenHash },
-    );
+    const login = await requestAccountLogin(ctx, req);
     if (!login) return null;
     // Connections and assume-role have no policy action: owners and admins only.
     if (login.memberPolicies) {

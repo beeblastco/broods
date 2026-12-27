@@ -86,8 +86,8 @@ function FormingFrame({
       {slotAt && (
         <div
           data-slot="canvas-drop-preview-slot"
-          // h-11 by w-44 is FRAME_CHIP_HEIGHT by FRAME_CHIP_WIDTH, a chip's slot.
-          className="pointer-events-none absolute top-(--slot-y) left-(--slot-x) h-11 w-44 rounded-md border border-dashed border-canvas-mount bg-canvas-mount/10"
+          // h-11 by w-56 is FRAME_CHIP_HEIGHT by FRAME_CHIP_WIDTH, a chip's slot.
+          className="pointer-events-none absolute top-(--slot-y) left-(--slot-x) h-11 w-56 rounded-md border border-dashed border-canvas-mount bg-canvas-mount/10"
           style={{
             "--slot-x": `${slotAt.x}px`,
             "--slot-y": `${slotAt.y}px`,

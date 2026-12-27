@@ -96,9 +96,11 @@ declare global {
 export class TenantOutbound extends WorkerEntrypoint<Env, OutboundProps> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
+    // A trailing DNS dot or another port still names the same host.
+    const hostname = url.hostname.replace(/\.$/, "");
     if (
       (url.protocol !== "https:" && url.protocol !== "http:") ||
-      this.ctx.props.blockedHosts.includes(url.host)
+      this.ctx.props.blockedHosts.includes(hostname)
     ) {
       return new Response("blocked by the Broods MCP egress policy", {
         status: 403,
@@ -154,7 +156,7 @@ export default {
         },
         env: {},
         globalOutbound: ctx.exports.TenantOutbound({
-          props: { blockedHosts: [url.host, bundleOrigin.host] },
+          props: { blockedHosts: [url.hostname, bundleOrigin.hostname] },
         }),
         limits: TENANT_LIMITS,
       }),
