@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 24214,
+    "statements": 24221,
     "excluded": 717,
-    "verifiable": 23497,
-    "verified": 11101,
-    "byTwin": 9776,
+    "verifiable": 23504,
+    "verified": 11067,
+    "byTwin": 9742,
     "byReplay": 1325,
-    "arms": 17703,
-    "armsVerified": 7798
+    "arms": 17706,
+    "armsVerified": 7774
   },
-  "twins": 1958,
+  "twins": 1957,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -605,13 +605,10 @@
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineUpgrade",
     "apps/core/src/harness/sandbox/machine-executor.ts#machineServingMcp",
-    "apps/core/src/harness/sandbox/machine-executor.ts#recheckMachine",
     "apps/core/src/harness/sandbox/machine-executor.ts#refreshCredential",
     "apps/core/src/harness/sandbox/machine-executor.ts#registryKey",
     "apps/core/src/harness/sandbox/machine-executor.ts#rejectPending",
     "apps/core/src/harness/sandbox/machine-executor.ts#resolveMachineKey",
-    "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
-    "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats/arg0",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendReady",
     "apps/core/src/harness/sandbox/machine-executor.ts#signedBy",
@@ -1893,6 +1890,7 @@
     "packages/convex/model/sandboxRules.ts#assertEnvVarsAndOptions",
     "packages/convex/model/sandboxRules.ts#assertImage",
     "packages/convex/model/sandboxRules.ts#assertNetworkEnforceable",
+    "packages/convex/model/sandboxRules.ts#assertNoRetiredMountOptions",
     "packages/convex/model/sandboxRules.ts#assertNoRetiredOptions",
     "packages/convex/model/sandboxRules.ts#assertResourceLimits",
     "packages/convex/model/sandboxRules.ts#assertStatelessProviderFields",
@@ -1910,6 +1908,7 @@
     "packages/convex/model/sandboxRules.ts#sandboxScope",
     "packages/convex/model/sandboxRules.ts#snapshotBootRefusal",
     "packages/convex/model/sandboxRules.ts#validateProviderOptions",
+    "packages/convex/model/sandboxRules.ts#withoutRetiredMountOptions",
     "packages/convex/model/sandboxRules.ts#workspaceSandboxLimits",
     "packages/convex/model/secretNames.ts#isSecretName",
     "packages/convex/model/secretNames.ts#judgeName",
@@ -1995,9 +1994,9 @@
     ["config", "633", "0", "633", "85.3%", "482", "58", "382/528"],
     ["hosted", "2379", "300", "2079", "43.3%", "721", "179", "565/1415"],
     ["runs", "1985", "8", "1977", "35.0%", "627", "64", "481/1433"],
-    ["sandbox", "7480", "0", "7480", "41.0%", "2492", "578", "2024/5592"],
+    ["sandbox", "7487", "0", "7487", "40.6%", "2458", "578", "2000/5595"],
     ["workers", "110", "0", "110", "90.0%", "30", "69", "11/45"],
-    ["all", "24214", "717", "23497", "47.2%", "9776", "1325", "7798/17703"]
+    ["all", "24221", "717", "23504", "47.1%", "9742", "1325", "7774/17706"]
   ],
   "largestUnverified": [
     {
@@ -2185,6 +2184,10 @@
       "count": 34
     },
     {
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
+      "count": 34
+    },
+    {
       "source": "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.#acquireWithState",
       "count": 34
     },
@@ -2237,10 +2240,6 @@
       "count": 32
     },
     {
-      "source": "apps/core/src/workspace-files.ts#fileRequest",
-      "count": 31
-    },
-    {
       "source": "apps/core/src/harness/session.ts#Session.settleIngress",
       "count": 31
     },
@@ -2273,12 +2272,20 @@
       "count": 30
     },
     {
+      "source": "apps/core/src/workspace-files.ts#fileSystemFile",
+      "count": 30
+    },
+    {
       "source": "apps/core/src/harness/subagents.ts#resumeLostSubagentResult",
       "count": 29
     },
     {
       "source": "apps/cloudflare-worker/src/vfs-state.ts#packState",
       "count": 29
+    },
+    {
+      "source": "apps/core/src/workspace-files.ts#fileRequest",
+      "count": 28
     },
     {
       "source": "apps/core/src/harness/subagents.ts#resumeLostSubagentResults",
@@ -2299,10 +2306,6 @@
     {
       "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.#run",
       "count": 28
-    },
-    {
-      "source": "apps/core/src/workspace-files.ts#fileSystemFile",
-      "count": 27
     },
     {
       "source": "apps/core/src/harness/compaction.ts#summarizeConversation",
@@ -2794,10 +2797,6 @@
     },
     {
       "source": "apps/core/src/harness/tools/filesystem-utils.ts#diskReadNumbered",
-      "count": 17
-    },
-    {
-      "source": "apps/core/src/harness/tools/glob.tool.ts#globTool",
       "count": 17
     }
   ]
