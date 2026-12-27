@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Access.Twins.Js
 import Spec.Channels.Twins.Support
 import Spec.Channels.Twins.Wavechannels8a
 
@@ -722,7 +723,7 @@ private def githubParse (call : Json) : Prog Json := do
     Prog.effect "parseReviewCommentEvent" ([github] ++ delivery ++ [credentials])
   | _ => pure (ignoreResult none)
 
-/-- `createGitHubChannel`'s `closes`: the conversation of a closed issue or pull request. -/
+/-- `createGitHubChannel`'s `closes`: the conversation of a closed issue or pull request, and when it was closed. -/
 private def githubCloses (call : Json) : Prog Json := do
   let req := arg call 0
   let event := get (get req "headers") "x-github-event"
@@ -734,7 +735,13 @@ private def githubCloses (call : Json) : Prog Json := do
   let repository := get (get payload "repository") "full_name"
   let number := get (get payload resource) "number"
   if !isTruthy repository || !isTruthy number then return undef
-  Prog.effect "threadConversationKey" [.str resource, repository, number]
+  let key ← Prog.effect "threadConversationKey" [.str resource, repository, number]
+  let closedAt ← match get (get payload resource) "closed_at" with
+    | .str time => match Access.Js.isoMillis time with
+      | some millis => pure (toJson millis)
+      | none => return ← Prog.unsupported "a time Date.parse reads differently"
+    | _ => pure undef
+  return Json.mkObj [("conversationKey", key), ("closedAt", closedAt)]
 
 /-- `createGitHubChannel`'s `authenticate`. -/
 private def githubAuthenticate (call : Json) : Prog Json :=

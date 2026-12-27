@@ -207,6 +207,9 @@ const KEPT_IN_TRASH = {
 };
 // A day longer than GitHub lets a webhook be delivered again.
 const CLOSE_CLAIM_SECONDS = 4 * 24 * 60 * 60;
+// A message this long after a close still counts as older: it may be sent along with the close, and
+// the provider's clock may differ from ours.
+const CLOSE_LEEWAY_MS = 60_000;
 export const READ_ONLY_SESSION_MESSAGE =
   "This stage session can only read: your role does not allow runs:write";
 const RUN_PATH = "/v1/runs";
@@ -219,7 +222,8 @@ type ChannelReceipt =
   | { kind: "accepted"; ack: ChannelResponse; admitted?: Promise<void> };
 
 interface BeforeClose {
-  closedAt: number;
+  arrivedAt: number;
+  closedAt: number | undefined;
   lastMessage: Promise<number>;
 }
 
@@ -1799,11 +1803,15 @@ function readBeforeClose(
   const closed =
     partition?.by === "conversation" ? adapter.closes?.(request) : undefined;
   if (!closed) return undefined;
-  const lastMessage = lastMessageOf(accountId, closed);
+  const lastMessage = lastMessageOf(accountId, closed.conversationKey);
   // A lookup that fails first ends the webhook, and nobody awaits this then.
   lastMessage.catch((): void => {});
 
-  return { closedAt: Date.now(), lastMessage: lastMessage };
+  return {
+    arrivedAt: Date.now(),
+    closedAt: closed.closedAt,
+    lastMessage: lastMessage,
+  };
 }
 
 function lastMessageOf(
@@ -1836,8 +1844,8 @@ async function cleanupChannelPartitions(options: {
     return;
   }
 
-  const { closedAt } = options.before;
-  const lastBefore = await options.before.lastMessage;
+  const { arrivedAt, closedAt = Infinity, lastMessage } = options.before;
+  const lastBefore = Math.min(await lastMessage, closedAt + CLOSE_LEEWAY_MS);
   const conversationKey = channelScopeKeyFromConversation(
     options.conversationKey,
     "conversation",
@@ -1899,7 +1907,7 @@ async function cleanupChannelPartitions(options: {
         options.accountId,
         namespace,
         record,
-        closedAt,
+        arrivedAt,
         isReopened,
       );
       deleted += outcome.deleted;
@@ -1934,7 +1942,7 @@ async function deleteClosedFolder(
   accountId: string,
   namespace: string,
   { config: { storage }, fence }: WorkspaceConfigRecord,
-  closedAt: number,
+  arrivedAt: number,
   isReopened: () => Promise<boolean>,
 ): Promise<{ deleted: number; released: number; kept?: string }> {
   const disk = await workspaceDisk(storage, namespace);
@@ -1957,7 +1965,7 @@ async function deleteClosedFolder(
       ? (await disk.destroy({
           purge: true,
           fence: fence,
-          before: closedAt,
+          before: arrivedAt,
           since: mark,
           files: Boolean(storage?.bucket),
         })) !== "overtaken"

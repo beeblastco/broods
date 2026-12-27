@@ -34,7 +34,8 @@ private def closePasses : Nat := 3
 private def closeClaimSeconds : Nat := 4 * 24 * 60 * 60
 
 /-- `cleanupChannelPartitions`: the first delivery of a close drops each conversation-isolated workspace
-folder of a conversation-partitioned channel, unless a message came after the last one that `before` read. A folder that cannot go is logged and leaves the others alone. -/
+folder of a conversation-partitioned channel, unless a message came after the last one that `before` read, or over a minute after the close's own time.
+A folder that cannot go is logged and leaves the others alone. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let accountId := member options "accountId"
@@ -45,7 +46,7 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
   if member partition "by" != toJson "conversation" || isUndefined before then
     return Twin.undefinedJson
   let scopedKey ← Prog.effect "channelScopeKeyFromConversation" [conversationKey, toJson "conversation"]
-  let closedAt := member before "closedAt"
+  let arrivedAt := member before "arrivedAt"
   let key := s!"close:{text (member options "agentId")}:{text (member options "eventId")}"
   let isFirst ← Prog.effect "runtime.mutate" [toJson "claimEvent",
     Json.mkObj [("accountId", accountId), ("key", toJson key), ("ttlSeconds", toJson closeClaimSeconds)]]
@@ -66,7 +67,7 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
     Prog.drain (fun _ _ => do let _ ← Prog.effect "lastMessageOf" [accountId, conversationKey]) closePasses
-    match ← Prog.attempt "deleteClosedFolder" [accountId, isolated, record, closedAt,
+    match ← Prog.attempt "deleteClosedFolder" [accountId, isolated, record, arrivedAt,
         Json.mkObj [("$fn", toJson "isReopened")]] with
     | .ok _ => pure ()
     | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
@@ -87,10 +88,11 @@ private def readBeforeClose (call : Json) : Prog Json := do
   if member partition "by" != toJson "conversation" || isUndefined (member adapter "closes") then
     return Twin.undefinedJson
   let closed ← Prog.effect "adapter.closes" [Twin.callArg call 3]
-  if text closed == "" then return Twin.undefinedJson
-  let _ ← Prog.effect "lastMessageOf" [Twin.callArg call 0, closed]
+  if isUndefined closed then return Twin.undefinedJson
+  let _ ← Prog.effect "lastMessageOf" [Twin.callArg call 0, member closed "conversationKey"]
   let now ← Prog.effect "Date.now"
-  return Json.mkObj [("closedAt", now), ("lastMessage", Json.mkObj [("$opaque", toJson "Promise")])]
+  return Json.mkObj [("arrivedAt", now), ("closedAt", member closed "closedAt"),
+    ("lastMessage", Json.mkObj [("$opaque", toJson "Promise")])]
 
 /-- `deleteClosedFolder`: reads which disk it is and how often it changed, asks for a new message, and
 purges the disk only as it was then, by the fence of the workspace's row. One in the trash stays, and is said so. A run of before the close may write past that, so it is tried

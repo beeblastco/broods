@@ -130,6 +130,21 @@ test("a close that is delivered again after the conversation reopened deletes no
   expect(fileSystem.disks.has(id)).toBe(false);
 });
 
+test("a close that arrives late for the first time keeps what a newer message saved", async () => {
+  const closedAt = Date.now() - 60 * 60_000;
+  latest = closedAt + 60_001;
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "new.md");
+
+  await closing.run("late", closedAt);
+  expect(fileSystem.disks.has(id)).toBe(true);
+
+  // A comment sent along with the close is admitted a moment after it.
+  latest = closedAt + 60_000;
+  await closing.run("late-too", closedAt);
+  expect(fileSystem.disks.has(id)).toBe(false);
+});
+
 test("a folder goes also when the closed conversation's own last run wrote to it after the close", async () => {
   const closing = closeIssue(undefined, () => latest);
   const id = await folderWith(closing.namespace, "old.md");

@@ -172,6 +172,12 @@ export interface ParsedChannelCleanup {
   ack?: ChannelResponse;
 }
 
+/** The conversation a request closes, and the time (Unix ms) the provider says it was closed. */
+export interface ChannelClose {
+  conversationKey: string;
+  closedAt: number | undefined;
+}
+
 export type ChannelParseResult =
   | ParsedChannelMessage
   | ParsedChannelContext
@@ -192,8 +198,8 @@ export interface ChannelAdapter {
   canHandle(req: ChannelRequest): boolean;
   authenticate(req: ChannelRequest): boolean | Promise<boolean>;
   parse(req: ChannelRequest): ChannelParseResult | Promise<ChannelParseResult>;
-  // The conversation a request closes, told at once. Without it a `cleanup` deletes nothing.
-  closes?(req: ChannelRequest): string | undefined;
+  // What a request closes, told at once. Without it a `cleanup` deletes nothing.
+  closes?(req: ChannelRequest): ChannelClose | undefined;
   actions(msg: InboundMessage): ChannelActions;
   applyReplyIn?(
     source: Record<string, unknown>,

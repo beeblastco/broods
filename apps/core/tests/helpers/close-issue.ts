@@ -15,13 +15,16 @@ const ISSUE = "gh:owner/repo:issue:7";
 /**
  * A GitHub issue with a folder of its own; `run` closes it, as the webhook `delivery`, and waits
  * for the cleanup. `message()` is the conversation's latest message, and `onLookup` runs while core
- * looks up the deployment.
+ * looks up the deployment. `closedAt` is when GitHub says that the issue was closed.
  */
 export function closeIssue(
   storage: WorkspaceStorageConfig = { provider: "s3" },
   message: () => number = (): number => 0,
   onLookup: () => void = (): void => {},
-): { namespace: string; run: (delivery?: string) => Promise<void> } {
+): {
+  namespace: string;
+  run: (delivery?: string, closedAt?: number) => Promise<void>;
+} {
   const secret = "issue-secret";
   const config = {
     channels: {
@@ -63,16 +66,6 @@ export function closeIssue(
 
     return isNew;
   }) as never);
-  const body = JSON.stringify({
-    action: "closed",
-    repository: {
-      full_name: "owner/repo",
-      name: "repo",
-      owner: { login: "owner" },
-    },
-    issue: { number: 7, title: "Bug", body: "Details" },
-    installation: { id: 99 },
-  });
   const agent = { accountId: "acct_1", agentId: "agent_1", config: config };
   const pending: Promise<unknown>[] = [];
   const route = createIncomingEventRouter({
@@ -102,7 +95,25 @@ export function closeIssue(
         partition: { by: "conversation", alias: "issue" },
       },
     ),
-    run: async (delivery = crypto.randomUUID()): Promise<void> => {
+    run: async (
+      delivery = crypto.randomUUID(),
+      closedAt = Date.now(),
+    ): Promise<void> => {
+      const body = JSON.stringify({
+        action: "closed",
+        repository: {
+          full_name: "owner/repo",
+          name: "repo",
+          owner: { login: "owner" },
+        },
+        issue: {
+          number: 7,
+          title: "Bug",
+          body: "Details",
+          closed_at: new Date(closedAt).toISOString(),
+        },
+        installation: { id: 99 },
+      });
       const response = await route(
         coreRequest(
           "POST",

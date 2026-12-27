@@ -9,6 +9,7 @@ import { FETCH_TIMEOUT_MS } from "../harness/isolate/runner/pinned-fetch.mjs";
 import type {
   ChannelActions,
   ChannelAdapter,
+  ChannelClose,
   ChannelIdentity,
   ChannelIngressEvent,
   ChannelParseResult,
@@ -44,6 +45,7 @@ interface GitHubIssueRef {
   pull_request?: object;
   user?: { login?: string };
   state?: string;
+  closed_at?: string | null;
 }
 
 interface GitHubPullRequestRef {
@@ -52,6 +54,7 @@ interface GitHubPullRequestRef {
   body?: string | null;
   user?: { login?: string };
   state?: string;
+  closed_at?: string | null;
 }
 
 interface GitHubRepository {
@@ -248,7 +251,7 @@ export function createGitHubChannel(
       }
     },
 
-    closes: function (req): string | undefined {
+    closes: function (req): ChannelClose | undefined {
       const event = req.headers["x-github-event"];
       const resource = event === "issues" ? "issue" : event;
       if (resource !== "issue" && resource !== "pull_request") return undefined;
@@ -259,11 +262,13 @@ export function createGitHubChannel(
       if (body.kind === "ignore" || body.payload.action !== "closed")
         return undefined;
       const repository = body.payload.repository?.full_name;
-      const number = body.payload[resource]?.number;
+      const { number, closed_at: closedAt } = body.payload[resource] ?? {};
+      if (!repository || !number) return undefined;
 
-      return repository && number
-        ? threadConversationKey(resource, repository, number)
-        : undefined;
+      return {
+        conversationKey: threadConversationKey(resource, repository, number),
+        closedAt: closedAt ? Date.parse(closedAt) : undefined,
+      };
     },
 
     actions: function (msg): ChannelActions {
