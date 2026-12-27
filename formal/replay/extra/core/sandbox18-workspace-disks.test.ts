@@ -70,3 +70,34 @@ test("saves change on a live disk, and one that is gone has none", async () => {
 test("a workspace's private folders are its disks' labels", async () => {
   expect(await isolatedFolders(fileSystemServer(), BASE)).toHaveLength(1);
 });
+
+test("a folder whose purge began opens once that is through, and one in the trash does not", async () => {
+  const [base, agent] = ids as [string, string];
+  const stopPurge = async (id: string): Promise<void> => {
+    fileSystem.stopsPurge = true;
+    await fetch(`${fileSystemServer().url}/v1/disks/${id}?purge=1`, {
+      method: "DELETE",
+    });
+  };
+  const store = {
+    bucket: "acme",
+    prefix: "team/",
+    credentials: { accessKeyId: "id", secretAccessKey: "secret" },
+  };
+  const cleared = "This folder is being cleared";
+  await stopPurge(base);
+  await expect((await fileSystemDisk(BASE)).create()).rejects.toThrow(cleared);
+  fileSystem.stopsPurge = false;
+  await (await fileSystemDisk(BASE)).create();
+
+  const plain = new FileSystemDisk(fileSystemServer(), agent);
+  await stopPurge(agent);
+  await expect(plain.attachPlain(store)).rejects.toThrow(cleared);
+  fileSystem.stopsPurge = false;
+  expect(await plain.attachPlain(store)).toBe(true);
+
+  await destroyFileSystemWorkspace(BASE, { fence: 1 });
+  await expect((await fileSystemDisk(BASE)).create()).rejects.toThrow(
+    "restore the workspace first",
+  );
+});
