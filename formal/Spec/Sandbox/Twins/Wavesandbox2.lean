@@ -136,7 +136,9 @@ private def sandboxJobRef (call : Json) : Json :=
   let input := Twin.callArg call 0
   if field input "kind" == toJson "sandbox_job" && (field input "namespace").getStr?.isOk &&
     (field input "jobId").getStr?.isOk then
-    obj [("namespace", field input "namespace"), ("jobId", field input "jobId")]
+    let command := field input "command"
+    obj [("namespace", field input "namespace"), ("jobId", field input "jobId"),
+      ("command", if command.getStr?.isOk then command else toJson "")]
   else Twin.undefinedJson
 
 private def settledResult (call : Json) : Prog Json := do
@@ -745,7 +747,7 @@ private def callbackSnippet (call : Json) : Prog Json := do
     "req=urllib.request.Request(os.environ[\"__CB_URL\"],data=json.dumps(body).encode(\"utf-8\"),method=\"POST\",headers={\"Content-Type\":\"application/json\",\"x-job-token\":os.environ[\"__CB_TOKEN\"]})",
     "try: urllib.request.urlopen(req,timeout=15)",
     "except Exception: pass"]
-  return toJson ("__CB_URL=" ++ url ++ " __CB_LOG=" ++ log ++ " __CB_CODE=\"$__rc\" python3 - <<'__FPCB__' >/dev/null 2>&1 || true\n" ++ py ++ "\n__FPCB__")
+  return toJson ("__CB_URL=" ++ url ++ " __CB_LOG=" ++ log ++ " __CB_CODE=\"$__rc\" __CB_TOKEN=\"${__token:-$__CB_TOKEN}\" python3 - <<'__FPCB__' >/dev/null 2>&1 || true\n" ++ py ++ "\n__FPCB__")
 
 private def launchScript (call : Json) : Prog Json := do
   let dir := str (Twin.callArg call 0)
@@ -762,7 +764,7 @@ private def launchScript (call : Json) : Prog Json := do
       pure [str snippet]
     else pure []
   let running ← f "running"
-  let wrapper := String.intercalate "\n" (["echo $$ > " ++ pid, "cd " ++ work,
+  let wrapper := String.intercalate "\n" (["__token=\"$__CB_TOKEN\"; unset __CB_TOKEN", "echo $$ > " ++ pid, "cd " ++ work,
     "{\n" ++ str (Twin.callArg call 3) ++ "\n} > " ++ log ++ " 2>&1", "__rc=$?",
     "echo $__rc > " ++ exit] ++ callback ++ ["rm -f " ++ running])
   let max := (field options "maxConcurrentJobs").compress
