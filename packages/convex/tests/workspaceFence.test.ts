@@ -526,14 +526,18 @@ function sandboxes(): () => string[] {
   return (): string[] => ended;
 }
 
-/** Long enough for every call under way to end or to wait for a held request. */
+/** Until every scheduled call ended, and long enough for others to end or meet a held request. */
 async function settle(): Promise<void> {
-  for (let turn = 0; turn < 40; turn++) {
+  const turn = async (): Promise<void> => {
     await vi.advanceTimersByTimeAsync(1);
     await new Promise((resolve): void => {
       realImmediate(resolve);
     });
-  }
+  };
+  for (let turns = 0; turns < 40; turns++) await turn();
+  let isDone = false;
+  void t.finishInProgressScheduledFunctions().then(() => (isDone = true));
+  while (!isDone) await turn();
 }
 
 async function tokens(): Promise<string[]> {
