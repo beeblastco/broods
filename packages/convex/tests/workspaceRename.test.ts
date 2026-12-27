@@ -395,6 +395,21 @@ test("a file stays when its last look has neither a length nor an ETag", async (
   expect(files()).toEqual({ x: "same", y: "same" });
 });
 
+test("a folder marker that got content stays in a store that sends no length", async () => {
+  fill({ "a/x.txt": "x", "a/z/": "" });
+  heads.set(`${ROOT}a/z/`, { ContentLength: undefined, ETag: '"new"' });
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
+    "a/z/ or its copy changed during the move",
+  );
+  expect(files()).toHaveProperty("a/z/");
+
+  heads.set(`${ROOT}a/z/`, { ContentLength: undefined });
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(files()).toEqual({ "b/x.txt": "x", "b/z/": "" });
+});
+
 test("a file moves in a store that sends no ETag", async () => {
   store.hasETags = false;
   fill({ x: "same" });

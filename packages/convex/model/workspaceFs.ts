@@ -392,7 +392,8 @@ async function assertUnchanged(
       (head.ContentLength === undefined && !file.etag) ||
       (head.ContentLength ?? file.size) !== file.size ||
       // An upload rewrites the empty markers above it, which changes nothing in them.
-      (!isFolderMarker(file) && bareETag(head.ETag) !== file.etag) ||
+      (!(isFolderMarker(file) && head.ContentLength === 0) &&
+        bareETag(head.ETag) !== file.etag) ||
       // The ETag says nothing about the headers.
       (!isFolderMarker(from) && !hasSameHeaders(heads[0] ?? head, head))
     )
