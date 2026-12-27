@@ -1125,22 +1125,9 @@ async function handleDirectRequest(
           ? { publicDeploymentIngress: event.publicDeploymentIngress }
           : {}),
       };
-  const admission = await acceptIngress({
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: event.runId,
-    conversationKey: event.conversationKey,
-    events: event.events,
-    requestedMode: event.requestedMode,
-    idempotencyKey: event.idempotencyKey,
-    delivery: delivery,
-    configRef: event.configRef,
-    ...(event.ephemeralSystem
-      ? { ephemeralSystem: event.ephemeralSystem }
-      : {}),
-    ...senderFields(event),
-  });
+  const admission = await acceptIngress(
+    directIngressCandidate(event, delivery),
+  );
   await dispatchRecoveredIngress(event, admission);
   if (NO_RUN_OUTCOMES.has(admission.outcome)) refundRun(plan, event.accountId);
   if (admission.outcome !== "owner") {
@@ -1328,16 +1315,8 @@ async function handleAsyncRequest(
     );
   }
 
-  const admission = await acceptIngress({
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: event.runId,
-    conversationKey: event.conversationKey,
-    events: event.events,
-    requestedMode: event.requestedMode,
-    idempotencyKey: event.idempotencyKey,
-    delivery: {
+  const admission = await acceptIngress(
+    directIngressCandidate(event, {
       kind: "async",
       publicEventId: event.publicEventId,
       publicConversationKey: event.publicConversationKey,
@@ -1345,13 +1324,8 @@ async function handleAsyncRequest(
       ...(event.publicDeploymentIngress
         ? { publicDeploymentIngress: event.publicDeploymentIngress }
         : {}),
-    },
-    configRef: event.configRef,
-    ...(event.ephemeralSystem
-      ? { ephemeralSystem: event.ephemeralSystem }
-      : {}),
-    ...senderFields(event),
-  });
+    }),
+  );
   await dispatchRecoveredIngress(event, admission);
   if (NO_RUN_OUTCOMES.has(admission.outcome)) refundRun(plan, event.accountId);
   if (admission.outcome !== "owner") {
@@ -2500,6 +2474,28 @@ function senderFields(
   };
 }
 
+function directIngressCandidate(
+  event: DirectInboundEvent,
+  delivery: IngressDelivery,
+): IngressCandidate {
+  return {
+    accountId: event.accountId,
+    agentId: event.agentId,
+    eventId: event.eventId,
+    runId: event.runId,
+    conversationKey: event.conversationKey,
+    events: event.events,
+    requestedMode: event.requestedMode,
+    idempotencyKey: event.idempotencyKey,
+    delivery: delivery,
+    configRef: event.configRef,
+    ...(event.ephemeralSystem
+      ? { ephemeralSystem: event.ephemeralSystem }
+      : {}),
+    ...senderFields(event),
+  };
+}
+
 async function failOwnedIngress(
   event: DirectInboundEvent,
   error: string,
@@ -2912,20 +2908,7 @@ async function admitInternalContinuation(
 ): Promise<{ admission: IngressAdmission; owned: DirectInboundEvent | null }> {
   const admission = await acceptIngress({
     ...fence,
-    accountId: event.accountId,
-    agentId: event.agentId,
-    eventId: event.eventId,
-    runId: event.runId,
-    conversationKey: event.conversationKey,
-    events: event.events,
-    requestedMode: event.requestedMode,
-    idempotencyKey: event.idempotencyKey,
-    delivery: delivery,
-    configRef: event.configRef,
-    ...(event.ephemeralSystem
-      ? { ephemeralSystem: event.ephemeralSystem }
-      : {}),
-    ...senderFields(event),
+    ...directIngressCandidate(event, delivery),
   });
   await dispatchRecoveredIngress(event, admission);
   if (admission.outcome !== "owner") {

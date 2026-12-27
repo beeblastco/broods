@@ -123,7 +123,7 @@ export async function setSandboxInstanceStatus(
   options?: { observed?: boolean; errorMessage?: string },
 ): Promise<boolean> {
   try {
-    const changed: boolean = await adminMutation(
+    return await adminMutation(
       internal.sandbox.instances.setStatus,
       {
         accountId: accountId,
@@ -134,8 +134,6 @@ export async function setSandboxInstanceStatus(
       },
       { skipQueue: true },
     );
-
-    return changed;
   } catch (err) {
     logError("Sandbox instance status mirror failed (convex)", {
       error: err instanceof Error ? err.message : String(err),

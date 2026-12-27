@@ -1191,21 +1191,13 @@ private def senderFields (call : Json) : Prog Json := do
     (if truthy (field event "startedByUnknown") then [("startedByUnknown", .bool true)] else []) ++
     (if truthy (field event "userRunLimit") then [("userRunLimit", field event "userRunLimit")] else []))
 
-/-- The entries `senderFields` adds to an ingress candidate. -/
-private def senderEntries (event : Json) : Prog (List (String × Json)) := do
-  return (Access.Js.entries (← Prog.effect "senderFields" [event])).filter (·.1 != "$keys")
-
 private def admitInternalContinuation (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let fence := Twin.callArg call 2
   let base := if undef fence then obj [] else fence
-  let sender ← senderEntries event
-  let admission ← Prog.effect "acceptIngress" [spread base (
-    (["accountId", "agentId", "eventId", "runId", "conversationKey", "events", "requestedMode",
-      "idempotencyKey"].map fun k => (k, field event k)) ++
-    [("delivery", Twin.callArg call 1), ("configRef", field event "configRef")] ++
-    (if truthy (field event "ephemeralSystem") then [("ephemeralSystem", field event "ephemeralSystem")] else []) ++
-    sender)]
+  let candidate ← Prog.effect "directIngressCandidate" [event, Twin.callArg call 1]
+  let admission ← Prog.effect "acceptIngress"
+    [spread base ((Access.Js.entries candidate).filter (·.1 != "$keys"))]
   let _ ← Prog.effect "dispatchRecoveredIngress" [event, admission]
   if field admission "outcome" != .str "owner" then
     return obj [("admission", admission), ("owned", .null)]

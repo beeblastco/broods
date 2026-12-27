@@ -52,6 +52,7 @@ export interface PlanLimits {
   caps: ResourceCaps;
   maxChatMessages: number;
   maxOwnedOrgs: number;
+  maxScheduledJobs: number;
   runsPerMinute: number;
 }
 
@@ -61,6 +62,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
     caps: { sandboxHours: 9, hostedMcpHours: 16, storageGb: 10, egressGb: 15 },
     maxChatMessages: 1_000,
     maxOwnedOrgs: 1,
+    maxScheduledJobs: 1_000,
     runsPerMinute: 600,
   },
   pro: {
@@ -72,6 +74,7 @@ export const PLAN_LIMITS: Record<Plan, PlanLimits> = {
     },
     maxChatMessages: Infinity,
     maxOwnedOrgs: 10,
+    maxScheduledJobs: Infinity,
     runsPerMinute: 5_000,
   },
 };
