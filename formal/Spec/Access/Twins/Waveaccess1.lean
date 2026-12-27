@@ -645,6 +645,8 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
     if socketReady socket != num 1 then return undef
     let buffered ← Prog.effect "socket.getBufferedAmount"
     if n buffered <= limit then return undef
+    let full ← Prog.effect "isQueueFull"
+    if truth full then return undef
     let now ← Prog.effect "Date.now"
     if n now >= deadline then return undef
     Prog.input fun
@@ -666,7 +668,7 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
 private def waitDrain (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
   let limit := if u (Twin.callArg call 1) then 524288.0 else n (Twin.callArg call 1)
-  let maxWait := if u (Twin.callArg call 2) then 5000.0 else n (Twin.callArg call 2)
+  let maxWait := if u (Twin.callArg call 3) then 5000.0 else n (Twin.callArg call 3)
   let now ← Prog.effect "Date.now"
   drainPolls socket limit (n now + maxWait) 1024
 
@@ -978,7 +980,8 @@ private def sendObservability (call : Json) : Prog Json := do
   match ← Prog.attempt "socket.send"
       [j (Twin.jsonStringify 16 payload), f (socketData socket) "compress"] with
   | .threw _ _ => pure (toJson false)
-  | _ => pure (toJson true)
+  | .ok written => pure (toJson (written != num 0))
+  | .pending => Prog.unsupported "an unfinished send"
 
 private def waveTwins : List Twin :=
   [Twin.traced "apps/gateway/src/utils.ts#mapWithConcurrency" mapConcurrent,
