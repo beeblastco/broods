@@ -923,7 +923,7 @@ private def observabilityMessage (call : Json) : Prog Json := do
      toJson (f parsed "liveOnly" == toJson true), orElse (f parsed "minLevel") (j "INFO"),
      Twin.callArg call 2, if truth (f parsed "allSandboxes") then j "*" else f parsed "sandboxId",
      toJson (f parsed "historyOnly" == toJson true),
-     f parsed "agentId", cursor, range]
+     f parsed "agentId", cursor, range, f parsed "dreams"]
   pure undef
 
 private def queryParams (search : String) : Json :=

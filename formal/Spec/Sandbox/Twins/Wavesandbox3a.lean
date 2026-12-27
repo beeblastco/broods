@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Wavesandbox8a
 
 /-!
 The recorder cannot see `#private` fields, so a method whose effects carry `#config`, `#env`, `#shared`
@@ -268,13 +269,14 @@ private def workdirInstanceInfo (call : Json) : Prog Json := do
   let some id ← reservedId call | return Json.null
   Prog.catchFail
     (do
-      let sandbox ← Prog.effect "this.#client.sandboxes.get" [id]
+      let sandbox ← Wavesandbox8a.lookUp id
       let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
       let errorMessage ←
         if str state == "error" then Prog.effect "workdirRecordError" [sandbox] else pure undef
       pure (obj [("externalId", id), ("state", state), ("errorMessage", errorMessage)]))
     (fun error => do
-      let gone ← Prog.effect "isSandboxGoneError" [error]
+      if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
+      let gone ← Prog.effect "hostAnswersGone" [error]
       if truthy gone then
         pure (obj [("externalId", id), ("state", toJson "terminating")])
       else

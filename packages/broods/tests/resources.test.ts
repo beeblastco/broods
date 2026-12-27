@@ -10,6 +10,10 @@ import {
   type SkillManifestConfig,
 } from "../src/manifest.ts";
 import {
+  defineGmailChannel,
+  defineGmailConnection,
+  defineNotionChannel,
+  defineNotionConnection,
   defineSandbox,
   defineTelegramChannel,
   defineTelegramConnection,
@@ -832,6 +836,7 @@ import {
   defineSlackConnection,
   defineDiscordConnection,
   defineGoogleChatConnection,
+  defineGmailConnection,
   defineLinearConnection,
   definePancakeConnection,
   defineTeamsConnection,
@@ -840,6 +845,7 @@ import {
   defineZaloConnection,
   defineInstagramConnection,
   defineMessengerConnection,
+  defineNotionConnection,
   env,
 } from "${RESOURCES_MODULE}";
 
@@ -903,6 +909,12 @@ export const linear = defineLinearConnection({
   userName: "support-ai",
   allowedChannelIds: ["ENG"],
 });
+export const notion = defineNotionConnection({
+  token: env("NOTION_TOKEN"),
+  verificationToken: env("NOTION_VERIFICATION_TOKEN"),
+  userName: "support-ai",
+  allowedChannelIds: ["*"],
+});
 export const twilio = defineTwilioConnection({
   accountSid: env("TWILIO_ACCOUNT_SID"),
   authToken: env("TWILIO_AUTH_TOKEN"),
@@ -915,6 +927,17 @@ export const gchat = defineGoogleChatConnection({
   credentials: env("GCHAT_SERVICE_ACCOUNT_KEY"),
   googleChatProjectNumber: "123456789012",
   allowedChannelIds: ["spaces/AAA"],
+});
+export const gmail = defineGmailConnection({
+  clientId: "client.apps.googleusercontent.com",
+  clientSecret: env("GMAIL_CLIENT_SECRET"),
+  refreshToken: env("GMAIL_REFRESH_TOKEN"),
+  mailbox: "agent@example.com",
+  serviceAccountEmail: "push@project.iam.gserviceaccount.com",
+  subscription: "projects/p/subscriptions/gmail",
+  topicName: "projects/p/topics/gmail",
+  allowedChannelIds: ["*"],
+  allowedUserIds: ["boss@example.com"],
 });
 export const teams = defineTeamsConnection({
   appId: env("TEAMS_APP_ID"),
@@ -937,7 +960,9 @@ export const support = defineAgent({
     telegram,
     gchat,
     github,
+    gmail,
     linear,
+    notion,
     slack,
     discord,
     pancake,
@@ -981,6 +1006,7 @@ export const support = defineAgent({
         apiUrl: "https://discord.example/api/v10",
       },
       linear: { userName: "support-ai", allowedChannelIds: ["ENG"] },
+      notion: { userName: "support-ai", allowedChannelIds: ["*"] },
       pancake: { senderId: "staff-1", allowedChannelIds: ["*"] },
       twilio: {
         phoneNumber: "+15550001111",
@@ -996,6 +1022,12 @@ export const support = defineAgent({
       gchat: {
         googleChatProjectNumber: "123456789012",
         allowedChannelIds: ["spaces/AAA"],
+      },
+      gmail: {
+        mailbox: "agent@example.com",
+        topicName: "projects/p/topics/gmail",
+        allowedChannelIds: ["*"],
+        allowedUserIds: ["boss@example.com"],
       },
       teams: {
         appTenantId: "tenant-1",
@@ -1028,9 +1060,11 @@ export const support = defineAgent({
     { alias: "discord", type: "discord", agentName: "support" },
     { alias: "gchat", type: "gchat", agentName: "support" },
     { alias: "github", type: "github", agentName: "support" },
+    { alias: "gmail", type: "gmail", agentName: "support" },
     { alias: "instagram", type: "instagram", agentName: "support" },
     { alias: "linear", type: "linear", agentName: "support" },
     { alias: "messenger", type: "messenger", agentName: "support" },
+    { alias: "notion", type: "notion", agentName: "support" },
     { alias: "pancake", type: "pancake", agentName: "support" },
     { alias: "slack", type: "slack", agentName: "support" },
     { alias: "teams", type: "teams", agentName: "support" },
@@ -1040,6 +1074,7 @@ export const support = defineAgent({
     { alias: "zalo", type: "zalo", agentName: "support" },
   ]);
   expect(collectEnvRefNames(manifest)).toContain("GITHUB_PRIVATE_KEY");
+  expect(collectEnvRefNames(manifest)).toContain("GMAIL_REFRESH_TOKEN");
 });
 
 test("compileProject rejects a channel reused by two agents", async (): Promise<void> => {
@@ -2809,6 +2844,54 @@ export const internal = defineZaloChannel({
   });
 });
 
+test("defineNotionChannel refuses a page id that is not 32 hex digits", (): void => {
+  const notion = defineNotionConnection({ token: env("NOTION_TOKEN") });
+
+  expect(
+    defineNotionChannel({
+      name: "roadmap",
+      connection: notion,
+      pageId: "1f2e3d4c-0000-4000-8000-00000000000a",
+    }).config.externalId,
+  ).toBe("1f2e3d4c-0000-4000-8000-00000000000a");
+  expect((): unknown =>
+    defineNotionChannel({
+      name: "roadmap",
+      connection: notion,
+      pageId: "my-page",
+    }),
+  ).toThrow('Notion pageId "my-page" must be the page\'s 32 hex digits');
+});
+
+test("defineNotionChannel stores a page id copied from a URL in the API's hyphenated form", async (): Promise<void> => {
+  const cwd = await fixtureProject(
+    "",
+    `
+import { defineAgent, defineNotionChannel, defineNotionConnection, env } from "${RESOURCES_MODULE}";
+
+export const notion = defineNotionConnection({ token: env("NOTION_TOKEN") });
+
+export const docs = defineAgent({ name: "docs", connections: [notion] });
+
+export const roadmap = defineNotionChannel({
+  name: "roadmap",
+  connection: notion,
+  pageId: "1F2E3D4C00004000800000000000000A",
+});
+`,
+  );
+
+  const { manifest } = await compileProject({ cwd: cwd, command: "dev" });
+  const record = manifest.resources.find(
+    (resource): boolean => resource.kind === "channelRecord",
+  );
+
+  expect(record?.config).toMatchObject({
+    platform: "notion",
+    externalId: "1f2e3d4c-0000-4000-8000-00000000000a",
+  });
+});
+
 test("compileProject leaves a single chat id as one record under its own name", async (): Promise<void> => {
   const cwd = await fixtureProject("", zaloChannelSource(`chatId: "7788"`));
 
@@ -2952,6 +3035,36 @@ export const support = defineAgent({
 
   return cwd;
 }
+
+test("defineGmailChannel refuses a mailbox its connection does not read", (): void => {
+  const gmail = defineGmailConnection({
+    clientId: "client",
+    clientSecret: env("GMAIL_CLIENT_SECRET"),
+    refreshToken: env("GMAIL_REFRESH_TOKEN"),
+    mailbox: "Agent@example.com",
+    serviceAccountEmail: "push@project.iam.gserviceaccount.com",
+    subscription: "projects/p/subscriptions/gmail",
+    topicName: "projects/p/topics/gmail",
+    allowedUserIds: ["*"],
+  });
+
+  expect(
+    defineGmailChannel({
+      name: "inbox",
+      connection: gmail,
+      mailbox: "agent@example.com",
+    }).name,
+  ).toBe("inbox");
+  expect((): unknown =>
+    defineGmailChannel({
+      name: "other",
+      connection: gmail,
+      mailbox: "other@example.com",
+    }),
+  ).toThrow(
+    'Channel "other" mailbox "other@example.com" is not its connection\'s mailbox',
+  );
+});
 
 test("a 1:1 channel record is tied to a number or bot only when it names one", (): void => {
   const whatsapp = defineWhatsAppConnection({

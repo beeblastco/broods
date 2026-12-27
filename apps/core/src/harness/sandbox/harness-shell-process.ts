@@ -214,7 +214,11 @@ export class HarnessShellProcess {
   }
 
   kill(): Promise<void> {
-    this.#killPromise ??= this.#kill();
+    this.#killPromise ??= this.#kill().catch((error: unknown): never => {
+      // So a later kill is sent again.
+      this.#killPromise = undefined;
+      throw error;
+    });
 
     return this.#killPromise;
   }

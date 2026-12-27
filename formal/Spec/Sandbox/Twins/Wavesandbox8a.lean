@@ -174,14 +174,18 @@ private def reconnectStored (call externalId : Json) : Prog (Option Json) := do
     let some _ ← awaitEffect "resumeWithClock" [sandbox] | return none
   return some sandbox
 
-/-- `#reconnect`: `#reconnectStored` raced against a timer that rejects after the budget. -/
-def reconnect (call externalId : Json) : Prog Json := do
+/-- `#withinReconnectBudget`: a call raced against a timer that rejects after the budget. -/
+private def withinReconnectBudget (externalId : Json) (body : Prog (Option Json)) : Prog Json := do
   let executor : Prog (Option (String × Json)) := .input .done
   match ← executor with
   | some ("arg0", _) => pure ()
   | _ => Prog.unsupported "the promise executor did not run first"
   let timer ← Prog.effect "setTimeout" [fnRef, toJson reconnectBudgetMs]
-  let raced ← tryCatch (reconnectStored call externalId) fun error => do
+  let entered : Prog (Option (String × Json)) := .input .done
+  match ← entered with
+  | some ("arg1", _) => pure ()
+  | _ => Prog.unsupported "the raced call did not start after the timer"
+  let raced ← tryCatch body fun error => do
     if isUnsupported error then Prog.fail error
     let _ ← Prog.effect "clearTimeout" [timer]
     Prog.fail error
@@ -196,12 +200,31 @@ def reconnect (call externalId : Json) : Prog Json := do
     | _ => Prog.unsupported "an answer that never came while the timer did not fire"
     let expired := Json.mkObj [("$error", Json.mkObj
       [("name", toJson "Error"),
-       ("message", toJson (s!"workdir host did not answer a reconnect to sandbox {str externalId} " ++
-         s!"within {reconnectBudgetMs / 1000}s; it may still be resuming, try again")),
+       ("message", toJson (s!"workdir host did not answer for sandbox {str externalId} " ++
+         s!"within {reconnectBudgetMs / 1000}s; it may still be busy, try again")),
        ("fields", Json.mkObj []), ("$class", toJson "Error")])]
     let _ ← Prog.effect "reject" [expired]
     let _ ← Prog.effect "clearTimeout" [timer]
     Prog.fail expired
+
+/-- `#reconnect`. -/
+def reconnect (call externalId : Json) : Prog Json :=
+  withinReconnectBudget externalId (reconnectStored call externalId)
+
+/-- `#lookUp`. -/
+def lookUp (externalId : Json) : Prog Json :=
+  withinReconnectBudget externalId (awaitEffect "this.#client.sandboxes.get" [externalId])
+
+/-- `#deleteFromHost`: only the host's "not_found" settles a delete that failed. -/
+def deleteFromHost (sandbox : Json) : Prog Unit := do
+  let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
+  if same state (toJson "terminating") then return
+  let _ ← tryCatch
+    (withinReconnectBudget (sandboxId sandbox) (awaitEffect "sandbox.delete" []))
+    fun error => do
+      if isUnsupported error then Prog.fail error
+      if !truthy (← Prog.effect "hostAnswersGone" [error]) then Prog.fail error
+      return Json.null
 
 private def metadataOf (request : Json) : Json := field request "metadata"
 
@@ -214,29 +237,60 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
   let created ← create call opts
   let accountId := controlPlaneField call "accountId"
   let idle := controlPlaneField call "releaseAfterIdleSeconds"
-  let claim : Prog (Option (Json × Bool)) := do
-    let claimed ← Prog.effect "claimSandboxInstance"
-      [toJson "sandbox", key, sandboxId created, accountId, idle]
-    if !truthy claimed then return none
+  let mirrorCreated : Prog Unit := do
     let specs ← Prog.effect "configuredSandboxSpecs" [config call]
     Prog.spawn "queueMirrorUpsert"
       [Tools.mirrorUpsert (field (config call) "controlPlane") (toJson "sandbox") key
         (sandboxId created) (metadataOf request) (some [("specs", specs)])]
+  let claim : Prog (Option (Json × Bool)) := do
+    let claimed ← Prog.effect "claimSandboxInstance"
+      [toJson "sandbox", key, sandboxId created, accountId, idle]
+    if !truthy claimed then return none
+    mirrorCreated
     return some (created, true)
   let claimed ← tryCatch claim fun error => do
-    if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
-    let _ ← Prog.all
-      [("created.delete", []),
-       ("deleteSandboxInstance", [toJson "sandbox", key, accountId, sandboxId created])]
+    if isUnsupported error then Prog.fail error
+    let undo : Prog Unit := do
+      deleteFromHost created
+      let _ ← Prog.attempt "deleteSandboxInstance"
+        [toJson "sandbox", key, accountId, sandboxId created]
+    tryCatch undo fun failure => do
+      if isUnsupported failure then Prog.fail failure
+      let _ ← Prog.effect "toErrorMessage" [failure]
+      mirrorCreated
     Prog.fail error
   if let some reservation := claimed then return reservation
+  tryCatch (deleteFromHost created) fun error => do
+    if isUnsupported error then Prog.fail error
+    let _ ← Prog.effect "toErrorMessage" [error]
+    pure ()
   let winner ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
-  match ← Prog.attempt "created.delete" with
-  | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
-  | _ => pure ()
   if !truthy winner then
     Prog.throwError "Error" "failed to reserve workdir sandbox (lost create race)"
   return (← reconnect call winner, false)
+
+/-- `#retireGone`: only the host's own answer drops the record, a dead state or "not_found". -/
+def retireGone (call key externalId cause : Json) : Prog Unit := do
+  if !truthy (← Prog.effect "isSandboxGoneError" [cause]) then Prog.fail cause
+  let why ← Prog.effect "toErrorMessage" [cause]
+  let unconfirmed := Json.mkObj [("$error", Json.mkObj
+    [("name", toJson "Error"),
+     ("message", toJson (s!"workdir did not confirm that sandbox {str externalId} is gone ({str why}), " ++
+       "so it is kept; try again")),
+     ("fields", Json.mkObj []), ("$class", toJson "Error")])]
+  let look ← tryCatch
+    (some <$> lookUp externalId)
+    fun error => do
+      if isUnsupported error then Prog.fail error
+      if truthy (← Prog.effect "hostAnswersGone" [error]) then return none
+      Prog.fail unconfirmed
+  if let some sandbox := look then
+    let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
+    if !same state (toJson "error") && !same state (toJson "terminating") then
+      Prog.fail unconfirmed
+    deleteFromHost sandbox
+  let _ ← Prog.attempt "deleteSandboxInstance"
+    [toJson "sandbox", key, controlPlaneField call "accountId", externalId]
 
 /-- Uses a stored sandbox, and falls through to a new one when it is gone for good. -/
 private def reuseReserved (call request key externalId : Json) : Prog (Option (Json × Bool)) := do
@@ -253,7 +307,7 @@ private def reuseReserved (call request key externalId : Json) : Prog (Option (J
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
     let _ ← Prog.effect "assertNamesWorkspace" [request, key]
-    let _ ← Prog.effect "this.release" [releaseRequest key externalId]
+    retireGone call key externalId error
     return none
 
 /-- `#acquireWithState`. -/
