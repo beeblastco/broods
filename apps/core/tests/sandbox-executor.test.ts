@@ -8,6 +8,7 @@ import {
   mock,
   spyOn,
 } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2196,7 +2197,7 @@ describe("createSandboxExecutor", () => {
       posts += 1;
       if (posts === 1) {
         throw Object.assign(new TypeError("connection refused"), {
-          code: "ConnectionRefused",
+          code: "ECONNREFUSED",
         });
       }
 
@@ -4247,6 +4248,36 @@ describe("background job scripts", () => {
     expect(callbackEnv(undefined)).toEqual({});
   });
 
+  it("keeps the callback token out of the job's own env and still reports with it", async () => {
+    const { launchScript } = await import("../src/harness/sandbox/jobs.ts");
+    const dir = await mkdtemp(join(tmpdir(), "job-env-"));
+    try {
+      await writeFile(
+        join(dir, "python3"),
+        `#!/bin/sh\nprintf %s "$__CB_TOKEN" > ${dir}/part && mv ${dir}/part ${dir}/sent\n`,
+        { mode: 0o755 },
+      );
+      const launch = launchScript(dir, "job_z", dir, "env", {
+        maxConcurrentJobs: 10,
+        callback: { url: "https://fn.example/c", token: "tok-123" },
+      });
+      Bun.spawnSync(["bash", "-c", launch], {
+        env: { PATH: `${dir}:${process.env.PATH}`, __CB_TOKEN: "tok-123" },
+      });
+      const sent = join(dir, "sent");
+      for (let i = 0; i < 100 && !existsSync(sent); i += 1) {
+        await Bun.sleep(50);
+      }
+
+      expect(await Bun.file(sent).text()).toBe("tok-123");
+      const log = await Bun.file(join(dir, "job_z.log")).text();
+      expect(log).toContain("PATH=");
+      expect(log).not.toContain("tok-123");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("launches a MicroVM background job with the callback token in the exec env, not the script", async () => {
     const {
       createSandboxExecutor,
@@ -4372,6 +4403,8 @@ describe("isSandboxGoneError", () => {
     expect(isSandboxGoneError({ status: 410 })).toBe(true);
     expect(isSandboxGoneError(new Error("Sandbox not found"))).toBe(true);
     expect(isSandboxGoneError(new Error("sandbox already deleted"))).toBe(true);
+    expect(isSandboxGoneError(new Error("SandboxNotFound"))).toBe(true);
+    expect(isSandboxGoneError("sandbox not found")).toBe(true);
   });
 
   it("treats auth / transient errors as non-terminal (keep the row, try next config)", async () => {
@@ -4380,6 +4413,13 @@ describe("isSandboxGoneError", () => {
     expect(isSandboxGoneError({ statusCode: 401 })).toBe(false);
     expect(isSandboxGoneError({ statusCode: 403 })).toBe(false);
     expect(isSandboxGoneError(new Error("connection reset"))).toBe(false);
+    for (const lookup of [
+      "getaddrinfo ENOTFOUND api.e2b.app",
+      "getaddrinfo ENOTFOUND notfound.internal",
+    ]) {
+      expect(isSandboxGoneError(new TypeError(lookup))).toBe(false);
+      expect(isSandboxGoneError(lookup)).toBe(false);
+    }
     expect(isSandboxGoneError(undefined)).toBe(false);
   });
 });

@@ -393,7 +393,8 @@ export class Session {
   // The reads a session that saves no history handed over: the write of its answer stores them.
   readonly unsavedToolResults = new Set<string>();
   private hasLoggedMissingMemoryFile = false;
-  private loadedSkillPrompts: SystemModelMessage[] = [];
+  // A later pass reloads pruned history, which drops the load_skill results.
+  private readonly loadedSkillPrompts: SystemModelMessage[] = [];
   private subagentMetadataPromise: Promise<SubagentMetadata[]> | undefined;
   // Read once per run: a memory_save goes through the mount and reaches S3 minutes later.
   private memoryFilesPromise: Promise<MemoryFile[]> | undefined;
@@ -950,7 +951,13 @@ export class Session {
   ): Promise<TurnContextSnapshot> {
     const prepareStartedMs = Date.now();
     const input = splitIngressEvents(ingress);
-    const ephemeralSystem = [...input.ephemeralSystem, ...extraEphemeralSystem];
+    const ephemeralSystem = [
+      ...new Set([
+        ...input.ephemeralSystem,
+        ...extraEphemeralSystem,
+        ...this.loadedSkillPrompts,
+      ]),
+    ];
     const appended: AppendedConversationEvent[] = [];
     const turnContent = new Map<string, UserContent>();
     for (const message of input.persisted) {
@@ -1060,13 +1067,7 @@ export class Session {
     allowedSkillPaths: string[],
     skillPath: string,
     resourcePaths?: string[],
-  ): Promise<{
-    path: string;
-    loadedPaths: string[];
-    stagedPath?: string;
-    stagedFiles: string[];
-    bytes: number;
-  }> {
+  ): ReturnType<typeof loadConfiguredSkillPrompt> {
     const loaded = await loadConfiguredSkillPrompt(
       this.accountId,
       allowedSkillPaths,
@@ -1076,7 +1077,7 @@ export class Session {
         ? this.resolvedWorkspaces()[0]
         : undefined,
     );
-    this.loadedSkillPrompts.push(loaded.prompt);
+    this.loadedSkillPrompts.push({ role: "system", content: loaded.prompt });
 
     return loaded;
   }
@@ -1253,65 +1254,37 @@ export class Session {
       this.loadSkillMetadata(),
       this.loadSubagentMetadata(),
     ]);
-    const memorySystem: SystemModelMessage[] =
-      memoryFiles.length === 0
-        ? []
-        : [
-            {
-              role: "system",
-              content: formatMemorySystemPrompt(memoryFiles),
-            },
-          ];
+    const systemIf = (
+      on: boolean,
+      content: () => string,
+    ): SystemModelMessage[] =>
+      on ? [{ role: "system", content: content() }] : [];
+    const memorySystem = systemIf(memoryFiles.length > 0, () =>
+      formatMemorySystemPrompt(memoryFiles),
+    );
     const memoryToolEnabled = this.isMemoryToolEnabled();
-    const workspaceHarnessSystem: SystemModelMessage[] =
-      this.enableDefaultHarness()
-        ? [
-            {
-              role: "system",
-              content: formatWorkspaceHarnessSystemPrompt(
-                this.resolvedWorkspaces(),
-                memoryToolEnabled,
-              ),
-            },
-          ]
-        : [];
-    const memoryHarnessSystem: SystemModelMessage[] = memoryToolEnabled
-      ? [
-          {
-            role: "system",
-            content: formatMemoryHarnessSystemPrompt(
-              channelScopeKeyFromConversation(this.conversationKey),
-            ),
-          },
-        ]
-      : [];
-    const schedulerSystem: SystemModelMessage[] =
-      this.agentConfig.scheduler?.enabled === true
-        ? [
-            {
-              role: "system",
-              content: formatSchedulerSystemPrompt(),
-            },
-          ]
-        : [];
-    const skillsSystem: SystemModelMessage[] =
-      skillMetadata.length > 0
-        ? [
-            {
-              role: "system",
-              content: formatSkillsSystemPrompt(skillMetadata),
-            },
-          ]
-        : [];
-    const subagentSystem: SystemModelMessage[] =
-      this.agentConfig.subagent?.enabled === true
-        ? [
-            {
-              role: "system",
-              content: formatSubagentSystemPrompt(subagentMetadata),
-            },
-          ]
-        : [];
+    const workspaceHarnessSystem = systemIf(this.enableDefaultHarness(), () =>
+      formatWorkspaceHarnessSystemPrompt(
+        this.resolvedWorkspaces(),
+        memoryToolEnabled,
+      ),
+    );
+    const memoryHarnessSystem = systemIf(memoryToolEnabled, () =>
+      formatMemoryHarnessSystemPrompt(
+        channelScopeKeyFromConversation(this.conversationKey),
+      ),
+    );
+    const schedulerSystem = systemIf(
+      this.agentConfig.scheduler?.enabled === true,
+      () => formatSchedulerSystemPrompt(),
+    );
+    const skillsSystem = systemIf(skillMetadata.length > 0, () =>
+      formatSkillsSystemPrompt(skillMetadata),
+    );
+    const subagentSystem = systemIf(
+      this.agentConfig.subagent?.enabled === true,
+      () => formatSubagentSystemPrompt(subagentMetadata),
+    );
 
     const stored = [
       ...agentSystemMessages(this.agentConfig.agent?.system),
@@ -1321,7 +1294,6 @@ export class Session {
       ...schedulerSystem,
       ...skillsSystem,
       ...subagentSystem,
-      ...this.loadedSkillPrompts,
       ...promptMessages,
     ];
 

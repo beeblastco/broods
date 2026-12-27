@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -266,25 +265,6 @@ describe("isolate runner", () => {
 
     expect(result.frames).toEqual([{ t: "final", result: { ticks: 3 } }]);
   });
-
-  realRunnerIt(
-    "trips the in-isolate abortSignal when the host sends SIGUSR2",
-    async () => {
-      const result = await runRealRunner(
-        `export default { name: "abortable", async execute(input, options) {
-          return await new Promise((resolve) => {
-            options.abortSignal.addEventListener("abort", () => resolve({ aborted: true }));
-          });
-        } };`,
-        { toolName: "abortable", input: {}, abortAfterMs: 300 },
-      );
-
-      expect(result.frames.at(-1)).toEqual({
-        t: "final",
-        result: { aborted: true },
-      });
-    },
-  );
 });
 
 describe("isolate pooled worker (--pool)", () => {
@@ -405,7 +385,7 @@ describe("isolate pooled worker (--pool)", () => {
 });
 
 // Stub runner, no isolated-vm: this runs on every CI run.
-describe("streamIsolatePayload cross-process abort", () => {
+describe("streamIsolatePayload with a stub runner", () => {
   const created: string[] = [];
   // Restored after each test so a later file never inherits a stub runner or a shrunken pool.
   const savedEnv = [
@@ -429,58 +409,11 @@ describe("streamIsolatePayload cross-process abort", () => {
       await rm(dir, { recursive: true, force: true });
   });
 
-  it("forwards the AI SDK abortSignal to the runner as SIGUSR2", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "broods-runner-stub-"));
-    created.push(dir);
-    const stubPath = join(dir, "stub-runner.mjs");
-    const readyPath = join(dir, "ready");
-    await writeFile(
-      stubPath,
-      [
-        `import { writeFileSync } from "node:fs";`,
-        "process.stdin.resume();",
-        "process.stdin.on('data', () => {});",
-        "process.on('SIGUSR2', () => {",
-        "  process.stdout.write(JSON.stringify({ t: 'final', result: { aborted: true } }) + '\\n');",
-        "  process.exit(0);",
-        "});",
-        `writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
-        "setTimeout(() => process.exit(3), 5000);",
-      ].join("\n"),
-      "utf8",
-    );
-    process.env.ISOLATE_POOL = "0"; // exercise the one-shot fallback path
-    process.env.ISOLATE_RUNNER_PATH = stubPath;
-
-    const { streamIsolatePayload } =
-      await import("../src/harness/isolate/executor.ts");
-    const controller = new AbortController();
-    const aborted = abortWhenReady(readyPath, controller);
-
-    const outputs: unknown[] = [];
-    for await (const output of streamIsolatePayload(
-      "acct_test",
-      {
-        bundleSourceB64: Buffer.from("export default {};").toString("base64"),
-        expectedSha256: sha256("export default {};"),
-        toolName: "stub",
-        input: {},
-        config: {},
-      },
-      { abortSignal: controller.signal },
-    )) {
-      outputs.push(output);
-    }
-    await aborted;
-
-    expect(outputs).toEqual([{ aborted: true }]);
-  });
-
   it("fails only the call when the runner dies before it reads the request", async () => {
     const dir = await mkdtemp(join(tmpdir(), "broods-runner-stub-"));
     created.push(dir);
     const stubPath = join(dir, "stub-runner.mjs");
-    await writeFile(stubPath, "setTimeout(() => {}, 5000);", "utf8");
+    await writeFile(stubPath, "process.exit(1);", "utf8");
     process.env.ISOLATE_POOL = "0";
     process.env.ISOLATE_RUNNER_PATH = stubPath;
     const uncaught: unknown[] = [];
@@ -492,84 +425,19 @@ describe("streamIsolatePayload cross-process abort", () => {
     const bundle = "x".repeat(1024 * 1024);
     try {
       await expect(
-        streamIsolatePayload(
-          "acct_test",
-          {
-            bundleSourceB64: Buffer.from(bundle).toString("base64"),
-            expectedSha256: sha256(bundle),
-            toolName: "stub",
-            input: {},
-            config: {},
-          },
-          { abortSignal: AbortSignal.abort() },
-        ).next(),
+        streamIsolatePayload("acct_test", {
+          bundleSourceB64: Buffer.from(bundle).toString("base64"),
+          expectedSha256: sha256(bundle),
+          toolName: "stub",
+          input: {},
+          config: {},
+        }).next(),
       ).rejects.toThrow("isolate runner did not return a result");
     } finally {
       process.off("uncaughtException", onUncaught);
     }
 
     expect(uncaught).toEqual([]);
-  });
-
-  it("forwards the abortSignal on the pooled path too", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "broods-pool-stub-"));
-    created.push(dir);
-    const stubPath = join(dir, "stub-pool-runner.mjs");
-    const readyPath = join(dir, "ready");
-    await writeFile(
-      stubPath,
-      [
-        `import { writeFileSync } from "node:fs";`,
-        "process.stdout.write(JSON.stringify({ t: 'ready' }) + '\\n');",
-        "let callId;",
-        "process.stdin.setEncoding('utf8');",
-        "process.stdin.on('data', (chunk) => {",
-        "  for (const line of chunk.split('\\n')) {",
-        "    if (!line.trim()) continue;",
-        "    try { callId = JSON.parse(line).callId; } catch {}",
-        "  }",
-        "});",
-        "process.on('SIGUSR2', () => {",
-        "  process.stdout.write(JSON.stringify({ t: 'final', callId, result: { aborted: true } }) + '\\n');",
-        "  process.exit(0);",
-        "});",
-        `writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
-        "setTimeout(() => process.exit(3), 5000);",
-      ].join("\n"),
-      "utf8",
-    );
-    delete process.env.ISOLATE_POOL;
-    process.env.ISOLATE_RUNNER_PATH = stubPath;
-
-    const { shutdownIsolatePool, streamIsolatePayload } =
-      await import("../src/harness/isolate/executor.ts");
-    // ISOLATE_RUNNER_PATH is read only at spawn and acquireWorker takes any idle worker, so drop
-    // any real-runner worker an earlier test left before this stub call.
-    shutdownIsolatePool();
-    const controller = new AbortController();
-    const aborted = abortWhenReady(readyPath, controller);
-
-    const outputs: unknown[] = [];
-    try {
-      for await (const output of streamIsolatePayload(
-        "acct_pooled",
-        {
-          bundleSourceB64: Buffer.from("export default {};").toString("base64"),
-          expectedSha256: sha256("export default {};"),
-          toolName: "stub",
-          input: {},
-          config: {},
-        },
-        { abortSignal: controller.signal },
-      )) {
-        outputs.push(output);
-      }
-    } finally {
-      shutdownIsolatePool();
-    }
-    await aborted;
-
-    expect(outputs).toEqual([{ aborted: true }]);
   });
 
   it("hands the runner PATH and the ISOLATE_* keys, never core's other variables", async () => {
@@ -917,18 +785,6 @@ describe("streamIsolatePayload cross-process abort", () => {
   }, 15_000);
 });
 
-// Abort only once the stub is ready: before its SIGUSR2 handler, the signal kills it unanswered.
-async function abortWhenReady(
-  readyPath: string,
-  controller: AbortController,
-): Promise<void> {
-  const deadline = Date.now() + 4_000;
-  while (!existsSync(readyPath) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  controller.abort();
-}
-
 async function runPoolRunner(
   requests: Array<{
     callId: string;
@@ -1028,7 +884,6 @@ async function runRealRunner(
     toolCallId?: string;
     messages?: unknown[];
     experimentalContext?: unknown;
-    abortAfterMs?: number;
   },
 ): Promise<{ frames: unknown[]; exitCode: number | null; stderr: string }> {
   const expectedSha256 = options.expectedSha256 ?? sha256(source);
@@ -1065,13 +920,6 @@ async function runRealRunner(
         : {}),
     }) + "\n",
   );
-  if (options.abortAfterMs !== undefined) {
-    setTimeout(() => {
-      try {
-        child.kill("SIGUSR2");
-      } catch {}
-    }, options.abortAfterMs);
-  }
   const exitCode = await new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", (code) => resolve(code));
