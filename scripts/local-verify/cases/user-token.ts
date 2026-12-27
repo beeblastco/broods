@@ -66,6 +66,7 @@ export async function userToken(context: VerifyContext): Promise<void> {
 
   const run = async (
     headers: Record<string, string>,
+    eventId: string = crypto.randomUUID(),
   ): Promise<{ status: number; code?: string; conversationKey?: string }> =>
     await context.measure("runtime key run", async () => {
       const response = await fetch(`${context.edgeUrl}${agentPath}`, {
@@ -78,7 +79,7 @@ export async function userToken(context: VerifyContext): Promise<void> {
         body: JSON.stringify({
           agentId: agentId,
           background: true,
-          eventId: crypto.randomUUID(),
+          eventId: eventId,
           conversationKey: turn.conversationKey,
           events: [
             { role: "user", content: [{ type: "text", text: turn.input }] },
@@ -180,6 +181,35 @@ export async function userToken(context: VerifyContext): Promise<void> {
     signed.status === 202 &&
       signed.conversationKey === `bsu:alice:${turn.conversationKey}`,
     JSON.stringify(signed),
+  );
+
+  const limitedRun = async (
+    eventId: string,
+  ): Promise<{ status: number; code?: string }> =>
+    await run(
+      {
+        [USER_TOKEN_HEADER]: await signUserToken({
+          userId: "bob",
+          monthlyRunLimit: 1,
+          secret: rotated.secret,
+        }),
+      },
+      eventId,
+    );
+  const atOnce = await Promise.all(["first", "second"].map(limitedRun));
+  const admitted = atOnce[0]?.status === 202 ? "first" : "second";
+  assertStep(
+    "two messages at once take a user's last place of the month once",
+    atOnce.filter(({ status }) => status === 202).length === 1 &&
+      atOnce.filter(({ code }) => code === "user_run_limit").length === 1,
+    JSON.stringify(atOnce),
+  );
+  const retried = await limitedRun(admitted);
+  const later = await limitedRun("third");
+  assertStep(
+    "a retry of the admitted message is no new run, and a new token does not reset the count",
+    retried.status === 202 && later.code === "user_run_limit",
+    JSON.stringify({ retried: retried, later: later }),
   );
 
   // The gateway checks the token only at upgrade, so it must close the socket once it expires.

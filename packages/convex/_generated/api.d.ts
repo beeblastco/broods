@@ -8534,6 +8534,7 @@ export declare const internal: {
         startedByUnknown?: boolean;
         statusTtlMs: number;
         toolResultId?: string;
+        userRunLimit?: { limit: number; userId: string };
       },
       {
         eventId?: string;
@@ -8545,7 +8546,8 @@ export declare const internal: {
           | "rejected"
           | "capacity"
           | "conflict"
-          | "not_running";
+          | "not_running"
+          | "user_limit";
         ownerGeneration?: number;
         recovered?: {
           appliedMode: "reject" | "followup" | "collect" | "steer";

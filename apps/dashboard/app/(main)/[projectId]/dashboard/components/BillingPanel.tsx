@@ -83,6 +83,14 @@ const LIMIT_ROWS: LimitRow[] = [
     limit: (plan) => PLAN_LIMITS[plan].runsPerMinute,
   },
   {
+    key: "maxChatMessages",
+    label: "Dashboard chat messages",
+    help: "Per person, each calendar month.",
+    limit: (plan) => PLAN_LIMITS[plan].maxChatMessages,
+    format: (limit) =>
+      Number.isFinite(limit) ? limit.toLocaleString() : "No limit",
+  },
+  {
     key: "maxOwnedOrgs",
     label: "Organizations you own",
     limit: (plan) => PLAN_LIMITS[plan].maxOwnedOrgs,

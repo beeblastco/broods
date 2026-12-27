@@ -133,6 +133,11 @@ def isConversationKey : Json → Bool
   | .str key => trim key == key && key != "" && utf16Length key ≤ 256
   | _ => false
 
+/-- `monthlyRunLimit`: `Number.isSafeInteger` and at least 1. -/
+def isRunLimit : Json → Bool
+  | .num limit => isSafeInteger limit.toFloat && 1.0 ≤ limit.toFloat
+  | _ => false
+
 /-- `parseUserToken`. Limits: `USER_TOKEN_MAX_TTL_MS` plus `CLOCK_SKEW_MS`. -/
 def parseUserToken (decoded : Json) (now : JsonNumber) : Json :=
   let userId := strProp decoded "userId"
@@ -144,14 +149,16 @@ def parseUserToken (decoded : Json) (now : JsonNumber) : Json :=
     | none => true
     | some (.str text) => isCredential text
     | some _ => false
+  let runLimit := prop decoded "monthlyRunLimit"
   match userId, expires with
   | some user, some expiresAt =>
     if !isUserId user || numLe expiresAt now ||
-        !numLe expiresAt (numAdd now (natNum (60 * 60 * 1000 + 60 * 1000))) || !credentialOk then
+        !numLe expiresAt (numAdd now (natNum (60 * 60 * 1000 + 60 * 1000))) || !credentialOk ||
+        !runLimit.all isRunLimit then
       nullResult
     else
       let checked := [("userId", Json.str user), ("expiresAt", Json.num expiresAt)] ++
-        optField "credential" credential
+        optField "credential" credential ++ optField "monthlyRunLimit" runLimit
       match prop decoded "conversations" with
       | none => Json.mkObj checked
       | some (.arr keys) =>

@@ -42,6 +42,19 @@ describe("user tokens", () => {
     }
   });
 
+  test("carries a monthly run limit and refuses one that is not a whole number above zero", async () => {
+    const limited = { ...ALICE, monthlyRunLimit: 1_000 };
+    const token = await sealUserToken(limited, SECRET, NOW);
+
+    expect(await openUserToken(token, SECRET, NOW)).toEqual(limited);
+    for (const limit of [0, -1, 1.5, Infinity, NaN]) {
+      await expect(
+        sealUserToken({ ...ALICE, monthlyRunLimit: limit }, SECRET, NOW),
+        String(limit),
+      ).rejects.toThrow("monthlyRunLimit must be a whole number above 0");
+    }
+  });
+
   test("opens no credential it cannot decrypt, and ignores one in clear", async () => {
     const signed = (payload: object): Promise<string> =>
       sealSignedTicket(

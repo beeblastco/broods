@@ -22,3 +22,4 @@ apps/core/src/shared/convex/storage.ts	adapter	contract			Storage service contra
 apps/core/src/shared/convex/usage.ts	adapter	contract			Trusted Convex usage recording contract; failures logged without propagation; no delivery guarantee.
 apps/core/src/shared/nats.ts	protocol	open			Reclassified: consumer selection, subject encoding, stream configuration and replay are protocol/decision logic; unmodelled.
 apps/core/src/shared/storage.ts	glue	excluded			Storage interfaces and cached dependency wiring; external store guarantees are not proved here.
+packages/convex/model/monthForecast.ts	decision	open			Unmodelled: only monthPace is in scope, for the reset time of a user token's monthly run limit.

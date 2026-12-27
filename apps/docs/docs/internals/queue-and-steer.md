@@ -45,10 +45,13 @@ flowchart TD
   Recover --> Late{"activeOwnerOnly and<br/>no matching live owner?"}
   Late -->|"yes"| NR["not_running, no row"]
   Late -->|"no"| Busy{"live owner?"}
-  Busy -->|"no"| Own["owner<br/>row processing, generation + 1"]
+  Busy -->|"no"| Limit{"user token's monthly<br/>limit reached?"}
+  Limit -->|"yes"| Lim["user_limit, no row<br/>429 user_run_limit"]
+  Limit -->|"no, conversation idle"| Own["owner<br/>row processing, generation + 1"]
   Busy -->|"yes, mode reject"| Rej["rejected, no row<br/>409 conversation_busy"]
   Busy -->|"yes, over count or bytes"| Cap["capacity, no row<br/>429 ingress_capacity"]
-  Busy -->|"yes"| Q["queued<br/>row queued, next sequence"]
+  Busy -->|"yes, room left"| Limit
+  Limit -->|"no, conversation busy"| Q["queued<br/>row queued, next sequence"]
 ```
 
 - The idempotency identity is `(accountId, agentId, scopedConversationKey, idempotencyKey)`, with `idempotencyKey` defaulting to `eventId`. The binding lasts as long as the status row, seven days, so an expired envelope cannot run twice.

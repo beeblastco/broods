@@ -131,6 +131,56 @@ describe("agentDock.session", () => {
     expect(opened?.credential).toBeUndefined();
   });
 
+  test("on Hobby the token carries the monthly message limit, on Pro and self-host none", async () => {
+    stubDockAgent();
+    const t = dockTest();
+    const accountId = await seedOrg(t, "member");
+    const limit = async (
+      projectId?: Id<"projects">,
+    ): Promise<number | undefined> => {
+      const session = await t.mutation(
+        api.agentDock.session,
+        projectId ? { projectId: projectId } : {},
+      );
+      const opened = await openUserToken(
+        session?.userToken ?? "",
+        SIGNING_SECRET,
+      );
+
+      return opened?.monthlyRunLimit;
+    };
+    // Someone else's Pro project: naming it must not lift the limit.
+    const foreignProjectId = await t.run(async (ctx) => {
+      const orgId = await ctx.db.insert("orgs", {
+        name: "foreign",
+        slug: "foreign",
+        ownerAuthId: "user_other",
+        plan: "pro",
+        createdAt: Date.now(),
+      });
+
+      return await ctx.db.insert("projects", {
+        authId: "user_other",
+        orgId: orgId,
+        name: "foreign",
+        slug: "foreign",
+        updatedAt: Date.now(),
+      });
+    });
+
+    expect(await limit()).toBeUndefined();
+    vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+    expect(await limit()).toBe(1_000);
+    expect(await limit(foreignProjectId)).toBe(1_000);
+    await t.run(async (ctx) => {
+      const account = await ctx.db.get(accountId);
+      const orgId = ctx.db.normalizeId("orgs", account?.orgId ?? "");
+      if (orgId) await ctx.db.patch(orgId, { plan: "pro" });
+    });
+    expect(await limit()).toBeUndefined();
+    expect(await limit(foreignProjectId)).toBe(1_000);
+  });
+
   test("a member's token carries no credential", async () => {
     stubDockAgent();
     const t = dockTest();

@@ -254,7 +254,8 @@ private def refusalReply (outcome : Json) : Option String :=
 
 /-- `NO_RUN_OUTCOMES` in `handler.ts`. -/
 private def noRunOutcome (outcome : Json) : Bool :=
-  [Json.str "duplicate", .str "rejected", .str "capacity", .str "conflict"].contains outcome
+  [Json.str "duplicate", .str "rejected", .str "capacity", .str "conflict",
+    .str "user_limit"].contains outcome
 
 /-- The `reply` arm of `admitChannelMessage`: a command answered without a turn. -/
 private def channelCommandReply (event token : Json) : Prog Json := do

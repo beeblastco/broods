@@ -40,6 +40,7 @@ import {
   asyncToolResultDedupeKey,
   subagentResultDedupeKey,
 } from "./model/subagentResults";
+import { countUserRun } from "./model/userRuns";
 
 const CLEAR_BATCH_SIZE = 100;
 // Harness checkpoints hold session ids, never chat history: a bigger one is an adapter bug.
@@ -89,6 +90,7 @@ const admissionResultValidator = v.object({
     v.literal("capacity"),
     v.literal("conflict"),
     v.literal("not_running"),
+    v.literal("user_limit"),
   ),
   eventId: v.optional(v.string()),
   // On a duplicate, the first admission's run id, so an idempotent POST keeps one run id.
@@ -179,6 +181,10 @@ export const accept = internalMutation({
     // Result rows a late-result resume delivers: admitted only until stored, stored once run.
     resultEventId: v.optional(v.string()),
     toolResultId: v.optional(v.string()),
+    // Runs this user may start in a UTC month, from their signed token.
+    userRunLimit: v.optional(
+      v.object({ userId: v.string(), limit: v.number() }),
+    ),
   },
   returns: admissionResultValidator,
   handler: async (
@@ -202,6 +208,9 @@ export const accept = internalMutation({
     if (!existingCoordinator && !args.activeOwnerOnly) {
       const sequence = 1;
       const ownerGeneration = 1;
+      if (!(await withinUserRunLimit(ctx, args, sequence, now))) {
+        return { outcome: "user_limit" as const };
+      }
       const appliedMode =
         args.requestedMode === "steer" ? "followup" : args.requestedMode;
       const baseEnvelope = buildAdmissionEnvelope(
@@ -306,6 +315,12 @@ export const accept = internalMutation({
     }
 
     const sequence = coordinator.nextSequence;
+    if (!(await withinUserRunLimit(ctx, args, sequence, now))) {
+      return {
+        outcome: "user_limit" as const,
+        ...(recovered ? { recovered: recovered } : {}),
+      };
+    }
     const baseEnvelope = buildAdmissionEnvelope(args, identity, sequence, now);
     if (busy) {
       await ctx.db.insert("runtimeIngressEnvelopes", {
@@ -2181,4 +2196,33 @@ async function settleAppliedEnvelopes(
   }
 
   return { count: ids.size, ownerFinished: ownerFinished };
+}
+
+// Answering the approval the newest run stopped on is free. Any other answer counts as a message.
+async function withinUserRunLimit(
+  ctx: MutationCtx,
+  args: {
+    accountId: Id<"accounts">;
+    conversationKey: string;
+    events: { role?: string }[];
+    userRunLimit?: { userId: string; limit: number };
+  },
+  sequence: number,
+  now: number,
+): Promise<boolean> {
+  if (!args.userRunLimit) return true;
+  if (!args.events.some((event) => event.role === "user")) {
+    const newest = await ctx.db
+      .query("runtimeIngressEnvelopes")
+      .withIndex("by_conversationKey_and_status_and_sequence", (q) =>
+        q
+          .eq("conversationKey", args.conversationKey)
+          .eq("status", "completed")
+          .eq("sequence", sequence - 1),
+      )
+      .unique();
+    if (pausedPromptIds(newest?.result)) return true;
+  }
+
+  return await countUserRun(ctx, args.accountId, args.userRunLimit, now);
 }

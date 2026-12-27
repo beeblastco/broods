@@ -116,7 +116,8 @@ private def admissionGate (event : Json) : Prog (Except Json Json) := do
 
 /-- `NO_RUN_OUTCOMES` in `handler.ts`: an admission that starts no run gives its count back. -/
 private def refundIfNoRun (event plan admission : Json) : Prog Unit := do
-  if [Json.str "duplicate", .str "rejected", .str "capacity", .str "conflict"].contains
+  if [Json.str "duplicate", .str "rejected", .str "capacity", .str "conflict",
+    .str "user_limit"].contains
       (field admission "outcome") then
     let _ ← Prog.effect "refundRun" [plan, field event "accountId"]
 

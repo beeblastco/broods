@@ -1,4 +1,6 @@
 import { apiErrorBody, type ApiErrorInit } from "@broods/convex/model/apiError";
+import { rateLimitHeaders } from "@broods/convex/model/httpJson";
+import { monthPace } from "@broods/convex/model/monthForecast";
 import { getHarnessPublicUrl } from "../shared/env.ts";
 import { errorResponse, jsonResponse } from "../shared/http.ts";
 import { publicEventIdForScope } from "../shared/runtime-keys.ts";
@@ -204,6 +206,17 @@ export function directAdmissionResponse(
       409,
       "Idempotency key is already bound to a different ingress payload",
       { code: "idempotency_conflict" },
+    );
+  }
+  if (admission.outcome === "user_limit") {
+    const limit = event.userRunLimit?.limit ?? 0;
+    const now = Date.now();
+
+    return errorResponse(
+      429,
+      `You have reached your limit of ${limit.toLocaleString("en-US")} messages this month. It resets on the first of next month (UTC).`,
+      { code: "user_run_limit" },
+      rateLimitHeaders(limit, (monthPace(now).endMs - now) / 1000),
     );
   }
   const publicEventId = publicEventIdForScope(

@@ -8,6 +8,7 @@ import {
   internalQuery,
   mutation,
   type ActionCtx,
+  type MutationCtx,
 } from "./_generated/server";
 import { stageTicketSecret } from "./agent/deployments";
 import { authKit } from "./auth";
@@ -25,7 +26,13 @@ import {
   readStageSourceAt,
   requireGitHubApp,
 } from "./model/github";
+import {
+  getActiveOrgForUser,
+  getOrgMembership,
+  userByAuthId,
+} from "./model/ownership/org";
 import { getOwnedStage, getStageForWrite } from "./model/ownership/stage";
+import { isManagedService, PLAN_LIMITS } from "./model/planLimits";
 import { serviceEnv, serviceHeaders } from "./model/serviceBridge";
 import {
   STAGE_SOURCE_LIMITS,
@@ -137,6 +144,11 @@ export const session = mutation({
             },
             expiresAt,
           );
+    const monthlyRunLimit = await chatMessageLimit(
+      ctx,
+      authUser.id,
+      project?.orgId,
+    );
     const userToken = await sealUserToken(
       {
         userId: authUser.id,
@@ -144,6 +156,9 @@ export const session = mutation({
         // conversation that has read logs.
         ...(conversation ? { conversations: [conversation] } : {}),
         ...(credential !== undefined ? { credential: credential } : {}),
+        ...(Number.isFinite(monthlyRunLimit)
+          ? { monthlyRunLimit: monthlyRunLimit }
+          : {}),
         expiresAt: expiresAt,
       },
       agent.userTokenSecret,
@@ -587,6 +602,24 @@ function dockAgent(): {
     url: url.replace(/\/+$/, ""),
     userTokenSecret: userTokenSecret,
   };
+}
+
+// Only a member's own org can lift the limit, since the browser names the project.
+async function chatMessageLimit(
+  ctx: MutationCtx,
+  authId: string,
+  orgId?: Id<"orgs">,
+): Promise<number> {
+  if (!isManagedService()) return Infinity;
+  const user = await userByAuthId(ctx, authId);
+  const org =
+    user &&
+    (orgId
+      ? await ctx.db.get(orgId)
+      : await getActiveOrgForUser(ctx, user._id));
+  const member = org && (await getOrgMembership(ctx, org._id, user._id));
+
+  return PLAN_LIMITS[member ? org.plan : "free"].maxChatMessages;
 }
 
 // What a commit must carry to turn `base` into `next`; null content deletes.

@@ -1,9 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   dockPrompt,
   proposalPlan,
   sourcePlan,
   stageProgress,
+  streamDockAnswer,
 } from "../app/lib/agentDock";
 import {
   actionTier,
@@ -43,6 +44,42 @@ const CONTEXT: CopilotContext = {
 };
 
 describe("agent dock", () => {
+  test("the monthly limit reads as core says it, plus what Pro changes; another error stays as it is", async (): Promise<void> => {
+    const refusal = async (code: string): Promise<unknown> => {
+      const fetched = spyOn(globalThis, "fetch").mockResolvedValue(
+        Response.json(
+          { error: { code: code, message: "You have reached your limit." } },
+          { status: 429 },
+        ),
+      );
+      try {
+        return await streamDockAnswer(
+          {
+            agentId: "agent_1",
+            expiresAt: 0,
+            runtimeKey: "bsk_key",
+            url: "https://core.test",
+            userToken: "buat_token",
+          },
+          "chat",
+          new AbortController().signal,
+          "hi",
+        )
+          .next()
+          .catch((error: unknown) => String(error));
+      } finally {
+        fetched.mockRestore();
+      }
+    };
+
+    expect(await refusal("user_run_limit")).toBe(
+      "Error: You have reached your limit. Pro has no limit.",
+    );
+    expect(await refusal("plan_limit_exceeded")).toBe(
+      "Error: You have reached your limit.",
+    );
+  });
+
   test("the prompt names what is on screen, how it connects and where it deploys from", () => {
     const prompt = dockPrompt("what runs at night?", CONTEXT, {
       codeNodes: ["broods"],

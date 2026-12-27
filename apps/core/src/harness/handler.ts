@@ -237,6 +237,7 @@ const NO_RUN_OUTCOMES: ReadonlySet<IngressAdmission["outcome"]> = new Set([
   "rejected",
   "capacity",
   "conflict",
+  "user_limit",
 ]);
 const CHANNEL_APPROVAL_DENIAL_REASON =
   "Tool approval is only supported through the direct API.";
@@ -2483,7 +2484,10 @@ function directSession(event: DirectInboundEvent): Session {
 // reply target's sender: that says where to answer, not who asked.
 function senderFields(
   event: DirectInboundEvent,
-): Pick<IngressCandidate, "principalChain" | "startedByUnknown"> {
+): Pick<
+  IngressCandidate,
+  "principalChain" | "startedByUnknown" | "userRunLimit"
+> {
   const chain = directPrincipalChain({
     principalChain: event.principalChain,
     cronRun: event.cronRun,
@@ -2492,6 +2496,7 @@ function senderFields(
   return {
     ...(chain ? { principalChain: chain } : {}),
     ...(event.startedByUnknown ? { startedByUnknown: true } : {}),
+    ...(event.userRunLimit ? { userRunLimit: event.userRunLimit } : {}),
   };
 }
 

@@ -199,6 +199,13 @@ export interface IngressCandidate {
   // Late subagent and async tool results: admitted only while the parent has not stored them.
   resultEventId?: string;
   toolResultId?: string;
+  // Counted and refused by the admission itself, so it costs no call of its own.
+  userRunLimit?: UserRunLimit;
+}
+
+export interface UserRunLimit {
+  userId: string;
+  limit: number;
 }
 
 export interface AppliedIngress {
@@ -225,7 +232,8 @@ export type IngressAdmission = {
     | "rejected"
     | "capacity"
     | "conflict"
-    | "not_running";
+    | "not_running"
+    | "user_limit";
   eventId?: string;
   // On a duplicate, the first admission's, so a retried POST keeps one run id.
   runId?: string;

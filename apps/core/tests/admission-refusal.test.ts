@@ -47,6 +47,31 @@ describe("admission refusals", () => {
   });
 });
 
+describe("a user past their monthly run limit", () => {
+  it("gets the limit and its reset as a JSON envelope, streamed run or not", async (): Promise<void> => {
+    const event = {
+      userRunLimit: { userId: "alice", limit: 1_000 },
+    } as DirectInboundEvent;
+    for (const jsonOnly of [true, false]) {
+      const response = directAdmissionResponse(
+        event,
+        { outcome: "user_limit" },
+        jsonOnly,
+      );
+
+      expect(response.status).toBe(429);
+      expect(Number(response.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(await response.json()).toMatchObject({
+        error: {
+          code: "user_run_limit",
+          message:
+            "You have reached your limit of 1,000 messages this month. It resets on the first of next month (UTC).",
+        },
+      });
+    }
+  });
+});
+
 describe("a streamed model failure", () => {
   it("reaches the client as its message, without the request body or response headers", async (): Promise<void> => {
     const callError = new APICallError({

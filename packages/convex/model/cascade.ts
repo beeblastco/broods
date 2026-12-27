@@ -9,6 +9,7 @@ import { takeHarnessEntryBatch } from "./harnessSessionEntries";
 import { dropInvitations } from "./orgBilling";
 import { isManagedService } from "./planLimits";
 import { lockImage } from "./snapshotLocks";
+import { deleteUserRuns } from "./userRuns";
 
 const ACCOUNT_DELETE_BATCH_SIZE = 100;
 const accountScopedReads: ReadonlyArray<
@@ -484,6 +485,13 @@ export async function purgeUser(
     )
     .collect();
   for (const mark of observedConversations) await ctx.db.delete(mark._id);
+
+  const dockAgentId = ctx.db.normalizeId(
+    "agents",
+    process.env.BROODS_AGENT_ID ?? "",
+  );
+  const dockAgent = dockAgentId && (await ctx.db.get(dockAgentId));
+  if (dockAgent) await deleteUserRuns(ctx, dockAgent.accountId, user.authId);
 
   // Shared orgs keep their audit records; strip this user's identity from them.
   const dashboardReveals = await ctx.db

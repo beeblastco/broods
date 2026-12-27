@@ -20,6 +20,7 @@ private def items (value : Json) : List Json := value.getArr?.toOption.getD #[] 
 private def undef (value : Json) : Bool := value == Twin.undefinedJson
 private def truthy (value : Json) : Bool := !undef value && Access.Js.truthy value
 private def nat (value : Json) : Nat := value.getNat?.toOption.getD 0
+private def number (value : Json) : Float := (value.getNum?.toOption.map (·.toFloat)).getD 0.0
 private def promiseTag : Json := Json.mkObj [("$opaque", "Promise"), ("$fields", Json.mkObj [])]
 
 /-- `Object.entries`, in insertion order when the recording carries it. -/
@@ -622,6 +623,17 @@ def directAdmissionResponse (call : Json) : Prog Json := do
   let admission := Twin.callArg call 1
   if let some (status, message, code) := refusal (field admission "outcome") then
     return ← refuse status message code
+  if field admission "outcome" == "user_limit" then
+    let limit := orElse (field (field event "userRunLimit") "limit") (toJson (0 : Nat))
+    let now ← Prog.effect "Date.now"
+    let shown ← Prog.effect "limit.toLocaleString" ["en-US"]
+    let pace ← Prog.effect "monthPace" [now]
+    let headers ← Prog.effect "rateLimitHeaders"
+      [limit, Access.Js.floatJson ((number (field pace "endMs") - number now) / 1000.0)]
+    return ← Prog.effect "errorResponse"
+      [toJson (429 : Nat),
+       toJson s!"You have reached your limit of {text shown} messages this month. It resets on the first of next month (UTC).",
+       codeJson "user_run_limit", headers]
   let publicEventId ← Prog.effect "publicEventIdForScope"
     [field admission "eventId", field event "accountId", field event "agentId",
      field event "publicEventId"]

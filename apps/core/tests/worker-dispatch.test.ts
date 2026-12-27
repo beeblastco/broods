@@ -25,6 +25,7 @@ import type { PendingQuestionInput } from "../src/harness/questions.ts";
 import * as sessions from "../src/harness/session.ts";
 import { Session } from "../src/harness/session.ts";
 import { createTools } from "../src/harness/tools/index.ts";
+import * as auth from "../src/shared/auth.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import type { RequestContext } from "../src/shared/http.ts";
 import type { PrincipalLink } from "../src/shared/domain/principal.ts";
@@ -1354,6 +1355,83 @@ describe("streamed runs", (): void => {
     expect(unknown?.startedByUnknown).toBe(true);
     expect(swept?.principalChain).toBeUndefined();
     expect(swept?.startedByUnknown).toBe(true);
+  });
+
+  it("sends a user token's run limit with a message and a continue, and gives a refused run's minute back", async (): Promise<void> => {
+    stubBudget(0, 1);
+    const at = "2026-10-01T00:00:00.000Z";
+    const agent = {
+      accountId: "acct_1",
+      agentId: "agent_1",
+      name: "agent",
+      config: { publicAccess: true },
+      createdAt: at,
+      updatedAt: at,
+    };
+    spyOn(auth, "resolveDirectAuthAndAgent").mockImplementation(async () => ({
+      auth: {
+        kind: "deployment",
+        account: {
+          accountId: "acct_1",
+          username: "ada",
+          secretHash: "hash",
+          status: "active",
+          createdAt: at,
+          updatedAt: at,
+        },
+        endpointId: "ep_1",
+        projectSlug: "demo",
+        stageSlug: "development",
+        user: {
+          userId: "alice",
+          monthlyRunLimit: 5,
+          expiresAt: Date.now() + 60_000,
+        },
+      },
+      preloadedAgent: agent,
+      preloadedDeployment: {
+        accountId: "acct_1",
+        endpointId: "ep_1",
+        projectSlug: "demo",
+        stageSlug: "development",
+        projectId: "project_1",
+        stageId: "stage_1",
+      },
+    }));
+    process.env.PUBLIC_BASE_URL = "https://api.example.test";
+    const admit = spyOn(ingress, "acceptIngress").mockResolvedValue({
+      outcome: "user_limit",
+    });
+
+    // One run a minute: the second and third pass only because a refused run gives its place back.
+    for (const body of [
+      { events: [{ role: "user", content: "hi" }] },
+      { events: [{ role: "user", content: "hi" }], background: true },
+      { continue: true },
+    ]) {
+      const response = await handler(
+        coreRequest(
+          "POST",
+          "/v1/runs",
+          { authorization: "Bearer bsk_key" },
+          {
+            agentId: "agent_1",
+            eventId: crypto.randomUUID(),
+            conversationKey: "chat-1",
+            ...body,
+          },
+        ),
+      );
+      expect(response.status).toBe(429);
+      expect(await response.json()).toMatchObject({
+        error: { code: "user_run_limit" },
+      });
+    }
+    delete process.env.PUBLIC_BASE_URL;
+    expect(admit).toHaveBeenCalledTimes(3);
+    for (const [candidate] of admit.mock.calls) {
+      expect(candidate.userRunLimit).toEqual({ userId: "alice", limit: 5 });
+    }
   });
 
   it("gives back the per-minute run count of an answer request that resumed nothing", async (): Promise<void> => {

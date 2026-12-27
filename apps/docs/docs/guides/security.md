@@ -101,12 +101,13 @@ await client.run(api.agents.support, {
 
 With a valid token, every conversation key and event id of that request lives under that user. `ticket-42` becomes `bsu:<userId>:ticket-42`, and responses name it that way. Another user's token, or no token, cannot reach it, for new runs, steering, approvals, `continue` or reading a run.
 
-| Token field     | What it does                                                                                 |
-| --------------- | -------------------------------------------------------------------------------------------- |
-| `userId`        | Your id for the user. Letters, digits and `._@+=-`, at most 128 characters                   |
-| `conversations` | Optional. The only conversation keys this user may use. Omit to allow any key under the user |
-| `credential`    | Optional. The user's own bearer for your hosted MCP servers. See below                       |
-| `ttlMs`         | Lifetime. Default 10 minutes, at most 60                                                     |
+| Token field       | What it does                                                                                 |
+| ----------------- | -------------------------------------------------------------------------------------------- |
+| `userId`          | Your id for the user. Letters, digits and `._@+=-`, at most 128 characters                   |
+| `conversations`   | Optional. The only conversation keys this user may use. Omit to allow any key under the user |
+| `credential`      | Optional. The user's own bearer for your hosted MCP servers. See below                       |
+| `monthlyRunLimit` | Optional. Messages the user may send per calendar month. See below                           |
+| `ttlMs`           | Lifetime. Default 10 minutes, at most 60                                                     |
 
 - `broods dev` and `broods deploy` write the signing secret to `.env.local` when the stage has none yet. They never rotate a secret the stage already has; they warn when your checkout does not hold it. You can also generate or rotate it on the dashboard's Runtime key tab. It is shown once. Rotating it voids every token it signed at once.
 - Every agent created from now on requires a user token with the runtime key. An agent made before keeps working without one until you turn the requirement on in its Details tab. Plan to turn it on for every existing agent your frontend reaches within 30 days; a token is honored even while the requirement is off, so send tokens first, then flip the switch.
@@ -115,6 +116,19 @@ With a valid token, every conversation key and event id of that request lives un
 - The account key and the dashboard's stage session ticket speak for the whole stage and take no user token.
 - Keys starting with `bsu:` are reserved for user namespaces.
 - The token's `userId` reaches your agent's remote and hosted MCP servers as the first link of `X-Broods-Principal`, so a tool can act for that user. A machine server gets no principal, and a turn that queued behind a running one arrives without it, so a tool must refuse when the header is missing. Broods verified the token, so the id is yours to trust, but check the server's own credential header too: anyone can send a header to a public URL.
+
+### Limiting how much one user can send
+
+Put a monthly limit in the token when you pay for the model and your users do not:
+
+```ts
+const token = await signUserToken({ userId: user.id, monthlyRunLimit: 200 });
+```
+
+- Past the limit a run answers `429 user_run_limit` with the text "You have reached your limit of 200 messages this month. It resets on the first of next month (UTC)."
+- The count is per user id across all agents of your account, so a new token does not reset it. A token without a limit counts nothing.
+- A message counts when its run is accepted, and so does `continue`. A refused run, a retry with the same `eventId`, and an answer to a question or approval the agent is waiting on do not.
+- Send the limit in every token you sign for that user: it applies only to the requests that carry it.
 
 ### Acting with the user's own credential
 

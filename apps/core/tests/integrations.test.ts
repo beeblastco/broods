@@ -3161,6 +3161,20 @@ describe("runtime key with a user token", () => {
     expect(handled[0]?.publicConversationKey).toBe("bsu:bob:chat_1");
   });
 
+  it("hands a token's monthly run limit to the run, and nothing without one", async () => {
+    const handled: DirectInboundEvent[] = [];
+    await userTurn(
+      USER_TURN,
+      { ...ALICE, monthlyRunLimit: 5 },
+      REQUIRING_AGENT,
+      handled,
+    );
+    await userTurn(USER_TURN, ALICE, REQUIRING_AGENT, handled);
+
+    expect(handled[0]?.userRunLimit).toEqual({ userId: "alice", limit: 5 });
+    expect(handled[1]).not.toHaveProperty("userRunLimit");
+  });
+
   it("holds a token that lists its conversations to those", async () => {
     const listed = { ...ALICE, conversations: ["chat_1"] };
 

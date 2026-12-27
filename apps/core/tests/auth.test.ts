@@ -496,9 +496,13 @@ describe("runtime key with a user token", () => {
     resetAccountKeysForTests();
   });
 
-  it("puts the token's user on the deployment auth", async () => {
+  it("puts the token's user and run limit on the deployment auth", async () => {
     const token = await sealUserToken(
-      { userId: "alice", expiresAt: Date.now() + 60_000 },
+      {
+        userId: "alice",
+        monthlyRunLimit: 5,
+        expiresAt: Date.now() + 60_000,
+      },
       SIGNING_SECRET,
     );
 
@@ -507,7 +511,10 @@ describe("runtime key with a user token", () => {
         authorization: runtimeKey,
         [USER_TOKEN_HEADER]: token,
       }),
-    ).toMatchObject({ kind: "deployment", user: { userId: "alice" } });
+    ).toMatchObject({
+      kind: "deployment",
+      user: { userId: "alice", monthlyRunLimit: 5 },
+    });
     expect(
       await resolveBearerAuth({ authorization: runtimeKey }),
     ).not.toHaveProperty("user");

@@ -36,3 +36,6 @@ external	^new ReadableStream$	The web stream constructor; the twin checks the so
 external	^controller\.close$	Closes the web stream; takes no input.
 external	^publicEventIdForScope$	Internal helper with its own twin; the twin checks all four arguments.
 external	^toErrorMessage$	Renders an error for the log line; the twin checks it is given the caught error.
+external	^limit\.toLocaleString$	JavaScript formats the number; the twin checks the locale and puts the answer in the message.
+external	^monthPace$	Calendar arithmetic on the recorded clock; the twin checks the instant and takes the month's end.
+external	^rateLimitHeaders$	Internal helper with its own twin; the twin checks the limit and the seconds left.

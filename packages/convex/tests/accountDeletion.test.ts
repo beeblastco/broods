@@ -7,6 +7,7 @@ import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 // The package exports no schema or test helper, so register its built schema from disk.
 import stripeSchema from "../node_modules/@convex-dev/stripe/dist/component/schema.js";
+import { countUserRun } from "../model/userRuns";
 import schema from "../schema";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -213,6 +214,50 @@ test("billing is cancelled once the identity is gone, even while core cleanup ke
       .filter(({ name }) => name === "stripe:cancelUserSubscriptionsInternal")
       .map(({ state }) => state.kind),
   ).toEqual(["success"]);
+});
+
+test("deleting a user removes their monthly message count, and nobody else's", async (): Promise<void> => {
+  const t = convexTest(schema, modules);
+  const leaving = await seedSoleOwner(t, LEAVING);
+  const host = await seedSoleOwner(t, STAYING);
+  const { accountId, agentId } = await t.run(async (ctx) => {
+    const accountId = await ctx.db.insert("accounts", {
+      orgId: host.orgId,
+      username: "host",
+      secretHash: "hash",
+      status: "active",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    const agentId = await ctx.db.insert("agents", {
+      accountId: accountId,
+      name: "dock",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
+    for (const userId of [LEAVING, STAYING]) {
+      await countUserRun(
+        ctx,
+        accountId,
+        { userId: userId, limit: 1 },
+        Date.now(),
+      );
+    }
+
+    return { accountId: accountId, agentId: agentId };
+  });
+  vi.stubEnv("BROODS_AGENT_ID", agentId);
+
+  await t.mutation(internal.org.workosUserDeletion.finalize, {
+    authId: LEAVING,
+  });
+
+  expect(await t.run(async (ctx) => ctx.db.get(leaving.userId))).toBe(null);
+  const left = await t.run(async (ctx) =>
+    ctx.db.query("runtimeClaims").collect(),
+  );
+  expect(left).toMatchObject([{ accountId: accountId }]);
+  expect(left[0]?.key.endsWith(`:${STAYING}`)).toBe(true);
 });
 
 test("an owner of an org with other members cannot request deletion", async (): Promise<void> => {

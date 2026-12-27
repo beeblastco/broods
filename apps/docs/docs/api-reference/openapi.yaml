@@ -262,7 +262,7 @@ paths:
               example: |
                 data: {"type":"error","error":"Conversation is already processing another turn. Try again when the current turn finishes.","code":"conversation_busy","errorType":"conflict_error"}
         "429":
-          description: Per-conversation ingress queue at capacity (`ingress_capacity`). Carries `Retry-After`; on a streamed run it arrives as the only SSE `error` frame (`StreamRefusal`), with the same `code`. Or a burst past the plan's runs per minute (`plan_limit_exceeded`), always a JSON envelope with `Retry-After`.
+          description: Per-conversation ingress queue at capacity (`ingress_capacity`). Carries `Retry-After`; on a streamed run it arrives as the only SSE `error` frame (`StreamRefusal`), with the same `code`. Or a burst past the plan's runs per minute (`plan_limit_exceeded`), or a user past the monthly run limit their user token carries (`user_run_limit`, until the first of next month UTC), both always a JSON envelope with `Retry-After`.
           headers:
             Retry-After:
               $ref: "#/components/headers/RetryAfter"
@@ -7281,8 +7281,9 @@ components:
       description: >-
         A short-lived end-user token (`buat_...`) your backend signs with the
         stage's signing secret (`bsig_...`, `signUserToken` in the SDK),
-        naming the user, optionally the conversation keys they may use and a
-        credential, and an expiry at most 60 minutes out. The credential is
+        naming the user, optionally the conversation keys they may use, a
+        monthly run limit and a credential, and an expiry at most 60 minutes
+        out. Past the limit a run answers 429 `user_run_limit`. The credential is
         encrypted in the token and reaches only the agent's hosted MCP
         servers, as
         `X-Broods-User-Credential`. Sent only beside the runtime key. Keep
@@ -8305,6 +8306,7 @@ components:
                 | `unsupported_channel_type` | 400 | The channel type does not support this operation. |
                 | `unsupported_media_type` | 415 | Default for a 415: the `Content-Type` is not accepted. |
                 | `upload_quota_exceeded` | 429 | The hourly upload grant budget is spent. Retry after `Retry-After`. |
+                | `user_run_limit` | 429 | The user has started as many runs this month as their user token allows. It resets on the first of next month (UTC). |
                 | `user_token_conversation` | 403 | The user token lists its conversations and this `conversationKey` is not one of them. |
                 | `user_token_required` | 403 | The agent requires a signed user token (`X-Broods-User-Token`) with the runtime key and the request had none. |
               example: not_found

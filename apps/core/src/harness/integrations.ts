@@ -165,6 +165,7 @@ import {
   type IngressMode,
   type IngressStatusRecord,
   type PublicDeploymentIngress,
+  type UserRunLimit,
 } from "./ingress.ts";
 import { toLifecycleValue } from "./lifecycle.ts";
 import {
@@ -289,6 +290,8 @@ export interface DirectInboundEvent {
   startedByUnknown?: boolean;
   // The user token's credential: in memory only, never on an envelope, ledger row or log.
   userCredential?: string;
+  // The user token's monthly run limit, set only on what the user themselves sent.
+  userRunLimit?: UserRunLimit;
   // Settles open ask_questions prompts and resumes; it runs no turn of its own.
   answers?: QuestionAnswer[];
 }
@@ -927,6 +930,14 @@ async function handleHttpRequest(
       ],
       ...(deployment?.user?.credential !== undefined
         ? { userCredential: deployment.user.credential }
+        : {}),
+      ...(deployment?.user?.monthlyRunLimit !== undefined
+        ? {
+            userRunLimit: {
+              userId: deployment.user.userId,
+              limit: deployment.user.monthlyRunLimit,
+            },
+          }
         : {}),
       ...(deployment
         ? {

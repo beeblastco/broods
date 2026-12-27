@@ -35,6 +35,8 @@ export interface UserToken {
   conversations?: string[];
   /** The user's own bearer, for the agent's hosted MCP servers only; the minter vouches for it. */
   credential?: string;
+  /** Runs the user may start per UTC month, counted per account; absent means no limit. */
+  monthlyRunLimit?: number;
   expiresAt: number;
 }
 
@@ -57,7 +59,7 @@ export async function sealUserToken(
   // The skew allowance is for verifying, never for minting.
   if (!checked || token.expiresAt > now + USER_TOKEN_MAX_TTL_MS) {
     throw new Error(
-      `Invalid user token: userId must match ${USER_ID_PATTERN.source}, conversations must be at most ${MAX_CONVERSATIONS} non-empty keys, credential must be 1 to 512 printable ASCII characters without spaces, and expiresAt must be in the next ${USER_TOKEN_MAX_TTL_MS / 60_000} minutes.`,
+      `Invalid user token: userId must match ${USER_ID_PATTERN.source}, conversations must be at most ${MAX_CONVERSATIONS} non-empty keys, credential must be 1 to 512 printable ASCII characters without spaces, monthlyRunLimit must be a whole number above 0, and expiresAt must be in the next ${USER_TOKEN_MAX_TTL_MS / 60_000} minutes.`,
     );
   }
 
@@ -134,9 +136,8 @@ export function userOwnsConversation(
 
 function parseUserToken(decoded: unknown, now: number): UserToken | null {
   if (!decoded || typeof decoded !== "object") return null;
-  const { userId, conversations, credential, expiresAt } = decoded as Partial<
-    Record<keyof UserToken, unknown>
-  >;
+  const { userId, conversations, credential, monthlyRunLimit, expiresAt } =
+    decoded as Partial<Record<keyof UserToken, unknown>>;
   if (
     typeof userId !== "string" ||
     !USER_ID_PATTERN.test(userId) ||
@@ -145,13 +146,21 @@ function parseUserToken(decoded: unknown, now: number): UserToken | null {
     expiresAt <= now ||
     expiresAt > now + USER_TOKEN_MAX_TTL_MS + CLOCK_SKEW_MS ||
     (credential !== undefined &&
-      (typeof credential !== "string" || !CREDENTIAL_PATTERN.test(credential)))
+      (typeof credential !== "string" ||
+        !CREDENTIAL_PATTERN.test(credential))) ||
+    (monthlyRunLimit !== undefined &&
+      (typeof monthlyRunLimit !== "number" ||
+        !Number.isSafeInteger(monthlyRunLimit) ||
+        monthlyRunLimit < 1))
   ) {
     return null;
   }
   const checked: UserToken = {
     userId: userId,
     ...(credential !== undefined ? { credential: credential } : {}),
+    ...(monthlyRunLimit !== undefined
+      ? { monthlyRunLimit: monthlyRunLimit }
+      : {}),
     expiresAt: expiresAt,
   };
   if (conversations === undefined) return checked;

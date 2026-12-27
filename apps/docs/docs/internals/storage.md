@@ -156,7 +156,7 @@ sequenceDiagram
   M->>CVX: persistModelMessages each step, fenced by ownerGeneration
 ```
 
-- Admission dedups a turn by ingress identity. `claim()` in `runtimeClaims` guards only channel commands such as `/clear` and context-only messages. The lease is in [queue and steer](queue-and-steer.md).
+- Admission dedups a turn by ingress identity. `claim()` in `runtimeClaims` guards only channel commands such as `/clear` and context-only messages; a user token's monthly run count is a row there too. The lease is in [queue and steer](queue-and-steer.md).
 - `compactConversation()` (`compaction.ts`) folds history into a summary on `/compact`, after a turn passes `session.autoCompaction.maxContextLength`, on idle timeout before prompt cache expiry (`idle-compaction.ts`), and after a context-length refusal. Idle compactions replay the warm chat prefix (system prompt, tools without executors, and messages) to read from cache. If the provider refuses or returns an incomplete summary, the history stays intact.
 
 Structured memory is one markdown file per fact, indexed by `memory/MEMORY.md`:

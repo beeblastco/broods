@@ -1028,7 +1028,7 @@ private def settleChannelQuestion (call : Json) : Prog Json := do
   let chain ← Prog.effect "channelPrincipalChain" [field event "identity", field event "channelName"]
   let outcome ← Prog.effect "continueAfterAsyncToolSettlement" [settled, obj [("chain", chain)]]
   if field outcome "kind" == .str "skip" ||
-      ["duplicate", "rejected", "capacity", "conflict"].any (field outcome "admission" == .str ·) then
+      ["duplicate", "rejected", "capacity", "conflict", "user_limit"].any (field outcome "admission" == .str ·) then
     let _ ← Prog.effect "refundRun" [plan, accountId]
   return .bool true
 
@@ -1188,7 +1188,8 @@ private def senderFields (call : Json) : Prog Json := do
   let chain ← Prog.effect "directPrincipalChain"
     [obj [("principalChain", field event "principalChain"), ("cronRun", field event "cronRun")]]
   return obj ((if truthy chain then [("principalChain", chain)] else []) ++
-    (if truthy (field event "startedByUnknown") then [("startedByUnknown", .bool true)] else []))
+    (if truthy (field event "startedByUnknown") then [("startedByUnknown", .bool true)] else []) ++
+    (if truthy (field event "userRunLimit") then [("userRunLimit", field event "userRunLimit")] else []))
 
 /-- The entries `senderFields` adds to an ingress candidate. -/
 private def senderEntries (event : Json) : Prog (List (String × Json)) := do

@@ -250,7 +250,7 @@ private def openUserToken (call : Json) : Prog Json := do
   | _ => return Json.null
 
 private def invalidUserToken : String :=
-  "Invalid user token: userId must match ^[A-Za-z0-9._@+=-]{1,128}$, conversations must be at most 100 non-empty keys, credential must be 1 to 512 printable ASCII characters without spaces, and expiresAt must be in the next 60 minutes."
+  "Invalid user token: userId must match ^[A-Za-z0-9._@+=-]{1,128}$, conversations must be at most 100 non-empty keys, credential must be 1 to 512 printable ASCII characters without spaces, monthlyRunLimit must be a whole number above 0, and expiresAt must be in the next 60 minutes."
 
 private def sealUserToken (call : Json) : Prog Json := do
   let token := Twin.param call 0

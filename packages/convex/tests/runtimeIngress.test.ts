@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { convexTest, type TestConvex } from "convex-test";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import schema from "../schema";
@@ -3310,6 +3310,147 @@ describe("runtime ingress", () => {
         runId: "run_overdue-queued",
       }),
     ).toMatchObject({ status: "expired" });
+  });
+});
+
+describe("monthly run limit of a user token", () => {
+  const LIMIT = 2;
+  const DECEMBER = Date.UTC(2026, 11, 31, 23, 59);
+  const APPROVAL = [
+    {
+      role: "tool",
+      content: [
+        { type: "tool-approval-response", approvalId: "ap-1", approved: true },
+      ],
+    },
+  ];
+
+  beforeEach((): void => {
+    vi.useFakeTimers({ now: DECEMBER, toFake: ["Date"] });
+  });
+
+  afterEach((): void => {
+    vi.useRealTimers();
+  });
+
+  // Each message opens its own conversation unless `chat` names one.
+  function sender(
+    t: TestConvex<typeof schema>,
+    accountId: Id<"accounts">,
+  ): (
+    eventId: string,
+    options?: {
+      chat?: string;
+      events?: typeof APPROVAL;
+      limit?: number | null;
+      mode?: "reject" | "followup";
+      userId?: string;
+    },
+  ) => Promise<string> {
+    return async (eventId, options = {}): Promise<string> => {
+      const limit = options.limit === undefined ? LIMIT : options.limit;
+      const { outcome } = await t.mutation(internal.runtimeIngress.accept, {
+        ...admission({
+          accountId: accountId,
+          conversationKey: `${conversationKeyFor(accountId)}:${options.chat ?? eventId}`,
+          eventId: eventId,
+          mode: options.mode ?? "followup",
+        }),
+        ...(options.events ? { events: options.events } : {}),
+        ...(limit === null
+          ? {}
+          : {
+              userRunLimit: { userId: options.userId ?? "alice", limit: limit },
+            }),
+      });
+
+      return outcome;
+    };
+  }
+
+  function counters(
+    t: TestConvex<typeof schema>,
+  ): Promise<Array<number | undefined>> {
+    return t.run(async (ctx) =>
+      (await ctx.db.query("runtimeClaims").collect()).map(({ count }) => count),
+    );
+  }
+
+  test("admits up to the limit, refuses the next and starts over on the first of the month", async (): Promise<void> => {
+    const t = runtimeTest();
+    const send = sender(t, await createActiveAccount(t));
+
+    expect(await send("first", { chat: "a" })).toBe("owner");
+    expect(await send("second", { chat: "a" })).toBe("queued");
+    expect(await send("third", { chat: "a" })).toBe("user_limit");
+    expect(await send("third again")).toBe("user_limit");
+    expect(await counters(t)).toEqual([LIMIT]);
+    expect(await send("bob", { userId: "bob" })).toBe("owner");
+
+    vi.setSystemTime(Date.UTC(2027, 0, 1));
+    expect(await send("new year")).toBe("owner");
+    vi.setSystemTime(Date.UTC(2027, 0, 1, 1));
+    await t.mutation(internal.runtime.pruneExpired, {});
+    expect(await counters(t)).toEqual([1]);
+  });
+
+  test("two messages at once take the last place once", async (): Promise<void> => {
+    const t = runtimeTest();
+    const send = sender(t, await createActiveAccount(t));
+    await send("first");
+
+    expect((await Promise.all([send("left"), send("right")])).sort()).toEqual([
+      "owner",
+      "user_limit",
+    ]);
+  });
+
+  test("a retry and a refused message do not count", async (): Promise<void> => {
+    const t = runtimeTest();
+    const send = sender(t, await createActiveAccount(t));
+
+    await send("first", { chat: "a" });
+    expect(await send("first", { chat: "a" })).toBe("duplicate");
+    expect(await send("busy", { chat: "a", mode: "reject" })).toBe("rejected");
+    expect(await counters(t)).toEqual([1]);
+    await send("second");
+    expect(await send("first", { chat: "a" })).toBe("duplicate");
+  });
+
+  test("a token without a limit counts nothing", async (): Promise<void> => {
+    const t = runtimeTest();
+    const send = sender(t, await createActiveAccount(t));
+
+    expect(await send("free", { limit: null })).toBe("owner");
+    expect(await counters(t)).toEqual([]);
+  });
+
+  test("answering the approval a run stopped on is free once, and a replayed answer counts", async (): Promise<void> => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    const send = sender(t, accountId);
+    const settle = async (
+      eventId: string,
+      ownerGeneration: number,
+      result: unknown,
+    ): Promise<void> => {
+      await t.mutation(internal.runtimeIngress.takeNext, {
+        conversationKey: `${conversationKeyFor(accountId)}:a`,
+        ownerEventId: eventId,
+        ownerGeneration: ownerGeneration,
+        leaseTtlMs: 60_000,
+        settle: { status: "completed", result: result },
+      });
+    };
+    await send("ask", { chat: "a", limit: 1 });
+    await settle("ask", 1, { status: "awaiting_approval", approvals: [] });
+
+    const answer = { chat: "a", events: APPROVAL, limit: 1 };
+    expect(await send("answer", answer)).toBe("owner");
+    expect(await send("replay while it runs", answer)).toBe("user_limit");
+    await settle("answer", 2, "done");
+    expect(await send("replay", answer)).toBe("user_limit");
+    expect(await counters(t)).toEqual([1]);
   });
 });
 

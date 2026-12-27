@@ -20,6 +20,11 @@ export interface SignUserTokenInput {
    * characters, no spaces. Encrypted inside the token under the signing secret.
    */
   credential?: string;
+  /**
+   * Messages this user may send per calendar month (UTC). Past it a run is refused with
+   * `429 user_run_limit`. The count is per user id and account, so a new token does not reset it.
+   */
+  monthlyRunLimit?: number;
   /** Lifetime in ms. Defaults to 10 minutes, at most 60. */
   ttlMs?: number;
   /** The stage's `bsig_` signing secret. Defaults to `BROODS_USER_TOKEN_SECRET`. */
@@ -48,6 +53,9 @@ export async function signUserToken(
       ...(input.conversations ? { conversations: input.conversations } : {}),
       ...(input.credential !== undefined
         ? { credential: input.credential }
+        : {}),
+      ...(input.monthlyRunLimit !== undefined
+        ? { monthlyRunLimit: input.monthlyRunLimit }
         : {}),
       expiresAt: Date.now() + (input.ttlMs ?? USER_TOKEN_DEFAULT_TTL_MS),
     },

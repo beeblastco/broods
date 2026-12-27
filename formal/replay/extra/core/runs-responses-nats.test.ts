@@ -153,6 +153,24 @@ describe("admission responses", () => {
     },
   );
 
+  test("a user past the monthly limit gets JSON, streamed run or not", async (): Promise<void> => {
+    const event = {
+      ...baseEvent,
+      userRunLimit: { userId: "alice", limit: 1_000 },
+    } as unknown as DirectEvent;
+    for (const jsonOnly of [true, false]) {
+      const response = directAdmissionResponse(
+        event,
+        { outcome: "user_limit" } as Admission,
+        jsonOnly,
+      );
+      expect(response.status).toBe(429);
+      expect(await response.json()).toMatchObject({
+        error: { code: "user_run_limit" },
+      });
+    }
+  });
+
   test("a duplicate names the first run, and a public URL wins over the event's", async (): Promise<void> => {
     process.env[PUBLIC_URL_ENV] = "https://core.test";
     const admission = {

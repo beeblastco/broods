@@ -310,9 +310,14 @@ export async function* streamDockAnswer(
   });
   if (!response.ok || !response.body) {
     const body = (await response.json().catch(() => ({}))) as {
-      error?: { message?: string };
+      error?: { code?: string; message?: string };
     };
-    throw new Error(body.error?.message ?? `Status ${response.status}`);
+    const message = body.error?.message ?? `Status ${response.status}`;
+    throw new Error(
+      body.error?.code === "user_run_limit"
+        ? `${message} Pro has no limit.`
+        : message,
+    );
   }
 
   for await (const data of readSseStream(response.body)) {

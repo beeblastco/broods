@@ -309,7 +309,7 @@ def handleDirectAnswers (call : Json) : Prog Json := do
     let next ← Prog.effect "continueAfterAsyncToolSettlement" [row,
       Json.mkObj (if chain == Twin.undefinedJson then [] else [("chain", chain)])]
     let started := field next "kind" == toJson "ready" &&
-      !(["duplicate", "rejected", "capacity", "conflict"].any (field next "admission" == toJson ·))
+      !(["duplicate", "rejected", "capacity", "conflict", "user_limit"].any (field next "admission" == toJson ·))
     if started || !resumed then outcome := next
     resumed := resumed || started
   if !resumed then refund
@@ -366,7 +366,7 @@ def handleContinueRequest (call : Json) : Prog Json := do
       ("content", toJson continueTurnText)]]), ("requestedMode", toJson "followup")])
   let delivery ← Prog.effect "continuationDelivery" [continuation]
   let admitted ← Prog.effect "admitInternalContinuation" [continuation, delivery]
-  if ["duplicate", "rejected", "capacity", "conflict"].any
+  if ["duplicate", "rejected", "capacity", "conflict", "user_limit"].any
       (field (field admitted "admission") "outcome" == toJson ·) then
     let _ ← Prog.effect "refundRun" [Twin.callArg call 1, field event "accountId"]
   let owned := field admitted "owned"
