@@ -252,7 +252,7 @@ it.each([
     ];
     const response = await call(method, path, "bytes", { "if-match": etag });
     const sent = (globalThis.fetch as unknown as Mock<typeof fetch>).mock.calls
-      .map(([input]) => new URL(String(input)))
+      .map(([input]) => new URL(input instanceof Request ? input.url : input))
       .filter((url) => url.pathname.endsWith("/file"));
 
     expect(response.status).toBe(409);
