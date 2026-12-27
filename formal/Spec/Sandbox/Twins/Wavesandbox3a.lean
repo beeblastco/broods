@@ -516,8 +516,8 @@ private def ensureS3DirectoryMarkers (call : Json) : Prog Json := do
       let metadata ← Prog.effect "posixMetadata" [toJson "directory"]
       let _ ← Prog.effect "putS3Object"
         [Twin.callArg call 0, toJson s!"{prefix_}/", toJson "",
-         Json.mkObj
-           [("contentType", toJson "application/x-directory"), ("metadata", metadata)]]
+         obj [("contentType", toJson "application/x-directory"), ("metadata", metadata),
+           ("access", Twin.callArg call 3)]]
   return undef
 
 /-- `headS3Object`. -/
