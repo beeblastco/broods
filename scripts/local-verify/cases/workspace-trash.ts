@@ -100,7 +100,7 @@ export async function workspaceTrash(context: VerifyContext): Promise<void> {
     JSON.stringify(back),
   );
 
-  // The delete took fence 1 and the restore 2: this is that delete's request, once more.
+  // Under the fence of the restore, as that of any delete before it is.
   const late = await fetch(
     `${server.url}/v1/disks/${await workspaceNamespace(accountId, workspaceId)}?fence=1`,
     {

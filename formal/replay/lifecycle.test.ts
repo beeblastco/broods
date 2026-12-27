@@ -562,13 +562,14 @@ async function snapshot(run: Replay): Promise<Snapshot> {
   const { t, world, workspaceId, calls } = run;
   const row = await t.run((ctx) => ctx.db.get(workspaceId));
   const machine = await machineRow(run);
+  if (row?.fence !== undefined) world.fences.add(row.fence);
   const { storage } = (row?.config ?? {}) as { storage?: { saves?: string } };
 
   return {
     phase: !row
       ? "none"
       : (row.pending ?? (row.deletedAt === undefined ? "live" : "trash")),
-    fence: row ? (row.fence ?? 0) : null,
+    fence: row ? world.count(row.fence ?? 0) : null,
     // A purge pass that waits for its last answer is over for the model.
     calls: [...calls]
       .filter(
@@ -586,7 +587,11 @@ async function snapshot(run: Replay): Promise<Snapshot> {
         revoked: token.revokedAt !== undefined,
       }))
       .reverse(),
-    net: world.net.map(({ message }) => message),
+    net: world.net.map(({ message }) =>
+      message.fence === undefined
+        ? message
+        : { ...message, fence: world.count(message.fence) },
+    ),
   };
 }
 

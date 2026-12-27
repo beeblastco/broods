@@ -120,3 +120,15 @@ test("only a write that names no version makes a missing disk", async () => {
   );
   expect(await disk.unlink("log.txt")).toBe(true);
 });
+
+test("a purge that a disk refuses fails and leaves the disk", async () => {
+  await destroyFileSystemWorkspace(BASE, { fence: 5 });
+
+  await expect(
+    destroyFileSystemWorkspace(BASE, { fence: 4, purge: true }),
+  ).rejects.toThrow("took a higher fence than this purge's");
+  expect(fileSystem.trash.size).toBe(2);
+  expect(
+    await destroyFileSystemWorkspace(BASE, { fence: 5, purge: true }),
+  ).toBe(2);
+});

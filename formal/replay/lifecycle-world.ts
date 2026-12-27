@@ -59,6 +59,15 @@ export class LifecycleWorld {
   /** Disk ids in the model's order, and mount token sessions by its numbers. */
   readonly disks: string[] = [];
   readonly sessions = new Map<string, number>();
+  /** Every fence the row had. */
+  readonly fences = new Set([0]);
+
+  /** A fence as the model counts it: how many the row had before. One it never had is none. */
+  count(fence: number): number {
+    return this.fences.has(fence)
+      ? [...this.fences].filter((earlier) => earlier < fence).length
+      : -1;
+  }
 
   /** Answers whether the request did what it asked. */
   async arrive(index: number): Promise<boolean> {
@@ -126,7 +135,7 @@ export class LifecycleWorld {
 
     return {
       trashed: trashed,
-      fence: fence,
+      fence: this.count(fence),
       files: [...files.keys()]
         .map((name) => Number(name.slice(1)))
         .sort(ascending),

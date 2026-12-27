@@ -279,6 +279,47 @@ test("a restored workspace is left alone by the passes of the deletes before it"
   }
 });
 
+test("a workspace that lost its number is still deleted, restored and purged", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  for (const _round of ["first", "second"]) {
+    await call(t, "DELETE", path);
+    await call(t, "POST", `${path}/undelete`);
+  }
+  // As going back does, or a database put back from a backup.
+  await t.run((ctx) => ctx.db.patch(seeded.workspaceId, { fence: undefined }));
+  vi.setSystemTime(Date.now() + 60_000);
+
+  await call(t, "DELETE", path);
+  expect.soft([...fileSystem.trash.keys()]).toEqual([seeded.disk]);
+  expect.soft((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+  await call(t, "DELETE", `${path}?purge=1`);
+  expect.soft([...fileSystem.disks.keys()]).toEqual([]);
+  expect(await t.run((ctx) => ctx.db.get(seeded.workspaceId))).toBeNull();
+});
+
+test("a purge that a disk refuses keeps the workspace's row and goes on", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  const settings = fileSystem.settings.get(seeded.disk)!;
+  settings.fence = Number.MAX_SAFE_INTEGER;
+
+  const refused = await call(t, "DELETE", `${path}?purge=1`);
+
+  expect.soft(refused.body).toMatchObject({ filesPending: true });
+  expect(await t.run((ctx) => ctx.db.get(seeded.workspaceId))).toMatchObject({
+    pending: "purging",
+  });
+  expect(fileSystem.disks.has(seeded.disk)).toBe(true);
+
+  settings.fence = 0;
+  await call(t, "DELETE", `${path}?purge=1`);
+  expect(fileSystem.disks.size).toBe(0);
+  expect(await t.run((ctx) => ctx.db.get(seeded.workspaceId))).toBeNull();
+});
+
 test("a purge that fails half way is done for the user, and a repeat finishes it", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);
@@ -330,7 +371,7 @@ test("a restore brings back nothing and says how many disks are missing, also af
   await t.action(internal.aws.workspaceFiles.deleteDisks, {
     accountId: seeded.accountId,
     workspaceId: seeded.workspaceId,
-    fence: 1,
+    fence: (await t.run((ctx) => ctx.db.get(seeded.workspaceId)))?.fence,
   });
   expect(fileSystem.trash.delete(isolated)).toBe(true);
 

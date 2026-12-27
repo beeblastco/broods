@@ -816,7 +816,8 @@ private def comesBack (trash id : Json) : Bool := !truthy (field (field trash (s
 /-- `destroyFileSystemWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
 `purge` those already in the trash too, unless `onlyIf` says no. The time up to which tokens end is of
 before that question. Answers how many are deleted now: without `purge` those in the trash before count, but
-not one whose purge began, nor one that was gone or overtaken when its delete came. -/
+not one whose purge began, nor one that was gone or overtaken when its delete came. A purge that a disk
+refuses as overtaken fails. -/
 def destroyFileSystemWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "fileSystemServer"
   let some now := (← Prog.effect "Date.now").getInt?.toOption
@@ -835,6 +836,8 @@ def destroyFileSystemWorkspace (call : Json) : Prog Json := do
     let destroyed ← Prog.effect "new FileSystemDisk(server, id).destroy"
       [Json.mkObj (((["purge", "fence"].map fun name => (name, field options name)).filter
         fun (_, value) => !isUndef value) ++ [("before", toJson (now + 1))])]
+    if isPurge && destroyed == .str "overtaken" then
+      return ← Prog.throwError "Error" s!"disk {str id} took a higher fence than this purge's"
     if destroyed == .str "deleted" then deleted := deleted + 1
   return toJson deleted
 

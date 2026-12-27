@@ -896,6 +896,11 @@ Spec.Sandbox.Lifecycle.purge_is_final
           e ∈ (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final (trace ++ later)) i).snd →
             (∃ t, e = Spec.Sandbox.Lifecycle.Effect.opened t) ∨ ∃ m, e = Spec.Sandbox.Lifecycle.Effect.stopped m
 
+Spec.Sandbox.Lifecycle.raised_fence_is_new
+  ∀ (raises : List Spec.Sandbox.Lifecycle.Numbers.Raise),
+  Spec.Sandbox.Lifecycle.Numbers.InOrder { } raises →
+    Spec.Sandbox.Lifecycle.Numbers.refusals Spec.Sandbox.Lifecycle.Numbers.raised { } raises = 0
+
 Spec.Sandbox.Lifecycle.restore_finds_what_was_counted
   ∀ (n : Nat) (trace : List Spec.Sandbox.Lifecycle.Closing.Input),
   (Spec.Sandbox.Lifecycle.Closing.after { } n trace).count ≤ (Spec.Sandbox.Lifecycle.Closing.after { } n trace).found n

@@ -1444,7 +1444,8 @@ export function fileSystemServer(): FileSystemServer {
 
 /**
  * Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash.
- * `purge` deletes them now, those already in the trash too. `onlyIf` is asked once they are listed.
+ * `purge` deletes them now, those already in the trash too, and throws when one refuses, as nothing
+ * comes after a purge. `onlyIf` is asked once they are listed.
  * Answers how many are deleted now: without `purge`, those that a restore can bring back.
  */
 export async function destroyFileSystemWorkspace(
@@ -1469,6 +1470,8 @@ export async function destroyFileSystemWorkspace(
       fence: options.fence,
       before: before,
     });
+    if (options.purge && destroyed === "overtaken")
+      throw new Error(`disk ${id} took a higher fence than this purge's`);
     if (destroyed === "deleted") deleted++;
   }
 

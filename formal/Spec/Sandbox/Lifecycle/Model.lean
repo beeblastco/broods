@@ -24,6 +24,7 @@ inductive Phase where
 
 structure Row where
   phase : Phase
+  /-- How often it was raised. In the code it is a time, of which only the order counts: `Lifecycle.Numbers`. -/
   fence : Nat
   /-- `deletedAt`, by Convex's clock. -/
   deletedAt : Nat := 0
