@@ -1,19 +1,31 @@
 import { describe, expect, it } from "bun:test";
-import type { InboundMessage } from "../src/shared/channels.ts";
-import { createDiscordChannel } from "../src/shared/discord-channel.ts";
+import type { ChannelAdapter, InboundMessage } from "../src/shared/channels.ts";
+import {
+  createDiscordChannel,
+  type DiscordChannelOptions,
+} from "../src/shared/discord-channel.ts";
 import { discordForwarderToken } from "../src/shared/discord-wire.ts";
 import { requestBodyText } from "./helpers/http.ts";
 
 const TEST_DISCORD_PUBLIC_KEY = "0".repeat(64);
 
+function discordAdapter(
+  options?: DiscordChannelOptions,
+  channels: Set<string> | null = new Set(["channel-1"]),
+): ChannelAdapter {
+  return createDiscordChannel(
+    "bot-token",
+    TEST_DISCORD_PUBLIC_KEY,
+    channels,
+    null,
+    undefined,
+    options,
+  );
+}
+
 describe("discord channel adapter", () => {
   it("rejects DM interactions", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
 
     const parsed = await adapter.parse(
       createRequest({
@@ -37,12 +49,7 @@ describe("discord channel adapter", () => {
   });
 
   it("rejects interactions in a channel outside the allow list", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
 
     const parsed = await adapter.parse(
       createRequest({
@@ -67,12 +74,7 @@ describe("discord channel adapter", () => {
   });
 
   it("accepts guild interactions inside the allow list", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
 
     const parsed = await adapter.parse(
       createRequest({
@@ -98,12 +100,7 @@ describe("discord channel adapter", () => {
   });
 
   it("accepts gateway-forwarded message events as ordinary agent input", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
 
     const parsed = await adapter.parse(
       createGatewayRequest({
@@ -151,12 +148,7 @@ describe("discord channel adapter", () => {
   });
 
   it("accepts a human author with no bot flag, the shape Discord actually sends", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
 
     const parsed = await adapter.parse(
       createGatewayRequest({
@@ -186,12 +178,7 @@ describe("discord channel adapter", () => {
   });
 
   it("keys a slash command inside a thread to the same key as a gateway message", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
 
     const interaction = await adapter.parse(
       createRequest({
@@ -239,12 +226,7 @@ describe("discord channel adapter", () => {
   });
 
   it("keys a slash command outside a thread to the channel", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
 
     const parsed = await adapter.parse(
       createRequest({
@@ -270,14 +252,7 @@ describe("discord channel adapter", () => {
   });
 
   it("runs the agent only when it is mentioned once botUserId is configured", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-      undefined,
-      { botUserId: "bot-9" },
-    );
+    const adapter = discordAdapter({ botUserId: "bot-9" });
 
     const mentioned = await adapter.parse(
       createGatewayRequest({
@@ -324,14 +299,10 @@ describe("discord channel adapter", () => {
   });
 
   it("treats a configured mention role as addressing the agent", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-      undefined,
-      { botUserId: "bot-9", mentionRoleIds: ["role-oncall"] },
-    );
+    const adapter = discordAdapter({
+      botUserId: "bot-9",
+      mentionRoleIds: ["role-oncall"],
+    });
 
     const parsed = await adapter.parse(
       createGatewayRequest({
@@ -352,14 +323,7 @@ describe("discord channel adapter", () => {
   });
 
   it("resolves other members' mentions to names and keeps commands bare", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-      undefined,
-      { botUserId: "bot-9" },
-    );
+    const adapter = discordAdapter({ botUserId: "bot-9" });
 
     const mention = await adapter.parse(
       createGatewayRequest({
@@ -405,14 +369,7 @@ describe("discord channel adapter", () => {
   });
 
   it("ignores a message that is only a mention of the agent", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-      undefined,
-      { botUserId: "bot-9" },
-    );
+    const adapter = discordAdapter({ botUserId: "bot-9" });
 
     const parsed = await adapter.parse(
       createGatewayRequest({
@@ -433,12 +390,7 @@ describe("discord channel adapter", () => {
   });
 
   it("authenticates gateway-forwarded events with the derived forwarder credential", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    );
+    const adapter = discordAdapter({}, null);
     const request = createGatewayRequest({
       type: "GATEWAY_MESSAGE_CREATE",
       data: {},
@@ -456,12 +408,7 @@ describe("discord channel adapter", () => {
 
   // The forwarder credential skips Discord's signature check: an interaction on it runs unsigned.
   it("refuses an interaction payload on the forwarder credential", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
 
     const parsed = await adapter.parse(
       createGatewayRequest({
@@ -483,12 +430,7 @@ describe("discord channel adapter", () => {
   });
 
   it("refuses the raw bot token in place of the derived credential", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    );
+    const adapter = discordAdapter({}, null);
     const request = {
       ...createGatewayRequest({ type: "GATEWAY_MESSAGE_CREATE", data: {} }),
       headers: { "x-discord-gateway-token": "bot-token" },
@@ -561,12 +503,7 @@ describe("discord channel adapter", () => {
   });
 
   it("still ignores a message with neither text nor media", async () => {
-    const adapter = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      new Set(["channel-1"]),
-      null,
-    );
+    const adapter = discordAdapter();
     const parsed = await adapter.parse(
       createGatewayRequest({
         type: "GATEWAY_MESSAGE_CREATE",
@@ -698,12 +635,7 @@ async function sendSlashCommandReplies(
     { preconnect: originalFetch.preconnect },
   );
   try {
-    const actions = createDiscordChannel(
-      "bot-token",
-      TEST_DISCORD_PUBLIC_KEY,
-      null,
-      null,
-    ).actions({
+    const actions = discordAdapter({}, null).actions({
       eventId: "discord:interaction-1",
       conversationKey: "discord:guild-1:channel-1",
       channelName: "discord",
@@ -744,12 +676,7 @@ async function parseGatewayMedia(
   attachments: Array<Record<string, unknown>>,
   stickerItems: Array<Record<string, unknown>> = [],
 ): Promise<InboundMessage> {
-  const adapter = createDiscordChannel(
-    "bot-token",
-    TEST_DISCORD_PUBLIC_KEY,
-    new Set(["channel-1"]),
-    null,
-  );
+  const adapter = discordAdapter();
   const parsed = await adapter.parse(
     createGatewayRequest({
       type: "GATEWAY_MESSAGE_CREATE",

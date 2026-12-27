@@ -813,14 +813,10 @@ private def acquire (call cfg request : Json) : M Acquired := do
   if truthy existing then
     let reconnected ← attemptM (do
       let target ← reconnect cfg existing
-      -- The save is not awaited, so the sizes are read while it is still running.
-      match ← liftP (Prog.all
-          [("saveSandboxInstance",
-            [provider, keyJson, existing, accountOf cfg,
-             field (field cfg "controlPlane") "releaseAfterIdleSeconds"]),
-           ("configuredSandboxSpecs", [cfg])]) with
-      | [_, .ok specs] => queueUpsertWith cfg keyJson existing (field request "metadata") specs []
-      | _ => unsupported "the sizes could not be read"
+      rawSpawn "saveSandboxInstance"
+        [provider, keyJson, existing, accountOf cfg,
+         field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
+      queueUpsert cfg keyJson existing (field request "metadata") []
       cacheTarget cfg key target.1 target.2
       return target)
     match reconnected with

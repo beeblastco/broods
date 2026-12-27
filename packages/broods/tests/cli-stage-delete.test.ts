@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-
-const CLI = new URL("../src/cli/index.ts", import.meta.url).pathname;
+import { runCliProcess } from "./fixtures/run-cli.ts";
 
 const STAGES = [
   {
@@ -59,11 +58,7 @@ async function runStageDelete(
   baseUrl: string,
   args: string[],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, "stage", "delete", ...args],
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
+  return await runCliProcess(["stage", "delete", ...args], {
     env: {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
@@ -73,13 +68,6 @@ async function runStageDelete(
       NO_COLOR: "1",
     },
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-
-  return { exitCode: exitCode, stdout: stdout, stderr: stderr };
 }
 
 test("stage delete --yes deletes the named stage by its id", async (): Promise<void> => {
