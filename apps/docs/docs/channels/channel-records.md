@@ -72,6 +72,7 @@ The room id field is named after the provider:
 | Discord     | `channelId`      | `guildId`       |
 | GitHub      | `repo`           |                 |
 | Linear      | `team`           |                 |
+| Notion      | `pageId`         |                 |
 | Telegram    | `chatId`         | `botId`         |
 | Zalo        | `chatId`         | `botId`         |
 | WhatsApp    | `waId`           | `phoneNumberId` |

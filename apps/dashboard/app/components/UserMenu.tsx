@@ -70,12 +70,12 @@ const DOC_LINKS: ReadonlyArray<{
 }> = [
   { href: "https://docs.broods.app/", icon: FileText, label: "Docs" },
   {
-    href: "https://docs.broods.app/terms",
+    href: "https://broods.app/terms",
     icon: ScrollText,
     label: "Terms of service",
   },
   {
-    href: "https://docs.broods.app/privacy",
+    href: "https://broods.app/privacy",
     icon: Shield,
     label: "Privacy policy",
   },

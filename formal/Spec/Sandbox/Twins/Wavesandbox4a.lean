@@ -231,6 +231,16 @@ def isMicrovmGone (call : Json) : Prog Json := do
   return toJson (field error "name" == toJson "ResourceNotFoundException" ||
     contains message "not found" || contains message "not exist")
 
+/-- What `isSandboxGoneError` reads from a message; `ENOTFOUND` is a failed host name lookup. -/
+private def saysGone (message : Json) : Bool :=
+  match message with
+  | .str text =>
+    let lower := text.toLower
+    !contains text "ENOTFOUND" && (contains lower "not found" || contains lower "notfound" ||
+      contains lower "does not exist" || contains lower "no such" ||
+      contains lower "already deleted" || contains lower "already destroyed")
+  | _ => false
+
 /-- `isSandboxGoneError`. -/
 def isSandboxGoneError (call : Json) : Prog Json := do
   let error := Twin.callArg call 0
@@ -239,19 +249,10 @@ def isSandboxGoneError (call : Json) : Prog Json := do
     return toJson true
   let fields ← Prog.effect "parseOr"
     [Json.mkObj [("$opaque", toJson "ZodMiniObject")], error]
-  if !truthy fields then
-    return match error with
-      | .str text =>
-        let lower := text.toLower
-        toJson (contains lower "not found" || contains lower "notfound" ||
-          contains lower "does not exist" || contains lower "no such")
-      | _ => toJson false
+  if !truthy fields then return toJson (saysGone error)
   let status := orElse (orElse (field fields "statusCode") (field fields "status")) (field fields "code")
   if status == toJson (404 : Nat) || status == toJson (410 : Nat) then return toJson true
-  let lower := (match field fields "message" with | .str text => text | _ => "").toLower
-  return toJson (contains lower "not found" || contains lower "notfound" ||
-    contains lower "does not exist" || contains lower "no such" ||
-    contains lower "already deleted" || contains lower "already destroyed")
+  return toJson (saysGone (field fields "message"))
 
 private def vercelAuth (config : Json) : Prog (List (String × Json)) := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
@@ -370,13 +371,14 @@ def harnessKill (call : Json) : Prog Json := do
   let pid1 ← q ".pid"
   let pid2 ← q ".pid"
   let pid3 ← q ".pid"
+  let running1 ← q ".running"
   let exit1 ← q ".exit"
   let exit2 ← q ".exit"
-  let running ← q ".running"
+  let running2 ← q ".running"
   let command := "; ".intercalate
     [s!"if [ -f {pid1} ]; then kill -TERM -\"$(cat {pid2})\" 2>/dev/null || true; sleep 0.05; kill -KILL -\"$(cat {pid3})\" 2>/dev/null || true; fi",
-     s!"[ -f {exit1} ] || echo 143 > {exit2}",
-     s!"rm -f {running}"]
+     s!"[ ! -f {running1} ] || [ -f {exit1} ] || echo 143 > {exit2}",
+     s!"rm -f {running2}"]
   let result ← Prog.effect "this.#executor.exec" [toJson command]
   if field result "exitCode" != toJson (0 : Nat) then
     let error ← Prog.effect "shellProcessError" [toJson "kill command", result]

@@ -13,17 +13,17 @@ description: Where to get help with Broods and how fast to expect an answer.
 
 ## By area
 
-| Area                           | Read first                                                       | Include when you ask                                 |
-| ------------------------------ | ---------------------------------------------------------------- | ---------------------------------------------------- |
-| Agents, models and runs        | [Agents](/guides/agents)                                         | Agent name, stage, the time of the run               |
-| Tools and MCP servers          | [Tools](/guides/tools)                                           | The tool name and the error from the Tracing tab     |
-| Sandboxes and workspaces       | [Sandboxes](/guides/sandboxes), [Workspaces](/guides/workspaces) | The sandbox provider and the instance id             |
-| Channels                       | [Channels](/channels)                                            | The channel type and when the message was sent       |
-| CLI, SDK and deploying         | [CLI reference](/reference/cli), [Deploying](/guides/deploying)  | `broods --version` and the full command output       |
-| HTTP API                       | [API reference](/reference/http-api)                             | The route, the status code and the `error.code`      |
-| Plans, limits and invoices     | Usage and billing in the dashboard                               | Your organization name. Email, not a public issue    |
-| Security and data              | [Security](/guides/security), [Privacy Policy](/privacy)         | Nothing secret. Use private reporting for a weakness |
-| Running Broods on your own box | [Self-hosting](/internals/self-hosting)                          | Your version and how the stack is deployed           |
+| Area                           | Read first                                                                 | Include when you ask                                 |
+| ------------------------------ | -------------------------------------------------------------------------- | ---------------------------------------------------- |
+| Agents, models and runs        | [Agents](/guides/agents)                                                   | Agent name, stage, the time of the run               |
+| Tools and MCP servers          | [Tools](/guides/tools)                                                     | The tool name and the error from the Tracing tab     |
+| Sandboxes and workspaces       | [Sandboxes](/guides/sandboxes), [Workspaces](/guides/workspaces)           | The sandbox provider and the instance id             |
+| Channels                       | [Channels](/channels)                                                      | The channel type and when the message was sent       |
+| CLI, SDK and deploying         | [CLI reference](/reference/cli), [Deploying](/guides/deploying)            | `broods --version` and the full command output       |
+| HTTP API                       | [API reference](/reference/http-api)                                       | The route, the status code and the `error.code`      |
+| Plans, limits and invoices     | Usage and billing in the dashboard                                         | Your organization name. Email, not a public issue    |
+| Security and data              | [Security](/guides/security), [Privacy policy](https://broods.app/privacy) | Nothing secret. Use private reporting for a weakness |
+| Running Broods on your own box | [Self-hosting](/internals/self-hosting)                                    | Your version and how the stack is deployed           |
 
 ## Before you ask
 
@@ -35,4 +35,4 @@ description: Where to get help with Broods and how fast to expect an answer.
 
 There is no status page yet.
 
-Legal pages: [Terms of Service](/terms) and [Privacy Policy](/privacy).
+Legal pages: [Terms of service](https://broods.app/terms) and [Privacy policy](https://broods.app/privacy).

@@ -186,6 +186,46 @@ export async function orgSeatBilling(context: VerifyContext): Promise<void> {
         "the revoked invitation's seat goes to the next developer",
       );
     });
+
+    await context.measure("a listed owner has no limits", async () => {
+      must(
+        asAdmin("org/lifecycle:provision", { orgId: String(secondOrgId) }),
+        "give the active org its account",
+      );
+      const enforcedWith = (owner: string): unknown => {
+        must(
+          context.convex(["env", "set", "BROODS_UNLIMITED_OWNERS", owner]),
+          `list ${owner} as unlimited`,
+        );
+        const usage = result(
+          must(
+            asAdmin("account/budget:getForActiveOrg", {}),
+            "read the owner's usage",
+          ),
+        ) as { enforced: boolean } | null;
+
+        return usage?.enforced;
+      };
+      try {
+        const listed = enforcedWith(SELF_HOST_ADMIN.subject);
+        assertStep(
+          "the listed owner has no limits",
+          listed === false,
+          String(listed),
+        );
+        const unlisted = enforcedWith("another-owner");
+        assertStep(
+          "listing another owner leaves this one's limits on",
+          unlisted === true,
+          String(unlisted),
+        );
+      } finally {
+        must(
+          context.convex(["env", "remove", "BROODS_UNLIMITED_OWNERS"]),
+          "remove BROODS_UNLIMITED_OWNERS",
+        );
+      }
+    });
   } finally {
     // Cancel first so the admin is not billed as Pro; remove orgs once self-hosted again so
     // their removal calls no Stripe. Every step runs even if one fails.

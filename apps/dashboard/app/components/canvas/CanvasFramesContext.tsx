@@ -6,7 +6,7 @@ import type { StageDeploy } from "@/app/lib/deploys";
 import type { MachineConnection } from "@/app/lib/machineConnection";
 import type { RunHour } from "@/app/components/RunStrip";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
-import type { Id } from "@broods/convex/_generated/dataModel";
+import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { createContext, useContext } from "react";
 
 export interface AgentRuns {
@@ -16,6 +16,12 @@ export interface AgentRuns {
 
 /** Finished runs of the last 24 hours. */
 export type AgentRunsValue = ReadonlyMap<Id<"agentConfigs">, AgentRuns>;
+
+/** A cloud sandbox's machines on this stage, by sandbox config id. */
+export type SandboxInstancesValue = ReadonlyMap<
+  string,
+  readonly Doc<"sandboxInstances">[]
+>;
 
 export type CanvasFramesValue = {
   agentBadges:
@@ -63,9 +69,16 @@ const CanvasFramesContext = createContext<CanvasFramesValue>(EMPTY_VALUE);
 // Apart from the frames: a finished run must redraw agent cards only.
 const AgentRunsContext = createContext<AgentRunsValue | null>(null);
 
+// Apart from the frames too: a machine reports in on every command it runs.
+const SandboxInstancesContext = createContext<SandboxInstancesValue | null>(
+  null,
+);
+
 export const AgentRunsProvider = AgentRunsContext.Provider;
 
 export const CanvasFramesProvider = CanvasFramesContext.Provider;
+
+export const SandboxInstancesProvider = SandboxInstancesContext.Provider;
 
 export function useAgentRuns(): AgentRunsValue | null {
   return useContext(AgentRunsContext);
@@ -73,4 +86,9 @@ export function useAgentRuns(): AgentRunsValue | null {
 
 export function useCanvasFrames(): CanvasFramesValue {
   return useContext(CanvasFramesContext);
+}
+
+/** Null until the stage's machines have loaded. */
+export function useSandboxInstances(): SandboxInstancesValue | null {
+  return useContext(SandboxInstancesContext);
 }

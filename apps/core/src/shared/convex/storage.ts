@@ -374,6 +374,24 @@ const directLookups: NonNullable<Storage["directLookups"]> = {
   },
 };
 
+const dreams: Storage["dreams"] = {
+  begin: async function (accountId, agentId) {
+    return await adminMutation(internal.agent.dreams.begin, {
+      accountId: accountId,
+      agentId: agentId,
+    });
+  },
+  finish: async function (outcome) {
+    await adminMutation(internal.agent.dreams.finish, outcome);
+  },
+  saveFiles: async function (dreamId, files) {
+    await adminMutation(internal.agent.dreams.saveFiles, {
+      dreamId: dreamId,
+      files: files,
+    });
+  },
+};
+
 const crons: Storage["crons"] = {
   create: async function (accountId, input) {
     return await adminMutation(internal.agent.crons.create, {
@@ -1004,6 +1022,7 @@ export const convexStorage: Storage = {
   directLookups: directLookups,
   channelRecords: channelRecords,
   crons: crons,
+  dreams: dreams,
   sandboxConfigs: sandboxConfigs,
   workspaceConfigs: workspaceConfigs,
   agentPolicies: agentPolicies,

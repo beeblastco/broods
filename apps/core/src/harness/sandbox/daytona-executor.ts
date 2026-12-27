@@ -1,5 +1,6 @@
 import { ClientError } from "@broods/convex/model/clientError";
 import { assertNoRetiredOptions } from "@broods/convex/model/sandboxRules";
+import { Buffer } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { Daytona, type DaytonaV2Client } from "@daytona/sdk";
 import {
@@ -11,6 +12,7 @@ import {
   type Sandbox,
   SandboxTerminalStateError,
 } from "@daytona/sdk/v2";
+import { setSandboxInstanceStatus } from "../../shared/convex/sandbox-instances.ts";
 import { optionalEnv } from "../../shared/env.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
 import { waitUntil } from "../../shared/in-flight.ts";
@@ -32,7 +34,9 @@ import {
   lifecycleScript,
   liveJobCountScript,
   logsScript,
+  parseJobRead,
   parseJobStatus,
+  readScript,
   statusScript,
   stopScript,
 } from "./jobs.ts";
@@ -48,6 +52,8 @@ import type {
   SandboxExecutorConfig,
   SandboxJobHandle,
   SandboxJobLogs,
+  SandboxJobRead,
+  SandboxJobReadRequest,
   SandboxJobRequest,
   SandboxJobStatus,
   SandboxReleaseRequest,
@@ -56,7 +62,7 @@ import type {
   SandboxRunResult,
   SandboxSnapshotResult,
 } from "./types.ts";
-import { queueMirrorUpsert } from "./mirror-writes.ts";
+import { queueMirrorUpsert, queueMirrorWrite } from "./mirror-writes.ts";
 import {
   assertSnapshotBootable,
   configString,
@@ -88,6 +94,11 @@ const V0_GONE_CODES: ReadonlySet<string> = new Set([
   "V0_SANDBOX_NOT_FOUND",
   "V0_SANDBOX_NOT_IMPORTABLE",
 ]);
+const GONE_STATES: ReadonlySet<Sandbox["state"]> = new Set([
+  "destroying",
+  "destroyed",
+  "error",
+]);
 const clients = new Map<string, DaytonaV2Client>();
 
 interface DaytonaCreate {
@@ -98,6 +109,7 @@ interface DaytonaCreate {
 
 export class DaytonaSandboxExecutor implements SandboxExecutor {
   readonly #config: SandboxExecutorConfig;
+  #stopRecorded = false;
 
   constructor(config: SandboxExecutorConfig) {
     this.#config = config;
@@ -224,6 +236,40 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
       logs: logs.value,
       truncated: logs.truncated,
     };
+  }
+
+  async readJob(request: SandboxJobReadRequest): Promise<SandboxJobRead> {
+    const { externalId, jobId, reservationKey } = request;
+    const sandbox = await daytonaClient(this.#config)
+      .get(externalId)
+      .catch((error: unknown): null => {
+        if (isSandboxGoneError(error) || isV0Gone(error)) return null;
+        throw error;
+      });
+    if (sandbox?.state !== "started") {
+      await this.#recordStop(reservationKey, externalId);
+      if (!sandbox || GONE_STATES.has(sandbox.state)) {
+        throw new SandboxGoneError(`daytona sandbox ${externalId} is gone`);
+      }
+
+      return { state: "suspended", chunk: Buffer.alloc(0) };
+    }
+    this.#stopRecorded = false;
+    const jobsDir = this.#jobsDir(reservationKey);
+    const { state, exitCode, chunk } = parseJobRead(
+      jobId,
+      await this.#shell(sandbox, readScript(jobsDir, request)),
+    );
+    if (state !== "running") await this.#idleAfterJobs(sandbox, jobsDir);
+    void queueMirrorUpsert({
+      controlPlane: this.#config.controlPlane,
+      provider: "daytona",
+      reservationKey: reservationKey,
+      externalId: externalId,
+    });
+
+    // No usage: it would let the watch rest, but idle is off, so a quiet job's machine stays up.
+    return { state: state, exitCode: exitCode, chunk: chunk };
   }
 
   async stopJob(request: SandboxJobRequest): Promise<SandboxJobStatus> {
@@ -464,6 +510,24 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
         error: toErrorMessage(error),
       });
     }
+  }
+
+  // The row's last refresh counts an idle timeout ahead, which a stopped machine never runs.
+  async #recordStop(key: string, externalId: string): Promise<void> {
+    const accountId = this.#config.controlPlane?.accountId;
+    if (!accountId || this.#stopRecorded) return;
+    // The key may name a newer machine by now, whose row must stay as it is.
+    if ((await getSandboxExternalId("daytona", key)) === externalId) {
+      void queueMirrorWrite(accountId, key, {
+        kind: "status",
+        externalId: externalId,
+        send: (): Promise<boolean> =>
+          setSandboxInstanceStatus(accountId, key, "suspended", {
+            observed: true,
+          }),
+      });
+    }
+    this.#stopRecorded = true;
   }
 
   async #reserved(

@@ -15,6 +15,7 @@ import {
   type CanvasNode,
 } from "./model/canvasShapes";
 import {
+  applyTidyLayout,
   findFreePosition,
   GRID,
   NODE_HEIGHT,
@@ -38,6 +39,7 @@ import { hasReservation } from "./model/cliSyncResources";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
 import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
+import { loadMcpServersByNode } from "./model/mcp";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
 import {
   getProjectForRole,
@@ -48,6 +50,8 @@ import {
   workspaceEnvRefFields,
 } from "./model/workspaceRules";
 import { configObject, parseOr } from "./model/storedJson";
+
+const RETIDY_PAGE_SIZE = 20;
 
 const saveLayoutResult = v.object({
   layoutId: v.id("canvasLayouts"),
@@ -366,6 +370,40 @@ export const addSandboxBySecretHash = internalMutation({
     });
 
     return added;
+  },
+});
+
+/**
+ * One-time move for the 224x120 card: lays a page of saved canvases out again. Call it with the
+ * returned cursor until that is null; `dryRun` counts the canvases that would move and writes none.
+ */
+export const retidyLayouts = internalMutation({
+  args: { cursor: v.optional(v.string()), dryRun: v.optional(v.boolean()) },
+  returns: v.object({
+    cursor: v.union(v.string(), v.null()),
+    moved: v.number(),
+  }),
+  handler: async (
+    ctx,
+    { cursor, dryRun },
+  ): Promise<{ cursor: string | null; moved: number }> => {
+    const page = await ctx.db
+      .query("canvasLayouts")
+      .paginate({ cursor: cursor ?? null, numItems: RETIDY_PAGE_SIZE });
+    let moved = 0;
+    for (const layout of page.page) {
+      const nodes = applyTidyLayout(
+        layout.nodes,
+        layout.edges,
+        await loadMcpServersByNode(ctx, layout.stageId),
+      );
+      if (stableJson(layout.nodes) === stableJson(nodes)) continue;
+      moved += 1;
+      if (dryRun === true) continue;
+      await ctx.db.patch(layout._id, { nodes: nodes, updatedAt: Date.now() });
+    }
+
+    return { cursor: page.isDone ? null : page.continueCursor, moved: moved };
   },
 });
 

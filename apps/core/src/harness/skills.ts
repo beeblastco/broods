@@ -427,6 +427,7 @@ async function stageSkillFiles(
   await ensureS3DirectoryMarkers(
     target.bucket,
     destinationPrefix,
+    target.prefix,
     target.access,
   );
   await deleteStaleStagedSkillFiles(target, destinationPrefix, sourcePathSet);

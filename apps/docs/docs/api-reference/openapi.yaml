@@ -63,7 +63,7 @@ tags:
   - name: MCP servers
     description: Stage-scoped MCP servers agents connect to, external (url), hosted (bundle) or on a machine.
   - name: Hooks
-    description: Account-owned code hooks that run on agent lifecycle events.
+    description: Stage-scoped code hooks that run on agent lifecycle events.
   - name: Policies
     description: Account-owned reusable runtime authorization policies.
   - name: Channels
@@ -988,7 +988,7 @@ paths:
       tags:
         - Direct API
       summary: Channel provider webhook
-      description: Ingress for provider webhooks (telegram, github, linear, slack, discord, pancake, zalo, whatsapp, teams, gchat, twilio, instagram, messenger). This is the production URL form and it is not pinned to a stage. Every agent of the account is a candidate, so only `/v1/webhooks/{accountId}/dev/{endpointId}/{channelName}` guarantees one stage. Authentication is provider-native (signature or secret) per channel; the response shape is channel-specific. The URL names no agent. Whichever of the account's agents holds credentials that verify the request is the one that receives it, and a channel record binds each place to the agent that answers there. See the Channels documentation.
+      description: Ingress for provider webhooks (telegram, github, linear, notion, slack, discord, pancake, zalo, whatsapp, teams, gchat, twilio, instagram, messenger). This is the production URL form and it is not pinned to a stage. Every agent of the account is a candidate, so only `/v1/webhooks/{accountId}/dev/{endpointId}/{channelName}` guarantees one stage. Authentication is provider-native (signature or secret) per channel; the response shape is channel-specific. The URL names no agent. Whichever of the account's agents holds credentials that verify the request is the one that receives it, and a channel record binds each place to the agent that answers there. See the Channels documentation.
       parameters:
         - name: accountId
           in: path
@@ -1005,6 +1005,7 @@ paths:
                 telegram,
                 github,
                 linear,
+                notion,
                 slack,
                 discord,
                 pancake,
@@ -1109,6 +1110,7 @@ paths:
                 telegram,
                 github,
                 linear,
+                notion,
                 slack,
                 discord,
                 pancake,
@@ -2519,7 +2521,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: Another sync is running or the stage changed since `revision` (`manifest_conflict`), a name is taken (`conflict`), or the account no longer holds the files of a skill (`skill_upload_required`, with `skills`)
+          description: Another sync is running or the stage changed since `revision` (`manifest_conflict`), a name is taken (`conflict`), the account no longer holds the files of a skill (`skill_upload_required`, with `skills`), or the stage does not hold an MCP server's bundle that was named by `sha256` alone (`mcp_upload_required`, with `mcp`)
           content:
             application/json:
               schema:
@@ -2531,6 +2533,10 @@ paths:
                         type: array
                         items: { type: string }
                         description: Skills whose files must be uploaded before the same request can succeed.
+                      mcp:
+                        type: array
+                        items: { type: string }
+                        description: MCP servers whose bundles must be sent before the same request can succeed.
 
   /v1/account/projects/{project}/stages/{stage}/mcp-bundle-uploads:
     post:
@@ -3385,7 +3391,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [syncedAt, changes, unchecked]
+                required: [syncedAt, changes, unchecked, heldMcpBundles]
                 properties:
                   syncedAt:
                     type: [integer, "null"]
@@ -3419,6 +3425,14 @@ paths:
                       sync is older than the account keeps its audit records.
                       `broods deploy` stops on either, unless it runs with
                       `--overwrite`.
+                  heldMcpBundles:
+                    type: object
+                    additionalProperties:
+                      type: string
+                    description: >-
+                      The sha256 of the bundle this stage already holds, by MCP
+                      server name. A sync may send that server with `sha256` and
+                      no `bundle`.
         "401":
           $ref: "#/components/responses/StageKeyRefused"
         "403":
@@ -3925,6 +3939,120 @@ paths:
                 $ref: "#/components/schemas/Error"
         "403":
           description: Agent has not opted into public access (`public_access_disabled`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/agents/{agentId}/dreams:
+    parameters:
+      - name: agentId
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Agents]
+      summary: List an agent's dreams
+      description: What each night of an agent with `dreaming` on read, changed and cost, newest first. The last 30.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: The dreams
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dreams:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Dream"
+        "404":
+          description: Agent not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      tags: [Agents]
+      summary: Dream now
+      description: Starts what the agent does each night, on its own model key, whether or not `dreaming` is on. Read the result with the list.
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: "`started` is false when no chat is new or a dream is already running."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  started: { type: boolean }
+        "402":
+          description: The account has used up its plan's monthly budget
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Agent not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "429":
+          description: The account is past its runs per minute
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The runtime is not reachable, or runs as many dreams as it can. Try again in a few minutes
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/agents/{agentId}/dreams/{dreamId}/undo:
+    post:
+      tags: [Agents]
+      summary: Undo the newest dream
+      description: Puts back every memory file the dream changed, except one that changed again since.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: agentId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: dreamId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Undone
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  undone: { type: boolean }
+        "404":
+          description: Agent or dream not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Already undone, still running, or not the newest dream that changed memory
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: The runtime is not reachable. Try again in a few minutes
           content:
             application/json:
               schema:
@@ -5597,12 +5725,19 @@ paths:
     get:
       tags:
         - Hooks
-      summary: List account hooks
+      summary: List hooks
+      description: >-
+        Lists the hooks of one project stage. Without `project` and `stage` it
+        lists every hook of the account, including hooks created before hooks
+        belonged to a stage, which have no `projectId` and `stageId`. Send both
+        parameters or neither.
       security:
         - BearerAuth: []
       parameters:
         - $ref: "#/components/parameters/PageLimit"
         - $ref: "#/components/parameters/PageCursor"
+        - { name: project, in: query, schema: { type: string } }
+        - { name: stage, in: query, schema: { type: string } }
       responses:
         "200":
           description: List of hooks
@@ -5625,13 +5760,22 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Project or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       tags:
         - Hooks
       summary: Create a hook
-      description: Uploads a hook bundle and registers it for the named lifecycle events. The bundle is stored by digest; `sha256` in the response is that digest.
+      description: Uploads a hook bundle to one project stage and registers it for the named lifecycle events. The name is unique per stage. The bundle is stored by digest; `sha256` in the response is that digest.
       security:
         - BearerAuth: []
+      parameters:
+        - { name: project, in: query, required: true, schema: { type: string } }
+        - { name: stage, in: query, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -5672,6 +5816,18 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Project or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A hook with this name already exists in the stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/hooks/{hookId}:
     get:
@@ -5750,6 +5906,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: Hook not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A hook with this name already exists in the stage
           content:
             application/json:
               schema:
@@ -8132,6 +8294,12 @@ components:
           type: string
         hookId:
           type: string
+        projectId:
+          type: string
+          description: Absent on a hook created before hooks belonged to a stage.
+        stageId:
+          type: string
+          description: Absent on a hook created before hooks belonged to a stage.
         name:
           type: string
         description:
@@ -8278,6 +8446,7 @@ components:
                 | `job_result_not_found` | 404 | Unknown background job result, or its completion token does not match. |
                 | `job_result_settled` | 409 | The background job result was already completed. |
                 | `manifest_conflict` | 409 | The stage changed since the CLI read it. Re-read and retry the sync. |
+                | `mcp_upload_required` | 409 | A CLI sync named a hosted MCP server's bundle by `sha256` alone, and the stage does not hold that bundle. No resource was changed, but the stage's revision may have moved, and a retry with the old one then gets `manifest_conflict`. The body lists those servers in `mcp`. Send their bundles and retry the sync. |
                 | `method_not_allowed` | 405 | Default for a 405. `Allow` lists the methods the path takes. |
                 | `missing_scope` | 502 | The Slack app lacks a scope needed to list channels. |
                 | `not_configured` | 409 | The channel credential the request needs is not configured on the agent. |
@@ -8299,7 +8468,7 @@ components:
                 | `read_only_after_logs` | 403 | This dock conversation read logs, so its login may only read. Propose the change. Reloading the page starts a new conversation. |
                 | `read_only_session` | 403 | A stage session ticket for a member without `runs:write` may read runs and traces but not run or cancel an agent. |
                 | `service_unavailable` | 503 | Default for a 503: the service is overloaded or starting. Retry. |
-                | `skill_upload_required` | 409 | A CLI sync sent a skill without its files, and the account no longer holds them. The body lists those skills in `skills`. Upload them and retry the sync. |
+                | `skill_upload_required` | 409 | A CLI sync sent a skill without its files, and the account no longer holds them. The body lists those skills in `skills`, and any MCP server refused with them in `mcp`. Send them whole and retry the sync. |
                 | `slack_error` | 502 | Slack returned another error or did not answer in time (channel directory). |
                 | `status_access_denied` | 403 | The run status belongs to another deployment than this credential's. |
                 | `too_many_auth_failures` | 429 | Too many unauthorized attempts from this client address, whatever credentials they carried. A valid credential still authenticates. Retry after `Retry-After`. |
@@ -8476,6 +8645,11 @@ components:
           type: integer
           description: Send it back as `revision` in a sync to be refused if the stage changed since.
         manifestHash: { type: string }
+        heldMcpBundles:
+          type: object
+          additionalProperties:
+            type: string
+          description: The sha256 of the bundle this stage already holds, by MCP server name. A sync may send that server with `sha256` and no `bundle`. Only the read returns it, not the sync.
 
     ManifestSync:
       type: object
@@ -8806,6 +8980,45 @@ components:
         lastError:
           type: string
 
+    Dream:
+      type: object
+      description: One night of an agent with `dreaming` on.
+      properties:
+        dreamId: { type: string }
+        agentId: { type: string }
+        status:
+          type: string
+          enum: [running, completed, failed]
+        startedAt: { type: string }
+        finishedAt: { type: string }
+        chatsRead: { type: integer }
+        subject:
+          type: string
+          description: What the changes are about, in a few words. Absent when nothing changed.
+        traceId:
+          type: string
+          description: The dream's trace, once it finished.
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [learned, fixed, merged, removed]
+              title:
+                type: string
+                description: The memory's title.
+              note:
+                type: string
+                description: One sentence on what changed.
+        costUsd:
+          type: number
+          description: Model cost at public rates. Absent when the model's price is unknown.
+        error: { type: string }
+        undoneAt: { type: string }
+        canUndo: { type: boolean }
+
     CronRun:
       type: object
       description: One recorded execution of a cron job.
@@ -8999,6 +9212,9 @@ components:
         allowRunOverrides:
           type: boolean
           description: "Let a runtime-key caller send `system` messages and `model` overrides on a run. Off by default: the runtime key is embeddable, so without this a request carrying either is refused with HTTP 403 (code run_overrides_disabled). Account keys are unaffected."
+        dreaming:
+          type: boolean
+          description: "Reread the agent's new chats every night and correct its workspace memory, on the agent's own model key. Off by default."
         sandboxes:
           type: array
           items: { type: string }
@@ -9329,13 +9545,13 @@ components:
       properties:
         platform:
           type: string
-          description: Adapter name, e.g. slack, discord, telegram, github, linear, pancake, zalo, whatsapp, teams, gchat, twilio, instagram, messenger.
+          description: Adapter name, e.g. slack, discord, telegram, github, linear, notion, pancake, zalo, whatsapp, teams, gchat, twilio, instagram, messenger.
         externalId:
           type: string
           description: Provider id of the place, such as a Slack channel id or an owner/repo.
         workspaceRef:
           type: string
-          description: What the place sits in, so a message from another one skips the record. Slack or Teams team id, Discord guild id, GitHub owner, Linear organization id, Pancake or Messenger page id, Instagram account id, WhatsApp phone number id, Twilio receiving number in E.164, Telegram or Zalo bot id (the digits before ":" in the bot token). Unset, the record applies on every one.
+          description: What the place sits in, so a message from another one skips the record. Slack or Teams team id, Discord guild id, GitHub owner, Linear organization id, Notion workspace id, Pancake or Messenger page id, Instagram account id, WhatsApp phone number id, Twilio receiving number in E.164, Telegram or Zalo bot id (the digits before ":" in the bot token). Unset, the record applies on every one.
         name:
           type: string
         description:
@@ -9966,7 +10182,7 @@ components:
                 description: Optional allow-list; omitted means all events
         code:
           type: array
-          description: Code hooks (`POST /v1/hooks`) this agent runs.
+          description: Code hooks (`POST /v1/hooks`) this agent runs. List hooks of the agent's own stage.
           items:
             type: object
             required: [hookId]
@@ -10491,6 +10707,59 @@ components:
               items:
                 type: string
               description: Team keys this connection answers in, such as ENG. Every team when omitted or set to ["*"], none when empty.
+            allowedUserIds:
+              type: array
+              items:
+                type: string
+              description: Provider user ids allowed to trigger the agent. Everyone when omitted or set to ["*"].
+            trace:
+              type: string
+              enum: [enabled, disabled]
+              default: disabled
+              description: Whether replies from this channel include a dashboard trace link. Off by default. Trace collection is unaffected.
+            partition:
+              type: object
+              description: "Hierarchical workspace isolation scope for workspaces with `isolation: conversation`."
+              required: [by]
+              properties:
+                alias:
+                  type: string
+                  pattern: "^[A-Za-z0-9._-]+$"
+                  description: Model-visible child scope folder name. Required when by is conversation; not allowed when by is shared.
+                by:
+                  type: string
+                  enum: [shared, conversation]
+        notion:
+          type: object
+          description: Notion page comments that address the agent, as the integration `token` belongs to. Every `comment.created` event must carry a valid `X-Notion-Signature`, made with `verificationToken`. Until `verificationToken` is set, the connection accepts only Notion's unsigned one-time verification request and writes the token to the agent's logs.
+          properties:
+            id:
+              type: string
+              description: Optional stable identifier for this channel connection (set by CLI-generated channel references).
+            token:
+              type: string
+              description: Internal integration secret. Reads the comment each event names and posts replies.
+            verificationToken:
+              type: string
+              description: The token from Notion's subscription verification request, which Notion signs every event with.
+            userName:
+              type: string
+              description: Plain-text name that addresses the agent as `@userName`. Defaults to `notion-bot`.
+            mentionMode:
+              type: string
+              enum: [mention, all-comments, keyword]
+              default: mention
+              description: "`mention` answers `@userName`, `all-comments` every comment not written by an integration, `keyword` any of `keywords`."
+            keywords:
+              type: array
+              items:
+                type: string
+              description: Words that address the agent. Required when mentionMode is keyword.
+            allowedChannelIds:
+              type: array
+              items:
+                type: string
+              description: Page ids this connection answers on, hyphenated or not. Every page shared with the integration when omitted or set to ["*"], none when empty.
             allowedUserIds:
               type: array
               items:

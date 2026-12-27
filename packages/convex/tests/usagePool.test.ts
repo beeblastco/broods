@@ -6,6 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import { purgeOrg } from "../model/cascade";
 import { PLAN_LIMITS, type Plan } from "../model/planLimits";
 import schema from "../schema";
+import { stubCoreAccountDelete } from "./coreAccountDelete";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -44,6 +45,7 @@ interface SeededOrg {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   caller.authId = PAYER;
 });
 
@@ -171,6 +173,7 @@ test("deleting an org leaves the owner's pool where it was", async () => {
   const a = await seedOrg(t, PAYER, "pro", "A");
   const b = await seedOrg(t, PAYER, "pro", "B");
   await record(t, a.accountId, { egressGb: PRO_EGRESS });
+  stubCoreAccountDelete(t);
 
   await t.run(async (ctx) => purgeOrg(ctx, a.orgId));
   await t.finishAllScheduledFunctions(vi.runAllTimers);
@@ -255,6 +258,42 @@ test("an account no org owns is metered on its own", async () => {
     await t.run(async (ctx) => ctx.db.query("usagePools").collect()),
   ).toEqual([]);
 });
+
+test("only the owners BROODS_UNLIMITED_OWNERS lists have no limits, in every org they own", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", `auth_first, ${PAYER}`);
+  vi.useFakeTimers({ now: NOW });
+  const t = poolTest();
+  const a = await seedOrg(t, PAYER, "pro", "A");
+  const b = await seedOrg(t, PAYER, "pro", "B");
+  const other = await seedOrg(t, "auth_other", "pro", "Other");
+  await record(t, a.accountId, { egressGb: PRO_EGRESS * 2 });
+  await record(t, other.accountId, { egressGb: PRO_EGRESS * 2 });
+
+  expect((await status(t, a.accountId))?.enforced).toBe(false);
+  expect((await status(t, b.accountId))?.enforced).toBe(false);
+  expect(await status(t, other.accountId)).toMatchObject({
+    enforced: true,
+    usedPercent: 200,
+  });
+  await activate(t, PAYER, a.orgId);
+  const usage = await t.query(api.account.budget.getForActiveOrg, {});
+  expect(usage).toMatchObject({ enforced: false, caps: null, level: "ok" });
+  expect(usage?.totals.egressGb).toBe(PRO_EGRESS * 2);
+});
+
+test.each([undefined, "", ",", "auth_pay", `${PAYER}_2`, `x${PAYER}`])(
+  "BROODS_UNLIMITED_OWNERS set to %j leaves the owner's limits on",
+  async (value) => {
+    vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+    vi.stubEnv("BROODS_UNLIMITED_OWNERS", value);
+    vi.useFakeTimers({ now: NOW });
+    const t = poolTest();
+    const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+
+    expect((await status(t, accountId))?.enforced).toBe(true);
+  },
+);
 
 async function addMember(
   t: T,

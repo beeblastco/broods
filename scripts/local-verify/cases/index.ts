@@ -1,6 +1,7 @@
 import type { VerifyCase } from "../harness.ts";
 import { agentRun } from "./agent-run.ts";
 import { cronInheritedContext, cronRun } from "./cron-run.ts";
+import { dreaming } from "./dreaming.ts";
 import { asyncToolHandback } from "./async-tool-handback.ts";
 import { auditLedger } from "./audit-ledger.ts";
 import { authFailures } from "./auth-failures.ts";
@@ -20,6 +21,7 @@ import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
 import { harnessCheckpoint } from "./harness-checkpoint.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
+import { heldMcpBundle } from "./held-mcp-bundle.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
 import { manyAgentSync } from "./many-agent-sync.ts";
@@ -50,6 +52,7 @@ import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
 import { stageBill } from "./stage-bill.ts";
 import { stageDelete } from "./stage-delete.ts";
+import { stageHooks } from "./stage-hooks.ts";
 import { projectCreate } from "./project-create.ts";
 import { statusReadHandback } from "./status-read-handback.ts";
 import { steerAtBoundary } from "./steer-at-boundary.ts";
@@ -77,6 +80,7 @@ import { cliWorkspaceSandbox } from "./cli-workspace-sandbox.ts";
 export const verifyCases: readonly VerifyCase[] = [
   agentRun,
   cronRun,
+  dreaming,
   cronInheritedContext,
   websocketAttachAbort,
   websocketRuntimeKey,
@@ -120,8 +124,10 @@ export const verifyCases: readonly VerifyCase[] = [
   handChanges,
   deployHistory,
   largeSkillSync,
+  heldMcpBundle,
   stageSource,
   stageDelete,
+  stageHooks,
   sandboxAdd,
   projectCreate,
   applyTicket,
