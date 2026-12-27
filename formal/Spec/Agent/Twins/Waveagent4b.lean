@@ -356,6 +356,13 @@ def storedEvents (call : Json) : Prog Json := do
 private def systemMessage (content : Json) : Json :=
   Json.mkObj [("role", toJson "system"), ("content", content)]
 
+/-- `systemIf`'s `content()` call, which enters the caller's callback and runs its effects. -/
+private def systemContent (effects : Prog Json) : Prog (List Json) := do
+  Prog.drain (fun entered _ =>
+    if entered == "arg1" then do let _ ← effects
+    else Prog.unsupported s!"callback {entered}") 1
+  pure [systemMessage (← Prog.effect "content")]
+
 /-- `Session.buildSystemPromptParts` -/
 def buildSystemPromptParts (call : Json) : Prog Json := do
   let config := thisField call "agentConfig"
@@ -370,29 +377,29 @@ def buildSystemPromptParts (call : Json) : Prog Json := do
     | _ => Prog.unsupported "a load never finished"
   let memorySystem ←
     if (items memoryFiles).isEmpty then pure []
-    else pure [systemMessage (← Prog.effect "formatMemorySystemPrompt" [memoryFiles])]
+    else systemContent (Prog.effect "formatMemorySystemPrompt" [memoryFiles])
   let memoryTool ← Prog.effect "this.isMemoryToolEnabled"
   let harness ← Prog.effect "this.enableDefaultHarness"
   let workspaceSystem ←
-    if truthy harness then do
+    if truthy harness then systemContent do
       let workspaces ← Prog.effect "this.resolvedWorkspaces"
-      pure [systemMessage (← Prog.effect "formatWorkspaceHarnessSystemPrompt" [workspaces, memoryTool])]
+      Prog.effect "formatWorkspaceHarnessSystemPrompt" [workspaces, memoryTool]
     else pure []
   let memoryHarnessSystem ←
-    if truthy memoryTool then do
+    if truthy memoryTool then systemContent do
       let scope ← Prog.effect "channelScopeKeyFromConversation" [thisField call "conversationKey"]
-      pure [systemMessage (← Prog.effect "formatMemoryHarnessSystemPrompt" [scope])]
+      Prog.effect "formatMemoryHarnessSystemPrompt" [scope]
     else pure []
   let schedulerSystem ←
     if field (field config "scheduler") "enabled" == toJson true then
-      pure [systemMessage (← Prog.effect "formatSchedulerSystemPrompt")]
+      systemContent (Prog.effect "formatSchedulerSystemPrompt")
     else pure []
   let skillsSystem ←
     if (items skills).isEmpty then pure []
-    else pure [systemMessage (← Prog.effect "formatSkillsSystemPrompt" [skills])]
+    else systemContent (Prog.effect "formatSkillsSystemPrompt" [skills])
   let subagentSystem ←
     if field (field config "subagent") "enabled" == toJson true then
-      pure [systemMessage (← Prog.effect "formatSubagentSystemPrompt" [subagents])]
+      systemContent (Prog.effect "formatSubagentSystemPrompt" [subagents])
     else pure []
   let agentMessages ← Prog.effect "agentSystemMessages" [agentSystem]
   let stored := items agentMessages ++ memorySystem ++ workspaceSystem ++ memoryHarnessSystem ++
