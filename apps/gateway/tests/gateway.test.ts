@@ -3534,6 +3534,31 @@ test.each([1, 2])(
   },
 );
 
+test("a running task passes the history traces a slow client has not read yet", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const { socket, sent } = observabilitySocket();
+  socket.getBufferedAmount = (): number => 300 * 1024;
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      liveTraceStream([{ traceId: "open", kind: "task", status: "running" }])
+        .nats,
+    );
+    await waitForCondition(() => sent.length === 2);
+    expect(sent.map((message) => message.type)).toEqual(["ready", "span"]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("time spent opening NATS does not count as Tempo silence", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;

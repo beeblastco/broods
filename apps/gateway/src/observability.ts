@@ -124,6 +124,8 @@ const TEMPO_DETAIL_CONCURRENCY = 6;
 // No single TraceQL search instead: Tempo 2.7 select() has no wildcard, rejects span:parentID.
 const TEMPO_BACKFILL_CHUNK = 12;
 const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
+// History traces are large: with this room left, the small early task rows still go between them.
+const OBS_HISTORY_BUFFERED_BYTES = 256 * 1024;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
 // About one 10-step run: a replay this small goes out at once, so a quiet stage waits for nothing.
@@ -808,6 +810,7 @@ async function sendBackfill(
             socket,
             (): boolean => state.runs.traces !== run,
             OBS_LIST_MAX_WAIT_MS,
+            OBS_HISTORY_BUFFERED_BYTES,
           );
           if (state.runs.traces !== run) return;
           const sent = sendObs(socket, {
@@ -1443,11 +1446,12 @@ async function waitForObsDrain(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   shouldStop: () => boolean,
   maxWaitMs: number,
+  maxBufferedBytes = OBS_SHED_BUFFERED_BYTES,
 ): Promise<void> {
   const deadline = Date.now() + maxWaitMs;
   while (
     socket.readyState === WebSocket.OPEN &&
-    socket.getBufferedAmount() > OBS_SHED_BUFFERED_BYTES &&
+    socket.getBufferedAmount() > maxBufferedBytes &&
     !shouldStop() &&
     Date.now() < deadline
   ) {
