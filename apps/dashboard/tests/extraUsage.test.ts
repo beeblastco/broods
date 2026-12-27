@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { type BudgetUsage, formatPercent } from "../app/lib/allowance";
 import {
   type ExtraUsage,
+  extraPercent,
   extraPrice,
   extraUsageNotice,
   extraUsageRows,
@@ -193,9 +194,13 @@ test("a failed payment names the oldest unpaid month, and only the owner can pay
 test("a percent far past 100 has a comma as its thousands separator in every browser language", () => {
   const format = spyOn(Number.prototype, "toLocaleString");
 
-  expect(formatPercent(2207)).toBe("2,207%");
+  expect(extraPercent(2207)).toBe("2,207%");
   expect(format).toHaveBeenCalledWith("en-US");
   format.mockRestore();
+});
+
+test("with extra usage off the percent is written exactly as before", () => {
+  expect(formatPercent(2207)).toBe("2207%");
 });
 
 test("the plan table's extra prices are short enough for their column", () => {

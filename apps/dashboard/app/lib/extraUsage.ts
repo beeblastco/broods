@@ -43,6 +43,12 @@ interface Viewer {
   ownerName: string;
 }
 
+/** Percent used while extra usage is on or paused, where it can pass 1,000. The comma is
+ * fixed: a Dutch or German browser would print "2.207%", which reads like two percent. */
+export function extraPercent(percent: number): string {
+  return `${Math.round(percent).toLocaleString("en-US")}%`;
+}
+
 /** The plan table's "Extra on Pro" cell for one metered row. */
 export function extraPrice(
   resource: Resource,

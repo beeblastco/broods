@@ -29,6 +29,7 @@ import {
 import { toErrorMessage } from "@/app/lib/errors";
 import {
   type ExtraUsage,
+  extraPercent,
   extraPrice,
   extraUsageNotice,
   extraUsageRows,
@@ -301,7 +302,7 @@ function PlanCard({
         <ClosestCap
           budget={budget}
           usageHref={usageHref}
-          keepsRunning={extra?.state === "on"}
+          extraState={extra?.state ?? "off"}
         />
         {actions}
       </div>
@@ -633,15 +634,15 @@ function MonthlyBill({
   );
 }
 
-// `keepsRunning`: extra usage is on, so passing 100% stops nothing and is not shown as alarm.
+// While extra usage is on, passing 100% stops nothing and is not shown as alarm.
 function ClosestCap({
   budget,
   usageHref,
-  keepsRunning,
+  extraState,
 }: {
   budget: BudgetUsage | null;
   usageHref: string;
-  keepsRunning: boolean;
+  extraState: ExtraUsage["state"];
 }): React.JSX.Element {
   const used = budget?.usedPercent;
 
@@ -651,12 +652,12 @@ function ClosestCap({
         <span
           className={cn(
             "text-sm tabular-nums",
-            keepsRunning
+            extraState === "on"
               ? BUDGET_LEVEL_TEXT.ok
               : BUDGET_LEVEL_TEXT[budget.level],
           )}
         >
-          {formatPercent(used)} used
+          {extraState === "off" ? formatPercent(used) : extraPercent(used)} used
         </span>
       )}
       <Button
