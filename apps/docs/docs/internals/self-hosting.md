@@ -278,7 +278,7 @@ bun run --filter @broods/edge generate file \
 
 ### gateway
 
-Stateless; scale it with replicas.
+Stateless; scale it with replicas. On an upgrade, update it before the dashboard: an older gateway hands out positions past log and trace rows it dropped, so a reopened list would skip them.
 
 | Variable                                                                                                                                             | Required               | Notes                                                                                         |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------- |

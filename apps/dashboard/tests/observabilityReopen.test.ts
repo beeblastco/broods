@@ -47,7 +47,7 @@ let switchTo = (_view: View): void => {};
 let unmount = (): void => {};
 
 // Replays as the gateway does: after a cursor it can open, or else the last 30 minutes. One row a
-// millisecond, then history: the rows older than that, one a frame, and the closing frame.
+// millisecond, then history: the newest rows stored, one a frame, and the closing frame.
 class FakeSocket {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -84,8 +84,9 @@ class FakeSocket {
     const oldest = recent === -1 ? published.length : recent;
     this.next = cursor <= published.length ? cursor : oldest;
     this.emit({ type: "ready", seq: String(this.next) });
-    const older = published.slice(0, oldest);
-    this.pump(message, message.backfill ? older.slice(-message.backfill) : []);
+    const until = message.range?.to ?? Date.now();
+    const stored = published.filter(({ at }) => at <= until);
+    this.pump(message, message.backfill ? stored.slice(-message.backfill) : []);
   }
 
   private emit(frame: object): void {
@@ -273,13 +274,13 @@ test("a reconnect does not forget that the list dropped rows", () => {
   expectEveryRow();
 });
 
-test("visits to a busy stage do not grow the list, and rows shown stay", () => {
+test("a visit to a busy stage grows the list by one history page at most, and rows shown stay", () => {
   startStage(250);
   openList({ rangeMs: HOUR });
   advance(1_000);
   act(() => showNew());
   const shown = published.map(({ row }) => row.spanId);
-  for (let visit = 0; visit < 10; visit++) {
+  for (let visit = 0; visit < 12; visit++) {
     unmount();
     advance(MINUTE);
     publish(250);
@@ -287,7 +288,8 @@ test("visits to a busy stage do not grow the list, and rows shown stay", () => {
     advance(3_000);
   }
   const ids = held.map((row) => row.spanId);
-  expect(ids.length).toBeLessThanOrEqual(250 + 2_000);
+  expect(ids.length).toBeLessThanOrEqual(250 + 2_000 + 12 * 50);
+  expect(newCount).toBeLessThanOrEqual(2_000);
   expect(ids).toEqual(expect.arrayContaining(shown));
 
   // Rows were dropped, so opens load in full until the stage is calm again.
@@ -300,17 +302,24 @@ test("visits to a busy stage do not grow the list, and rows shown stay", () => {
   unmount();
   openList({ rangeMs: HOUR });
   advance(1_000);
-  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "2755");
+  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "3255");
 });
 
 test("rows held back come back held back, and only while they are not listed", () => {
-  startStage(5);
+  startStage(0);
   openList({ rangeMs: HOUR });
   advance(1_000);
-  expect(newCount).toBe(5);
+  publish(60);
+  advance(1_000);
+  expect(newCount).toBe(60);
   unmount();
   openList({ rangeMs: HOUR });
-  expect(newCount).toBe(5);
+  expect(newCount).toBe(60);
+
+  // The history page lists the newest 50, so only the other 10 still wait.
+  advance(1_000);
+  expect(newCount).toBe(10);
+  expectEveryRow();
 
   // Shown in another range, they are listed here too.
   switchTo({ rangeMs: 24 * HOUR });
@@ -323,20 +332,22 @@ test("rows held back come back held back, and only while they are not listed", (
 });
 
 test("rows held back do not come back once their run left the range", () => {
-  startStage(2);
-  publish(1, 50 * MINUTE);
-  const { at, row } = published[2];
-  published.push({ at: at, row: { ...row, spanId: "step", startTimeMs: at } });
+  startStage(0);
   openList({ rangeMs: HOUR });
   advance(1_000);
-  expect(newCount).toBe(3);
+  publish(1, 50 * MINUTE);
+  const { at, row } = published[0];
+  published.push({ at: at, row: { ...row, spanId: "step", startTimeMs: at } });
+  publish(60);
+  advance(1_000);
+  expect(newCount).toBe(61);
   unmount();
 
   advance(20 * MINUTE);
   openList({ rangeMs: HOUR });
   advance(1_000);
-  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "4");
-  expect(newCount).toBe(2);
+  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "62");
+  expect(newCount).toBe(10);
 });
 
 function advance(ms: number): void {
