@@ -209,14 +209,11 @@ export async function renameWorkspacePath(
     );
 
   // Each source goes right after its own copy, so running a cut off move again finishes it.
-  const markedFolders = new Set(taken.keys());
+  const marked = new Set(taken.keys());
   for (const { from, to } of moves) {
     const copy = taken.get(to);
     if (!copy) {
-      const folder = to.slice(0, to.lastIndexOf("/", to.length - 2) + 1);
-      if (!markedFolders.has(folder))
-        await ensureS3DirectoryMarkers(target.bucket, to, target.access);
-      markedFolders.add(folder);
+      await ensureS3DirectoryMarkers(target.bucket, to, target.access, marked);
       await copyS3Object(
         target.bucket,
         from.key,
@@ -225,6 +222,7 @@ export async function renameWorkspacePath(
         {},
         target.access,
       );
+      marked.add(to);
     } else if (!to.endsWith("/")) {
       const now = await Promise.all(
         [from, copy].map((file) =>

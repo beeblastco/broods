@@ -1,10 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import {
-  copyS3Object,
-  ensureS3DirectoryMarkers,
-  readS3Bytes,
-  type S3ObjectInfo,
-} from "../model/s3";
+import { copyS3Object, readS3Bytes, type S3ObjectInfo } from "../model/s3";
 import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 
@@ -56,7 +51,6 @@ const ROOT = `${await workspaceNamespace(REF.accountId, REF.workspaceId)}/`;
 beforeEach(() => {
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
   objects.clear();
-  vi.mocked(ensureS3DirectoryMarkers).mockClear();
   vi.mocked(readS3Bytes).mockClear();
 });
 
@@ -213,19 +207,6 @@ test("a file can take the name of the folder it leaves empty", async () => {
   await renameWorkspacePath(REF, "a/b", "a");
 
   expect(files()).toEqual({ a: "file" });
-});
-
-test("folder markers are written once for each folder that has none", async () => {
-  fill({ "a/x/1": "1", "a/x/2": "2", "a/y/1": "3", "a/y/2": "4", "b/y/": "" });
-
-  await renameWorkspacePath(REF, "a", "b");
-
-  expect(ensureS3DirectoryMarkers).toHaveBeenCalledTimes(1);
-  expect(ensureS3DirectoryMarkers).toHaveBeenCalledWith(
-    "managed-workspace-bucket",
-    `${ROOT}b/x/1`,
-    undefined,
-  );
 });
 
 test("a folder joins one that holds other files", async () => {

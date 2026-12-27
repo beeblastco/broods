@@ -124,3 +124,17 @@ test("a file is renamed and deleted where a missing key answers 403", async () =
 
   expect(await deleteWorkspacePath(REF, "docs")).toBe(2);
 });
+
+test("a folder move writes no marker for a folder that has one or just got one", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["a/", "a/x/1", "a/x/2", "a/y/1", "a/z/1", "b/y/"])
+    bucket.set(`${root}${path}`, new Uint8Array());
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(
+    mockSend.mock.calls.flatMap(([command]) =>
+      command instanceof PutObjectCommand ? [command.input.Key] : [],
+    ),
+  ).toEqual([root, `${root}b/x/`, `${root}b/z/`]);
+});

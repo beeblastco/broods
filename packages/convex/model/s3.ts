@@ -117,10 +117,12 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
+// Skips the folders in `marked` and adds those it writes, so one set can serve many keys.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
   key: string,
   access?: S3Access,
+  marked: Set<string> = new Set(),
 ): Promise<void> {
   const parts = key.split("/").filter(Boolean);
   parts.pop();
@@ -128,6 +130,7 @@ export async function ensureS3DirectoryMarkers(
   let prefix = "";
   for (const part of parts) {
     prefix = prefix ? `${prefix}/${part}` : part;
+    if (marked.has(`${prefix}/`)) continue;
     await writeS3Object(
       bucket,
       `${prefix}/`,
@@ -135,6 +138,7 @@ export async function ensureS3DirectoryMarkers(
       { contentType: "application/x-directory" },
       access,
     );
+    marked.add(`${prefix}/`);
   }
 }
 
