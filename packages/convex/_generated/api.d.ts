@@ -1356,6 +1356,7 @@ export declare const api: {
         "public",
         {},
         Array<{
+          disabled: boolean;
           name: string;
           orgId: Id<"orgs">;
           provisioned: boolean;
