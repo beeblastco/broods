@@ -145,7 +145,7 @@ const COMMAND_FLAGS: Record<string, string[]> = {
   up: ["--fresh", "--perf", "--dashboard", "--reset-file-system"],
   down: ["--purge"],
   status: ["--key"],
-  verify: [],
+  verify: ["--shard=1/3", "--shard=2/3", "--shard=3/3"],
   perf: ["--record"],
 };
 
