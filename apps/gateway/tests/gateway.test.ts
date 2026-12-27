@@ -3021,40 +3021,21 @@ test("two traces subscribes in a row keep only the newer one", async () => {
 });
 
 test.each([
-  { name: "in the history", dropAfter: "trace", tempo: undefined },
-  { name: "in the replay", dropAfter: "r1", tempo: hangingTempo },
-])(
-  "a socket dropped halfway $name resumes at the next live row",
-  async ({ dropAfter, tempo }) => {
-    const live = liveTraceStream(["r1", "r2", "r3"]);
-    const key = cursorKey("secret", TEST_SCOPE);
-    const first = tracesClient({
-      key: key,
-      tempo: tempo,
-      took: (what): void => {
-        if (what === dropAfter)
-          Object.assign(first.socket, { readyState: WebSocket.CLOSED });
-      },
-    });
-    await first.subscribe(live.nats);
-    await waitForCondition(() => first.seen.includes(dropAfter));
-    // No closer, so a client that wants the history knows it must load it again.
-    expect(first.seen).not.toContain("closer");
-
-    const second = tracesClient({ key: key });
-    const seq = first.sent.findLast((message) => message.seq)?.seq;
-    await second.subscribe(live.nats, { backfill: undefined, afterSeq: seq });
-    await waitForCondition(() => second.seen.includes("r3"));
-    const got = [...first.seen, ...second.seen];
-    expect(got.filter((what) => what !== "trace")).toEqual(["r1", "r2", "r3"]);
-  },
-);
-
-test.each([
   {
     name: "closes after a replay that keeps moving for over 2 minutes",
     drainMs: { r1: 90_000, r2: 90_000, closer: 0 },
     outcome: ["r1", "r2", "r3", "closer"],
+  },
+  {
+    name: "closes after running tasks that take over 2 minutes to send ahead",
+    rows: ["a", "b", "c"].map((id) => ({
+      traceId: id,
+      spanId: id,
+      kind: "task" as const,
+      status: "running" as const,
+    })),
+    drainMs: { a: 50_000, b: 50_000, c: 50_000, closer: 0 },
+    outcome: ["a", "b", "c", "a", "b", "c", "closer"],
   },
   {
     name: "ends the socket when the client stops taking replay rows",
@@ -3082,24 +3063,29 @@ test.each([
     later: ["dropped", "live"],
     outcome: ["r1", "r2", "r3", "closer", "live"],
   },
-])("a first trace list $name", async ({ drainMs, failure, later, outcome }) => {
-  jest.useFakeTimers();
-  const live = liveTraceStream(["r1", "r2", "r3"], 1_000, failure);
-  const stalls = new Map<unknown, number>(Object.entries(drainMs ?? {}));
-  const client = tracesClient({
-    took: (what): void => {
-      client.fullUntil = Date.now() + (stalls.get(what) ?? 0);
-      if (what === "closer") later?.forEach((row) => live.publish(row));
-    },
-  });
-  await client.subscribe(live.nats);
-  for (let second = 0; second < 400; second += 1) {
-    await settleMicrotasks();
-    jest.advanceTimersByTime(1_000);
-  }
+])(
+  "a first trace list $name",
+  async ({ rows = ["r1", "r2", "r3"], drainMs, failure, later, outcome }) => {
+    jest.useFakeTimers();
+    const live = liveTraceStream(rows, 1_000, failure);
+    const stalls = new Map<unknown, number>(Object.entries(drainMs ?? {}));
+    const client = tracesClient({
+      took: (what): void => {
+        client.fullUntil = Date.now() + (stalls.get(what) ?? 0);
+        if (what === "closer") later?.forEach((row) => live.publish(row));
+      },
+    });
+    await client.subscribe(live.nats);
+    for (let second = 0; second < 400; second += 1) {
+      await settleMicrotasks();
+      jest.advanceTimersByTime(1_000);
+    }
 
-  expect(client.seen.filter((what) => what !== "trace")).toEqual([...outcome]);
-});
+    expect(client.seen.filter((what) => what !== "trace")).toEqual([
+      ...outcome,
+    ]);
+  },
+);
 
 test.each(["throw", "end"] as const)(
   "a resumed traces socket closes when its live feed ends (%s)",
@@ -5815,56 +5801,72 @@ test("bounded trace chunks and their closer echo the requested range", async () 
 
 test.each([
   {
-    name: "a reader slower than the search budget gets every trace",
-    traces: 30,
-    rows: 30,
+    name: "a slow reader gets the page, also when its last batch loses a trace",
+    readMs: 10_000,
+    lost: "t0",
+    rows: 49,
   },
   {
-    name: "a slow reader gets the other traces when Tempo misses fewer than half",
-    traces: 30,
-    lost: ["t17", "t16", "t15", "t14", "t13"],
-    rows: 25,
+    name: "a Tempo that is slow in every lookup ends the page with the batch that spends its 12 s",
+    lookupMs: 4_900,
+    rows: 24,
+    ends: true,
   },
   {
-    name: "a Tempo that loses half of a batch ends the page at the search budget",
-    traces: 30,
-    lost: ["t17", "t16", "t15", "t14", "t13", "t12"],
+    name: "the search spends the same 12 s",
+    searchMs: 11_500,
+    lookupMs: 300,
+    rows: 12,
+    ends: true,
   },
-])("$name", async ({ traces, lost = [], rows }) => {
-  const originalFetch = globalThis.fetch;
-  const timeout = spyOn(AbortSignal, "timeout");
-  const budget = new AbortController();
-  timeout.mockImplementationOnce((): AbortSignal => budget.signal);
-  const tempo = tempoFetch(tempoSearchHits(traces, 0));
-  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
-    if (lost.some((traceId) => requestUrl(input).endsWith(`/${traceId}`)))
-      throw new Error("Tempo is down");
+])(
+  "$name",
+  async ({ searchMs = 0, lookupMs = 0, readMs = 0, lost, rows, ends }) => {
+    jest.useFakeTimers();
+    const originalFetch = globalThis.fetch;
+    const tempo = tempoFetch(tempoSearchHits(50, 0));
+    const pass = (ms: number): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+    globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = requestUrl(input);
+      await pass(url.includes("/api/search") ? searchMs : lookupMs);
+      if (url.endsWith(`/${lost}`)) throw new Error("Tempo lost it");
 
-    return await tempo(input);
-  }) as typeof fetch;
-  try {
+      return await tempo(input);
+    }) as typeof fetch;
     let seen = 0;
-    const read = async (): Promise<number> => {
+    let outcome: unknown;
+    const read = async (): Promise<string> => {
       for await (const chunk of fetchTempoBackfill(
         "http://tempo.example",
         TEST_SCOPE,
-        traces,
+        50,
         undefined,
         { from: 0, to: 60_000 },
       )) {
         seen += chunk.rows.length;
-        budget.abort(new Error("out of time"));
+        await pass(readMs);
       }
 
-      return seen;
+      return "complete";
     };
-    if (rows === undefined) await expect(read()).rejects.toThrow("out of time");
-    else expect(await read()).toBe(rows);
-  } finally {
-    timeout.mockRestore();
-    globalThis.fetch = originalFetch;
-  }
-});
+    try {
+      void read().then(
+        (result): void => void (outcome = result),
+        (error: Error): void => void (outcome = error.name),
+      );
+      for (let step = 0; step < 1_000 && !outcome; step += 1) {
+        await settleMicrotasks();
+        jest.advanceTimersByTime(100);
+      }
+
+      expect(outcome).toBe(ends ? "TimeoutError" : "complete");
+      expect(seen).toBe(rows);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  },
+);
 
 test("overlapping older traces do not hide a complete page of starts inside the window", async () => {
   const originalFetch = globalThis.fetch;

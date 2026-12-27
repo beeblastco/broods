@@ -639,7 +639,7 @@ private def closeExpired (call : Json) : Prog Json := do
 private def socketReady (socket : Json) : Json :=
   if isOpaque socket then Twin.field socket "readyState" else f socket "readyState"
 
-/-- The limit is asked again at every look, because history can end or a turn can change meanwhile. -/
+/-- The limit is asked again at every look, because the wait for an idle link can end meanwhile. -/
 private def hasRoom : Prog Bool := do
   let buffered ← Prog.effect "socket.getBufferedAmount"
   let limit ← Prog.effect "maxBufferedBytes"

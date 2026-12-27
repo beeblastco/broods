@@ -98,6 +98,8 @@ const TEMPO_BACKFILL_WINDOW_S = 7 * 24 * 60 * 60;
 const TEMPO_RETENTION_DAYS = 90;
 // A search walks every block in the window; a trace by id is an index hit.
 const TEMPO_SEARCH_TIMEOUT_MS = 15_000;
+// What Tempo may take for one bounded page, search and lookups together.
+const TEMPO_PAGE_BUDGET_MS = 12_000;
 const TEMPO_TRACE_TIMEOUT_MS = 5_000;
 // A still-growing trace is inside the NATS replay window, so a stale shared answer never shows.
 const TEMPO_TRACE_SHARE_MS = 5 * 60 * 1000;
@@ -989,8 +991,10 @@ export async function* fetchTempoBackfill(
   url.searchParams.set("start", String(start));
   url.searchParams.set("end", String(end));
 
-  const budget = range ? AbortSignal.timeout(12_000) : undefined;
-  const searchBudget = budget ?? AbortSignal.timeout(TEMPO_SEARCH_TIMEOUT_MS);
+  let askedAt = Date.now();
+  const searchBudget = AbortSignal.timeout(
+    range ? TEMPO_PAGE_BUDGET_MS : TEMPO_SEARCH_TIMEOUT_MS,
+  );
   // Starts an hour before range.to (an hour range is one page) or before now without a range.
   let pageStart = Math.max(
     start,
@@ -1088,24 +1092,25 @@ export async function* fetchTempoBackfill(
   };
   if (page.rows.length === 0 && page.nextTo !== undefined)
     yield { rows: [], failures: 0, nextTo: page.nextTo };
+  let tempoMs = Date.now() - askedAt;
   for (let at = 0; at < page.rows.length; at += TEMPO_BACKFILL_CHUNK) {
+    if (range && tempoMs >= TEMPO_PAGE_BUDGET_MS)
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    askedAt = Date.now();
     const results = await mapWithConcurrency(
       page.rows.slice(at, at + TEMPO_BACKFILL_CHUNK),
       TEMPO_DETAIL_CONCURRENCY,
       (traceSummary) => fetchTempoTrace(tempoUrl, traceSummary.traceID),
     );
-    const failures = results.filter(
-      (result) => result.status === "rejected",
-    ).length;
-    // Only a Tempo that loses half of a batch ends a page early, never a client that reads slowly.
-    if (failures * 2 >= results.length) budget?.throwIfAborted();
+    // Before the yield, which lasts as long as the client needs to take the rows.
+    tempoMs += Date.now() - askedAt;
     yield {
       rows: results
         .flatMap((result) =>
           result.status === "fulfilled" ? result.value : [],
         )
         .filter((row) => rowInScope(row, scope)),
-      failures: failures,
+      failures: results.filter((result) => result.status === "rejected").length,
       ...(page.nextTo !== undefined ? { nextTo: page.nextTo } : {}),
     };
   }
@@ -1238,12 +1243,10 @@ async function* countReplay(
   try {
     for await (const message of runningTasksFirst(messages, pending)) {
       yield message;
+      stall.refresh();
       if (!message.info) continue;
       left = message.info.pending > 0 ? left - 1 : 0;
-      if (left > 0) {
-        stall.refresh();
-        continue;
-      }
+      if (left > 0) continue;
       clearTimeout(stall);
       list.replayed.resolve();
     }
