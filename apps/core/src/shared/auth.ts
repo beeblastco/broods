@@ -161,7 +161,7 @@ export async function resolveBearerAuth(
   }
 
   if (isServiceToken(headers, token)) {
-    const accountId = headers["x-account-id"] ?? headers["X-Account-Id"];
+    const accountId = headers["x-account-id"];
     if (!accountId) return null;
     const account = await getStorage().accounts.getById(accountId);
     if (!account || account.status !== "active") return null;
