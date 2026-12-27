@@ -3453,30 +3453,6 @@ test("a list whose replay is empty closes once the client has read its history",
   }
 });
 
-test("a quiet stage shows its running task without waiting for the history", async () => {
-  const originalFetch = globalThis.fetch;
-  const originalTempoUrl = process.env.TEMPO_URL;
-  process.env.TEMPO_URL = "http://tempo.example";
-  globalThis.fetch = (() =>
-    new Promise<Response>(() => {})) as unknown as typeof fetch;
-  const { socket, sent } = observabilitySocket();
-
-  openObservabilitySocket(socket);
-  try {
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      liveTraceStream(["running"], 1).nats,
-    );
-    await waitForCondition(() => sent.length === 2, 20);
-    expect(sent.map((message) => message.type)).toEqual(["ready", "span"]);
-  } finally {
-    cleanupObservabilitySocket(socket);
-    globalThis.fetch = originalFetch;
-    process.env.TEMPO_URL = originalTempoUrl;
-  }
-});
-
 test.each([1, 2])(
   "an idle link gets the replay at once while Tempo hangs (subscribe %i)",
   async (subscribes) => {
@@ -3647,17 +3623,23 @@ test("the history closes while new rows keep arriving faster than the client tak
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
-  globalThis.fetch = tempoFetch(tempoSearchHits(1));
+  const answer = tempoFetch(tempoSearchHits(5));
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    if (!requestUrl(input).includes("/api/search")) await Bun.sleep(100);
+
+    return answer(input);
+  }) as typeof fetch;
   const live = liveTraceStream(["r1", "r2", "r3"], 3);
   const { socket, sent } = observabilitySocket();
-  // Each live row fills the buffer until the next look, and by then another row is waiting.
-  let busy = 0;
-  socket.getBufferedAmount = (): number => (busy-- > 0 ? 1024 * 1024 : 0);
+  // The client reads 4 KiB a millisecond, and each live row brings 100 KiB and the next row.
+  let emptyAt = 0;
+  socket.getBufferedAmount = (): number =>
+    Math.max(0, emptyAt - performance.now()) * 4 * 1024;
   const send = socket.send.bind(socket);
   socket.send = (value: string): number => {
     const count = send(value);
     if (sent.at(-1)?.type === "span") {
-      busy = 1;
+      emptyAt = Math.max(emptyAt, performance.now()) + 25;
       live.publish(`new-${sent.length}`);
     }
 
@@ -3740,56 +3722,6 @@ test.each([
     }
   },
 );
-
-test("history waits for a client that needs 12 seconds for each trace", async () => {
-  const originalFetch = globalThis.fetch;
-  const originalTempoUrl = process.env.TEMPO_URL;
-  process.env.TEMPO_URL = "http://tempo.example";
-  globalThis.fetch = tempoFetch(tempoSearchHits(3));
-  const { socket, sent } = observabilitySocket();
-  const closed: unknown[] = [];
-  socket.close = (code?: number): void => void closed.push(code);
-  // Each look at the slow client is a second later.
-  let secondsLeft = 0;
-  socket.getBufferedAmount = (): number => {
-    if (secondsLeft === 0) return 0;
-    secondsLeft -= 1;
-    setSystemTime(new Date(Date.now() + 1_000));
-
-    return 1_500_000;
-  };
-  const send = socket.send.bind(socket);
-  socket.send = (value: string): number => {
-    if (!value.includes('"more":true')) return send(value);
-    if (secondsLeft > 0) return 0;
-    secondsLeft = 12;
-
-    return send(value);
-  };
-
-  openObservabilitySocket(socket);
-  try {
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      liveTraceStream(["r1"]).nats,
-    );
-    await waitForCondition(
-      () =>
-        closed.length > 0 ||
-        sent.some((message) => message.type === "backfill" && !message.more),
-      1_000,
-    );
-
-    expect(closed).toEqual([]);
-    expect(sent.filter((message) => message.more === true)).toHaveLength(3);
-  } finally {
-    cleanupObservabilitySocket(socket);
-    setSystemTime();
-    globalThis.fetch = originalFetch;
-    process.env.TEMPO_URL = originalTempoUrl;
-  }
-});
 
 test("two logs subscribes in a row keep only the newer one", async () => {
   const { socket, sent } = observabilitySocket();

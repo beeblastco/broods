@@ -300,11 +300,14 @@ export async function relayNatsMessages(
             (): boolean => !turns.historyPending || isReplaced(),
             OBS_LIST_MAX_WAIT_MS,
           );
-        // A history trace can take the room that woke this row, so it looks again.
+        // A history trace can take the room that woke this row, so it looks again. Until history is
+        // over, rows leave it the room it waits for.
         while (
           (await waitForObsDrain(
             socket,
-            OBS_SHED_BUFFERED_BYTES,
+            turns?.historyPending
+              ? OBS_HISTORY_BUFFERED_BYTES
+              : OBS_SHED_BUFFERED_BYTES,
             (): boolean => isReplaced() || isQueueFull(),
             turns?.replaying ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
           )) &&
@@ -1423,10 +1426,10 @@ async function waitForObsDrain(
 ): Promise<boolean> {
   const deadline = Date.now() + maxWaitMs;
   while (
-    socket.readyState === WebSocket.OPEN &&
     socket.getBufferedAmount() > maxBufferedBytes &&
     !shouldStop() &&
-    Date.now() < deadline
+    Date.now() < deadline &&
+    socket.readyState === WebSocket.OPEN
   ) {
     await new Promise<void>((resolve) => {
       let waiters = obsDrainWaiters.get(socket);

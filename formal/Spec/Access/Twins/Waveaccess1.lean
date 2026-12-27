@@ -642,15 +642,15 @@ private def socketReady (socket : Json) : Json :=
 private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog Json
   | 0 => Prog.unsupported "more drain polls than the model allows"
   | fuel + 1 => do
-    if socketReady socket != num 1 then return undef
     let buffered ← Prog.effect "socket.getBufferedAmount"
     if n buffered <= limit then return undef
     let stop ← Prog.effect "shouldStop"
     if truth stop then return undef
     let now ← Prog.effect "Date.now"
     if n now >= deadline then return undef
+    if socketReady socket != num 1 then return undef
     Prog.input fun
-      | none => Prog.unsupported "the promise executor was not entered"
+      | none => return undef -- The socket closed during an earlier wait.
       | some (_, _) => do
         let waiters ← Prog.effect "obsDrainWaiters.get" [socket]
         if u waiters then
