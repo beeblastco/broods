@@ -5916,6 +5916,12 @@ export declare const internal: {
       },
       { nodeId: string; sandboxId: Id<"sandboxConfigs"> }
     >;
+    retidyLayouts: FunctionReference<
+      "mutation",
+      "internal",
+      { cursor?: string; dryRun?: boolean },
+      { cursor: string | null; moved: number }
+    >;
   };
   channel: {
     connections: {
