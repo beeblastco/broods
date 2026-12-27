@@ -161,7 +161,10 @@ export function nodeStatus({
 export function sandboxLiveStatus(
   statuses: readonly Doc<"sandboxInstances">["status"][],
 ): MemberStatus {
-  const running = statuses.filter((status) => status === "running").length;
+  // A machine being suspended still runs until its provider answers.
+  const running = statuses.filter(
+    (status) => status === "running" || status === "suspending",
+  ).length;
   if (running > 0) {
     return { color: "bg-success", label: `${running} running`, level: "ok" };
   }
@@ -173,9 +176,7 @@ export function sandboxLiveStatus(
       level: "error",
     };
   }
-  const suspended = statuses.filter(
-    (status) => status === "suspending" || status === "suspended",
-  ).length;
+  const suspended = statuses.filter((status) => status === "suspended").length;
   if (suspended > 0) {
     return {
       color: IDLE_COLOR,

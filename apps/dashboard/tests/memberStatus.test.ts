@@ -122,9 +122,12 @@ describe("sandboxLiveStatus", () => {
       label: "1 failed",
       level: "error",
     });
-    expect(sandboxLiveStatus(["suspending", "suspended"])).toMatchObject({
+    expect(sandboxLiveStatus(["suspended", "suspended"])).toMatchObject({
       label: "2 suspended",
       level: "idle",
+    });
+    expect(sandboxLiveStatus(["suspending", "suspended"])).toMatchObject({
+      label: "1 running",
     });
   });
 

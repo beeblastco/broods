@@ -52,17 +52,21 @@ export function SandboxNode({
       />
     );
   }
+  const instances = instancesBySandbox?.get(nodeData.resourceId ?? "") ?? [];
+  const liveStatus = instancesBySandbox
+    ? sandboxLiveStatus(instances.map((instance) => instance.status))
+    : undefined;
   if (parentId !== undefined) {
     return (
       <SandboxChip
         id={id}
         data={nodeData}
         icon={<Box className="size-3.5" />}
+        // A chip has no empty line to fill: it speaks only once a machine exists.
+        status={instances.length > 0 ? liveStatus : undefined}
       />
     );
   }
-
-  const instances = instancesBySandbox?.get(nodeData.resourceId ?? "") ?? [];
   const lastUsedAt = Math.max(
     0,
     ...instances.map((instance) => instance.lastUsedAt),
@@ -76,11 +80,7 @@ export function SandboxNode({
       icon={<Box className="size-3.5" />}
       subtitle={providerLabel(nodeData)}
       featureRows={featureRows}
-      liveStatus={
-        instancesBySandbox
-          ? sandboxLiveStatus(instances.map((instance) => instance.status))
-          : undefined
-      }
+      liveStatus={liveStatus}
       statusEnd={lastUsedAt > 0 ? <LastUsed at={lastUsedAt} /> : undefined}
       note={orderSubtitle(
         null,
