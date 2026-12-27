@@ -12,10 +12,12 @@ import {
   pushEncryptedConfigToAgentRow,
 } from "./model/agentSync";
 import { deleteMachineKeys } from "./account/machineKeys";
+import { copyAccountHooksToStage } from "./account/hookCopies";
 import { NO_MCP_CONNECTION } from "./account/mcp";
 import { deleteAgentConfig } from "./model/agentRuntimeSecrets";
 import { accountIdForProject } from "./model/auditEvents";
 import { assertStageName } from "./lib/slug";
+import { hookRefIds, remapHookRefs } from "./model/hookRefs";
 import { getOwnedStage } from "./model/ownership/stage";
 import {
   getProjectForRole,
@@ -340,6 +342,15 @@ export async function deleteStageContents(
     .collect();
   for (const server of mcpRows) await ctx.db.delete(server._id);
 
+  // The bundle stays: another stage's hook may share it, and only an account delete removes it.
+  const hooks = await ctx.db
+    .query("accountHooks")
+    .withIndex("by_stageId_and_status_and_name", (q) =>
+      q.eq("stageId", stageId),
+    )
+    .collect();
+  for (const hook of hooks) await ctx.db.delete(hook._id);
+
   const variables = await ctx.db
     .query("environmentVariables")
     .withIndex("by_projectId_and_stageId", (q) =>
@@ -452,6 +463,22 @@ export async function duplicateStageContents(
     mcpIdMap.set(server._id, newServerId);
   }
 
+  const sourceHooks = await ctx.db
+    .query("accountHooks")
+    .withIndex("by_stageId_and_status_and_name", (q) =>
+      q.eq("stageId", sourceStageId).eq("status", "active"),
+    )
+    .collect();
+  const hookIds: Record<string, string> = {};
+  for (const hook of sourceHooks) {
+    hookIds[hook._id] = await ctx.db.insert("accountHooks", {
+      ...stripSystemFields(hook),
+      stageId: targetStageId,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
   const sourceConfigs = await ctx.db
     .query("agentConfigs")
     .withIndex("by_projectId_and_stageId", (q) =>
@@ -483,8 +510,8 @@ export async function duplicateStageContents(
     if (!clone) continue;
 
     const extraConfig = clone.extraConfig ?? {};
-    const nextExtra = { ...extraConfig };
-    let changed = false;
+    const nextExtra = remapHookRefs({ ...extraConfig }, hookIds);
+    let changed = hookRefIds(extraConfig).length > 0;
 
     const subagent = extraConfig.subagent;
     if (subagent && Array.isArray(subagent.allowed)) {
@@ -523,6 +550,10 @@ export async function duplicateStageContents(
       await pushEncryptedConfigToAgentRow(ctx, newConfigId, accountId);
     }
   }
+  await copyAccountHooksToStage(ctx, {
+    _id: targetStageId,
+    projectId: projectId,
+  });
 
   const sourceLayout = await ctx.db
     .query("canvasLayouts")
@@ -632,6 +663,14 @@ async function hasStageContents(
     )
     .first();
   if (server) return true;
+
+  const hook = await ctx.db
+    .query("accountHooks")
+    .withIndex("by_stageId_and_status_and_name", (q) =>
+      q.eq("stageId", stageId).eq("status", "active"),
+    )
+    .first();
+  if (hook) return true;
 
   const variable = await ctx.db
     .query("environmentVariables")

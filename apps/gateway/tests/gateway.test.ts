@@ -3903,64 +3903,201 @@ test("client ip takes the rightmost forwarded hop, then the socket address", () 
   );
 });
 
-test("observability relay sheds droppable frames when the socket buffer is backed up", async () => {
-  const encoder = new TextEncoder();
-  const sent: unknown[] = [];
-  const socket = {
-    readyState: WebSocket.OPEN,
-    getBufferedAmount: () => 10 * 1024 * 1024,
-    send: (value: string) => sent.push(JSON.parse(value)),
-  } as unknown as Bun.ServerWebSocket<
-    import("../src/observability.ts").ObservabilityGatewayData
-  >;
-  const messages = async function* () {
-    yield {
-      data: encoder.encode(
-        JSON.stringify({
-          ts: 1,
-          level: "ERROR",
-          eventType: "error",
-          message: "shed me",
-        }),
-      ),
+test.each([
+  ["logs", "traces"],
+  ["traces", "logs"],
+])(
+  "a shed row in %s stops the cursors of that subscription alone, so a resume brings it back",
+  async (shedding, other) => {
+    const { socket, sent } = observabilitySocket();
+    const key = cursorKey("shed-secret", TEST_SCOPE);
+    socket.data.cursorKey = key;
+    let behind = false;
+    let shedRow = 2;
+    let start = 1;
+    socket.getBufferedAmount = (): number => {
+      if (!behind) return 0;
+      // A span waits for the socket to drain before it is shed: let that wait run out at once.
+      setSystemTime(new Date(Date.now() + 60_000));
+
+      return 10 * 1024 * 1024;
     };
+    const nats = async (): Promise<NatsConnection> =>
+      zeroBufferConnection(
+        async () => ({
+          [Symbol.asyncIterator]: async function* () {
+            for (let seq = start; seq <= 4; seq++) {
+              behind = seq === shedRow;
+              const row = { level: "INFO", message: `row ${seq}` };
+              yield {
+                seq: seq,
+                data: new TextEncoder().encode(JSON.stringify(row)),
+              };
+            }
+          },
+          close: async () => {},
+          stop: () => {},
+        }),
+        (options) => {
+          start = options.opt_start_seq ?? 1;
+        },
+      ) as unknown as NatsConnection;
+    // Each row that arrives, with the position its cursor opens to.
+    const read = async (subscribe: object): Promise<unknown[]> => {
+      sent.length = 0;
+      await handleObservabilityMessage(
+        socket,
+        JSON.stringify({ type: "subscribe", ...subscribe }),
+        nats,
+      );
+      const rows = (): typeof sent => sent.filter((frame) => "entry" in frame);
+      await waitForCondition(
+        () =>
+          (rows().at(-1)?.entry as { message: string })?.message === "row 4",
+      );
+
+      return rows().map(({ entry, seq }) => [
+        (entry as { message: string }).message,
+        typeof seq === "string" ? openCursor(key, seq) : undefined,
+      ]);
+    };
+
+    openObservabilitySocket(socket);
+    try {
+      expect(await read({ stream: shedding })).toEqual([
+        ["row 1", 1],
+        ["row 3", undefined],
+        ["row 4", undefined],
+      ]);
+      shedRow = 0;
+      expect(await read({ stream: other })).toEqual([
+        ["row 1", 1],
+        ["row 2", 2],
+        ["row 3", 3],
+        ["row 4", 4],
+      ]);
+      // A new subscribe starts clean.
+      expect(
+        await read({ stream: shedding, afterSeq: sealCursor(key, 1) }),
+      ).toEqual([
+        ["row 2", 2],
+        ["row 3", 3],
+        ["row 4", 4],
+      ]);
+    } finally {
+      cleanupObservabilitySocket(socket);
+      setSystemTime();
+    }
+  },
+);
+
+test.each([
+  ["too many rows are", 10_001, "row 1"],
+  ["too many bytes are", 100, "x".repeat(1024 * 1024)],
+])(
+  "observability relay stops waiting and sheds a log once %s queued",
+  async (_reason, queued, message) => {
+    const { socket, sent } = observabilitySocket();
+    socket.getBufferedAmount = (): number =>
+      sent.length > 0 ? 10 * 1024 * 1024 : 0;
+    const messages = async function* () {
+      for (const text of [message, "row 2"]) {
+        const row = { level: "ERROR", message: text };
+        yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+      }
+    };
+    let asked = 0;
+    // The queue fills while the second row waits.
+    const queue = Object.assign(messages(), {
+      getPending: () => (asked++ === 0 ? 0 : queued),
+    });
+
+    const startedAt = Date.now();
+    await relayNatsMessages(socket, queue, "logs", { logsMinLevel: "INFO" });
+    expect(sent).toHaveLength(1);
+    expect(asked).toBe(2);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  },
+);
+
+test("a row the socket refuses stops the cursors", async () => {
+  const { socket, sent } = observabilitySocket();
+  socket.data.cursorKey = cursorKey("shed-secret", TEST_SCOPE);
+  const send = socket.send.bind(socket);
+  socket.send = (data) => (send(data) === 1 ? 0 : 1);
+  const messages = async function* () {
+    for (const seq of [1, 2]) {
+      yield { seq: seq, data: new TextEncoder().encode(`{"level":"INFO"}`) };
+    }
   };
 
   await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "INFO" });
-  expect(sent).toEqual([]);
+  expect(sent.map((frame) => "seq" in frame)).toEqual([true, false]);
 });
 
-test("observability relay waits out span backpressure instead of shedding", async () => {
-  const encoder = new TextEncoder();
-  const sent: unknown[] = [];
+test("a log below the level asked for does not wait for a slow socket", async () => {
+  const { socket, sent } = observabilitySocket();
   let drainChecks = 0;
-  const socket = {
-    readyState: WebSocket.OPEN,
-    getBufferedAmount: () => (drainChecks++ < 3 ? 10 * 1024 * 1024 : 0),
-    send: (value: string) => sent.push(JSON.parse(value)),
-    data: { kind: "observability", scope: TEST_SCOPE },
-  } as unknown as Bun.ServerWebSocket<
-    import("../src/observability.ts").ObservabilityGatewayData
-  >;
-  const span = {
-    traceId: "trace-1",
-    spanId: "span-1",
-    name: "agent.task",
-    kind: "task",
-    startTimeMs: 1,
-    endTimeMs: 2,
-    durationMs: 1,
-    status: "ok",
-    attributes: {},
+  socket.getBufferedAmount = (): number => {
+    drainChecks += 1;
+
+    return 0;
   };
   const messages = async function* () {
-    yield { data: encoder.encode(JSON.stringify(span)) };
+    yield { data: new TextEncoder().encode(JSON.stringify({ level: "INFO" })) };
   };
 
-  await relayNatsMessages(socket, messages(), "traces", {
-    logsMinLevel: "INFO",
-  });
-  expect(sent).toEqual([{ type: "span", entry: span }]);
+  await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "WARN" });
+  expect(sent).toEqual([]);
+  expect(drainChecks).toBe(0);
+});
+
+test.each(["logs", "traces"] as const)(
+  "observability relay waits out %s backpressure instead of shedding",
+  async (stream) => {
+    const { socket, sent } = observabilitySocket();
+    let drainChecks = 0;
+    socket.getBufferedAmount = (): number =>
+      drainChecks++ < 3 ? 10 * 1024 * 1024 : 0;
+    const row = { level: "INFO", message: "row 1" };
+    const messages = async function* () {
+      yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+    };
+
+    await relayNatsMessages(socket, messages(), stream, {
+      logsMinLevel: "INFO",
+    });
+    expect(sent.map(({ entry }) => entry)).toEqual([row]);
+  },
+);
+
+test("a relay that waited for a slow socket sends nothing once its subscription is replaced", async () => {
+  const { socket, sent } = observabilitySocket();
+  let buffered = 10 * 1024 * 1024;
+  socket.getBufferedAmount = (): number => buffered;
+  const row = { level: "INFO", message: "row 1" };
+  const messages = async function* () {
+    yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    const relay = relayNatsMessages(socket, messages(), "logs", {
+      logsMinLevel: "INFO",
+    });
+    await Bun.sleep(5);
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "unsubscribe", stream: "logs" }),
+      async () =>
+        zeroBufferConnection(async () => messages() as never) as never,
+    );
+    buffered = 0;
+    await relay;
+    expect(sent).toEqual([]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+  }
 });
 
 function gatewaySocket(

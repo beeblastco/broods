@@ -1,7 +1,11 @@
 import { v } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
-import { internalMutation, internalQuery } from "../_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+} from "../_generated/server";
 import {
   accountHookEventValidator,
   accountHooksFields,
@@ -67,15 +71,51 @@ export const listPage = internalQuery({
   },
 });
 
+export const listForStage = internalQuery({
+  args: { stageId: v.id("stages") },
+  returns: v.array(accountHookDoc),
+  handler: async (ctx, args): Promise<Doc<"accountHooks">[]> => {
+    return await ctx.db
+      .query("accountHooks")
+      .withIndex("by_stageId_and_status_and_name", (q) =>
+        q.eq("stageId", args.stageId).eq("status", "active"),
+      )
+      .collect();
+  },
+});
+
+export const listForStagePage = internalQuery({
+  args: {
+    stageId: v.id("stages"),
+    paginationOpts: paginationOptsValidator,
+  },
+  returns: v.object({
+    page: v.array(accountHookDoc),
+    ...paginationCursorFields,
+  }),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<PaginationResult<Doc<"accountHooks">>> => {
+    return await ctx.db
+      .query("accountHooks")
+      .withIndex("by_stageId_and_status_and_name", (q) =>
+        q.eq("stageId", args.stageId).eq("status", "active"),
+      )
+      .paginate(args.paginationOpts);
+  },
+});
+
 export const create = internalMutation({
   args: {
     accountId: v.id("accounts"),
+    projectId: v.id("projects"),
+    stageId: v.id("stages"),
     name: v.string(),
     description: v.optional(v.string()),
     events: v.array(accountHookEventValidator),
     bundleStorageKey: v.string(),
     sha256: v.string(),
-    nameMustBeFree: v.optional(v.boolean()),
   },
   returns: v.id("accountHooks"),
   handler: async (ctx, args): Promise<Id<"accountHooks">> => {
@@ -83,25 +123,26 @@ export const create = internalMutation({
     if (!account) {
       throw new Error(`Account not found: ${args.accountId}`);
     }
-    if (args.nameMustBeFree) {
-      const active = await ctx.db
-        .query("accountHooks")
-        .withIndex("by_accountId_and_status", (q) =>
-          q.eq("accountId", args.accountId).eq("status", "active"),
-        )
-        .collect();
-      if (active.some((hook) => hook.name === args.name)) {
-        throw new ClientError(
-          `hook:${args.name} already exists in this account`,
-          "conflict",
-        );
-      }
+    // The project's org, not the caller's scope, is what ties a hook to this account.
+    const project = await ctx.db.get(args.projectId);
+    if (
+      !project ||
+      project.orgId !== ctx.db.normalizeId("orgs", account.orgId)
+    ) {
+      throw new Error(`Project not found: ${args.projectId}`);
     }
+    const stage = await ctx.db.get(args.stageId);
+    if (!stage || stage.projectId !== args.projectId) {
+      throw new Error(`Stage not found: ${args.stageId}`);
+    }
+    await requireNameFree(ctx, args.stageId, args.name);
 
     const now = Date.now();
 
     return await ctx.db.insert("accountHooks", {
       accountId: args.accountId,
+      projectId: args.projectId,
+      stageId: args.stageId,
       name: args.name,
       description: args.description,
       events: args.events,
@@ -133,6 +174,9 @@ export const update = internalMutation({
     const doc = await ctx.db.get(normalized);
     if (!doc || doc.accountId !== args.accountId || doc.status !== "active") {
       throw new ClientError("Hook does not belong to the supplied accountId");
+    }
+    if (doc.stageId && args.name !== undefined && args.name !== doc.name) {
+      await requireNameFree(ctx, doc.stageId, args.name);
     }
 
     await ctx.db.patch(normalized, {
@@ -180,3 +224,20 @@ export const remove = internalMutation({
     return null;
   },
 });
+
+// A deploy finds the hook to update by its name, so names are unique per stage.
+async function requireNameFree(
+  ctx: MutationCtx,
+  stageId: Id<"stages">,
+  name: string,
+): Promise<void> {
+  const existing = await ctx.db
+    .query("accountHooks")
+    .withIndex("by_stageId_and_status_and_name", (q) =>
+      q.eq("stageId", stageId).eq("status", "active").eq("name", name),
+    )
+    .first();
+  if (existing) {
+    throw new ClientError(`name must be unique per stage: ${name}`, "conflict");
+  }
+}
