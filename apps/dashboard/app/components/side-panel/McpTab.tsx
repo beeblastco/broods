@@ -1,10 +1,6 @@
 "use client";
 
-/**
- * Server tab for MCP nodes. Hosted mode edits Node source the dashboard
- * bundles and core probes in the sandboxed Lambda before the row is written;
- * external mode registers a pre-existing server by url + headers.
- */
+import { CodeSetRow } from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Input } from "@/app/components/ui/input";
@@ -14,10 +10,11 @@ import { toErrorMessage } from "@/app/lib/errors";
 import { formatSource } from "@/app/lib/formatSource";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
-import { useAction, useQuery } from "convex/react";
+import { useAction } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { Check } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 // CodeMirror measures the DOM as it mounts, so it cannot be prerendered.
 const CodeEditor = dynamic(
@@ -36,7 +33,8 @@ const DEFAULT_SOURCE = [
   'import { z } from "zod";',
   "",
   "// The factory runs once per request (stateless hosting). Register as many",
-  "// tools as you want; agents see each as <node-name>__<tool-name>.",
+  "// tools as you want; agents see each as <node-name>__<tool-name>. Broods",
+  "// speaks MCP 2026-07-28 only, so the 2025-era handshake is refused.",
   "export default createMcpHandler(() => {",
   '  const server = new McpServer({ name: "my-server", version: "1.0.0" });',
   "",
@@ -52,39 +50,49 @@ const DEFAULT_SOURCE = [
   "  );",
   "",
   "  return server;",
-  "});",
+  '}, { legacy: "reject" });',
   "",
 ].join("\n");
 
 type SaveState =
   | { kind: "idle" }
+  | { kind: "formatting" }
+  | { kind: "saving" }
+  | { kind: "failed"; message: string }
   | { kind: "saved"; toolCount: number; verified: boolean };
 
+/**
+ * Keyed by node id, so the add picker's `mcpSource` in `nodeConfig` seeds a fresh form.
+ * `locked`: a code-managed server, whose deploy rewrites its URL and headers.
+ */
 export function McpTab({
+  locked,
   projectId,
   stageId,
   nodeId,
   nodeLabel,
+  nodeConfig,
+  server,
 }: {
+  locked: boolean;
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null;
   nodeId: string;
   nodeLabel: string;
+  nodeConfig: Record<string, unknown> | undefined;
+  server: Doc<"mcp"> | null | undefined;
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
   const canQuery = !!projectId && !!stageId;
-  const server = useQuery(
-    api.mcp.getByNode,
-    canQuery
-      ? { projectId: projectId, stageId: stageId, nodeId: nodeId }
-      : "skip",
-  );
   const saveForNode = useAction(api.mcp.saveForNode);
 
-  const form = useServerForm(server);
+  const form = useServerForm(server, nodeConfig);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     activeTransport,
+    awaitingFile,
     headersJson,
+    loadFile,
     setHeadersJson,
     setSourceCode,
     setTransport,
@@ -92,33 +100,45 @@ export function McpTab({
     sourceCode,
     url,
   } = form;
-  const [isSaving, setIsSaving] = useState(false);
-  const [isFormatting, setIsFormatting] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
+  const isFormatting = saveState.kind === "formatting";
+  const isSaving = saveState.kind === "saving";
 
   async function handleFormat(): Promise<void> {
-    setIsFormatting(true);
-    setSaveError(null);
+    setSaveState({ kind: "formatting" });
     try {
-      setSourceCode(await formatSource(sourceCode));
+      const formatted = await formatSource(sourceCode);
+      // The first press lazy-loads prettier: typing during it wins.
+      setSourceCode((current) =>
+        current === sourceCode ? formatted : current,
+      );
+      setSaveState({ kind: "idle" });
     } catch (error) {
-      setSaveError(toErrorMessage(error));
-    } finally {
-      setIsFormatting(false);
+      setSaveState({ kind: "failed", message: toErrorMessage(error) });
+    }
+  }
+
+  async function handleFile(file: File | undefined): Promise<void> {
+    if (!file) return;
+    try {
+      loadFile(await file.text());
+      setSaveState({ kind: "idle" });
+    } catch (error) {
+      setSaveState({ kind: "failed", message: toErrorMessage(error) });
     }
   }
 
   async function handleSave(): Promise<void> {
     if (!projectId || !stageId) {
-      setSaveError("Select a stage before saving this server.");
+      setSaveState({
+        kind: "failed",
+        message: "Select a stage before saving this server.",
+      });
 
       return;
     }
 
-    setIsSaving(true);
-    setSaveError(null);
-    setSaveState({ kind: "idle" });
+    setSaveState({ kind: "saving" });
     try {
       const headers = parseHeaders(headersJson);
       const shared = {
@@ -128,7 +148,7 @@ export function McpTab({
         nodeLabel: nodeLabel,
         ...(headers !== undefined ? { headers: headers } : {}),
       };
-      let result: { verified: boolean; tools: unknown[] };
+      let result: FunctionReturnType<typeof api.mcp.saveForNode>;
       if (activeTransport === "hosted") {
         result = await saveForNode({
           ...shared,
@@ -144,16 +164,14 @@ export function McpTab({
         verified: result.verified,
       });
     } catch (error) {
-      setSaveError(toErrorMessage(error));
-    } finally {
-      setIsSaving(false);
+      setSaveState({ kind: "failed", message: toErrorMessage(error) });
     }
   }
 
   if (!canQuery) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Select a stage before editing this server.
         </p>
       </div>
@@ -162,7 +180,7 @@ export function McpTab({
   if (server === undefined) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Loading server configuration…
         </p>
       </div>
@@ -176,28 +194,76 @@ export function McpTab({
     server.transport === "hosted" &&
     server.sourceCode === undefined
   ) {
-    // A CLI-uploaded hosted row carries no source: editing this tab's
-    // template over the real bundle would overwrite it, so the editor gives way.
+    // A CLI-uploaded row carries no source; saving this template would overwrite its bundle.
     return <BundleManagedNotice server={server} />;
+  }
+  if (locked) {
+    return <CodeSetServer url={url} headersJson={headersJson} />;
+  }
+
+  const fileInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept=".ts,.js"
+      className="hidden"
+      onChange={(e): void => {
+        void handleFile(e.target.files?.[0]);
+        e.currentTarget.value = "";
+      }}
+    />
+  );
+  const transportField = (
+    <div className="flex flex-col gap-1.5">
+      <SectionHeader>Transport</SectionHeader>
+      <TransportToggle active={activeTransport} onChange={setTransport} />
+    </div>
+  );
+
+  if (awaitingFile) {
+    return (
+      <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
+        {fileInput}
+        {transportField}
+        <div className="flex flex-col items-start gap-2">
+          <p className="text-sm text-muted-foreground">
+            One .ts or .js file whose default export is a createMcpHandler
+            server. It may import @modelcontextprotocol/server, zod and Node
+            built-ins.
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-8"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            Choose file
+          </Button>
+        </div>
+        <SaveError state={saveState} />
+      </div>
+    );
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Transport</SectionHeader>
-        <TransportToggle active={activeTransport} onChange={setTransport} />
-      </div>
+    <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
+      {fileInput}
+      {transportField}
 
       {activeTransport === "hosted" ? (
         <>
           <SectionHeader>
             Server code (Node · @modelcontextprotocol/server + zod)
           </SectionHeader>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Save bundles the code, runs it in the sandbox, and lists its tools;
             a server that fails to build or answer never uploads.
           </p>
-          <CodeEditor value={sourceCode} onChange={setSourceCode} />
+          <CodeEditor
+            value={sourceCode}
+            onChange={setSourceCode}
+            readOnly={isSaving}
+          />
         </>
       ) : (
         <>
@@ -208,10 +274,11 @@ export function McpTab({
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://mcp.example.com/mcp"
               aria-label="Server URL"
-              className="h-8 font-mono text-xs"
+              disabled={isSaving}
+              className="h-8 font-mono"
             />
           </div>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             The server must speak MCP spec 2026-07-28; older protocol revisions
             are refused at save with a negotiation error.
           </p>
@@ -224,40 +291,52 @@ export function McpTab({
           value={headersJson}
           onChange={(e) => setHeadersJson(e.target.value)}
           aria-label="Headers"
+          disabled={isSaving}
           spellCheck={false}
           placeholder={'{\n  "Authorization": "Bearer ${MY_TOKEN}"\n}'}
           variant="code"
           className="resize-y"
         />
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Credential headers must reference an account env var like{" "}
           <code>{"${NAME}"}</code>; it resolves at agent sync, never stored
           here.
         </p>
       </div>
 
-      {saveError && <p className="text-xs text-destructive">{saveError}</p>}
+      <SaveError state={saveState} />
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2" data-save-state={saveState.kind}>
         {activeTransport === "hosted" && (
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-8 text-xs"
-            disabled={isFormatting || isSaving}
-            onClick={handleFormat}
-          >
-            {isFormatting ? "Formatting…" : "Format"}
-          </Button>
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8"
+              disabled={isFormatting || isSaving}
+              onClick={handleFormat}
+            >
+              {isFormatting ? "Formatting…" : "Format"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8"
+              disabled={isFormatting || isSaving}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              Upload file
+            </Button>
+          </>
         )}
         {canWrite && (
           <Button
             size="sm"
-            className="h-8 cursor-pointer text-xs"
-            disabled={isSaving}
+            className="h-8 cursor-pointer"
+            disabled={isSaving || isFormatting}
             onClick={handleSave}
           >
-            {isSaving ? "Verifying…" : "Save Server"}
+            {isSaving ? "Verifying…" : "Save server"}
           </Button>
         )}
         <SavedBadge state={saveState} />
@@ -266,7 +345,40 @@ export function McpTab({
   );
 }
 
-/** CLI-owned hosted rows: the source lives in the user's project, not here. */
+function CodeSetServer({
+  url,
+  headersJson,
+}: {
+  url: string;
+  headersJson: string;
+}): React.JSX.Element {
+  return (
+    <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
+      <CodeSetRow locked className="flex flex-col gap-1.5">
+        <SectionHeader locked>Server URL</SectionHeader>
+        <Input
+          value={url}
+          readOnly
+          disabled
+          aria-label="Server URL"
+          className="h-8 font-mono"
+        />
+      </CodeSetRow>
+      <CodeSetRow locked className="flex flex-col gap-1.5">
+        <SectionHeader locked>Headers (JSON, optional)</SectionHeader>
+        <Textarea
+          value={headersJson}
+          readOnly
+          aria-label="Headers"
+          placeholder="None"
+          variant="code"
+          className="resize-y"
+        />
+      </CodeSetRow>
+    </div>
+  );
+}
+
 function BundleManagedNotice({
   server,
 }: {
@@ -275,14 +387,14 @@ function BundleManagedNotice({
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
       <SectionHeader>Bundle</SectionHeader>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         This server was uploaded by the CLI or SDK, which bundles it from your
         project. The source stays with your code. Run <code>broods dev</code> or{" "}
         <code>broods deploy</code> to change it.
       </p>
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Checksum</SectionHeader>
-        <code className="break-all text-xs text-foreground">
+        <code className="break-all text-sm text-foreground">
           {server.sha256}
         </code>
       </div>
@@ -290,7 +402,6 @@ function BundleManagedNotice({
   );
 }
 
-/** Machine rows run on a person's computer, which the dashboard cannot reach. */
 function MachineManagedNotice({
   server,
 }: {
@@ -299,7 +410,7 @@ function MachineManagedNotice({
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
       <SectionHeader>On your computer</SectionHeader>
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         This server runs where{" "}
         <code>
           broods machine {server.sandbox} --mcp {"<file>"}
@@ -346,11 +457,21 @@ function parseHeaders(headersJson: string): Record<string, string> | undefined {
   return parsed as Record<string, string>;
 }
 
+function SaveError({ state }: { state: SaveState }): React.JSX.Element | null {
+  if (state.kind !== "failed") return null;
+
+  return (
+    <p role="alert" className="text-sm text-destructive">
+      {state.message}
+    </p>
+  );
+}
+
 function SavedBadge({ state }: { state: SaveState }): React.JSX.Element | null {
   if (state.kind !== "saved") return null;
 
   return (
-    <span className="flex items-center gap-1 text-xs text-success">
+    <span className="flex items-center gap-1 text-sm text-success">
       <Check className="size-3" />
       {state.verified
         ? `Verified · ${state.toolCount} tool${state.toolCount === 1 ? "" : "s"}`
@@ -371,15 +492,15 @@ function TransportToggle({
       <Button
         size="sm"
         variant={active === "hosted" ? "default" : "outline"}
-        className="h-8 text-xs"
+        className="h-8"
         onClick={() => onChange("hosted")}
       >
-        Hosted (write Node code)
+        Hosted
       </Button>
       <Button
         size="sm"
         variant={active === "http" ? "default" : "outline"}
-        className="h-8 text-xs"
+        className="h-8"
         onClick={() => onChange("http")}
       >
         External URL
@@ -388,12 +509,16 @@ function TransportToggle({
   );
 }
 
-/** Form state seeded from the saved row; synced during render, not an effect. */
-function useServerForm(server: Doc<"mcp"> | null | undefined): {
+function useServerForm(
+  server: Doc<"mcp"> | null | undefined,
+  nodeConfig: Record<string, unknown> | undefined,
+): {
   activeTransport: "hosted" | "http";
+  awaitingFile: boolean;
   headersJson: string;
+  loadFile: (sourceCode: string) => void;
   setHeadersJson: (value: string) => void;
-  setSourceCode: (value: string) => void;
+  setSourceCode: React.Dispatch<React.SetStateAction<string>>;
   setTransport: (value: "hosted" | "http") => void;
   setUrl: (value: string) => void;
   sourceCode: string;
@@ -403,11 +528,12 @@ function useServerForm(server: Doc<"mcp"> | null | undefined): {
   const [sourceCode, setSourceCode] = useState(DEFAULT_SOURCE);
   const [url, setUrl] = useState("");
   const [headersJson, setHeadersJson] = useState("");
+  const [fileLoaded, setFileLoaded] = useState(false);
+  const source = nodeConfig?.mcpSource;
   const [syncedServer, setSyncedServer] = useState<unknown>(undefined);
   if (server !== undefined && server !== syncedServer) {
     setSyncedServer(server);
     if (server) {
-      // A machine row has no editor; the form only ever edits the other two.
       setTransport(server.transport === "machine" ? null : server.transport);
       setSourceCode(server.sourceCode ?? DEFAULT_SOURCE);
       setUrl(server.url ?? "");
@@ -417,12 +543,23 @@ function useServerForm(server: Doc<"mcp"> | null | undefined): {
     }
   }
 
+  const activeTransport =
+    transport ??
+    (server?.transport === "machine" ? null : server?.transport) ??
+    (source === "http" ? "http" : "hosted");
+
   return {
-    activeTransport:
-      transport ??
-      (server?.transport === "machine" ? null : server?.transport) ??
-      "hosted",
+    activeTransport: activeTransport,
+    awaitingFile:
+      activeTransport === "hosted" &&
+      source === "upload" &&
+      !server &&
+      !fileLoaded,
     headersJson: headersJson,
+    loadFile: (code: string): void => {
+      setSourceCode(code);
+      setFileLoaded(true);
+    },
     setHeadersJson: setHeadersJson,
     setSourceCode: setSourceCode,
     setTransport: setTransport,

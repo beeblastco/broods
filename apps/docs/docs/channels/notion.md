@@ -71,7 +71,6 @@ Notion signs every event with the verification token. Until it is set, the conne
 | `userName`          | no       | plain-text name that addresses the agent, as `@userName`. Defaults to `notion-bot`                 |
 | `mentionMode`       | no       | `mention` (default) answers `@userName`, `all-comments` every comment, `keyword` any of `keywords` |
 | `keywords`          | no       | words that address the agent when `mentionMode` is `keyword`                                       |
-| `apiBaseUrl`        | no       | Notion API base URL. Public `https` only. Defaults to `https://api.notion.com/v1`                  |
 | `allowedChannelIds` | no       | page ids, or `["*"]` for every page shared with the integration                                    |
 | `allowedUserIds`    | no       | Notion user ids allowed to trigger the agent. Everyone when omitted                                |
 | `trace`             | no       | `"enabled"` adds the dashboard trace link to replies                                               |

@@ -1,15 +1,5 @@
 "use client";
 
-/**
- * Organization › Roles: a role is a name for a set of policies, and members
- * get one role each. Built-in roles are the three tiers; custom roles sit on
- * the member tier and add what their policies allow.
- *
- * Laid out like Monitoring: a toolbar, a flush table whose headers sort on
- * click, and a detail panel with Edit on its title line, the role's policies
- * and pages in the body, and the danger zone at the end.
- */
-
 import {
   DataTable,
   DataTableBody,
@@ -21,10 +11,11 @@ import {
 import { DeleteZone } from "@/app/components/DangerZone";
 import { DetailRows, type DetailRow } from "@/app/components/DetailSections";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
-import { EmptyState } from "@/app/components/EmptyState";
+import { EmptyState, PageLink } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusWord } from "@/app/components/StatusDot";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -73,10 +64,8 @@ type Policy = FunctionReturnType<typeof api.access.listPolicies>[number];
 type Column = "name" | "description" | "policies" | "members" | "createdAt";
 type Field = (typeof QUERY_FIELDS)[number];
 
-// The `field:value` tokens the search box understands.
 const QUERY_FIELDS = ["kind"] as const;
 
-// Six columns of short text; below this the detail panel would wrap them.
 const TABLE_MIN_WIDTH = 640;
 
 const NO_ROWS: Role[] = [];
@@ -117,6 +106,10 @@ export function RolesPanel(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="Roles"
+        description="Bundles of policies you give members."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}
@@ -220,10 +213,6 @@ export function RolesPanel(): React.JSX.Element {
   );
 }
 
-/**
- * The selected role. Edit sits on the title line; the body holds its facts,
- * its policies with attach and detach, the pages it opens, and the danger zone.
- */
 function RolePanel({
   role,
   policies,
@@ -291,10 +280,14 @@ function RolePanel({
       onClose={onClose}
     >
       <DetailRows rows={facts} />
-      {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium">Policies</h4>
+        <h4 className="text-sm font-medium text-muted-foreground">Policies</h4>
         {editable && (
           <AttachPolicy
             policies={policies}
@@ -304,14 +297,20 @@ function RolePanel({
         )}
       </div>
       {role.kind === "built-in" ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           A built-in role holds every permission of its tier.
         </p>
       ) : attached.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          {policies.length === 0
-            ? "No policies in the organization yet. Make one under Policies, then attach it here."
-            : "No policies yet. Attach one to give the role its permissions."}
+        <p className="text-sm text-muted-foreground">
+          {policies.length === 0 ? (
+            <>
+              No policies in the organization yet. Make one under{" "}
+              <PageLink href="/settings/org?tab=policies">Policies</PageLink>,
+              then attach it here.
+            </>
+          ) : (
+            "No policies yet. Attach one to give the role its permissions."
+          )}
         </p>
       ) : (
         <DataTable>
@@ -354,8 +353,10 @@ function RolePanel({
         </DataTable>
       )}
 
-      <h4 className="mt-5 mb-1.5 text-sm font-medium">Pages</h4>
-      <p className="mb-1.5 text-xs text-muted-foreground">
+      <h4 className="mt-5 mb-1.5 text-sm font-medium text-muted-foreground">
+        Pages
+      </h4>
+      <p className="mb-1.5 text-sm text-muted-foreground">
         What a member with this role may do in the dashboard.
       </p>
       <DataTable>
@@ -404,11 +405,6 @@ function RolePanel({
   );
 }
 
-/**
- * The Policies section's one control. With no policy in the org it links to
- * the Policies tab, since there is nothing to attach yet; otherwise it lists
- * the policies the role does not hold, or says every one is attached.
- */
 function AttachPolicy({
   policies,
   attachable,
@@ -457,7 +453,7 @@ function AttachPolicy({
     </DropdownMenu>
   );
 }
-/** New or edit: name, description and the policies the role holds. */
+
 function RoleDialog({
   role,
   policies,
@@ -495,7 +491,7 @@ function RoleDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{role ? "Edit role" : "New role"}</DialogTitle>
@@ -503,92 +499,103 @@ function RoleDialog({
             A role is a name for a set of policies. Members get one role each.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="role-name" variant="muted" className="text-xs">
-              Name
-            </Label>
-            <Input
-              id="role-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Engineer"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label
-              htmlFor="role-description"
-              variant="muted"
-              className="text-xs"
-            >
-              Description
-            </Label>
-            <Input
-              id="role-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Deploys to development and runs the support agents"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label variant="muted" className="text-xs">
-              Policies
-            </Label>
-            {policies.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                No policies yet. Make one under Policies first.
-              </p>
-            ) : (
-              <div className="grid gap-1.5">
-                {policies.map((policy) => (
-                  <label
-                    key={policy._id}
-                    className="flex cursor-pointer items-center justify-between gap-2 text-xs"
-                  >
-                    <span>
-                      {policy.name}
-                      <span className="text-muted-foreground">
-                        {" "}
-                        · {policy.scope}
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="role-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="role-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Engineer"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="role-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="role-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Deploys to development and runs the support agents"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label variant="muted">Policies</Label>
+              {policies.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No policies yet. Make one under{" "}
+                  <PageLink href="/settings/org?tab=policies">
+                    Policies
+                  </PageLink>{" "}
+                  first.
+                </p>
+              ) : (
+                <div className="grid gap-1.5">
+                  {policies.map((policy) => (
+                    <label
+                      key={policy._id}
+                      className="flex cursor-pointer items-center justify-between gap-2 text-sm"
+                    >
+                      <span>
+                        {policy.name}
+                        <span className="text-muted-foreground">
+                          {" "}
+                          · {policy.scope}
+                        </span>
                       </span>
-                    </span>
-                    <Switch
-                      checked={policyIds.includes(policy._id)}
-                      onCheckedChange={(checked) =>
-                        setPolicyIds(
-                          checked
-                            ? [...policyIds, policy._id]
-                            : policyIds.filter((id) => id !== policy._id),
-                        )
-                      }
-                      aria-label={policy.name}
-                    />
-                  </label>
-                ))}
-              </div>
+                      <Switch
+                        checked={policyIds.includes(policy._id)}
+                        onCheckedChange={(checked) =>
+                          setPolicyIds(
+                            checked
+                              ? [...policyIds, policy._id]
+                              : policyIds.filter((id) => id !== policy._id),
+                          )
+                        }
+                        aria-label={policy.name}
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
             )}
           </div>
-          {error && <p className="text-xs text-destructive">{error}</p>}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            onClick={submit}
-            disabled={pending || !name.trim()}
-          >
-            {pending ? "Saving…" : role ? "Save" : "Create"}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              type="submit"
+              disabled={pending || !name.trim()}
+            >
+              {pending ? "Saving…" : role ? "Save" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

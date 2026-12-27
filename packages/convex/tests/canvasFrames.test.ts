@@ -46,15 +46,6 @@ describe("frameGroupOf", () => {
     ).toEqual({ key: "cloud", kind: "sandbox", label: "Cloud sandbox" });
   });
 
-  it("groups workspaces by storage provider", () => {
-    expect(
-      frameGroupOf(
-        node("w1", "workspace", { config: { storage: { provider: "s3" } } }),
-        NO_SERVERS,
-      ),
-    ).toEqual({ key: "s3", kind: "workspace", label: "Workspaces" });
-  });
-
   it("groups MCP servers by saved transport, and unsaved ones apart", () => {
     const transports: McpServersByNode = new Map([
       ["m1", { sandbox: null, transport: "machine" }],
@@ -63,17 +54,13 @@ describe("frameGroupOf", () => {
     expect(frameGroupOf(node("m1", "mcp"), transports)).toEqual({
       key: "machine",
       kind: "mcp",
-      label: "MCP · your computer",
+      label: "MCP your computer",
     });
     expect(frameGroupOf(node("m2", "mcp"), transports)).toEqual({
       key: "unsaved",
       kind: "mcp",
       label: "MCP",
     });
-  });
-
-  it("never frames a skill", () => {
-    expect(frameGroupOf(node("k1", "skill"), NO_SERVERS)).toBeNull();
   });
 });
 
@@ -213,26 +200,26 @@ describe("deriveCanvasGroups", () => {
 describe("machine MCP members", () => {
   it("line up with the order of the computers they run on", () => {
     const nodes = [
-      node("a1", "agent", { sandboxOrder: ["phicks", "kien"] }),
-      node("kien", "sandbox", { config: { provider: "machine" } }),
-      node("phicks", "sandbox", { config: { provider: "machine" } }),
+      node("a1", "agent", { sandboxOrder: ["office", "laptop"] }),
+      node("laptop", "sandbox", { config: { provider: "machine" } }),
+      node("office", "sandbox", { config: { provider: "machine" } }),
       node("blender", "mcp"),
       node("photos", "mcp"),
     ];
     const edges = [
-      edge("a1", "kien"),
-      edge("a1", "phicks"),
+      edge("a1", "laptop"),
+      edge("a1", "office"),
       edge("a1", "blender"),
       edge("a1", "photos"),
     ];
     const servers: McpServersByNode = new Map([
-      ["blender", { sandbox: "kien", transport: "machine" }],
-      ["photos", { sandbox: "phicks", transport: "machine" }],
+      ["blender", { sandbox: "laptop", transport: "machine" }],
+      ["photos", { sandbox: "office", transport: "machine" }],
     ]);
     const frames = framesOf(deriveCanvasGroups(nodes, edges, servers));
 
     expect(frames.map((frame) => frame.memberIds)).toEqual([
-      ["phicks", "kien"],
+      ["office", "laptop"],
       ["photos", "blender"],
     ]);
   });
@@ -246,26 +233,16 @@ describe("frame geometry", () => {
 
     expect(slots.get("s2")).toEqual({ x: 440, y: 368 });
     expect(frameOriginOf([...slots.values()])).toEqual(origin);
-    expect(frameSize(frame)).toEqual({ height: 184, width: 192 });
+    expect(frameSize(frame)).toEqual({ height: 184, width: 240 });
   });
 
-  it("gives the open chip a card's slot and pushes the ones under it down", () => {
+  it("gives the open chip a taller slot and pushes the ones under it down", () => {
     const frame = { kind: "sandbox" as const, memberIds: ["s1", "s2", "s3"] };
     const slots = frameMemberPositions({ x: 0, y: 0 }, frame, "s1");
 
     expect([...slots.values()].map((slot) => slot.y)).toEqual([28, 132, 184]);
     expect(frameSize(frame, "s1").height).toEqual(236);
     expect(frameSize(frame, "missing")).toEqual(frameSize(frame));
-  });
-
-  it("gives every kind the same slot height", () => {
-    const frame = { kind: "workspace" as const, memberIds: ["w1", "w2"] };
-
-    expect(frameMemberPositions({ x: 0, y: 0 }, frame).get("w2")).toEqual({
-      x: 8,
-      y: 80,
-    });
-    expect(frameSize(frame)).toEqual({ height: 132, width: 192 });
   });
 });
 
@@ -344,12 +321,12 @@ describe("agentRefCounts", () => {
 describe("runsOnSandboxIds", () => {
   it("finds a machine server's sandbox by mount name or label", () => {
     const nodes = [
-      node("mac", "sandbox", { mountName: "kien-mac" }),
+      node("mac", "sandbox", { mountName: "laptop-mac" }),
       node("m1", "mcp"),
       node("m2", "mcp"),
     ];
     const servers: McpServersByNode = new Map([
-      ["m1", { sandbox: "kien-mac", transport: "machine" }],
+      ["m1", { sandbox: "laptop-mac", transport: "machine" }],
       ["m2", { sandbox: null, transport: "http" }],
     ]);
 

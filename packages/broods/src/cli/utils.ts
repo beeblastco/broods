@@ -1,13 +1,10 @@
-/**
- * Shared CLI helpers for argument parsing, local auth, and terminal IO.
- */
-
-import { createServer } from "node:http";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { hostname } from "node:os";
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
+import type { Interface, ReadLineOptions } from "node:readline/promises";
 import { Writable } from "node:stream";
+import { errorEnvelope } from "../api-error.ts";
 import {
   gatewayUrlForDashboard,
   readStoredAuth,
@@ -20,84 +17,89 @@ import { cliFetch } from "../sync.ts";
 import { formatChoiceRow, formatWarning } from "./output.ts";
 
 const LOGIN_TIMEOUT_MS = 3 * 60 * 1000;
+const LOGIN_APPROVAL_TIMEOUT_MS = 10 * 60 * 1000;
+const LOGIN_CODE_ALPHABET = "BCDFGHJKMNPQRSTVWXZ";
+const LOGIN_POLL_MS = 2000;
 
-const DASHBOARD_LOGIN_TIMEOUT =
-  "Timed out waiting for browser login to complete.\n" +
-  "Check the browser tab and the dashboard logs for an error. If the browser shows\n" +
-  "404 on /cli-auth/start, deploy the dashboard build that includes CLI auth or pass\n" +
-  "--dashboard-url for the environment you deployed. Other common causes are missing\n" +
-  "cliAuth Convex functions or no active API account (Organization settings -> API access).";
+export const DEFAULT_DASHBOARD_URL = "https://dashboard.broods.app";
+export const GLOBAL_OPTIONS = `Global options:
+  --project <name>      Project name override (default: package name or folder)
+  --stage <name>        Target stage override (BROODS_STAGE otherwise)
+  --base-url <url>      broods API base URL for sync/env calls (default: discovered at login)
+  --dashboard-url <url> Dashboard base URL for login and deep links (default: ${DEFAULT_DASHBOARD_URL})
+  --quiet               Print only results and errors
+  --verbose             Also print each HTTP request with its status and time
+  -h, --help            Show this help`;
 
-/** Options whose value is a separate token, so both have to leave a prompt. */
 const VALUE_OPTIONS = new Set([
+  "--action",
+  "--agent",
+  "--agents",
+  "--allow-apps",
   "--base-url",
   "--cwd",
   "--dashboard-url",
+  "--deny-apps",
+  "--description",
+  "--development-branch",
+  "--example",
+  "--expires",
+  "--folder",
+  "--production-branch",
   "--stage",
   "--from",
+  "--key",
   "--level",
   "--limit",
   "--mcp",
+  "--name",
+  "--output",
   "--project",
+  "--range",
   "--region",
+  "--resource",
   "--sandbox",
+  "--service",
+  "--status",
+  "--to",
   "-n",
 ]);
 
-interface LoginCallback {
-  code: string;
-  baseUrl: string;
-}
+type LoginExchange = Pick<
+  StoredAuthConfig,
+  "token" | "user" | "org" | "account"
+>;
 
 interface CallbackOptions<T> {
-  /** Preferred port; a busy one falls back to any free port unless `fixedPort`. */
   port: number;
-  fixedPort: boolean;
   path: string;
-  /** Turns the callback query into its result; a throw fails the login. */
   read: (params: URLSearchParams) => T;
-  /** What the browser tab shows once `read` succeeds. */
   done: string;
 }
 
-/**
- * The command that opens `url` in the default browser. Windows skips `cmd /c
- * start`, whose parser cuts the URL at the first `&`.
- */
 export function browserCommand(
   url: string,
   platform: NodeJS.Platform = process.platform,
 ): { command: string; args: string[] } {
   if (platform === "darwin") return { command: "open", args: [url] };
   if (platform === "win32") {
+    // Not `cmd /c start`: its parser cuts the URL at the first `&`.
     return { command: "rundll32", args: ["url.dll,FileProtocolHandler", url] };
   }
 
   return { command: "xdg-open", args: [url] };
 }
 
-/**
- * True when `name` is passed. A value option also counts as `name=value`, a
- * boolean flag only bare, so `--yes=false` never skips a confirmation.
- */
+/** A boolean flag matches only bare, so `--yes=false` never skips a confirmation. */
 export function hasFlag(args: string[], name: string): boolean {
   const inline = VALUE_OPTIONS.has(name) ? `${name}=` : null;
 
   return args.some(
-    (arg) => arg === name || (inline !== null && arg.startsWith(inline)),
+    (arg): boolean =>
+      arg === name || (inline !== null && arg.startsWith(inline)),
   );
 }
 
-export function isPlainObject(
-  value: unknown,
-): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * The value of the first `name value` or `name=value`. An empty `name=` reads
- * as missing, so callers that reject a bare flag reject it too.
- */
 export function optionValue(args: string[], name: string): string | undefined {
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
@@ -110,10 +112,19 @@ export function optionValue(args: string[], name: string): string | undefined {
   return undefined;
 }
 
-/**
- * Positional arguments only. `--project foo` puts `foo` in the list too, so
- * dropping just the flag would leave the value looking like a run prompt.
- */
+/** The options given, without their values. A flag that takes no value keeps its `=value`. */
+export function optionNames(args: string[]): string[] {
+  const names: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    const name = /^(--?[a-z][\w-]*)(?:=|$)/i.exec(arg)?.[1];
+    if (name) names.push(VALUE_OPTIONS.has(name) ? name : arg);
+    if (VALUE_OPTIONS.has(arg)) index += 1;
+  }
+
+  return names;
+}
+
 export function positionalArgs(args: string[]): string[] {
   const positional: string[] = [];
 
@@ -124,7 +135,7 @@ export function positionalArgs(args: string[]): string[] {
       index += 1;
       continue;
     }
-    if (arg.startsWith("-")) continue;
+    if (arg.startsWith("-") && arg !== "-") continue;
     positional.push(arg);
   }
 
@@ -133,73 +144,40 @@ export function positionalArgs(args: string[]): string[] {
 
 export async function loginWithBrowser(
   dashboardUrl: string,
+  print: (line: string) => void = console.log,
 ): Promise<StoredAuthConfig> {
-  // The bin runs under a `node` shebang, and Node 18 has no global `crypto`.
-  const state = randomUUID();
-  // PKCE: the code that comes back through the localhost callback is only
-  // exchangeable by this process, which holds the verifier.
+  const dashboard = stripTrailingSlash(dashboardUrl);
+  // PKCE: only this process, holding the verifier, can collect the approved login.
   const codeVerifier = randomBytes(32).toString("base64url");
   const codeChallenge = createHash("sha256")
     .update(codeVerifier)
     .digest("base64url");
-  const { code, close } = await waitForCallback(state, {
-    port: callbackPort(),
-    fixedPort: Boolean(process.env.BROODS_LOGIN_PORT),
-    path: "/callback",
-    read: readLoginCallback,
-    done: "broods CLI login complete. You can close this tab.",
-  });
+  const code = loginCode(codeChallenge);
+  const { baseUrl, typesCode } = await loginConfig(dashboard);
+  const startUrl =
+    `${dashboard}/cli-auth/start?` +
+    new URLSearchParams({
+      code_challenge: codeChallenge,
+      // Only a dashboard from before typed codes reads the code from the link.
+      ...(typesCode ? {} : { code: code }),
+      device: hostname().slice(0, 64),
+    });
+  print(`Open this link on any device to sign in:\n  ${startUrl}`);
+  print(`Your code is ${code}`);
+  openBrowser(startUrl);
+  const payload = await pollLogin(baseUrl, codeVerifier, print);
+  const auth = {
+    baseUrl: baseUrl,
+    dashboardUrl: dashboard,
+    token: payload.token,
+    createdAt: new Date().toISOString(),
+    ...(payload.user ? { user: payload.user } : {}),
+    ...(payload.org ? { org: payload.org } : {}),
+    ...(payload.account ? { account: payload.account } : {}),
+  };
+  await writeStoredAuth(auth);
 
-  try {
-    const callbackUrl = code.callbackUrl;
-    const startUrl =
-      `${stripTrailingSlash(dashboardUrl)}/cli-auth/start?` +
-      new URLSearchParams({
-        callback: callbackUrl,
-        state: state,
-        code_challenge: codeChallenge,
-      });
-    await assertCliAuthRouteExists(startUrl);
-    // Printed first, so a machine with no browser still has the link.
-    console.log(`Opening ${startUrl}`);
-    openBrowser(startUrl);
-    const login = await waitWithTimeout(code.promise);
-    // The dashboard advertises the API base URL in the callback; the
-    // exchange and all later sync/env calls go there directly.
-    const response = await cliFetch(
-      `${login.baseUrl}/v1/account/auth/exchange`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: login.code, code_verifier: codeVerifier }),
-      },
-    );
-    if (!response.ok) {
-      throw new Error(
-        `Login exchange failed: ${response.status} ${await response.text()}`,
-      );
-    }
-    const payload = (await response.json()) as {
-      token: string;
-      user?: StoredAuthConfig["user"];
-      org?: StoredAuthConfig["org"];
-      account?: StoredAuthConfig["account"];
-    };
-    const auth = {
-      baseUrl: login.baseUrl,
-      dashboardUrl: stripTrailingSlash(dashboardUrl),
-      token: payload.token,
-      createdAt: new Date().toISOString(),
-      ...(payload.user ? { user: payload.user } : {}),
-      ...(payload.org ? { org: payload.org } : {}),
-      ...(payload.account ? { account: payload.account } : {}),
-    };
-    await writeStoredAuth(auth);
-
-    return auth;
-  } finally {
-    close();
-  }
+  return auth;
 }
 
 export async function requireAuth(baseUrl?: string): Promise<StoredAuthConfig> {
@@ -221,13 +199,100 @@ export async function requireAuth(baseUrl?: string): Promise<StoredAuthConfig> {
   return auth;
 }
 
-/**
- * Asks a yes/no question on the terminal, defaulting to no. Returns false when
- * stdin is not a TTY (e.g. CI) so non-interactive runs never block on a prompt.
- */
+export async function requireAuthOrLogin(
+  dashboardUrl: string,
+  baseUrl?: string,
+): Promise<StoredAuthConfig> {
+  try {
+    return await requireAuth(baseUrl);
+  } catch (error) {
+    if (!process.stdin.isTTY) throw error;
+    // Not stdout, which may be piped JSON, nor console.error, which --quiet drops.
+    const print = (line: string): void => {
+      process.stderr.write(`${line}\n`);
+    };
+    print("Not signed in yet. Opening your browser to sign in.");
+
+    return await loginWithBrowser(dashboardUrl, print);
+  }
+}
+
+export function resolveProjectStage(args: string[]): {
+  project: string;
+  stage: string;
+} {
+  loadBroodsRuntimeConfig();
+  const project = optionValue(args, "--project") ?? process.env.BROODS_PROJECT;
+  const stage = optionValue(args, "--stage") ?? process.env.BROODS_STAGE;
+  if (!project) {
+    throw new Error(
+      "Project name is required. Pass --project <name> or set BROODS_PROJECT in .env.local.",
+    );
+  }
+  if (!stage) {
+    throw new Error(
+      "Stage name is required. Pass --stage <name> or set BROODS_STAGE in .env.local.",
+    );
+  }
+
+  return { project: project, stage: stage };
+}
+
+// --yes, or a yes at the prompt. A script has no prompt, and must not read "nothing done" as done.
+export async function confirmed(
+  args: string[],
+  question: string,
+): Promise<boolean> {
+  if (hasFlag(args, "--yes")) return true;
+  if (!process.stdin.isTTY)
+    throw new Error(`${question} Pass --yes: there is no terminal to ask.`);
+  if (await promptConfirm(question)) return true;
+  console.log("Left it alone. Pass --yes to skip this prompt.");
+
+  return false;
+}
+
+// An id, or a name only one of the records has.
+export function pickId(
+  kind: string,
+  records: { id: string; name: string }[],
+  needle: string,
+): string {
+  if (records.some((record): boolean => record.id === needle)) return needle;
+  const named = records.filter((record): boolean => record.name === needle);
+  if (named.length === 1 && named[0]) return named[0].id;
+  if (named.length > 1)
+    throw new Error(
+      `${named.length} ${kind}s are named ${needle}. Pass one id: ${named.map((record): string => record.id).join(", ")}.`,
+    );
+
+  throw new Error(
+    `No ${kind} ${needle}. Existing: ${records.map((record): string => `${record.name} (${record.id})`).join(", ") || "none"}.`,
+  );
+}
+
+export function printResult(
+  args: string[],
+  value: unknown,
+  text: string,
+): void {
+  console.log(wantsJson(args) ? JSON.stringify(value, null, 2) : text);
+}
+
+// `--output json|text` wins; otherwise JSON with --json or when stdout is not a terminal.
+export function wantsJson(args: string[]): boolean {
+  const output = optionValue(args, "--output");
+  if (output === "json") return true;
+  if (output === "text") return false;
+  if (output !== undefined)
+    throw new Error(`--output takes json or text, not ${output}`);
+
+  return hasFlag(args, "--json") || !process.stdout.isTTY;
+}
+
 export async function promptConfirm(question: string): Promise<boolean> {
   if (!input.isTTY) return false;
-  const rl = createInterface({ input: input, output: output });
+  const rl = await openReadline({ input: input, output: output });
   try {
     const answer = (await rl.question(`${question} [y/N] `))
       .trim()
@@ -240,22 +305,37 @@ export async function promptConfirm(question: string): Promise<boolean> {
 }
 
 /**
- * Reads a secret without echoing it: readline still edits the line, but writes
- * every keystroke to a stream that drops it.
+ * A TTY gives one line, a pipe every line to its end (a PEM key). Iterated, not
+ * `rl.question`: a question never settles when input ends first (Ctrl+D).
  */
-export async function promptSecret(label: string): Promise<string> {
-  output.write(`${label}: `);
+export async function promptSecret(
+  label: string,
+  options: { optional?: boolean } = {},
+): Promise<string> {
   const muted = new Writable({
     write: (_chunk, _encoding, callback): void => callback(),
   });
-  const rl = createInterface({
+  const terminal = input.isTTY === true;
+  const rl = await openReadline({
     input: input,
     output: muted,
-    terminal: input.isTTY === true,
+    terminal: terminal,
+    // A CRLF split across two pipe chunks is one line break, however late the LF.
+    crlfDelay: Infinity,
   });
+  output.write(`${label}: `);
   try {
-    const value = await rl.question("");
-    if (!value) throw new Error(`${label} is required`);
+    const lines: string[] = [];
+    for await (const line of rl) {
+      lines.push(line);
+      if (terminal) break;
+    }
+    const value = lines.join("\n");
+    // An optional prompt takes an empty line as "skip"; input that ends
+    // without one (Ctrl+D, Ctrl+C) still stops, so a user can always abort.
+    if (!value && (!options.optional || lines.length === 0)) {
+      throw new Error(`${label} is required`);
+    }
 
     return value;
   } finally {
@@ -264,10 +344,6 @@ export async function promptSecret(label: string): Promise<string> {
   }
 }
 
-/**
- * Numbered picker. `defaultIndex` marks that option with `*` and makes an empty
- * answer pick it, so the usual case is one Enter.
- */
 export async function promptSelect<T>(
   label: string,
   options: T[],
@@ -284,7 +360,7 @@ export async function promptSelect<T>(
       : undefined;
 
   console.log(label);
-  options.forEach((option, index) => {
+  options.forEach((option, index): void => {
     console.log(
       formatChoiceRow(`${index + 1}. ${render(option)}`, index === fallback),
     );
@@ -294,7 +370,7 @@ export async function promptSelect<T>(
     fallback === undefined
       ? `Choose 1-${options.length}: `
       : `Choose 1-${options.length} [${fallback + 1}]: `;
-  const rl = createInterface({ input: input, output: output });
+  const rl = await openReadline({ input: input, output: output });
   try {
     for (;;) {
       const answer = (await rl.question(question)).trim();
@@ -310,10 +386,6 @@ export async function promptSelect<T>(
   }
 }
 
-/**
- * Numbered picker that doubles as a text field: a number picks that option,
- * empty takes `freeText.defaultValue`, anything else comes back as typed.
- */
 export async function promptSelectOrText<T extends object>(
   label: string,
   options: T[],
@@ -321,12 +393,12 @@ export async function promptSelectOrText<T extends object>(
   freeText: { hint: string; defaultValue: string },
 ): Promise<T | string> {
   console.log(label);
-  options.forEach((option, index) => {
+  options.forEach((option, index): void => {
     console.log(`  ${index + 1}. ${render(option)}`);
   });
 
   const range = options.length > 0 ? `Choose 1-${options.length}, or ` : "";
-  const rl = createInterface({ input: input, output: output });
+  const rl = await openReadline({ input: input, output: output });
   try {
     const answer = (
       await rl.question(`${range}${freeText.hint} [${freeText.defaultValue}]: `)
@@ -343,25 +415,19 @@ export async function promptSelectOrText<T extends object>(
   }
 }
 
-/**
- * Free-text prompt with an editable default. Returns the default (or "") when
- * stdin is not a TTY, so a CI run errors on the missing value instead of
- * hanging on a question nobody can answer.
- */
+// Enter keeps the `[default]`. No TTY returns the default, so CI fails on it instead of hanging.
 export async function promptText(
   label: string,
   defaultValue?: string,
 ): Promise<string> {
   if (!input.isTTY) return defaultValue ?? "";
-  const rl = createInterface({ input: input, output: output });
+  const rl = await openReadline({ input: input, output: output });
   try {
-    const pending = rl.question(`${label}: `);
-    if (defaultValue) {
-      if (input.isTTY && output.isTTY) output.write("\x1b[90m");
-      rl.write(defaultValue);
-      if (input.isTTY && output.isTTY) output.write("\x1b[0m");
-    }
-    const answer = (await pending).trim();
+    const answer = (
+      await rl.question(
+        defaultValue ? `${label} [${defaultValue}]: ` : `${label}: `,
+      )
+    ).trim();
 
     return answer || defaultValue || "";
   } finally {
@@ -369,10 +435,6 @@ export async function promptText(
   }
 }
 
-/**
- * Opens `url` in the default browser, detached so the CLI never waits on it.
- * Best effort: with no launcher (SSH, containers) the printed URL is the way in.
- */
 export function openBrowser(url: string): void {
   const { command, args } = browserCommand(url);
   const child = spawn(command, args, { stdio: "ignore", detached: true });
@@ -387,20 +449,18 @@ export function openBrowser(url: string): void {
   child.unref();
 }
 
-/**
- * Listens on 127.0.0.1 for one OAuth-style browser redirect carrying
- * `expectedState`. A redirect with any other state is refused and ignored,
- * so a stray tab cannot end the login.
- */
-export function waitForCallback<T>(
+export async function waitForCallback<T>(
   expectedState: string,
   options: CallbackOptions<T>,
 ): Promise<{
   code: { callbackUrl: string; promise: Promise<T> };
   close: () => void;
 }> {
-  return new Promise((resolve, reject) => {
-    const server = createServer((req, res) => {
+  // Lazy: only `broods connect` waits for a provider's callback on an HTTP server.
+  const { createServer } = await import("node:http");
+
+  return new Promise((resolve, reject): void => {
+    const server = createServer((req, res): void => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (
         url.pathname !== options.path ||
@@ -424,24 +484,20 @@ export function waitForCallback<T>(
 
     let callbackResolve!: (callback: T) => void;
     let callbackReject!: (error: unknown) => void;
-    const promise = new Promise<T>((res, rej) => {
+    const promise = new Promise<T>((res, rej): void => {
       callbackResolve = res;
       callbackReject = rej;
     });
 
-    server.on("error", (error: NodeJS.ErrnoException) => {
-      if (
-        !options.fixedPort &&
-        options.port !== 0 &&
-        error.code === "EADDRINUSE"
-      ) {
+    server.on("error", (error: NodeJS.ErrnoException): void => {
+      if (options.port !== 0 && error.code === "EADDRINUSE") {
         server.listen(0, "127.0.0.1");
 
         return;
       }
       reject(error);
     });
-    server.listen(options.port, "127.0.0.1", () => {
+    server.listen(options.port, "127.0.0.1", (): void => {
       const address = server.address();
       if (!address || typeof address === "string") {
         reject(new Error("Failed to allocate callback port"));
@@ -453,26 +509,24 @@ export function waitForCallback<T>(
           callbackUrl: `http://127.0.0.1:${address.port}${options.path}`,
           promise: promise,
         },
-        close: () => server.close(),
+        close: (): void => {
+          server.close();
+        },
       });
     });
   });
 }
 
-/**
- * Race a promise against a timeout so a stalled browser login surfaces an
- * actionable error instead of hanging the CLI forever. For `broods login` the
- * most common cause is the dashboard's cliAuth Convex functions not being
- * deployed in the target stage, which makes /cli-auth/start return a 500 in
- * the browser and never redirect back to the local callback.
- */
 export async function waitWithTimeout<T>(
   promise: Promise<T>,
-  message: string = DASHBOARD_LOGIN_TIMEOUT,
+  message: string,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), LOGIN_TIMEOUT_MS);
+  const timeout = new Promise<never>((_, reject): void => {
+    timer = setTimeout(
+      (): void => reject(new Error(message)),
+      LOGIN_TIMEOUT_MS,
+    );
   });
   try {
     return await Promise.race([promise, timeout]);
@@ -481,51 +535,86 @@ export async function waitWithTimeout<T>(
   }
 }
 
-/** Fails early with a hint when the dashboard has no `/cli-auth/start`. */
-async function assertCliAuthRouteExists(startUrl: string): Promise<void> {
-  const response = await cliFetch(startUrl, {
-    method: "GET",
-    redirect: "manual",
-  });
-  if (response.status === 404) {
-    const url = new URL(startUrl);
-    throw new Error(
-      `${url.origin} has no broods login page. Check that --dashboard-url points at your broods dashboard.`,
-    );
-  }
+// 8 consonants: no vowels to spell a word, none of the letters read as another.
+// The dashboard works the same code out of the link, so the person must read it here.
+export function loginCode(codeChallenge: string): string {
+  const letters = Array.from(
+    createHash("sha256").update(codeChallenge).digest().subarray(0, 8),
+    (byte): string => LOGIN_CODE_ALPHABET[byte % LOGIN_CODE_ALPHABET.length]!,
+  ).join("");
+
+  return `${letters.slice(0, 4)}-${letters.slice(4)}`;
+}
+
+// The dashboard names the API host the login is collected from and used against.
+async function loginConfig(
+  dashboard: string,
+): Promise<{ baseUrl: string; typesCode: boolean }> {
+  const response = await cliFetch(`${dashboard}/cli-auth/config`, {});
   if (response.status >= 500) {
     throw new Error(
       `The broods login page failed: ${response.status} ${await response.text()}`,
     );
   }
-}
-
-/** The `broods login` callback port: `BROODS_LOGIN_PORT`, else a free one. */
-function callbackPort(): number {
-  const raw = process.env.BROODS_LOGIN_PORT;
-  if (raw) {
-    const port = Number(raw);
-    if (Number.isInteger(port) && port > 0 && port < 65536) return port;
-    throw new Error("BROODS_LOGIN_PORT must be a TCP port number");
-  }
-
-  return 18987;
-}
-
-/** The dashboard's redirect: the login code and the API base URL it advertises. */
-function readLoginCallback(params: URLSearchParams): LoginCallback {
-  // The dashboard sends `error` instead of a code when it cannot log in.
-  const failure = params.get("error");
-  if (failure) throw new Error(`Login failed: ${failure}`);
-  const code = params.get("code");
-  if (!code) throw new Error("Login callback carried no code.");
-  const baseUrl = params.get("base_url");
-  if (!baseUrl) {
+  // A dashboard from before this route answers with its sign-in page, not JSON.
+  const config = (await response.json().catch((): null => null)) as {
+    base_url?: unknown;
+    typed_code?: unknown;
+  } | null;
+  if (!response.ok || typeof config?.base_url !== "string") {
     throw new Error(
-      "Login callback did not advertise the API base URL (base_url). " +
-        "Deploy a dashboard build that includes the Convex-direct CLI auth flow.",
+      `${dashboard} has no broods login page for this CLI. Check that --dashboard-url points at your broods dashboard, and that the dashboard is up to date.`,
     );
   }
 
-  return { code: code, baseUrl: stripTrailingSlash(baseUrl) };
+  return {
+    baseUrl: stripTrailingSlash(config.base_url),
+    typesCode: config.typed_code === true,
+  };
+}
+
+// Lazy: only a prompt needs readline.
+async function openReadline(options: ReadLineOptions): Promise<Interface> {
+  const { createInterface } = await import("node:readline/promises");
+
+  return createInterface(options);
+}
+
+async function pollLogin(
+  baseUrl: string,
+  codeVerifier: string,
+  print: (line: string) => void,
+): Promise<LoginExchange> {
+  const deadline = Date.now() + LOGIN_APPROVAL_TIMEOUT_MS;
+  print("Waiting for approval in the browser (Ctrl-C to stop)...");
+  while (Date.now() < deadline) {
+    // A dropped connection, a deploy's 5xx or a rate limit must not lose the approval.
+    const response = await cliFetch(`${baseUrl}/v1/account/auth/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code_verifier: codeVerifier }),
+    }).catch((): null => null);
+    if (response?.status === 200) {
+      return (await response.json()) as LoginExchange;
+    }
+    if (
+      response &&
+      response.status !== 202 &&
+      response.status !== 429 &&
+      response.status < 500
+    ) {
+      const body = await response.text();
+      throw new Error(
+        `Login failed: ${response.status} ${errorEnvelope(body).message ?? body}\nRun \`broods login\` again.`,
+      );
+    }
+    await new Promise(
+      (resolve): void => void setTimeout(resolve, LOGIN_POLL_MS),
+    );
+  }
+  throw new Error(
+    "Timed out waiting for the login to be approved in the browser.\n" +
+      "Run `broods login` again, open the link, and approve it while signed in as a\n" +
+      "member of an organization with an active API account.",
+  );
 }

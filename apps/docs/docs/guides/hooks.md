@@ -13,8 +13,9 @@ export const agent = defineAgent({
     // `system` is appended to the prompt. Return only the addition.
     onStart: () => ({ system: "Never reveal internal IDs." }),
 
+    // `runsAs` catches provider tools that run as bash, like OpenAI `shell`.
     onToolCall: (ctx, event) =>
-      event.toolName === "bash"
+      (event.runsAs?.toolName ?? event.toolName) === "bash"
         ? { decision: "deny", denyReason: "shell disabled" }
         : { decision: "allow" },
 
@@ -41,9 +42,35 @@ Each hook gets `(ctx, event)` and returns only the fields it may change. A wrong
 | `onMessageReceived` | a chat message arrives           | `drop` discards it, `text` rewrites it, `metadata` is stored with the message      |
 | `onMessageSending`  | a chat reply is about to be sent | `drop` blocks it, `text` rewrites it                                               |
 
+`onToolCall` sees a provider tool under its own name and input. When it runs as a Broods tool (OpenAI `shell` or Anthropic bash as `bash`, a text editor as `read`, `write` or `edit`), `event.runsAs` holds that Broods call, the same one approval and policy judge. `args` edits the provider input, never `runsAs`.
+
 `onMessageReceived` narrows by `event.channel`, so `event.source` is typed per provider. A Pancake message carries `source.tagIds`, for example. It only sees text. An attachment reads as its caption or an empty string, and a `text` rewrite leaves the attachment on the message.
 
 `metadata` returned from `onMessageReceived` shows up on that message in `onStart`'s `messages`, so a later hook can read who sent it without parsing text.
+
+## Who started the run
+
+`ctx.startedBy` lists who started the run, requester first, then each agent that delegated it. Each entry is a person `{ kind: "user", id, name?, channel? }`, a key `{ kind: "api", keyKind }`, or an agent `{ kind: "agent", agentId }`.
+
+A person's `id` means something only with its `channel`: a Slack user id with `channel: "slack"`, or a WorkOS user id with `channel: "mcp"` for someone who signed in to the MCP server with OAuth. A person with no `channel` comes from a user token your stage signed. Never trust `name`, which the sender picks.
+
+A run keeps it while it waits in the queue, when someone steers it with their own message, and when it resumes: an answered question resumes as whoever answered it, and a background job or a late subagent result as whoever started the run that launched it. A result keeps that requester even if someone else steers the run after launching it, unless it arrives while that run is still going.
+
+It is absent when Broods does not know, such as a question that resumes with no answer, and stays absent for the rest of the run once anyone else steers it. A message from a parent agent counts as a steer for its subagent. Subagents and messages to other conversations started after that get none either. A guard should refuse then, and refuse runs another agent delegated:
+
+```ts
+onToolCall: (ctx, event) => {
+  const [owner, ...rest] = ctx.startedBy ?? [];
+  const trusted =
+    owner?.kind === "user" &&
+    owner.channel === "mcp" &&
+    owner.id === "user_01ABC" &&
+    !rest.some((link) => link.kind === "agent");
+  return event.toolName === "bash" && !trusted
+    ? { decision: "deny", denyReason: "Only the owner may run commands here." }
+    : { decision: "allow" };
+},
+```
 
 ## Sharing state across a run
 
@@ -73,6 +100,12 @@ hooks: {
 ## Subagents
 
 A subagent run fires hooks too. A predefined subagent runs its own hooks. A virtual subagent reuses the parent's. Either way its `ctx.state` is its own. The parent's view of a child is `onSubagentFinish`, which runs with the parent's state. Chat hooks never fire for subagents.
+
+## Hooks belong to a stage
+
+Each stage has its own copy of your hooks. A deploy changes the hooks of the stage it deploys to and no other, so you can try a new hook on development while production keeps the old one. `broods stage create <name> --from <stage>` copies the hooks too, and `broods stage delete` removes only that stage's.
+
+Over the API, `POST /v1/hooks?project=<slug>&stage=<name>` creates a hook on that stage. The name is unique per stage. A deploy updates the stage's hook of the same name, whoever created it.
 
 ## Rules
 

@@ -2,7 +2,10 @@
 
 Small runnable examples for the declarative `broods` SDK and deployed service.
 
-Run demos from their own folder:
+To start from one in your own project, run `broods init --example <name>`: it copies the demo into a
+new folder that needs nothing else from this repo.
+
+In this repo, run demos from their own folder:
 
 ```bash
 bun run --filter broods build   # from the repo root, once
@@ -11,7 +14,7 @@ bun run dev
 bun run start
 ```
 
-Each demo depends on `broods` as `file:../../broods`, whose entrypoint is
+Each demo but `harness` depends on `broods` as `file:../../broods`, whose entrypoint is
 `dist/`. Installing before that build produces a linked package with no
 entrypoint and `Cannot find package 'broods'` at runtime. Build first, and
 re-run `bun install` in the demo if you built afterwards.
@@ -22,6 +25,14 @@ runtime key from `BROODS_API_KEY`, which `bun run dev`/`bun run deploy`
 writes for the selected stage.
 WebSocket demos use the same `BROODS_BASE_URL` or `BROODS_HOST` override as
 HTTP clients. The hosted SDK default is `gateway.broods.app`.
+
+A new agent refuses the runtime key without a signed user token, so the demos
+sign one for a single `demo-user` with `signUserToken`. It reads the stage's
+signing secret from `BROODS_USER_TOKEN_SECRET`, which `bun run dev`/`bun run
+deploy` write to the demo's `.env.local` with the runtime key (the dashboard's
+Runtime key tab can rotate it too; it is shown once). A
+real app signs a token per signed-in user on its server, never in a browser.
+See `apps/docs/docs/guides/security.md`, "Users behind the runtime key".
 
 ## Run against a local core
 
@@ -47,7 +58,7 @@ to `gateway.broods.app`), so this swaps only the base URL. See
 
 - `basic-stream`: stream an agent over SSE.
 - `basic-async`: start a run with `background: true`, then poll by the returned run id.
-- `cron`: create a scheduled agent run with the SDK cron helper.
+- `cron`: declare a daily job, fire it now and print its run. To restrict a run, add `tools: { activeTools: [] }` and an enforcing `agent.invoke` rule matching `trigger` equal to `cron` and the project's `cronName`.
 - `websocket`: stream a deployed endpoint and steer its active run with a correlated control message.
 - `structure-output`: stream a run whose answer is parsed as structured output.
 - `structure-output-async`: the same structured answer from a background run, polled by run id.
@@ -56,7 +67,8 @@ to `gateway.broods.app`), so this swaps only the base URL. See
 - `subagent`: dispatch parallel subagents from a parent agent.
 - `agent-hooks`: a code hook that runs in the isolate at `agent.started` and injects a system instruction.
 - `webhook`: deliver agent lifecycle events to your own HTTPS endpoint.
-- `harness-codex`: run an agent on the Codex harness in a persistent sandbox.
+- [`harness`](harness): a coding agent on Claude Code, Codex, OpenCode or Pi that fixes a failing test, remembers it, and takes a correction while it works. It uses the published `broods` package, so the folder runs on its own.
+- `provider-tools`: give an agent the model provider's own tools. Web search and fetch run at the provider, bash and the text editor run on a sandbox.
 - `sandbox-obscura`: browse the web from a lambda sandbox on the Obscura image with the `browse` tool. Exits 1 unless browse answers in markdown and links mode, so it smoke-tests a stage.
 - `channel-discord`, `channel-pancake`, `channel-zalo`: declare provider channels and receive generated webhook URLs.
 - `multi-channel`: one agent on Slack, Telegram and GitHub, with a register script that wires every webhook.
@@ -72,9 +84,31 @@ Sandbox examples (one `defineSandbox` per provider/mode):
 - `sandbox-lambda`: stateless, bash-only `lambda` (AWS Lambda MicroVM).
 - `sandbox-multiple`: two `lambda` sandboxes in `sandboxes`. The first is the default, the second is deny-all, picked per bash call.
 - `sandbox-workspace-lambda`: persistent workspace-backed `lambda` MicroVM.
-- `sandbox-workspace-daytona`, `sandbox-vercel`, `sandbox-e2b`, `sandbox-cloudflare`, `sandbox-workspace-override`: provider-specific sandbox configs.
+- `sandbox-workspace-daytona`, `sandbox-vercel`, `sandbox-e2b`, `sandbox-cloudflare`, `sandbox-worker`, `sandbox-workspace-override`: provider-specific sandbox configs.
 
 Workspace examples:
 
 - `workspace-multiple`: one agent with two named S3-backed workspaces.
 - `workspace-readonly`: one shared workspace, a writer with a sandbox and two read-only readers.
+
+## Read a history page
+
+History reads use a member login, not the runtime key used to run an agent. With `BROODS_SESSION_TOKEN` set to a login credential, this example reads one page without starting a live subscription:
+
+```ts
+import { BroodsAccountClient } from "broods";
+
+const account = new BroodsAccountClient({
+  sessionToken: process.env.BROODS_SESSION_TOKEN,
+});
+const to = Date.now();
+const page = await account.readLogPage(
+  { project: "demo", stage: "development" },
+  { range: { from: to - 3_600_000, to: to }, limit: 50 },
+);
+console.log(page.logs, page.nextTo, page.incomplete);
+```
+
+Keep the original `from` and use `nextTo` as `to` for the next page. Retry the same range after `incomplete`. The [SDK history reference](../../apps/docs/docs/reference/sdk.md#log-and-run-history-pages) covers run pages and filters.
+
+An external event can call `await account.runCron(cronId)` for a recurring job with its timer paused. The stored agent, input and policy still apply.

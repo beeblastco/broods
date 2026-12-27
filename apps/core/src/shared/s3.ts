@@ -1,33 +1,42 @@
-/** Bucket helpers. The only module that imports the AWS S3 SDK. */
+// The only module that imports the AWS S3 SDK.
 
 import {
   S3Client as AwsS3Client,
   CopyObjectCommand,
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   GetObjectCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
   PutObjectCommand,
   type GetObjectCommandOutput,
+  type S3ClientConfig,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { toErrorMessage } from "./errors.ts";
+import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
+import { optionalEnv } from "./env.ts";
+import { S3ObjectTooLargeError, toErrorMessage } from "./errors.ts";
+import { assertPublicHttpsUrl, publicHostLookup } from "./http.ts";
 import { logDebug, logError } from "./log.ts";
 
 const SANDBOX_UID = "993";
 const SANDBOX_GID = "990";
+// Per-key DeleteObjects codes only: whole-request failures are the SDK's to retry.
+const RETRYABLE_DELETE_CODES = new Set([
+  "InternalError",
+  "ServiceUnavailable",
+  "SlowDown",
+]);
+const DELETE_ATTEMPTS = 3;
+const SIGNER_SESSION_SECONDS = 3600;
+// Outlives the longest presign (the 600s snapshot capture), plus clock skew.
+const SIGNER_REFRESH_MARGIN_MS = 15 * 60 * 1000;
 
 let defaultClient: AwsS3Client | undefined;
-// One client per access object, so a cached read target keeps its connection
-// pool instead of paying a TLS handshake per read. Weak, so a dropped target
-// frees its client.
 const accessClients = new WeakMap<S3Access, AwsS3Client>();
+let signer: { access: Promise<S3Access>; staleAt: number } | undefined;
 
-// Per-call S3 access for reads against a bring-your-own bucket: short-lived
-// assume-role credentials plus the bucket's region/endpoint. Omitted (the common
-// case) => the default client on the harness's own role against the managed bucket.
-// Pass the object a read target hands out as is: the client is cached by its
-// identity, so a copy pays for a new client.
+// Clients are cached by this object's identity: pass it as is, since a copy builds a new client.
 export interface S3Access {
   credentials?: {
     accessKeyId: string;
@@ -57,12 +66,6 @@ export async function copyS3Object(
   destinationKey: string,
   options: { contentType?: string; executable?: boolean } = {},
 ): Promise<void> {
-  logDebug("s3.copy start", {
-    sourceBucket: sourceBucket,
-    sourceKey: sourceKey,
-    destinationBucket: destinationBucket,
-    destinationKey: destinationKey,
-  });
   try {
     await awsClient().send(
       new CopyObjectCommand({
@@ -77,12 +80,6 @@ export async function copyS3Object(
         ...(options.contentType ? { ContentType: options.contentType } : {}),
       }),
     );
-    logDebug("s3.copy success", {
-      sourceBucket: sourceBucket,
-      sourceKey: sourceKey,
-      destinationBucket: destinationBucket,
-      destinationKey: destinationKey,
-    });
   } catch (err) {
     logError("s3.copy failed", {
       sourceBucket: sourceBucket,
@@ -119,17 +116,58 @@ export async function deleteS3Prefix(
   prefix: string,
   access?: S3Access,
 ): Promise<number> {
-  const objects = await listS3Prefix(bucket, prefix, access);
-  await Promise.all(
-    objects.map((object) => deleteS3Object(bucket, object.key, access)),
-  );
+  const client = awsClient(access);
+  let deleted = 0;
+  let continuationToken: string | undefined;
+  do {
+    const page = await client.send(
+      new ListObjectsV2Command({
+        Bucket: bucket,
+        Prefix: prefix,
+        ContinuationToken: continuationToken,
+        MaxKeys: 1000,
+      }),
+    );
+    let keys = (page.Contents ?? []).flatMap((item) =>
+      item.Key ? [item.Key] : [],
+    );
+    const pageSize = keys.length;
+    for (let attempt = 1; keys.length > 0; attempt += 1) {
+      if (attempt > 1) await Bun.sleep(100 * 2 ** attempt);
+      const { Errors: errors = [] } = await client.send(
+        new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: { Objects: keys.map((key) => ({ Key: key })), Quiet: true },
+        }),
+      );
+      const [first] = errors;
+      if (
+        first &&
+        (attempt === DELETE_ATTEMPTS ||
+          errors.some(
+            (error) =>
+              !error.Key || !RETRYABLE_DELETE_CODES.has(error.Code ?? ""),
+          ))
+      ) {
+        throw new Error(
+          `S3 could not delete ${errors.length} of ${pageSize} objects under ${prefix} in ${bucket}, first ${first.Key}: ${first.Code} ${first.Message ?? ""}`.trim(),
+        );
+      }
+      keys = errors.flatMap((error) => (error.Key ? [error.Key] : []));
+    }
+    deleted += pageSize;
+    continuationToken = page.NextContinuationToken;
+  } while (continuationToken);
 
-  return objects.length;
+  return deleted;
 }
 
+// `root` ends in "/" or is empty. Keys scoped to a customer's prefix cannot write above it.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
   key: string,
+  root: string,
+  access?: S3Access,
 ): Promise<void> {
   const parts = key.split("/").filter(Boolean);
   parts.pop();
@@ -137,9 +175,11 @@ export async function ensureS3DirectoryMarkers(
   let prefix = "";
   for (const part of parts) {
     prefix = prefix ? `${prefix}/${part}` : part;
+    if (!`${prefix}/`.startsWith(root)) continue;
     await putS3Object(bucket, `${prefix}/`, "", {
       contentType: "application/x-directory",
       metadata: posixMetadata("directory"),
+      access: access,
     });
   }
 }
@@ -150,14 +190,12 @@ export async function getS3ObjectUrl(
   options: { expiresInSeconds?: number; access?: S3Access } = {},
 ): Promise<string> {
   return getSignedUrl(
-    awsClient(options.access),
+    options.access ? awsClient(options.access) : await signingClient(),
     new GetObjectCommand({ Bucket: bucket, Key: key }),
     { expiresIn: options.expiresInSeconds ?? 300 },
   );
 }
 
-// Object metadata without the body, or null when the key does not exist. The
-// media route needs the size and content type before it decides to stream.
 export async function headS3Object(
   bucket: string,
   key: string,
@@ -215,7 +253,6 @@ export async function listS3Prefix(
   prefix: string,
   access?: S3Access,
 ): Promise<S3ObjectInfo[]> {
-  logDebug("s3.list start", { bucket: bucket, prefix: prefix });
   const objects: S3ObjectInfo[] = [];
   let continuationToken: string | undefined;
 
@@ -248,12 +285,6 @@ export async function listS3Prefix(
 
       continuationToken = result.NextContinuationToken;
     } while (continuationToken);
-
-    logDebug("s3.list success", {
-      bucket: bucket,
-      prefix: prefix,
-      count: objects.length,
-    });
   } catch (err) {
     logError("s3.list failed", {
       bucket: bucket,
@@ -272,40 +303,25 @@ export async function listS3Prefix(
   return objects;
 }
 
-// A presigned PUT for one object, so a machine with no AWS credentials, such as a
-// sandbox VM, can upload it.
 export async function putS3ObjectUrl(
   bucket: string,
   key: string,
   options: { expiresInSeconds?: number } = {},
 ): Promise<string> {
   return getSignedUrl(
-    awsClient(),
+    await signingClient(),
     new PutObjectCommand({ Bucket: bucket, Key: key }),
     { expiresIn: options.expiresInSeconds ?? 300 },
   );
 }
 
-/**
- * An object's bytes. With `maxBytes`, a larger object, or one whose size the
- * store does not say, is refused before any is read.
- */
 export async function readS3Bytes(
   bucket: string,
   key: string,
   access?: S3Access,
   maxBytes?: number,
 ): Promise<Uint8Array> {
-  const { body, contentLength } = await readS3Body(bucket, key, access);
-  if (
-    maxBytes !== undefined &&
-    (contentLength === undefined || contentLength > maxBytes)
-  ) {
-    await body.transformToWebStream().cancel();
-    throw new Error(
-      `S3 object ${key} is ${contentLength ?? "an unknown number of"} bytes, over the ${maxBytes} byte limit`,
-    );
-  }
+  const body = await readS3Body(bucket, key, access, maxBytes);
 
   return body.transformToByteArray();
 }
@@ -314,8 +330,27 @@ export async function readS3Text(
   bucket: string,
   key: string,
   access?: S3Access,
+  maxBytes?: number,
 ): Promise<string> {
-  const { body } = await readS3Body(bucket, key, access);
+  const body = await readS3Body(bucket, key, access, maxBytes);
+
+  return body.transformToString();
+}
+
+// A store that ignores the range is refused by the maxBytes check.
+export async function readS3TextHead(
+  bucket: string,
+  key: string,
+  maxBytes: number,
+  access?: S3Access,
+): Promise<string> {
+  const body = await readS3Body(
+    bucket,
+    key,
+    access,
+    maxBytes,
+    `bytes=0-${maxBytes - 1}`,
+  );
 
   return body.transformToString();
 }
@@ -367,18 +402,14 @@ export async function writeS3Object(
   options: {
     contentType?: string;
     executable?: boolean;
+    createOnly?: boolean;
     access?: S3Access;
   } = {},
 ): Promise<number> {
   const size = typeof body === "string" ? body.length : body.byteLength;
-  logDebug("s3.write start", {
-    bucket: bucket,
-    key: key,
-    contentType: options.contentType,
-    size: size,
-  });
   try {
     await putS3Object(bucket, key, body, {
+      createOnly: options.createOnly,
       contentType: options.contentType,
       metadata: posixMetadata(
         key.endsWith("/") ? "directory" : "file",
@@ -386,7 +417,6 @@ export async function writeS3Object(
       ),
       access: options.access,
     });
-    logDebug("s3.write success", { bucket: bucket, key: key, result: size });
 
     return size;
   } catch (err) {
@@ -405,9 +435,40 @@ export async function writeS3Object(
   }
 }
 
-// The default (env-configured) client is shared so the credential chain
-// resolves once per process, not per call; access-scoped clients carry their
-// own credentials and stay per-call.
+let cachedStsClient: STSClient | null = null;
+
+function getStsClient(): STSClient {
+  cachedStsClient ??= new STSClient({});
+
+  return cachedStsClient;
+}
+
+async function assumeSigner(roleArn: string): Promise<S3Access> {
+  const result = await getStsClient().send(
+    new AssumeRoleCommand({
+      RoleArn: roleArn,
+      RoleSessionName: "broods-core-presign",
+      DurationSeconds: SIGNER_SESSION_SECONDS,
+    }),
+  );
+  const credentials = result.Credentials;
+  if (
+    !credentials?.AccessKeyId ||
+    !credentials.SecretAccessKey ||
+    !credentials.SessionToken
+  ) {
+    throw new Error("Failed to assume the presign role");
+  }
+
+  return {
+    credentials: {
+      accessKeyId: credentials.AccessKeyId,
+      secretAccessKey: credentials.SecretAccessKey,
+      sessionToken: credentials.SessionToken,
+    },
+  };
+}
+
 function awsClient(access?: S3Access): AwsS3Client {
   if (access) {
     const existing = accessClients.get(access);
@@ -415,7 +476,11 @@ function awsClient(access?: S3Access): AwsS3Client {
     const client = new AwsS3Client({
       region: access.region ?? process.env.AWS_REGION,
       ...(access.endpoint
-        ? { endpoint: access.endpoint, forcePathStyle: true }
+        ? {
+            endpoint: access.endpoint,
+            forcePathStyle: true,
+            ...publicEndpointOnly(access.endpoint),
+          }
         : {}),
       ...(access.credentials ? { credentials: access.credentials } : {}),
     });
@@ -444,6 +509,16 @@ function posixMetadata(
   };
 }
 
+// The operator's own switch for a private object store turns this off.
+function publicEndpointOnly(
+  endpoint: string,
+): Pick<S3ClientConfig, "requestHandler"> {
+  if (process.env.ALLOW_PRIVATE_STORAGE_ENDPOINTS === "true") return {};
+  assertPublicHttpsUrl(endpoint, "storage endpoint");
+
+  return { requestHandler: { httpsAgent: { lookup: publicHostLookup } } };
+}
+
 async function putS3Object(
   bucket: string,
   key: string,
@@ -451,6 +526,7 @@ async function putS3Object(
   options: {
     contentType?: string;
     metadata?: Record<string, string>;
+    createOnly?: boolean;
     access?: S3Access;
   } = {},
 ): Promise<void> {
@@ -459,6 +535,7 @@ async function putS3Object(
       Bucket: bucket,
       Key: key,
       Body: body,
+      ...(options.createOnly ? { IfNoneMatch: "*" } : {}),
       ...(options.contentType ? { ContentType: options.contentType } : {}),
       ...(options.metadata ? { Metadata: options.metadata } : {}),
     }),
@@ -469,20 +546,54 @@ async function readS3Body(
   bucket: string,
   key: string,
   access?: S3Access,
-): Promise<{
-  body: NonNullable<GetObjectCommandOutput["Body"]>;
-  contentLength: number | undefined;
-}> {
+  maxBytes?: number,
+  range?: string,
+): Promise<NonNullable<GetObjectCommandOutput["Body"]>> {
   const result = await awsClient(access).send(
     new GetObjectCommand({
       Bucket: bucket,
       Key: key,
+      Range: range,
     }),
   );
 
   if (!result.Body) {
     throw new Error(`S3 object has no body: ${key}`);
   }
+  const contentLength = result.ContentLength;
+  if (
+    maxBytes !== undefined &&
+    (contentLength === undefined || contentLength > maxBytes)
+  ) {
+    await result.Body.transformToWebStream().cancel();
+    throw new S3ObjectTooLargeError(key, contentLength, maxBytes);
+  }
 
-  return { body: result.Body, contentLength: result.ContentLength };
+  return result.Body;
+}
+
+// Presigned URLs are fetched off the cluster, where prod IP-locks core's static keys but not
+// the sessions of roles they assume. Without a session, core's keys still sign unlocked stages.
+async function signingClient(): Promise<AwsS3Client> {
+  const roleArn = optionalEnv("SANDBOX_MOUNT_ROLE_ARN");
+  if (!roleArn) return awsClient();
+  if (!signer || Date.now() >= signer.staleAt) {
+    const access = assumeSigner(roleArn);
+    signer = {
+      access: access,
+      staleAt:
+        Date.now() + SIGNER_SESSION_SECONDS * 1000 - SIGNER_REFRESH_MARGIN_MS,
+    };
+    void access.catch((): void => {
+      if (signer?.access === access) signer = undefined;
+    });
+  }
+
+  try {
+    return awsClient(await signer.access);
+  } catch (err) {
+    logError("s3.presign role assume failed", { error: toErrorMessage(err) });
+
+    return awsClient();
+  }
 }

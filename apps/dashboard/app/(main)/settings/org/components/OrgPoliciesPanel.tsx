@@ -1,15 +1,5 @@
 "use client";
 
-/**
- * Organization › Policies: a policy is named rules, each one permission in
- * one scope, optionally narrowed by a condition. Policies are the org's, so
- * one serves any agent, role or key in it.
- *
- * Laid out like Monitoring: a toolbar, a flush table whose headers sort on
- * click, and a detail panel with Edit on its title line, the rules in the
- * body, and the danger zone at the end.
- */
-
 import {
   DataTable,
   DataTableBody,
@@ -25,6 +15,7 @@ import { EmptyState } from "@/app/components/EmptyState";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import { StatusWord } from "@/app/components/StatusDot";
+import { ListTitle } from "@/app/components/ListTitle";
 import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -54,6 +45,7 @@ import type { SortKey } from "@/app/lib/tableState";
 import { parseAsId } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
+import { POLICY_CONDITION_ATTRIBUTES } from "@broods/convex/model/policyDocument";
 import {
   POLICY_CONDITION_OPERATORS,
   type PolicyConditionOperator,
@@ -75,7 +67,6 @@ type Column =
 type Field = (typeof QUERY_FIELDS)[number];
 type Mode = Policy["mode"];
 
-/** One choice in the scope Select: the org, a project, or a stage of the picked project. */
 interface ScopeItem {
   value: string;
   label: string;
@@ -83,13 +74,10 @@ interface ScopeItem {
   stageId?: Id<"stages">;
 }
 
-// The `field:value` tokens the search box understands.
 const QUERY_FIELDS = ["scope", "mode"] as const;
 
-// Seven columns of short text; below this the detail panel would wrap them.
 const TABLE_MIN_WIDTH = 640;
 
-// The open row's id, in `?sel=` so a link opens it; it only picks among rows already loaded.
 const POLICY_ID = parseAsId<"agentPolicies">();
 
 const NO_ROWS: Policy[] = [];
@@ -143,6 +131,10 @@ export function OrgPoliciesPanel(): React.JSX.Element {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <ListTitle
+        title="Policies"
+        description="Rules that allow or deny actions, attached to roles, agents and channels."
+      />
       <Toolbar>
         <SearchInput
           value={list.query}
@@ -240,6 +232,10 @@ export function OrgPoliciesPanel(): React.JSX.Element {
                 ? "No policies yet."
                 : "No policies match the current filters."
             }
+            detail={
+              policies.length === 0 &&
+              "A policy is a named set of rules. Roles, agents and channels attach it."
+            }
           />
         )}
       </DetailSplit>
@@ -248,10 +244,6 @@ export function OrgPoliciesPanel(): React.JSX.Element {
   );
 }
 
-/**
- * The selected policy. Edit sits on the title line; the body holds its
- * facts, its rules with add and remove, and the danger zone.
- */
 function PolicyPanel({
   policy,
   canChange,
@@ -299,14 +291,20 @@ function PolicyPanel({
     >
       <DetailRows rows={facts} />
       {policy.managedBy === "cli" && (
-        <p className="mt-2 text-xs text-muted-foreground">
+        <p className="mt-2 text-sm text-muted-foreground">
           Managed by code. Change it in the project and deploy.
         </p>
       )}
-      {error && <p className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-destructive">
+          {error}
+        </p>
+      )}
 
       <div className="mt-5 mb-1.5 flex items-center justify-between gap-2">
-        <h4 className="text-sm font-medium">Rules</h4>
+        <h4 className="text-sm font-medium text-muted-foreground">
+          Rules · {policy.rules.length}
+        </h4>
         {editable && (
           <Button
             variant="outline"
@@ -320,56 +318,57 @@ function PolicyPanel({
         )}
       </div>
       {policy.rules.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           No rules yet. A rule is one permission in one scope.
         </p>
       ) : (
-        <DataTable>
-          <DataTableHeader className="static bg-transparent">
-            <tr>
-              <DataTableHead>Permission</DataTableHead>
-              <DataTableHead>Effect</DataTableHead>
-              <DataTableHead>Scope</DataTableHead>
-              <DataTableHead>Condition</DataTableHead>
-              <DataTableHead align="right" />
-            </tr>
-          </DataTableHeader>
-          <DataTableBody>
-            {policy.rules.map((rule) => (
-              <DataTableRow key={rule.id}>
-                <DataTableCell className="font-mono">
-                  {rule.permissions.join(", ")}
-                </DataTableCell>
-                <DataTableCell>
-                  <StatusWord tone={rule.effect === "allow" ? "ok" : "error"}>
-                    {rule.effect}
-                  </StatusWord>
-                </DataTableCell>
-                <DataTableCell muted>{rule.scope}</DataTableCell>
-                <DataTableCell muted className="font-mono">
-                  {rule.condition ?? "—"}
-                </DataTableCell>
-                <DataTableCell align="right">
-                  {editable && (
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      tone="muted"
-                      className="cursor-pointer"
-                      onClick={() =>
-                        run(() =>
-                          removeRule({ policyId: policy._id, ruleId: rule.id }),
-                        )
-                      }
-                    >
-                      Remove
-                    </Button>
-                  )}
-                </DataTableCell>
-              </DataTableRow>
-            ))}
-          </DataTableBody>
-        </DataTable>
+        <ul className="text-xs">
+          {policy.rules.map((rule) => (
+            <li
+              key={rule.id}
+              className="grid grid-cols-[3.5rem_minmax(0,1fr)_auto] items-baseline gap-2 border-b border-border/60 py-1.5"
+            >
+              <StatusWord tone={rule.effect === "allow" ? "ok" : "error"}>
+                {rule.effect}
+              </StatusWord>
+              <div className="min-w-0 font-mono break-words">
+                {rule.permissions.join(", ")}
+                {rule.target && (
+                  <>
+                    <span className="text-muted-foreground"> on </span>
+                    {rule.target}
+                  </>
+                )}
+                {rule.scope !== "organization" && (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    in {rule.scope}
+                  </span>
+                )}
+                {rule.condition && (
+                  <div className="text-muted-foreground">
+                    if {rule.condition}
+                  </div>
+                )}
+              </div>
+              {editable && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  tone="muted"
+                  className="cursor-pointer"
+                  onClick={() =>
+                    run(() =>
+                      removeRule({ policyId: policy._id, ruleId: rule.id }),
+                    )
+                  }
+                >
+                  Remove
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
 
       {editable && (
@@ -392,7 +391,6 @@ function PolicyPanel({
   );
 }
 
-/** New or edit: name, description and mode. */
 function PolicyDialog({
   policy,
   onClose,
@@ -426,7 +424,7 @@ function PolicyDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{policy ? "Edit policy" : "New policy"}</DialogTitle>
@@ -434,88 +432,99 @@ function PolicyDialog({
             A policy is named rules. Add them once it exists.
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label htmlFor="policy-name" variant="muted" className="text-xs">
-              Name
-            </Label>
-            <Input
-              id="policy-name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Support runner"
-            />
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="policy-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="policy-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Support runner"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="policy-description" variant="muted">
+                Description
+              </Label>
+              <Input
+                id="policy-description"
+                value={description}
+                onChange={(event) => setDescription(event.target.value)}
+                placeholder="Run and watch the support agents"
+              />
+            </div>
+            <div className="grid gap-1">
+              <Label htmlFor="policy-mode" variant="muted">
+                Mode
+              </Label>
+              <Select
+                items={MODES}
+                value={mode}
+                onValueChange={(value) => {
+                  const picked = MODES.find((item) => item.value === value);
+                  if (picked) setMode(picked.value);
+                }}
+              >
+                <SelectTrigger
+                  id="policy-mode"
+                  className="w-full cursor-pointer"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MODES.map((item) => (
+                    <SelectItem
+                      key={item.value}
+                      value={item.value}
+                      className="cursor-pointer"
+                    >
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
           </div>
-          <div className="grid gap-1">
-            <Label
-              htmlFor="policy-description"
-              variant="muted"
-              className="text-xs"
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
             >
-              Description
-            </Label>
-            <Input
-              id="policy-description"
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="Run and watch the support agents"
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label htmlFor="policy-mode" variant="muted" className="text-xs">
-              Mode
-            </Label>
-            <Select
-              items={MODES}
-              value={mode}
-              onValueChange={(value) => {
-                const picked = MODES.find((item) => item.value === value);
-                if (picked) setMode(picked.value);
-              }}
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              type="submit"
+              disabled={pending || !name.trim()}
             >
-              <SelectTrigger id="policy-mode" className="w-full cursor-pointer">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {MODES.map((item) => (
-                  <SelectItem
-                    key={item.value}
-                    value={item.value}
-                    className="cursor-pointer"
-                  >
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          {error && <p className="text-xs text-destructive">{error}</p>}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            onClick={submit}
-            disabled={pending || !name.trim()}
-          >
-            {pending ? "Saving…" : policy ? "Save" : "Create"}
-          </Button>
-        </DialogFooter>
+              {pending ? "Saving…" : policy ? "Save" : "Create"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
 }
 
-/** One permission in one scope, with an optional condition. */
 function AddRuleDialog({
   policyId,
   onClose,
@@ -525,7 +534,7 @@ function AddRuleDialog({
 }): React.JSX.Element {
   const addRule = useMutation(api.access.addRule);
   const permissions = useQuery(api.access.listPermissions, {});
-  const projects = useQuery(api.project.list, {});
+  const projects = useQuery(api.dashboardReads.projects, {});
   const [permission, setPermission] = useState("");
   const [effect, setEffect] = useState<"allow" | "deny">("allow");
   const [scope, setScope] = useState<ScopeItem>(ORGANIZATION);
@@ -534,7 +543,7 @@ function AddRuleDialog({
   const [value, setValue] = useState("");
   const { pending, error, run } = useSubmit();
   const stages = useQuery(
-    api.stage.list,
+    api.dashboardReads.stages,
     scope.projectId ? { projectId: scope.projectId } : "skip",
   );
 
@@ -579,182 +588,190 @@ function AddRuleDialog({
   }
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Add rule</DialogTitle>
           <DialogDescription>One permission in one scope.</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-3 py-2">
-          <div className="grid gap-1">
-            <Label
-              htmlFor="rule-permission"
-              variant="muted"
-              className="text-xs"
-            >
-              Permission
-            </Label>
-            <Select
-              items={permissionItems}
-              value={permission}
-              onValueChange={(next) => next !== null && setPermission(next)}
-            >
-              <SelectTrigger
-                id="rule-permission"
-                className="w-full cursor-pointer"
+        <form
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="rule-permission" variant="muted">
+                Permission
+              </Label>
+              <Select
+                items={permissionItems}
+                value={permission}
+                onValueChange={(next) => next !== null && setPermission(next)}
               >
-                <SelectValue placeholder="Pick a permission" />
-              </SelectTrigger>
-              <SelectContent>
-                {permissionItems.map((item) => (
-                  <SelectItem
-                    key={item.value}
-                    value={item.value}
-                    className="cursor-pointer font-mono text-xs"
+                <SelectTrigger
+                  id="rule-permission"
+                  className="w-full cursor-pointer"
+                >
+                  <SelectValue placeholder="Pick a permission" />
+                </SelectTrigger>
+                <SelectContent>
+                  {permissionItems.map((item) => (
+                    <SelectItem
+                      key={item.value}
+                      value={item.value}
+                      className="cursor-pointer font-mono text-mono"
+                    >
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid gap-1">
+                <Label htmlFor="rule-effect" variant="muted">
+                  Effect
+                </Label>
+                <Select
+                  items={[
+                    { value: "allow", label: "Allow" },
+                    { value: "deny", label: "Deny" },
+                  ]}
+                  value={effect}
+                  onValueChange={(next) =>
+                    (next === "allow" || next === "deny") && setEffect(next)
+                  }
+                >
+                  <SelectTrigger
+                    id="rule-effect"
+                    className="w-full cursor-pointer"
                   >
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="grid gap-1">
-              <Label htmlFor="rule-effect" variant="muted" className="text-xs">
-                Effect
-              </Label>
-              <Select
-                items={[
-                  { value: "allow", label: "Allow" },
-                  { value: "deny", label: "Deny" },
-                ]}
-                value={effect}
-                onValueChange={(next) =>
-                  (next === "allow" || next === "deny") && setEffect(next)
-                }
-              >
-                <SelectTrigger
-                  id="rule-effect"
-                  className="w-full cursor-pointer"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="allow" className="cursor-pointer">
-                    Allow
-                  </SelectItem>
-                  <SelectItem value="deny" className="cursor-pointer">
-                    Deny
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid gap-1">
-              <Label htmlFor="rule-scope" variant="muted" className="text-xs">
-                Scope
-              </Label>
-              <Select
-                items={scopeItems}
-                value={scope.value}
-                onValueChange={(next) => {
-                  const picked = scopeItems.find((item) => item.value === next);
-                  if (picked) setScope(picked);
-                }}
-              >
-                <SelectTrigger
-                  id="rule-scope"
-                  className="w-full cursor-pointer"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {scopeItems.map((item) => (
-                    <SelectItem
-                      key={item.value}
-                      value={item.value}
-                      className="cursor-pointer"
-                    >
-                      {item.label}
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="allow" className="cursor-pointer">
+                      Allow
                     </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div className="grid gap-1">
-            <Label variant="muted" className="text-xs">
-              Condition (optional)
-            </Label>
-            <div className="grid grid-cols-[1fr_auto_1fr] gap-2">
-              <Input
-                value={attribute}
-                onChange={(event) => setAttribute(event.target.value)}
-                placeholder="agent.public"
-                aria-label="Condition attribute"
-                className="font-mono text-xs"
-              />
-              <Select
-                items={POLICY_CONDITION_OPERATORS}
-                value={operator}
-                onValueChange={(next) => {
-                  const picked = POLICY_CONDITION_OPERATORS.find(
-                    (item) => item.value === next,
-                  );
-                  if (picked) setOperator(picked.value);
-                }}
-              >
-                <SelectTrigger
-                  aria-label="Condition operator"
-                  className="w-24 cursor-pointer"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {POLICY_CONDITION_OPERATORS.map((item) => (
-                    <SelectItem
-                      key={item.value}
-                      value={item.value}
-                      className="cursor-pointer"
-                    >
-                      {item.label}
+                    <SelectItem value="deny" className="cursor-pointer">
+                      Deny
                     </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Input
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-                placeholder="true"
-                aria-label="Condition value"
-                className="font-mono text-xs"
-              />
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="grid gap-1">
+                <Label htmlFor="rule-scope" variant="muted">
+                  Scope
+                </Label>
+                <Select
+                  items={scopeItems}
+                  value={scope.value}
+                  onValueChange={(next) => {
+                    const picked = scopeItems.find(
+                      (item) => item.value === next,
+                    );
+                    if (picked) setScope(picked);
+                  }}
+                >
+                  <SelectTrigger
+                    id="rule-scope"
+                    className="w-full cursor-pointer"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {scopeItems.map((item) => (
+                      <SelectItem
+                        key={item.value}
+                        value={item.value}
+                        className="cursor-pointer"
+                      >
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
-            <p className="text-2xs text-muted-foreground">
-              Attributes available: agent.public, agent.name, stage.kind,
-              sandbox.provider.
-            </p>
+            <div className="grid gap-1">
+              <Label variant="muted">Condition (optional)</Label>
+              <div className="grid grid-cols-[1fr_auto_1fr] gap-2">
+                <Input
+                  value={attribute}
+                  onChange={(event) => setAttribute(event.target.value)}
+                  placeholder={POLICY_CONDITION_ATTRIBUTES[0]}
+                  aria-label="Condition attribute"
+                  className="font-mono"
+                />
+                <Select
+                  items={POLICY_CONDITION_OPERATORS}
+                  value={operator}
+                  onValueChange={(next) => {
+                    const picked = POLICY_CONDITION_OPERATORS.find(
+                      (item) => item.value === next,
+                    );
+                    if (picked) setOperator(picked.value);
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label="Condition operator"
+                    className="w-24 cursor-pointer"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {POLICY_CONDITION_OPERATORS.map((item) => (
+                      <SelectItem
+                        key={item.value}
+                        value={item.value}
+                        className="cursor-pointer"
+                      >
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Input
+                  value={value}
+                  onChange={(event) => setValue(event.target.value)}
+                  placeholder="bash"
+                  aria-label="Condition value"
+                  className="font-mono"
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Attributes available: {POLICY_CONDITION_ATTRIBUTES.join(", ")}.
+              </p>
+            </div>
+            {error && (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            )}
           </div>
-          {error && <p className="text-xs text-destructive">{error}</p>}
-        </div>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="cursor-pointer"
-            onClick={onClose}
-            disabled={pending}
-          >
-            Cancel
-          </Button>
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            onClick={submit}
-            disabled={pending || !permission}
-          >
-            {pending ? "Adding…" : "Add"}
-          </Button>
-        </DialogFooter>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="cursor-pointer"
+              onClick={onClose}
+              disabled={pending}
+            >
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              className="cursor-pointer"
+              type="submit"
+              disabled={pending || !permission}
+            >
+              {pending ? "Adding…" : "Add"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );

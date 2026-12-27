@@ -27,7 +27,10 @@ import {
   type AccountModelProviderName,
 } from "@broods/convex/model/modelProviders";
 import { useMutation } from "convex/react";
-import { useState } from "react";
+import { useSubmit } from "@/app/hooks/useSubmit";
+import { analytics } from "@/app/lib/analytics";
+import { NOT_BLANK } from "@/app/lib/notBlank";
+import { useRef, useState } from "react";
 
 type AgentProvider = AccountModelProviderName;
 
@@ -62,8 +65,9 @@ export function CreateAgentConfigDialog({
   const [customBaseUrl, setCustomBaseUrl] = useState("");
   const [description, setDescription] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
-  const [isCreating, setIsCreating] = useState(false);
+  const { pending, error, reset, run } = useSubmit();
   const keyVariable = providerApiKeyEnvName(provider);
+  const nameInput = useRef<HTMLInputElement>(null);
 
   function resetForm(): void {
     setName("");
@@ -72,7 +76,7 @@ export function CreateAgentConfigDialog({
     setCustomBaseUrl("");
     setDescription("");
     setSystemPrompt("");
-    setIsCreating(false);
+    reset();
   }
 
   function handleClose(): void {
@@ -81,11 +85,16 @@ export function CreateAgentConfigDialog({
   }
 
   async function handleCreate(): Promise<void> {
-    if (!name.trim() || !modelId.trim() || !stageId) return;
+    if (
+      !name.trim() ||
+      !modelId.trim() ||
+      !stageId ||
+      (provider === "custom" && !customBaseUrl.trim())
+    )
+      return;
 
-    setIsCreating(true);
-    try {
-      await createAgentConfig({
+    const created = await run(() =>
+      createAgentConfig({
         projectId: projectId,
         stageId: stageId,
         name: name.trim(),
@@ -95,12 +104,19 @@ export function CreateAgentConfigDialog({
         description: description.trim() || undefined,
         systemPrompt: systemPrompt.trim() || undefined,
         position: initialCanvasPosition ?? undefined,
-      });
+      }),
+    );
+    if (!created) return;
 
-      handleClose();
-    } finally {
-      setIsCreating(false);
-    }
+    void analytics.then((posthog): void => {
+      posthog.capture("agent_config_created", {
+        provider: provider,
+        has_custom_base_url: provider === "custom",
+        has_description: Boolean(description.trim()),
+        has_system_prompt: Boolean(systemPrompt.trim()),
+      });
+    });
+    handleClose();
   }
 
   return (
@@ -113,32 +129,39 @@ export function CreateAgentConfigDialog({
         onOpenChange(nextOpen);
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" initialFocus={nameInput}>
         <DialogHeader>
-          <DialogTitle>Create agent config</DialogTitle>
+          <DialogTitle>New agent config</DialogTitle>
           <DialogDescription>
             Configure a new AI agent for your project.
           </DialogDescription>
         </DialogHeader>
         <form
+          className="grid gap-4"
           onSubmit={(event) => {
             event.preventDefault();
             void handleCreate();
           }}
         >
-          <div className="grid gap-4 py-4">
-            <div className="grid gap-2">
-              <Label htmlFor="agent-name">Name</Label>
+          <div className="grid gap-3 py-2">
+            <div className="grid gap-1">
+              <Label htmlFor="agent-name" variant="muted">
+                Name
+              </Label>
               <Input
+                ref={nameInput}
                 id="agent-name"
+                required={true}
+                pattern={NOT_BLANK}
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 placeholder="My Agent"
-                autoFocus
               />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="agent-provider">Provider</Label>
+            <div className="grid gap-1">
+              <Label htmlFor="agent-provider" variant="muted">
+                Provider
+              </Label>
               <Select
                 items={providerOptions}
                 value={provider}
@@ -158,7 +181,7 @@ export function CreateAgentConfigDialog({
                   ))}
                 </SelectContent>
               </Select>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {keyVariable ? (
                   <>
                     Reads its key from the stage variable{" "}
@@ -169,35 +192,45 @@ export function CreateAgentConfigDialog({
                 )}
               </p>
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="agent-model">Model ID</Label>
+            <div className="grid gap-1">
+              <Label htmlFor="agent-model" variant="muted">
+                Model ID
+              </Label>
               <Input
                 id="agent-model"
+                required={true}
+                pattern={NOT_BLANK}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
                 value={modelId}
                 onChange={(event) => setModelId(event.target.value)}
-                placeholder={
-                  providerOptions.find((option) => option.value === provider)
-                    ?.modelPlaceholder ?? "gpt-4.1-mini"
-                }
+                placeholder={MODEL_PROVIDERS[provider].modelPlaceholder}
               />
             </div>
             {provider === "custom" && (
-              <div className="grid gap-2">
-                <Label htmlFor="agent-base-url">Base URL</Label>
+              <div className="grid gap-1">
+                <Label htmlFor="agent-base-url" variant="muted">
+                  Base URL
+                </Label>
                 <Input
                   id="agent-base-url"
+                  type="url"
+                  required={true}
                   value={customBaseUrl}
                   onChange={(event) => setCustomBaseUrl(event.target.value)}
                   placeholder="https://api.example.com/v1"
                 />
               </div>
             )}
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Agents are private by default. Enable public access later in the
               Details tab when you are ready to deploy.
             </p>
-            <div className="grid gap-2">
-              <Label htmlFor="agent-description">Description (optional)</Label>
+            <div className="grid gap-1">
+              <Label htmlFor="agent-description" variant="muted">
+                Description (optional)
+              </Label>
               <Input
                 id="agent-description"
                 value={description}
@@ -205,31 +238,41 @@ export function CreateAgentConfigDialog({
                 placeholder="What does this agent do?"
               />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="agent-prompt">System Prompt (optional)</Label>
+            <div className="grid gap-1">
+              <Label htmlFor="agent-prompt" variant="muted">
+                System prompt (optional)
+              </Label>
               <Input
                 id="agent-prompt"
                 value={systemPrompt}
                 onChange={(event) => setSystemPrompt(event.target.value)}
-                placeholder="You are a helpful assistant..."
+                placeholder="You are a helpful assistant…"
               />
             </div>
+            {error ? (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            ) : null}
           </div>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={handleClose}>
+            <Button
+              size="sm"
+              type="button"
+              variant="ghost"
+              onClick={handleClose}
+            >
               Cancel
             </Button>
             <Button
+              size="sm"
               type="submit"
-              disabled={
-                !name.trim() ||
-                !modelId.trim() ||
-                !stageId ||
-                (provider === "custom" && !customBaseUrl.trim()) ||
-                isCreating
+              disabled={!stageId || pending}
+              className={
+                !stageId || pending ? "cursor-not-allowed" : "cursor-pointer"
               }
             >
-              {isCreating ? "Creating..." : "Create"}
+              {pending ? "Creating…" : "Create"}
             </Button>
           </DialogFooter>
         </form>

@@ -16,9 +16,7 @@ test("copies a masked credential only after an active click succeeds", async ({
   });
   await page.goto(GALLERY_URL);
   await expect(page.locator('[data-hydrated="true"]')).toBeVisible();
-  await expect(page.getByRole("textbox").last()).not.toHaveValue(
-    "clipboard fixture",
-  );
+  await expect(page.getByText("clipboard fixture")).toHaveCount(0);
   await expect(page.locator("html")).not.toHaveAttribute(
     "data-clipboard-value",
   );

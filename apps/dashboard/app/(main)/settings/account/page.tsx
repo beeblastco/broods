@@ -7,9 +7,8 @@ import { Button } from "@/app/components/ui/button";
 import { ACCOUNT_TABS, pickTab } from "@/app/lib/navigation";
 import { api } from "@broods/convex/_generated/api";
 import { useMutation, useQuery } from "convex/react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useState } from "react";
-import { toErrorMessage } from "@/app/lib/errors";
 
 export default function AccountSettingsPage(): React.JSX.Element {
   const searchParams = useSearchParams();
@@ -29,26 +28,20 @@ export default function AccountSettingsPage(): React.JSX.Element {
 function AccountDangerPanel(): React.JSX.Element {
   const currentUser = useQuery(api.user.getCurrent);
   const requestAccountDeletion = useMutation(api.user.requestAccountDeletion);
-  const router = useRouter();
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [scheduledAt, setScheduledAt] = useState<number | null>(null);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const effectiveDeletionAt =
     scheduledAt ?? currentUser?.deletionScheduledFor ?? null;
 
   async function handleDelete(): Promise<void> {
     setIsDeleting(true);
-    setDeleteError(null);
     try {
       const result = await requestAccountDeletion({});
       setScheduledAt(result.scheduledFor);
       setDialogOpen(false);
-      router.replace("/auth/sign-in");
-    } catch (err) {
-      setDeleteError(toErrorMessage(err));
     } finally {
       setIsDeleting(false);
     }
@@ -58,7 +51,7 @@ function AccountDangerPanel(): React.JSX.Element {
     <>
       <Section
         title="Delete account"
-        description="Permanently delete your account and all associated data. This schedules deletion after 7 days."
+        description="Permanently delete your account and all its data."
         danger
       >
         <div className="grid gap-4">
@@ -71,7 +64,7 @@ function AccountDangerPanel(): React.JSX.Element {
                 </span>
                 .
               </p>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-1 text-sm text-muted-foreground">
                 Contact support within 7 days to restore your account if this
                 was accidental.
               </p>
@@ -80,9 +73,9 @@ function AccountDangerPanel(): React.JSX.Element {
             <div className="flex items-center justify-between gap-6">
               <div>
                 <p className="text-sm font-medium text-foreground">
-                  Delete account
+                  Delete this account
                 </p>
-                <p className="text-xs text-muted-foreground">
+                <p className="text-sm text-muted-foreground">
                   Schedules your account for deletion after a 7-day grace
                   period. Your sign-in identity and all project data will be
                   removed.
@@ -92,17 +85,11 @@ function AccountDangerPanel(): React.JSX.Element {
                 variant="destructive"
                 size="sm"
                 className="shrink-0 cursor-pointer"
-                onClick={() => {
-                  setDeleteError(null);
-                  setDialogOpen(true);
-                }}
+                onClick={() => setDialogOpen(true)}
               >
-                Delete Account
+                Delete account
               </Button>
             </div>
-          )}
-          {deleteError && (
-            <p className="text-sm text-destructive">{deleteError}</p>
           )}
         </div>
       </Section>

@@ -1,29 +1,73 @@
-/**
- * Session compaction for persisted conversation context.
- * Keep the auto-compaction threshold and summary generation here; storage
- * stays in session.ts.
- */
-
-import { generateText, type ModelMessage, type SystemModelMessage } from "ai";
+import {
+  generateText,
+  type ModelMessage,
+  type SystemModelMessage,
+  type ToolSet,
+} from "ai";
 import { DEFAULT_COMPACTION_PROMPT } from "../shared/.generated/compaction-prompt.ts";
 import type { AgentConfig } from "../shared/domain/agent-config.ts";
 import { isContextLengthError, toErrorMessage } from "../shared/errors.ts";
 import { logInfo } from "../shared/log.ts";
 import {
+  downloadPromptMedia,
   modelSettingsFromModelConfig,
   providerOptionsFromModelConfig,
   resolveConfiguredModel,
 } from "./provider.ts";
 import { stripReasoningFromMessages } from "./pruning.ts";
+import {
+  addUsageTokenTotals,
+  extractCacheWriteTokens,
+  modelTokenAttributes,
+  usageTokenTotals,
+  type UsageTokenTotals,
+} from "./usage-metering.ts";
 
-// Input tokens of a turn's last model call that start an auto-compaction.
 const DEFAULT_AUTO_COMPACTION_MAX_CONTEXT_LENGTH = 500_000;
-// A single message the summary model still refuses at this size is not cut
-// further; the refusal surfaces instead.
+export const DEFAULT_IDLE_COMPACTION_MIN_CONTEXT_LENGTH = 50_000;
+const SHORT_CACHE_TTL_MAX_MS = 5 * 60 * 1_000;
+const IDLE_COMPACTION_SHORT_MARGIN_MS = 30_000;
+const IDLE_COMPACTION_LONG_MARGIN_MS = 5 * 60 * 1_000;
+const MIN_IDLE_COMPACTION_DELAY_MS = 1_000;
 const MIN_SPLIT_MESSAGE_LENGTH = 1_000;
 export const COMPACTION_MARKER = "<session-compaction-summary>";
 const COMPACTION_MARKER_END = "</session-compaction-summary>";
 const COMPACTION_MESSAGE_SEPARATOR = "\n\n";
+const CACHED_COMPACTION_TOOL_GUARD =
+  "\n\nRespond with the summary text only. Do not call any tools.";
+
+/** Exact last-step prompt shape so compaction reads the warm prompt cache. */
+export interface CompactionPrefix {
+  channelContextCursor?: string;
+  instructions: SystemModelMessage[];
+  messages: ModelMessage[];
+  tools?: ToolSet;
+}
+
+export interface CompactionUsage {
+  usage: UsageTokenTotals;
+  modelCalls: number;
+  modelProvider: string;
+  modelId: string;
+}
+
+export interface ConversationSummary extends CompactionUsage {
+  message: SystemModelMessage;
+}
+
+export interface CompactionResult extends CompactionUsage {
+  messageCount: number;
+}
+
+/** `spent` is what the finished summary calls cost, so a failed split is still metered. */
+export class CompactionError extends Error {
+  readonly spent: CompactionUsage;
+
+  constructor(cause: unknown, spent: CompactionUsage) {
+    super(toErrorMessage(cause), { cause: cause });
+    this.spent = spent;
+  }
+}
 
 export interface SummarizeConversationInput {
   accountId?: string;
@@ -31,15 +75,28 @@ export interface SummarizeConversationInput {
   priorSummaries: SystemModelMessage[];
   messages: ModelMessage[];
   agentConfig: AgentConfig;
-  // Extra focus for the summary model, from /compact <instructions>.
   instructions?: string;
+  prefix?: CompactionPrefix;
+  abortSignal?: AbortSignal;
 }
 
-/**
- * Whether a turn auto-compacts: on unless the agent turns it off, once the
- * turn's last model call read `maxContextLength` input tokens or more, or when
- * the provider refused the turn for context length.
- */
+export function idleCompactionDelayMs(ttlMs: number): number {
+  const marginMs =
+    ttlMs <= SHORT_CACHE_TTL_MAX_MS
+      ? IDLE_COMPACTION_SHORT_MARGIN_MS
+      : IDLE_COMPACTION_LONG_MARGIN_MS;
+  const derived = Math.max(MIN_IDLE_COMPACTION_DELAY_MS, ttlMs - marginMs);
+  const capRaw = process.env.IDLE_COMPACTION_MAX_DELAY_MS;
+  if (capRaw !== undefined) {
+    const cap = Number(capRaw);
+    if (Number.isSafeInteger(cap) && cap > 0) {
+      return Math.min(derived, cap);
+    }
+  }
+
+  return derived;
+}
+
 export function shouldAutoCompact(
   agentConfig: AgentConfig,
   lastInputTokens: number | undefined,
@@ -55,6 +112,58 @@ export function shouldAutoCompact(
   return lastInputTokens >= configuredMax;
 }
 
+export function shouldIdleCompact(
+  agentConfig: AgentConfig,
+  lastInputTokens: number | undefined,
+): boolean {
+  if (lastInputTokens === undefined) return false;
+  const config = agentConfig.session?.autoCompaction;
+  if (
+    !config?.idle ||
+    config.enabled === false ||
+    config.idle.enabled === false
+  )
+    return false;
+  const minContextLength =
+    config.idle.minContextLength ?? DEFAULT_IDLE_COMPACTION_MIN_CONTEXT_LENGTH;
+
+  return lastInputTokens >= minContextLength;
+}
+
+// Keeps provider schemas intact for prefix matching while preventing tool execution and closures.
+export function stripToolExecutors(
+  tools: ToolSet | undefined,
+): ToolSet | undefined {
+  if (!tools) return undefined;
+  const entries = Object.entries(tools);
+  if (entries.length === 0) return undefined;
+  const stripped: ToolSet = {};
+  for (const [name, tool] of entries) {
+    const {
+      execute: _execute,
+      needsApproval: _needsApproval,
+      toModelOutput: _toModelOutput,
+      onInputStart: _onInputStart,
+      onInputDelta: _onInputDelta,
+      onInputAvailable: _onInputAvailable,
+      ...schemaOnly
+    } = tool;
+    stripped[name] = schemaOnly;
+  }
+
+  return stripped;
+}
+
+export function compactionSpanAttributes(
+  result: CompactionResult,
+): Record<string, number> {
+  return {
+    "compaction.message_count": result.messageCount,
+    "compaction.model_calls": result.modelCalls,
+    ...modelTokenAttributes(result.usage),
+  };
+}
+
 export function isCompactionSummaryMessage(
   message: SystemModelMessage,
 ): boolean {
@@ -64,13 +173,9 @@ export function isCompactionSummaryMessage(
   );
 }
 
-/**
- * Unconditional summary generation. Callers decide when to compact and which
- * messages fold in; this produces the summary row from them.
- */
 export async function summarizeConversation(
   input: SummarizeConversationInput,
-): Promise<SystemModelMessage | null> {
+): Promise<ConversationSummary | null> {
   const messages = stripReasoningFromMessages(input.messages);
   const compactableContext = [...input.priorSummaries, ...messages];
   if (compactableContext.length === 0) {
@@ -81,20 +186,40 @@ export async function summarizeConversation(
     input.agentConfig,
     input.accountId,
   );
-  const providerOptions = providerOptionsFromModelConfig(input.agentConfig);
+  const { prefix } = input;
+  const providerOptions = providerOptionsFromModelConfig(
+    input.agentConfig,
+    prefix ? input.conversationKey : undefined,
+  );
   const startedAt = Date.now();
   const suffix = formatInstructions(input.instructions);
+  let usage = usageTokenTotals(undefined);
+  let modelCalls = 0;
   const requestSummary = async (blocks: string[]): Promise<string> => {
     const result = await generateText({
       ...modelSettingsFromModelConfig(input.agentConfig),
       model: configuredModel.model,
-      instructions: DEFAULT_COMPACTION_PROMPT,
+      experimental_download: downloadPromptMedia,
+      instructions: prefix?.instructions ?? DEFAULT_COMPACTION_PROMPT,
+      tools: prefix?.tools,
+      abortSignal: input.abortSignal,
+      runtimeContext: {
+        traceName: "harness.compaction",
+        properties: process.env.DEPLOYMENT_ENVIRONMENT
+          ? { environment: process.env.DEPLOYMENT_ENVIRONMENT }
+          : {},
+      },
       telemetry: {
         functionId: "harness.compaction",
+        includeRuntimeContext: {
+          traceName: true,
+          properties: true,
+        },
         recordInputs: false,
         recordOutputs: false,
       },
       messages: [
+        ...(prefix?.messages ?? []),
         {
           role: "user",
           content: `${blocks.join(COMPACTION_MESSAGE_SEPARATOR)}${suffix}`,
@@ -102,23 +227,59 @@ export async function summarizeConversation(
       ],
       ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
     });
+    const callUsage = usageTokenTotals(result.usage);
+    usage = addUsageTokenTotals(usage, {
+      ...callUsage,
+      cacheWriteTokens:
+        callUsage.cacheWriteTokens ||
+        extractCacheWriteTokens(
+          configuredModel.providerName,
+          result.providerMetadata,
+        ),
+    });
+    modelCalls += 1;
+    if (prefix && (result.finishReason !== "stop" || !result.text.trim())) {
+      throw new Error("Idle compaction did not return a complete summary");
+    }
 
     return result.text;
   };
-  const text = await summarizeBlocks(
-    formatMessagesForCompaction(compactableContext),
-    requestSummary,
+  const spent = (): CompactionUsage => ({
+    usage: usage,
+    modelCalls: modelCalls,
+    modelProvider: configuredModel.providerName,
+    modelId: configuredModel.model.modelId,
+  });
+  let text: string;
+  try {
+    // A background attempt must never retry the whole history at uncached rates.
+    text = prefix
+      ? await requestSummary([
+          DEFAULT_COMPACTION_PROMPT +
+            (prefix.tools ? CACHED_COMPACTION_TOOL_GUARD : ""),
+        ])
+      : await summarizeBlocks(
+          formatMessagesForCompaction(compactableContext),
+          requestSummary,
+        );
+  } catch (error) {
+    throw new CompactionError(error, spent());
+  }
+
+  const durationMs = Date.now() - startedAt;
+  logInfo(
+    `Session context compacted: ${input.messages.length} message(s), ${modelCalls} model call(s), ${usage.inputTokens} in / ${usage.outputTokens} out / ${usage.totalTokens} total token(s), ${durationMs}ms`,
+    {
+      eventType: "session.compacted",
+      conversationKey: input.conversationKey,
+      ...spent(),
+      messageCount: input.messages.length,
+      compactedMessageCount: compactableContext.length,
+      durationMs: durationMs,
+    },
   );
 
-  const summary = createCompactionSummaryMessage(text);
-  logInfo("Session context compacted", {
-    conversationKey: input.conversationKey,
-    messageCount: input.messages.length,
-    compactedMessageCount: compactableContext.length,
-    durationMs: Date.now() - startedAt,
-  });
-
-  return summary;
+  return { ...spent(), message: createCompactionSummaryMessage(text) };
 }
 
 function createCompactionSummaryMessage(summary: string): SystemModelMessage {
@@ -146,16 +307,12 @@ function stringifyMessageContent(content: ModelMessage["content"]): string {
   return typeof content === "string" ? content : JSON.stringify(content);
 }
 
-// Summarizes every block. The whole history goes first; only when the summary
-// model refuses it for length are the older and newer halves summarized apart
-// and merged, labelled so the merge keeps their order. No whole message is
-// dropped: a single message too long on its own keeps as much of its beginning
-// as the model accepts, and a refused merge fails the compaction and leaves the
-// stored history as it was. Per-call data rides the user message so the static
-// system prompt stays cacheable.
+// Splits only on a length refusal, never dropping a whole message: a lone message keeps its
+// start, and a refused merge fails the compaction so the stored history stays as it was.
 async function summarizeBlocks(
   blocks: string[],
   requestSummary: (blocks: string[]) => Promise<string>,
+  depth = 0,
 ): Promise<string> {
   try {
     return await requestSummary(blocks);
@@ -167,13 +324,34 @@ async function summarizeBlocks(
       return summarizeBlocks(
         [block.slice(0, Math.floor(block.length / 2))],
         requestSummary,
+        depth + 1,
       );
     }
     const middle = Math.ceil(blocks.length / 2);
+    if (depth === 0) {
+      const [olderResult, newerResult] = await Promise.allSettled([
+        summarizeBlocks(blocks.slice(0, middle), requestSummary, depth + 1),
+        summarizeBlocks(blocks.slice(middle), requestSummary, depth + 1),
+      ]);
+      if (olderResult.status === "rejected") throw olderResult.reason;
+      if (newerResult.status === "rejected") throw newerResult.reason;
 
-    return requestSummary([
-      `Older part:\n${await summarizeBlocks(blocks.slice(0, middle), requestSummary)}`,
-      `Newer part:\n${await summarizeBlocks(blocks.slice(middle), requestSummary)}`,
-    ]);
+      return requestSummary([
+        `Older part:\n${olderResult.value}`,
+        `Newer part:\n${newerResult.value}`,
+      ]);
+    }
+    const older = await summarizeBlocks(
+      blocks.slice(0, middle),
+      requestSummary,
+      depth + 1,
+    );
+    const newer = await summarizeBlocks(
+      blocks.slice(middle),
+      requestSummary,
+      depth + 1,
+    );
+
+    return requestSummary([`Older part:\n${older}`, `Newer part:\n${newer}`]);
   }
 }

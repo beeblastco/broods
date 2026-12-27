@@ -1,20 +1,22 @@
-/**
- * Version check against the npm registry, and the install command that matches
- * how this copy of the CLI was installed.
- */
-
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, openSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { USER_CONFIG_PATH } from "../config.ts";
 import packageJson from "../../package.json" with { type: "json" };
+import { printWarning } from "./output.ts";
+import { positionalArgs } from "./utils.ts";
 
+const VERSION = packageJson.version;
 const CACHE_PATH = join(dirname(USER_CONFIG_PATH), "update-check.json");
+const SETTINGS_PATH = join(dirname(USER_CONFIG_PATH), "update.json");
+const AUTO_LOG_PATH = join(dirname(USER_CONFIG_PATH), "update.log");
 const CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const BUN_GLOBAL_SEGMENT = `${sep}.bun${sep}install${sep}global${sep}`;
 const REGISTRY_URL = "https://registry.npmjs.org/broods/latest";
-// A version check is never worth stalling a sync behind, so the fetch is capped
-// well under the time a user would notice and a miss just skips the notice.
+const NODE_MODULES_SEGMENT = `${sep}node_modules${sep}`;
+// A version check never stalls a sync: past this the notice is just skipped.
 const REGISTRY_TIMEOUT_MS = 2_000;
 // First match wins, so a project that holds two lockfiles picks the same one each run.
 const LOCKFILES: readonly (readonly [string, PackageManager])[] = [
@@ -24,31 +26,44 @@ const LOCKFILES: readonly (readonly [string, PackageManager])[] = [
   ["yarn.lock", "yarn"],
 ];
 
+export const UPDATE_HELP = `Usage: broods update
+       broods update auto [on|off]
+
+Installs the newest published broods of the major you are running, with the
+package manager that installed it (bun or npm, or the one a project's lockfile
+names: bun, pnpm or yarn). Global installs are replaced in place; inside a
+project the dependency is upgraded instead. A new major is only announced.
+
+auto on makes a global install update itself: once a day a command checks npm,
+and a newer patch of the minor you run installs in the background after that
+command ends (log in ~/.broods/update.log). New minors and majors still wait for
+\`broods update\`, and a project dependency stays where its lockfile has it.
+auto with no value prints the setting. It is off by default.`;
+export const UPDATE_VERBS = ["auto"] as const;
+
 type PackageManager = "bun" | "npm" | "pnpm" | "yarn";
 
-/** Where this copy of the CLI lives, and therefore how to replace it. */
 export interface UpdateTarget {
   manager: PackageManager;
-  /** False for a copy inside a project's node_modules, which `-g` must not touch. */
   global: boolean;
-  /** Package manager binary to run. */
   command: string;
-  /** Where it runs: the project root for a project install, so a workspace child's manifest is never touched. */
+  /** The project root for a project install, so a workspace child's manifest is untouched. */
   cwd: string;
-  /** Arguments that install the newest release of this major over this copy. */
   args: string[];
 }
 
 interface CachedCheck {
   checkedAt: number;
   latest: string;
+  /** Auto-update started this version, so a failing install is retried daily, not per command. */
+  attempted?: boolean;
 }
 
-/**
- * Compares release triples, then treats a stable release as newer than the
- * prerelease of the same triple: `broods@latest` upgrades you off an rc but
- * never onto one, so an rc of the version in hand is not an upgrade.
- */
+interface UpdateSettings {
+  automatic: boolean;
+}
+
+// A stable release beats its own prerelease: `broods@latest` takes you off an rc, never onto one.
 export function isNewerVersion(candidate: string, current: string): boolean {
   const left = releaseTriple(candidate);
   const right = releaseTriple(current);
@@ -61,11 +76,7 @@ export function isNewerVersion(candidate: string, current: string): boolean {
   return !isPrerelease(candidate) && isPrerelease(current);
 }
 
-/**
- * Newest published version, cached in `~/.broods` for a day so the check on
- * every `broods dev` costs nothing. Null when the registry cannot be reached
- * and nothing was cached. A version check must never fail a command.
- */
+// Cached for a day so the check on every `broods dev` is free. Never throws.
 export async function latestPublishedVersion(
   options: { maxAgeMs?: number } = {},
 ): Promise<string | null> {
@@ -79,35 +90,45 @@ export async function latestPublishedVersion(
   return fetched;
 }
 
-/** The major of a version string, which `broods update` never moves past. */
 export function majorVersion(version: string): number {
   return releaseTriple(version)[0] ?? 0;
 }
 
-/**
- * Reads the install site off this module's own path. The first `node_modules`
- * in it names the project root, so pnpm's and bun's isolated store
- * (`node_modules/.pnpm/broods@x/node_modules/broods`) resolve to the project
- * too. The install belongs to that project only when the caller is inside
- * that root, so a workspace running the root-installed CLI from `apps/foo`
- * upgrades the dependency instead of installing a second copy on the PATH. A checkout with no `node_modules` in
- * the path falls back to whether the caller is inside the checkout. A project
- * install uses the manager its lockfile names. The install stays on the
- * running major, since a new major can break the project.
- */
+// An installed package, not a monorepo build: a workspace version is never the released one.
+export function isInstalledPackage(
+  self = fileURLToPath(import.meta.url),
+): boolean {
+  return self.includes(NODE_MODULES_SEGMENT);
+}
+
+// Only bun's and npm's own global folders, whatever the cwd: a project copy, npx's cache and
+// another manager's global store must never trigger an unattended `-g` install.
+export function isGlobalInstall(
+  self = fileURLToPath(import.meta.url),
+): boolean {
+  if (self.includes(BUN_GLOBAL_SEGMENT)) return true;
+  const root = self.slice(0, self.indexOf(NODE_MODULES_SEGMENT));
+  if (process.platform === "win32") return existsSync(join(root, "broods.cmd"));
+
+  return basename(root) === "lib" && !existsSync(join(root, "package.json"));
+}
+
+// The first `node_modules` in this module's path is the project root, even in pnpm's and bun's
+// isolated stores. From inside that root, update upgrades the dependency instead of putting a
+// second copy on the PATH. It stays on the running major: a new one can break the project.
 export function updateTarget(
   cwd = resolve(process.cwd()),
   self = fileURLToPath(import.meta.url),
-  version = packageJson.version,
+  version = VERSION,
+  range: "major" | "minor" = "major",
 ): UpdateTarget {
-  const marker = `${sep}node_modules${sep}`;
-  const markerAt = self.indexOf(marker);
+  const markerAt = self.indexOf(NODE_MODULES_SEGMENT);
   const projectRoot = markerAt === -1 ? null : self.slice(0, markerAt);
   const local =
     projectRoot === null
       ? self.startsWith(`${cwd}${sep}`)
       : cwd === projectRoot || cwd.startsWith(`${projectRoot}${sep}`);
-  const bunGlobal = self.includes(`${sep}.bun${sep}install${sep}global${sep}`);
+  const bunGlobal = self.includes(BUN_GLOBAL_SEGMENT);
   const root = projectRoot ?? cwd;
   const manager: PackageManager = local
     ? lockfileManager(root)
@@ -121,7 +142,11 @@ export function updateTarget(
       ? ["-w"]
       : [];
   // `broods@0` is the X-range `^0`, spelled without the caret cmd.exe eats.
-  const spec = `broods@${majorVersion(version)}`;
+  const [major, minor] = releaseTriple(version);
+  const spec =
+    range === "major"
+      ? `broods@${major ?? 0}`
+      : `broods@~${major ?? 0}.${minor ?? 0}`;
 
   return {
     manager: manager,
@@ -130,6 +155,130 @@ export function updateTarget(
     cwd: local ? root : cwd,
     args: local ? [verb, ...rootFlag, spec] : [verb, "-g", spec],
   };
+}
+
+// With auto-update on, a newer patch of the running minor installs once this command exits.
+export async function scheduleAutoUpdate(): Promise<void> {
+  if (!isInstalledPackage()) return;
+  if (!(await readSettings()).automatic) return;
+  const latest = await latestPublishedVersion();
+  if (latest === null || !(await autoInstallable(latest))) return;
+  const check = await readCachedCheck();
+  if (check === null || check.attempted) return;
+  let log: number;
+  try {
+    await writeFile(
+      CACHE_PATH,
+      `${JSON.stringify({ ...check, attempted: true })}\n`,
+      "utf8",
+    );
+    log = openSync(AUTO_LOG_PATH, "a");
+  } catch {
+    // An unrecorded attempt would install again on every command.
+    return;
+  }
+  const target = updateTarget(undefined, undefined, VERSION, "minor");
+  process.once("exit", (): void => {
+    spawn(target.command, target.args, {
+      cwd: target.cwd,
+      detached: true,
+      stdio: ["ignore", log, log],
+      shell: process.platform === "win32",
+    }).unref();
+  });
+  console.error(
+    `broods ${latest} installs in the background when this command ends (auto-update is on).`,
+  );
+}
+
+export async function updateCommand(args: string[]): Promise<void> {
+  const [verb, value] = positionalArgs(args);
+  if (verb === "auto") return await autoSetting(value);
+  if (verb !== undefined)
+    throw new Error(`Unknown update verb: ${verb}\n\n${UPDATE_HELP}`);
+  const latest = await latestPublishedVersion({ maxAgeMs: 0 });
+  if (latest === null) {
+    throw new Error(
+      "Could not reach the npm registry to check for a newer broods.",
+    );
+  }
+  if (!isNewerVersion(latest, VERSION)) {
+    console.log(`broods v${VERSION} is already the newest release.`);
+
+    return;
+  }
+
+  const target = updateTarget();
+  const major = majorVersion(VERSION);
+  const sameMajor = majorVersion(latest) === major;
+  const next = sameMajor ? latest : `the newest ${major}.x`;
+  console.log(
+    `Updating broods ${VERSION} → ${next} ${target.global ? "globally" : "in this project"}`,
+  );
+  console.log(`$ ${[target.command, ...target.args].join(" ")}`);
+  await new Promise<void>((resolveInstall, reject): void => {
+    // Every manager is a `.cmd` shim on Windows, which only a shell can run.
+    const child = spawn(target.command, target.args, {
+      cwd: target.cwd,
+      stdio: "inherit",
+      shell: process.platform === "win32",
+    });
+    child.on("error", reject);
+    child.on("exit", (code): void => {
+      if (code === 0) {
+        resolveInstall();
+
+        return;
+      }
+      reject(
+        new Error(`${target.command} exited with code ${code ?? "unknown"}`),
+      );
+    });
+  });
+  console.log(`broods ${sameMajor ? latest : `${major}.x`} installed.`);
+  if (!sameMajor) {
+    printWarning(
+      `broods ${latest} is a new major version. Install broods@${majorVersion(latest)} yourself to move to it.`,
+    );
+  }
+}
+
+export async function warnOnOutdatedCli(): Promise<void> {
+  // A monorepo build's workspace version is never the released one, so it would always nag.
+  if (!isInstalledPackage()) return;
+  const latest = await latestPublishedVersion();
+  if (latest === null || !isNewerVersion(latest, VERSION)) return;
+  if (await autoInstallable(latest)) return;
+  printWarning(
+    `broods ${latest} is out, you are on ${VERSION}. Run \`broods update\`.`,
+  );
+}
+
+async function autoInstallable(latest: string): Promise<boolean> {
+  const [major, minor] = releaseTriple(latest);
+  const [runningMajor, runningMinor] = releaseTriple(VERSION);
+
+  return (
+    (await readSettings()).automatic &&
+    isGlobalInstall() &&
+    updateTarget().global &&
+    !isPrerelease(latest) &&
+    major === runningMajor &&
+    minor === runningMinor &&
+    isNewerVersion(latest, VERSION)
+  );
+}
+
+async function autoSetting(value: string | undefined): Promise<void> {
+  if (value !== undefined && value !== "on" && value !== "off")
+    throw new Error(`broods update auto takes on or off, not ${value}`);
+  if (value !== undefined) await writeSettings({ automatic: value === "on" });
+  const { automatic } = await readSettings();
+  console.log(
+    automatic
+      ? "Auto-update is on: new patches of a global install install themselves."
+      : "Auto-update is off. Run `broods update` to update.",
+  );
 }
 
 async function fetchLatestVersion(): Promise<string | null> {
@@ -159,14 +308,33 @@ async function readCachedCheck(): Promise<CachedCheck | null> {
     if (typeof cached.latest !== "string") return null;
     if (typeof cached.checkedAt !== "number") return null;
 
-    return { checkedAt: cached.checkedAt, latest: cached.latest };
+    return {
+      checkedAt: cached.checkedAt,
+      latest: cached.latest,
+      attempted: cached.attempted === true,
+    };
   } catch {
     return null;
   }
 }
 
+async function readSettings(): Promise<UpdateSettings> {
+  try {
+    return {
+      automatic: false,
+      ...(JSON.parse(
+        await readFile(SETTINGS_PATH, "utf8"),
+      ) as Partial<UpdateSettings>),
+    };
+  } catch {
+    return { automatic: false };
+  }
+}
+
 function lockfileManager(root: string): PackageManager {
-  const match = LOCKFILES.find(([file]) => existsSync(join(root, file)));
+  const match = LOCKFILES.find(([file]): boolean =>
+    existsSync(join(root, file)),
+  );
 
   return match?.[1] ?? "npm";
 }
@@ -177,7 +345,7 @@ function releaseTriple(version: string): number[] {
   return (release ?? "")
     .split(".")
     .slice(0, 3)
-    .map((part) => Number.parseInt(part, 10) || 0);
+    .map((part): number => Number.parseInt(part, 10) || 0);
 }
 
 async function writeCachedCheck(check: CachedCheck): Promise<void> {
@@ -185,6 +353,11 @@ async function writeCachedCheck(check: CachedCheck): Promise<void> {
     await mkdir(dirname(CACHE_PATH), { recursive: true });
     await writeFile(CACHE_PATH, `${JSON.stringify(check)}\n`, "utf8");
   } catch {
-    // A cache that cannot be written just means the next command re-checks.
+    // An unwritable cache only means the next command re-checks.
   }
+}
+
+async function writeSettings(settings: UpdateSettings): Promise<void> {
+  await mkdir(dirname(SETTINGS_PATH), { recursive: true });
+  await writeFile(SETTINGS_PATH, `${JSON.stringify(settings)}\n`, "utf8");
 }

@@ -1,19 +1,11 @@
+import { BroodsClient } from "broods";
 import { api } from "./broods/_generated/api.ts";
 import Bun from "bun";
 import { createSign } from "node:crypto";
 
-const host = process.env.BROODS_HOST;
-if (!host) throw new Error("BROODS_HOST is required (set it in .env.local)");
-const baseUrl = host.replace(/\/+$/, "");
+const client = new BroodsClient();
 
-// ── Helpers ───────────────────────────────────────────────────────
-/**
- * Rotate a Slack app configuration token using its long-lived xoxe- refresh
- * token. Returns the new access + refresh tokens. The new refresh token
- * supersedes the previous one.
- *
- * https://docs.slack.dev/reference/methods/tooling.tokens.rotate/
- */
+// The returned refresh token supersedes the old one, so the caller must persist it.
 async function rotateSlackConfigToken(
   refreshToken: string,
 ): Promise<{ token: string; refreshToken: string }> {
@@ -43,11 +35,6 @@ function cleanEnvToken(token: string): string {
   return token.trim().replace(/^['"]|['"]$/g, "");
 }
 
-/**
- * Persist rotated Slack tokens back to .env.local so subsequent runs use
- * them. Only touches the two lines; leaves everything else untouched and
- * preserves quoting/formatting on the lines it rewrites.
- */
 async function persistRotatedSlackTokens(
   newToken: string,
   newRefreshToken: string,
@@ -150,13 +137,11 @@ function base64UrlEncode(value: string | Buffer): string {
     .replace(/\//g, "_");
 }
 
-// ── Slack ──────────────────────────────────────────────────────────
 const slackRef = api.channels?.slack;
 
 if (slackRef) {
-  const webhookUrl = `${baseUrl}${slackRef.webhookPath}`;
-  const configToken =
-    process.env.SLACK_CONFIG_TOKEN ?? process.env.SLACK_APP_CONFIG_TOKEN;
+  const webhookUrl = client.channelWebhookUrl(slackRef);
+  const configToken = process.env.SLACK_CONFIG_TOKEN;
   const configRefreshToken = process.env.SLACK_CONFIG_REFRESH_TOKEN;
   const appId = process.env.SLACK_APP_ID;
   // A manifest update replaces the app's name, so it must be the one you want.
@@ -171,8 +156,7 @@ if (slackRef) {
   ];
 
   if ((configToken || configRefreshToken) && appId) {
-    // Rotate the app configuration token first so we never hit a token_expired window.
-    // This is separate from OAuth bot token rotation in the Slack app settings.
+    // Rotate first so the config token never hits a token_expired window.
     let activeToken = configToken ?? "";
     if (configRefreshToken) {
       try {
@@ -216,6 +200,12 @@ if (slackRef) {
           {
             command: "/clear",
             description: "Clear conversation context and start fresh",
+            url: webhookUrl,
+            should_escape: false,
+          },
+          {
+            command: "/compact",
+            description: "Compact conversation context into a summary",
             url: webhookUrl,
             should_escape: false,
           },
@@ -280,26 +270,20 @@ if (slackRef) {
     console.log("  1. Event Subscriptions → enable → paste URL as Request URL");
     console.log(`  2. Subscribe to bot events: ${botEvents.join(", ")}`);
     console.log(
-      "  3. Add Slash Commands (/new, /clear, /help) pointing to the same URL",
+      "  3. Add Slash Commands (/new, /clear, /compact, /help) pointing to the same URL",
     );
     console.log(
       "\nTo auto-register, add SLACK_CONFIG_TOKEN, SLACK_CONFIG_REFRESH_TOKEN, and SLACK_APP_ID to .env.local",
     );
-    if (process.env.SLACK_APP_TOKEN?.startsWith("xapp-")) {
-      console.log(
-        "Note: SLACK_APP_TOKEN is an xapp token; Slack does not accept it for apps.manifest.update.",
-      );
-    }
   }
 } else {
   console.log("No Slack channel defined, skipping Slack registration.");
 }
 
-// ── Telegram ───────────────────────────────────────────────────────
 const telegramRef = api.channels?.telegram;
 
 if (telegramRef) {
-  const telegramUrl = `${baseUrl}${telegramRef.webhookPath}`;
+  const telegramUrl = client.channelWebhookUrl(telegramRef);
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
   const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
 
@@ -311,7 +295,7 @@ if (telegramRef) {
         body: new URLSearchParams({
           url: telegramUrl,
           secret_token: webhookSecret,
-          allowed_updates: JSON.stringify(["message", "edited_message"]),
+          allowed_updates: JSON.stringify(["message"]),
         }),
       },
     );
@@ -331,11 +315,10 @@ if (telegramRef) {
   console.log("No Telegram channel defined, skipping Telegram registration.");
 }
 
-// ── GitHub ─────────────────────────────────────────────────────────
 const githubRef = api.channels?.github;
 
 if (githubRef) {
-  const githubUrl = `${baseUrl}${githubRef.webhookPath}`;
+  const githubUrl = client.channelWebhookUrl(githubRef);
   const appId = process.env.GITHUB_APP_ID;
   const privateKey = process.env.GITHUB_PRIVATE_KEY;
   const webhookSecret = process.env.GITHUB_WEBHOOK_SECRET;

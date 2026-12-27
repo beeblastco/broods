@@ -1,44 +1,17 @@
-/**
- * Sandbox config CRUD scoped to an account. Mirrors agents.ts: the doc _id is
- * the public sandboxId, every mutation revalidates the doc's accountId against
- * the caller-supplied accountId, and the config blob is stored encrypted
- * (broods encrypts before writing; the dashboard never reads it).
- */
-
 import { v } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
-import { internalMutation, internalQuery } from "../_generated/server";
-import { sandboxConfigsFields, paginationCursorFields } from "../schema";
+import {
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+} from "../_generated/server";
+import { deleteMachineKeys } from "../account/machineKeys";
+import { paginationCursorFields } from "../schema";
 import { assertSealedUnderCurrentKey } from "../model/accountKeys";
 import { ClientError } from "../model/clientError";
-
-const sandboxConfigDoc = v.object({
-  ...sandboxConfigsFields,
-  _id: v.id("sandboxConfigs"),
-  _creationTime: v.number(),
-});
-
-/**
- * Look up a sandbox config by the public string id. The validator accepts
- * `v.string()` (not `v.id`) so unknown / non-Convex-id values resolve to `null`
- * (= "not found") instead of throwing at the adapter boundary.
- */
-export const getById = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    sandboxId: v.string(),
-  },
-  returns: v.union(sandboxConfigDoc, v.null()),
-  handler: async (ctx, args): Promise<Doc<"sandboxConfigs"> | null> => {
-    const normalized = ctx.db.normalizeId("sandboxConfigs", args.sandboxId);
-    if (!normalized) return null;
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) return null;
-
-    return doc;
-  },
-});
+import { assertComputerNameFree } from "../model/registeredComputers";
+import { sandboxConfigDoc } from "../model/sandboxConfigDoc";
 
 export const list = internalQuery({
   args: { accountId: v.id("accounts") },
@@ -93,6 +66,7 @@ export const create = internalMutation({
     await assertSealedUnderCurrentKey(ctx, args.accountId, [
       args.encryptedConfig,
     ]);
+    await assertComputerNameFree(ctx, args.accountId, args.name);
 
     const now = Date.now();
 
@@ -122,24 +96,18 @@ export const update = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const { accountId, sandboxId, ...patch } = args;
-    const normalized = ctx.db.normalizeId("sandboxConfigs", sandboxId);
-    if (!normalized) {
-      throw new ClientError(
-        "Sandbox config does not belong to the supplied accountId",
-      );
-    }
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== accountId) {
-      throw new ClientError(
-        "Sandbox config does not belong to the supplied accountId",
-      );
-    }
+    const doc = await ownedSandboxConfig(ctx, accountId, sandboxId);
+    const normalized = doc._id;
     await assertSealedUnderCurrentKey(ctx, accountId, [patch.encryptedConfig]);
+    if (patch.name !== undefined && patch.name !== doc.name) {
+      await assertComputerNameFree(ctx, accountId, patch.name, normalized);
+    }
 
     await ctx.db.patch(normalized, {
       ...(patch.name !== undefined && { name: patch.name }),
+      // Routes clear with an empty string: an undefined argument never arrives.
       ...(patch.description !== undefined && {
-        description: patch.description,
+        description: patch.description || undefined,
       }),
       ...(patch.encryptedConfig !== undefined && {
         encryptedConfig: patch.encryptedConfig,
@@ -164,21 +132,38 @@ export const remove = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const normalized = ctx.db.normalizeId("sandboxConfigs", args.sandboxId);
-    if (!normalized) {
-      throw new ClientError(
-        "Sandbox config does not belong to the supplied accountId",
-      );
-    }
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) {
-      throw new ClientError(
-        "Sandbox config does not belong to the supplied accountId",
-      );
-    }
-
+    const { _id: normalized } = await ownedSandboxConfig(
+      ctx,
+      args.accountId,
+      args.sandboxId,
+    );
+    await deleteMachineKeys(
+      ctx,
+      await ctx.db
+        .query("machineKeys")
+        .withIndex("by_sandboxConfigId", (q) =>
+          q.eq("sandboxConfigId", normalized),
+        )
+        .collect(),
+    );
     await ctx.db.delete(normalized);
 
     return null;
   },
 });
+
+async function ownedSandboxConfig(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  sandboxId: string,
+): Promise<Doc<"sandboxConfigs">> {
+  const normalized = ctx.db.normalizeId("sandboxConfigs", sandboxId);
+  const doc = normalized ? await ctx.db.get(normalized) : null;
+  if (!doc || doc.accountId !== accountId) {
+    throw new ClientError(
+      "Sandbox config does not belong to the supplied accountId",
+    );
+  }
+
+  return doc;
+}

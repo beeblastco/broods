@@ -1,34 +1,57 @@
 "use client";
 
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCell,
+  DataTableHead,
+  DataTableHeader,
+  DataTableRow,
+} from "@/app/components/DataTable";
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
+import { EmptyState } from "@/app/components/EmptyState";
+import { RevealValue } from "@/app/components/RevealValue";
 import { IconTooltip } from "@/app/components/IconTooltip";
-import { Section } from "@/app/components/Section";
+import { SearchInput } from "@/app/components/SearchInput";
+import { SecretInput } from "@/app/components/SecretInput";
+import { useShortcut } from "@/app/components/ShortcutProvider";
+import { ListTitle } from "@/app/components/ListTitle";
+import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
-import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Input } from "@/app/components/ui/input";
+import { useListState } from "@/app/hooks/useListState";
+import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { analytics } from "@/app/lib/analytics";
 import { toErrorMessage } from "@/app/lib/errors";
-import { cn } from "@/app/lib/utils";
+import { formatDate } from "@/app/lib/formatTime";
+import type { SortKey } from "@/app/lib/tableState";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { useMutation, useQuery } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { Check, Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
-import { useState } from "react";
+import { Check, Plus, Trash2, X } from "lucide-react";
+import { useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
-// A single masked variable as returned by the `list` query (no encrypted fields).
 type EnvironmentVariable = FunctionReturnType<
   typeof api.environmentVariables.list
 >[number];
+type Column = "name" | "updatedAt";
 
-// Shared sizing so read-only value chips and the add inputs match height, font,
-// and shrink behaviour exactly. `md:text-xs` overrides the Input's `md:text-sm`
-// so typed text stays the same size as the chips; `min-w-0` lets long values
-// truncate instead of widening the row.
-const FIELD_CLASS = "h-8 min-w-0 flex-1 font-mono text-xs";
+const FIELD_CLASS = "h-7 font-mono";
+
+const NO_FIELDS: readonly never[] = [];
+
+const NO_ROWS: EnvironmentVariable[] = [];
+
+const SORT_KEY: Record<Column, (variable: EnvironmentVariable) => SortKey> = {
+  name: (variable) => variable.name,
+  updatedAt: (variable) => variable.updatedAt,
+};
 
 interface Props {
   projectId: Id<"projects">;
-  stageId: Id<"stages"> | null;
+  stageId: Id<"stages"> | null | undefined;
 }
 
 export function EnvironmentVariablesPanel({
@@ -43,54 +66,26 @@ export function EnvironmentVariablesPanel({
   const setVariable = useMutation(api.environmentVariables.set);
   const removeVariable = useMutation(api.environmentVariables.remove);
   const revealVariable = useMutation(api.environmentVariables.reveal);
+  const list = useListState({
+    rows: variables ?? NO_ROWS,
+    fields: NO_FIELDS,
+    initialSort: { column: "name", dir: "asc" },
+    sortKey: SORT_KEY,
+    text: variableText,
+  });
 
   const [adding, setAdding] = useState(false);
+  const newButton = useRef<HTMLButtonElement>(null);
   const [name, setName] = useState("");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Keyed by variable id. Every reveal is audited server-side.
-  const [revealedState, setRevealedState] = useState<{
-    stageId: Id<"stages"> | null;
-    values: Record<string, string>;
-  }>({ stageId: null, values: {} });
-  const revealed =
-    revealedState.stageId === stageId ? revealedState.values : {};
-
   const [deletingVar, setDeletingVar] = useState<EnvironmentVariable | null>(
     null,
   );
   const [isDeletingVar, setIsDeletingVar] = useState(false);
 
-  async function toggleReveal(
-    variableId: Id<"environmentVariables">,
-  ): Promise<void> {
-    if (!stageId) return;
-    if (revealed[variableId] !== undefined) {
-      setRevealedState((prev) => {
-        const next = {
-          ...(prev.stageId === stageId ? prev.values : {}),
-        };
-        delete next[variableId];
-
-        return { stageId: stageId, values: next };
-      });
-
-      return;
-    }
-    const { value: plaintext } = await revealVariable({
-      projectId: projectId,
-      stageId: stageId,
-      variableId: variableId,
-    });
-    setRevealedState((prev) => ({
-      stageId: stageId,
-      values: {
-        ...(prev.stageId === stageId ? prev.values : {}),
-        [variableId]: plaintext,
-      },
-    }));
-  }
+  useShortcut("table.create", () => canWrite && stageId && setAdding(true));
 
   async function handleAdd(): Promise<void> {
     if (!name.trim() || busy || !stageId) return;
@@ -103,9 +98,14 @@ export function EnvironmentVariablesPanel({
         name: name.trim(),
         value: value,
       });
+      void analytics.then((posthog): void => {
+        posthog.capture("environment_variable_added", {
+          has_value: Boolean(value),
+        });
+      });
       setName("");
       setValue("");
-      setAdding(false);
+      closeAdd();
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
@@ -113,166 +113,217 @@ export function EnvironmentVariablesPanel({
     }
   }
 
+  function cancelAdd(): void {
+    closeAdd();
+    setName("");
+    setValue("");
+    setError(null);
+  }
+
+  // The button is disabled while the row is open, so it takes focus only once that has rendered.
+  function closeAdd(): void {
+    flushSync(() => setAdding(false));
+    newButton.current?.focus();
+  }
+
   async function handleDeleteVar(): Promise<void> {
     if (!deletingVar) return;
     setIsDeletingVar(true);
     try {
       await removeVariable({ variableId: deletingVar._id });
+      void analytics.then((posthog): void => {
+        posthog.capture("environment_variable_removed");
+      });
       setDeletingVar(null);
     } finally {
       setIsDeletingVar(false);
     }
   }
 
-  if (!stageId) {
-    return (
-      <Section description="Environment variables for this stage.">
-        <p className="text-sm text-muted-foreground">
-          Select a stage to manage its variables.
-        </p>
-      </Section>
-    );
+  if (variables === undefined && stageId !== null) {
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
   }
+  const total = variables?.length ?? 0;
 
   return (
-    <>
-      <Section description="Environment variables for this stage.">
-        {variables && variables.length === 0 && (
-          <p className="text-sm text-muted-foreground">No variables yet.</p>
-        )}
-        <div className="grid grid-cols-1 gap-2">
-          {variables?.map((v) => (
-            <div key={v._id} className="flex min-w-0 items-center gap-2">
-              <code
-                className={cn(
-                  FIELD_CLASS,
-                  "truncate rounded-md bg-muted px-3 leading-8",
-                )}
-              >
-                {v.name}
-              </code>
-              <code
-                className={cn(
-                  FIELD_CLASS,
-                  "truncate rounded-md bg-muted px-3 leading-8",
-                )}
-              >
-                {revealed[v._id] !== undefined ? (
-                  revealed[v._id] || (
-                    <span className="text-muted-foreground">empty</span>
+    <section className="flex flex-col">
+      <ListTitle
+        title="Environment variables"
+        description="Set per stage. Values stay masked until revealed."
+      />
+      <div className="overflow-x-auto">
+        <Toolbar>
+          <SearchInput
+            value={list.query}
+            onChange={list.setQuery}
+            fields={NO_FIELDS}
+            placeholder="Search variables"
+          />
+          {canWrite && (
+            <Button
+              ref={newButton}
+              size="sm"
+              className="cursor-pointer"
+              disabled={!stageId || adding}
+              onClick={() => setAdding(true)}
+            >
+              <Plus className="size-4" />
+              New variable
+            </Button>
+          )}
+        </Toolbar>
+        <DataTable>
+          <DataTableHeader>
+            <tr>
+              <DataTableHead sort={list.sortFor("name")}>Name</DataTableHead>
+              <DataTableHead>Value</DataTableHead>
+              <DataTableHead sort={list.sortFor("updatedAt")}>
+                Updated
+              </DataTableHead>
+              <DataTableHead align="right" />
+            </tr>
+          </DataTableHeader>
+          <DataTableBody>
+            {adding && (
+              <DataTableRow
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") cancelAdd();
+                  if (
+                    event.key === "Enter" &&
+                    event.target instanceof HTMLInputElement
                   )
-                ) : v.value ? (
-                  "••••••••"
-                ) : (
-                  <span className="text-muted-foreground">empty</span>
-                )}
-              </code>
-              {canWrite && (
-                <>
-                  <IconTooltip
-                    label={
-                      revealed[v._id] !== undefined
-                        ? `Hide ${v.name}`
-                        : `Reveal ${v.name}`
-                    }
+                    void handleAdd();
+                }}
+              >
+                <DataTableCell>
+                  <Input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="KEY_NAME"
+                    aria-label="Variable name"
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    className={FIELD_CLASS}
+                    // oxlint-disable-next-line jsx-a11y/no-autofocus -- opened by the user's New variable click
+                    autoFocus
+                  />
+                </DataTableCell>
+                <DataTableCell>
+                  <SecretInput
+                    noun="value"
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                    placeholder="value"
+                    aria-label="Variable value"
+                    className={FIELD_CLASS}
+                  />
+                </DataTableCell>
+                <DataTableCell muted>—</DataTableCell>
+                <DataTableCell align="right">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    tone="muted"
+                    className="cursor-pointer"
+                    disabled={!name.trim() || busy}
+                    onClick={handleAdd}
+                    title="Add variable"
+                    aria-label="Add variable"
                   >
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      tone="muted"
-                      className="shrink-0 cursor-pointer"
-                      onClick={() =>
-                        toggleReveal(v._id).catch((err) =>
-                          setError(toErrorMessage(err)),
-                        )
-                      }
-                    >
-                      {revealed[v._id] !== undefined ? (
-                        <EyeOff className="size-3.5" />
-                      ) : (
-                        <Eye className="size-3.5" />
-                      )}
-                    </Button>
-                  </IconTooltip>
-                  <IconTooltip label={`Delete ${v.name}`}>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      tone="muted-destructive"
-                      className="shrink-0 cursor-pointer"
-                      onClick={() => setDeletingVar(v)}
-                    >
-                      <Trash2 className="size-3.5" />
-                    </Button>
-                  </IconTooltip>
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-        {adding ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <Input
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="KEY_NAME"
-              aria-label="Variable name"
-              className={cn(FIELD_CLASS, "md:text-xs")}
-              autoFocus
+                    <Check className="size-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    tone="muted-destructive"
+                    className="cursor-pointer"
+                    onClick={cancelAdd}
+                    title="Cancel"
+                    aria-label="Cancel"
+                  >
+                    <X className="size-3.5" />
+                  </Button>
+                </DataTableCell>
+              </DataTableRow>
+            )}
+            {list.shown.map((v) => {
+              return (
+                <DataTableRow key={v._id}>
+                  <DataTableCell className="font-mono font-medium">
+                    <span className="block max-w-64 truncate">{v.name}</span>
+                  </DataTableCell>
+                  <DataTableCell className="font-mono">
+                    {canWrite && stageId ? (
+                      <div className="max-w-96">
+                        <RevealValue
+                          key={`${stageId}:${v.updatedAt}`}
+                          label={v.name}
+                          load={async (): Promise<string> =>
+                            (
+                              await revealVariable({
+                                projectId: projectId,
+                                stageId: stageId,
+                                variableId: v._id,
+                              })
+                            ).value
+                          }
+                        />
+                      </div>
+                    ) : (
+                      "••••••••"
+                    )}
+                  </DataTableCell>
+                  <DataTableCell muted>{formatDate(v.updatedAt)}</DataTableCell>
+                  <DataTableCell align="right">
+                    {canWrite && (
+                      <IconTooltip label={`Delete ${v.name}`}>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          tone="muted-destructive"
+                          className="cursor-pointer"
+                          onClick={() => setDeletingVar(v)}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </IconTooltip>
+                    )}
+                  </DataTableCell>
+                </DataTableRow>
+              );
+            })}
+          </DataTableBody>
+        </DataTable>
+        {!stageId ? (
+          <EmptyState title="Select a stage to manage its variables." />
+        ) : (
+          list.shown.length === 0 &&
+          !adding && (
+            <EmptyState
+              title={
+                total === 0
+                  ? "No variables yet."
+                  : "No variables match the search."
+              }
+              detail={
+                total === 0 &&
+                "Add one here, or push the ones your code reads from .env.local."
+              }
+              command={total === 0 ? "broods env sync" : undefined}
             />
-            <Input
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              placeholder="value"
-              aria-label="Variable value"
-              className={cn(FIELD_CLASS, "md:text-xs")}
-            />
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              tone="muted"
-              className="shrink-0 cursor-pointer"
-              disabled={!name.trim() || busy}
-              onClick={handleAdd}
-              title="Add variable"
-              aria-label="Add variable"
-            >
-              <Check className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              tone="muted-destructive"
-              className="shrink-0 cursor-pointer"
-              onClick={() => {
-                setAdding(false);
-                setName("");
-                setValue("");
-                setError(null);
-              }}
-              title="Cancel"
-              aria-label="Cancel"
-            >
-              <X className="size-3.5" />
-            </Button>
-          </div>
-        ) : canWrite ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="w-fit cursor-pointer"
-            onClick={() => setAdding(true)}
-          >
-            <Plus className="mr-1 size-3.5" />
-            Add Variable
-          </Button>
-        ) : null}
-        {error ? <p className="text-xs text-destructive">{error}</p> : null}
-      </Section>
+          )
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
 
       {deletingVar && (
         <DeleteConfirmDialog
-          open={deletingVar !== null}
+          open
           onOpenChange={(open) => {
             if (!open) setDeletingVar(null);
           }}
@@ -283,6 +334,10 @@ export function EnvironmentVariablesPanel({
           isDeleting={isDeletingVar}
         />
       )}
-    </>
+    </section>
   );
+}
+
+function variableText(variable: EnvironmentVariable): string {
+  return variable.name;
 }

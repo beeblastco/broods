@@ -1,27 +1,22 @@
-/**
- * The sidebar's sections, in order: a project's under `/{projectId}`, the
- * account's everywhere else. The sidebar, the pages' `?tab=` panels, the
- * palette's "Go to" rows and the `[` / `]` shortcuts all walk these lists, so
- * a new section or tab shows up in all of them at once.
- */
 import {
   Box,
   Building2,
   CalendarClock,
-  FolderOpen,
+  Folder,
   LayoutDashboard,
+  Link2,
   Network,
-  Plug,
   Settings,
   UserRound,
   type LucideIcon,
 } from "lucide-react";
 
-/** Cookie the sidebar writes when pinned or hidden, read by the signed-in layout so a reload keeps it. */
 export const SIDEBAR_COOKIE = "sidebar_state";
 
+/** `?tab=usage&focus=cost` scrolls to and rings the Usage tab's "Cost this month". */
+export const COST_FOCUS = "cost";
+
 export interface NavTab {
-  /** Drawn in the destructive color, for irreversible actions. */
   danger?: boolean;
   id: string;
   label: string;
@@ -29,12 +24,9 @@ export interface NavTab {
 
 export interface NavItem {
   icon: LucideIcon;
-  /** What the palette matches on beyond the label. */
   keywords: readonly string[];
   label: string;
-  /** Appended to the scope's base: `/{projectId}`, or nothing for the account. */
   segment: string;
-  /** Panels picked by `?tab=`; the first is the default. */
   tabs: readonly NavTab[];
 }
 
@@ -42,12 +34,14 @@ export const DASHBOARD_TABS = [
   { id: "monitoring", label: "Monitoring" },
   { id: "tracing", label: "Tracing" },
   { id: "usage", label: "Usage" },
-  { id: "billing", label: "Billing & Plan" },
+  { id: "resources", label: "Resources" },
+  { id: "billing", label: "Billing & plan" },
   { id: "api-key", label: "Runtime key" },
 ] as const;
 
 export const SANDBOX_TABS = [
   { id: "instances", label: "Instances" },
+  { id: "logs", label: "Logs" },
   { id: "snapshots", label: "Snapshots" },
   { id: "security", label: "Security" },
   { id: "networking", label: "Networking" },
@@ -55,26 +49,29 @@ export const SANDBOX_TABS = [
 
 export const SETTINGS_TABS = [
   { id: "general", label: "General" },
+  { id: "git", label: "Git" },
   { id: "variables", label: "Environment variables" },
   { id: "keys", label: "Keys" },
   { id: "webhooks", label: "Webhooks" },
   { id: "policies", label: "Policies" },
-  { danger: true, id: "danger", label: "Danger Zone" },
+  { danger: true, id: "danger", label: "Danger zone" },
 ] as const;
 
 export const ORG_TABS = [
   { id: "general", label: "General" },
+  { id: "usage", label: "Usage" },
+  { id: "billing", label: "Billing" },
   { id: "members", label: "Members" },
   { id: "roles", label: "Roles" },
   { id: "policies", label: "Policies" },
   { id: "permissions", label: "Permissions" },
   { id: "api-access", label: "API access" },
-  { danger: true, id: "danger", label: "Danger Zone" },
+  { danger: true, id: "danger", label: "Danger zone" },
 ] as const;
 
 export const ACCOUNT_TABS = [
   { id: "profile", label: "Profile" },
-  { danger: true, id: "danger", label: "Danger Zone" },
+  { danger: true, id: "danger", label: "Danger zone" },
 ] as const;
 
 export const NAV_ITEMS: readonly NavItem[] = [
@@ -101,7 +98,14 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
   {
     icon: Box,
-    keywords: ["sandbox", "machines", "snapshots", "instances", "terminal"],
+    keywords: [
+      "sandbox",
+      "machines",
+      "snapshots",
+      "instances",
+      "terminal",
+      "logs",
+    ],
     label: "Sandbox",
     segment: "/sandbox",
     tabs: SANDBOX_TABS,
@@ -115,17 +119,16 @@ export const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-/** Sections outside a project: the project list and the settings above it. */
 export const ACCOUNT_NAV_ITEMS: readonly NavItem[] = [
   {
-    icon: FolderOpen,
+    icon: Folder,
     keywords: ["projects"],
     label: "Projects",
     segment: "/projects",
     tabs: [],
   },
   {
-    icon: Plug,
+    icon: Link2,
     keywords: ["connections", "chatgpt", "oauth"],
     label: "Connections",
     segment: "/settings/connections",
@@ -147,7 +150,6 @@ export const ACCOUNT_NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
-/** The section a pathname is in, or the scope's first section when none matches. */
 export function activeNavItem(
   items: readonly NavItem[],
   pathname: string,
@@ -161,7 +163,7 @@ export function activeNavItem(
   return match ?? items[0];
 }
 
-/** A section's href, carrying the stage param so the next page does not refetch under a new key. */
+// Carries the stage param so the next page does not refetch under a new key.
 export function navHref(
   projectId: string,
   segment: string,
@@ -170,7 +172,6 @@ export function navHref(
   return `/${projectId}${segment}${stageId ? `?stage=${stageId}` : ""}`;
 }
 
-/** The `?tab=` a page is on, or its first tab when the param names none of them. */
 export function pickTab<T extends readonly NavTab[]>(
   tabs: T,
   value: string | null,
@@ -178,7 +179,17 @@ export function pickTab<T extends readonly NavTab[]>(
   return tabs.find((tab) => tab.id === value) ?? tabs[0];
 }
 
-/** The section `offset` steps away, wrapping at both ends. */
+/** `href` as a path on `base`'s origin, resolved as a browser would; null when it leaves. */
+export function sameOriginPath(href: string, base: string): string | null {
+  if (!URL.canParse(href, base)) return null;
+  const url = new URL(href, base);
+  const path = `${url.pathname}${url.search}${url.hash}`;
+
+  return url.origin === new URL(base).origin && /^\/(?!\/)/.test(path)
+    ? path
+    : null;
+}
+
 export function stepNavItem(
   items: readonly NavItem[],
   current: NavItem,
@@ -190,12 +201,7 @@ export function stepNavItem(
   return items[next];
 }
 
-/**
- * A tab's href on `path`. Only `?stage=` carries over from `search`, so it
- * survives a share or a new browser tab while one tab's search, range or
- * selection never leaks into another; `params` adds the view to open there
- * (e.g. `{ trace }`).
- */
+// Only `?stage=` carries over, so one tab's search, range or selection never leaks into another.
 export function tabHref(
   path: string,
   tabId: string,

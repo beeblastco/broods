@@ -1,0 +1,405 @@
+[
+  {
+    "type": "meta",
+    "sessionId": "ws-1797033248598-5d031475-19b9-48a4-b27a-82368a079e73",
+    "taskId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e"
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:99:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "start"
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:100:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "start-step",
+      "request": {},
+      "warnings": []
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:101:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "custom",
+      "kind": "anthropic.message_start",
+      "providerMetadata": {
+        "anthropic": {
+          "id": "msg_1797033250195",
+          "model": "claude-haiku-5-5",
+          "usage": {
+            "input_tokens": 100,
+            "output_tokens": 10
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:102:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "reasoning-start",
+      "id": "0"
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:103:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "reasoning-delta",
+      "id": "0",
+      "text": "Weighing the request. The user wants a tool call; I will check the notes first."
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:104:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "reasoning-delta",
+      "id": "0",
+      "text": "",
+      "providerMetadata": {
+        "anthropic": {
+          "signature": "sig"
+        }
+      }
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:105:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "reasoning-end",
+      "id": "0"
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:106:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "tool-input-start",
+      "id": "toolu_1797033250195",
+      "toolName": "ask_questions",
+      "dynamic": false
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:107:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "tool-input-delta",
+      "id": "toolu_1797033250195",
+      "delta": "{\"questions\":[{\"id\":\"stage\",\"header\":\"Stage\",\"question\":\"Which stage should I deploy to?\",\"options\":[{\"label\":\"dev\"},{\"label\":\"prod\"}]}]}"
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:108:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "tool-input-end",
+      "id": "toolu_1797033250195"
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:109:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "tool-call",
+      "toolCallId": "toolu_1797033250195",
+      "toolName": "ask_questions",
+      "input": {
+        "questions": [
+          {
+            "id": "stage",
+            "header": "Stage",
+            "question": "Which stage should I deploy to?",
+            "options": [
+              {
+                "label": "dev"
+              },
+              {
+                "label": "prod"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:110:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "tool-result",
+      "toolCallId": "toolu_1797033250195",
+      "toolName": "ask_questions",
+      "input": {
+        "questions": [
+          {
+            "id": "stage",
+            "header": "Stage",
+            "question": "Which stage should I deploy to?",
+            "options": [
+              {
+                "label": "dev"
+              },
+              {
+                "label": "prod"
+              }
+            ]
+          }
+        ]
+      },
+      "output": {
+        "statusId": "async_tool_7a7012a2-051b-4d8c-ab90-79974f677f78",
+        "blocking": false,
+        "answerBy": "2026-12-12T23:54:10.212Z"
+      },
+      "dynamic": false
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:111:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "finish-step",
+      "finishReason": "tool-calls",
+      "rawFinishReason": "tool_use",
+      "usage": {
+        "inputTokens": 100,
+        "inputTokenDetails": {
+          "noCacheTokens": 100,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 10,
+        "outputTokenDetails": {},
+        "totalTokens": 110,
+        "raw": {
+          "input_tokens": 100,
+          "output_tokens": 10
+        }
+      },
+      "performance": {
+        "stepTimeMs": 83.85028600000078,
+        "toolExecutionMs": {
+          "toolu_1797033250195": 40.791024999998626
+        },
+        "responseTimeMs": 12.657282000000123,
+        "effectiveOutputTokensPerSecond": 790.05903479119,
+        "outputTokensPerSecond": 1268.8799824797902,
+        "inputTokensPerSecond": 20936.63819561653,
+        "effectiveTotalTokensPerSecond": 8690.64938270309,
+        "timeToFirstOutputMs": 4.776316000003135,
+        "timeBetweenOutputChunksMs": {
+          "min": 1.0521390000067186,
+          "p10": 1.0521390000067186,
+          "median": 1.0521390000067186,
+          "avg": 2.076699000004737,
+          "p90": 3.101259000002756,
+          "max": 3.101259000002756
+        }
+      },
+      "providerMetadata": {
+        "anthropic": {
+          "usage": {
+            "input_tokens": 100,
+            "output_tokens": 10
+          },
+          "stopSequence": null,
+          "iterations": null,
+          "container": null,
+          "contextManagement": null
+        }
+      },
+      "response": {
+        "id": "msg_1797033250195",
+        "timestamp": "2026-12-11T23:54:10.196Z",
+        "modelId": "claude-haiku-5-5",
+        "headers": {
+          "content-type": "text/event-stream"
+        }
+      }
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:112:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "start-step",
+      "request": {},
+      "warnings": []
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:113:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "custom",
+      "kind": "anthropic.message_start",
+      "providerMetadata": {
+        "anthropic": {
+          "id": "msg_1797033250309",
+          "model": "claude-haiku-5-5",
+          "usage": {
+            "input_tokens": 100,
+            "output_tokens": 10
+          }
+        }
+      }
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:114:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "text-start",
+      "id": "0"
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:115:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "text-delta",
+      "id": "0",
+      "text": "OK"
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:116:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "text-end",
+      "id": "0"
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:117:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "finish-step",
+      "finishReason": "stop",
+      "rawFinishReason": "end_turn",
+      "usage": {
+        "inputTokens": 100,
+        "inputTokenDetails": {
+          "noCacheTokens": 100,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 10,
+        "outputTokenDetails": {},
+        "totalTokens": 110,
+        "raw": {
+          "input_tokens": 100,
+          "output_tokens": 10
+        }
+      },
+      "performance": {
+        "stepTimeMs": 6.097283999988576,
+        "toolExecutionMs": {},
+        "responseTimeMs": 3.8275610000127926,
+        "effectiveOutputTokensPerSecond": 2612.6298183011527,
+        "outputTokensPerSecond": 8623.373308380558,
+        "inputTokensPerSecond": 37482.35518118853,
+        "effectiveTotalTokensPerSecond": 28738.928001312677,
+        "timeToFirstOutputMs": 2.6679220000078203
+      },
+      "providerMetadata": {
+        "anthropic": {
+          "usage": {
+            "input_tokens": 100,
+            "output_tokens": 10
+          },
+          "stopSequence": null,
+          "iterations": null,
+          "container": null,
+          "contextManagement": null
+        }
+      },
+      "response": {
+        "id": "msg_1797033250309",
+        "timestamp": "2026-12-11T23:54:10.310Z",
+        "modelId": "claude-haiku-5-5",
+        "headers": {
+          "content-type": "text/event-stream"
+        }
+      }
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:118:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "finish",
+      "finishReason": "stop",
+      "rawFinishReason": "end_turn",
+      "stoppedBy": "model",
+      "totalUsage": {
+        "inputTokens": 200,
+        "inputTokenDetails": {
+          "noCacheTokens": 200,
+          "cacheReadTokens": 0,
+          "cacheWriteTokens": 0
+        },
+        "outputTokens": 20,
+        "outputTokenDetails": {},
+        "totalTokens": 220
+      }
+    }
+  },
+  {
+    "type": "output",
+    "eventId": "ws-1797033250061-9c004e36-a914-49b4-9145-01c9ff5d6b0e",
+    "cursor": "ws-responses:MjAyNi0xMi0xMVQyMzo0ODo1Ny4xNzY1NDU1NzRa:119:B3BH97_3NUbJlVuE",
+    "replay": false,
+    "data": {
+      "type": "done"
+    }
+  }
+]

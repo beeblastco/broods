@@ -1,10 +1,5 @@
 "use client";
 
-/**
- * Single JSON editor for the nested AgentConfig, with the branches in
- * `CONFIG_TAB_BRANCHES` merged into one object. `session` holds context
- * pruning and compaction.
- */
 import { BranchEditor } from "@/app/components/side-panel/BranchEditor";
 import {
   toNestedAgentConfig,
@@ -17,18 +12,22 @@ import { useMemo } from "react";
 export const CONFIG_TAB_BRANCHES = [
   "agent",
   "model",
+  "transcription",
   "provider",
   "session",
 ] as const;
 
+/** `locked`: a code-managed agent, whose next deploy would overwrite these edits. */
 export function ConfigTab({
   agentConfig,
+  locked,
   onSave,
 }: {
   agentConfig:
     | (FlatAgentConfig & { _id?: Id<"agentConfigs"> })
     | null
     | undefined;
+  locked: boolean;
   onSave: (value: unknown) => Promise<void>;
 }): React.JSX.Element {
   const configValue = useMemo(() => {
@@ -45,16 +44,23 @@ export function ConfigTab({
   if (!agentConfig) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
-          Loading agent configuration…
+        <p className="text-center text-sm text-muted-foreground">
+          {agentConfig === null
+            ? "This agent's configuration is gone."
+            : "Loading agent configuration…"}
         </p>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
-      <BranchEditor title="Config" value={configValue} onSave={onSave} />
+    <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
+      <BranchEditor
+        title="Config"
+        value={configValue}
+        locked={locked}
+        onSave={onSave}
+      />
     </div>
   );
 }

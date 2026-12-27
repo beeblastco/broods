@@ -1,5 +1,6 @@
 "use client";
 
+import { StageDot } from "@/app/components/StageDot";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import {
@@ -34,57 +35,31 @@ import { useStage } from "@/app/hooks/useStage";
 import { toErrorMessage } from "@/app/lib/errors";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
-import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { Id } from "@broods/convex/_generated/dataModel";
+import {
+  LIVE_DEPLOYMENT_REGIONS,
+  type DeploymentRegion,
+} from "@broods/convex/cli/types";
 import { useMutation, useQuery } from "convex/react";
-import { ChevronDown, Circle, Copy, Plus } from "lucide-react";
+import { ChevronDown, Copy, Plus } from "lucide-react";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-type StageKind = Doc<"stages">["kind"];
-type DeploymentRegion = "ap-southeast-1" | "eu-west-1" | "us-east-1";
-
-const regionOptions: Array<{
+const regionEntries: Array<{
   value: DeploymentRegion;
   label: string;
   flag: string;
-  enabled: boolean;
 }> = [
-  { value: "eu-west-1", label: "Europe (Ireland)", flag: "🇮🇪", enabled: true },
-  {
-    value: "ap-southeast-1",
-    label: "Asia Pacific (Singapore)",
-    flag: "🇸🇬",
-    enabled: false,
-  },
-  {
-    value: "us-east-1",
-    label: "US East (N. Virginia)",
-    flag: "🇺🇸",
-    enabled: false,
-  },
+  { value: "eu-west-1", label: "Europe (Ireland)", flag: "🇮🇪" },
+  { value: "ap-southeast-1", label: "Asia Pacific (Singapore)", flag: "🇸🇬" },
+  { value: "us-east-1", label: "US East (N. Virginia)", flag: "🇺🇸" },
 ];
 
-/** Color dot indicating stage type: green for Development, purple for Production. */
-export function StageDot({ kind }: { kind: StageKind }): React.JSX.Element {
-  return (
-    <Circle
-      className={cn(
-        "size-2 fill-current",
-        kind === "development"
-          ? "text-stage-development"
-          : kind === "production"
-            ? "text-stage-production"
-            : "text-stage-custom",
-      )}
-    />
-  );
-}
+const regionOptions = regionEntries.map((option) => ({
+  ...option,
+  enabled: LIVE_DEPLOYMENT_REGIONS.includes(option.value),
+}));
 
-/**
- * Dropdown to list, switch, and create project stages. The Initialize
- * Production panel opens only when the user selects a Production stage
- * that has no deployment region yet, so nothing else can prompt for one.
- */
 export function StageSelector(): React.JSX.Element | null {
   const { canWrite } = useOrgRole();
   const params = useParams<{ projectId?: string }>();
@@ -92,9 +67,9 @@ export function StageSelector(): React.JSX.Element | null {
   const { stageId, setStageId } = useStage();
 
   const stages = useQuery(
-    api.stage.list,
+    api.dashboardReads.stages,
     projectId ? { projectId: projectId } : "skip",
-  ) as Doc<"stages">[] | undefined;
+  );
   const ensureDefault = useMutation(api.stage.ensureDefault);
   const createStage = useMutation(api.stage.create);
   const initializeProduction = useMutation(api.stage.initializeProduction);
@@ -104,6 +79,7 @@ export function StageSelector(): React.JSX.Element | null {
   const [productionRegion, setProductionRegion] =
     useState<DeploymentRegion>("eu-west-1");
   const [newName, setNewName] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
   const [createMode, setCreateMode] = useState<"empty" | "duplicate">("empty");
   const [duplicateFromId, setDuplicateFromId] = useState<Id<"stages"> | null>(
     null,
@@ -111,31 +87,31 @@ export function StageSelector(): React.JSX.Element | null {
   const [isCreating, setIsCreating] = useState(false);
   const [isInitializingProduction, setIsInitializingProduction] =
     useState(false);
-  // The last create or initialize failure, shown in whichever dialog is open.
   const [error, setError] = useState<string | null>(null);
 
   const developmentStage = stages?.find(
     (stage) => stage.kind === "development",
   );
   const productionStage = stages?.find((stage) => stage.kind === "production");
+  // Close for good once Production exists, so deleting it later never reopens this.
+  if (productionOpen && productionStage) setProductionOpen(false);
 
-  // Create the default Development stage on load when the project has none.
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- Convex: create the default stage
   useEffect(() => {
     if (!projectId || stages === undefined) return;
     const defaultStage = stages.find((stage) => stage.isDefault);
     const hasDevelopmentDefault =
       defaultStage && defaultStage.kind === "development";
-    if (stages.length === 0 || !developmentStage || !hasDevelopmentDefault) {
+    if (!hasDevelopmentDefault) {
       ensureDefault({ projectId: projectId }).catch(console.error);
     }
-  }, [projectId, stages, developmentStage, ensureDefault]);
+  }, [projectId, stages, ensureDefault]);
 
   if (!projectId) {
     return null;
   }
 
-  // Its divider is already painted on a project route: hold the slot instead of
-  // letting the header snap wider when the stages arrive.
+  // Hold the slot: the header divider beside this is already painted.
   if (stages === undefined) {
     return <Skeleton className="h-4 w-20 bg-muted" />;
   }
@@ -144,30 +120,7 @@ export function StageSelector(): React.JSX.Element | null {
     return null;
   }
 
-  const selectedStage = stages.find((e: Doc<"stages">) => e._id === stageId);
-  const selectedKind = selectedStage?.kind ?? "custom";
-
-  function handleSelectStage(stage: Doc<"stages">): void {
-    if (stage.kind === "production" && !stage.deploymentRegion) {
-      setError(null);
-      setProductionOpen(true);
-
-      return;
-    }
-
-    setStageId(stage._id);
-  }
-
-  function handleSelectProductionTarget(): void {
-    if (productionStage?.deploymentRegion) {
-      setStageId(productionStage._id);
-
-      return;
-    }
-
-    setError(null);
-    setProductionOpen(true);
-  }
+  const selectedStage = stages.find((e) => e._id === stageId);
 
   async function handleCreate(): Promise<void> {
     if (!newName.trim() || !projectId) return;
@@ -227,7 +180,7 @@ export function StageSelector(): React.JSX.Element | null {
             />
           }
         >
-          <StageDot kind={selectedKind} />
+          {selectedStage && <StageDot kind={selectedStage.kind} />}
           {selectedStage?.name ?? "Stage"}
           <ChevronDown className="size-3.5 text-muted-foreground" />
         </DropdownMenuTrigger>
@@ -238,16 +191,16 @@ export function StageSelector(): React.JSX.Element | null {
           className="flex max-h-[min(24rem,var(--available-height))] w-56 flex-col overflow-hidden"
         >
           <DropdownMenuGroup className="flex min-h-0 flex-1 flex-col">
-            <DropdownMenuLabel>Stages</DropdownMenuLabel>
-            <DropdownMenuSeparator />
+            <DropdownMenuLabel variant="muted">Stages</DropdownMenuLabel>
 
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              {stages.map((stage: Doc<"stages">) => (
+            <div className="min-h-0 flex-1 fade-block overflow-y-auto">
+              {stages.map((stage) => (
                 <DropdownMenuItem
                   key={stage._id}
+                  inset
                   data-active={stage._id === stageId}
                   className="cursor-pointer"
-                  onClick={() => handleSelectStage(stage)}
+                  onClick={() => setStageId(stage._id)}
                 >
                   <StageDot kind={stage.kind} />
                   {stage.name}
@@ -256,10 +209,13 @@ export function StageSelector(): React.JSX.Element | null {
 
               {!productionStage && canWrite && (
                 <DropdownMenuItem
+                  inset
                   className="cursor-pointer"
-                  onClick={handleSelectProductionTarget}
+                  onClick={() => {
+                    setError(null);
+                    setProductionOpen(true);
+                  }}
                 >
-                  <StageDot kind="production" />
                   Production
                 </DropdownMenuItem>
               )}
@@ -277,8 +233,8 @@ export function StageSelector(): React.JSX.Element | null {
                   setCreateOpen(true);
                 }}
               >
-                <Plus className="size-4" />
-                New Stage
+                <Plus />
+                New stage
               </DropdownMenuItem>
             </>
           )}
@@ -286,7 +242,7 @@ export function StageSelector(): React.JSX.Element | null {
       </DropdownMenu>
 
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="sm:max-w-sm">
+        <DialogContent className="sm:max-w-sm" initialFocus={nameInput}>
           <DialogHeader>
             <DialogTitle>New stage</DialogTitle>
             <DialogDescription>
@@ -294,28 +250,32 @@ export function StageSelector(): React.JSX.Element | null {
             </DialogDescription>
           </DialogHeader>
           <form
+            className="grid gap-4"
             onSubmit={(e) => {
               e.preventDefault();
               void handleCreate();
             }}
           >
-            <div className="grid gap-4 py-4">
-              <div className="grid gap-2">
-                <Label htmlFor="stage-name">Stage name</Label>
+            <div className="grid gap-3 py-2">
+              <div className="grid gap-1">
+                <Label htmlFor="stage-name" variant="muted">
+                  Stage name
+                </Label>
                 <Input
+                  ref={nameInput}
                   id="stage-name"
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="staging"
-                  autoFocus
                 />
               </div>
 
-              <div className="grid gap-2">
-                <Label>Initialize from</Label>
+              <div className="grid gap-1">
+                <Label variant="muted">Initialize from</Label>
                 <div className="grid gap-2">
                   <button
                     type="button"
+                    aria-pressed={createMode === "empty"}
                     onClick={() => setCreateMode("empty")}
                     className={cn(
                       "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors",
@@ -327,7 +287,7 @@ export function StageSelector(): React.JSX.Element | null {
                     <Plus className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <div>
                       <p className="text-sm font-medium">Empty stage</p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-sm text-muted-foreground">
                         Start fresh with no services or config
                       </p>
                     </div>
@@ -335,6 +295,7 @@ export function StageSelector(): React.JSX.Element | null {
 
                   <button
                     type="button"
+                    aria-pressed={createMode === "duplicate"}
                     onClick={() => setCreateMode("duplicate")}
                     className={cn(
                       "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors",
@@ -346,7 +307,7 @@ export function StageSelector(): React.JSX.Element | null {
                     <Copy className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                     <div>
                       <p className="text-sm font-medium">Duplicate existing</p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-sm text-muted-foreground">
                         Copy all services and config from a stage
                       </p>
                     </div>
@@ -355,10 +316,12 @@ export function StageSelector(): React.JSX.Element | null {
               </div>
 
               {createMode === "duplicate" && (
-                <div className="grid gap-2">
-                  <Label htmlFor="dup-source">Copy from</Label>
+                <div className="grid gap-1">
+                  <Label htmlFor="dup-source" variant="muted">
+                    Copy from
+                  </Label>
                   <Select
-                    items={stages.map((stage: Doc<"stages">) => ({
+                    items={stages.map((stage) => ({
                       label: stage.name,
                       value: stage._id,
                     }))}
@@ -367,11 +330,11 @@ export function StageSelector(): React.JSX.Element | null {
                       setDuplicateFromId((val || null) as Id<"stages"> | null)
                     }
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger id="dup-source" className="w-full">
                       <SelectValue placeholder="Select stage…" />
                     </SelectTrigger>
                     <SelectContent>
-                      {stages.map((stage: Doc<"stages">) => (
+                      {stages.map((stage) => (
                         <SelectItem key={stage._id} value={stage._id}>
                           {stage.name}
                         </SelectItem>
@@ -411,7 +374,7 @@ export function StageSelector(): React.JSX.Element | null {
       <Dialog open={productionOpen} onOpenChange={setProductionOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Initialize Production</DialogTitle>
+            <DialogTitle>Initialize production</DialogTitle>
             <DialogDescription>
               Copy the current Development configuration into a deployable
               Production stage.
@@ -419,7 +382,7 @@ export function StageSelector(): React.JSX.Element | null {
           </DialogHeader>
 
           <div className="grid gap-3 py-2">
-            <Label>Deployment region</Label>
+            <Label variant="muted">Deployment region</Label>
             <div className="grid gap-2">
               {regionOptions.map((region) => (
                 <button
@@ -430,11 +393,14 @@ export function StageSelector(): React.JSX.Element | null {
                   className={cn(
                     "flex items-center justify-between rounded-md border px-3 py-2 text-left transition-colors",
                     region.enabled
-                      ? "cursor-pointer hover:bg-accent/50"
+                      ? "cursor-pointer"
                       : "cursor-not-allowed opacity-50",
                     productionRegion === region.value
                       ? "border-stage-production bg-stage-production/10"
                       : "border-border",
+                    region.enabled &&
+                      productionRegion !== region.value &&
+                      "hover:bg-accent/50",
                   )}
                 >
                   <span className="flex items-center gap-2">
@@ -442,7 +408,7 @@ export function StageSelector(): React.JSX.Element | null {
                     <span className="text-sm font-medium">{region.label}</span>
                   </span>
                   {!region.enabled && (
-                    <span className="rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground">
+                    <span className="rounded border border-border px-1.5 py-0.5 text-sm text-muted-foreground">
                       Soon
                     </span>
                   )}
@@ -469,7 +435,7 @@ export function StageSelector(): React.JSX.Element | null {
             >
               {isInitializingProduction
                 ? "Initializing…"
-                : "Initialize Production"}
+                : "Initialize production"}
             </Button>
           </DialogFooter>
         </DialogContent>

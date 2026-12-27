@@ -1,9 +1,4 @@
 /// <reference types="vite/client" />
-/**
- * A CLI prune or single delete terminates the reserved instances of what it
- * drops through core while the rows still exist. A sandbox config whose
- * instance core did not remove is kept; a workspace is deleted regardless.
- */
 
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -12,6 +7,7 @@ import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
 import { workspaceNamespace } from "../model/workspaceRules";
 import schema from "../schema";
+import { seedOwnerAccount } from "./ownerAccount.fixture";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -33,7 +29,6 @@ interface Seeded {
 
 describe("cli prune and delete terminate reserved instances first", () => {
   beforeEach(() => {
-    // The sync reads stage env values, which are stored encrypted.
     vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
     vi.stubEnv("BROODS_ACCOUNT_MANAGE_URL", CORE_URL);
     vi.stubEnv("SERVICE_AUTH_SECRET", "service-secret");
@@ -162,43 +157,10 @@ async function remainingNames(tt: T): Promise<string[]> {
   });
 }
 
-/**
- * Seeds the account, syncs an empty manifest so the project and stage exist,
- * then writes a CLI sandbox config "box" and a CLI workspace "ws", each holding
- * a running reservation ("ws" through the dashboard config "manual").
- */
+// Seeds CLI sandbox "box" and CLI workspace "ws", both reserved ("ws" via config "manual").
 async function seedStage(tt: T): Promise<Seeded> {
   const secretHash = await sha256Hex(SECRET);
-  await tt.run(async (ctx): Promise<void> => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
-      ownerAuthId: "auth_owner",
-      plan: "free",
-      createdAt: now,
-    });
-    const userId = await ctx.db.insert("users", {
-      authId: "auth_owner",
-      email: "owner@example.com",
-      name: "Owner",
-      plan: "free",
-    });
-    await ctx.db.insert("orgMembers", {
-      orgId: orgId,
-      userId: userId,
-      role: "owner",
-      createdAt: now,
-    });
-    await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "beeblast-dev",
-      secretHash: secretHash,
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
+  await seedOwnerAccount(tt, secretHash, "auth_owner");
   await tt.mutation(internal.cli.sync.syncManifestBySecretHash, {
     secretHash: secretHash,
     manifest: { version: 1, project: PROJECT, stage: STAGE, resources: [] },
@@ -247,14 +209,14 @@ async function seedStage(tt: T): Promise<Seeded> {
       createdAt: now,
       lastUsedAt: now,
     });
-    // A workspace reservation is keyed by its namespace, not by its config.
+    // A workspace reservation is keyed by its namespace, or a folder of it, and its config.
     const namespace = await workspaceNamespace(account._id, workspaceId);
     await ctx.db.insert("sandboxInstances", {
       accountId: account._id,
       projectId: project._id,
       stageId: stage._id,
       provider: "sandbox",
-      reservationKey: `${namespace}/manual`,
+      reservationKey: `${namespace}@${manualId}`,
       sandboxConfigId: manualId,
       externalId: "sbx_ws",
       name: "ws",

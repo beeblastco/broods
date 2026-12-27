@@ -1,4 +1,18 @@
-import { beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  expect,
+  jest,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
+import {
+  cursorKey,
+  openCursor,
+  sealCursor,
+} from "../src/observability-cursor.ts";
 import { DeliverPolicy } from "nats.ws";
 import type { NatsConnection } from "../../core/src/shared/nats.ts";
 import type {
@@ -7,9 +21,11 @@ import type {
 } from "../../../packages/broods/src/websocket-contracts.ts";
 import {
   buildCoreRunBody,
+  cleanupAgentSocket,
   handleAgentMessage,
   parseGatewayMessage,
   stopActiveRun,
+  watchUserTokenLifetime,
 } from "../src/agent.ts";
 import { RateLimiter } from "../src/rate-limiter.ts";
 import { matchAgentWebSocketPath } from "../src/routes.ts";
@@ -18,8 +34,10 @@ import {
   cleanupObservabilitySocket,
   fetchTempoBackfill,
   handleObservabilityMessage,
+  ALL_SANDBOXES,
   lokiBackfillQuery,
   lokiLogEntry,
+  sandboxLogEntry,
   type ObservabilityGatewayData,
   type ObservabilityScope,
   openObservabilitySocket,
@@ -45,30 +63,52 @@ import {
   json,
   mapWithConcurrency,
   resolveRequestId,
+  USER_TOKEN_HEADER,
   websocketToken,
   websocketUpgradeHeaders,
+  websocketUserToken,
   withRequestId,
 } from "../src/utils.ts";
+import {
+  USER_TOKEN_HEADER as CORE_USER_TOKEN_HEADER,
+  USER_TOKEN_SUBPROTOCOL_PREFIX,
+} from "../../../packages/convex/model/userToken.ts";
 import { sealTerminalTicket } from "../../core/src/shared/terminal-ticket.ts";
 import {
   createSubagentTaskId,
   scopedDirectEventId,
 } from "../../core/src/shared/runtime-keys.ts";
-import { streamResponseSubject } from "../../core/src/shared/nats.ts";
+import {
+  RESPONSE_STREAM_MAX_AGE_MS,
+  streamResponseSubject,
+} from "../../core/src/shared/nats.ts";
 import {
   isObservabilityClientMessage,
   MAX_OBSERVABILITY_BACKFILL,
 } from "../../../packages/broods/src/observability-contracts.ts";
 
-// Trace lookups are shared process-wide, and tests reuse trace ids with different spans.
-beforeEach(resetTempoTraceCacheForTests);
+const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
 
-// The scope every observability fixture lives in: stage shop/dev of acct-1.
+// Trace lookups are shared process-wide, and tests reuse trace ids with different spans.
+beforeEach((): void => {
+  resetTempoTraceCacheForTests();
+  process.env.DEPLOYMENT_ENVIRONMENT = "test";
+});
+afterEach((): void => {
+  jest.useRealTimers();
+});
+afterAll((): void => {
+  if (originalEnvironment === undefined)
+    delete process.env.DEPLOYMENT_ENVIRONMENT;
+  else process.env.DEPLOYMENT_ENVIRONMENT = originalEnvironment;
+});
+
 const TEST_SCOPE: ObservabilityScope = {
   accountId: "acct-1",
   projectSlug: "shop",
   stageSlug: "dev",
   endpointIds: [],
+  expiresAt: Number.MAX_SAFE_INTEGER,
 };
 
 test("builds the core direct API body from a websocket execute message", () => {
@@ -154,28 +194,6 @@ test("refuses an agent id that is not one NATS subject token", (): void => {
   }
 });
 
-test("reuses attach and stream contracts for subagent task identities", () => {
-  expect(
-    parseGatewayMessage(
-      JSON.stringify({
-        type: "attach",
-        requestId: "attach-subagent",
-        agentId: "agent_child",
-        conversationKey: "subagent-persistent-abc",
-        eventId: "subagent_task_123",
-        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      }),
-    ),
-  ).toEqual({
-    type: "attach",
-    requestId: "attach-subagent",
-    agentId: "agent_child",
-    conversationKey: "subagent-persistent-abc",
-    eventId: "subagent_task_123",
-    runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  });
-});
-
 test("attaches virtual and private child streams through durable parent deployment authorization", async () => {
   for (const childKind of ["virtual", "private"] as const) {
     const fixture = gatewaySubagentFixture(childKind);
@@ -183,10 +201,8 @@ test("attaches virtual and private child streams through durable parent deployme
     const sent: Array<Record<string, unknown>> = [];
     const socket = gatewaySocket(sent);
     const connection = replayThenLiveConnection(fixture);
-    // Core authorizes the child status read (covered by core's status-access
-    // tests); the gateway only proceeds when the returned agentId and
-    // conversationKey match.
-    globalThis.fetch = (async (input, init) => {
+    // Core authorizes the child status read; the gateway only checks the returned ids match.
+    globalThis.fetch = (async (_input, init) => {
       if (
         new Headers(init?.headers).get("authorization") !== "Bearer runtime-key"
       ) {
@@ -194,13 +210,10 @@ test("attaches virtual and private child streams through durable parent deployme
           status: 401,
         });
       }
-      const taskId = decodeURIComponent(
-        new URL(requestUrl(input)).pathname.slice("/v1/runs/".length),
-      );
 
       return new Response(
         JSON.stringify({
-          eventId: taskId,
+          eventId: fixture.taskId,
           agentId: fixture.childAgentId,
           conversationKey: fixture.publicConversationKey,
           status: "processing",
@@ -250,6 +263,75 @@ test("attaches virtual and private child streams through durable parent deployme
       stopActiveRun(socket);
       globalThis.fetch = originalFetch;
     }
+  }
+});
+
+test("an attach cursor resumes only with its event key", async (): Promise<void> => {
+  const fixture = gatewaySubagentFixture("private");
+  const originalFetch = globalThis.fetch;
+  const sockets: ReturnType<typeof gatewaySocket>[] = [];
+  const attach = (
+    sent: Array<Record<string, unknown>>,
+    afterCursor?: string,
+  ): void => {
+    const socket = gatewaySocket(sent);
+    sockets.push(socket);
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "attach",
+        requestId: "attach-cursor",
+        agentId: fixture.childAgentId,
+        conversationKey: fixture.publicConversationKey,
+        eventId: fixture.taskId,
+        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ...(afterCursor ? { afterCursor: afterCursor } : {}),
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      async () => replayThenLiveConnection(fixture) as never,
+    );
+  };
+  globalThis.fetch = Object.assign(
+    async (): Promise<Response> =>
+      Response.json({
+        eventId: fixture.taskId,
+        agentId: fixture.childAgentId,
+        conversationKey: fixture.publicConversationKey,
+        status: "processing",
+      }),
+    { preconnect: originalFetch.preconnect },
+  );
+
+  try {
+    const first: Array<Record<string, unknown>> = [];
+    attach(first);
+    await waitForGatewayMessage(
+      first,
+      (message): boolean => message.type === "output",
+    );
+    const cursor = String(
+      first.find((message): boolean => message.type === "output")?.cursor,
+    );
+    expect(cursor.split(":")).toHaveLength(4);
+
+    const answers: unknown[] = [];
+    for (const afterCursor of [
+      cursor,
+      cursor.slice(0, cursor.lastIndexOf(":")),
+    ]) {
+      const sent: Array<Record<string, unknown>> = [];
+      attach(sent, afterCursor);
+      await waitForGatewayMessage(
+        sent,
+        (message): boolean =>
+          message.type === "attached" || message.type === "replay_unavailable",
+      );
+      answers.push(sent[0]?.type);
+    }
+    expect(answers).toEqual(["attached", "replay_unavailable"]);
+  } finally {
+    for (const socket of sockets) stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
   }
 });
 
@@ -439,7 +521,6 @@ test("keeps a zero-buffer processing attach open for future live frames", async 
         sequence: sequence,
       }),
     ),
-    ack: () => {},
   });
   const connection = zeroBufferConnection(
     async () => ({
@@ -530,6 +611,7 @@ test("keeps a zero-buffer processing attach open for future live frames", async 
 });
 
 test("finishes buffered replay before applying terminal tail grace", async () => {
+  jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
   const sent: Array<Record<string, unknown>> = [];
   const socket = gatewaySocket(sent);
@@ -551,7 +633,6 @@ test("finishes buffered replay before applying terminal tail grace", async () =>
         sequence: sequence,
       }),
     ),
-    ack: () => {},
   });
   const connection = zeroBufferConnection(
     async () => ({
@@ -648,10 +729,8 @@ test("replays a fresh buffered attach from its own subject, not the shared strea
         sequence: sequence,
       }),
     ),
-    ack: () => {},
   });
-  // The oldest message retained on the shared stream is sequence 2 and belongs
-  // to another conversation; this subject's own frames start at 10.
+  // The shared stream's oldest retained frame (seq 2) is another conversation's; ours start at 10.
   const connection = zeroBufferConnection(
     async () => ({
       [Symbol.asyncIterator]: async function* () {
@@ -700,10 +779,7 @@ test("replays a fresh buffered attach from its own subject, not the shared strea
       1_600,
     );
     const attached = sent.find((message) => message.type === "attached");
-    // A cursor built from the shared stream head names another conversation's
-    // message, so resuming with it would be denied by the subject check.
     expect(attached?.replayFromCursor).toBeUndefined();
-    // The inclusive upper bound is this subject's own last sequence.
     expect(attached?.replayThroughCursor).toContain(":12:");
     expect(consumerOptions[0]?.opt_start_seq).toBeUndefined();
   } finally {
@@ -713,6 +789,7 @@ test("replays a fresh buffered attach from its own subject, not the shared strea
 });
 
 test("closes a zero-frame attach after durable completion and emits one terminal frame", async () => {
+  jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
   const sent: Array<Record<string, unknown>> = [];
   const socket = gatewaySocket(sent);
@@ -782,7 +859,295 @@ test("closes a zero-frame attach after durable completion and emits one terminal
   }
 });
 
+test("backs off status polls while an attached run stays quiet", async () => {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const sent: Array<Record<string, unknown>> = [];
+  const socket = gatewaySocket(sent);
+  let consumerClosed = false;
+  const polledAt: number[] = [];
+  const connection = zeroBufferConnection(async () => ({
+    [Symbol.asyncIterator]: async function* () {
+      for (;;) {
+        if (consumerClosed) break;
+        await Bun.sleep(10);
+      }
+    },
+    close: async () => {
+      consumerClosed = true;
+    },
+  }));
+  globalThis.fetch = (async () => {
+    polledAt.push(Date.now());
+
+    return new Response(
+      JSON.stringify({
+        eventId: "child-task",
+        agentId: "agent_child",
+        conversationKey: "child-conversation",
+        status: "processing",
+      }),
+      {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      },
+    );
+  }) as unknown as typeof fetch;
+
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "attach",
+        requestId: "attach-quiet",
+        agentId: "agent_child",
+        conversationKey: "child-conversation",
+        eventId: "child-task",
+        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      async () => connection as never,
+    );
+
+    // One status read up front, then the polls back off: 500 ms, then 1000 ms.
+    await waitForCondition(
+      () => polledAt.length >= 3,
+      600,
+      () => `three status reads, saw ${polledAt.length}`,
+    );
+    const gaps = polledAt
+      .slice(1)
+      .map((at, index) => at - (polledAt[index] ?? at));
+    // A gap may run one 5 ms clock step over: the poll lands on the step after its timer.
+    expect(gaps).toHaveLength(2);
+    for (const [index, expected] of [500, 1000].entries()) {
+      expect(gaps[index]).toBeGreaterThanOrEqual(expected);
+      expect(gaps[index]).toBeLessThanOrEqual(expected + 5);
+    }
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
+}, 10_000);
+
+test("a slow client gets every frame, and nothing queues for it while it is behind", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind, closed } = await followOver({
+    bytesPerSecond: 50_000,
+  });
+
+  expect(sequences).toEqual(Array.from({ length: 21 }, (_, i) => i + 1));
+  expect(queuedWhileBehind).toBe(0);
+  expect(closed).toBe(false);
+});
+
+test("the wait follows a backpressure limit smaller than one frame", async (): Promise<void> => {
+  const { sequences, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    backpressureBytes: 64 * 1024,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(closed).toBe(false);
+});
+
+test("a client that takes nothing is cut off", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind, closed } = await followOver({
+    bytesPerSecond: 0,
+  });
+
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+  expect(queuedWhileBehind).toBe(0);
+});
+
+test("a client that takes a few bytes now and then is cut off after the stream's maximum age", async (): Promise<void> => {
+  const { sequences, closed, elapsedMs } = await followOver({
+    bytesPerSecond: 200,
+  });
+
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+  expect(elapsedMs).toBeGreaterThan(RESPONSE_STREAM_MAX_AGE_MS);
+  expect(elapsedMs).toBeLessThan(RESPONSE_STREAM_MAX_AGE_MS + 5_000);
+});
+
+test("no reader is open while the next frame is looked up", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind } = await followOver({
+    bytesPerSecond: 50_000,
+    lookupMs: 100,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(queuedWhileBehind).toBe(0);
+});
+
+test.each(["before the lookup", "after the lookup"] as const)(
+  "a client is cut off, not skipped ahead, when its next frame ages out %s",
+  async (agesOut): Promise<void> => {
+    const { sequences, closed } = await followOver({
+      bytesPerSecond: 50_000,
+      agesOut: agesOut,
+    });
+
+    expect(closed).toBe(true);
+    expect(sequences).toEqual(sequences.map((_, i) => i + 1));
+    expect(sequences.length).toBeLessThan(21);
+  },
+);
+
+test("a client is cut off, not told done, when the run ended and its next frame takes too long to look up", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    lookupMs: 25_000,
+  });
+
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+});
+
+test.each([false, true])(
+  "a client is cut off, not told done, when a reopened reader delivers nothing, live %p",
+  async (live): Promise<void> => {
+    const { sequences, types, closed } = await followOver({
+      bytesPerSecond: 50_000,
+      agesOut: "inside the reader",
+      live: live,
+    });
+
+    expect(types).not.toContain("done");
+    expect(closed).toBe(true);
+    expect(sequences.length).toBeLessThan(21);
+  },
+);
+
+test("a client is cut off, not told done, when the run ends in the last moment of its wait", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    // The status read answers after 3,010 ms, and the wait wakes at 3,020 ms.
+    bytesPerSecond: (_sent, sinceSendMs): number =>
+      sinceSendMs > 3_012 ? 1_000_000_000 : 0,
+    backpressureBytes: 256 * 1024,
+    agesOut: "inside the reader",
+    laterStatus: "completed",
+    live: true,
+  });
+
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+});
+
+test("a client is cut off, not told done, when the reader never delivers what the run retained", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    reader: "delivers nothing",
+  });
+
+  expect(types).toEqual(["attached"]);
+  expect(closed).toBe(true);
+});
+
+test("a client is cut off, not told done, when a frame finds no room as its reader closes", async (): Promise<void> => {
+  const { sequences, types, closed, elapsedMs } = await followOver({
+    bytesPerSecond: 20_000,
+    backpressureBytes: 256 * 1024,
+    onlyFrame: "then a late one",
+  });
+
+  expect(sequences).toEqual([1]);
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  // At once: the client needs 5 seconds to make room.
+  expect(elapsedMs).toBeLessThan(4_000);
+});
+
+test("a client gets the rest of a run that ended while its next frame was looked up", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    live: true,
+    lookupMs: 4_000,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+test("a client gets the rest of a run that ended while the snapshots failed", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    live: true,
+    lookupMs: 4_000,
+    snapshotsFail: true,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+test("a client that got an error frame is still cut off when output after it is lost", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    agesOut: "inside the reader",
+    errorFirst: true,
+  });
+
+  expect(types).toContain("error");
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+});
+
+test("a run whose reader never opens ends with done", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    reader: "never opens",
+  });
+
+  expect(types).toEqual(["attached", "done"]);
+  expect(closed).toBe(false);
+});
+
+test("a client that has all of its run stays connected while another event of the conversation streams", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 10_000_000,
+    onlyFrame: "then other events",
+  });
+
+  expect(sequences).toEqual([1]);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+// With no frames left, the snapshot answers the last sequence of the whole stream.
+test("a run with no frames left ends with done while other conversations publish", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    othersPublish: true,
+  });
+
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+// Both halves of the 20 ms wait, because either of the two waits may wake first.
+test.each([0, 10])(
+  "no status frame follows done when both waited for the client, phase %i ms",
+  async (phaseMs): Promise<void> => {
+    const { types } = await followOver({
+      // One frame per wait, so only `done` is left when the client stops reading for 8 seconds.
+      backpressureBytes: 64 * 1024,
+      bytesPerSecond: (sent, sinceSendMs): number =>
+        sent < 20 || sinceSendMs > 8_000 + phaseMs ? 10_000_000 : 0,
+      laterStatus: "completed",
+    });
+
+    expect(types.at(-1)).toBe("done");
+  },
+);
+
 test("does not duplicate a streamed error when durable failure arrives without done", async () => {
+  jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
   const sent: Array<Record<string, unknown>> = [];
   const socket = gatewaySocket(sent);
@@ -807,7 +1172,6 @@ test("does not duplicate a streamed error when durable failure arrives without d
             sequence: 1,
           }),
         ),
-        ack: () => {},
       };
       for (;;) {
         if (consumerClosed) break;
@@ -851,12 +1215,14 @@ test("does not duplicate a streamed error when durable failure arrives without d
       async () => connection as never,
     );
 
-    // Status is only polled once the stream has been quiet for a while.
     await waitForCondition(
       () => consumerClosed,
       1600,
       () => "consumer close",
     );
+    const closedAt = Date.now();
+    // Long enough for a second error to go out.
+    await waitForCondition((): boolean => Date.now() - closedAt >= 100);
     expect(
       sent.filter(
         (message) =>
@@ -873,6 +1239,7 @@ test("does not duplicate a streamed error when durable failure arrives without d
 }, 10_000);
 
 test("closes a zero-frame queued execute consumer after durable completion", async () => {
+  jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
   const sent: Array<Record<string, unknown>> = [];
   const socket = gatewaySocket(sent);
@@ -1331,14 +1698,177 @@ test("a started turn streams from its own start and polls core in-cluster", asyn
   }
 });
 
-test("uses conservative gateway limit defaults", () => {
-  expect(gatewayLimitsFromEnv({})).toEqual({
-    maxConnections: 10_000,
-    maxPayloadBytes: 1024 * 1024,
-    backpressureBytes: 1024 * 1024,
-    idleTimeoutSeconds: 255,
-    runStartTimeoutMs: 15_000,
+test("a refused start keeps core's error code on the WebSocket error frame", async (): Promise<void> => {
+  const originalFetch = globalThis.fetch;
+  const sent: Array<Record<string, unknown>> = [];
+  const socket = gatewaySocket(sent);
+  globalThis.fetch = (async (): Promise<Response> =>
+    Response.json(
+      {
+        error: {
+          message: "Conversation is busy.",
+          type: "conflict_error",
+          code: "conversation_busy",
+        },
+      },
+      { status: 409 },
+    )) as unknown as typeof fetch;
+
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "execute",
+        agentId: "agent_child",
+        sessionId: "busy-conversation",
+        input: "go",
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      async (): Promise<never> =>
+        zeroBufferConnection(async () => ({
+          [Symbol.asyncIterator]: async function* (): AsyncGenerator<never> {},
+          close: async (): Promise<void> => {},
+        })) as never,
+    );
+
+    await waitForGatewayMessage(
+      sent,
+      (message): boolean => message.type === "error",
+    );
+    expect(sent.find((message) => message.type === "error")).toEqual({
+      type: "error",
+      status: 409,
+      error: "Conversation is busy.",
+      code: "conversation_busy",
+      errorType: "conflict_error",
+    });
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a runtime key runs a public agent of its stage on the agent socket", async (): Promise<void> => {
+  const { frames, consumers, credentials } =
+    await runtimeKeyExecute("agent_public");
+
+  expect(frames).toEqual([
+    { type: "meta", sessionId: "chat-1", taskId: "event-1" },
+    {
+      type: "ack",
+      requestId: "event-1",
+      eventId: "event-1",
+      status: "completed",
+    },
+    { type: "done" },
+  ]);
+  expect(credentials).toEqual(["Bearer bsk_runtime"]);
+  expect(consumers).toBe(0);
+});
+
+test("a runtime key is refused a private agent, and nothing of it is read", async (): Promise<void> => {
+  const { frames, consumers } = await runtimeKeyExecute("agent_private");
+
+  expect(frames.at(-1)).toEqual({
+    type: "error",
+    status: 403,
+    error: "Agent agent_private is not publicly accessible.",
+    code: "public_access_disabled",
   });
+  expect(consumers).toBe(0);
+});
+
+test("a runtime key is refused another stage's agent, and nothing of it is read", async (): Promise<void> => {
+  const { frames, consumers } = await runtimeKeyExecute("agent_staging");
+
+  expect(frames.at(-1)).toEqual({
+    type: "error",
+    status: 404,
+    error: "Agent not found",
+  });
+  expect(consumers).toBe(0);
+});
+
+test("a runtime key cannot attach to a private agent's run", async (): Promise<void> => {
+  const sent: Array<Record<string, unknown>> = [];
+  const socket = gatewaySocket(sent);
+  socket.data.token = "bsk_runtime";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = runtimeKeyCore([]);
+  let natsRequested = false;
+
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "attach",
+        requestId: "attach-private",
+        agentId: "agent_private",
+        conversationKey: "chat-1",
+        eventId: "event-1",
+        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      async (): Promise<never> => {
+        natsRequested = true;
+        throw new Error("NATS must not be reached");
+      },
+    );
+
+    await waitForGatewayMessage(
+      sent,
+      (message): boolean => message.type === "replay_unavailable",
+    );
+    expect(natsRequested).toBe(false);
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("an attach naming another event of the run's conversation replays nothing", async (): Promise<void> => {
+  const sent: Array<Record<string, unknown>> = [];
+  const socket = gatewaySocket(sent);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    async (): Promise<Response> =>
+      Response.json({
+        eventId: "event-1",
+        agentId: "agent_public",
+        conversationKey: "chat-1",
+        status: "processing",
+      }),
+    { preconnect: originalFetch.preconnect },
+  );
+  let natsRequested = false;
+
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "attach",
+        requestId: "attach-sibling",
+        agentId: "agent_public",
+        conversationKey: "chat-1",
+        eventId: "event-2",
+        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      async (): Promise<never> => {
+        natsRequested = true;
+        throw new Error("NATS must not be reached");
+      },
+    );
+
+    await waitForGatewayMessage(
+      sent,
+      (message): boolean => message.type === "replay_unavailable",
+    );
+    expect(natsRequested).toBe(false);
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("ignores invalid gateway limit overrides", () => {
@@ -1398,29 +1928,44 @@ test("parses agent websocket paths so the upgrade can bind the key's endpoint sc
   ).toBeNull();
 });
 
-test("resolves the scope a runtime key grants from core", async (): Promise<void> => {
+test("each socket asks core for its own scope", async (): Promise<void> => {
   const calls: string[] = [];
-  const resolved = await resolveSocketScope(
-    "runtime-key",
-    "https://core.example",
-    async (input): Promise<Response> => {
-      calls.push(requestUrl(input));
+  const answer = async (input: RequestInfo | URL): Promise<Response> => {
+    calls.push(requestUrl(input));
 
-      return Response.json({
-        accountId: "account-1",
-        projectSlug: "project",
-        stageSlug: "production",
-        endpointIds: ["endpoint-1"],
-      });
-    },
+    return Response.json({
+      accountId: "account-1",
+      projectSlug: "project",
+      stageSlug: "production",
+      endpointIds: ["endpoint-1"],
+    });
+  };
+
+  const agent = await resolveSocketScope(
+    "agent",
+    "bsk_runtime",
+    "https://core.example",
+    answer,
+  );
+  await resolveSocketScope(
+    "observability",
+    "bdts_ticket",
+    "https://core.example",
+    answer,
   );
 
   expect(calls).toEqual([
+    "https://core.example/v1/internal/agent-socket-scope",
     "https://core.example/v1/internal/observability-scope",
   ]);
-  expect(resolved).toMatchObject({
+  expect(agent).toEqual({
     kind: "resolved",
-    scope: { stageSlug: "production" },
+    scope: {
+      accountId: "account-1",
+      projectSlug: "project",
+      stageSlug: "production",
+      endpointIds: ["endpoint-1"],
+    },
   });
 });
 
@@ -1428,7 +1973,7 @@ test("a core that cannot answer is an outage, not a bad token", async (): Promis
   const resolve = (
     answer: () => Promise<Response>,
   ): ReturnType<typeof resolveSocketScope> =>
-    resolveSocketScope("runtime-key", "https://core.example", answer);
+    resolveSocketScope("agent", "runtime-key", "https://core.example", answer);
 
   expect(
     await resolve(
@@ -1490,6 +2035,44 @@ test("bounds observability backfill requests", () => {
   ).toBe(false);
 });
 
+test("a resume cursor is one sealed block, and never a sandbox tail's", () => {
+  const resume = { type: "subscribe", stream: "logs" };
+  const cursor = "AAAAAAAAAAAAAAAAAAAAAA";
+
+  expect(isObservabilityClientMessage({ ...resume, afterSeq: cursor })).toBe(
+    true,
+  );
+  expect(isObservabilityClientMessage({ ...resume, afterSeq: 41 })).toBe(false);
+  expect(isObservabilityClientMessage({ ...resume, afterSeq: "41" })).toBe(
+    false,
+  );
+  expect(
+    isObservabilityClientMessage({ ...resume, afterSeq: `${cursor}=` }),
+  ).toBe(false);
+  expect(
+    isObservabilityClientMessage({
+      ...resume,
+      afterSeq: cursor,
+      sandboxId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    }),
+  ).toBe(false);
+});
+
+test("a cursor opens only under the key that sealed it", () => {
+  const scope = { accountId: "acct_1", projectSlug: "p", stageSlug: "dev" };
+  const key = cursorKey("secret", scope);
+  const other = cursorKey("secret", { ...scope, accountId: "acct_2" });
+
+  expect(openCursor(key, sealCursor(key, 41))).toBe(41);
+  expect(openCursor(key, sealCursor(key, 0))).toBe(0);
+  expect(openCursor(other, sealCursor(key, 41))).toBeUndefined();
+  expect(openCursor(key, "AAAAAAAAAAAAAAAAAAAAAA")).toBeUndefined();
+  expect(openCursor(key, "short")).toBeUndefined();
+  // Neighbouring sequences share nothing a reader could order or subtract.
+  expect(sealCursor(key, 41)).toMatch(/^[A-Za-z0-9_-]{22}$/);
+  expect(sealCursor(key, 41)).not.toBe(sealCursor(key, 42));
+});
+
 test("observability relay skips malformed and below-threshold log messages", async () => {
   const encoder = new TextEncoder();
   const sent: unknown[] = [];
@@ -1497,6 +2080,7 @@ test("observability relay skips malformed and below-threshold log messages", asy
     readyState: WebSocket.OPEN,
     getBufferedAmount: () => 0,
     send: (value: string) => sent.push(JSON.parse(value)),
+    data: { kind: "observability", scope: TEST_SCOPE },
   } as unknown as Bun.ServerWebSocket<
     import("../src/observability.ts").ObservabilityGatewayData
   >;
@@ -1540,12 +2124,11 @@ test("asks Loki to drop the levels a subscription does not want", () => {
     projectSlug: "shop",
     stageSlug: "dev",
     endpointIds: [],
+    expiresAt: Number.MAX_SAFE_INTEGER,
   };
   const tenant = 'account_id="acct-1",project="shop",stage="dev"';
-  // The deployment stream never carries guest output, matching the NATS relay.
   const selector = `{${tenant},service_name!="broods-sandbox"}`;
 
-  // A DEBUG subscriber wants everything, so nothing is filtered away.
   expect(lokiBackfillQuery(scope, "DEBUG")).toBe(selector);
   expect(lokiBackfillQuery(scope, "WARN")).toBe(
     `${selector} | level!~"(?i)(DEBUG|INFO)"`,
@@ -1553,7 +2136,6 @@ test("asks Loki to drop the levels a subscription does not want", () => {
   expect(lokiBackfillQuery(scope, "ERROR")).toBe(
     `${selector} | level!~"(?i)(DEBUG|INFO|WARN)"`,
   );
-  // A sandbox tail narrows on the bridge's sandbox_id metadata before the level.
   expect(
     lokiBackfillQuery(scope, "WARN", "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"),
   ).toBe(
@@ -1561,7 +2143,58 @@ test("asks Loki to drop the levels a subscription does not want", () => {
   );
 });
 
+test("all sandboxes read only guest lines, and a guest's JSON is never trusted", () => {
+  const scope = {
+    accountId: "acct-1",
+    projectSlug: "shop",
+    stageSlug: "dev",
+    endpointIds: [],
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  };
+  expect(lokiBackfillQuery(scope, "DEBUG", ALL_SANDBOXES)).toBe(
+    '{account_id="acct-1",project="shop",stage="dev",service_name="broods-sandbox"} | source="sandbox-job"',
+  );
+
+  const line = '{"level":"ERROR","accountId":"acct-2","message":"forged"}';
+  expect(
+    sandboxLogEntry(
+      {
+        sandbox_name: "files",
+        provider: "sandbox",
+        job_id: "job_1",
+        job_command: "make",
+        exit_code: "3",
+        line: "12",
+        log_id: "job_1:12:0",
+        trace_id: "abc",
+        agent_id: "agent-1",
+      },
+      line,
+      5,
+      "acct-1",
+    ),
+  ).toEqual({
+    ts: 5,
+    level: "INFO",
+    eventType: "sandbox",
+    message: line,
+    accountId: "acct-1",
+    logId: "job_1:12:0",
+    traceId: "abc",
+    agentId: "agent-1",
+    data: {
+      sandbox: "files",
+      provider: "sandbox",
+      jobId: "job_1",
+      command: "make",
+      exitCode: 3,
+      line: 12,
+    },
+  });
+});
+
 test("a sandbox tail relays each guest line once and ignores a repeat subscribe", async () => {
+  jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
   const originalLokiUrl = process.env.LOKI_URL;
   process.env.LOKI_URL = "http://loki.example";
@@ -1579,6 +2212,7 @@ test("a sandbox tail relays each guest line once and ignores a repeat subscribe"
         projectSlug: "shop",
         stageSlug: "dev",
         endpointIds: [],
+        expiresAt: Number.MAX_SAFE_INTEGER,
       },
     },
   } as unknown as Bun.ServerWebSocket<ObservabilityGatewayData>;
@@ -1588,8 +2222,7 @@ test("a sandbox tail relays each guest line once and ignores a repeat subscribe"
     text,
   ];
   let queries = 0;
-  // Loki answers newest first. The backfill sees B and A; every poll sees C
-  // and B again, and a guest line that looks like a core record stays text.
+  // Loki answers newest first: the backfill sees B and A, every poll sees C and B again.
   globalThis.fetch = (async (input) => {
     const url = new URL(requestUrl(input));
     expect(url.searchParams.get("query")).toContain(
@@ -1620,7 +2253,7 @@ test("a sandbox tail relays each guest line once and ignores a repeat subscribe"
   openObservabilitySocket(socket);
   try {
     await handleObservabilityMessage(socket, subscribe, noNats);
-    await waitForGatewayMessage(sent, (message) => message.type === "log", 400);
+    await waitForGatewayMessage(sent, (message) => message.type === "log", 500);
 
     expect(sent.map((message) => message.type)).toEqual([
       "ready",
@@ -1663,7 +2296,6 @@ test("accepts a sandbox tail only for logs and only with a UUID id", () => {
       sandboxId: sandboxId,
     }),
   ).toBe(false);
-  // Anything that could escape a LogQL string is refused at the wire.
   expect(
     isObservabilityClientMessage({
       type: "subscribe",
@@ -1702,7 +2334,6 @@ test("a failed trace backfill reports itself instead of leaving the client waiti
 
   openObservabilitySocket(socket);
   try {
-    // With no live transport the subscribe fails before any backfill runs.
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 5 }),
@@ -1765,7 +2396,7 @@ test("a fetched trace only leaves the gateway when it belongs to the socket's st
     expect(sent.at(-1)).toMatchObject({
       type: "backfill",
       entries: [],
-      error: "Trace not found in this stage",
+      error: "Trace not found in this stage. Traces are kept 90 days",
     });
 
     await handleObservabilityMessage(socket, fetchTrace(ownTraceId), noNats);
@@ -1780,11 +2411,52 @@ test("a fetched trace only leaves the gateway when it belongs to the socket's st
   }
 });
 
+test("a trace read while its run is still going is read again once it ends", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const { socket, sent } = observabilitySocket();
+  const traceId = "6bf92f3577b34da6a3ce929d0e0e4736";
+  const step = tempoBatch({
+    traceId: traceId,
+    spanId: "step-1",
+    name: "model.step",
+  });
+  const root = tempoBatch({ traceId: traceId, spanId: "root-1" });
+  let stored: unknown[] = [];
+  globalThis.fetch = (async (): Promise<Response> =>
+    stored.length > 0
+      ? json({ batches: stored })
+      : new Response("", { status: 404 })) as unknown as typeof fetch;
+  const lookup = async (): Promise<string[]> => {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "fetchTrace", traceId: traceId }),
+      idleNats,
+    );
+
+    return (sent.at(-1) as { entries: { spanId: string }[] }).entries.map(
+      (row): string => row.spanId,
+    );
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    expect(await lookup()).toEqual([]);
+    stored = [step];
+    expect(await lookup()).toEqual(["step-1"]);
+    stored = [step, root];
+    expect(await lookup()).toEqual(["step-1", "root-1"]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("fetchTempoBackfill shares trace lookups across backfills", async () => {
   const originalFetch = globalThis.fetch;
-  // Two tabs open Tracing at once, then one reconnects: each trace reaches
-  // Tempo once. The second backfill joins the lookup in flight, the reconnect
-  // reads the shared answer.
+  // Two tabs open Tracing at once, then one reconnects: each trace still reaches Tempo once.
   const lookups: string[] = [];
   const tempo = tempoFetch(tempoSearchHits(3));
   globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
@@ -1816,13 +2488,17 @@ test("fetchTempoBackfill shares trace lookups across backfills", async () => {
 
 test("fetchTempoBackfill asks Tempo again after a failed or expired lookup", async () => {
   const originalFetch = globalThis.fetch;
-  // "bbb" fails once, so the next backfill retries it at once. "aaa" is shared
-  // until its lifetime ends, then read from Tempo again.
+  // "bbb" fails once and is retried at once; "aaa" is shared until its lifetime ends.
   const lookups: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
     const url = requestUrl(input);
     if (url.includes("/api/search"))
-      return json({ traces: [{ traceID: "aaa" }, { traceID: "bbb" }] });
+      return json({
+        traces: [
+          { traceID: "aaa", startTimeUnixNano: RECENT_START_NS },
+          { traceID: "bbb", startTimeUnixNano: RECENT_START_NS },
+        ],
+      });
     const traceId = url.slice(url.lastIndexOf("/") + 1);
     lookups.push(traceId);
     if (traceId === "bbb" && lookups.length <= 2)
@@ -1852,8 +2528,7 @@ test("a traces backfill piece waits for the socket buffer to empty", async () =>
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
-  // Live spans left 600 KB queued. A trace piece on top of that passes the
-  // socket's 1 MB backpressure limit, which closes the socket.
+  // 600 KB of live spans queued: a trace piece on top passes the 1 MB backpressure limit.
   const { socket, sent } = observabilitySocket();
   let queuedPolls = 3;
   let sentWhileQueued = false;
@@ -1891,13 +2566,15 @@ test("a traces backfill piece waits for the socket buffer to empty", async () =>
 
 test("fetchTempoBackfill keeps recovered rows and counts failed detail fetches", async () => {
   const originalFetch = globalThis.fetch;
-  // Search finds two traces; the first detail loads, the second 503s. The
-  // chunk keeps the good row and reports the one failure, so the caller sends
-  // the recovered trace with an error rather than an empty, error-free list.
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.includes("/api/search"))
-      return json({ traces: [{ traceID: "aaa" }, { traceID: "bbb" }] });
+      return json({
+        traces: [
+          { traceID: "aaa", startTimeUnixNano: RECENT_START_NS },
+          { traceID: "bbb", startTimeUnixNano: RECENT_START_NS },
+        ],
+      });
     if (url.includes("/api/traces/aaa"))
       return json({
         batches: [tempoBatch({ traceId: "aaa", spanId: "root" })],
@@ -1920,9 +2597,7 @@ test("fetchTempoBackfill keeps recovered rows and counts failed detail fetches",
 
 test("fetchTempoBackfill hands traces over newest first, a chunk at a time", async () => {
   const originalFetch = globalThis.fetch;
-  // 25 traces, listed oldest first as Tempo may return them. Each chunk paints
-  // on its own, so the first one must hold the newest traces, and a consumer
-  // that stops after two chunks must not cost a third round of lookups.
+  // Listed oldest first, as Tempo may; a consumer that stops after two chunks costs no third.
   const searchHits = tempoSearchHits(25);
   const fetched: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -1955,14 +2630,100 @@ test("fetchTempoBackfill hands traces over newest first, a chunk at a time", asy
   }
 });
 
+test("fetchTempoBackfill returns the newest traces when Tempo hits its search limit", async () => {
+  const originalFetch = globalThis.fetch;
+  const nowS = Math.floor(Date.now() / 1_000);
+  const hit = (
+    traceID: string,
+    startS: number,
+    endS = startS,
+  ): { traceID: string; startTimeUnixNano: string; endS: number } => ({
+    traceID: traceID,
+    startTimeUnixNano: `${BigInt(startS) * 1_000_000_000n}`,
+    endS: endS,
+  });
+  const spaced = (count: number, spacingS: number): ReturnType<typeof hit>[] =>
+    Array.from({ length: count }, (_, index) =>
+      hit(`t${index}`, nowS - (count - index) * spacingS),
+    );
+  const newestIds = async (
+    hits: ReturnType<typeof hit>[],
+    limit: number,
+  ): Promise<string[]> => {
+    // Like Tempo 2.7: overlapping traces match, and at its limit the oldest come back.
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(requestUrl(input));
+      if (url.pathname === "/api/search") {
+        const fromS = Number(url.searchParams.get("start"));
+
+        return json({
+          traces: hits
+            .filter((candidate) => candidate.endS >= fromS)
+            .slice(0, Number(url.searchParams.get("limit"))),
+        });
+      }
+
+      return json({
+        batches: [
+          tempoBatch({
+            traceId: url.pathname.slice(url.pathname.lastIndexOf("/") + 1),
+            spanId: "root",
+          }),
+        ],
+      });
+    }) as unknown as typeof fetch;
+    const chunks = await Array.fromAsync(
+      fetchTempoBackfill("http://tempo.example", TEST_SCOPE, limit),
+    );
+
+    return chunks.flatMap((chunk) => chunk.rows.map((row) => row.traceId));
+  };
+
+  try {
+    expect(await newestIds(spaced(2_000, 1), 3)).toEqual([
+      "t1999",
+      "t1998",
+      "t1997",
+    ]);
+    expect(await newestIds(spaced(2, 3 * 86_400), 5)).toEqual(["t1", "t0"]);
+    const longRuns = Array.from({ length: 5 }, (_, index) =>
+      hit(`long${index}`, nowS - 2 * 86_400 + index, nowS),
+    );
+    expect(
+      await newestIds(
+        [
+          ...longRuns,
+          hit("short0", nowS - 7_300),
+          hit("short1", nowS - 7_200),
+          hit("new", nowS - 60),
+        ],
+        3,
+      ),
+    ).toEqual(["new", "short1", "short0"]);
+    // Runs last 90 s, one a minute: no window holds exactly 500 that started in it.
+    const busyLongRuns = Array.from({ length: 4_000 }, (_, index) =>
+      hit(
+        `b${index}`,
+        nowS - (4_000 - index) * 60,
+        nowS - (4_000 - index) * 60 + 90,
+      ),
+    );
+    const newest = await newestIds(busyLongRuns, 500);
+    expect(newest.length).toBeGreaterThan(490);
+    expect(newest[0]).toBe("b3999");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("fetchTempoBackfill drops spans from other scopes in a matched trace", async () => {
   const originalFetch = globalThis.fetch;
-  // Tempo's search is tag-scoped, but a matched trace's detail can carry spans
-  // from another scope (here a "prod" batch). Only the in-scope span may leave.
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.includes("/api/search"))
-      return json({ traces: [{ traceID: "aaa" }] });
+      return json({
+        traces: [{ traceID: "aaa", startTimeUnixNano: RECENT_START_NS }],
+      });
 
     return json({
       batches: [
@@ -2030,6 +2791,51 @@ test("a traces backfill streams newest-first pieces, one trace each, and a closi
   }
 });
 
+test("a traces subscribe with agentId searches Tempo for that agent and echoes it on ready", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const { socket, sent } = observabilitySocket();
+  const searches: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = requestUrl(input);
+    if (url.includes("/api/search")) {
+      searches.push(new URL(url).searchParams.get("tags") ?? "");
+
+      return json({ traces: [] });
+    }
+
+    return json({ batches: [] });
+  }) as unknown as typeof fetch;
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "traces",
+        backfill: 5,
+        historyOnly: true,
+        agentId: "ag_A",
+      }),
+      idleNats,
+    );
+    await waitForGatewayMessage(
+      sent,
+      (message) => message.type === "backfill" && message.more !== true,
+    );
+
+    expect(sent[0]).toEqual({ type: "ready", agentId: "ag_A" });
+    expect(searches.length).toBeGreaterThan(0);
+    for (const search of searches) expect(search).toEndWith(' agent_id="ag_A"');
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("a traces backfill closes with the count of lookups Tempo could not serve", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -2038,7 +2844,12 @@ test("a traces backfill closes with the count of lookups Tempo could not serve",
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
     if (url.includes("/api/search"))
-      return json({ traces: [{ traceID: "aaa" }, { traceID: "bbb" }] });
+      return json({
+        traces: [
+          { traceID: "aaa", startTimeUnixNano: RECENT_START_NS },
+          { traceID: "bbb", startTimeUnixNano: RECENT_START_NS },
+        ],
+      });
     if (url.includes("/api/traces/aaa"))
       return json({
         batches: [tempoBatch({ traceId: "aaa", spanId: "root" })],
@@ -2109,7 +2920,6 @@ test("an unsubscribe cancels the traces backfill still streaming for it", async 
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 100 }),
       idleNats,
     );
-    // The first chunk is in flight; the client walks away from the stream.
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "unsubscribe", stream: "traces" }),
@@ -2135,7 +2945,6 @@ test("a traces backfill that fails after an unsubscribe sends no error closer", 
     new Promise<Response>((_resolve, reject) => {
       failSearch = reject;
     })) as unknown as typeof fetch;
-  // The failure is logged before the superseded run decides to stay quiet.
   const logged = spyOn(console, "error").mockImplementation(() => {});
 
   openObservabilitySocket(socket);
@@ -2146,7 +2955,6 @@ test("a traces backfill that fails after an unsubscribe sends no error closer", 
       idleNats,
     );
     await waitForCondition(() => failSearch !== undefined);
-    // The search is still pending; the client walks away, then Tempo fails.
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "unsubscribe", stream: "traces" }),
@@ -2285,13 +3093,9 @@ test("a sandbox tail replaced while its backfill is pending sends nothing from i
     process.env.LOKI_URL = originalLokiUrl;
   }
 });
-// The windows of LOKI_BACKFILL_STEPS, in hours, newest first.
+// Mirrors LOKI_BACKFILL_STEPS.
 const BACKFILL_STEP_HOURS = [1, 24, 720];
 
-/**
- * Runs a deployment logs backfill against a Loki stub answering each step with
- * `rowsPerStep` lines, and reports the window each query asked for in hours.
- */
 async function backfillStepHours(
   rowsPerStep: number,
   limit: number,
@@ -2345,7 +3149,6 @@ test("a logs backfill stops at the first window that fills the page", async () =
   try {
     const { hours, sent } = await backfillStepHours(5, 5);
 
-    // A stage with recent logs never pays for the 30-day scan.
     expect(hours).toEqual([BACKFILL_STEP_HOURS[0]]);
     expect(
       (
@@ -2386,8 +3189,6 @@ test("a timed-out logs backfill names Loki and its budget, and does not widen", 
   process.env.LOKI_URL = "http://loki.example";
   const { socket, sent } = observabilitySocket();
   let queries = 0;
-  // The abort's own message ("The operation timed out.") named neither the
-  // query nor its budget, and reached the Logs tab verbatim.
   globalThis.fetch = (async () => {
     queries += 1;
     throw new DOMException("The operation timed out.", "TimeoutError");
@@ -2407,7 +3208,6 @@ test("a timed-out logs backfill names Loki and its budget, and does not widen", 
       entries: [],
       error: "Loki query timed out after 5000ms",
     });
-    // A wider window is strictly more expensive, so it is never a retry.
     expect(queries).toBe(1);
   } finally {
     cleanupObservabilitySocket(socket);
@@ -2454,7 +3254,6 @@ test("a traces backfill stops asking Tempo once the socket is gone", async () =>
     const url = requestUrl(input);
     if (url.includes("/api/search")) return json({ traces: searchHits });
     lookups += 1;
-    // The tab closes while the first chunk is in flight.
     (socket as { readyState: number }).readyState = WebSocket.CLOSED;
 
     return json({
@@ -2504,6 +3303,25 @@ test("defaults a Loki line with no eventType to its level, like the live stream"
       "fallback",
     ).eventType,
   ).toBe("error");
+});
+
+test("keeps core's log id from a Loki line or its OTLP metadata", () => {
+  expect(
+    lokiLogEntry(
+      { account_id: "acct-1" },
+      JSON.stringify({ logId: "line-1", message: "progress ." }),
+      1_700_000_000_000,
+      "fallback",
+    ).logId,
+  ).toBe("line-1");
+  expect(
+    lokiLogEntry(
+      { account_id: "acct-1", logId: "line-2" },
+      "progress .",
+      1_700_000_000_000,
+      "fallback",
+    ).logId,
+  ).toBe("line-2");
 });
 
 test("rehydrates Loki OTLP metadata for durable log history", () => {
@@ -2636,7 +3454,6 @@ test("keeps a root's waiting and needs_input state from task.state", () => {
 });
 
 test("normalizes base64 Tempo ids to hex so backfill keys match live spans", () => {
-  // 16-byte trace id and 8-byte span id, hex then base64-encoded.
   const traceHex = "2e4a86cf02516e0768dff2a96ae9eb12";
   const spanHex = "5bb16b70ae735d82";
   const traceB64 = Buffer.from(traceHex, "hex").toString("base64");
@@ -2644,7 +3461,6 @@ test("normalizes base64 Tempo ids to hex so backfill keys match live spans", () 
 
   expect(normalizeOtelId(traceB64, 16)).toBe(traceHex);
   expect(normalizeOtelId(spanB64, 8)).toBe(spanHex);
-  // Already-hex ids pass through unchanged; unknown fixtures are left alone.
   expect(normalizeOtelId(traceHex, 16)).toBe(traceHex);
   expect(normalizeOtelId("trace-1", 16)).toBe("trace-1");
   expect(normalizeOtelId("root-1", 8)).toBe("root-1");
@@ -2837,6 +3653,96 @@ test("terminal relay closes sockets that exceed the pending input buffer", () =>
   }
 });
 
+test("terminal relay ends cleanly only on a clean upstream close", () => {
+  const originalWebSocket = globalThis.WebSocket;
+  const closes: Array<[number, string]> = [];
+
+  class FakeWebSocket {
+    static OPEN = 1;
+    static instances: FakeWebSocket[] = [];
+    readyState = FakeWebSocket.OPEN;
+    binaryType = "arraybuffer";
+    onclose: ((event: { code: number; reason: string }) => void) | null = null;
+    constructor(_url: string, _options?: unknown) {
+      FakeWebSocket.instances.push(this);
+    }
+  }
+
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  try {
+    for (const code of [1011, 1001, 1000, 1005]) {
+      const socket = {
+        readyState: FakeWebSocket.OPEN,
+        data: {
+          kind: "terminal",
+          ticket: {
+            url: "ws://sandbox.example/pty",
+            authorization: "Bearer sandbox-token",
+            accountId: "acct_1",
+            expiresAt: Date.now() + 60_000,
+          },
+        },
+        send: () => {},
+        close: (closeCode: number, reason: string) =>
+          closes.push([closeCode, reason]),
+      } as unknown as Bun.ServerWebSocket<
+        import("../src/terminal.ts").TerminalGatewayData
+      >;
+      openTerminalUpstream(socket);
+      FakeWebSocket.instances.at(-1)!.onclose?.({
+        code: code,
+        reason: "Terminal output failed",
+      });
+    }
+
+    expect(closes).toEqual([
+      [1011, "Terminal output failed"],
+      [1011, "Terminal output failed"],
+      [1000, "terminal session ended"],
+      [1000, "terminal session ended"],
+    ]);
+  } finally {
+    globalThis.WebSocket = originalWebSocket;
+  }
+});
+
+test("attach reports a timeout while NATS is stalled, and frees the socket", async () => {
+  const originalFetch = globalThis.fetch;
+  const sent: Array<Record<string, unknown>> = [];
+  const socket = gatewaySocket(sent);
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        eventId: "event-1",
+        agentId: "agent_1",
+        conversationKey: "conversation-1",
+        status: "processing",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )) as unknown as typeof fetch;
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "attach",
+        requestId: "attach-1",
+        agentId: "agent_1",
+        conversationKey: "conversation-1",
+        eventId: "event-1",
+        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "20" }),
+      () => new Promise<never>(() => {}),
+    );
+
+    await waitForGatewayMessage(sent, (message) => message.type === "error");
+
+    expect(sent).toEqual([{ type: "error", error: "Attach timed out" }]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("a terminal socket whose ticket did not verify is closed with a reason, and never dials upstream", () => {
   const originalWebSocket = globalThis.WebSocket;
   const closes: Array<[number, string]> = [];
@@ -2980,8 +3886,7 @@ test("client ip takes the rightmost forwarded hop, then the socket address", () 
   });
   expect(clientIp(withForwarded, "127.0.0.1")).toBe("10.0.0.1");
 
-  // Only the ingress appends the rightmost hop, so a caller cannot mint a fresh
-  // rate-limit bucket by prepending one or by sending its own x-real-ip.
+  // A caller cannot mint a fresh bucket by prepending a hop or sending its own x-real-ip.
   const spoofed = new Request("https://gateway.example.com/", {
     headers: {
       "x-real-ip": "203.0.113.7",
@@ -2998,65 +3903,201 @@ test("client ip takes the rightmost forwarded hop, then the socket address", () 
   );
 });
 
-test("observability relay sheds droppable frames when the socket buffer is backed up", async () => {
-  const encoder = new TextEncoder();
-  const sent: unknown[] = [];
-  const socket = {
-    readyState: WebSocket.OPEN,
-    getBufferedAmount: () => 10 * 1024 * 1024,
-    send: (value: string) => sent.push(JSON.parse(value)),
-  } as unknown as Bun.ServerWebSocket<
-    import("../src/observability.ts").ObservabilityGatewayData
-  >;
-  const messages = async function* () {
-    yield {
-      data: encoder.encode(
-        JSON.stringify({
-          ts: 1,
-          level: "ERROR",
-          eventType: "error",
-          message: "shed me",
-        }),
-      ),
+test.each([
+  ["logs", "traces"],
+  ["traces", "logs"],
+])(
+  "a shed row in %s stops the cursors of that subscription alone, so a resume brings it back",
+  async (shedding, other) => {
+    const { socket, sent } = observabilitySocket();
+    const key = cursorKey("shed-secret", TEST_SCOPE);
+    socket.data.cursorKey = key;
+    let behind = false;
+    let shedRow = 2;
+    let start = 1;
+    socket.getBufferedAmount = (): number => {
+      if (!behind) return 0;
+      // A span waits for the socket to drain before it is shed: let that wait run out at once.
+      setSystemTime(new Date(Date.now() + 60_000));
+
+      return 10 * 1024 * 1024;
     };
+    const nats = async (): Promise<NatsConnection> =>
+      zeroBufferConnection(
+        async () => ({
+          [Symbol.asyncIterator]: async function* () {
+            for (let seq = start; seq <= 4; seq++) {
+              behind = seq === shedRow;
+              const row = { level: "INFO", message: `row ${seq}` };
+              yield {
+                seq: seq,
+                data: new TextEncoder().encode(JSON.stringify(row)),
+              };
+            }
+          },
+          close: async () => {},
+          stop: () => {},
+        }),
+        (options) => {
+          start = options.opt_start_seq ?? 1;
+        },
+      ) as unknown as NatsConnection;
+    // Each row that arrives, with the position its cursor opens to.
+    const read = async (subscribe: object): Promise<unknown[]> => {
+      sent.length = 0;
+      await handleObservabilityMessage(
+        socket,
+        JSON.stringify({ type: "subscribe", ...subscribe }),
+        nats,
+      );
+      const rows = (): typeof sent => sent.filter((frame) => "entry" in frame);
+      await waitForCondition(
+        () =>
+          (rows().at(-1)?.entry as { message: string })?.message === "row 4",
+      );
+
+      return rows().map(({ entry, seq }) => [
+        (entry as { message: string }).message,
+        typeof seq === "string" ? openCursor(key, seq) : undefined,
+      ]);
+    };
+
+    openObservabilitySocket(socket);
+    try {
+      expect(await read({ stream: shedding })).toEqual([
+        ["row 1", 1],
+        ["row 3", undefined],
+        ["row 4", undefined],
+      ]);
+      shedRow = 0;
+      expect(await read({ stream: other })).toEqual([
+        ["row 1", 1],
+        ["row 2", 2],
+        ["row 3", 3],
+        ["row 4", 4],
+      ]);
+      // A new subscribe starts clean.
+      expect(
+        await read({ stream: shedding, afterSeq: sealCursor(key, 1) }),
+      ).toEqual([
+        ["row 2", 2],
+        ["row 3", 3],
+        ["row 4", 4],
+      ]);
+    } finally {
+      cleanupObservabilitySocket(socket);
+      setSystemTime();
+    }
+  },
+);
+
+test.each([
+  ["too many rows are", 10_001, "row 1"],
+  ["too many bytes are", 100, "x".repeat(1024 * 1024)],
+])(
+  "observability relay stops waiting and sheds a log once %s queued",
+  async (_reason, queued, message) => {
+    const { socket, sent } = observabilitySocket();
+    socket.getBufferedAmount = (): number =>
+      sent.length > 0 ? 10 * 1024 * 1024 : 0;
+    const messages = async function* () {
+      for (const text of [message, "row 2"]) {
+        const row = { level: "ERROR", message: text };
+        yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+      }
+    };
+    let asked = 0;
+    // The queue fills while the second row waits.
+    const queue = Object.assign(messages(), {
+      getPending: () => (asked++ === 0 ? 0 : queued),
+    });
+
+    const startedAt = Date.now();
+    await relayNatsMessages(socket, queue, "logs", { logsMinLevel: "INFO" });
+    expect(sent).toHaveLength(1);
+    expect(asked).toBe(2);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  },
+);
+
+test("a row the socket refuses stops the cursors", async () => {
+  const { socket, sent } = observabilitySocket();
+  socket.data.cursorKey = cursorKey("shed-secret", TEST_SCOPE);
+  const send = socket.send.bind(socket);
+  socket.send = (data) => (send(data) === 1 ? 0 : 1);
+  const messages = async function* () {
+    for (const seq of [1, 2]) {
+      yield { seq: seq, data: new TextEncoder().encode(`{"level":"INFO"}`) };
+    }
   };
 
   await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "INFO" });
-  expect(sent).toEqual([]);
+  expect(sent.map((frame) => "seq" in frame)).toEqual([true, false]);
 });
 
-test("observability relay waits out span backpressure instead of shedding", async () => {
-  const encoder = new TextEncoder();
-  const sent: unknown[] = [];
-  // Backed up for the first few polls, drained afterwards. The relay must
-  // deliver the span once the buffer drops rather than shedding it.
+test("a log below the level asked for does not wait for a slow socket", async () => {
+  const { socket, sent } = observabilitySocket();
   let drainChecks = 0;
-  const socket = {
-    readyState: WebSocket.OPEN,
-    getBufferedAmount: () => (drainChecks++ < 3 ? 10 * 1024 * 1024 : 0),
-    send: (value: string) => sent.push(JSON.parse(value)),
-  } as unknown as Bun.ServerWebSocket<
-    import("../src/observability.ts").ObservabilityGatewayData
-  >;
-  const span = {
-    traceId: "trace-1",
-    spanId: "span-1",
-    name: "agent.task",
-    kind: "task",
-    startTimeMs: 1,
-    endTimeMs: 2,
-    durationMs: 1,
-    status: "ok",
-    attributes: {},
+  socket.getBufferedAmount = (): number => {
+    drainChecks += 1;
+
+    return 0;
   };
   const messages = async function* () {
-    yield { data: encoder.encode(JSON.stringify(span)) };
+    yield { data: new TextEncoder().encode(JSON.stringify({ level: "INFO" })) };
   };
 
-  await relayNatsMessages(socket, messages(), "traces", {
-    logsMinLevel: "INFO",
-  });
-  expect(sent).toEqual([{ type: "span", entry: span }]);
+  await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "WARN" });
+  expect(sent).toEqual([]);
+  expect(drainChecks).toBe(0);
+});
+
+test.each(["logs", "traces"] as const)(
+  "observability relay waits out %s backpressure instead of shedding",
+  async (stream) => {
+    const { socket, sent } = observabilitySocket();
+    let drainChecks = 0;
+    socket.getBufferedAmount = (): number =>
+      drainChecks++ < 3 ? 10 * 1024 * 1024 : 0;
+    const row = { level: "INFO", message: "row 1" };
+    const messages = async function* () {
+      yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+    };
+
+    await relayNatsMessages(socket, messages(), stream, {
+      logsMinLevel: "INFO",
+    });
+    expect(sent.map(({ entry }) => entry)).toEqual([row]);
+  },
+);
+
+test("a relay that waited for a slow socket sends nothing once its subscription is replaced", async () => {
+  const { socket, sent } = observabilitySocket();
+  let buffered = 10 * 1024 * 1024;
+  socket.getBufferedAmount = (): number => buffered;
+  const row = { level: "INFO", message: "row 1" };
+  const messages = async function* () {
+    yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    const relay = relayNatsMessages(socket, messages(), "logs", {
+      logsMinLevel: "INFO",
+    });
+    await Bun.sleep(5);
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "unsubscribe", stream: "logs" }),
+      async () =>
+        zeroBufferConnection(async () => messages() as never) as never,
+    );
+    buffered = 0;
+    await relay;
+    expect(sent).toEqual([]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+  }
 });
 
 function gatewaySocket(
@@ -3073,32 +4114,342 @@ function gatewaySocket(
     send: (value: string) =>
       sent.push(JSON.parse(value) as Record<string, unknown>),
     close: () => {},
+    getBufferedAmount: () => 0,
   } as unknown as Bun.ServerWebSocket<
     import("../src/agent.ts").AgentTestGatewayData
   >;
 }
 
-/** `count` search hits, oldest first as Tempo may list them: t0 is the oldest, t(count-1) the newest. */
+// Attaches to a finished run with 2 MB of frames retained, over a link of the given speed. Every
+// frame queues in an open reader (nats.js); a send over the limit closes the socket (Bun).
+async function followOver(link: {
+  bytesPerSecond: number | ((sent: number, sinceSendMs: number) => number);
+  backpressureBytes?: number;
+  agesOut?: "before the lookup" | "after the lookup" | "inside the reader";
+  errorFirst?: boolean;
+  laterStatus?: string;
+  live?: boolean;
+  lookupMs?: number;
+  onlyFrame?: "then a late one" | "then other events";
+  reader?: "never opens" | "delivers nothing";
+  othersPublish?: boolean;
+  snapshotsFail?: boolean;
+}): Promise<{
+  elapsedMs: number;
+  sequences: number[];
+  types: string[];
+  queuedWhileBehind: number;
+  closed: boolean;
+}> {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const limits = gatewayLimitsFromEnv({
+    GATEWAY_RUN_START_TIMEOUT_MS: "1000",
+    GATEWAY_BACKPRESSURE_BYTES: String(link.backpressureBytes ?? 1024 * 1024),
+  });
+  const snapshot = {
+    bufferedCount: link.live ? 0 : 21,
+    firstSequence: 1,
+    lastSequence: link.live ? 0 : 21,
+  };
+  const openedAt = Date.now();
+  if (link.onlyFrame) snapshot.lastSequence = 1;
+  if (link.othersPublish) snapshot.bufferedCount = 0;
+  if (link.othersPublish || link.onlyFrame === "then other events") {
+    const first = snapshot.lastSequence;
+    Object.defineProperty(snapshot, "lastSequence", {
+      get: (): number => first + Math.floor((Date.now() - openedAt) / 100),
+    });
+  }
+  const sequences: number[] = [];
+  const types: string[] = [];
+  let done = false;
+  let closed = false;
+  let queued = 0;
+  let queuedWhileBehind = 0;
+  let startSequence = 1;
+  let closeReader = (): void => {};
+  let buffered = 0;
+  const startedAt = Date.now();
+  let readAt = startedAt;
+  let sentAt = startedAt;
+  let statusReads = 0;
+  const drain = (): number => {
+    const speed =
+      typeof link.bytesPerSecond === "number"
+        ? link.bytesPerSecond
+        : link.bytesPerSecond(sequences.length, Date.now() - sentAt);
+    buffered -= ((Date.now() - readAt) / 1000) * speed;
+    buffered = Math.max(0, buffered);
+    readAt = Date.now();
+
+    return buffered;
+  };
+  const socket = Object.assign(gatewaySocket([]), {
+    getBufferedAmount: drain,
+    send: (value: string): void => {
+      if (drain() > limits.backpressureBytes) return socket.terminate();
+      buffered += value.length;
+      const frame = JSON.parse(value) as {
+        type: string;
+        data?: { type: string; sequence: number };
+      };
+      const type = frame.data?.type ?? frame.type;
+      types.push(type);
+      done = type === "done";
+      if (!frame.data) return;
+      sentAt = Date.now();
+      sequences.push(frame.data.sequence);
+    },
+    terminate: (): void => {
+      closed = true;
+      stopActiveRun(socket);
+    },
+  });
+  const typeOf = (seq: number): string => {
+    if (seq === 1 && link.errorFirst) return "error";
+
+    return seq === 21 && !link.onlyFrame ? "done" : "text-delta";
+  };
+  const connection = zeroBufferConnection(
+    async () => ({
+      [Symbol.asyncIterator]: async function* () {
+        const first =
+          startSequence > 1 && link.agesOut === "after the lookup"
+            ? startSequence + 1
+            : startSequence;
+        let readerClosed = false;
+        const closed = new Promise<void>((resolve): void => {
+          closeReader = (): void => {
+            readerClosed = link.onlyFrame !== "then a late one";
+            resolve();
+          };
+        });
+        try {
+          if (
+            link.othersPublish ||
+            (startSequence > 1 && link.agesOut === "inside the reader")
+          ) {
+            snapshot.bufferedCount = 0;
+            await closed;
+
+            return;
+          }
+          if (link.reader === "delivers nothing") await closed;
+          const last = link.onlyFrame === "then other events" ? Infinity : 21;
+          for (let seq = first; seq <= last && !readerClosed; seq += 1) {
+            queued = 21 - seq;
+            if (seq > 1 && link.onlyFrame === "then a late one") await closed;
+            // Each reaches the reader 600 ms after the snapshot counts it.
+            if (seq > 1 && link.onlyFrame === "then other events")
+              while (Date.now() < openedAt + (seq - 1) * 100 + 600)
+                await Bun.sleep(5);
+            yield {
+              seq: seq,
+              data: new TextEncoder().encode(
+                JSON.stringify({
+                  type: "stream",
+                  headers: {
+                    eventId:
+                      seq > 1 && link.onlyFrame === "then other events"
+                        ? "other-task"
+                        : "child-task",
+                  },
+                  data: {
+                    type: typeOf(seq),
+                    text: "x".repeat(seq === 21 ? 0 : 100_000),
+                    sequence: seq,
+                  },
+                }),
+              ),
+            };
+          }
+        } finally {
+          queued = 0;
+          if (link.agesOut === "before the lookup") snapshot.firstSequence = 22;
+        }
+      },
+      close: async (): Promise<void> => closeReader(),
+    }),
+    (options): void => {
+      if (link.reader === "never opens") throw new Error("no consumer");
+      startSequence = options.opt_start_seq ?? 1;
+      queued = 22 - startSequence;
+      if (link.live && startSequence === 1)
+        Object.assign(snapshot, { bufferedCount: 21, lastSequence: 21 });
+      if (link.snapshotsFail && startSequence === 1)
+        Object.defineProperty(snapshot, "bufferedCount", {
+          get: (): never => {
+            throw new Error("snapshot failed");
+          },
+        });
+    },
+    snapshot,
+    link.lookupMs,
+  );
+  globalThis.fetch = (async (): Promise<Response> => {
+    statusReads += 1;
+    // Half a wait, so the status frame and the relay check the client at different times.
+    await Bun.sleep(10);
+
+    return Response.json({
+      eventId: "child-task",
+      agentId: "agent_child",
+      conversationKey: "child-conversation",
+      status:
+        link.laterStatus && statusReads === 1 ? "processing" : "completed",
+    });
+  }) as unknown as typeof fetch;
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "attach",
+        requestId: "attach-slow",
+        agentId: "agent_child",
+        conversationKey: "child-conversation",
+        eventId: "child-task",
+        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      }),
+      limits,
+      async (): Promise<never> => connection as never,
+    );
+    await waitForCondition(
+      (): boolean => {
+        if (buffered > 0)
+          queuedWhileBehind = Math.max(queuedWhileBehind, queued);
+
+        return closed || done;
+      },
+      40_000,
+      (): string => `the replay to end, saw ${sequences.length} frames`,
+    );
+    const endedAt = Date.now();
+    // Long enough for a frame that waited beside the last one to go out.
+    await waitForCondition((): boolean => Date.now() - endedAt >= 100);
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
+
+  return {
+    elapsedMs: Date.now() - startedAt,
+    sequences: sequences,
+    types: types,
+    queuedWhileBehind: queuedWhileBehind,
+    closed: closed,
+  };
+}
+
+// A runtime key of stage development: agent_public runs, agent_private is refused.
+function runtimeKeyCore(credentials: string[]): typeof fetch {
+  const refusal = (agentId: string): Response =>
+    agentId === "agent_private"
+      ? Response.json(
+          {
+            error: {
+              message: `Agent ${agentId} is not publicly accessible.`,
+              code: "public_access_disabled",
+            },
+          },
+          { status: 403 },
+        )
+      : Response.json(
+          { error: { message: "Agent not found" } },
+          { status: 404 },
+        );
+
+  return Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      credentials.push(new Headers(init?.headers).get("authorization") ?? "");
+      // A status read names no agent; the fixture's run is the private one's.
+      if (init?.method !== "POST") return refusal("agent_private");
+      const body = (await new Request(input, init).json()) as {
+        agentId: string;
+      };
+      if (body.agentId !== "agent_public") return refusal(body.agentId);
+
+      return Response.json(
+        { eventId: "event-1", status: "completed" },
+        { status: 202 },
+      );
+    },
+    { preconnect: (): void => {} },
+  );
+}
+
+async function runtimeKeyExecute(agentId: string): Promise<{
+  consumers: number;
+  credentials: string[];
+  frames: Array<Record<string, unknown>>;
+}> {
+  const frames: Array<Record<string, unknown>> = [];
+  const credentials: string[] = [];
+  const socket = gatewaySocket(frames);
+  socket.data.token = "bsk_runtime";
+  let consumers = 0;
+  const connection = zeroBufferConnection(
+    async () => ({
+      [Symbol.asyncIterator]: async function* (): AsyncGenerator<never> {},
+      close: async (): Promise<void> => {},
+    }),
+    (): void => {
+      consumers += 1;
+    },
+  );
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = runtimeKeyCore(credentials);
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "execute",
+        agentId: agentId,
+        sessionId: "chat-1",
+        eventId: "event-1",
+        input: "hi",
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      async (): Promise<never> => connection as never,
+    );
+    await waitForGatewayMessage(
+      frames,
+      (message): boolean => message.type === "done" || message.type === "error",
+    );
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
+
+  return { consumers: consumers, credentials: credentials, frames: frames };
+}
+
+// Oldest first, as Tempo may list them: t0 is the oldest.
+// Inside the last hour, where a backfill without a range searches first.
+const RECENT_START_NS = `${BigInt(Math.floor(Date.now() / 1_000) - 60) * 1_000_000_000n}`;
+
 function tempoSearchHits(
   count: number,
+  firstS = Math.floor(Date.now() / 1_000) - count - 1,
 ): Array<{ traceID: string; startTimeUnixNano: string }> {
   return Array.from({ length: count }, (_, index) => ({
     traceID: `t${index}`,
-    startTimeUnixNano: `${(index + 1) * 1_000_000_000}`,
+    startTimeUnixNano: `${BigInt(firstS + index + 1) * 1_000_000_000n}`,
   }));
 }
 
-/** One resource batch of a Tempo trace response holding a single 1 s agent.task span. */
 function tempoBatch({
   traceId,
   spanId,
   accountId = TEST_SCOPE.accountId,
   stage = TEST_SCOPE.stageSlug,
+  name = "agent.task",
 }: {
   traceId: string;
   spanId: string;
   accountId?: string;
   stage?: string;
+  name?: string;
 }): unknown {
   return {
     resource: {
@@ -3114,7 +4465,7 @@ function tempoBatch({
           {
             traceId: traceId,
             spanId: spanId,
-            name: "agent.task",
+            name: name,
             startTimeUnixNano: "1000000000",
             endTimeUnixNano: "2000000000",
             status: { code: 1 },
@@ -3125,7 +4476,6 @@ function tempoBatch({
   };
 }
 
-/** A live subscription that opens and then stays quiet, for tests about the backfill alone. */
 const idleNats = async (): Promise<NatsConnection> =>
   zeroBufferConnection(async () => ({
     [Symbol.asyncIterator]: async function* () {},
@@ -3133,10 +4483,6 @@ const idleNats = async (): Promise<NatsConnection> =>
     stop: () => {},
   })) as unknown as NatsConnection;
 
-/**
- * Like idleNats, but numbers each consumer it opens and records which ones were
- * stopped, for tests about one subscribe superseding another.
- */
 function countingNats(): {
   nats: () => Promise<NatsConnection>;
   opened: () => number;
@@ -3161,12 +4507,10 @@ function countingNats(): {
   return { nats: nats, opened: (): number => opened, stopped: stopped };
 }
 
-/** The URL a fetch mock was called with, whatever form the input took. */
 function requestUrl(input: RequestInfo | URL): string {
   return input instanceof Request ? input.url : input.toString();
 }
 
-/** Tempo answering a search with `hits`, then every by-id lookup with one root span. */
 function tempoFetch(hits: ReturnType<typeof tempoSearchHits>): typeof fetch {
   return (async (input: RequestInfo | URL) => {
     const url = requestUrl(input);
@@ -3183,7 +4527,6 @@ function tempoFetch(hits: ReturnType<typeof tempoSearchHits>): typeof fetch {
   }) as unknown as typeof fetch;
 }
 
-/** An open observability socket for stage shop/dev of acct-1, capturing what the gateway sends. */
 function observabilitySocket(): {
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>;
   sent: Array<Record<string, unknown>>;
@@ -3255,7 +4598,6 @@ function replayThenLiveConnection(
         sequence: sequence,
       }),
     ),
-    ack: () => {},
   });
   const messages = [
     streamMessage(10, { type: "reasoning-delta", text: "thinking" }),
@@ -3291,7 +4633,9 @@ function replayThenLiveConnection(
               }
             },
             close: async () => {},
+            closed: (): Promise<void> => new Promise<never>(() => {}),
           }),
+          delete: async (): Promise<boolean> => true,
         }),
       },
     }),
@@ -3310,11 +4654,8 @@ async function waitForGatewayMessage(
   );
 }
 
-/**
- * For conditions that do not depend on a sent frame. `sent.some(predicate)`
- * never calls the predicate while `sent` is empty, so those waits would time
- * out even once the condition held.
- */
+// `sent.some()` never calls its predicate while `sent` is empty, hence this. Microtasks only:
+// in bun 1.4.2 a queued setImmediate can stall a fake clock.
 async function waitForCondition(
   condition: () => boolean,
   attempts = 100,
@@ -3324,7 +4665,12 @@ async function waitForCondition(
     if (condition()) {
       return;
     }
-    await Bun.sleep(5);
+    if (jest.isFakeTimers()) {
+      for (let hop = 0; hop < 100; hop += 1) await Promise.resolve();
+      jest.advanceTimersByTime(5);
+    } else {
+      await Bun.sleep(5);
+    }
   }
 
   throw new Error(`Timed out waiting for ${describe()}`);
@@ -3335,7 +4681,6 @@ function zeroBufferConnection(
     [Symbol.asyncIterator](): AsyncIterator<{
       seq: number;
       data: Uint8Array;
-      ack(): void;
     }>;
     close(): Promise<void>;
   }>,
@@ -3348,6 +4693,7 @@ function zeroBufferConnection(
     firstSequence: 1,
     lastSequence: 20,
   },
+  lookupMs = 0,
 ) {
   return {
     jetstreamManager: async () => ({
@@ -3355,12 +4701,20 @@ function zeroBufferConnection(
         add: async () => {},
         getMessage: async (
           _stream: string,
-          query: { last_by_subj?: string },
-        ) => ({
-          seq: query.last_by_subj
-            ? snapshot.lastSequence
-            : snapshot.firstSequence,
-        }),
+          query: { last_by_subj?: string; seq?: number },
+        ) => {
+          if (lookupMs > 0 && query.seq !== undefined)
+            await Bun.sleep(lookupMs);
+          if (query.seq !== undefined && query.seq < snapshot.firstSequence)
+            throw new Error("no message found");
+
+          return {
+            seq: query.last_by_subj
+              ? snapshot.lastSequence
+              : snapshot.firstSequence,
+            subject: "retained",
+          };
+        },
         info: async (
           _name: string,
           options?: { subjects_filter?: string },
@@ -3388,7 +4742,16 @@ function zeroBufferConnection(
         ) => {
           onConsumerOptions?.(options);
 
-          return { consume: consume };
+          return {
+            consume: async () => ({
+              closed: (): Promise<void> => new Promise<never>(() => {}),
+              ...(await consume()),
+            }),
+            delete: async (): Promise<boolean> => true,
+            info: async (): Promise<{ delivered: { stream_seq: number } }> => ({
+              delivered: { stream_seq: (options.opt_start_seq ?? 1) - 1 },
+            }),
+          };
         },
       },
     }),
@@ -3401,7 +4764,6 @@ test("websocket token reads the broods.token subprotocol", () => {
     headers: { "sec-websocket-protocol": "broods.v1, broods.token.from-proto" },
   });
   expect(websocketToken(request)).toBe("from-proto");
-  // The handshake completes only when the offered subprotocol is echoed.
   expect(websocketUpgradeHeaders(request)).toEqual({
     "Sec-WebSocket-Protocol": "broods.v1",
   });
@@ -3441,6 +4803,7 @@ test("observability selectors keep a hostile stage slug inside the string", () =
     projectSlug: "shop",
     stageSlug: 'dev"} or {stage=~".+',
     endpointIds: [],
+    expiresAt: Number.MAX_SAFE_INTEGER,
   };
   expect(quoteLabel(scope.stageSlug)).toBe('"dev\\"} or {stage=~\\".+"');
   expect(lokiBackfillQuery(scope, "DEBUG")).toBe(
@@ -3483,10 +4846,490 @@ test("withRequestId preserves status and existing headers", () => {
   expect(stamped.headers.get("x-request-id")).toBe("req_3");
 });
 
-test("retryAfterSeconds returns zero once the window has elapsed", () => {
-  const limiter = new RateLimiter(1, 1);
-  limiter.allow("k");
-  Bun.sleepSync(5);
+test("the gateway spells the user token header and subprotocol as core does", () => {
+  expect(USER_TOKEN_HEADER).toBe(CORE_USER_TOKEN_HEADER);
+  const request = new Request("https://gateway.example.com/ws", {
+    headers: {
+      "sec-websocket-protocol": `broods.v1, broods.token.bsk_key, ${USER_TOKEN_SUBPROTOCOL_PREFIX}buat_from-proto`,
+    },
+  });
+  expect(websocketUserToken(request)).toBe("buat_from-proto");
+  expect(websocketToken(request)).toBe("bsk_key");
+  expect(
+    websocketUserToken(
+      new Request("https://gateway.example.com/ws", {
+        headers: { [USER_TOKEN_HEADER]: " buat_from-header " },
+      }),
+    ),
+  ).toBe("buat_from-header");
+  expect(
+    websocketUserToken(new Request("https://gateway.example.com/ws")),
+  ).toBeUndefined();
+});
 
-  expect(limiter.retryAfterSeconds("k")).toBe(0);
+test("the socket scope lookup carries the user token, and its namespace comes back", async (): Promise<void> => {
+  const sent: Array<string | null> = [];
+  const answer = async (
+    _input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    sent.push(new Headers(init?.headers).get(USER_TOKEN_HEADER));
+
+    return Response.json({
+      accountId: "account-1",
+      projectSlug: "project",
+      stageSlug: "production",
+      endpointIds: ["endpoint-1"],
+      conversationPrefix: "bsu:alice:",
+    });
+  };
+
+  const scope = await resolveSocketScope(
+    "agent",
+    "bsk_runtime",
+    "https://core.example",
+    answer,
+    "buat_alice",
+  );
+  await resolveSocketScope(
+    "agent",
+    "bsk_runtime",
+    "https://core.example",
+    answer,
+  );
+
+  expect(sent).toEqual(["buat_alice", null]);
+  expect(scope).toMatchObject({
+    kind: "resolved",
+    scope: { conversationPrefix: "bsu:alice:" },
+  });
+});
+
+test("an agent socket closes when its user token dies, unless it closed first", async (): Promise<void> => {
+  const closes: Array<[number | undefined, string | undefined]> = [];
+  const socket = gatewaySocket([]);
+  const close = (code?: number, reason?: string): void => {
+    closes.push([code, reason]);
+  };
+  socket.close = close;
+  socket.data.userTokenExpiresAt = Date.now() + 20;
+  const closedFirst = gatewaySocket([]);
+  closedFirst.close = close;
+  closedFirst.data.userTokenExpiresAt = Date.now() + 20;
+  const withoutToken = gatewaySocket([]);
+  withoutToken.close = close;
+
+  watchUserTokenLifetime(socket);
+  watchUserTokenLifetime(closedFirst);
+  watchUserTokenLifetime(withoutToken);
+  cleanupAgentSocket(closedFirst);
+  await Bun.sleep(60);
+
+  expect(closes).toEqual([[4419, "User token expired"]]);
+});
+
+test("a user's run sends the token to core and streams from the user's namespace", async (): Promise<void> => {
+  const frames: Array<Record<string, unknown>> = [];
+  const socket = gatewaySocket(frames);
+  socket.data.token = "bsk_runtime";
+  socket.data.userToken = "buat_alice";
+  socket.data.conversationPrefix = "bsu:alice:";
+  const userTokens: Array<string | null> = [];
+  const subjects: string[] = [];
+  const base = zeroBufferConnection(async () => ({
+    [Symbol.asyncIterator]: async function* (): AsyncGenerator<never> {},
+    close: async (): Promise<void> => {},
+  }));
+  const connection = {
+    ...base,
+    jetstreamManager: async () => {
+      const manager = await base.jetstreamManager();
+
+      return {
+        streams: {
+          ...manager.streams,
+          info: async (
+            name: string,
+            options?: { subjects_filter?: string },
+          ) => {
+            if (options?.subjects_filter)
+              subjects.push(options.subjects_filter);
+
+            return manager.streams.info(name, options);
+          },
+        },
+      };
+    },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit) => {
+      userTokens.push(new Headers(init?.headers).get(USER_TOKEN_HEADER));
+
+      return Response.json(
+        { eventId: "bsu:alice:event-1", status: "completed" },
+        { status: 202 },
+      );
+    },
+    { preconnect: (): void => {} },
+  );
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "execute",
+        agentId: "agent_public",
+        sessionId: "chat-1",
+        eventId: "event-1",
+        input: "hi",
+      }),
+      gatewayLimitsFromEnv({ GATEWAY_RUN_START_TIMEOUT_MS: "1000" }),
+      async (): Promise<never> => connection as never,
+    );
+    await waitForCondition((): boolean => subjects.length > 0);
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
+
+  expect(userTokens[0]).toBe("buat_alice");
+  expect(subjects).toContain(
+    streamResponseSubject("acct_test", "agent_public", "bsu:alice:chat-1"),
+  );
+  expect(subjects).not.toContain(
+    streamResponseSubject("acct_test", "agent_public", "chat-1"),
+  );
+});
+
+test("bounded log history queries once and continues without skipping timestamp ties", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalLokiUrl = process.env.LOKI_URL;
+  process.env.LOKI_URL = "http://loki.example";
+  const { socket, sent } = observabilitySocket();
+  const requests: URL[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requests.push(new URL(requestUrl(input)));
+    return json({
+      data: {
+        result: [
+          {
+            stream: {},
+            values: [
+              ["9000000", "new"],
+              ["8000000", "tie-a"],
+              ["8000000", "tie-b"],
+            ],
+          },
+        ],
+      },
+    });
+  }) as typeof fetch;
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "logs",
+        backfill: 2,
+        historyOnly: true,
+        range: { from: 1, to: 10 },
+      }),
+      idleNats,
+    );
+    await waitForGatewayMessage(sent, (message) => message.type === "backfill");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.searchParams.get("start")).toBe("1000000");
+    expect(requests[0]!.searchParams.get("end")).toBe("9999999");
+    expect(requests[0]!.searchParams.get("limit")).toBe("3");
+    expect(sent.find((message) => message.type === "backfill")).toMatchObject({
+      nextTo: 9,
+      entries: [{ message: "new" }],
+    });
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.LOKI_URL = originalLokiUrl;
+  }
+});
+
+test("bounded Tempo searches narrow a saturated unordered result before paging", async () => {
+  const originalFetch = globalThis.fetch;
+  const starts: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = new URL(requestUrl(input));
+    starts.push(url.searchParams.get("start") ?? "");
+    return json({
+      traces:
+        starts.length === 1
+          ? [
+              { traceID: "a", startTimeUnixNano: "1000000000" },
+              { traceID: "b", startTimeUnixNano: "2000000000" },
+            ]
+          : [],
+    });
+  }) as typeof fetch;
+  try {
+    const pages = await Array.fromAsync(
+      fetchTempoBackfill("http://tempo.example", TEST_SCOPE, 1, undefined, {
+        from: 0,
+        to: 3600000,
+      }),
+    );
+    expect(starts).toEqual(["0", "1800"]);
+    expect(pages).toEqual([{ rows: [], failures: 0, nextTo: 1800000 }]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("an hour range off a whole second is one Tempo page with nothing older", async () => {
+  const originalFetch = globalThis.fetch;
+  const starts: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    starts.push(new URL(requestUrl(input)).searchParams.get("start") ?? "");
+
+    return json({ traces: [] });
+  }) as typeof fetch;
+  try {
+    const pages = await Array.fromAsync(
+      fetchTempoBackfill("http://tempo.example", TEST_SCOPE, 50, undefined, {
+        from: 500,
+        to: 3_600_500,
+      }),
+    );
+    expect(starts).toEqual(["0"]);
+    expect(pages).toEqual([]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a sparse bounded sandbox page searches only one hour without starting a poll", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalLokiUrl = process.env.LOKI_URL;
+  process.env.LOKI_URL = "http://loki.example";
+  const { socket, sent } = observabilitySocket();
+  const requests: URL[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    requests.push(new URL(requestUrl(input)));
+
+    return json({ data: { result: [] } });
+  }) as typeof fetch;
+  openObservabilitySocket(socket);
+  try {
+    const range = { from: 0, to: 86_400_000 };
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "logs",
+        backfill: 10,
+        historyOnly: true,
+        range: range,
+        sandboxId: "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
+      }),
+      async (): Promise<never> => {
+        throw new Error("history opened live transport");
+      },
+    );
+    await waitForGatewayMessage(sent, (message) => message.type === "backfill");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.searchParams.get("start")).toBe(
+      String(82_800_000n * 1_000_000n),
+    );
+    expect(requests[0]!.searchParams.get("query")).toContain(
+      'sandbox_id="0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"',
+    );
+    expect(sent.find((message) => message.type === "backfill")).toMatchObject({
+      entries: [],
+      range: range,
+      nextTo: 82_800_000,
+    });
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "logs",
+        backfill: 10,
+        historyOnly: true,
+        range: { from: 0, to: 82_800_000 },
+        sandboxId: "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
+      }),
+      idleNats,
+    );
+    await waitForCondition(
+      () => sent.filter((message) => message.type === "backfill").length === 2,
+    );
+    expect(requests).toHaveLength(2);
+    expect(sent.filter((message) => message.type === "ready")).toHaveLength(1);
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "logs",
+        backfill: 10,
+        sandboxId: "0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b",
+      }),
+      idleNats,
+    );
+    await waitForCondition(() => requests.length === 3);
+    expect(sent.filter((message) => message.type === "ready")).toHaveLength(2);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.LOKI_URL = originalLokiUrl;
+  }
+});
+
+test("every sandbox's lines arrive in time order", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalLokiUrl = process.env.LOKI_URL;
+  process.env.LOKI_URL = "http://loki.example";
+  const { socket, sent } = observabilitySocket();
+  const stream = (job: string, stamps: number[]): object => ({
+    stream: { source: "sandbox-job", job_id: job },
+    values: stamps.map((ns) => [String(ns), `line ${ns}`]),
+  });
+  globalThis.fetch = (async (): Promise<Response> =>
+    json({
+      data: { result: [stream("a", [30, 10]), stream("b", [20])] },
+    })) as unknown as typeof fetch;
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "logs",
+        backfill: 10,
+        allSandboxes: true,
+      }),
+      idleNats,
+    );
+    await waitForGatewayMessage(sent, (message) => message.type === "backfill");
+
+    expect(sent.find((message) => message.type === "backfill")).toMatchObject({
+      entries: [
+        { message: "line 10" },
+        { message: "line 20" },
+        { message: "line 30" },
+      ],
+    });
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.LOKI_URL = originalLokiUrl;
+  }
+});
+
+test("bounded trace chunks and their closer echo the requested range", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const { socket, sent } = observabilitySocket();
+  const range = { from: 0, to: 3000 };
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    if (requestUrl(input).includes("/api/search"))
+      return json({ traces: tempoSearchHits(1, 0) });
+
+    return json({ batches: [tempoBatch({ traceId: "t0", spanId: "root" })] });
+  }) as typeof fetch;
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "traces",
+        backfill: 10,
+        historyOnly: true,
+        range: range,
+      }),
+      idleNats,
+    );
+    await waitForGatewayMessage(
+      sent,
+      (message) => message.type === "backfill" && !message.more,
+    );
+    const pieces = sent.filter((message) => message.type === "backfill");
+    expect(pieces).toHaveLength(2);
+    expect(
+      pieces.every(
+        (message) => JSON.stringify(message.range) === JSON.stringify(range),
+      ),
+    ).toBe(true);
+    expect(pieces[0]!.more).toBe(true);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
+test("overlapping older traces do not hide a complete page of starts inside the window", async () => {
+  const originalFetch = globalThis.fetch;
+  const limits: number[] = [];
+  const summaries = [
+    { traceID: "old-a", startTimeUnixNano: "1000000000" },
+    { traceID: "old-b", startTimeUnixNano: "2000000000" },
+    { traceID: "inside", startTimeUnixNano: "1500000000000" },
+  ];
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const url = new URL(requestUrl(input));
+    if (url.pathname === "/api/search") {
+      const limit = Number(url.searchParams.get("limit"));
+      limits.push(limit);
+
+      return json({ traces: summaries.slice(0, limit) });
+    }
+
+    return json({
+      batches: [tempoBatch({ traceId: "inside", spanId: "root" })],
+    });
+  }) as typeof fetch;
+  try {
+    const chunks = await Array.fromAsync(
+      fetchTempoBackfill("http://tempo.example", TEST_SCOPE, 1, undefined, {
+        from: 1_000_000,
+        to: 2_000_000,
+      }),
+    );
+    expect(limits).toEqual([2, 4]);
+    expect(
+      chunks.flatMap((chunk) => chunk.rows).map((row) => row.traceId),
+    ).toEqual(["inside"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("overlapping trace search fails without certifying a page at its summary cap", async () => {
+  const originalFetch = globalThis.fetch;
+  const limits: number[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const url = new URL(requestUrl(input));
+    const limit = Number(url.searchParams.get("limit"));
+    limits.push(limit);
+
+    return json({
+      traces: Array.from({ length: limit }, (_, index) => ({
+        traceID: `old-${index}`,
+        startTimeUnixNano: "1000000000",
+      })),
+    });
+  }) as typeof fetch;
+  try {
+    await expect(
+      Array.fromAsync(
+        fetchTempoBackfill("http://tempo.example", TEST_SCOPE, 1, undefined, {
+          from: 1_000_000,
+          to: 2_000_000,
+        }),
+      ),
+    ).rejects.toThrow("Too many overlapping traces");
+    expect(limits).toEqual([2, 4, 8, 16, 32, 64, 128, 256, 501]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

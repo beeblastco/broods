@@ -1,3 +1,5 @@
+import type { AccountModelProviderName } from "../../convex/model/modelProviders.ts";
+import type { RunTools } from "../../convex/model/cronRules.ts";
 import type {
   LanguageModelCallOptions,
   ModelMessage,
@@ -12,31 +14,29 @@ type JsonCallSettings = Partial<
 >;
 
 export type AgentRunModelOverrides = JsonCallSettings &
-  Pick<StreamTextOptions, "providerOptions">;
+  Pick<StreamTextOptions, "providerOptions"> & {
+    provider?: AccountModelProviderName;
+    modelId?: string;
+  };
 
 export type AgentRunOverrides = {
   system?: SystemModelMessage | SystemModelMessage[];
   model?: AgentRunModelOverrides;
+  tools?: RunTools;
 };
 
 export type AgentRunEventInput =
   | {
-      /** Shorthand for a single user text message. */
       input: string;
       events?: never;
       answers?: never;
     }
   | {
-      /** Full-fidelity event list for multimodal content or tool responses. */
       events: [ModelMessage, ...ModelMessage[]];
       input?: never;
       answers?: never;
     };
 
-/**
- * Resolves a run's events from either the explicit `events` list or the `input`
- * string shorthand, matching the core direct API's event contract.
- */
 export function resolveRunEvents(input: AgentRunEventInput): ModelMessage[] {
   if (input.events && input.input !== undefined) {
     throw new Error("Run input accepts either `input` or `events`, not both");

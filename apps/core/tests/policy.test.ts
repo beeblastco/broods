@@ -1,5 +1,14 @@
 import { describe, expect, it } from "bun:test";
-import { policyInputForTool } from "../src/harness/policy.ts";
+import {
+  compatibilityApprovalStatus,
+  policyInputForTool,
+  refusesInvocation,
+} from "../src/harness/policy.ts";
+import { POLICY_CONDITION_ATTRIBUTES } from "@broods/convex/model/policyDocument";
+import type {
+  PolicyDecision,
+  PolicyDecisionInput,
+} from "../src/shared/domain/policy.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
 
 const workspaces: ResolvedWorkspace[] = [
@@ -55,8 +64,7 @@ describe("agent policy input", () => {
       workspaceName: "repo",
     });
 
-    // A `filePaths` prefix rule must see the path the tool resolves, not the
-    // spelling the model chose; grep and glob search from `path`, not the regex.
+    // A `filePaths` prefix rule must see the path the tool resolves, not the model's spelling.
     expect(
       policyInputForTool(
         "write",
@@ -64,7 +72,6 @@ describe("agent policy input", () => {
         workspaces,
       ).filePath,
     ).toBe("secrets/key");
-    // `..` inside a name is a name the tool accepts, so the rule sees it resolved.
     expect(
       policyInputForTool(
         "write",
@@ -79,9 +86,7 @@ describe("agent policy input", () => {
         workspaces,
       ).filePath,
     ).toBe("../etc/passwd");
-    // A search root ends in `/`, so a `secrets/` prefix covers the directory
-    // itself and leaves `secrets-public` alone. The workspace root is "", named
-    // or not, so a deny on any prefix below it can refuse the search.
+    // A search root ends in `/`, so `secrets/` covers the directory but not `secrets-public`.
     for (const [toolName, path, filePath] of [
       ["grep", "secrets", "secrets/"],
       ["grep", "/secrets", "secrets/"],
@@ -99,8 +104,6 @@ describe("agent policy input", () => {
       ).toMatchObject({ filePath: filePath, searchRoot: true });
     }
 
-    // memory_save derives its target path from the title, so the policy input
-    // carries the same workspace.write + filePath surface as write/edit.
     expect(
       policyInputForTool(
         "memory_save",
@@ -117,6 +120,18 @@ describe("agent policy input", () => {
       toolName: "memory_save",
       workspaceId: "ws_123",
       workspaceName: "repo",
+      filePath: "memory/owner-prefers-short-replies.md",
+    });
+    expect(
+      policyInputForTool(
+        "memory_delete",
+        { workspace: "repo", title: "Owner prefers short replies" },
+        workspaces,
+      ),
+    ).toMatchObject({
+      action: "workspace.write",
+      toolName: "memory_delete",
+      workspaceId: "ws_123",
       filePath: "memory/owner-prefers-short-replies.md",
     });
   });
@@ -157,9 +172,7 @@ describe("agent policy input", () => {
     });
   });
 
-  // An extra sandbox mounts no workspace, so a workspace-scoped rule must not be
-  // handed a workspace the run never touches. Its own permissionMode is what lets
-  // a policy tell one extra from another.
+  // An extra sandbox mounts no workspace, so a workspace-scoped rule must not be handed one.
   it("describes a bash call on an extra sandbox by that sandbox, not a workspace", () => {
     const sandboxes = [
       {
@@ -189,8 +202,6 @@ describe("agent policy input", () => {
     expect(onExtra.workspaceName).toBeUndefined();
     expect(onExtra.sandboxPermissionMode).toBe("bypass");
 
-    // A name that is no extra is a workspace run to the policy, the same as the
-    // tool sees it before refusing the call.
     const unknown = policyInputForTool(
       "bash",
       { command: "ls", sandbox: "nope" },
@@ -198,8 +209,6 @@ describe("agent policy input", () => {
       { sandboxes: sandboxes },
     );
     expect(unknown.workspaceId).toBe("ws_123");
-    // With no sandboxes attached the name resolves to nothing, so it stays a
-    // workspace run.
     const withoutSandboxes = policyInputForTool(
       "bash",
       { command: "ls", sandbox: "browser-sandbox" },
@@ -207,8 +216,7 @@ describe("agent policy input", () => {
     );
     expect(withoutSandboxes.workspaceId).toBe("ws_123");
 
-    // With no workspace an unnamed call runs on the default, so a policy must see
-    // the same mode as when the call names it.
+    // An unnamed call runs on the default sandbox, so it must see the same mode as a named one.
     const unnamed = policyInputForTool("bash", { command: "ls" }, [], {
       sandboxes: sandboxes,
     });
@@ -278,5 +286,61 @@ describe("agent policy input", () => {
         },
       },
     });
+  });
+});
+
+it("honors extra approval even for read-only browser actions", (): void => {
+  expect(
+    compatibilityApprovalStatus(
+      "browse",
+      { mode: "read" },
+      { configuredApprovals: new Map([["browse", true]]), workspaces: [] },
+    ),
+  ).toBe("user-approval");
+});
+
+describe("refusesInvocation", () => {
+  const decision = (
+    allowed: boolean,
+    matchedRuleIds: string[] = [],
+  ): PolicyDecision => ({
+    allowed: allowed,
+    mode: "enforce",
+    reason: "",
+    matchedRuleIds: matchedRuleIds,
+    auditedRuleIds: [],
+  });
+
+  it("lets a plain run through an enforcing policy with no invoke rule", () => {
+    expect(refusesInvocation(decision(false), false)).toBe(false);
+    expect(refusesInvocation(undefined, false)).toBe(false);
+  });
+
+  it("refuses a plain run an invoke rule denies or a failed evaluation", () => {
+    expect(refusesInvocation(decision(false, ["no-prod"]), false)).toBe(true);
+    expect(
+      refusesInvocation(
+        { ...decision(false), reason: "Policy evaluation failed" },
+        false,
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses an override any enforced policy refuses, never without policies", () => {
+    expect(refusesInvocation(undefined, true)).toBe(false);
+    expect(refusesInvocation({ ...decision(false), mode: "audit" }, true)).toBe(
+      false,
+    );
+    expect(refusesInvocation(decision(false), true)).toBe(true);
+    expect(refusesInvocation(decision(true, ["allow"]), true)).toBe(false);
+  });
+});
+
+describe("condition attributes", () => {
+  it("suggests only fields the policy input carries", () => {
+    const fields: readonly (keyof PolicyDecisionInput)[] =
+      POLICY_CONDITION_ATTRIBUTES;
+
+    expect(fields.length).toBeGreaterThan(0);
   });
 });

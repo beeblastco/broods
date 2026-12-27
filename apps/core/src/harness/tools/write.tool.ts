@@ -1,9 +1,9 @@
-/**
- * Write tool. Writes a file to the workspace (creating parent dirs), overwriting
- * if it exists. Content is base64-piped to avoid any quoting hazards. Only
- * registered for sandbox-backed workspaces (read-only workspaces cannot write).
- */
-
+import { writeS3Object } from "../../shared/s3.ts";
+import {
+  resolveS3ReadTarget,
+  workspaceReadContext,
+} from "../sandbox/s3-mount.ts";
+import { SHELL_ONLY_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { jsonSchema, tool, type JSONSchema7, type ToolSet } from "ai";
 import {
   resolveWorkspace,
@@ -15,12 +15,13 @@ import {
   type SandboxToolContext,
 } from "./filesystem-utils.ts";
 import { shellQuote } from "../sandbox/utils.ts";
-import { toolError, toolText } from "./utils.ts";
+import { toolError } from "./utils.ts";
 
 interface WriteInput {
   file_path: string;
   content: string;
   workspace?: string;
+  createOnly?: boolean;
 }
 
 export default function writeTool(context: SandboxToolContext): ToolSet {
@@ -34,7 +35,8 @@ Usage notes:
 - Always prefer this over \`bash\` redirection for creating files.`,
       inputSchema: jsonSchema(inputSchema(context)),
       execute: async function (input) {
-        const { file_path, content, workspace } = input as WriteInput;
+        const { file_path, content, workspace, createOnly } =
+          input as WriteInput;
         try {
           const ws = resolveWorkspace(context.workspaces, workspace);
           if (!ws?.sandbox) {
@@ -44,14 +46,26 @@ Usage notes:
           if (rel === ".") {
             return toolError("Error: file_path must reference a file");
           }
+          if (createOnly) {
+            if (ws.config.storage.bucket || ws.config.storage.provider !== "s3")
+              return toolError("Create-only writes require managed S3 storage");
+            const target = await resolveS3ReadTarget(
+              workspaceReadContext(ws.config.storage, ws.namespace),
+            );
+            await writeS3Object(target.bucket, target.prefix + rel, content, {
+              createOnly: true,
+            });
+
+            return "Created " + rel;
+          }
           const q = shellQuote(rel);
           const b64 = toBase64(content ?? "");
-          // `sync ${q}` fsyncs the file so the mount uploads it before the sandbox
-          // can freeze or suspend; without it the write can be lost.
-          // See docs/internals/storage.md.
+          // Without `sync` the mount may not upload before the sandbox freezes: the write is lost.
           const code =
             `mkdir -p "$(dirname -- ${q})" && printf '%s' ${shellQuote(b64)} | base64 -d > ${q} && ` +
-            `sync ${q} && ` +
+            (SHELL_ONLY_SANDBOX_PROVIDERS.has(ws.sandbox.provider)
+              ? ""
+              : `sync ${q} && `) +
             `printf 'Wrote %s (%s bytes)\\n' ${q} "$(wc -c < ${q})"`;
           const result = await runSandbox(ws.sandbox, ws.namespace, code, {
             onSandboxCpu: context.onSandboxCpu,
@@ -64,10 +78,9 @@ Usage notes:
             );
           }
 
-          return toolText(result.stdout.trim());
+          return result.stdout.trim();
         } catch (cause) {
-          // toolError throws, so an in-try call already landed here. Feeding its
-          // message back through would prefix a fatal setup error a second time.
+          // toolError already threw; re-wrapping would prefix a setup error twice.
           throw cause instanceof Error ? cause : new Error(String(cause));
         }
       },
@@ -84,6 +97,11 @@ function inputSchema(context: SandboxToolContext): JSONSchema7 {
       file_path: {
         type: "string",
         description: "Path to write, relative to the workspace root.",
+      },
+      createOnly: {
+        type: "boolean",
+        description:
+          "On managed S3, create atomically and fail if the file exists.",
       },
       content: { type: "string", description: "Full file contents to write." },
       ...(workspaceProp ? { workspace: workspaceProp as JSONSchema7 } : {}),

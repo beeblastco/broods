@@ -1,40 +1,82 @@
 "use client";
 
-/**
- * Shared side-panel config primitives reused across the Workspace and Skill
- * Details tabs so each feature reads as a single labelled toggle that reveals
- * its extra configuration inline, matching the Agent card's design.
- */
 import { Switch } from "@/app/components/ui/switch";
-import type { ReactNode } from "react";
+import { Lock } from "lucide-react";
+import { useId, type ReactNode } from "react";
 
+/** `locked`: set in code, so it reads as a code-set row and never edits. */
 export function ToggleRow({
   label,
   description,
   checked,
   onCheckedChange,
   disabled,
+  locked = false,
 }: {
   label: string;
   description?: string;
   checked: boolean;
   onCheckedChange: (next: boolean) => void;
   disabled?: boolean;
+  locked?: boolean;
 }): React.JSX.Element {
+  const id = useId();
+
   return (
-    <div className="flex items-center justify-between gap-3">
+    <CodeSetRow
+      locked={locked}
+      className="flex items-center justify-between gap-3"
+    >
       <div className="flex flex-col">
-        <span className="text-xs font-medium text-foreground">{label}</span>
+        <span
+          id={`${id}-label`}
+          className="flex items-center gap-1 text-sm font-medium text-foreground"
+        >
+          {label}
+          {locked && <CodeSetLock />}
+        </span>
         {description && (
-          <span className="text-2xs text-muted-foreground">{description}</span>
+          <span
+            id={`${id}-description`}
+            className="text-sm text-muted-foreground"
+          >
+            {description}
+          </span>
         )}
       </div>
       <Switch
+        aria-labelledby={`${id}-label`}
+        aria-describedby={description ? `${id}-description` : undefined}
         checked={checked}
         onCheckedChange={onCheckedChange}
-        disabled={disabled}
-        className="cursor-pointer"
+        disabled={disabled || locked}
+        className={disabled || locked ? "cursor-not-allowed" : "cursor-pointer"}
       />
+    </CodeSetRow>
+  );
+}
+
+export function CodeSetLock(): React.JSX.Element {
+  return (
+    <span title="Set in code" className="inline-flex cursor-help">
+      <Lock aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+      <span className="sr-only">Set in code</span>
+    </span>
+  );
+}
+
+export function CodeSetRow({
+  children,
+  className,
+  locked,
+}: {
+  children: ReactNode;
+  className?: string;
+  locked: boolean;
+}): React.JSX.Element {
+  return (
+    <div data-code-set={locked || undefined} className={className}>
+      {children}
     </div>
   );
 }

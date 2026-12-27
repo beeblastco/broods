@@ -1,25 +1,24 @@
 "use client";
 
-/**
- * Shared by the logs and tracing panels, so a filter added here shows up on
- * both: the token search, the range presets, Refresh, and the
- * volume strip whose drag narrows the range to a custom window.
- */
+import { AgentPicker } from "@/app/components/AgentPicker";
 import { SearchInput } from "@/app/components/SearchInput";
 import { SegmentedControl } from "@/app/components/SegmentedControl";
 import { RefreshButton, Toolbar } from "@/app/components/Toolbar";
 import { VolumeStrip } from "@/app/components/VolumeStrip";
 import type { ObservabilityHistoryStatus } from "@/app/hooks/useObservabilityStream";
 import {
+  type AgentName,
+  agentTokenValue,
+  namedAgent,
   RANGE_PRESETS,
   rangeMs,
   volumeBins,
+  withField,
   type RangePreset,
   type TimeWindow,
 } from "@/app/lib/queryTokens";
 import { useMemo, useState } from "react";
 
-/** The one point per entry the strip needs. */
 export interface VolumePoint {
   ts: number;
   severity: "error" | "warn" | "none";
@@ -29,18 +28,17 @@ interface Props {
   search: string;
   onSearchChange: (value: string) => void;
   searchPlaceholder: string;
-  /** Field names the search box turns into chips. */
   searchFields: readonly string[];
+  /** The stage's agents: a picker writes the search's `agent:` token. */
+  agents: readonly AgentName[];
+  /** Given when the agents load on demand: the picker then shows before they are known. */
+  onAgentsWanted?: () => void;
   range: RangePreset;
   onRangeChange: (range: RangePreset) => void;
-  /** The drag-picked part of the range, or null for the whole range. */
   window: TimeWindow | null;
   onWindowChange: (window: TimeWindow | null) => void;
-  /** Every entry held, before filters; the strip draws their volume. */
   points: VolumePoint[];
-  /** A time the strip marks with a red line, such as the selected trace or log line. */
   marker?: number;
-  /** The strip's right edge; the panels pass the same clock their filters use. */
   now: number;
   onRefresh: () => void;
   refreshDisabled: boolean;
@@ -48,20 +46,15 @@ interface Props {
   isError: boolean;
 }
 
-/**
- * What an empty logs or traces table should say. "Waiting" alone hid a failed
- * or still-running history query behind the same text as a quiet stage.
- */
 export function emptyStreamMessage(
   history: ObservabilityHistoryStatus,
   error: string | null,
   noun: "logs" | "traces",
-  window: string,
 ): string {
-  if (history === "loading") return `Loading ${noun} from the last ${window}…`;
+  if (history === "loading") return `Loading ${noun} from the selected range…`;
   if (history === "failed")
     return `Couldn't load ${noun}: ${error ?? "history query failed"}`;
-  if (history === "loaded") return `No ${noun} in the last ${window}.`;
+  if (history === "loaded") return `No ${noun} in the selected range.`;
 
   return `Waiting for ${noun}…`;
 }
@@ -71,6 +64,8 @@ export function ObservabilityToolbar({
   onSearchChange,
   searchPlaceholder,
   searchFields,
+  agents,
+  onAgentsWanted,
   range,
   onRangeChange,
   window,
@@ -83,11 +78,8 @@ export function ObservabilityToolbar({
   refreshTitle,
   isError,
 }: Props): React.JSX.Element {
-  // The clock the strip ends at. It freezes while a selection is on the strip,
-  // so the selection does not slide off the left edge as time passes.
-  // The clock the strip was frozen at, bound to the window picked on it: a
-  // window the parent sets or clears (a trace link) thaws it on its own.
-  // Compared by value, since the parent rebuilds the window from the URL.
+  // Frozen while the window picked on the strip stands, so it does not slide off as time
+  // passes; compared by value, since the parent rebuilds the window from the URL.
   const [frozen, setFrozen] = useState<{
     window: TimeWindow;
     now: number;
@@ -125,6 +117,23 @@ export function ObservabilityToolbar({
           fields={searchFields}
           placeholder={searchPlaceholder}
         />
+        {(agents.length > 1 || onAgentsWanted) && (
+          <AgentPicker
+            agents={agents}
+            onOpen={onAgentsWanted}
+            agentId={namedAgent(search, agents)?.id ?? null}
+            onPick={(id) => {
+              const picked = agents.find((agent) => agent.id === id);
+              onSearchChange(
+                withField(
+                  search,
+                  "agent",
+                  picked ? agentTokenValue(picked, agents) : null,
+                ),
+              );
+            }}
+          />
+        )}
         <SegmentedControl
           options={RANGE_PRESETS}
           value={range}

@@ -1,0 +1,26 @@
+# One step for every job that installs the workspace: Bun from .bun-version, then bun install
+# with the caller's flags. No package cache: downloading is faster than unpacking one.
+name: Install with bun
+description: Setup Bun and run bun install.
+
+inputs:
+  args:
+    description: Flags for bun install. Every job skips the postinstall (`sst install`).
+    required: false
+    default: --frozen-lockfile --ignore-scripts
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      with:
+        bun-version-file: .bun-version
+
+    - name: Install dependencies
+      shell: bash
+      # Composite steps ignore the job's run defaults, so the directory is explicit.
+      working-directory: ${{ github.workspace }}
+      env:
+        ARGS: ${{ inputs.args }}
+      run: bun install $ARGS

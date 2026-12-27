@@ -1,12 +1,3 @@
-/**
- * The self-hosted core server (epic #85), the single entry point.
- *
- * One Bun.serve process builds a transport-neutral CoreRequest per HTTP request
- * and routes by path to the account or harness handler, streaming their Web
- * Response back (SSE included). By path, never Host: Traefik does not pass the
- * client's Host. There is no Lambda runtime.
- */
-
 import {
   errorResponse,
   type CoreRequest,
@@ -24,27 +15,49 @@ import {
   resolveRequestId,
   withRequestId,
 } from "@broods/convex/model/requestId";
-import { logError, logInfo } from "./shared/log.ts";
-import { flushObservabilityNats } from "./shared/nats.ts";
-import { forceFlushOtel, initOtel } from "./shared/otel.ts";
+import { logError, logInfo, logWarn } from "./shared/log.ts";
+import {
+  flushObservabilityNats,
+  getSharedNatsConn,
+  natsNames,
+} from "./shared/nats.ts";
+import { emitPostHogLog, forceFlushOtel, initOtel } from "./shared/otel.ts";
+import { adminQuery, internal } from "./shared/convex/client.ts";
+import {
+  checkAnswer,
+  checkNats,
+  readinessResponse,
+  type Checks,
+} from "./shared/readiness.ts";
 
 const DEFAULT_REQUEST_BUDGET_MS = 10 * 60 * 1000;
-// How long shutdown waits to hand back the leases of runs it is abandoning.
+// Bodies held across every in-flight request: past 128 MiB a burst of large posts would OOM the
+// pod. Anyone can fill the anonymous part, so signed-in callers have their own.
+const BODY_BUDGET_BYTES = {
+  anonymous: 32 * 1024 * 1024,
+  signedIn: 96 * 1024 * 1024,
+};
+// Never refused for the budget: a few stalled uploads must not turn away every small request.
+const SMALL_BODY_BYTES = 64 * 1024;
+const BODY_READ_DEADLINE_MS = 60_000;
+const BUSY_RETRY_HEADERS = { "Retry-After": "5" };
 const INTERRUPT_BUDGET_MS = 3_000;
-// What a run cut off by a restart reports as its failure.
 const INTERRUPTED_RUN_ERROR =
   "The run was interrupted by a core restart. Send the message again.";
 const ACCOUNT_RESOURCE_PATTERNS: RegExp[] = [
   /^\/v1\/sandboxes\/[^/]+\/(?:suspend|resume|terminate|snapshot|refresh|exec|terminal)$/,
+  /^\/v1\/sandboxes\/[^/]+\/machine\/recheck$/,
   /^\/v1\/mcp-service\/rpc$/,
 ];
 
-/**
- * The handlers the entry point imports lazily, passed in so the router can be
- * built without them. Keeping those imports out of module scope is deliberate:
- * a static import of the harness drags the whole runtime into anything that
- * loads this file.
- */
+const heldBodyBytes = { anonymous: 0, signedIn: 0 };
+
+type BodyBudget = keyof typeof BODY_BUDGET_BYTES;
+type BufferedBody =
+  | { text: string; bytes: number; budget: BodyBudget }
+  | { refused: 408 | 503 };
+
+// Injected, not imported: a static harness import drags the whole runtime into this file.
 export interface CoreRouteHandlers {
   accountHandler: (request: CoreRequest) => Promise<Response>;
   handleMediaRequest: (request: CoreRequest) => Promise<Response>;
@@ -52,31 +65,46 @@ export interface CoreRouteHandlers {
     request: CoreRequest,
     ctx: RequestContext,
   ) => Promise<Response>;
+  /** Looks the credential up, so a made-up token is not signed in. The body is still empty. */
+  isSignedIn: (request: CoreRequest) => Promise<boolean>;
+  readiness: () => Promise<Checks>;
   routesToMedia: (method: string, pathname: string) => boolean;
 }
 
-/**
- * Build the request router over one set of handlers.
- *
- * Dispatch order is the contract: health check, then media, then the
- * account-manage verbs, then the harness. It takes the client address rather
- * than a `Bun.Server` so a test can call it with nothing but a `Request`.
- */
+// Routes by path, never Host: Traefik does not pass the client's Host.
 export function createRoute(
   handlers: CoreRouteHandlers,
   requestBudgetMs: number,
 ): (request: Request, socketAddress: string | undefined) => Promise<Response> {
   return async function (request, socketAddress): Promise<Response> {
     const url = new URL(request.url);
-    if (url.pathname === "/healthz" && request.method === "GET") {
+    if (
+      (url.pathname === "/healthz" || url.pathname === "/readyz") &&
+      request.method === "GET"
+    ) {
       return withRequestId(
-        Response.json({ status: "ok" }),
+        url.pathname === "/healthz"
+          ? Response.json({ status: "ok" })
+          : readinessResponse(await handlers.readiness()),
         resolveRequestId(request.headers.get("x-request-id")),
       );
     }
 
-    const coreRequest = await toCoreRequest(request, url, socketAddress);
-    const requestId = resolveRequestId(coreRequest.headers["x-request-id"]);
+    const requestId = resolveRequestId(request.headers.get("x-request-id"));
+    const body = await readBody(request, () =>
+      handlers.isSignedIn(toCoreRequest(request, url, socketAddress, "")),
+    );
+    if ("refused" in body) {
+      return withRequestId(
+        body.refused === 503
+          ? errorResponse(503, "Core is busy", {}, BUSY_RETRY_HEADERS)
+          : errorResponse(408, "Request body took too long", {
+              code: "request_timeout",
+            }),
+        requestId,
+      );
+    }
+    const coreRequest = toCoreRequest(request, url, socketAddress, body.text);
     const ctx: RequestContext = {
       requestId: requestId,
       deadlineMs: Date.now() + requestBudgetMs,
@@ -105,6 +133,8 @@ export function createRoute(
         errorResponse(500, "Internal server error"),
         requestId,
       );
+    } finally {
+      heldBodyBytes[body.budget] -= body.bytes;
     }
   };
 }
@@ -130,11 +160,12 @@ export function routesToAccountManage(
   return false;
 }
 
-export async function toCoreRequest(
+export function toCoreRequest(
   request: Request,
   url: URL,
   socketAddress: string | undefined,
-): Promise<CoreRequest> {
+  body: string,
+): CoreRequest {
   const headers: Record<string, string> = {};
   request.headers.forEach((value, key) => {
     headers[key.toLowerCase()] = value;
@@ -146,15 +177,8 @@ export async function toCoreRequest(
     ? (forwardedChain
         .split(",")
         .map((entry) => entry.trim())
-        .filter(Boolean)
-        .pop() ?? "")
+        .findLast(Boolean) ?? "")
     : (socketAddress ?? "");
-
-  const cookies =
-    headers["cookie"]
-      ?.split(";")
-      .map((cookie) => cookie.trim())
-      .filter(Boolean) ?? [];
 
   return {
     method: request.method,
@@ -162,10 +186,78 @@ export async function toCoreRequest(
     search: url.search.startsWith("?") ? url.search.slice(1) : url.search,
     query: url.searchParams,
     headers: headers,
-    body: await request.text(),
-    cookies: cookies,
+    body: body,
     clientIp: clientIp,
   };
+}
+
+// Counts bytes as they arrive, so a declared length that never shows up holds nothing.
+async function readBody(
+  request: Request,
+  isSignedIn: () => Promise<boolean>,
+): Promise<BufferedBody> {
+  let budget: BodyBudget = "anonymous";
+  if (!request.body) return { text: "", bytes: 0, budget: budget };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  let checked = false;
+  let refused: 408 | 503 | undefined;
+  const late = Promise.withResolvers<false>();
+  const deadline = setTimeout((): void => {
+    refused = 408;
+    late.resolve(false);
+    void reader.cancel();
+  }, BODY_READ_DEADLINE_MS);
+  try {
+    while (refused === undefined) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      heldBodyBytes[budget] += value.byteLength;
+      chunks.push(value);
+      if (bytes <= SMALL_BODY_BYTES) continue;
+      if (!checked && request.headers.has("authorization")) {
+        checked = true;
+        if (await Promise.race([signedInOrFalse(isSignedIn), late.promise])) {
+          heldBodyBytes.anonymous -= bytes;
+          heldBodyBytes.signedIn += bytes;
+          budget = "signedIn";
+        }
+      }
+      if (heldBodyBytes[budget] > BODY_BUDGET_BYTES[budget]) refused ??= 503;
+    }
+  } catch (err) {
+    heldBodyBytes[budget] -= bytes;
+    throw err;
+  } finally {
+    clearTimeout(deadline);
+  }
+  if (refused === undefined) {
+    return {
+      text: new TextDecoder().decode(Buffer.concat(chunks)),
+      bytes: bytes,
+      budget: budget,
+    };
+  }
+  heldBodyBytes[budget] -= bytes;
+  void reader.cancel();
+
+  return { refused: refused };
+}
+
+async function signedInOrFalse(
+  isSignedIn: () => Promise<boolean>,
+): Promise<boolean> {
+  try {
+    return await isSignedIn();
+  } catch (err) {
+    logWarn("Credential of a large body not checked", {
+      error: toErrorMessage(err),
+    });
+
+    return false;
+  }
 }
 
 if (import.meta.main) {
@@ -175,9 +267,22 @@ if (import.meta.main) {
   );
   const { handler: accountHandler } = await import("./accounts/handler.ts");
   const { handleMediaRequest, routesToMedia } = await import("./media.ts");
-  const { drainInProcessWorkers, handler: harnessHandler } =
-    await import("./harness/handler.ts");
+  const {
+    asyncToolRowRuntime,
+    handler: harnessHandler,
+    settleWatchedJob,
+  } = await import("./harness/handler.ts");
+  const { mcpAuth } = await import("./harness/mcp-tasks.ts");
+  const { MCP_PATH } = await import("./harness/mcp/authkit.ts");
+  const { holdsCredential } = await import("./shared/auth.ts");
+  const { flushUsage } = await import("./harness/plan-limits.ts");
+  const { flushTaskUsage } = await import("./shared/convex/usage.ts");
+  const { drainInProcessWorkers } = await import("./harness/worker-queue.ts");
   const { interruptLiveOwners } = await import("./harness/ingress.ts");
+  const { shutdownIdleCompactions } =
+    await import("./harness/idle-compaction.ts");
+  const { startJobWatcher, stopJobWatcher } =
+    await import("./harness/job-watch.ts");
   const { startIngressRecovery, stopIngressRecovery } =
     await import("./harness/ingress-recovery.ts");
   const { prewarmIsolatePool, shutdownIsolatePool } =
@@ -189,25 +294,32 @@ if (import.meta.main) {
   const { isMachineUpgrade, machineWebSocketHandler, upgradeMachineSocket } =
     await import("./harness/sandbox/machine-executor.ts");
 
-  // Fail the boot, not the first request that needs one.
   requireEnv("SERVICE_AUTH_SECRET");
   requireEnv("STAGE_TICKET_SECRET");
   requireSecretsEnv("MEDIA_TICKET_SECRET");
   requireSecretsEnv("TERMINAL_TICKET_SECRET");
+  if (process.env.NATS_URL?.trim()) natsNames();
 
   initOtel();
-  // One warm isolate worker so the first uploaded-tool call does not pay Node
-  // startup. Failure is not fatal: the pool spawns on demand anyway.
   void prewarmIsolatePool().catch(() => undefined);
   startSandboxSweeper();
   startSnapshotBuildWatcher();
   startIngressRecovery();
+  startJobWatcher({
+    loadRuntime: asyncToolRowRuntime,
+    settle: settleWatchedJob,
+  });
 
   const route = createRoute(
     {
       accountHandler: accountHandler,
       handleMediaRequest: handleMediaRequest,
       harnessHandler: harnessHandler,
+      isSignedIn: async (request) =>
+        request.path === MCP_PATH
+          ? !((await mcpAuth(request)) instanceof Response)
+          : await holdsCredential(request.headers),
+      readiness: coreReadiness,
       routesToMedia: routesToMedia,
     },
     positiveIntegerEnv("REQUEST_TIMEOUT_BUDGET_MS", DEFAULT_REQUEST_BUDGET_MS),
@@ -218,7 +330,6 @@ if (import.meta.main) {
     hostname: optionalEnv("HOSTNAME") ?? "0.0.0.0",
     idleTimeout: 255,
     maxRequestBodySize: 10 * 1024 * 1024,
-    // Core's only WebSocket: the machine sandbox daemon, relayed by the gateway.
     fetch: (request, bunServer) =>
       isMachineUpgrade(request)
         ? upgradeMachineSocket(request, bunServer)
@@ -227,23 +338,33 @@ if (import.meta.main) {
   });
 
   logInfo("Core server listening", { port: server.port });
+  emitPostHogLog("Core server started", {
+    lifecycle: "started",
+  });
 
   let shuttingDown = false;
   const shutdown = async (signal: string, exitCode = 0): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     logInfo("Core server shutting down", { signal: signal });
+    emitPostHogLog("Core server shutdown started", {
+      lifecycle: "shutdown_started",
+    });
     stopIngressRecovery();
+    shutdownIdleCompactions();
+    const jobsHandedOver = stopJobWatcher();
     let drained = false;
     const deadline = new Promise<void>((resolve) =>
       setTimeout(resolve, SHUTDOWN_DEADLINE_MS),
     );
     const graceful = (async () => {
-      await server.stop();
-      // A channel admission in flight can start a worker, and a finished
-      // worker leaves its usage write in flight, so drain in that order.
+      await Promise.all([server.stop(), jobsHandedOver]);
+      // An admission in flight can start a worker; a finished worker leaves a usage write.
+      // Usage waiting for its 5 s timer is sent now, so a drain does not wait the timer out.
+      await Promise.all([flushUsage(), flushTaskUsage()]);
       await drainInFlight();
       await drainInProcessWorkers();
+      await Promise.all([flushUsage(), flushTaskUsage()]);
       await drainInFlight();
       drained = true;
       shutdownIsolatePool();
@@ -256,10 +377,8 @@ if (import.meta.main) {
     });
     await Promise.race([graceful, deadline]);
     if (!drained) {
-      // A run takes up to ten minutes and the deadline is seconds, so a busy
-      // pod always gets here. Failing the runs and handing their leases back
-      // unlocks each conversation now instead of after the lease TTL, and the
-      // next pod's recovery sweep starts whatever was queued behind them.
+      // Runs outlast the deadline, so fail them and hand their leases back: conversations
+      // unlock now, not after the lease TTL, and the next pod's sweep starts their queues.
       const interrupted = await Promise.race([
         interruptLiveOwners(INTERRUPTED_RUN_ERROR),
         new Promise<number>((resolve): void => {
@@ -276,9 +395,7 @@ if (import.meta.main) {
 
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
   process.on("SIGINT", () => void shutdown("SIGINT"));
-  // Left alone, a stray rejection or throw kills the process mid-run and every
-  // live conversation stays locked until its lease runs out. Drain as a rollout
-  // does instead, then exit non-zero so the pod restarts.
+  // A stray throw would leave every live conversation locked until its lease runs out.
   for (const event of ["unhandledRejection", "uncaughtException"] as const) {
     process.on(event, (error: unknown): void => {
       logError("Core server crashed", {
@@ -288,4 +405,18 @@ if (import.meta.main) {
       void shutdown(event, 1);
     });
   }
+}
+
+// NATS is optional for core, so a deployment without it reports Convex alone.
+// Convex runs a fresh query through core's own deploy key, so a bad key reads as down.
+async function coreReadiness(): Promise<Checks> {
+  const nats = getSharedNatsConn();
+  const [natsState, convex] = await Promise.all([
+    nats ? checkNats(nats) : undefined,
+    checkAnswer((): Promise<null> =>
+      adminQuery(internal.runtimeLookups.readinessPing, { nonce: Date.now() }),
+    ),
+  ]);
+
+  return { ...(natsState && { nats: natsState }), convex: convex };
 }

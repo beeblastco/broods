@@ -1,21 +1,13 @@
-/**
- * Example: per-workspace sandbox override via declarative broods resources.
- *
- * The agent's first entry in `sandboxes` is the DEFAULT. Each `workspaces[]` entry
- * can set its own `sandbox` to override it for that workspace. The cascade is:
- *
- *   ws.sandbox === <id>   -> override: use that sandbox (and ITS permissionMode)
- *   ws.sandbox === null   -> force read-only (read/glob via S3 only), even with a default
- *   ws.sandbox omitted    -> inherit the agent's first sandbox
- *
- * Here one agent drives three workspaces at once: one inherits the default sandbox, one is
- * pinned to a stricter deny-all network sandbox, and one is forced read-only.
- */
+// The first `sandboxes` entry is the default; a workspace's own `sandbox` overrides it:
+// an id uses that sandbox and its permissionMode, null forces read-only, omitted inherits.
 
-import { BroodsClient } from "broods";
+import { BroodsClient, signUserToken } from "broods";
 import { api } from "./broods/_generated/api";
 
-const client = new BroodsClient();
+// These agents need a signed user token; your backend signs one per signed-in user.
+const client = new BroodsClient({
+  userToken: () => signUserToken({ userId: "demo-user" }),
+});
 
 for await (const chunk of client.stream(api.agents.overrideAgent, {
   input: [
@@ -23,7 +15,7 @@ for await (const chunk of client.stream(api.agents.overrideAgent, {
     "1. In the `scratch` workspace, write a Python script that makes an outbound request and outputs the file 'output.txt', execute it and then read it back.",
     "2. In the `secure` workspace, write a Python script that makes an outbound request and outputs the file 'output.txt', try to execute it and then read it back.",
     "3. In the `reference` workspace, try to write c.txt, report the read-only error verbatim, then glob **/* there.",
-    "4. Summarize which workspaces accepted writes and which rejected them. Dont use urlopen, if have problem, should timeout, or else it will hang indeffinetely",
+    "4. Summarize which workspaces accepted writes and which rejected them. Give every request a 5 second timeout, so the blocked one fails instead of hanging.",
   ].join("\n"),
 })) {
   switch (chunk.type) {

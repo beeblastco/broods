@@ -1,11 +1,3 @@
-/**
- * Notion channel adapter, for comment discussions on pages an integration is
- * connected to. The Chat SDK adapter is the transport: it checks the webhook
- * signature, reads the comment the event names, decides whether it addresses
- * the agent, and posts the reply into the same discussion once the turn ends.
- * Notion has no reactions and no typing indicator, so those actions do nothing.
- */
-
 import {
   type NotionComment,
   NotionAdapter,
@@ -14,6 +6,7 @@ import {
   verifyNotionSignature,
 } from "@chat-adapter/notion";
 import { ConsoleLogger } from "chat";
+import { z } from "zod";
 import type {
   ChannelActions,
   ChannelAdapter,
@@ -25,22 +18,23 @@ import { NOTION_INTEGRATION_PREFIX } from "./runtime-keys.ts";
 
 const NOTION_COMMENT_CREATED = "comment.created";
 const NOTION_SIGNATURE_HEADER = "x-notion-signature";
-// What a verification token looks like, so the one unsigned body core accepts
-// cannot write arbitrary text into the agent's logs.
-const NOTION_VERIFICATION_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,256}$/;
+// The one unsigned body core takes, so it is held to a token's shape: it is written to the logs.
+const NOTION_HANDSHAKE = z.strictObject({
+  verification_token: z.string().regex(/^[A-Za-z0-9_-]{16,256}$/),
+});
+const NOTION_SOURCE = z.object({
+  commentId: z.string(),
+  pageId: z.string(),
+  threadId: z.string(),
+});
 
-// The one-time body Notion posts when a subscription is created, before any
-// signing key exists.
-interface NotionHandshake {
-  verification_token: unknown;
-}
+type NotionHandshake = z.infer<typeof NOTION_HANDSHAKE>;
 
 type NotionDelivery = NotionWebhookEvent | NotionHandshake;
 
 export interface NotionChannelOptions {
   allowedChannelIds: ReadonlySet<string> | null;
   allowedUserIds: ReadonlySet<string> | null;
-  apiBaseUrl?: string;
   keywords?: string[];
   mentionMode?: NotionMentionMode;
   token: string;
@@ -49,16 +43,10 @@ export interface NotionChannelOptions {
   verificationToken?: string;
 }
 
-export interface NotionSource {
-  /** The comment that addressed the agent. */
-  commentId: string;
-  pageId: string;
-  /** `notion:{pageId}:{discussionId}`: the reply joins that discussion. */
-  threadId: string;
-}
+/** `threadId` is `notion:{pageId}:{discussionId}`: the reply joins that discussion. */
+export type NotionSource = z.infer<typeof NOTION_SOURCE>;
 
-// The SDK keeps comment lookup protected, so this subclass is an access shim
-// and nothing else.
+// The SDK keeps comment lookup protected; this subclass only opens it.
 class BroodsNotionAdapter extends NotionAdapter {
   async commentPage(
     commentId: string,
@@ -74,15 +62,11 @@ class BroodsNotionAdapter extends NotionAdapter {
   }
 }
 
-/**
- * Builds the Notion adapter from one agent's `config.channels.notion`.
- * `integrations.ts` calls it per request, so it holds no state of its own.
- */
+// Notion has no reactions and no typing indicator, so those actions do nothing.
 export function createNotionChannel(
   options: NotionChannelOptions,
 ): ChannelAdapter {
   const transport = new BroodsNotionAdapter({
-    apiBaseUrl: options.apiBaseUrl,
     keywords: options.keywords,
     logger: new ConsoleLogger("error").child("notion"),
     mentionMode: options.mentionMode,
@@ -98,9 +82,7 @@ export function createNotionChannel(
       return req.method === "POST";
     },
 
-    // Every event is signed with the verification token. Before that token is
-    // set, the only body a connection takes is Notion's unsigned handshake,
-    // which never runs the agent.
+    // Before the verification token is set, only Notion's unsigned handshake gets in.
     authenticate: function (req): boolean {
       if (!options.verificationToken) {
         return handshakeToken(req.body) !== undefined;
@@ -142,8 +124,7 @@ export function createNotionChannel(
         event: payload,
         pageId: found.pageId,
       });
-      // A comment read back from the API rarely says who wrote it; the event
-      // does, which is what keeps the agent's own replies from waking it.
+      // The event, not the comment read back, names the author: that keeps out the agent's replies.
       const userId = found.comment.created_by.id;
       if (
         parsed.author.isBot ||
@@ -156,8 +137,7 @@ export function createNotionChannel(
       if (!parsed.isMention) {
         return { kind: "ignore", reason: "not mentioned" };
       }
-      // A page id is hyphenated in the API and bare in the page URL; either
-      // form in the allow list names the page.
+      // The API hyphenates a page id and its URL does not; either names the page.
       if (
         !isAllowedId(options.allowedChannelIds, found.pageId) &&
         !isAllowedId(
@@ -222,8 +202,7 @@ export function createNotionChannel(
   };
 }
 
-// Notion shows the verification token nowhere but in the request it sends, so
-// the connection that is still waiting for one writes it to the agent's logs.
+// Notion shows the token only in this request, so a connection still waiting for it logs it.
 function answerHandshake(
   body: string,
   verificationToken: string | undefined,
@@ -243,43 +222,18 @@ function answerHandshake(
   };
 }
 
-// The token in a handshake body, or undefined for any other body. authenticate
-// and answerHandshake both read it.
 function handshakeToken(body: string): string | undefined {
-  let payload: unknown;
   try {
-    payload = JSON.parse(body);
+    return NOTION_HANDSHAKE.safeParse(JSON.parse(body)).data
+      ?.verification_token;
   } catch {
     return undefined;
   }
-  if (
-    typeof payload !== "object" ||
-    payload === null ||
-    "type" in payload ||
-    !("verification_token" in payload) ||
-    typeof payload.verification_token !== "string"
-  ) {
-    return undefined;
-  }
-
-  return NOTION_VERIFICATION_TOKEN_PATTERN.test(payload.verification_token)
-    ? payload.verification_token
-    : undefined;
 }
 
-// Reads the reply routing back from a stored message for actions().
 function toNotionSource(source: Record<string, unknown>): NotionSource {
-  if (
-    typeof source.commentId !== "string" ||
-    typeof source.pageId !== "string" ||
-    typeof source.threadId !== "string"
-  ) {
-    throw new Error("Invalid Notion source payload");
-  }
+  const parsed = NOTION_SOURCE.safeParse(source);
+  if (!parsed.success) throw new Error("Invalid Notion source payload");
 
-  return {
-    commentId: source.commentId,
-    pageId: source.pageId,
-    threadId: source.threadId,
-  };
+  return parsed.data;
 }

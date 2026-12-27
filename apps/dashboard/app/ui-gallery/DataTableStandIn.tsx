@@ -4,7 +4,6 @@ import {
   DataTable,
   DataTableBody,
   DataTableCell,
-  DataTableFooter,
   DataTableHead,
   DataTableHeader,
   DataTableRow,
@@ -15,6 +14,7 @@ import { FilterButton, Toolbar } from "@/app/components/Toolbar";
 import { Who } from "@/app/components/Who";
 import { useListState } from "@/app/hooks/useListState";
 import type { SortKey } from "@/app/lib/tableState";
+import type { Id } from "@broods/convex/_generated/dataModel";
 
 const FIELDS = ["agent", "status"] as const;
 
@@ -36,11 +36,6 @@ const SORT_KEY: Record<Column, (row: Row) => SortKey> = {
   at: (row) => row.at,
 };
 
-/**
- * A list on the kit with every header sortable and two of them filterable,
- * so a spec can open the header menu, pick a value and see the chip land in
- * the search box, and the Filter button reach the same menu.
- */
 export function DataTableStandIn(): React.JSX.Element {
   const list = useListState({
     rows: ROWS,
@@ -98,7 +93,7 @@ export function DataTableStandIn(): React.JSX.Element {
                   actor={{
                     kind: "agent",
                     name: row.agent,
-                    agentId: row.agent as never,
+                    agentId: row.agent as Id<"agents">,
                   }}
                 />
               </DataTableCell>
@@ -120,13 +115,9 @@ export function DataTableStandIn(): React.JSX.Element {
           ))}
         </DataTableBody>
       </DataTable>
-      <DataTableFooter
-        shown={list.shown.length}
-        total={ROWS.length}
-        noun={["job", "jobs"]}
-      >
-        <span data-table-query>{list.query}</span>
-      </DataTableFooter>
+      <span data-table-query className="sr-only">
+        {list.query}
+      </span>
     </div>
   );
 }

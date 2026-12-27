@@ -1,14 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { requestBodyText, requestUrl } from "./helpers/http.ts";
+import {
+  installFetchMock,
+  requestBodyText,
+  requestUrl,
+} from "./helpers/http.ts";
 import { sendChannelReply } from "../src/harness/integrations.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
-
-type FetchInput = string | URL | Request;
-
-interface FetchCall {
-  input: FetchInput;
-  init?: RequestInit;
-}
 
 const originalFetch = globalThis.fetch;
 
@@ -65,7 +62,7 @@ describe("sendChannelReply", () => {
 
   it("throws when the channel is not configured for the agent", async () => {
     installFetchMock();
-    expect(
+    await expect(
       sendChannelReply({
         config: {},
         accountId: "acct-1",
@@ -76,20 +73,3 @@ describe("sendChannelReply", () => {
     ).rejects.toThrow("Channel telegram is not configured");
   });
 });
-
-function installFetchMock(): { calls: FetchCall[]; responses: Response[] } {
-  const calls: FetchCall[] = [];
-  const responses: Response[] = [];
-
-  globalThis.fetch = (async (input: FetchInput, init?: RequestInit) => {
-    calls.push({ input: input, init: init });
-    const response = responses.shift();
-    if (!response) {
-      throw new Error(`Unexpected fetch: ${requestUrl(input)}`);
-    }
-
-    return response;
-  }) as unknown as typeof fetch;
-
-  return { calls: calls, responses: responses };
-}

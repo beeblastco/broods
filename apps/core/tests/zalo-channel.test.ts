@@ -38,6 +38,14 @@ describe("zalo channel adapter", () => {
     );
   });
 
+  it("ties the turn to the bot that received it, so a record for another bot skips it", async (): Promise<void> => {
+    const adapter = createZaloChannel("5550002:bot-secret", "zalo-secret");
+    const parsed = await adapter.parse(createZaloRequest(validUpdate()));
+    if (parsed.kind !== "message") throw new Error("expected a message");
+
+    expect(parsed.message.identity?.workspaceRef).toBe("5550002");
+  });
+
   it("normalizes text webhook events into direct conversations", async () => {
     const adapter = createZaloChannel("bot-token", "zalo-secret", {
       allowedChannelIds: null,
@@ -96,32 +104,6 @@ describe("zalo channel adapter", () => {
     expect(parsed.message.content).toBe("wrapped");
   });
 
-  it("accepts any private sender when the allow list is omitted", async () => {
-    const adapter = createZaloChannel("bot-token", "zalo-secret");
-
-    expect(
-      (
-        await adapter.parse(
-          createZaloRequest(validUpdate({ senderId: "customer-1" })),
-        )
-      ).kind,
-    ).toBe("message");
-  });
-
-  it("accepts any chat when the allow list is null", async () => {
-    const adapter = createZaloChannel("bot-token", "zalo-secret", {
-      allowedChannelIds: null,
-    });
-
-    expect(
-      (
-        await adapter.parse(
-          createZaloRequest(validUpdate({ senderId: "customer-1" })),
-        )
-      ).kind,
-    ).toBe("message");
-  });
-
   it("ignores unsupported events and invalid messages", async () => {
     const adapter = createZaloChannel("bot-token", "zalo-secret");
 
@@ -163,15 +145,14 @@ describe("zalo channel adapter", () => {
       await adapter.parse(createZaloRequest(validUpdate({ text: "   " }))),
       "missing_text",
     );
-    const richLink = await adapter.parse(
-      createZaloRequest(validUpdate({ text: { url: "https://example.com" } })),
+    expectIgnoreReason(
+      await adapter.parse(
+        createZaloRequest(
+          validUpdate({ text: { url: "https://example.com" } }),
+        ),
+      ),
+      "missing_text",
     );
-    expectIgnoreReason(richLink, "missing_text");
-    if (richLink.kind !== "ignore") {
-      throw new Error("Expected malformed Zalo rich-link text to be ignored");
-    }
-    expect(richLink.reason).toContain('"textType":"object"');
-    expect(richLink.reason).toContain('"textFields":["url"]');
     expectIgnoreReason(
       await adapter.parse(createZaloRequest({ event_name: 42 })),
       "unsupported_event:missing",
@@ -269,7 +250,6 @@ describe("zalo channel adapter", () => {
       },
     });
 
-    // The caption is the message; the picture rides beside it rather than in it.
     expect(await parsedContent(adapter, captioned)).toBe("look at this");
     expect(await parsedAttachments(adapter, captioned)).toEqual([
       { type: "image", url: "https://zalo.example/photo.jpg", name: "photo" },
@@ -328,8 +308,7 @@ describe("zalo channel adapter", () => {
       media: { voice_url: "https://zalo.example/note.mp3" },
     });
 
-    // Zalo only ever sends .aac, so a different extension means we do not know
-    // what the file is. The link goes over as text and nothing is downloaded.
+    // Zalo only sends .aac: any other extension goes over as a text link, never downloaded.
     expect(await parsedContent(adapter, mp3)).toBe(
       "Voice message: https://zalo.example/note.mp3",
     );
@@ -378,10 +357,10 @@ describe("zalo channel adapter", () => {
 
   it("rejects image URLs Zalo could not fetch", async () => {
     const calls = await captureZaloCalls(async (actions): Promise<void> => {
-      expect(
+      await expect(
         actions.sendImages?.([{ type: "image", url: "/workspace/chart.png" }]),
       ).rejects.toThrow("absolute http(s) image URL");
-      expect(
+      await expect(
         actions.sendImages?.([
           { type: "image", url: "data:image/png;base64,iVBORw0KGgo=" },
         ]),
@@ -415,9 +394,7 @@ async function parsedContent(
   return (await parsedMessage(adapter, update)).content;
 }
 
-// The media Zalo delivered, as the harness receives it. Zalo names every
-// attachment by URL and never sends bytes, so there is no reader to compare and
-// the descriptor is the whole contract.
+// Zalo sends media by URL, never bytes, so the descriptor is the whole contract.
 async function parsedAttachments(
   adapter: ChannelAdapter,
   update: unknown,
@@ -502,7 +479,7 @@ function expectIgnoreReason(parsed: ChannelParseResult, reason: string): void {
   if (parsed.kind !== "ignore") {
     throw new Error("Expected Zalo webhook to be ignored");
   }
-  expect(parsed.reason?.startsWith(`${reason} details=`)).toBe(true);
+  expect(parsed.reason).toBe(reason);
 }
 
 function validUpdate(

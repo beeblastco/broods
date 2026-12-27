@@ -22,8 +22,8 @@ export function AgentSourcePickerDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-xs p-1 gap-0">
         <DialogHeader className="px-3 pt-3 pb-1">
-          <DialogTitle className="text-sm font-medium">Add agent</DialogTitle>
-          <DialogDescription className="text-xs">
+          <DialogTitle>Add agent</DialogTitle>
+          <DialogDescription className="text-sm">
             Select where the config should come from
           </DialogDescription>
         </DialogHeader>

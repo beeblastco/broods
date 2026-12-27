@@ -1,7 +1,8 @@
 # `@broods/ai-sdk-sandbox`
 
 This package adapts an injected Broods sandbox driver to the experimental
-`HarnessV1SandboxProvider` contract in `@ai-sdk/harness@1.0.47`. The bounded
+`HarnessV1NetworkSandboxSession` and `HarnessV2NetworkSandboxSession` contracts
+in `@ai-sdk/harness`. The bounded
 Workdir and Lambda MicroVM drivers in `apps/core/src/harness/sandbox/` import it,
 and `apps/core/src/harness/ai-sdk-harness/` constructs Claude Code, Codex, Deep
 Agents, OpenCode, and Pi `HarnessAgent` instances with those drivers. The Broods
@@ -24,11 +25,13 @@ import {
   type BroodsSandboxDriver,
 } from "@broods/ai-sdk-sandbox";
 
-const driver: BroodsSandboxDriver =
-  createCoreHarnessDriver(/* runtime context */);
+const driver: BroodsSandboxDriver = createCoreHarnessDriver(
+  /* runtime context */
+);
 const sandbox = createBroodsSandbox({ driver });
 
-// Core passes `sandbox` to the selected AI SDK Harness adapter.
+// Core opens a session with `sandbox.createSession()`, passes it to
+// `agent.createSession({ sandboxSession })`, and destroys it itself.
 ```
 
 The driver creates or resumes a `BroodsSandboxDriverSession`. A create result
@@ -50,6 +53,13 @@ alone.
 
 - `createSession` returns an adapter-owned session. `stop` and `destroy` are
   idempotent at the adapter boundary and invoke each driver operation at most once.
+- The caller owns that session: destroying the Harness agent session does not
+  destroy it, so destroy it after the agent session.
+- `harnessV2: { sandboxId }` is for a harness-v2 adapter only. It gives the session
+  an id that outlives the machine, and puts the real credential in a spawned
+  process's env where the adapter put its placeholder.
+- `spawn({ stdin: true })` keeps a process's stdin open; the driver returns it as
+  a writable stream.
 - Driver `destroy`, when present, must work for either a running or an already
   stopped resource. Without it, the adapter falls back to `stop`.
 - Harness `onFirstCreate` receives a restricted view with command and file access,
@@ -59,27 +69,24 @@ alone.
   `AggregateError`.
 - `resumeSession` is exposed only when the driver implements durable resume.
 - `setNetworkPolicy` and `setPorts` remain absent when the driver cannot enforce
-  them. `getPortUrl` reports a Harness capability error when port exposure is not
-  supported.
+  them. `getPortEndpoint({ port, protocol })` returns `{ url }` from the driver's
+  `getPortUrl`, and reports a Harness capability error when the driver has none.
 
 The live Workdir integration test creates real Firecracker guests, exercises the
 driver lifecycle, and bootstraps upstream bridges through Workdir's authenticated
-WebSocket proxy. The current Claude Code and Codex adapters append their bridge
-token with a literal `?`; Broods carries a narrow patch for the latest adapter
-versions so provider URLs that already contain Workdir's authentication query
-parameter are merged with `&`.
+WebSocket proxy.
 
 ## Lambda MicroVM bridge
 
 The upstream Harness sandbox contract exposes application ports only as
-`getPortUrl({ port, protocol }) => string`. AWS Lambda MicroVM WebSocket ingress
+`getPortEndpoint({ port, protocol }) => { url }`. AWS Lambda MicroVM WebSocket ingress
 also requires a short-lived authentication token and target port in
 `Sec-WebSocket-Protocol`, which a URL-only driver cannot express. Broods therefore
 owns a loopback-only WebSocket proxy:
 
 ```mermaid
 flowchart LR
-  Adapter["Claude Code / Codex adapter"] -->|"ws://127.0.0.1/bridge/&lt;opaque&gt;<br/>agent_bridge_token query"| Proxy["Broods core proxy"]
+  Adapter["Deep Agents / OpenCode adapter"] -->|"ws://127.0.0.1/bridge/&lt;opaque&gt;"| Proxy["Broods core proxy"]
   Proxy -->|"wss + lambda-microvms<br/>authentication + port subprotocols"| AWS["AWS MicroVM ingress"]
   AWS --> Bridge["Harness bridge in guest"]
 ```
@@ -91,8 +98,8 @@ flowchart LR
   returns generic connection errors.
 - A fresh port-scoped AWS token is minted inside core when the adapter connects,
   passed only as an upstream WebSocket subprotocol, and never logged.
-- The adapter's own `agent_bridge_token` query is forwarded to the guest bridge;
-  it is distinct from the AWS ingress credential.
+- The adapter authenticates to the guest bridge with its own Ed25519
+  challenge-response, distinct from the AWS ingress credential.
 
 `sandbox-microvm-harness.integration.test.ts` is opt-in because it creates real
 synthetic MicroVMs. With isolated AWS test credentials and image configuration,

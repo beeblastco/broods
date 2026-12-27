@@ -15,32 +15,12 @@ export const cron = defineAgent({
   publicAccess: true,
 });
 
-export const oneMinuteCron = defineCron({
-  name: "one-minute-cron-test",
+// Paused, so a deployed demo spends nothing. Set it to "active" to run every day at 09:00.
+export const dailyCron = defineCron({
+  name: "daily-cron",
+  status: "paused",
   agent: cron,
-  conversationKey: "cron:one-minute-test",
   input: "Say hello and the current time.",
-  scheduleExpression:
-    process.env.CRON_SCHEDULE_EXPRESSION ??
-    atExpressionOneMinuteFromNow("Europe/Amsterdam"),
+  scheduleExpression: "cron(0 9 * * ? *)",
   timezone: "Europe/Amsterdam",
 });
-
-function atExpressionOneMinuteFromNow(timeZone: string): string {
-  const date = new Date(Date.now() + 60_000);
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  }).formatToParts(date);
-  const values = Object.fromEntries(
-    parts.map((part) => [part.type, part.value]),
-  );
-
-  return `at(${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}:${values.second})`;
-}

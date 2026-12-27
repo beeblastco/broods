@@ -14,51 +14,104 @@
     "bench:record": "bun bench/run.ts --record",
     "bench:test": "bun test bench/",
     "bench:types": "tsc -p bench/tsconfig.json",
-    "lint": "oxlint",
-    "lint:fix": "oxlint --fix",
-    "lint:types": "oxlint --type-aware",
+    "lint": "bun --bun oxlint",
+    "lint:fix": "bun --bun oxlint --fix",
+    "lint:types": "bun --bun oxlint --type-aware --report-unused-disable-directives-severity=error",
+    "lint:plugin:test": "bun test oxlint-rules/",
+    "lint:plugin:types": "tsc -p oxlint-rules/tsconfig.json",
+    "comments": "bun scripts/comment-density.ts",
+    "comments:check": "bun scripts/comment-density.ts --check",
+    "comments:verify": "bun scripts/comment-only-diff.ts",
+    "jittest": "bun scripts/jittest.ts",
     "format": "oxfmt",
     "format:check": "oxfmt --check",
-    "check": "bun run lint && bun run format:check && bun run --filter @broods/core check && bun run --filter @broods/convex check && bun run --filter @broods/gateway check && bun run --filter @broods/edge check && bun run --filter @broods/dashboard check && bun run --filter @broods/discord-forwarder check && bun run --filter @broods/matrix-forwarder check && bun run --filter @broods/cloudflare-mcp check && bun run --filter @broods/cloudflare-sandbox check && bun run --filter broods check && bun run --filter @broods/ai-sdk-sandbox check && bun run scripts:check && bun run bench:types",
-    "verification:test": "bun run --filter @broods/convex test -- tests/cliSyncRevision.test.ts tests/cliSyncExternalPrune.test.ts tests/cliSyncPrune.test.ts tests/cliSyncEnvRefs.test.ts tests/cron.test.ts tests/runtimeIngress.test.ts tests/runtime.test.ts && bun test --max-concurrency=1 apps/core/tests/ingress.test.ts apps/core/tests/cron-run.test.ts apps/core/tests/async-tools.test.ts apps/core/tests/subagents.test.ts apps/edge/tests apps/gateway/tests/route.test.ts packages/broods/tests/resources.test.ts packages/broods/tests/cli-env-sync.test.ts packages/broods/tests/sync-revision.test.ts",
+    "check": "bun run lint:types && bun run format:check && bun run comments:check && bun run --filter @broods/core check && bun run --filter @broods/convex check && bun run --filter @broods/gateway check && bun run --filter @broods/edge check && bun run --filter @broods/dashboard check && bun run --filter @broods/discord-forwarder check && bun run --filter @broods/cloudflare-mcp check && bun run --filter @broods/cloudflare-sandbox check && bun run --filter @broods/cloudflare-worker check && bun run --filter broods check && bun run --filter @broods/ai-sdk-sandbox check && bun run --filter @broods/docs check && bun run scripts:check && bun run bench:types && bun run lint:plugin:types && bun run verification:types",
+    "check:changed": "bun scripts/check-changed.ts",
+    "verification:types": "tsc -p verification/tsconfig.json",
+    "verification:test": "ORACLE_TESTS=1 bun run --filter @broods/convex test -- tests/cliSyncRevision.test.ts tests/cliSyncExternalPrune.test.ts tests/cliSyncPrune.test.ts tests/cliSyncEnvRefs.test.ts tests/cron.test.ts tests/cronOracle.test.ts tests/runtimeIngress.test.ts tests/runtime.test.ts && bun test --isolate --max-concurrency=1 apps/core/tests/ingress.test.ts apps/core/tests/cron-run.test.ts apps/core/tests/async-tools.test.ts apps/core/tests/subagents.test.ts apps/edge/tests apps/gateway/tests/route.test.ts packages/broods/tests/resources.test.ts packages/broods/tests/cli-env-sync.test.ts packages/broods/tests/sync-revision.test.ts verification/tests",
     "prepare": "git config core.hooksPath .githooks",
+    "deps:audit": "bun scripts/audit-gate.ts",
     "deps:check": "bun scripts/dependency-watch.ts",
     "scripts:check": "tsc -p scripts/tsconfig.json",
-    "test": "bun run --filter @broods/core test && bun run --filter @broods/convex test && bun run --filter broods test",
+    "test": "bun test scripts/ bench/ oxlint-rules/; status=$?; bun run --sequential --no-exit-on-error --filter '*' test && exit $status",
     "deploy": "bun run --filter @broods/core deploy",
     "local:up": "bun scripts/local-stack.ts up",
     "local:down": "bun scripts/local-stack.ts down",
     "local:status": "bun scripts/local-stack.ts status",
     "local:verify": "bun scripts/local-stack.ts verify",
     "local:perf": "bun scripts/local-stack.ts perf",
+    "local:crash": "bun scripts/local-stack.ts crash",
+    "harness:perf": "bun run --cwd apps/core perf:harness",
     "dashboard": "bun run --filter @broods/dashboard dev",
     "dashboard:build": "bun run --filter @broods/dashboard build",
     "docs": "bun run --filter @broods/docs start",
     "docs:build": "bun run --filter @broods/docs build"
   },
   "devDependencies": {
-    "@shadcn/lint": "^0.1.0",
-    "@types/bun": "^1.3.14",
-    "oxfmt": "^0.68.0",
-    "oxlint": "^1.81.0",
-    "oxlint-tsgolint": "^7.0.2001",
-    "typescript": "^7.0.2"
+    "@noble/hashes": "2.5.1",
+    "@oxlint/plugins": "1.99.0",
+    "@shadcn/lint": "^0.2.5",
+    "@types/bun": "^1.5.0",
+    "fast-check": "5.0.1",
+    "oxc-parser": "0.164.0",
+    "oxfmt": "^0.84.0",
+    "oxlint": "1.99.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "tweetnacl": "1.0.3",
+    "typescript": "^7.1.2"
   },
   "overrides": {
-    "@types/node": "26.2.0",
-    "@types/react": "19.2.18",
+    "@microsoft/signalr": {
+      "ws": "7.5.14"
+    },
+    "@microsoft/teams.api": "2.2.2",
+    "@microsoft/teams.cards": "2.2.2",
+    "@microsoft/teams.common": "2.2.2",
+    "@microsoft/teams.graph": "2.2.2",
+    "@microsoft/teams.graph-endpoints": "2.2.2",
+    "@vercel/cli-config": {
+      "zod": "4.6.7"
+    },
+    "axios": "^1.22.0",
+    "cheerio": {
+      "parse5": "8.1.1",
+      "parse5-htmlparser2-tree-adapter": "8.0.0"
+    },
+    "cross-spawn": "7.1.2",
+    "dompurify": "^3.5.1",
+    "domutils": "^4.1.2",
+    "e2b": {
+      "minimatch": "11.0.10"
+    },
+    "follow-redirects": "^1.16.2",
+    "hast-util-raw": {
+      "parse5": "8.1.1"
+    },
+    "http-proxy-middleware": "2.0.12",
+    "joi": "^17.13.9",
+    "launch-editor": "^2.14.2",
+    "papaparse": "^5.7.2",
     "postcss": "^8.5.26",
-    "serialize-javascript": "7.1.1",
-    "stripe": "22.5.0",
-    "tar": "7.5.22",
-    "tinypool": "2.1.2",
-    "webpack": "5.111.1"
+    "serialize-javascript": "7.1.3",
+    "stripe": "22.6.2",
+    "tinypool": "2.2.0",
+    "webpack": "5.114.4",
+    "webpack-bundle-analyzer": {
+      "ws": "7.5.14"
+    },
+    "webpack-dev-middleware": "7.4.6",
+    "websocket-driver": "0.8.3",
+    "ws": "8.23.1"
   },
   "engines": {
-    "bun": ">=1.4.2"
+    "bun": ">=1.4.4"
+  },
+  "patchedDependencies": {
+    "@ai-sdk/harness-claude-code@2.0.14": "patches/@ai-sdk%2Fharness-claude-code@2.0.14.patch",
+    "@ai-sdk/harness-deepagents@1.0.226": "patches/@ai-sdk%2Fharness-deepagents@1.0.226.patch",
+    "@ai-sdk/harness-opencode@1.0.214": "patches/@ai-sdk%2Fharness-opencode@1.0.214.patch"
   },
   "trustedDependencies": [
-    "@matrix-org/matrix-sdk-crypto-nodejs",
     "sharp"
   ]
 }

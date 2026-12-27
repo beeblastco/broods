@@ -1,25 +1,16 @@
-/**
- * Project + stage scoped runtime keys (`bsk_…`).
- *
- * One key per stage invokes any deployed agent in it; the agent is chosen
- * per request by id. An empty stage gets its key when it is created; a cloned
- * or older stage gets it from the CLI's `deploy` or the dashboard's "Generate
- * key". The SHA-256 hash authenticates runtime calls (`getByApiKeyHash` in
- * `core`); the plaintext is also stored AES-GCM encrypted so the owner can
- * recover it for dashboard streaming and CLI reconnect without rotating.
- */
+// Only the default stage key is recoverable. Named keys keep a hash and a display hint.
 
 import { v, type Infer } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
-  internalQuery,
   mutation,
   query,
   type MutationCtx,
   type QueryCtx,
 } from "../_generated/server";
 import { authKit, type AuthUser, deriveName } from "../auth";
+import { runtimeCredential } from "../runtimeLookups";
 import { accountCipher, accountCipherForWrite } from "../model/accountKeys";
 import {
   auditDetailsJson,
@@ -27,8 +18,10 @@ import {
   appendAuditEvent,
   type AuditActor,
 } from "../model/auditEvents";
-import { accountDoc } from "../model/accountDoc";
-import { requireDashboardPermission } from "../model/access";
+import {
+  hasDashboardPermission,
+  requireDashboardPermission,
+} from "../model/access";
 import {
   keyHint,
   randomToken,
@@ -38,16 +31,18 @@ import {
 import { refreshAccountChannelEndpoints } from "../model/channelEndpoints";
 import { userByAuthId } from "../model/ownership/org";
 import { getOwnedStage } from "../model/ownership/stage";
-import { getProjectForRole } from "../model/ownership/project";
+import { getProjectForWrite } from "../model/ownership/project";
+import { activeDeployment } from "../model/usageEndpoints";
+import { USER_TOKEN_SECRET_PREFIX } from "../model/userToken";
 import {
   sealStageSessionTicket,
   STAGE_SESSION_TICKET_TTL_MS,
+  type TicketViewer,
 } from "../model/stageSessionTicket";
 
 const PROVISION_ACCOUNT_FIRST =
   "Provision your organization's API account first (Settings → API Access).";
 
-/** A minted stage ticket plus the slugs the gateway's observability path uses. */
 export const stageSessionValidator = v.object({
   token: v.string(),
   expiresAt: v.number(),
@@ -56,16 +51,6 @@ export const stageSessionValidator = v.object({
 });
 
 export type StageSession = Infer<typeof stageSessionValidator>;
-
-/** Safe runtime deployment scope returned to core without stored credentials. */
-const agentDeploymentScopeValidator = v.object({
-  accountId: v.id("accounts"),
-  projectId: v.id("projects"),
-  stageId: v.id("stages"),
-  endpointId: v.string(),
-  projectSlug: v.string(),
-  stageSlug: v.string(),
-});
 
 const ensureReturn = v.object({
   _id: v.id("agentDeployments"),
@@ -76,7 +61,6 @@ const ensureReturn = v.object({
   rawApiKey: v.string(),
 });
 
-/** The revealed runtime key plus who minted it and when it last authenticated a request. */
 const revealedKeyValidator = v.object({
   apiKey: v.string(),
   createdAt: v.optional(v.number()),
@@ -86,7 +70,6 @@ const revealedKeyValidator = v.object({
 
 export type RevealedKey = Infer<typeof revealedKeyValidator>;
 
-/** Public (hash-free) view of a stage deployment for the dashboard. */
 const stageDeploymentView = v.object({
   _id: v.id("agentDeployments"),
   endpointId: v.string(),
@@ -102,11 +85,10 @@ type EnsureResult = {
   projectSlug: string;
   stageSlug: string;
   keyHint: string;
-  /** Plaintext key: freshly minted, or recovered from the stored blob. */
   rawApiKey: string;
+  userTokenSecretHint?: string;
 };
 
-/** Returns the stage's recoverable runtime key, creating one on first call. */
 export const ensureForStage = mutation({
   args: { projectId: v.id("projects"), stageId: v.id("stages") },
   returns: ensureReturn,
@@ -114,7 +96,7 @@ export const ensureForStage = mutation({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    const project = await getProjectForRole(ctx, authUser.id, projectId);
+    const project = await getProjectForWrite(ctx, authUser.id, projectId);
     if (!project) throw new Error("Project not found.");
     const member = await userByAuthId(ctx, authUser.id);
     if (!member) throw new Error("User row not found");
@@ -134,78 +116,6 @@ export const ensureForStage = mutation({
   },
 });
 
-/** Resolve the active stage deployment linked to one runtime agent. */
-export const getByAgentId = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    agentId: v.string(),
-  },
-  returns: v.union(agentDeploymentScopeValidator, v.null()),
-  handler: async (ctx, args) => {
-    const runtimeAgentId = ctx.db.normalizeId("agents", args.agentId);
-    if (!runtimeAgentId) return null;
-    const runtimeAgent = await ctx.db.get(runtimeAgentId);
-    if (!runtimeAgent || runtimeAgent.accountId !== args.accountId) return null;
-
-    const config = await ctx.db
-      .query("agentConfigs")
-      .withIndex("by_agentId", (q) => q.eq("agentId", args.agentId))
-      .unique();
-    if (!config) return null;
-
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_projectId_and_stageId_and_status", (q) =>
-        q
-          .eq("projectId", config.projectId)
-          .eq("stageId", config.stageId)
-          .eq("status", "active"),
-      )
-      .unique();
-    if (!deployment || deployment.accountId !== args.accountId) return null;
-
-    return {
-      accountId: deployment.accountId,
-      projectId: deployment.projectId,
-      stageId: deployment.stageId,
-      endpointId: deployment.endpointId,
-      projectSlug: deployment.projectSlug,
-      stageSlug: deployment.stageSlug,
-    };
-  },
-});
-
-/** Resolve a runtime key hash to the account and scope it invokes. */
-export const getByApiKeyHash = internalQuery({
-  args: { apiKeyHash: v.string() },
-  // The account rides along so core authenticates a runtime key in one call.
-  returns: v.union(
-    v.object({ ...agentDeploymentScopeValidator.fields, account: accountDoc }),
-    v.null(),
-  ),
-  handler: async (ctx, { apiKeyHash }) => {
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", apiKeyHash))
-      .unique();
-    if (!deployment || deployment.status !== "active") return null;
-
-    const account = await ctx.db.get(deployment.accountId);
-    if (!account || account.status !== "active") return null;
-
-    return {
-      accountId: deployment.accountId,
-      projectId: deployment.projectId,
-      stageId: deployment.stageId,
-      endpointId: deployment.endpointId,
-      projectSlug: deployment.projectSlug,
-      stageSlug: deployment.stageSlug,
-      account: account,
-    };
-  },
-});
-
-/** The stage's active deployment for display (no secret material). */
 export const getForStage = query({
   args: { projectId: v.id("projects"), stageId: v.id("stages") },
   returns: v.union(stageDeploymentView, v.null()),
@@ -213,20 +123,11 @@ export const getForStage = query({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    // Return null rather than throwing so a just-deleted stage doesn't
-    // crash the reactive side panel before it unmounts.
+    // Null, not a throw: a just-deleted stage must not crash the reactive side panel.
     const stage = await getOwnedStage(ctx, authUser.id, stageId);
     if (!stage || stage.projectId !== projectId) return null;
 
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_projectId_and_stageId_and_status", (q) =>
-        q
-          .eq("projectId", projectId)
-          .eq("stageId", stageId)
-          .eq("status", "active"),
-      )
-      .first();
+    const deployment = await activeDeployment(ctx, projectId, stageId);
     if (!deployment) return null;
 
     return {
@@ -240,13 +141,8 @@ export const getForStage = query({
   },
 });
 
-/**
- * Any org member: mint a short-lived stage session ticket the dashboard uses
- * in place of the runtime key for logs, traces and the test chat. Core accepts
- * it as the stage's deployment credential until it expires, but never for a
- * machine sandbox claim: any member can mint this one. Null when the stage
- * has no deployment yet.
- */
+// Any member may mint this, production included: it reads and runs a stage, never edits its config.
+// So core never accepts it for a machine sandbox claim.
 export const mintStageSession = mutation({
   args: { projectId: v.id("projects"), stageId: v.id("stages") },
   returns: v.union(
@@ -260,9 +156,14 @@ export const mintStageSession = mutation({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
+    const project = await getProjectForWrite(ctx, authUser.id, projectId);
     const stage = await getOwnedStage(ctx, authUser.id, stageId);
-    if (!stage || stage.projectId !== projectId) return null;
-    const session = await mintStageSessionTicket(ctx, projectId, stageId);
+    if (!project || stage?.projectId !== projectId) return null;
+    const admin = await getOwnedStage(ctx, authUser.id, stageId, "admin");
+    const session = await mintStageSessionTicket(ctx, projectId, stageId, {
+      ...(admin ? { admin: true as const } : {}),
+      viewer: { kind: "dashboardUser", authId: authUser.id },
+    });
 
     return session
       ? { token: session.token, expiresAt: session.expiresAt }
@@ -270,28 +171,20 @@ export const mintStageSession = mutation({
   },
 });
 
-/**
- * Seal a stage session ticket for the stage's active deployment. The caller
- * has already checked the member may read that stage, and passes
- * `sandboxWrite` only once it has checked they may also write its sandboxes.
- * Null before the first deploy. The slugs are what the gateway's
- * observability path matches on; the ids scope a machine sandbox claim.
- */
+// Callers check read access, pass `sandboxWrite` only once the member may write sandboxes,
+// `readOnly` when they may not write runs, and `admin` only for an owner or admin.
 export async function mintStageSessionTicket(
   ctx: QueryCtx,
   projectId: Id<"projects">,
   stageId: Id<"stages">,
-  sandboxWrite = false,
+  grants: {
+    sandboxWrite?: true;
+    readOnly?: true;
+    admin?: true;
+    viewer?: TicketViewer;
+  } = {},
 ): Promise<StageSession | null> {
-  const deployment = await ctx.db
-    .query("agentDeployments")
-    .withIndex("by_projectId_and_stageId_and_status", (q) =>
-      q
-        .eq("projectId", projectId)
-        .eq("stageId", stageId)
-        .eq("status", "active"),
-    )
-    .first();
+  const deployment = await activeDeployment(ctx, projectId, stageId);
   if (!deployment) return null;
 
   const expiresAt = Date.now() + STAGE_SESSION_TICKET_TTL_MS;
@@ -303,7 +196,7 @@ export async function mintStageSessionTicket(
       projectSlug: deployment.projectSlug,
       stageId: stageId,
       stageSlug: deployment.stageSlug,
-      ...(sandboxWrite ? { sandboxWrite: true as const } : {}),
+      ...grants,
       expiresAt: expiresAt,
     },
     stageTicketSecret(),
@@ -317,13 +210,6 @@ export async function mintStageSessionTicket(
   };
 }
 
-/**
- * Org admin only: decrypts the stage's stored runtime key so it can be copied
- * without re-minting, with its created and last-used metadata. Returns null
- * when the stage has no deployment yet, and for members, who stream
- * logs/traces through `mintStageSession` instead. Reactive by design, so a
- * freshly generated key appears without a reload.
- */
 export const revealKeyForStage = query({
   args: { projectId: v.id("projects"), stageId: v.id("stages") },
   returns: v.union(revealedKeyValidator, v.null()),
@@ -334,15 +220,7 @@ export const revealKeyForStage = query({
     const stage = await getOwnedStage(ctx, authUser.id, stageId, "admin");
     if (!stage || stage.projectId !== projectId) return null;
 
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_projectId_and_stageId_and_status", (q) =>
-        q
-          .eq("projectId", projectId)
-          .eq("stageId", stageId)
-          .eq("status", "active"),
-      )
-      .first();
+    const deployment = await activeDeployment(ctx, projectId, stageId);
     if (!deployment) return null;
 
     return {
@@ -354,18 +232,12 @@ export const revealKeyForStage = query({
   },
 });
 
-/**
- * Core calls this in the background after a runtime key authenticates a
- * request, throttled per key in process, so it is not a write per request.
- */
+// Core throttles this per key in process, so it is not a write per request.
 export const touchLastUsed = internalMutation({
   args: { apiKeyHash: v.string(), usedAt: v.number() },
   returns: v.null(),
   handler: async (ctx, { apiKeyHash, usedAt }): Promise<null> => {
-    const deployment = await ctx.db
-      .query("agentDeployments")
-      .withIndex("by_apiKeyHash", (q) => q.eq("apiKeyHash", apiKeyHash))
-      .unique();
+    const deployment = await runtimeCredential(ctx, apiKeyHash);
     if (deployment && (deployment.lastUsedAt ?? 0) < usedAt) {
       await ctx.db.patch(deployment._id, { lastUsedAt: usedAt });
     }
@@ -374,11 +246,190 @@ export const touchLastUsed = internalMutation({
   },
 });
 
-/**
- * Regenerate the stage's runtime key and return the new plaintext. If the
- * stage has no key yet this mints the first one (same as
- * `ensureForStage`), so a rotate is always safe to call.
- */
+const keyScope = { projectId: v.id("projects"), stageId: v.id("stages") };
+const keyMetadata = v.object({
+  id: v.id("runtimeKeys"),
+  name: v.string(),
+  keyHint: v.string(),
+  createdBy: v.string(),
+  createdAt: v.number(),
+  lastUsedAt: v.optional(v.number()),
+});
+
+export const listNamedKeys = query({
+  args: keyScope,
+  returns: v.array(keyMetadata),
+  handler: async (
+    ctx,
+    { projectId, stageId },
+  ): Promise<Infer<typeof keyMetadata>[]> => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) throw new Error("User not found or not authenticated");
+    const stage = await getOwnedStage(ctx, authUser.id, stageId);
+    if (stage?.projectId !== projectId) return [];
+    const project = await ctx.db.get(projectId);
+    const member = await userByAuthId(ctx, authUser.id);
+    if (
+      !project ||
+      !member ||
+      !(await hasDashboardPermission(ctx, project.orgId, member, "keys:read", {
+        projectId: projectId,
+        stageId: stageId,
+      }))
+    )
+      return [];
+    const deployment = await activeDeployment(ctx, projectId, stageId);
+    if (!deployment) return [];
+
+    return await namedKeyList(ctx, deployment._id);
+  },
+});
+
+export async function namedKeyList(
+  ctx: QueryCtx,
+  deploymentId: Id<"agentDeployments">,
+): Promise<Infer<typeof keyMetadata>[]> {
+  const keys = await ctx.db
+    .query("runtimeKeys")
+    .withIndex("by_deployment_name", (q) => q.eq("deploymentId", deploymentId))
+    .collect();
+
+  return keys.map((key) => ({
+    id: key._id,
+    name: key.name,
+    keyHint: key.keyHint,
+    createdBy: key.createdBy,
+    createdAt: key._creationTime,
+    lastUsedAt: key.lastUsedAt,
+  }));
+}
+
+export const createNamedKey = mutation({
+  args: { ...keyScope, name: v.string() },
+  returns: v.object({ id: v.id("runtimeKeys"), rawApiKey: v.string() }),
+  handler: async (
+    ctx,
+    { projectId, stageId, name },
+  ): Promise<{ id: Id<"runtimeKeys">; rawApiKey: string }> => {
+    const user = await keyWriter(ctx, projectId, stageId);
+
+    return await createRuntimeKey(
+      ctx,
+      projectId,
+      stageId,
+      name,
+      deriveName(user),
+      dashboardAuditActor(user),
+    );
+  },
+});
+
+export const revokeNamedKey = mutation({
+  args: { ...keyScope, id: v.id("runtimeKeys") },
+  returns: v.null(),
+  handler: async (ctx, { projectId, stageId, id }): Promise<null> => {
+    const user = await keyWriter(ctx, projectId, stageId);
+    await revokeRuntimeKey(
+      ctx,
+      projectId,
+      stageId,
+      id,
+      dashboardAuditActor(user),
+    );
+
+    return null;
+  },
+});
+
+const MAX_NAMED_KEYS = 50;
+
+export async function createRuntimeKey(
+  ctx: MutationCtx,
+  projectId: Id<"projects">,
+  stageId: Id<"stages">,
+  input: string,
+  createdBy: string,
+  actor: AuditActor,
+): Promise<{ id: Id<"runtimeKeys">; rawApiKey: string }> {
+  const name = input.trim();
+  const lowered = name.toLowerCase();
+  if (!name || name.length > 64 || lowered === "default")
+    throw new Error("Choose a name other than Default, up to 64 characters.");
+  const deployment = await activeDeployment(ctx, projectId, stageId);
+  if (!deployment) throw new Error("Create the default runtime key first.");
+  const existing = await ctx.db
+    .query("runtimeKeys")
+    .withIndex("by_deployment_name", (q) =>
+      q.eq("deploymentId", deployment._id),
+    )
+    .collect();
+  if (existing.some((key) => key.name.toLowerCase() === lowered))
+    throw new Error("That key name is already in use.");
+  if (existing.length >= MAX_NAMED_KEYS)
+    throw new Error(
+      `A stage can have up to ${MAX_NAMED_KEYS} named runtime keys.`,
+    );
+  const rawApiKey = randomToken(RUNTIME_KEY_PREFIX);
+  const id = await ctx.db.insert("runtimeKeys", {
+    deploymentId: deployment._id,
+    name: name,
+    createdBy: createdBy,
+    keyHint: keyHint(RUNTIME_KEY_PREFIX, rawApiKey),
+    apiKeyHash: await sha256Hex(rawApiKey),
+  });
+  await recordDeploymentAudit(ctx, actor, {
+    accountId: deployment.accountId,
+    projectId: projectId,
+    stageId: stageId,
+    action: "key-created",
+    endpointId: deployment.endpointId,
+    summary: `Created runtime key ${name}`,
+  });
+
+  return { id: id, rawApiKey: rawApiKey };
+}
+
+export async function revokeRuntimeKey(
+  ctx: MutationCtx,
+  projectId: Id<"projects">,
+  stageId: Id<"stages">,
+  id: Id<"runtimeKeys">,
+  actor: AuditActor,
+): Promise<void> {
+  const deployment = await activeDeployment(ctx, projectId, stageId);
+  const key = await ctx.db.get(id);
+  if (!deployment || key?.deploymentId !== deployment._id)
+    throw new Error("Runtime key not found.");
+  await ctx.db.delete(id);
+  await recordDeploymentAudit(ctx, actor, {
+    accountId: deployment.accountId,
+    projectId: projectId,
+    stageId: stageId,
+    action: "key-revoked",
+    endpointId: deployment.endpointId,
+    summary: `Revoked runtime key ${key.name}`,
+  });
+}
+
+async function keyWriter(
+  ctx: MutationCtx,
+  projectId: Id<"projects">,
+  stageId: Id<"stages">,
+): Promise<AuthUser> {
+  const authUser = await authKit.getAuthUser(ctx);
+  if (!authUser) throw new Error("User not found or not authenticated");
+  const project = await getProjectForWrite(ctx, authUser.id, projectId);
+  if (!project) throw new Error("Project not found.");
+  const member = await userByAuthId(ctx, authUser.id);
+  if (!member) throw new Error("User row not found");
+  await requireDashboardPermission(ctx, project.orgId, member, "keys:write", {
+    projectId: projectId,
+    stageId: stageId,
+  });
+
+  return authUser;
+}
+
 export const rotate = mutation({
   args: { projectId: v.id("projects"), stageId: v.id("stages") },
   returns: ensureReturn,
@@ -386,7 +437,7 @@ export const rotate = mutation({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    const project = await getProjectForRole(ctx, authUser.id, projectId);
+    const project = await getProjectForWrite(ctx, authUser.id, projectId);
     if (!project) throw new Error("Project not found.");
     const member = await userByAuthId(ctx, authUser.id);
     if (!member) throw new Error("User row not found");
@@ -420,12 +471,106 @@ export const rotate = mutation({
   },
 });
 
-/**
- * Mints a stage's runtime key and audits it, so Monitoring and Tracing stream
- * from the first visit. Project and stage creation call it right after the
- * insert; `ensureForStage` calls it on demand. Returns null while the org has
- * no API account yet.
- */
+const userTokenSecretView = v.object({
+  hint: v.string(),
+  createdAt: v.optional(v.number()),
+});
+
+export const userTokenSecretReturn = v.object({
+  secret: v.string(),
+  hint: v.string(),
+});
+
+export const userTokenSecretForStage = query({
+  args: { projectId: v.id("projects"), stageId: v.id("stages") },
+  returns: v.union(userTokenSecretView, v.null()),
+  handler: async (
+    ctx,
+    { projectId, stageId },
+  ): Promise<Infer<typeof userTokenSecretView> | null> => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) throw new Error("User not found or not authenticated");
+
+    const stage = await getOwnedStage(ctx, authUser.id, stageId);
+    if (!stage || stage.projectId !== projectId) return null;
+    const deployment = await activeDeployment(ctx, projectId, stageId);
+    if (!deployment?.userTokenSecretHint) return null;
+
+    return {
+      hint: deployment.userTokenSecretHint,
+      createdAt: deployment.userTokenSecretCreatedAt,
+    };
+  },
+});
+
+export const rotateUserTokenSecret = mutation({
+  args: { projectId: v.id("projects"), stageId: v.id("stages") },
+  returns: userTokenSecretReturn,
+  handler: async (
+    ctx,
+    { projectId, stageId },
+  ): Promise<Infer<typeof userTokenSecretReturn>> => {
+    const authUser = await authKit.getAuthUser(ctx);
+    if (!authUser) throw new Error("User not found or not authenticated");
+
+    const project = await getProjectForWrite(ctx, authUser.id, projectId);
+    if (!project) throw new Error("Project not found.");
+    const member = await userByAuthId(ctx, authUser.id);
+    if (!member) throw new Error("User row not found");
+    await requireDashboardPermission(ctx, project.orgId, member, "keys:write", {
+      projectId: projectId,
+      stageId: stageId,
+    });
+    const rotated = await rotateStageUserTokenSecret(
+      ctx,
+      projectId,
+      stageId,
+      dashboardAuditActor(authUser),
+    );
+    if (!rotated) throw new Error("Generate the stage's runtime key first.");
+
+    return rotated;
+  },
+});
+
+// The caller has already checked `keys:write`.
+export async function rotateStageUserTokenSecret(
+  ctx: MutationCtx,
+  projectId: Id<"projects">,
+  stageId: Id<"stages">,
+  actor: AuditActor,
+): Promise<Infer<typeof userTokenSecretReturn> | null> {
+  const deployment = await activeDeployment(ctx, projectId, stageId);
+  if (!deployment) return null;
+
+  const secret = randomToken(USER_TOKEN_SECRET_PREFIX);
+  const cipher = await accountCipherForWrite(ctx, deployment.accountId);
+  const blob = await cipher.encrypt(
+    "agentDeployments:userTokenSecretCiphertext",
+    { value: secret },
+  );
+  const hint = keyHint(USER_TOKEN_SECRET_PREFIX, secret);
+  const now = Date.now();
+  await ctx.db.patch(deployment._id, {
+    userTokenSecretCiphertext: blob.ciphertext,
+    userTokenSecretIv: blob.iv,
+    userTokenSecretTag: blob.tag,
+    userTokenSecretHint: hint,
+    userTokenSecretCreatedAt: now,
+    updatedAt: now,
+  });
+  await recordDeploymentAudit(ctx, actor, {
+    accountId: deployment.accountId,
+    projectId: projectId,
+    stageId: stageId,
+    action: "user-token-secret-rotated",
+    endpointId: deployment.endpointId,
+    summary: "User token signing secret rotated",
+  });
+
+  return { secret: secret, hint: hint };
+}
+
 export async function readyStageDeployment(
   ctx: MutationCtx,
   user: AuthUser,
@@ -456,11 +601,6 @@ export async function readyStageDeployment(
   return result;
 }
 
-/**
- * Find the stage's active deployment, creating one (with a fresh key) when
- * absent. When `rotate` is true an existing key is regenerated. Returns the raw
- * key whenever it can, either minted now or decrypted from the at-rest blob.
- */
 export async function ensureStageDeployment(
   ctx: MutationCtx,
   args: {
@@ -470,27 +610,16 @@ export async function ensureStageDeployment(
     stageId: Id<"stages">;
     projectSlug: string;
     stageSlug: string;
-    /** Display name stamped on a newly minted or rotated key. */
     createdBy?: string;
-    /** The member behind it, when the dashboard minted or rotated. */
     createdByUserId?: Id<"users">;
     rotate?: boolean;
   },
 ): Promise<EnsureResult> {
   const endpointId = endpointIdForStage(args.stageId);
-  const existing = await ctx.db
-    .query("agentDeployments")
-    .withIndex("by_projectId_and_stageId_and_status", (q) =>
-      q
-        .eq("projectId", args.projectId)
-        .eq("stageId", args.stageId)
-        .eq("status", "active"),
-    )
-    .first();
+  const existing = await activeDeployment(ctx, args.projectId, args.stageId);
 
   if (existing && args.rotate !== true) {
-    // Keep slugs fresh (project/stage can be renamed) but reuse the key,
-    // recovering its plaintext from the stored blob.
+    // A rename changes the slugs, never the key.
     if (
       existing.projectSlug !== args.projectSlug ||
       existing.stageSlug !== args.stageSlug
@@ -509,6 +638,7 @@ export async function ensureStageDeployment(
       stageSlug: args.stageSlug,
       keyHint: existing.keyHint,
       rawApiKey: await decryptApiKey(ctx, existing),
+      userTokenSecretHint: existing.userTokenSecretHint,
     };
   }
 
@@ -537,6 +667,7 @@ export async function ensureStageDeployment(
       stageSlug: args.stageSlug,
       keyHint: keyHint,
       rawApiKey: rawApiKey,
+      userTokenSecretHint: existing.userTokenSecretHint,
     };
   }
 
@@ -567,7 +698,6 @@ export async function ensureStageDeployment(
   };
 }
 
-/** Decrypt a deployment's stored runtime key. */
 async function decryptApiKey(
   ctx: QueryCtx | MutationCtx,
   deployment: {
@@ -591,10 +721,6 @@ async function decryptApiKey(
   return value;
 }
 
-/**
- * The stored columns for a runtime key: its hash, masked hint and blob sealed
- * under the account's key. Minting writes these.
- */
 async function runtimeKeyFields(
   ctx: MutationCtx,
   accountId: Id<"accounts">,
@@ -619,12 +745,10 @@ async function runtimeKeyFields(
   };
 }
 
-/** Stable opaque endpoint handle for a stage's runtime API. */
 function endpointIdForStage(stageId: Id<"stages">): string {
   return `stage-${stageId.slice(-8)}`;
 }
 
-/** Record a dashboard deployment mutation without storing runtime keys. */
 async function recordDeploymentAudit(
   ctx: MutationCtx,
   actor: AuditActor,
@@ -676,14 +800,14 @@ async function resolveStageContext(
 
   return {
     account: account,
-    projectSlug: project.slug ?? "project",
+    projectSlug: project.slug,
     stageSlug: stage.name.toLowerCase(),
     authId: project.authId,
   };
 }
 
 /** Same value as core's `STAGE_TICKET_SECRET`, which verifies what this signs. */
-function stageTicketSecret(): string {
+export function stageTicketSecret(): string {
   const secret = process.env.STAGE_TICKET_SECRET;
   if (!secret) {
     throw new Error(

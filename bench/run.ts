@@ -1,24 +1,24 @@
-/**
- * `bun run bench` measures the suite and prints it.
- * `bun run bench:check` measures, grades against bench/baselines.json, and exits
- *   1 on a blocking regression. This is what CI runs.
- * `bun run bench:record` overwrites the baselines from a fresh measurement,
- *   or from a result file with `--from <bench-result.json>`. Never called by
- *   CI to commit anything: a baseline moves only through a reviewed commit.
- */
-
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allCases } from "./cases/index.ts";
 import {
   compareToBaselines,
+  confirmFailures,
   formatNs,
   measureCases,
   type BenchBaselineFile,
   type BenchComparison,
+  type BenchMeasurement,
   type BenchResultFile,
+  type BenchStatus,
 } from "./runner.ts";
 
 const BASELINES_PATH = join(
@@ -26,7 +26,7 @@ const BASELINES_PATH = join(
   "baselines.json",
 );
 const DEFAULT_CEILING_MULTIPLIER = 3;
-const STATUS_MARKS: Readonly<Record<string, string>> = {
+const STATUS_MARKS: Readonly<Record<BenchStatus, string>> = {
   improved: "FASTER",
   new: "NEW",
   noisy: "NOISY",
@@ -43,9 +43,7 @@ const mode = args.has("--record")
     ? "check"
     : "run";
 
-// `--only <prefix>` runs a slice of the suite while iterating on a case; a
-// partial run is never graded or recorded, since the machine ratio needs the
-// whole suite to mean anything.
+// A partial run is never graded or recorded: the machine ratio needs the whole suite.
 const onlyIndex = process.argv.indexOf("--only");
 const only = onlyIndex === -1 ? null : (process.argv[onlyIndex + 1] ?? null);
 const selectedCases =
@@ -59,13 +57,18 @@ if (only !== null && mode !== "run") {
   process.exit(2);
 }
 
-// `--record --from <result.json>` adopts a run already measured, so CI can
-// upload a baselines file from the same numbers it graded instead of running
-// the suite a second time.
+// Lets CI record baselines from the numbers it already graded instead of re-running.
 const fromIndex = process.argv.indexOf("--from");
 const from = fromIndex === -1 ? null : (process.argv[fromIndex + 1] ?? null);
 if (from !== null && mode !== "record") {
   console.error("--from is for `bun run bench:record`");
+  process.exit(2);
+}
+
+if (mode === "check" && !existsSync(BASELINES_PATH)) {
+  console.error(
+    "bench/baselines.json is missing. Run `bun run bench:record` first.",
+  );
   process.exit(2);
 }
 
@@ -86,6 +89,17 @@ const result: BenchResultFile =
           );
         }),
       };
+const baselines =
+  mode === "check"
+    ? (JSON.parse(readFileSync(BASELINES_PATH, "utf8")) as BenchBaselineFile)
+    : null;
+if (baselines)
+  result.measurements = await confirmFailures(
+    result.measurements,
+    baselines,
+    result,
+    measureInFreshProcess,
+  );
 const measurements = result.measurements;
 
 const outIndex = process.argv.indexOf("--out");
@@ -112,30 +126,18 @@ if (mode === "record") {
   process.exit(0);
 }
 
-if (mode === "run") {
+if (!baselines) {
   printMeasurements(result);
   process.exit(0);
 }
 
-if (!existsSync(BASELINES_PATH)) {
-  console.error(
-    "bench/baselines.json is missing. Run `bun run bench:record` first.",
-  );
-  process.exit(2);
-}
-
-const baselines = JSON.parse(
-  readFileSync(BASELINES_PATH, "utf8"),
-) as BenchBaselineFile;
 const { comparisons, machineRatio, orphaned } = compareToBaselines(
   measurements,
   baselines,
-  { platform: result.platform, arch: result.arch },
+  result,
 );
 printComparisons(result, comparisons, machineRatio);
 
-// A baseline nothing measured is a case that was renamed or deleted with its
-// gate still on the books. Re-recording drops it; until then the check fails.
 if (orphaned.length > 0) {
   console.error(
     `\n${orphaned.length} baseline${orphaned.length === 1 ? "" : "s"} with no case in this run:`,
@@ -163,6 +165,28 @@ if (failures.length > 0) {
 
 console.log("\nNo blocking performance regressions.");
 
+// Bun can settle on slow machine code for one case and keep it for the whole process.
+async function measureInFreshProcess(name: string): Promise<BenchMeasurement> {
+  const dir = mkdtempSync(join(tmpdir(), "broods-bench-"));
+  const out = join(dir, "again.json");
+  try {
+    console.error(
+      `  ${name} looks slower, so a fresh process measures it again`,
+    );
+    await Bun.$`${process.execPath} ${import.meta.path} --only ${name} --out ${out}`.quiet();
+    const { measurements: again } = JSON.parse(
+      readFileSync(out, "utf8"),
+    ) as BenchResultFile;
+    const found = again.find((measurement) => measurement.name === name);
+    if (!found) throw new Error(`${name} was not measured again`);
+    console.error(`  measured ${name} again (${formatNs(found.nsPerOp)}/op)`);
+
+    return found;
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
 function printComparisons(
   resultFile: BenchResultFile,
   graded: readonly BenchComparison[],
@@ -186,7 +210,7 @@ function printComparisons(
           : `${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(1)}%`
         ).padStart(10) +
         `${measured.rsdPct.toFixed(1)}%`.padStart(9) +
-        `  ${STATUS_MARKS[comparison.status] ?? comparison.status}` +
+        `  ${STATUS_MARKS[comparison.status]}` +
         (comparison.note ? ` (${comparison.note})` : ""),
     );
   }
@@ -220,11 +244,7 @@ function printMeasurements(resultFile: BenchResultFile): void {
   }
 }
 
-/**
- * Build a baselines file from a measurement run, carrying forward each case's
- * existing gate and ceiling so re-recording a number never quietly relaxes the
- * policy that was reviewed with it.
- */
+// Carries each gate and ceiling forward so re-recording never relaxes a reviewed policy.
 function recordBaselines(measured: BenchResultFile): BenchBaselineFile {
   const previous: BenchBaselineFile | null = existsSync(BASELINES_PATH)
     ? (JSON.parse(readFileSync(BASELINES_PATH, "utf8")) as BenchBaselineFile)
@@ -233,8 +253,6 @@ function recordBaselines(measured: BenchResultFile): BenchBaselineFile {
   const cases: BenchBaselineFile["cases"] = {};
   for (const measurement of measured.measurements) {
     const prior = previous?.cases[measurement.name];
-    // A case that could not run here has no number to record. Keep whatever
-    // baseline it already had rather than overwriting it with a zero.
     if (measurement.skipped) {
       if (prior) cases[measurement.name] = prior;
       continue;

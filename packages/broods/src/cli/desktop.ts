@@ -1,9 +1,3 @@
-/**
- * Runs the Swift helper behind `broods machine --computer`: one long-lived
- * child, one JSON request per line in and one reply per line out. The helper
- * is compiled with `swiftc` on first use into ~/.broods/desktop/<hash>/.
- */
-
 import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -38,6 +32,12 @@ export interface DesktopDisplay {
   scale: number;
 }
 
+export interface DesktopOptions {
+  allowApps?: string[];
+  denyApps?: string[];
+  overlay?: boolean;
+}
+
 export interface DesktopPermissions {
   accessibility: boolean;
   screenRecording: boolean;
@@ -59,8 +59,16 @@ export class DesktopDriver {
   #exited = false;
   readonly #pending = new Map<string, PendingReply>();
 
-  constructor(binary: string) {
-    this.#child = spawn(binary, [], { stdio: ["pipe", "pipe", "inherit"] });
+  constructor(binary: string, options: DesktopOptions = {}) {
+    const args: string[] = [];
+    if (options.overlay === false) args.push("--no-overlay");
+    if (options.denyApps?.length) {
+      args.push("--deny-apps", options.denyApps.join(","));
+    }
+    if (options.allowApps?.length) {
+      args.push("--allow-apps", options.allowApps.join(","));
+    }
+    this.#child = spawn(binary, args, { stdio: ["pipe", "pipe", "inherit"] });
     createInterface({ input: this.#child.stdout }).on(
       "line",
       (line: string): void => {
@@ -140,9 +148,14 @@ export class DesktopDriver {
   }
 }
 
-/** Throws with the fix when this computer cannot build or start the helper. */
-export async function startDesktop(request: boolean): Promise<DesktopReport> {
-  const driver = new DesktopDriver(buildHelper());
+export async function startDesktop(
+  request: boolean,
+  options: DesktopOptions = {},
+): Promise<DesktopReport> {
+  const driver = new DesktopDriver(
+    buildSwiftHelper(HELPER_NAME, helperSource),
+    options,
+  );
   try {
     const display = await driver.display();
     const permissions = await driver.permissions(request);
@@ -154,31 +167,28 @@ export async function startDesktop(request: boolean): Promise<DesktopReport> {
   }
 }
 
-// Keyed by the source hash, so a CLI upgrade rebuilds and an unchanged one starts at once.
-function buildHelper(): string {
+/** Compiles a bundled Swift helper once per source version and returns the binary's path. */
+export function buildSwiftHelper(name: string, source: string): string {
   if (process.platform !== "darwin") {
-    throw new Error("computer use is macOS only for now");
+    throw new Error(`${name} is macOS only for now`);
   }
-  const hash = createHash("sha256")
-    .update(helperSource)
-    .digest("hex")
-    .slice(0, 16);
+  const hash = createHash("sha256").update(source).digest("hex").slice(0, 16);
   const dir = join(HELPER_ROOT, hash);
-  const binary = join(dir, HELPER_NAME);
+  const binary = join(dir, name);
   if (existsSync(binary)) return binary;
   mkdirSync(dir, { recursive: true });
-  const source = join(dir, `${HELPER_NAME}.swift`);
-  writeFileSync(source, helperSource);
-  const build = spawnSync("swiftc", ["-O", "-o", binary, source], {
+  const file = join(dir, `${name}.swift`);
+  writeFileSync(file, source);
+  const build = spawnSync("swiftc", ["-O", "-o", binary, file], {
     encoding: "utf8",
   });
   if (build.error) {
     throw new Error(
-      "computer use needs the Swift compiler. Install Xcode Command Line Tools: xcode-select --install",
+      `${name} needs the Swift compiler. Install Xcode Command Line Tools: xcode-select --install`,
     );
   }
   if (build.status !== 0) {
-    throw new Error(`the desktop helper failed to build:\n${build.stderr}`);
+    throw new Error(`${name} failed to build:\n${build.stderr}`);
   }
 
   return binary;

@@ -1,22 +1,19 @@
-/**
- * Enforcement wiring for OPA-backed policy. Mode rides on the policy document,
- * and the rego applies it, so the harness acts on the verdict it is given. What
- * is left to check here is the OPA-unreachable path, which must fail closed only
- * where something actually enforces, plus OPA_API_TOKEN authentication.
- */
-
-import { afterAll, describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it, spyOn } from "bun:test";
 import {
+  allowedWorkspaces,
   channelPolicyIdentity,
   createPolicyToolApproval,
   evaluateChannelInvoke,
   policyDecisionLogMessage,
+  refusesInvocation,
 } from "../src/harness/policy.ts";
 import {
+  getStorage,
   setStorageForTests,
   type AuditLedgerInput,
   type Storage,
 } from "../src/shared/storage.ts";
+import { drainInFlight } from "../src/shared/in-flight.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
 
 let policyMode: "enforce" | "audit" = "enforce";
@@ -59,7 +56,6 @@ const ENFORCED_DENIAL = {
   auditedRuleIds: [],
 };
 
-// Stands in for what the rego returns once it has applied the policy's mode.
 let opaResult: Record<string, unknown> | undefined = ENFORCED_DENIAL;
 
 const seenAuthHeaders: Array<string | null> = [];
@@ -181,16 +177,14 @@ describe("agent policy enforce mode", () => {
     };
     const approval = await createPolicyToolApproval(
       agentConfig(),
-      { accountId: "acct_1", agentId: "agent_1", principal: principal },
+      () => ({ accountId: "acct_1", agentId: "agent_1", principal: principal }),
       [],
     );
     expect(approval).toBeDefined();
     const status = await approval!(toolCallEvent);
     expect(decisionType(status)).toBe("denied");
-    // The principal reaches OPA whole, so a rule can read the chain.
     expect(seenPolicyInputs[0]).toMatchObject({ principal: principal });
-    // An enforced denial is an account event: it lands on the audit ledger
-    // with the tool, the rule and the chain, never the tool input.
+    // An enforced denial is an audit-ledger event, and never carries the tool input.
     expect(auditWrites).toHaveLength(1);
     expect(auditWrites[0]).toMatchObject({
       accountId: "acct_1",
@@ -207,8 +201,36 @@ describe("agent policy enforce mode", () => {
     expect(JSON.stringify(auditWrites[0])).not.toContain("rm -rf");
   });
 
-  // An auditing policy is downgraded by the rego, not here: the harness must
-  // pass that verdict straight through rather than second-guessing it.
+  it("drains an enforced denial's audit write before shutdown", async (): Promise<void> => {
+    const release = Promise.withResolvers<void>();
+    const append = spyOn(getStorage().auditLedger, "append").mockImplementation(
+      async (): Promise<void> => {
+        await release.promise;
+      },
+    );
+    let drained = false;
+    let draining: Promise<void> | undefined;
+    try {
+      const approval = await createPolicyToolApproval(
+        agentConfig(),
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
+        [],
+      );
+      expect(decisionType(await approval!(toolCallEvent))).toBe("denied");
+      draining = drainInFlight().then((): void => {
+        drained = true;
+      });
+      await Bun.sleep(0);
+      expect(drained).toBe(false);
+    } finally {
+      release.resolve();
+      await draining;
+      append.mockRestore();
+    }
+    expect(drained).toBe(true);
+  });
+
+  // The rego downgrades an auditing policy; the harness passes that verdict straight through.
   it("approves the verdict an auditing policy produced", async () => {
     auditWrites.length = 0;
     policyMode = "audit";
@@ -224,7 +246,7 @@ describe("agent policy enforce mode", () => {
     try {
       const approval = await createPolicyToolApproval(
         agentConfig(),
-        { accountId: "acct_1", agentId: "agent_1" },
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
         [],
       );
       expect(approval).toBeDefined();
@@ -241,7 +263,7 @@ describe("agent policy enforce mode", () => {
     await withUnreachableOpa(async () => {
       const approval = await createPolicyToolApproval(
         agentConfig(),
-        { accountId: "acct_1", agentId: "agent_1" },
+        () => ({ accountId: "acct_1", agentId: "agent_1" }),
         [],
       );
       expect(approval).toBeDefined();
@@ -249,15 +271,14 @@ describe("agent policy enforce mode", () => {
     });
   });
 
-  // The mode lives in a document this path did read, so an outage must not turn
-  // a policy nobody has promoted yet into one that refuses.
+  // The mode comes from the document, so an outage must not make an unpromoted policy refuse.
   it("stays open when OPA is unreachable and nothing enforces", async () => {
     policyMode = "audit";
     try {
       await withUnreachableOpa(async () => {
         const approval = await createPolicyToolApproval(
           agentConfig(),
-          { accountId: "acct_1", agentId: "agent_1" },
+          () => ({ accountId: "acct_1", agentId: "agent_1" }),
           [],
         );
         expect(approval).toBeDefined();
@@ -266,6 +287,28 @@ describe("agent policy enforce mode", () => {
     } finally {
       policyMode = "enforce";
     }
+  });
+
+  it("keeps a hidden tool's input out of the decision log", async () => {
+    const approval = await createPolicyToolApproval(
+      agentConfig(),
+      () => ({ accountId: "acct_1", agentId: "agent_1" }),
+      [],
+      { hidesInput: (toolName): boolean => toolName === "bash" },
+    );
+    const write = spyOn(process.stdout, "write").mockImplementation(
+      (): boolean => true,
+    );
+    let logged = "";
+    try {
+      await approval!(toolCallEvent);
+      logged = write.mock.calls.map(([line]) => String(line)).join("");
+    } finally {
+      write.mockRestore();
+    }
+
+    expect(logged).toContain("Agent policy denied bash");
+    expect(logged).not.toContain("rm -rf");
   });
 
   it("sends the OPA_API_TOKEN bearer header on evaluations", () => {
@@ -292,7 +335,7 @@ describe("agent policy enforce mode", () => {
   it("carries the channel place and person onto the policy input", async () => {
     const approval = await createPolicyToolApproval(
       agentConfig(),
-      {
+      () => ({
         accountId: "acct_1",
         agentId: "agent_1",
         channel: "slack",
@@ -303,13 +346,11 @@ describe("agent policy enforce mode", () => {
           userId: "U777",
           userName: "Ana",
         }),
-      },
+      }),
       [],
     );
     await approval!(toolCallEvent);
 
-    // The rego resolves any dotted path on input, so a rule can already say
-    // "deny unless input.channelId is C042OPS" with no policy-engine change.
     expect(seenPolicyInputs).toContainEqual(
       expect.objectContaining({
         channel: "slack",
@@ -321,9 +362,27 @@ describe("agent policy enforce mode", () => {
     );
   });
 
+  it("reads who asked on every call, so a steer mid-run takes effect", async () => {
+    let userId: string | undefined = "user_01";
+    const approval = await createPolicyToolApproval(
+      agentConfig(),
+      () => ({
+        accountId: "acct_1",
+        agentId: "agent_1",
+        ...(userId ? { channel: "mcp", userId: userId } : {}),
+      }),
+      [],
+    );
+    await approval!(toolCallEvent);
+    expect(seenPolicyInputs.at(-1)).toMatchObject({ userId: "user_01" });
+    userId = undefined;
+    await approval!(toolCallEvent);
+
+    expect(seenPolicyInputs.at(-1)).not.toHaveProperty("userId");
+  });
+
   it("omits channel identity fields that the provider did not supply", () => {
-    // No identity means nobody knows the roles, so the attribute stays absent
-    // and a negated operator cannot match on it.
+    // No identity means the roles are unknown: absent, so a negated operator cannot match.
     expect(channelPolicyIdentity(undefined)).toEqual({});
     expect(channelPolicyIdentity({ channelId: "C1" })).toEqual({
       channelId: "C1",
@@ -337,6 +396,67 @@ describe("agent policy enforce mode", () => {
       userId: "U1",
       userRoles: [],
     });
+  });
+});
+
+describe("workspace visibility", () => {
+  it("filters before memory loads and leaves older policies unchanged", async (): Promise<void> => {
+    const workspaces = [
+      {
+        name: "notes",
+        workspaceId: "w1",
+        namespace: "one",
+        config: { storage: { provider: "s3" as const } },
+      },
+    ];
+    const input = {
+      accountId: "acct_1",
+      trigger: "cron" as const,
+      cronName: "review",
+      cronManagedBy: "cli" as const,
+    };
+    const previous = getStorage();
+    try {
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        workspaces,
+      );
+      const record = policyRecord();
+      setStorageForTests({
+        agentPolicies: {
+          getById: async () => ({
+            ...record,
+            document: {
+              ...record.document,
+              rules: [
+                {
+                  id: "attach",
+                  effect: "allow",
+                  actions: ["workspace.read"],
+                  resources: { toolNames: ["workspace_attach"] },
+                },
+              ],
+            },
+          }),
+        },
+      } as unknown as Storage);
+      opaResult = ENFORCED_DENIAL;
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        [],
+      );
+      expect(seenPolicyInputs.at(-1)).toMatchObject({
+        ...input,
+        action: "workspace.read",
+        workspaceName: "notes",
+        toolName: "workspace_attach",
+      });
+      opaResult = { allowed: true };
+      expect(await allowedWorkspaces(agentConfig(), input, workspaces)).toEqual(
+        workspaces,
+      );
+    } finally {
+      opaResult = ENFORCED_DENIAL;
+      setStorageForTests(previous);
+    }
   });
 });
 
@@ -359,7 +479,6 @@ describe("agent.invoke gate", () => {
     });
   });
 
-  // The same rule, from a policy nobody promoted: reported, and let through.
   it("reports an audited denial and still admits the turn", async () => {
     policyMode = "audit";
     opaResult = {
@@ -397,8 +516,7 @@ describe("agent.invoke gate", () => {
   });
 
   it("sends a deny-all document for a policy that resolves to nothing", async (): Promise<void> => {
-    // A deleted policy used to vanish from the set. If it was the only
-    // enforcing one, both gates dropped to audit and let everything through.
+    // A deleted policy must not drop out of the set and silently downgrade the gates to audit.
     setStorageForTests({
       agentPolicies: { getById: async (): Promise<null> => null },
     } as unknown as Storage);
@@ -430,8 +548,7 @@ describe("agent.invoke gate", () => {
   });
 
   it("sends the actor and channel to OPA as agent.invoke", async () => {
-    // Drive its own evaluation: asserting on a sibling test's recorded input
-    // passes only when that test ran first, and breaks under -t or .only.
+    // Drive its own evaluation so the test still holds under -t or .only.
     await evaluateChannelInvoke(agentConfig(), {
       accountId: "acct_1",
       agentId: "agent_1",
@@ -502,6 +619,7 @@ describe("agent.invoke gate", () => {
 
       expect(enforced?.allowed).toBe(false);
       expect(enforced?.mode).toBe("enforce");
+      expect(refusesInvocation(enforced, false)).toBe(true);
       expect(audited?.allowed).toBe(true);
       expect(audited?.mode).toBe("audit");
     } finally {

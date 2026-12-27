@@ -3,45 +3,33 @@ import { openGallery } from "../lib/gallery";
 
 type Box = { height: number; width: number; x: number; y: number };
 
-/** What sits on top at one point sampled along an edge's line. */
 type Hit = {
   at: DOMPoint;
   control: string | null | undefined;
   edge: string | null | undefined;
-  /** A card at the line's first or last sample, where the edge meets it. */
   end: boolean;
 };
 
 type Point = { x: number; y: number };
 
-const AGENTS = ["tracy", "coder", "reviewer"];
+const AGENTS = ["support", "coder", "reviewer"];
 
-// Chips are measured against frames on screen; a pixel of slack covers the
-// sub-pixel rounding of the fitted zoom.
 const SLACK = 1;
 
-// How far an edge's end may sit from a box side: the handle straddles it.
 const HANDLE_SLACK = 8;
 
-// Two runs closer than this, in flow units, draw over each other.
 const OVERLAP_DISTANCE = 2;
 
-// Longest stretch, in flow units, two edges may share before it counts.
 const OVERLAP_LENGTH = 8;
 
-// How far outside its box a handle's edge end may sit, in flow units: React
-// Flow draws the handle straddling the border, plus rounding.
 const HANDLE_OFFSET = 6;
 
-// Distance between the points sampled along an edge path, in flow units.
 const PATH_STEP = 4;
 
-// NODE_WIDTH by NODE_HEIGHT and FRAME_CHIP_HEIGHT, the one size each box draws.
-const CARD_SIZE = { height: 96, width: 176 };
+// Mirror NODE_WIDTH/HEIGHT and the FRAME_* sizes of canvasFrames.ts.
+const CARD_SIZE = { height: 120, width: 224 };
 const CHIP_HEIGHT = 44;
-
-// FRAME_HEADER_HEIGHT, FRAME_GAP and FRAME_PADDING, the box a frame draws
-// around its rows.
+const OPEN_CHIP_HEIGHT = 96;
 const FRAME_HEADER = 28;
 const FRAME_GAP = 8;
 const FRAME_PADDING = 8;
@@ -60,19 +48,15 @@ test("groups of one are cards, chips sit inside frames, a collapsed frame is one
     '[data-slot="canvas-frame"][data-collapsed="true"]',
   );
 
-  // Computers (2), tracy's workspaces (2), shared workspaces (2).
   await expect(chips).toHaveCount(6);
   await expect(expanded).toHaveCount(3);
   await expect(collapsed).toHaveCount(1);
   await expect(collapsed).toContainText("github, linear");
-  // The lone cloud sandbox, hosted and machine servers stay cards.
   for (const id of ["internal-sandbox", "search", "blender"]) {
     const card = fixture.locator(`.react-flow__node[data-id="${id}"]`);
     await expect(card).toBeVisible();
     await expect(card.locator('[data-slot="resource-chip"]')).toHaveCount(0);
   }
-  // A card says "default" in words. The place used to print as a digit beside
-  // it, so the word alone proves nothing: assert the digit is gone too.
   const lone = fixture.locator('.react-flow__node[data-id="internal-sandbox"]');
   await expect(lone).toContainText("default");
   await expect(lone).not.toContainText(/\d\s*·\s*default/);
@@ -99,15 +83,99 @@ test("groups of one are cards, chips sit inside frames, a collapsed frame is one
   }
 });
 
+test("a card names failed runs beside its status, and says nothing when every run worked", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  const card = fixture.locator('[data-id="support"] [data-slot="card"]');
+  await expect(card).toContainText("3 of 41 failed");
+  await expect(card.locator('[data-slot="card-header"]')).toContainText(
+    "Last run",
+  );
+  await expect(fixture.locator('[data-id="coder"]')).not.toContainText(
+    "Last run",
+  );
+  await expect(fixture.locator('[data-id="reviewer"]')).toContainText(
+    "Healthy",
+  );
+  await expect(
+    fixture.locator('[data-id="reviewer"] [data-slot="card-failed-runs"]'),
+  ).toHaveCount(0);
+  await card.scrollIntoViewIfNeeded();
+  await expect.poll(() => flowScale(fixture)).toBeLessThan(0.7);
+  const [header, runs, status, label, badge] = await Promise.all([
+    boxOf(card.locator('[data-slot="card-header"]')),
+    boxOf(card.locator('[data-slot="card-failed-runs"]')),
+    boxOf(card.locator('[data-slot="card-status"]')),
+    boxOf(card.locator('[data-slot="card-status"]').getByText("Healthy")),
+    boxOf(card.locator('[title^="Public access"]')),
+  ]);
+
+  expect(header.y + header.height).toBeLessThanOrEqual(status.y + 0.1);
+  expect(runs.y).toBeGreaterThanOrEqual(status.y);
+  expect(runs.y + runs.height).toBeLessThanOrEqual(status.y + status.height);
+  expect(label.x + label.width).toBeLessThan(runs.x);
+  expect(badge.y + badge.height).toBeLessThanOrEqual(header.y + header.height);
+});
+
+test("card text keeps one size however many rows the card has and however far it is zoomed", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  await expect(
+    fixture.locator('[data-id="support"] [title^="Deployed "]'),
+  ).toBeVisible();
+  const opened = await flowScale(fixture);
+  expect(await cardTitleSizes(fixture)).toEqual([14]);
+
+  await fixture.locator(".react-flow__pane").hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -400);
+  await page.keyboard.up("Control");
+  await expect.poll(() => flowScale(fixture)).toBeGreaterThan(opened * 1.2);
+  expect(await cardTitleSizes(fixture)).toEqual([14]);
+});
+
+test("the deploy age shows whole beside a status and gives way to failed runs", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  const shown = async (agent: string): Promise<boolean> => {
+    const card = fixture.locator(`[data-id="${agent}"]`);
+    const [age, status] = await Promise.all([
+      boxOf(card.locator('[title^="Deployed "]')),
+      boxOf(card.locator('[data-slot="card-status"]')),
+    ]);
+
+    return age.width > 0 && age.y + age.height <= status.y + status.height;
+  };
+
+  await expect(fixture.locator('[data-id="reviewer"]')).toContainText(
+    "Healthy",
+  );
+  expect(await shown("reviewer")).toBe(true);
+  expect(await shown("support")).toBe(false);
+  await expect(fixture.locator('[data-id="coder"]')).toContainText(
+    "Config missing",
+  );
+  expect(await shown("coder")).toBe(true);
+
+  await page.keyboard.press("Tab");
+  await fixture.locator('[data-id="support"] [title^="Deployed "]').focus();
+  expect(await shown("support")).toBe(true);
+});
+
 test("every card is one size, every group row another, whatever the card says", async ({
   page,
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
-  await fixture.getByRole("button", { name: "Expand MCP · url" }).click();
+  await fixture.getByRole("button", { name: "Expand MCP external" }).click();
   const zoom = await flowScale(fixture);
 
-  // Cards: agents, the lone sandbox, the ungrouped servers.
   const cards = await fixture.locator('[data-slot="card"]').all();
   expect(cards.length).toBeGreaterThan(4);
   for (const card of cards) {
@@ -118,7 +186,6 @@ test("every card is one size, every group row another, whatever the card says", 
     ).toEqual([CARD_SIZE.width, CARD_SIZE.height]);
   }
 
-  // Rows inside a group: a card's width, and one height for every kind.
   const chips = await fixture.locator('[data-slot="resource-chip"]').all();
   expect(chips.length).toBeGreaterThan(4);
   for (const chip of chips) {
@@ -129,12 +196,10 @@ test("every card is one size, every group row another, whatever the card says", 
     ).toEqual([CARD_SIZE.width, CHIP_HEIGHT]);
   }
 
-  // A collapsed group is a card, at a card's size.
   const frame = fixture.locator(
-    '.react-flow__node[data-id="frame:tracy:workspace:s3"]',
+    '.react-flow__node[data-id="frame:support:workspace:s3"]',
   );
   await frame.getByRole("button", { name: "Collapse Workspaces" }).click();
-  // Polled: the frame box transitions to the card it collapses into.
   await expect
     .poll(async (): Promise<number[]> => {
       const box = await boxOf(frame);
@@ -144,7 +209,7 @@ test("every card is one size, every group row another, whatever the card says", 
     .toEqual([CARD_SIZE.width, CARD_SIZE.height]);
 });
 
-test("clicking a chip opens it into a card and pushes the chips under it down", async ({
+test("clicking a chip opens it and pushes the chips under it down", async ({
   page,
 }) => {
   await openGallery(page);
@@ -155,12 +220,11 @@ test("clicking a chip opens it into a card and pushes the chips under it down", 
       `.react-flow__node[data-id="${id}"] [data-slot="resource-chip"]`,
     );
   const frame = fixture.locator(
-    '.react-flow__node[data-id="frame:tracy:workspace:s3"]',
+    '.react-flow__node[data-id="frame:support:workspace:s3"]',
   );
   const notes = chipOf("notes");
   const repos = chipOf("repos");
-  const grown = CARD_SIZE.height - CHIP_HEIGHT;
-  // The second slot, measured from the frame's top: its header and one row.
+  const grown = OPEN_CHIP_HEIGHT - CHIP_HEIGHT;
   const secondSlot = async (): Promise<number[]> => {
     const [box, slot] = [await boxOf(frame), await boxOf(repos)];
 
@@ -181,9 +245,8 @@ test("clicking a chip opens it into a card and pushes the chips under it down", 
   await expect(notes).toHaveAttribute("data-expanded", "true");
   await expect
     .poll(secondSlot)
-    .toEqual([CARD_SIZE.height, before[1] + grown, before[2] + grown]);
+    .toEqual([OPEN_CHIP_HEIGHT, before[1] + grown, before[2] + grown]);
 
-  // Opening another closes it, and the frame goes back to the height it had.
   await repos.click();
   await expect(notes).toHaveAttribute("data-expanded", "false");
   await expect(repos).toHaveAttribute("data-expanded", "true");
@@ -192,6 +255,26 @@ test("clicking a chip opens it into a card and pushes the chips under it down", 
       round((await boxOf(notes)).height / zoom),
     )
     .toBe(CHIP_HEIGHT);
+});
+
+test("the globe names what it shows, and a computer has none", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-frames"]');
+  const nodeOf = (id: string): Locator =>
+    fixture.locator(`.react-flow__node[data-id="${id}"]`);
+
+  await expect(
+    nodeOf("support").locator('[title^="Public access"]'),
+  ).toHaveAttribute("title", "Public access off");
+  const internet = nodeOf("internal-sandbox").locator('[title="Internet off"]');
+  await expect(internet).toHaveClass(/cursor-help/);
+
+  const laptop = nodeOf("laptop-mac").locator('[data-slot="resource-chip"]');
+  await laptop.click();
+  await expect(laptop).toHaveAttribute("data-expanded", "true");
+  await expect(laptop.locator("svg.lucide-globe")).toHaveCount(0);
 });
 
 test("chip names and status lines fit without truncating", async ({ page }) => {
@@ -222,12 +305,12 @@ test("mount, inherited and runs-on edges end on the two resources they join, wit
       true,
     ],
     ["inherits:repos-internal-sandbox", ["repos", "internal-sandbox"], true],
-    ["runs-on:blender-kien-mac", ["blender", "kien-mac"], false],
+    ["runs-on:blender-laptop-mac", ["blender", "laptop-mac"], false],
   ] as const) {
     const path = fixture.locator(
       `.react-flow__edge[data-id="${id}"] path.react-flow__edge-path`,
     );
-    // A path, not visibility: a mount between level handles is a flat line.
+    // Count, not visibility: a mount between level handles is a flat line.
     await expect(path, id).toHaveCount(1);
     const endpoints = await path.evaluate(
       (element: SVGPathElement): Point[] => {
@@ -267,7 +350,6 @@ test("mount, inherited and runs-on edges end on the two resources they join, wit
         ),
       ),
     );
-    // Each end sits on a side of one of the two boxes, one end per box.
     const boxAt = endpoints.map((point): number =>
       boxes.findIndex(
         (box): boolean =>
@@ -331,10 +413,8 @@ test("every agent edge leaves the agent's bottom, enters its target's top and cr
         const at = (distance: number): DOMPoint =>
           path.getPointAtLength(distance).matrixTransform(matrix);
         const found: string[] = [];
-        // A handle sits a few flow px outside its box, so the tolerance
-        // scales with the zoom: flow px times screen px per flow px.
+        // matrix.a is the zoom: screen px per flow px.
         const slack = options.handleOffset * matrix.a + 1;
-        // Within `slack` of the side's line, and between its two ends.
         const onSide = (point: DOMPoint, y: number, rect: DOMRect): boolean =>
           Math.abs(point.y - y) <= slack &&
           point.x >= rect.left &&
@@ -373,7 +453,7 @@ test("mount, inherited and runs-on edges cross no box but the ones holding their
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
-  await fixture.getByRole("button", { name: "Expand MCP · url" }).click();
+  await fixture.getByRole("button", { name: "Expand MCP external" }).click();
 
   const problems = await fixture.evaluate((root, step): string[] => {
     const rects = [
@@ -403,7 +483,6 @@ test("mount, inherited and runs-on edges cross no box but the ones holding their
       const length = path.getTotalLength();
       const at = (distance: number): DOMPoint =>
         path.getPointAtLength(distance).matrixTransform(matrix);
-      // The boxes holding either end: a chip's frame, or a card itself.
       const ends = [at(0), at(length)];
       const allowed = new Set(
         rects
@@ -441,7 +520,7 @@ test("every card draws within the height the tidy layout stacks it at", async ({
         const status = card.querySelector<HTMLElement>(
           '[data-slot="card-status"]',
         );
-        // offsetHeight ignores the zoom's counter-scale, so this is the height at scale 1.
+        // offsetHeight ignores the canvas zoom, so this is the height at scale 1.
         const drawn = (header?.offsetHeight ?? 0) + (status?.offsetHeight ?? 0);
         const estimate = Number(card.dataset.minHeight);
 
@@ -459,8 +538,7 @@ test("edges of different agents or kinds never draw over each other", async ({
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
-  // Every frame open, so every lane is on screen.
-  await fixture.getByRole("button", { name: "Expand MCP · url" }).click();
+  await fixture.getByRole("button", { name: "Expand MCP external" }).click();
 
   const { checked, overlaps } = await fixture.evaluate(
     (root, options): { checked: number; overlaps: string[] } => {
@@ -523,7 +601,6 @@ test("edges of different agents or kinds never draw over each other", async ({
     { agents: AGENTS, distance: OVERLAP_DISTANCE, length: OVERLAP_LENGTH },
   );
 
-  // Agent, bundle, mount, inherited, runs-on and sub-agent edges all drawn.
   expect(checked).toBe(13);
   expect(overlaps).toEqual([]);
 });
@@ -532,22 +609,25 @@ test("a collapsed frame's dot follows its members", async ({ page }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
   const mcp = fixture.locator(
-    '.react-flow__node[data-id="frame:tracy:mcp:http"]',
+    '.react-flow__node[data-id="frame:support:mcp:http"]',
   );
 
-  // Both url servers are disabled: grey, never green.
   await expect(mcp.locator('[data-slot="frame-status"]')).toHaveClass(
     /bg-muted-foreground/,
   );
 
   for (const [frameId, label, members] of [
     [
-      "frame:tracy:sandbox:machine",
+      "frame:support:sandbox:machine",
       "Your computer",
-      ["kien-mac", "phicks-mac"],
+      ["laptop-mac", "office-mac"],
     ],
-    ["frame:tracy:workspace:s3", "Workspaces", ["notes", "repos"]],
-    ["frame:coder,tracy:workspace:s3", "Workspaces", ["handbook", "playbook"]],
+    ["frame:support:workspace:s3", "Workspaces", ["notes", "repos"]],
+    [
+      "frame:coder,support:workspace:s3",
+      "Workspaces",
+      ["handbook", "playbook"],
+    ],
   ] as const) {
     const colors = await Promise.all(
       members.map(async (id): Promise<string> =>
@@ -579,23 +659,21 @@ test("every edge's line shows one control: a mount word, a trash, or a lock that
 }) => {
   await openGallery(page);
   const fixture = page.locator('[data-fixture="canvas-frames"]');
-  await fixture.getByRole("button", { name: "Expand MCP · url" }).click();
+  await fixture.getByRole("button", { name: "Expand MCP external" }).click();
 
-  // A workspace's mount carries its state as a word, drawn or stored alike.
-  // Other stored edges delete; the ones code owns or the canvas draws lock.
   expect(await hoverEveryEdge(fixture)).toEqual(
     expect.objectContaining({
       "inherits:repos-internal-sandbox": "mount",
       "mount:internal-sandbox-right-notes-left": "mount",
-      "runs-on:blender-kien-mac": "locked",
+      "runs-on:blender-laptop-mac": "locked",
       "subagent:coder-right-reviewer-left": "delete",
-      "subagent:tracy-right-coder-left": "locked",
-      "xy-edge__tracy-internal-sandbox": "delete",
+      "subagent:support-right-coder-left": "locked",
+      "xy-edge__support-internal-sandbox": "delete",
     }),
   );
   for (const [id, reason] of [
-    ["runs-on:blender-kien-mac", /runs on this computer/],
-    ["subagent:tracy-right-coder-left", /Managed by broods\/ code/],
+    ["runs-on:blender-laptop-mac", /runs on this computer/],
+    ["subagent:support-right-coder-left", /Managed by broods\/ code/],
   ] as const) {
     await expect(
       fixture.locator(`[data-edge-id="${id}"][data-edge-control="locked"]`),
@@ -603,7 +681,6 @@ test("every edge's line shows one control: a mount word, a trash, or a lock that
     ).toHaveAttribute("title", reason);
   }
 
-  // The word says which: a drawn mount follows its agent, a stored one is drawn.
   for (const [id, word] of [
     ["inherits:repos-internal-sandbox", "inherited"],
     ["mount:internal-sandbox-right-notes-left", "mounted"],
@@ -614,28 +691,24 @@ test("every edge's line shows one control: a mount word, a trash, or a lock that
     ).toHaveText(word);
   }
 
-  // The word sits on something opaque: the edge's dashed line runs under it,
-  // and the hover tint alone would let the dashes read straight through.
   const word = fixture.locator(
     '[data-edge-id="inherits:repos-internal-sandbox"] button',
   );
   await word.hover();
-  // An opaque colour carries no alpha channel: no `rgba(…, 0)`, no `… / 0.1`.
+  // No alpha in the backing, or the dashed line under the word reads through it.
   await expect(
     word.locator("xpath=.."),
     "the backing behind the mount word",
   ).not.toHaveCSS("background-color", /rgba|\//);
 
-  // Clicking it offers the places that workspace can mount, read-only included.
   await word.click();
   const menu = page.locator('[data-slot="dropdown-menu-content"]');
   await expect(menu.getByText("Agent default")).toBeVisible();
   await expect(menu.getByText("No sandbox")).toBeVisible();
   await page.keyboard.press("Escape");
 
-  // Collapsed, the mount re-points to the frame: drawn, so locked.
   const frame = fixture.locator(
-    '.react-flow__node[data-id="frame:tracy:workspace:s3"]',
+    '.react-flow__node[data-id="frame:support:workspace:s3"]',
   );
   await frame.getByRole("button", { name: "Collapse Workspaces" }).click();
   const collapsed = Object.entries(await hoverEveryEdge(fixture)).filter(
@@ -650,6 +723,64 @@ test("every edge's line shows one control: a mount word, a trash, or a lock that
   }
 });
 
+test("a row of cards and frames keeps one gap and one top, agents sit over their column, mounts run level", async ({
+  page,
+}) => {
+  await openGallery(page);
+  const fixture = page.locator('[data-fixture="canvas-row"]');
+  await expect(fixture.locator('[data-slot="canvas-frame"]')).toHaveCount(5);
+  const zoom = await flowScale(fixture);
+  const row = (
+    await Promise.all(
+      [
+        ...(await fixture.locator(".react-flow__node-frame").all()),
+        ...["mail", "alerts"].map((id) =>
+          fixture.locator(`.react-flow__node[data-id="${id}"]`),
+        ),
+      ].map(async (node): Promise<Box> => boxOf(node)),
+    )
+  ).sort((a, b): number => a.x - b.x);
+  expect(row).toHaveLength(7);
+
+  const gaps = row
+    .slice(1)
+    .map(
+      (box, index): number => (box.x - row[index].x - row[index].width) / zoom,
+    );
+  expect
+    .soft(
+      Math.max(...gaps) - Math.min(...gaps),
+      `gaps ${gaps.map(round).join(", ")}`,
+    )
+    .toBeLessThan(SLACK);
+  for (const box of row) {
+    expect.soft(Math.abs(box.y - row[0].y), "tops").toBeLessThan(SLACK);
+  }
+
+  for (const agent of ["support", "triage"]) {
+    const box = await boxOf(
+      fixture.locator(`.react-flow__node[data-id="${agent}"]`),
+    );
+    const centre = box.x + box.width / 2;
+    const under = row.find(
+      (item): boolean => item.x <= centre && centre <= item.x + item.width,
+    );
+    expect(under, `${agent} has a column`).toBeDefined();
+    const offset = under ? centre - (under.x + under.width / 2) : NaN;
+    expect
+      .soft(Math.abs(offset / zoom), `${agent} off its column`)
+      .toBeLessThan(SLACK);
+  }
+
+  for (const name of ["main", "browser"]) {
+    const id = `mount:${name}-sandbox-right-${name}-workspace-left`;
+    const height = await fixture
+      .locator(`.react-flow__edge[data-id="${id}"] path.react-flow__edge-path`)
+      .evaluate((path: SVGPathElement): number => path.getBBox().height);
+    expect.soft(height, `${id} bends`).toBeLessThan(SLACK);
+  }
+});
+
 async function boxOf(locator: Locator): Promise<Box> {
   const box = await locator.boundingBox();
   expect(box).not.toBeNull();
@@ -657,7 +788,6 @@ async function boxOf(locator: Locator): Promise<Box> {
   return box ?? { height: 0, width: 0, x: 0, y: 0 };
 }
 
-/** The precedence a collapsed frame applies: error, warn, active, idle. */
 function colorRank(color: string): number {
   if (color === "bg-destructive") return 3;
   if (color === "bg-warning") return 2;
@@ -666,14 +796,33 @@ function colorRank(color: string): number {
   return 0;
 }
 
-/** The bg-* class a status dot carries. */
 function dotColor(className: string | null): string {
   return (
     (className ?? "").split(" ").find((name) => name.startsWith("bg-")) ?? ""
   );
 }
 
-/** React Flow's current zoom, so a measured box compares against its flow size. */
+/** The distinct font sizes card titles draw at, with the canvas zoom taken out. */
+async function cardTitleSizes(fixture: Locator): Promise<number[]> {
+  const zoom = await flowScale(fixture);
+
+  return fixture
+    .locator('[data-slot="card"] [data-slot="card-header"] span[title]')
+    .evaluateAll((titles, scale): number[] => {
+      const sizes = titles.map((title): number => {
+        const drawn =
+          title.getBoundingClientRect().height /
+          (title instanceof HTMLElement ? title.offsetHeight : 0);
+
+        return Math.round(
+          (parseFloat(getComputedStyle(title).fontSize) * drawn) / scale,
+        );
+      });
+
+      return [...new Set(sizes)];
+    }, zoom);
+}
+
 async function flowScale(fixture: Locator): Promise<number> {
   return fixture
     .locator(".react-flow__viewport")
@@ -684,12 +833,8 @@ async function flowScale(fixture: Locator): Promise<number> {
 }
 
 /**
- * Hovers each drawn edge on its line, never on its control (hovering a control
- * reveals it on its own), and returns which control that reveals. Fails an edge
- * with anything but exactly one control, or whose line the pointer can't reach.
- * Excepted: a line wholly under its own control, its own agent's shared trunk
- * or that trunk's controls, or a card at its end. There the edge on top takes
- * the hover, by design; a line over bare canvas never counts as covered.
+ * Hovers each edge on its line, not its control (hovering a control reveals it anyway).
+ * A line wholly under its control, its agent's trunk or an end card is covered, not failed.
  */
 async function hoverEveryEdge(
   fixture: Locator,
@@ -778,7 +923,6 @@ async function hoverEveryEdge(
   return controls;
 }
 
-/** Flow units, to the pixel: a fitted zoom leaves sub-pixel rounding behind. */
 function round(value: number): number {
   return Math.round(value);
 }

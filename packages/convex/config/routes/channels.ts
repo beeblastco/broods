@@ -1,9 +1,3 @@
-/**
- * Channel record CRUD (`/v1/channels*`). A record binds one real chat channel
- * to an agent; the runtime reads it on the inbound webhook to decide who
- * answers there.
- */
-
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
@@ -63,7 +57,7 @@ export async function handleChannelRecordRoute(
         },
       );
       const created: Doc<"channelRecords"> | null = await ctx.runQuery(
-        internal.channel.records.getById,
+        internal.runtimeLookups.channelRecordById,
         { accountId: accountId, channelRecordId: createdId },
       );
       if (!created) throw new Error("Failed to fetch created channel record");
@@ -89,7 +83,7 @@ export async function handleChannelRecordRoute(
 
   if (req.method === "GET") {
     const record: Doc<"channelRecords"> | null = await ctx.runQuery(
-      internal.channel.records.getById,
+      internal.runtimeLookups.channelRecordById,
       { accountId: accountId, channelRecordId: channelId },
     );
 
@@ -99,7 +93,7 @@ export async function handleChannelRecordRoute(
   }
   if (req.method === "PATCH") {
     const existing: Doc<"channelRecords"> | null = await ctx.runQuery(
-      internal.channel.records.getById,
+      internal.runtimeLookups.channelRecordById,
       { accountId: accountId, channelRecordId: channelId },
     );
     if (!existing) return jsonError(404, "Channel not found");
@@ -113,18 +107,14 @@ export async function handleChannelRecordRoute(
     await ctx.runMutation(internal.channel.records.update, {
       accountId: accountId,
       channelRecordId: channelId,
-      ...(patch.name !== undefined ? { name: patch.name } : {}),
-      ...(patch.description !== undefined
-        ? { description: patch.description }
-        : {}),
-      ...(patch.workspaceRef !== undefined
-        ? { workspaceRef: patch.workspaceRef }
-        : {}),
-      ...(patch.config !== undefined ? { config: patch.config } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      name: patch.name,
+      description: patch.description,
+      workspaceRef: patch.workspaceRef,
+      config: patch.config,
+      status: patch.status,
     });
     const updated: Doc<"channelRecords"> | null = await ctx.runQuery(
-      internal.channel.records.getById,
+      internal.runtimeLookups.channelRecordById,
       { accountId: accountId, channelRecordId: channelId },
     );
     if (updated) {
@@ -146,7 +136,7 @@ export async function handleChannelRecordRoute(
   }
   if (req.method === "DELETE") {
     const existing: Doc<"channelRecords"> | null = await ctx.runQuery(
-      internal.channel.records.getById,
+      internal.runtimeLookups.channelRecordById,
       { accountId: accountId, channelRecordId: channelId },
     );
     if (!existing) return jsonError(404, "Channel not found");
@@ -171,7 +161,6 @@ export async function handleChannelRecordRoute(
   return methodNotAllowed(["GET", "PATCH", "DELETE"]);
 }
 
-/** The stage-scoped resources a channel record config names. */
 function channelConfigRefs(
   config: ChannelRecordConfig | undefined,
 ): StageScopedRef[] {

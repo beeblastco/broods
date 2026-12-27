@@ -2,14 +2,6 @@ import type { CreateAgentResult } from "../../../packages/broods/src/account.ts"
 import { BroodsAccountApiError } from "../../../packages/broods/src/account.ts";
 import { assertStep, type VerifyContext } from "../harness.ts";
 
-/**
- * The config plane stores a Linear and a Notion connection, answers them back
- * with every secret redacted, and refuses a Linear key with no `userName`,
- * since that name is what mentions the agent. The webhook URL for each reaches
- * core's channel scan through the gateway. An agent with no deployment is no
- * candidate there, so the signature checks themselves are covered by core's
- * channel tests.
- */
 export async function workToolWebhooks(context: VerifyContext): Promise<void> {
   const linear = {
     id: "linear",
@@ -63,6 +55,7 @@ export async function workToolWebhooks(context: VerifyContext): Promise<void> {
     refused,
   );
 
+  // The scan skips an agent with no deployment, so core's channel tests cover the signatures.
   const account = await context.account.getAccount();
   for (const channel of ["linear", "notion"] as const) {
     const response = await context.measure(

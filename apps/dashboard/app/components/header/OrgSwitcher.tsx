@@ -1,5 +1,6 @@
 "use client";
 
+import { useOpenBilling } from "@/app/hooks/useOrgSeats";
 import { useSignedIn } from "@/app/hooks/useSignedIn";
 import { Button } from "@/app/components/ui/button";
 import {
@@ -24,10 +25,11 @@ import { Label } from "@/app/components/ui/label";
 import { publishOnboardingSecret } from "@/app/lib/onboardingSecret";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
+import { clientErrorData } from "@broods/convex/model/clientError";
 import { useAction, useConvex, useMutation, useQuery } from "convex/react";
 import { Building2, Check, ChevronDown, Plus, Settings } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { toErrorMessage } from "@/app/lib/errors";
 
 export function OrgSwitcher(): React.JSX.Element {
@@ -35,8 +37,9 @@ export function OrgSwitcher(): React.JSX.Element {
   const convex = useConvex();
   const params = useParams<{ projectId?: string }>();
   const orgQueryArgs = useSignedIn() ? {} : "skip";
-  const orgs = useQuery(api.org.orgs.list, orgQueryArgs);
-  const active = useQuery(api.org.orgs.getActive, orgQueryArgs);
+  const orgs = useQuery(api.dashboardReads.orgs, orgQueryArgs);
+  const active = useQuery(api.dashboardReads.activeOrg, orgQueryArgs);
+  const currentUser = useQuery(api.user.getCurrent, orgQueryArgs);
   const setActive = useMutation(api.org.orgs.setActive);
   const createOrg = useMutation(api.org.orgs.create);
   const provision = useAction(api.org.lifecycle.provision);
@@ -45,14 +48,18 @@ export function OrgSwitcher(): React.JSX.Element {
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [needsPro, setNeedsPro] = useState<string | null>(null);
+  const openBilling = useOpenBilling();
+  const createErrorId = useId();
+  const hobbyOrg = orgs?.find(
+    (org) => org.plan === "free" && org.ownerAuthId === currentUser?.authId,
+  );
 
-  // Switching org invalidates whatever project the URL points at: send the user
-  // to the gallery when the new org has none, so they can create their first.
   async function handleSwitch(orgId: Id<"orgs">): Promise<void> {
     if (active?._id === orgId) return;
     try {
       await setActive({ orgId: orgId });
-      const projects = await convex.query(api.project.list, {});
+      const projects = await convex.query(api.dashboardReads.projects, {});
       if (projects.length === 0) {
         router.replace("/projects");
       } else if (
@@ -76,8 +83,7 @@ export function OrgSwitcher(): React.JSX.Element {
       const orgId = await createOrg({ name: name });
       await setActive({ orgId: orgId });
 
-      // Auto-provision the new org's backend account and surface its one-time
-      // secret. `provision` throws if already provisioned, which we ignore.
+      // `provision` throws when the org is already provisioned; that is fine.
       try {
         const result = await provision({ orgId: orgId });
         publishOnboardingSecret(result.secret);
@@ -87,25 +93,40 @@ export function OrgSwitcher(): React.JSX.Element {
 
       setCreateOpen(false);
       setNewName("");
-      // A fresh org has no projects yet, so the gallery is the only useful landing.
       router.replace("/projects");
       router.refresh();
     } catch (err) {
-      setCreateError(toErrorMessage(err));
+      const refusal = clientErrorData(err);
+      if (refusal?.code === "payment_required") setNeedsPro(refusal.message);
+      else setCreateError(toErrorMessage(err));
     } finally {
       setCreating(false);
     }
   }
 
+  function closeCreate(): void {
+    setCreateOpen(false);
+    setCreateError(null);
+    setNeedsPro(null);
+  }
+
   const label =
-    active?.name ?? (active === null ? "No organization" : "Loading...");
+    active?.name ?? (active === null ? "No organization" : "Loading…");
 
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger className="flex select-none items-center gap-1.5 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none active:bg-accent/80 data-popup-open:bg-accent data-popup-open:text-foreground cursor-pointer">
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="nav"
+              size="sm"
+              className="h-7 select-none cursor-pointer"
+            />
+          }
+        >
           <Building2 className="size-3.5 text-muted-foreground" />
-          <span className="max-w-40 truncate">{label}</span>
+          <span className="max-w-60 truncate">{label}</span>
           <ChevronDown className="size-3.5 text-muted-foreground" />
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -114,30 +135,27 @@ export function OrgSwitcher(): React.JSX.Element {
           className="flex max-h-[min(24rem,var(--available-height))] w-64 flex-col overflow-hidden"
         >
           <DropdownMenuGroup className="flex min-h-0 flex-1 flex-col">
-            <DropdownMenuLabel variant="muted" className="text-xs">
-              Organizations
-            </DropdownMenuLabel>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <DropdownMenuLabel variant="muted">Organizations</DropdownMenuLabel>
+            <div className="min-h-0 flex-1 fade-block overflow-y-auto">
               {orgs === undefined ? (
-                <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                  Loading...
+                <div className="px-2 py-1.5 text-sm text-muted-foreground">
+                  Loading…
                 </div>
               ) : orgs.length === 0 ? (
-                <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                <div className="px-2 py-1.5 text-sm text-muted-foreground">
                   No organizations yet.
                 </div>
               ) : (
                 orgs.map((org) => (
                   <DropdownMenuItem
                     key={org._id}
+                    aria-current={active?._id === org._id || undefined}
                     className="cursor-pointer"
                     onClick={() => handleSwitch(org._id)}
                   >
                     <Building2 />
-                    <span className="flex-1 truncate">{org.name}</span>
-                    {active?._id === org._id && (
-                      <Check className="size-3.5 text-muted-foreground" />
-                    )}
+                    <span className="truncate">{org.name}</span>
+                    {active?._id === org._id && <Check className="ml-auto" />}
                   </DropdownMenuItem>
                 ))
               )}
@@ -149,7 +167,7 @@ export function OrgSwitcher(): React.JSX.Element {
             onClick={() => setCreateOpen(true)}
           >
             <Plus />
-            Create organization
+            New organization
           </DropdownMenuItem>
           <DropdownMenuItem
             className="cursor-pointer"
@@ -161,46 +179,91 @@ export function OrgSwitcher(): React.JSX.Element {
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog
+        open={createOpen}
+        onOpenChange={(open) => (open ? setCreateOpen(true) : closeCreate())}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Create organization</DialogTitle>
+            <DialogTitle>New organization</DialogTitle>
             <DialogDescription>
-              New orgs start on the free plan. You can rename or upgrade later.
+              An organization has its own projects, members and plan.
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-2 py-2">
-            <Label htmlFor="new-org-name" variant="muted" className="text-xs">
-              Name
-            </Label>
-            <Input
-              id="new-org-name"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Acme Inc."
-              autoComplete="off"
-            />
-            {createError && (
-              <p className="text-xs text-destructive">{createError}</p>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              className="cursor-pointer"
-              onClick={() => setCreateOpen(false)}
-              disabled={creating}
-            >
-              Cancel
-            </Button>
-            <Button
-              className="cursor-pointer"
-              disabled={creating || !newName.trim()}
-              onClick={handleCreate}
-            >
-              {creating ? "Creating..." : "Create"}
-            </Button>
-          </DialogFooter>
+          <form
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreate();
+            }}
+          >
+            <div className="grid gap-2 py-2">
+              <Label htmlFor="new-org-name" variant="muted">
+                Name
+              </Label>
+              <Input
+                id="new-org-name"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Acme Inc."
+                autoComplete="off"
+                aria-invalid={createError !== null}
+                aria-describedby={createError ? createErrorId : undefined}
+              />
+              {needsPro && (
+                <div
+                  className="mt-1 grid gap-1 rounded-md bg-muted px-3 py-2.5 text-sm"
+                  data-testid="create-org-needs-pro"
+                >
+                  <p className="font-medium text-foreground">{needsPro}</p>
+                  <p className="text-muted-foreground">
+                    You can still join an organization when its owner invites
+                    you.
+                  </p>
+                </div>
+              )}
+              {createError && (
+                <p
+                  id={createErrorId}
+                  role="alert"
+                  className="text-sm text-destructive"
+                >
+                  {createError}
+                </p>
+              )}
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                className="cursor-pointer"
+                onClick={closeCreate}
+                disabled={creating}
+              >
+                Cancel
+              </Button>
+              {needsPro && hobbyOrg && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="cursor-pointer"
+                  onClick={() => {
+                    closeCreate();
+                    void openBilling(hobbyOrg._id);
+                  }}
+                >
+                  Upgrade to Pro
+                </Button>
+              )}
+              <Button
+                className="cursor-pointer"
+                disabled={creating || !newName.trim() || needsPro !== null}
+                type="submit"
+              >
+                {creating ? "Creating…" : "Create"}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>

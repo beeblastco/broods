@@ -1,25 +1,23 @@
-/**
- * Hosted MCP transport tests (#331 phase 2, micro-batching #397): the fetch
- * adapter serializes one web request into a runner request, the batcher
- * folds the calls that arrive inside one window into one invoke, and every
- * call is rebuilt from the frame tagged with its id. The full chain against a
- * real child-runner + createMcpHandler bundle runs in the local-stack E2E,
- * not here, because the repo has no SDK fixture bundles.
- */
-
 import {
   InvokeWithResponseStreamCommand,
   LambdaClient,
   type InvokeWithResponseStreamResponseEvent,
 } from "@aws-sdk/client-lambda";
-import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import type { McpRecord } from "../src/shared/domain/mcp.ts";
 import {
-  resetStorageForTests,
-  setStorageForTests,
-} from "../src/shared/storage.ts";
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
+import type { McpRecord } from "../src/shared/domain/mcp.ts";
+import { getStorage } from "../src/shared/storage.ts";
 import { FrameQueue, type RunnerFrame } from "../src/harness/frames.ts";
 import { listMcpTools, setMcpForTests } from "../src/harness/mcp/client.ts";
+import { flushUsage } from "../src/harness/plan-limits.ts";
 import {
   collectBatchFrames,
   hostedMcpFetch,
@@ -28,6 +26,22 @@ import {
   type HostedMcpBatchResult,
   type HostedMcpResponse,
 } from "../src/harness/mcp/hosted.ts";
+import * as sandboxModule from "../src/harness/mcp/sandbox.ts";
+
+// The namespace of the VM each sandbox listing reached.
+const reachedVms: string[] = [];
+let vmListing: (vm: string) => { tools: [] };
+await mock.module("../src/harness/mcp/sandbox.ts", () => ({
+  ...sandboxModule,
+  sandboxMcpRequest: async (
+    target: sandboxModule.SandboxMcpTarget,
+  ): Promise<{ tools: [] }> => {
+    const { namespace: vm = "" } = target.reservation;
+    reachedVms.push(vm);
+
+    return vmListing(vm);
+  },
+}));
 
 const URL = "http://mcp-hosted.internal/mcp";
 
@@ -38,13 +52,25 @@ interface SentBatch {
 }
 
 const savedEnv = { ...process.env };
+const recorded: { accountId: string; usage: unknown; source: unknown }[] = [];
+// Every invoke meters usage; the real Convex meter retries for 36 s on the shared waitUntil
+// set and stalls any later test file's drain.
+const meter = spyOn(getStorage().budgets, "record");
 beforeEach(() => {
   process.env.MCP_BATCH_WINDOW_MS = "10";
   process.env.MCP_BATCH_MAX = "8";
+  recorded.length = 0;
+  meter.mockImplementation(async (accountId, usage, source): Promise<void> => {
+    recorded.push({ accountId: accountId, usage: usage, source: source });
+  });
 });
-afterEach(() => {
+afterEach(async (): Promise<void> => {
+  await flushUsage();
   setHostedMcpSendBatchForTests(null);
   process.env = { ...savedEnv };
+});
+afterAll(() => {
+  meter.mockRestore();
 });
 
 describe("hosted MCP fetch adapter", () => {
@@ -123,14 +149,7 @@ describe("hosted MCP invoke", () => {
     process.env.TOOL_BUNDLES_BUCKET_NAME = "bundles";
     process.env.TOOL_RUNNER_FUNCTION_NAME = "mcp-runner";
     process.env.MCP_TENANT_ISOLATION = "true";
-    const frames = new TextEncoder().encode(
-      `${JSON.stringify({ t: "final", id: "1", result: ok("{}") })}\n{"t":"end"}\n`,
-    );
-    const send = spyOn(LambdaClient.prototype, "send").mockImplementation(
-      async (): Promise<{
-        EventStream: InvokeWithResponseStreamResponseEvent[];
-      }> => ({ EventStream: [{ PayloadChunk: { Payload: frames } }] }),
-    );
+    const send = mockLambda("{}");
 
     try {
       const response = await hostedMcpFetch({
@@ -175,37 +194,16 @@ describe("hosted MCP invoke", () => {
 });
 
 describe("hosted MCP metering", () => {
-  const recorded: { accountId: string; usage: unknown }[] = [];
-
   beforeEach(() => {
-    recorded.length = 0;
     delete process.env.AWS_PROFILE;
     process.env.AWS_REGION = "eu-west-1";
     process.env.AWS_ACCESS_KEY_ID = "test";
     process.env.AWS_SECRET_ACCESS_KEY = "test";
     process.env.TOOL_BUNDLES_BUCKET_NAME = "bundles";
-    setStorageForTests({
-      budgets: {
-        record: async (accountId: string, usage: unknown): Promise<void> => {
-          recorded.push({ accountId: accountId, usage: usage });
-        },
-      },
-    } as never);
-  });
-  afterEach(() => {
-    resetStorageForTests();
   });
 
   it("charges one request for an invoke Lambda accepted", async () => {
-    process.env.TOOL_RUNNER_FUNCTION_NAME = "mcp-runner";
-    const frames = new TextEncoder().encode(
-      `${JSON.stringify({ t: "final", id: "1", result: ok("{}") })}\n{"t":"end"}\n`,
-    );
-    const send = spyOn(LambdaClient.prototype, "send").mockImplementation(
-      async (): Promise<{
-        EventStream: InvokeWithResponseStreamResponseEvent[];
-      }> => ({ EventStream: [{ PayloadChunk: { Payload: frames } }] }),
-    );
+    const send = mockLambda("{}");
 
     try {
       await hostedMcpFetch({ record: hostedRecord() })(URL, {
@@ -217,25 +215,22 @@ describe("hosted MCP metering", () => {
       send.mockRestore();
     }
 
+    await flushUsage();
     expect(recorded).toEqual([
       {
         accountId: "acct_test",
         usage: { hostedMcpGbSeconds: expect.any(Number), hostedMcpRequests: 1 },
+        source: {
+          projectId: "proj",
+          mcpServerId: "k57hosted00000000000000000000000",
+        },
       },
     ]);
   });
 
   it("keeps a Workers-capable row on Lambda when the deployment runs no Worker", async (): Promise<void> => {
-    process.env.TOOL_RUNNER_FUNCTION_NAME = "mcp-runner";
     delete process.env.CLOUDFLARE_MCP_URL;
-    const frames = new TextEncoder().encode(
-      `${JSON.stringify({ t: "final", id: "1", result: ok("lambda") })}\n{"t":"end"}\n`,
-    );
-    const send = spyOn(LambdaClient.prototype, "send").mockImplementation(
-      async (): Promise<{
-        EventStream: InvokeWithResponseStreamResponseEvent[];
-      }> => ({ EventStream: [{ PayloadChunk: { Payload: frames } }] }),
-    );
+    const send = mockLambda("lambda");
 
     try {
       const response = await hostedMcpFetch({
@@ -297,7 +292,7 @@ describe("hosted MCP metering", () => {
         new Response(
           `${JSON.stringify({ t: "final", id: "1", result: ok("cut") })}\n`,
         );
-      expect(callWorkersRow()).rejects.toThrow("without an end frame");
+      await expect(callWorkersRow()).rejects.toThrow("without an end frame");
       // Answered 200, so a tool may have run: never retried on Lambda.
       expect(lambda).not.toHaveBeenCalled();
       await Promise.resolve();
@@ -306,11 +301,18 @@ describe("hosted MCP metering", () => {
       lambda.mockRestore();
     }
 
-    const charge = {
-      accountId: "acct_test",
-      usage: { hostedMcpGbSeconds: expect.any(Number), hostedMcpRequests: 1 },
-    };
-    expect(recorded).toEqual([charge, charge]);
+    await flushUsage();
+    expect(recorded).toEqual([
+      {
+        accountId: "acct_test",
+        usage: { hostedMcpGbSeconds: expect.any(Number), hostedMcpRequests: 2 },
+        source: {
+          projectId: "proj",
+          mcpServerId: "k57hosted00000000000000000000000",
+          agentId: "agent_1",
+        },
+      },
+    ]);
   });
 
   it("runs the batch on Lambda when the Worker was never reached, and charges only Lambda", async (): Promise<void> => {
@@ -330,6 +332,7 @@ describe("hosted MCP metering", () => {
       lambda.mockRestore();
     }
 
+    await flushUsage();
     expect(recorded).toHaveLength(1);
   });
 
@@ -341,14 +344,14 @@ describe("hosted MCP metering", () => {
     const lambda = spyOn(LambdaClient.prototype, "send");
 
     try {
-      expect(callWorkersRow()).rejects.toThrow("HTTP 401: unauthorized");
+      await expect(callWorkersRow()).rejects.toThrow("HTTP 401: unauthorized");
       bridge.mockImplementation(
         workerFetch(
           async (): Promise<Response> =>
             new Response("Service Unavailable", { status: 503 }),
         ),
       );
-      expect(callWorkersRow()).rejects.toThrow("HTTP 503");
+      await expect(callWorkersRow()).rejects.toThrow("HTTP 503");
       expect(lambda).not.toHaveBeenCalled();
     } finally {
       bridge.mockRestore();
@@ -408,7 +411,7 @@ describe("hosted MCP metering", () => {
     delete process.env.TOOL_RUNNER_FUNCTION_NAME;
 
     try {
-      expect(callWorkersRow()).rejects.toThrow(
+      await expect(callWorkersRow()).rejects.toThrow(
         /TOOL_RUNNER_FUNCTION_NAME.*Lambda fallback after: .*HTTP 422: bundle failed to load: sha256/,
       );
     } finally {
@@ -425,7 +428,7 @@ describe("hosted MCP metering", () => {
     const lambda = spyOn(LambdaClient.prototype, "send");
 
     try {
-      expect(callWorkersRow()).rejects.toThrow("socket closed");
+      await expect(callWorkersRow()).rejects.toThrow("socket closed");
       expect(lambda).not.toHaveBeenCalled();
     } finally {
       bridge.mockRestore();
@@ -438,7 +441,7 @@ describe("hosted MCP metering", () => {
     const send = spyOn(LambdaClient.prototype, "send");
 
     try {
-      expect(
+      await expect(
         hostedMcpFetch({ record: hostedRecord() })(URL, {
           method: "POST",
           body: "{}",
@@ -450,6 +453,7 @@ describe("hosted MCP metering", () => {
       send.mockRestore();
     }
 
+    await flushUsage();
     expect(recorded).toEqual([]);
   });
 });
@@ -539,30 +543,7 @@ describe("hosted MCP tool listing", () => {
   });
 
   it("caches a hosted listing per agent, so one agent never reads another agent's child", async () => {
-    const sent = stubBatches((request) => {
-      const message: { id?: number; method: string } = JSON.parse(
-        request.body ?? "{}",
-      );
-      if (message.id === undefined)
-        return { status: 202, headers: {}, body: "" };
-      const result =
-        message.method === "server/discover"
-          ? { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } }
-          : { tools: [{ name: "query", inputSchema: { type: "object" } }] };
-
-      return ok(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: message.id,
-          result: {
-            resultType: "complete",
-            ttlMs: 60_000,
-            cacheScope: "private",
-            ...result,
-          },
-        }),
-      );
-    });
+    const sent = stubBatches(listingAnswer);
     const connection = { record: hostedRecord(), headers: {} };
 
     await listMcpTools({ ...connection, agentId: "agent_1" });
@@ -577,6 +558,149 @@ describe("hosted MCP tool listing", () => {
         )
         .map((batch) => batch.tenantId),
     ).toEqual(["acct_test:agent_1", "acct_test:agent_2"]);
+  });
+
+  it("remembers a slow listing failure for as long as it took, and retries a quick one at once", async () => {
+    let lists = 0;
+    let now = Date.now();
+    let took = 10;
+    const clock = spyOn(Date, "now").mockImplementation((): number => now);
+    stubBatches((): never => {
+      lists += 1;
+      now += took;
+      throw new Error("the server never answered");
+    });
+    const connection = {
+      record: hostedRecord(),
+      headers: {},
+      agentId: "agent_1",
+    };
+    const failingList = async (): Promise<number> => {
+      const before = lists;
+      await expect(listMcpTools(connection)).rejects.toThrow();
+
+      return lists - before;
+    };
+    try {
+      expect(await failingList()).toBeGreaterThan(0);
+      expect(await failingList()).toBeGreaterThan(0);
+
+      took = 20_000;
+      const slowRequests = await failingList();
+      expect(slowRequests).toBeGreaterThan(0);
+      expect(await failingList()).toBe(0);
+      now += slowRequests * took;
+      expect(await failingList()).toBeGreaterThan(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("does not let one VM's slow failure answer for another VM", async () => {
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation((): number => now);
+    vmListing = (vm): { tools: [] } => {
+      if (vm === "healthy") return { tools: [] };
+      now += 20_000;
+      throw new Error("the VM never got ready");
+    };
+    const list = async (vm: string): Promise<unknown> =>
+      await listMcpTools({
+        record: { ...hostedRecord(), transport: "machine", command: ["x"] },
+        headers: {},
+        sandbox: {
+          config: { provider: "lambda", persistent: true },
+          reservation: { namespace: vm },
+          command: ["x"],
+        },
+      });
+    try {
+      await expect(list("cold")).rejects.toThrow("never got ready");
+      expect(await list("healthy")).toEqual([]);
+      expect(reachedVms).toEqual(["cold", "healthy"]);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("does not keep a newer slow failure alive when an older listing succeeds late", async () => {
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation((): number => now);
+    const held: PromiseWithResolvers<void>[] = [];
+    let holding = true;
+    setHostedMcpSendBatchForTests(async (_batch, requests) => {
+      if (
+        holding &&
+        requests.some((r) => r.mcpRequest.body?.includes("tools/list"))
+      ) {
+        const gate = Promise.withResolvers<void>();
+        held.push(gate);
+        await gate.promise;
+      }
+
+      return {
+        outcomes: new Map(
+          requests.map((r) => [r.id, listingAnswer(r.mcpRequest)]),
+        ),
+        cpuUsec: undefined,
+      };
+    });
+    const list = async (): Promise<number> =>
+      (await listMcpTools({ record: hostedRecord(), headers: {} })).length;
+    const inFlight = async (count: number): Promise<void> => {
+      while (held.length < count) await Bun.sleep(1);
+    };
+    try {
+      const older = list();
+      await inFlight(1);
+      now += 6 * 60_000;
+      const newer = list();
+      await inFlight(2);
+      now += 20_000;
+      held[1]!.reject(new Error("the server never answered"));
+      await expect(newer).rejects.toThrow();
+      held[0]!.resolve();
+      expect(await older).toBe(1);
+
+      // Past the failure's 20 s, inside the minute the older listing asked for.
+      holding = false;
+      now += 30_000;
+      expect(await list()).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("refuses a server on a 2025-era revision without falling back to initialize", async () => {
+    const sent = stubBatches((request) => {
+      const message: { id?: number; method: string } = JSON.parse(
+        request.body ?? "{}",
+      );
+
+      // A 2025-era server knows no server/discover.
+      return {
+        status: 400,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: message.id ?? null,
+          error: { code: -32601, message: "Method not found" },
+        }),
+      };
+    });
+
+    await expect(
+      listMcpTools({
+        record: hostedRecord(),
+        headers: {},
+        agentId: "agent_legacy",
+      }),
+    ).rejects.toThrow(/2026-07-28/);
+    expect(
+      sent.some((batch) =>
+        batch.requests.some((r) => r.mcpRequest.body?.includes("initialize")),
+      ),
+    ).toBe(false);
   });
 });
 
@@ -755,7 +879,6 @@ describe("hosted MCP micro-batching", () => {
   });
 });
 
-/** Stub the invoke with a per-request answer and record every batch as sent. */
 function stubBatches(
   answer: (request: HostedMcpBatchRequest["mcpRequest"]) => HostedMcpResponse,
 ): SentBatch[] {
@@ -776,7 +899,6 @@ function stubBatches(
   return sent;
 }
 
-/** A closed FrameQueue holding the given NDJSON lines. */
 function framesOf(...lines: string[]): AsyncIterable<RunnerFrame> {
   const queue = new FrameQueue();
   queue.push(`${lines.join("\n")}\n`);
@@ -785,7 +907,6 @@ function framesOf(...lines: string[]): AsyncIterable<RunnerFrame> {
   return queue.frames();
 }
 
-/** Outcomes as one readable string per id, so a test asserts the whole map at once. */
 function outcomeSummary(
   outcomes: Map<string, HostedMcpResponse | Error>,
 ): Record<string, string> {
@@ -799,7 +920,6 @@ function outcomeSummary(
   );
 }
 
-/** The message a promise rejects with; fails the test if it resolves. */
 async function rejectionOf(promise: Promise<unknown>): Promise<string> {
   try {
     await promise;
@@ -815,6 +935,33 @@ function ok(body: string): HostedMcpResponse {
     headers: { "content-type": "application/json" },
     body: body,
   };
+}
+
+// A server with one tool, `query`, that asks for its listing to be kept a minute.
+function listingAnswer(
+  request: HostedMcpBatchRequest["mcpRequest"],
+): HostedMcpResponse {
+  const message: { id?: number; method: string } = JSON.parse(
+    request.body ?? "{}",
+  );
+  if (message.id === undefined) return { status: 202, headers: {}, body: "" };
+  const result =
+    message.method === "server/discover"
+      ? { supportedVersions: ["2026-07-28"], capabilities: { tools: {} } }
+      : { tools: [{ name: "query", inputSchema: { type: "object" } }] };
+
+  return ok(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        resultType: "complete",
+        ttlMs: 60_000,
+        cacheScope: "private",
+        ...result,
+      },
+    }),
+  );
 }
 
 function hostedRecord(): McpRecord {
@@ -833,7 +980,6 @@ function hostedRecord(): McpRecord {
   };
 }
 
-/** One call by agent_1 through a Workers-capable row; the response body as text. */
 async function callWorkersRow(): Promise<string> {
   const response = await hostedMcpFetch({
     record: { ...hostedRecord(), workersCompatible: true },
@@ -843,7 +989,6 @@ async function callWorkersRow(): Promise<string> {
   return await response.text();
 }
 
-/** Point core at a stub Worker that answers with `reply`; restore the spy after. */
 function mockBridge(
   reply: () => Promise<Response>,
 ): ReturnType<typeof spyOn<typeof globalThis, "fetch">> {
@@ -853,7 +998,6 @@ function mockBridge(
   return spyOn(globalThis, "fetch").mockImplementation(workerFetch(reply));
 }
 
-/** A Lambda that answers every batch with one final frame carrying `body`. */
 function mockLambda(
   body: string,
 ): ReturnType<typeof spyOn<LambdaClient, "send">> {

@@ -34,6 +34,7 @@ import {
   BroodsClient,
   BroodsWebSocketClient,
   defineAgent,
+  definePolicy,
   env,
 } from "broods";
 import { BroodsAccountClient as AccountClient } from "broods/account";
@@ -46,6 +47,11 @@ export const agent = defineAgent({
 });
 // @ts-expect-error A missing name must fail, or the shipped types are `any`.
 defineAgent({ agent: { system: "No name." } });
+definePolicy({
+  name: "smoke",
+  // @ts-expect-error A misspelled effect must fail, or the policy types are `any`.
+  rules: [{ id: "typo", effect: "alow", actions: ["tool:call"], resources: {} }],
+});
 export const clients: unknown[] = [
   BroodsClient,
   BroodsWebSocketClient,
@@ -73,4 +79,11 @@ if [[ "$actual" != "$expected" ]]; then
 fi
 "${imports[@]}" "await import('broods'); await import('broods/account');"
 node_modules/.bin/tsc -p tsconfig.json
+if [[ "$runtime" == "node" ]]; then
+  # A global CLI in a folder with no broods install must still load the starter.
+  bare="$(mktemp -d)"
+  (cd "$bare" && HOME="$bare" BROODS_TOKEN=smoke BROODS_BASE_URL=http://127.0.0.1:9 \
+    "$project/node_modules/.bin/broods" dev --once < /dev/null > dev.log 2>&1 || true)
+  grep -q "Syncing Development" "$bare/dev.log" || { cat "$bare/dev.log" >&2; exit 1; }
+fi
 echo "broods $expected works on $runtime"

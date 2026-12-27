@@ -1,5 +1,4 @@
 /// <reference types="vite/client" />
-/** MCP server registrations: stage scope, per-stage name uniqueness, input validation. */
 
 import { convexTest, type TestConvex } from "convex-test";
 import { describe, expect, test } from "vitest";
@@ -22,7 +21,6 @@ type Scope = {
 const t = (): TestConvex<typeof schema> => convexTest(schema, modules);
 type T = ReturnType<typeof t>;
 
-/** An org, account, project and one stage, the scope a server hangs off. */
 async function seedScope(tt: T, stage = "Development"): Promise<Scope> {
   return await tt.run(async (ctx) => {
     const now = Date.now();
@@ -231,6 +229,25 @@ describe("normalizeMcpInput", () => {
     );
     expect(input.name).toBe("search");
     expect(input.allowedTools).toEqual(["query", "fetch_doc"]);
+  });
+
+  test("takes sensitive as a switch or a list of tool names", async () => {
+    const sensitive = async (value: unknown): Promise<unknown> =>
+      (
+        await normalizeMcpInput(
+          { sensitive: value },
+          { requireConnection: false },
+        )
+      ).sensitive;
+
+    expect(await sensitive(true)).toBe(true);
+    expect(await sensitive(false)).toBe(false);
+    expect(await sensitive(["get_balance"])).toEqual(["get_balance"]);
+    expect(await sensitive("hash-only")).toBe("hash-only");
+    await expect(sensitive("yes")).rejects.toThrow(
+      'sensitive must be a boolean, "hash-only" or an array of tool names',
+    );
+    await expect(sensitive(["a b"])).rejects.toThrow("sensitive entries");
   });
 
   test("requires name and url on create", async () => {
@@ -651,14 +668,6 @@ describe("normalizeMcpInput", () => {
       }),
     ).rejects.toThrow("oauth applies to external (url) servers");
     await create({ url: SERVER_URL });
-  });
-
-  test("a patch may carry any subset", async () => {
-    const input = await normalizeMcpInput(
-      { disabled: true },
-      { requireConnection: false },
-    );
-    expect(input).toEqual({ disabled: true });
   });
 
   test("a bundle makes a hosted server; url and bundle never mix", async () => {

@@ -1,10 +1,5 @@
-/**
- * Core's publisher for one WebSocket run's response stream.
- * The subject scheme, stream setup and read paths live in `shared/nats.ts`,
- * which the gateway also compiles, so anything that logs stays here.
- */
+// Apart from shared/nats.ts, which the gateway also compiles: anything that logs stays here.
 
-import { headers as natsHeaders } from "nats.ws";
 import {
   logError,
   redactWithRunSecrets,
@@ -21,21 +16,16 @@ import {
   type NatsStreamEvent,
 } from "../shared/nats.ts";
 
-// nats-server's default max_payload, used until the server INFO says otherwise.
 const DEFAULT_MAX_PAYLOAD_BYTES = 1024 * 1024;
-// Shared so token publishing does not allocate an encoder per chunk.
 const ENCODER = new TextEncoder();
-// Room for the Nats-Msg-Id header, which also counts against max_payload.
-const HEADER_ALLOWANCE_BYTES = 1024;
-// Kept on a frame whose payload was dropped, so a client can still pair it.
+const FLUSH_TIMEOUT_MS = 2_000;
 const TRUNCATED_FRAME_KEPT_FIELDS = [
   "id",
   "toolCallId",
   "toolName",
   "eventId",
 ] as const;
-// The frame's structure: never scrubbed, so a generated id that happens to
-// contain a secret substring still matches its stream. Every other field is.
+// Never scrubbed, so an id that happens to contain a secret still matches its stream.
 const STRUCTURAL_FRAME_FIELDS = new Set<string>([
   "type",
   "approvalId",
@@ -44,18 +34,14 @@ const STRUCTURAL_FRAME_FIELDS = new Set<string>([
 
 export class LiveNatsPublisher implements NatsPublisher {
   private connectionPromise: Promise<NatsConnection> | null = null;
+  private resolvedConnection: NatsConnection | null = null;
   private streamReady: Promise<void> | null = null;
+  private isStreamReady = false;
   private readonly subject: string;
   private sequence = 0;
-  // The scrub list and the context secrets it was built from: rebuilt only
-  // when the run swaps its context, not for every token.
   private scrubValues: string[] | null = null;
   private scrubValuesFor: readonly string[] | undefined;
 
-  /**
-   * @param secretValues the run's resolved secrets, as `collectSecretValues`
-   *   gathers them; the stream is retained, so they never reach it in clear
-   */
   constructor(
     private readonly headers: NatsEventHeaders,
     private readonly secretValues: readonly string[] = [],
@@ -67,39 +53,38 @@ export class LiveNatsPublisher implements NatsPublisher {
     );
   }
 
-  /** Flushes this run's publishes. The connection is shared, so it stays open. */
   async close(): Promise<void> {
     if (!this.connectionPromise) return;
     try {
       const connection = await this.connectionPromise;
-      await connection.flush();
+      // The shared connection still sends what is queued, so a cut-off flush loses no frame.
+      await Promise.race([connection.flush(), Bun.sleep(FLUSH_TIMEOUT_MS)]);
     } catch {
       // The connect failure was already logged once.
     }
   }
 
   async publish(data: Record<string, unknown>): Promise<void> {
-    const connection = await this.getConnection().catch((): null => null);
+    const connection =
+      this.resolvedConnection ??
+      (await this.getConnection().catch((): null => null));
     if (!connection) return;
+    this.resolvedConnection = connection;
     try {
-      // Ensure the stream exists before the first publish so it captures from the
-      // first token; memoized, so later tokens skip straight to publishing.
-      if (!this.streamReady) {
-        this.streamReady = ensureResponseStream(connection);
+      if (!this.isStreamReady) {
+        if (!this.streamReady) {
+          this.streamReady = ensureResponseStream(connection);
+        }
+        await this.streamReady;
+        this.isStreamReady = true;
       }
-      await this.streamReady;
 
       this.sequence++;
-      // Core publish: fire-and-forget at core-NATS speed for live subscribers,
-      // while the bound stream captures the same message for replay. Nats-Msg-Id
-      // makes it idempotent within the stream's duplicate_window so a retry never
-      // stores a duplicate.
-      const hdrs = natsHeaders();
-      hdrs.set("Nats-Msg-Id", `${this.headers.eventId}:${this.sequence}`);
+      // Core publish for live-subscriber speed; the bound stream still captures it. No
+      // Nats-Msg-Id: a background job's answer reuses its run's event id and would be deduped.
       connection.publish(
         this.subject,
         this.encodeWithinLimit(connection, this.redactPayload(data)),
-        { headers: hdrs },
       );
     } catch (err) {
       logError("NATS response publish failed", {
@@ -110,12 +95,7 @@ export class LiveNatsPublisher implements NatsPublisher {
     }
   }
 
-  /**
-   * nats.js throws on a frame over max_payload, which publish would swallow.
-   * The same frame type goes out without its payload instead, marked
-   * `truncated`, so a `done` still ends the stream and the full result stays
-   * readable from the run status.
-   */
+  // nats.js throws over max_payload; a payload-less frame still lets `done` end the stream.
   private encodeWithinLimit(
     connection: NatsConnection,
     data: Record<string, unknown>,
@@ -123,7 +103,7 @@ export class LiveNatsPublisher implements NatsPublisher {
     const encoded = ENCODER.encode(JSON.stringify(this.envelope(data)));
     const maxPayload =
       connection.info?.max_payload ?? DEFAULT_MAX_PAYLOAD_BYTES;
-    if (encoded.byteLength <= maxPayload - HEADER_ALLOWANCE_BYTES) {
+    if (encoded.byteLength <= maxPayload) {
       return encoded;
     }
     logError("NATS response frame over max_payload; payload dropped", {
@@ -143,11 +123,7 @@ export class LiveNatsPublisher implements NatsPublisher {
     return ENCODER.encode(JSON.stringify(this.envelope(truncated)));
   }
 
-  /**
-   * The frame with everything but its structure scrubbed against the run's
-   * secrets. The run adds its sandbox and workspace secrets to the
-   * observability context once it starts, so those are read at publish time.
-   */
+  // Sandbox and workspace secrets join the context after the run starts: read per publish.
   private redactPayload(
     data: Record<string, unknown>,
   ): Record<string, unknown> {
@@ -157,7 +133,8 @@ export class LiveNatsPublisher implements NatsPublisher {
       this.scrubValuesFor = contextSecrets;
     }
     const safe: Record<string, unknown> = {};
-    for (const [field, value] of Object.entries(data)) {
+    for (const field in data) {
+      const value = data[field];
       safe[field] = STRUCTURAL_FRAME_FIELDS.has(field)
         ? value
         : redactWithRunSecrets(value, this.scrubValues);
@@ -175,8 +152,7 @@ export class LiveNatsPublisher implements NatsPublisher {
     };
   }
 
-  // Memoized per run, failure included: re-dialing per chunk would make every
-  // awaited publish wait out a connect timeout. The failure is logged once.
+  // Failure memoized too: re-dialing per chunk would make each publish wait out a timeout.
   private getConnection(): Promise<NatsConnection> {
     if (!this.connectionPromise) {
       const shared = getSharedNatsConn();

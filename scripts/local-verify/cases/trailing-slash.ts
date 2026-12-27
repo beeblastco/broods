@@ -5,11 +5,6 @@ interface Answer {
   body: string;
 }
 
-/**
- * A trailing slash never moves a request to the other plane: the edge matches
- * it on every route and strips it before the upstream call, so config, health
- * and core's refusal of an internal path answer the same with or without it.
- */
 export async function trailingSlash(context: VerifyContext): Promise<void> {
   const send = async (method: string, path: string): Promise<Answer> => {
     const response = await fetch(`${context.edgeUrl}${path}`, {
@@ -34,6 +29,21 @@ export async function trailingSlash(context: VerifyContext): Promise<void> {
   const health = await probeHttp(`${context.edgeUrl}/healthz/`);
   assertStep("/healthz/ is the health check", health === 200, String(health));
 
+  // The local stack runs no NATS, so the gateway and core report it nowhere.
+  const ready = await fetch(`${context.edgeUrl}/readyz`, {
+    signal: AbortSignal.timeout(10_000),
+  });
+  const readyBody = await ready.text();
+  assertStep(
+    "/readyz reaches the gateway, core and Convex through the edge",
+    ready.status === 200 &&
+      Bun.deepEquals(JSON.parse(readyBody), {
+        checks: { gateway: "ok", core: "ok", "core.convex": "ok" },
+        status: "ok",
+      }),
+    `${ready.status} ${readyBody}`,
+  );
+
   // Only the in-cluster service token may call it, and never through the edge.
   const internal = await send("POST", "/v1/cron-runs//");
   assertStep(
@@ -43,7 +53,6 @@ export async function trailingSlash(context: VerifyContext): Promise<void> {
   );
 }
 
-/** A failed step's detail: the status and the start of the body. */
 function detail(answer: Answer): string {
   return `${answer.status} ${answer.body.slice(0, 200)}`;
 }

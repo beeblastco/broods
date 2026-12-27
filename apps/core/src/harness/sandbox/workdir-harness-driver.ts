@@ -1,9 +1,3 @@
-/**
- * Core-owned Workdir driver for the AI SDK Harness sandbox adapter.
- * Reservation ownership stays in WorkdirSandboxExecutor; an exposed port is a
- * workdir preview URL, so a config with no API key cannot publish one at all.
- */
-
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path/posix";
@@ -15,18 +9,21 @@ import type {
   BroodsSandboxDriverResumeOptions,
   BroodsSandboxDriverSession,
   BroodsSandboxFileOptions,
+  BroodsSandboxSpawnOptions,
   BroodsSandboxWriteFileOptions,
 } from "@broods/ai-sdk-sandbox";
 import type { Sandbox } from "@mv37/workdir";
 import { createSandboxExecutor } from "./index.ts";
 import { optionalEnv } from "../../shared/env.ts";
+import { assertPublicHttpsUrl, publicHostAddress } from "../../shared/http.ts";
 import {
+  HARNESS_FILE_MAX_BYTES,
   HarnessShellProcess,
   type HarnessShellExecutor,
-  readHarnessStream,
 } from "./harness-shell-process.ts";
 import { type SandboxUsage, reportSandboxUsage } from "./live-status.ts";
 import type { SandboxExecutorConfig, SandboxReservationRef } from "./types.ts";
+import { SandboxFileTooLargeError } from "../../shared/errors.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
 import { configString, shellQuote, stringRecord } from "./utils.ts";
 import type { WorkdirHarnessReservation } from "./workdir-executor.ts";
@@ -34,18 +31,13 @@ import type { WorkdirHarnessReservation } from "./workdir-executor.ts";
 const DEFAULT_WORKING_DIRECTORY = "/workspace";
 
 export interface WorkdirHarnessDriverOptions {
-  /** Existing core reservation identity, already scoped to its account/agent. */
   reservationKey: string;
-  /** Optional exact bootstrap identity for callers that precompute one. */
   bootstrapIdentity?: string;
   config: SandboxExecutorConfig & { provider: "sandbox"; persistent: true };
   defaultWorkingDirectory?: string;
-  /** The invoking run's identity, mirrored onto the reserved sandbox. */
   metadata?: SandboxRunMetadata;
-  /** Receives the guest's CPU, memory and disk once the machine is acquired. */
   onUsage?: (usage: SandboxUsage) => void;
   ports?: ReadonlyArray<number>;
-  /** Other conversations use this machine too, so a session ending leaves it running. */
   shared?: boolean;
 }
 
@@ -180,6 +172,8 @@ export class WorkdirHarnessDriver implements BroodsSandboxDriver {
       env: stringRecord(this.#options.config.envVars),
       ports: this.#options.ports ?? [],
       previewKey: workdirPreviewKey(this.#options.config),
+      customHost:
+        configString(this.#options.config.options?.workdirUrl) !== undefined,
       shared: this.#options.shared === true,
     });
   }
@@ -194,6 +188,7 @@ interface WorkdirHarnessSessionOptions {
   env: Record<string, string>;
   ports: ReadonlyArray<number>;
   previewKey?: string;
+  customHost: boolean;
   shared: boolean;
 }
 
@@ -205,6 +200,7 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
   readonly #defaultWorkingDirectory: string;
   readonly #env: Record<string, string>;
   readonly #previewKey: string | undefined;
+  readonly #customHost: boolean;
   readonly #shell: HarnessShellExecutor;
 
   readonly id: string;
@@ -219,6 +215,7 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
     this.#defaultWorkingDirectory = options.defaultWorkingDirectory;
     this.#env = options.env;
     this.#previewKey = options.previewKey;
+    this.#customHost = options.customHost;
     this.id = options.sandbox.id;
     this.description = options.description;
     this.ports = [...options.ports];
@@ -251,17 +248,12 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
   }> {
     options.abortSignal?.throwIfAborted();
     const process = await this.spawnCommand(options);
-    const [stdout, stderr, result] = await Promise.all([
-      readHarnessStream(process.stdout),
-      readHarnessStream(process.stderr),
-      process.wait(),
-    ]);
 
-    return { exitCode: result.exitCode, stdout: stdout, stderr: stderr };
+    return process.collect();
   }
 
   async spawnCommand(
-    options: BroodsSandboxCommandOptions,
+    options: BroodsSandboxSpawnOptions,
   ): Promise<HarnessShellProcess> {
     return HarnessShellProcess.start({
       executor: this.#shell,
@@ -269,6 +261,7 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
       workingDirectory:
         options.workingDirectory ?? this.#defaultWorkingDirectory,
       env: { ...this.#env, ...options.env },
+      stdin: options.stdin,
       ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
     });
   }
@@ -278,14 +271,26 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
   ): Promise<Uint8Array | null> {
     options.abortSignal?.throwIfAborted();
     const path = shellQuote(options.path);
+    const max = HARNESS_FILE_MAX_BYTES;
     const result = await this.#sandbox.exec(
-      `if [ -f ${path} ]; then base64 < ${path} | tr -d '\\n'; elif [ ! -e ${path} ]; then exit 44; else exit 45; fi`,
+      `if [ -f ${path} ]; then s=$(stat -L -c %s ${path}); if [ "$s" -gt ${max} ]; then echo "$s"; exit 46; fi; head -c ${max + 1} ${path} | base64 | tr -d '\\n'; elif [ ! -e ${path} ]; then exit 44; else exit 45; fi`,
     );
     options.abortSignal?.throwIfAborted();
     if (result.exit_code === 44) return null;
+    if (result.exit_code === 46) {
+      throw new SandboxFileTooLargeError(
+        options.path,
+        Number(result.stdout.trim()),
+        max,
+      );
+    }
     if (result.exit_code !== 0) throw workdirError("read file", result);
+    const bytes = new Uint8Array(Buffer.from(result.stdout.trim(), "base64"));
+    if (bytes.byteLength > max) {
+      throw new Error(`${options.path} changed while it was being read`);
+    }
 
-    return new Uint8Array(Buffer.from(result.stdout.trim(), "base64"));
+    return bytes;
   }
 
   async writeFile(options: BroodsSandboxWriteFileOptions): Promise<void> {
@@ -321,6 +326,14 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
       throw new Error("Workdir Harness port exposure requires an API key");
     }
     const exposed = new URL(await this.#sandbox.exposePort(options.port));
+    if (this.#customHost) {
+      // The harness opens its own socket, so TLS is what ties it to the name checked here.
+      assertPublicHttpsUrl(exposed.href, "The workdir port URL");
+      if (options.protocol === "http") {
+        throw new Error("A port of the account's own workdir host needs TLS");
+      }
+      await publicHostAddress(exposed.hostname);
+    }
     exposed.searchParams.set("key", this.#previewKey);
     if (options.protocol === "ws") {
       exposed.protocol = exposed.protocol === "https:" ? "wss:" : "ws:";
@@ -331,8 +344,7 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
     return exposed.toString();
   }
 
-  // A shared machine idles down on its own; suspending it here would pull it
-  // out from under the other conversations still running on it.
+  // A shared machine idles down on its own; other conversations may still be running on it.
   async stop(): Promise<void> {
     if (this.#shared) return;
     if (!this.#executor.suspend) {

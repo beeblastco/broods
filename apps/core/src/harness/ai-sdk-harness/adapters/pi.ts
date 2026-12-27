@@ -1,74 +1,113 @@
-/**
- * Pi adapter construction and Broods provider mapping.
- */
-
 import { VERSION, createPi, type PiHarnessSettings } from "@ai-sdk/harness-pi";
 import type { HarnessAgentAdapter } from "@ai-sdk/harness/agent";
-import type { HarnessV1AuthenticationEnvironment } from "@ai-sdk/harness";
-import type {
-  AgentConfig,
-  AgentProviderSettings,
-} from "../../../shared/domain/agent-config.ts";
+import type { Provider } from "@earendil-works/pi-ai";
+import { basetenProvider } from "@earendil-works/pi-ai/providers/baseten";
+import { cerebrasProvider } from "@earendil-works/pi-ai/providers/cerebras";
+import { deepseekProvider } from "@earendil-works/pi-ai/providers/deepseek";
+import { fireworksProvider } from "@earendil-works/pi-ai/providers/fireworks";
+import { huggingfaceProvider } from "@earendil-works/pi-ai/providers/huggingface";
+import { minimaxProvider } from "@earendil-works/pi-ai/providers/minimax";
+import { moonshotaiProvider } from "@earendil-works/pi-ai/providers/moonshotai";
+import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
+import type { AgentConfig } from "../../../shared/domain/agent-config.ts";
 import {
+  harnessAuth,
+  requireHarnessModelId,
   requireHarnessProviderName,
   requireHarnessProviderSettings,
   resolveGatewayAuthEnv,
   resolveHarnessProviderBaseUrl,
 } from "../provider.ts";
+import type { ConfiguredHarness } from "./index.ts";
 
 export const PI_HARNESS_VERSION = VERSION;
 
-/** Builds the Pi adapter from an agent config; the adapter registry falls back to it for `harness.type` pi. */
-export function createConfiguredPiAdapter(
+// The providers the adapter signs in to itself, by the env prefix it reads.
+const DIRECT_PROVIDER_PREFIXES: Record<string, string> = {
+  anthropic: "ANTHROPIC",
+  google: "GEMINI",
+  groq: "GROQ",
+  mistral: "MISTRAL",
+  openai: "OPENAI",
+  openrouter: "OPENROUTER",
+  xai: "XAI",
+};
+// The rest of Pi's catalog that Broods has a provider for, handed over with its models.
+const CATALOG_PROVIDERS: Record<string, () => Provider> = {
+  baseten: basetenProvider,
+  cerebras: cerebrasProvider,
+  deepseek: deepseekProvider,
+  fireworks: fireworksProvider,
+  huggingface: huggingfaceProvider,
+  minimax: minimaxProvider,
+  moonshotai: moonshotaiProvider,
+  zai: zaiProvider,
+};
+// Pi ignores the repo's AGENTS.md and skills unless told to trust them.
+const SANDBOX_CONFIG = {
+  trustPolicy: { workDirAgentInstructions: true, workDirAgentSkills: true },
+};
+
+export function createConfiguredPi(
   agentConfig: AgentConfig,
-): HarnessAgentAdapter {
+): ConfiguredHarness {
   const providerName = requireHarnessProviderName(agentConfig);
   const provider = requireHarnessProviderSettings(agentConfig, providerName);
+  const baseUrl = resolveHarnessProviderBaseUrl(provider);
   const reasoning = agentConfig.model?.reasoning;
-  const thinkingLevel =
-    reasoning === "none"
-      ? "off"
-      : reasoning === "minimal" ||
-          reasoning === "low" ||
-          reasoning === "medium" ||
-          reasoning === "high" ||
-          reasoning === "xhigh"
-        ? reasoning
-        : undefined;
+  if (providerName === "vercel") {
+    return {
+      adapter: createPi(),
+      agentSettings: {
+        auth: harnessAuth("vercel", resolveGatewayAuthEnv(provider)),
+        reasoning: reasoning,
+        sandboxConfig: SANDBOX_CONFIG,
+      },
+    };
+  }
+  const prefix = DIRECT_PROVIDER_PREFIXES[providerName];
+  if (prefix) {
+    return {
+      adapter: createPi(),
+      agentSettings: {
+        auth: harnessAuth(providerName, {
+          [`${prefix}_API_KEY`]: provider.apiKey!,
+          ...(baseUrl ? { [`${prefix}_BASE_URL`]: baseUrl } : {}),
+        }),
+        reasoning: reasoning,
+        sandboxConfig: SANDBOX_CONFIG,
+      },
+    };
+  }
+  const catalog = CATALOG_PROVIDERS[providerName]?.();
+  if (!catalog) {
+    throw new Error(
+      `config.harness.type pi does not support the ${providerName} model provider`,
+    );
+  }
 
-  return createPi({
-    auth:
-      providerName === "vercel"
-        ? resolveGatewayAuthEnv(provider)
-        : resolvePrefixedAuthEnv(providerName, provider),
-    thinkingLevel: thinkingLevel,
-  });
+  return {
+    adapter: createPi({
+      providers: {
+        [providerName]: {
+          apiKey: provider.apiKey,
+          baseUrl: baseUrl ?? catalog.baseUrl,
+          models: [...catalog.getModels()],
+        },
+      },
+    }),
+    agentSettings: {
+      // The adapter wants a signed-in provider of its own; the scoped model id never reaches it.
+      auth: harnessAuth("openai", { OPENAI_API_KEY: "unused" }),
+      model: `${providerName}/${requireHarnessModelId(agentConfig)}`,
+      reasoning: reasoning,
+      sandboxConfig: SANDBOX_CONFIG,
+    },
+  };
 }
 
-/** Builds the Pi adapter from raw settings; `createAiSdkHarnessAdapter` calls it. */
 export function createPiAdapter(
   settings?: PiHarnessSettings,
 ): HarnessAgentAdapter {
   return createPi(settings);
-}
-
-/**
- * Auth env for every non-vercel Pi provider. Pi registers a provider per
- * `<PREFIX>_API_KEY` / `<PREFIX>_BASE_URL` pair it finds, so a custom endpoint
- * reaches it as its own label rather than as an OpenAI-compatible override.
- */
-function resolvePrefixedAuthEnv(
-  providerName: string,
-  provider: AgentProviderSettings,
-): HarnessV1AuthenticationEnvironment {
-  const baseUrl = resolveHarnessProviderBaseUrl(provider);
-  const prefix =
-    providerName === "custom"
-      ? (provider.name ?? "custom").replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()
-      : providerName.toUpperCase();
-
-  return {
-    [`${prefix}_API_KEY`]: provider.apiKey!,
-    ...(baseUrl ? { [`${prefix}_BASE_URL`]: baseUrl } : {}),
-  };
 }

@@ -13,7 +13,6 @@ import {
 import { Input } from "@/app/components/ui/input";
 import type { ReactNode } from "react";
 
-/** A secret shown exactly once, with a copy button; `children` adds how to use it. */
 export function RevealSecretDialog({
   title,
   label,
@@ -22,14 +21,18 @@ export function RevealSecretDialog({
   onClose,
 }: {
   title: string;
-  /** What the copy button says it copied. */
   label: string;
   secret: string;
   children?: ReactNode;
   onClose: () => void;
 }): React.JSX.Element {
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open
+      // A stray click outside would lose the only copy.
+      disablePointerDismissal
+      onOpenChange={(open) => !open && onClose()}
+    >
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
@@ -39,7 +42,7 @@ export function RevealSecretDialog({
         </DialogHeader>
         <div className="grid gap-3 py-2">
           <div className="flex items-center gap-1">
-            <Input readOnly value={secret} className="font-mono text-xs" />
+            <Input readOnly value={secret} className="font-mono" />
             <CopyButton value={secret} label={label} />
           </div>
           {children}

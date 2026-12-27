@@ -1,13 +1,7 @@
-/**
- * Skills CRUD (`/v1/skills*`): list/create on the collection,
- * get/replace/delete by name. Storage lives behind the aws.skills actions.
- */
-
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { type AuditActor } from "../../model/auditEvents";
-import { isPlainObject } from "../../model/objects";
 import {
   json,
   jsonError,
@@ -16,7 +10,6 @@ import {
   writeAudit,
 } from "./shared";
 
-/** Mirrors core's former handleSkillRoute contract. */
 export async function handleSkillRoute(
   ctx: ActionCtx,
   req: Request,
@@ -33,29 +26,17 @@ export async function handleSkillRoute(
       return paginated("skills", skills, req);
     }
     if (req.method === "POST") {
-      const skill = await ctx.runAction(internal.aws.skills.createSkill, {
-        accountId: accountId,
-        input: await req.json(),
-      });
-      const skillRecord: Record<string, unknown> = isPlainObject(skill)
-        ? skill
-        : {};
-      const skillName =
-        typeof skillRecord.name === "string"
-          ? skillRecord.name
-          : typeof skillRecord.path === "string"
-            ? skillRecord.path
-            : "skill";
+      const skill = (
+        await ctx.runAction(internal.aws.skills.createSkill, {
+          accountId: accountId,
+          skills: [{ input: await req.json() }],
+        })
+      )[0]!;
       await writeAudit(ctx, {
         accountId: accountId,
         actor: actor,
         action: "created",
-        resource: {
-          kind: "skill",
-          id:
-            typeof skillRecord.path === "string" ? skillRecord.path : undefined,
-          name: skillName,
-        },
+        resource: { kind: "skill", id: skill.path, name: skill.name },
         summary: "Skill created",
       });
 
@@ -74,11 +55,12 @@ export async function handleSkillRoute(
     return skill ? json(skill) : jsonError(404, "Skill not found");
   }
   if (req.method === "PUT") {
-    const skill = await ctx.runAction(internal.aws.skills.createSkill, {
-      accountId: accountId,
-      input: await req.json(),
-      expectedName: name,
-    });
+    const skill = (
+      await ctx.runAction(internal.aws.skills.createSkill, {
+        accountId: accountId,
+        skills: [{ input: await req.json(), expectedName: name }],
+      })
+    )[0]!;
     await writeAudit(ctx, {
       accountId: accountId,
       actor: actor,
@@ -90,6 +72,10 @@ export async function handleSkillRoute(
     return json(skill);
   }
   if (req.method === "DELETE") {
+    await ctx.runMutation(internal.cli.sync.forgetSkill, {
+      accountId: accountId,
+      name: name,
+    });
     const deleted = await ctx.runAction(internal.aws.skills.remove, {
       accountId: accountId,
       skillName: name,

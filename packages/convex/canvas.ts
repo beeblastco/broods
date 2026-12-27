@@ -1,46 +1,57 @@
-/**
- * Canvas layout persistence keyed by (project, stage).
- */
-
-import { v, type Infer } from "convex/values";
+import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
-import { mutation, query } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
+import { internalMutation, mutation, query } from "./_generated/server";
 import { authKit } from "./auth";
+import { ClientError } from "./model/clientError";
 import {
   accountCipherForWrite,
   hasEncryptionSecret,
 } from "./model/accountKeys";
+import {
+  canvasEdgeValidator,
+  canvasNodeValidator,
+  type CanvasEdge,
+  type CanvasNode,
+} from "./model/canvasShapes";
+import {
+  applyTidyLayout,
+  findFreePosition,
+  GRID,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+} from "./model/canvasLayout";
 import { stableJson } from "./model/objects";
-import { assertNoAccountScopedResourceConflict } from "./model/cliSync";
+import {
+  accountFromSecretHash,
+  assertNoAccountScopedResourceConflict,
+  authIdForAccount,
+} from "./model/cliSync";
+import { assertAgentRuntimeRefs } from "./model/agentRules";
+import { toNestedAgentConfig } from "./model/agentConfigCodec";
+import {
+  ensureAgentsRowForConfig,
+  pushEncryptedConfigToAgentRow,
+} from "./model/agentSync";
+import { appendAuditEvent, auditDetailsJson } from "./model/auditEvents";
+import { resolveProjectStage } from "./model/projectScope";
 import { hasReservation } from "./model/cliSyncResources";
+import { assertSnapshotInScope } from "./sandbox/snapshots";
+import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
+import { loadMcpServersByNode } from "./model/mcp";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
-import { getProjectForRole } from "./model/ownership/project";
+import {
+  getProjectForRole,
+  getProjectForWrite,
+} from "./model/ownership/project";
 import {
   normalizeWorkspaceConfig,
   workspaceEnvRefFields,
 } from "./model/workspaceRules";
+import { configObject, parseOr } from "./model/storedJson";
 
-export const canvasEdgeValidator = v.object({
-  id: v.string(),
-  source: v.string(),
-  target: v.string(),
-  animated: v.optional(v.boolean()),
-});
-
-export const canvasNodeValidator = v.object({
-  id: v.string(),
-  type: v.union(
-    v.literal("agent"),
-    v.literal("sandbox"),
-    v.literal("workspace"),
-    v.literal("mcp"),
-    v.literal("skill"),
-  ),
-  position: v.object({ x: v.number(), y: v.number() }),
-  data: v.any(),
-});
+const RETIDY_PAGE_SIZE = 20;
 
 const saveLayoutResult = v.object({
   layoutId: v.id("canvasLayouts"),
@@ -48,13 +59,7 @@ const saveLayoutResult = v.object({
   edges: v.array(canvasEdgeValidator),
 });
 
-export type CanvasEdge = Infer<typeof canvasEdgeValidator>;
-
-// `data` is `v.any()` (which infers `any`); every consumer treats it as an
-// unknown-valued record, so the override keeps type checking without casts.
-export type CanvasNode = Omit<Infer<typeof canvasNodeValidator>, "data"> & {
-  data: Record<string, unknown>;
-};
+type AddedSandbox = { nodeId: string; sandboxId: Id<"sandboxConfigs"> };
 
 type MaterializeNodeOptions = {
   account: Doc<"accounts">;
@@ -70,13 +75,7 @@ type MaterializeNodeOptions = {
   previousData: Record<string, unknown>;
 };
 
-/**
- * Names of code-managed (`managedBy: "cli"`) resources in this stage, by
- * kind. The side panel uses this to warn when a dashboard-created agent /
- * workspace / sandbox is named the same as a code-managed one. The next
- * `broods deploy` would adopt and overwrite that resource with the code
- * definition (the CLI resolves by `(stageId, name)`).
- */
+/** The next `broods deploy` adopts a same-named dashboard resource; the panel warns of it. */
 export const cliManagedResourceNames = query({
   args: {
     projectId: v.id("projects"),
@@ -95,17 +94,8 @@ export const cliManagedResourceNames = query({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    const project = await getProjectForRole(ctx, authUser.id, projectId);
-    if (!project) return empty;
-
-    const stage = await getOwnedStage(ctx, authUser.id, stageId);
-    if (!stage || stage.projectId !== projectId) return empty;
-
-    const account = await ctx.db
-      .query("accounts")
-      .withIndex("by_orgId", (q) => q.eq("orgId", project.orgId))
-      .unique();
-    if (!account) return empty;
+    const rows = await accountStageRows(ctx, authUser.id, projectId, stageId);
+    if (!rows) return empty;
 
     const agents = await ctx.db
       .query("agentConfigs")
@@ -113,37 +103,20 @@ export const cliManagedResourceNames = query({
         q.eq("projectId", projectId).eq("stageId", stageId),
       )
       .collect();
-    const workspaces = await ctx.db
-      .query("workspaceConfigs")
-      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
-      .collect();
-    const sandboxes = await ctx.db
-      .query("sandboxConfigs")
-      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
-      .collect();
+    const cliNames = (
+      list: Array<{ managedBy?: string; name: string }>,
+    ): string[] =>
+      list.filter((row) => row.managedBy === "cli").map((row) => row.name);
 
     return {
-      agent: agents
-        .filter((row) => row.managedBy === "cli")
-        .map((row) => row.name),
-      workspace: workspaces
-        .filter(
-          (row) => row.accountId === account._id && row.managedBy === "cli",
-        )
-        .map((row) => row.name),
-      sandbox: sandboxes
-        .filter(
-          (row) => row.accountId === account._id && row.managedBy === "cli",
-        )
-        .map((row) => row.name),
+      agent: cliNames(agents),
+      workspace: cliNames(rows.workspaces),
+      sandbox: cliNames(rows.sandboxes),
     };
   },
 });
 
-/**
- * A stage's canvas layout. With no `stageId` it reads the project's default
- * stage, so a cold load can ask before the stage list arrives.
- */
+/** No `stageId` reads the default stage, so a cold load can ask before the stage list. */
 export const getByProject = query({
   args: {
     projectId: v.id("projects"),
@@ -154,17 +127,21 @@ export const getByProject = query({
     v.object({
       nodes: v.array(canvasNodeValidator),
       edges: v.array(canvasEdgeValidator),
+      updatedAt: v.number(),
     }),
   ),
   handler: async (
     ctx,
     { projectId, stageId },
-  ): Promise<{ nodes: CanvasNode[]; edges: CanvasEdge[] } | null> => {
+  ): Promise<{
+    nodes: CanvasNode[];
+    edges: CanvasEdge[];
+    updatedAt: number;
+  } | null> => {
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    // Reactive subscribers may briefly hold a just-deleted project/stage;
-    // return null instead of throwing so the canvas unmounts without crashing.
+    // A subscriber may briefly hold a just-deleted stage: null lets the canvas unmount.
     const stage = await getProjectStage(ctx, authUser.id, projectId, stageId);
     if (!stage) return null;
 
@@ -175,17 +152,17 @@ export const getByProject = query({
       )
       .unique();
 
-    return layout ? { nodes: layout.nodes, edges: layout.edges } : null;
+    return layout
+      ? {
+          nodes: layout.nodes,
+          edges: layout.edges,
+          updatedAt: layout.updatedAt,
+        }
+      : null;
   },
 });
 
-/**
- * Authoritative ownership for a stage's workspace/sandbox resources,
- * keyed by row `_id` (the canvas node's `resourceId`). The side panel reads this
- * rather than the cached `managedBy` on canvas node data, so the "managed by
- * code" lock/warning reflects the real row even if the node JSON is stale or
- * missing it.
- */
+/** Read from the rows, not the node's cached `managedBy`, which can be stale or missing. */
 export const resourceOwnership = query({
   args: {
     projectId: v.id("projects"),
@@ -202,32 +179,11 @@ export const resourceOwnership = query({
     const authUser = await authKit.getAuthUser(ctx);
     if (!authUser) throw new Error("User not found or not authenticated");
 
-    const project = await getProjectForRole(ctx, authUser.id, projectId);
-    if (!project) return {};
-
-    const stage = await getOwnedStage(ctx, authUser.id, stageId);
-    if (!stage || stage.projectId !== projectId) return {};
-
-    const account = await ctx.db
-      .query("accounts")
-      .withIndex("by_orgId", (q) => q.eq("orgId", project.orgId))
-      .unique();
-    if (!account) return {};
-
-    const workspaces = await ctx.db
-      .query("workspaceConfigs")
-      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
-      .collect();
-    const sandboxes = await ctx.db
-      .query("sandboxConfigs")
-      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
-      .collect();
+    const rows = await accountStageRows(ctx, authUser.id, projectId, stageId);
+    if (!rows) return {};
 
     const ownership: Record<string, "cli" | "dashboard" | "api"> = {};
-    for (const row of [...workspaces, ...sandboxes]) {
-      if (row.accountId !== account._id) continue;
-      // Preserve both code-owner markers. Collapsing "api" into "dashboard"
-      // would unlock API-managed resources in the side panel.
+    for (const row of [...rows.workspaces, ...rows.sandboxes]) {
       ownership[row._id] =
         row.managedBy === "cli" || row.managedBy === "api"
           ? row.managedBy
@@ -244,42 +200,25 @@ export const saveLayout = mutation({
     stageId: v.id("stages"),
     nodes: v.array(canvasNodeValidator),
     edges: v.array(canvasEdgeValidator),
+    // `updatedAt` of the layout this canvas last drew: cards added since are kept.
+    seen: v.optional(v.number()),
   },
   returns: saveLayoutResult,
   handler: async (
     ctx,
-    { projectId, stageId, nodes, edges },
+    { projectId, stageId, seen, ...sent },
   ): Promise<{
     layoutId: Id<"canvasLayouts">;
     nodes: CanvasNode[];
     edges: CanvasEdge[];
   }> => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) throw new Error("User not found or not authenticated");
-
-    const project = await getProjectForRole(
+    const { authId, account, existing } = await canvasWriteScope(
       ctx,
-      authUser.id,
       projectId,
-      "admin",
+      stageId,
     );
-    if (!project) {
-      throw new Error("The canvas can only be changed by an org admin.");
-    }
-
-    const stage = await getOwnedStage(ctx, authUser.id, stageId, "admin");
-    if (!stage || stage.projectId !== projectId) {
-      throw new Error("Stage not found.");
-    }
-
+    const { nodes, edges } = withUnseenCards(sent, existing, seen);
     const now = Date.now();
-    const account = await accountForProject(ctx, project);
-    const existing = await ctx.db
-      .query("canvasLayouts")
-      .withIndex("by_projectId_and_stageId", (q) =>
-        q.eq("projectId", projectId).eq("stageId", stageId),
-      )
-      .unique();
     const persistedNodes = await materializeRuntimeNodes(
       ctx,
       account,
@@ -295,28 +234,413 @@ export const saveLayout = mutation({
       await pruneOrphanedDashboardRows(ctx, account, stageId, persistedNodes);
     }
 
+    const kept = new Set(persistedNodes.map((node): string => node.id));
+    const persistedEdges =
+      kept.size === nodes.length
+        ? edges
+        : edges.filter(
+            (edge): boolean => kept.has(edge.source) && kept.has(edge.target),
+          );
     if (existing) {
       await ctx.db.patch(existing._id, {
         nodes: persistedNodes,
-        edges: edges,
+        edges: persistedEdges,
         updatedAt: now,
       });
 
-      return { layoutId: existing._id, nodes: persistedNodes, edges: edges };
+      return {
+        layoutId: existing._id,
+        nodes: persistedNodes,
+        edges: persistedEdges,
+      };
     }
 
     const layoutId = await ctx.db.insert("canvasLayouts", {
-      authId: authUser.id,
+      authId: authId,
       projectId: projectId,
       stageId: stageId,
       nodes: persistedNodes,
-      edges: edges,
+      edges: persistedEdges,
       updatedAt: now,
     });
 
-    return { layoutId: layoutId, nodes: persistedNodes, edges: edges };
+    return { layoutId: layoutId, nodes: persistedNodes, edges: persistedEdges };
   },
 });
+
+/** Adds a sandbox from outside the canvas: its card and its record land together, unconnected. */
+export const addSandbox = mutation({
+  args: {
+    projectId: v.id("projects"),
+    stageId: v.id("stages"),
+    name: v.string(),
+    config: v.record(v.string(), v.any()),
+  },
+  returns: v.object({
+    nodeId: v.string(),
+    sandboxId: v.id("sandboxConfigs"),
+  }),
+  handler: async (
+    ctx,
+    { projectId, stageId, name, config },
+  ): Promise<AddedSandbox> => {
+    const { authId, account, existing } = await canvasWriteScope(
+      ctx,
+      projectId,
+      stageId,
+    );
+    if (!account) {
+      throw new ClientError(
+        "Provision the organization's Broods account before adding a sandbox.",
+      );
+    }
+
+    return await addSandboxCard(ctx, {
+      authId: authId,
+      account: account,
+      projectId: projectId,
+      stageId: stageId,
+      layout: existing,
+      name: name,
+      config: config,
+    });
+  },
+});
+
+/** `broods sandbox add`: the same card and record as the dashboard's, never code-managed. */
+export const addSandboxBySecretHash = internalMutation({
+  args: {
+    secretHash: v.string(),
+    project: v.string(),
+    stage: v.string(),
+    name: v.string(),
+    config: v.record(v.string(), v.any()),
+    agent: v.optional(v.string()),
+    actorKind: v.union(v.literal("cli"), v.literal("deployKey")),
+    actorId: v.string(),
+  },
+  returns: v.object({
+    nodeId: v.string(),
+    sandboxId: v.id("sandboxConfigs"),
+  }),
+  handler: async (ctx, args): Promise<AddedSandbox> => {
+    const account = await accountFromSecretHash(ctx, args.secretHash);
+    if (!account) throw new ClientError("Invalid Broods token", "unauthorized");
+    const resolved = await resolveProjectStage(
+      ctx,
+      account,
+      args.project,
+      args.stage,
+    );
+    if (!resolved) {
+      throw new ClientError("Project/stage not found", "not_found");
+    }
+    const authId = await authIdForAccount(ctx, account);
+    if (!authId) throw new Error("Account org owner not found");
+    const projectId = resolved.projectDoc._id;
+    const stageId = resolved.stageDoc._id;
+    const added = await addSandboxCard(ctx, {
+      authId: authId,
+      account: account,
+      projectId: projectId,
+      stageId: stageId,
+      layout: await ctx.db
+        .query("canvasLayouts")
+        .withIndex("by_projectId_and_stageId", (q) =>
+          q.eq("projectId", projectId).eq("stageId", stageId),
+        )
+        .unique(),
+      name: args.name,
+      config: args.config,
+      agent: args.agent,
+    });
+    await appendAuditEvent(ctx.db, {
+      accountId: account._id,
+      projectId: projectId,
+      stageId: stageId,
+      actor: { kind: args.actorKind, id: args.actorId },
+      action: "created",
+      resource: {
+        kind: "sandbox",
+        id: added.sandboxId,
+        name: args.name.trim(),
+      },
+      summary: "Sandbox config created",
+      detailsJson: auditDetailsJson({ sandboxId: added.sandboxId }),
+    });
+
+    return added;
+  },
+});
+
+/**
+ * One-time move for the 224x120 card: lays a page of saved canvases out again. Call it with the
+ * returned cursor until that is null; `dryRun` counts the canvases that would move and writes none.
+ */
+export const retidyLayouts = internalMutation({
+  args: { cursor: v.optional(v.string()), dryRun: v.optional(v.boolean()) },
+  returns: v.object({
+    cursor: v.union(v.string(), v.null()),
+    moved: v.number(),
+  }),
+  handler: async (
+    ctx,
+    { cursor, dryRun },
+  ): Promise<{ cursor: string | null; moved: number }> => {
+    const page = await ctx.db
+      .query("canvasLayouts")
+      .paginate({ cursor: cursor ?? null, numItems: RETIDY_PAGE_SIZE });
+    let moved = 0;
+    for (const layout of page.page) {
+      const nodes = applyTidyLayout(
+        layout.nodes,
+        layout.edges,
+        await loadMcpServersByNode(ctx, layout.stageId),
+      );
+      if (stableJson(layout.nodes) === stableJson(nodes)) continue;
+      moved += 1;
+      if (dryRun === true) continue;
+      await ctx.db.patch(layout._id, { nodes: nodes, updatedAt: Date.now() });
+    }
+
+    return { cursor: page.isDone ? null : page.continueCursor, moved: moved };
+  },
+});
+
+async function addSandboxCard(
+  ctx: MutationCtx,
+  options: {
+    authId: string;
+    account: Doc<"accounts">;
+    projectId: Id<"projects">;
+    stageId: Id<"stages">;
+    layout: Doc<"canvasLayouts"> | null;
+    name: string;
+    config: Record<string, unknown>;
+    agent?: string;
+  },
+): Promise<AddedSandbox> {
+  const { account, projectId, stageId, layout } = options;
+  const trimmed = options.name.trim();
+  if (!trimmed) throw new ClientError("Name the sandbox.");
+  // The canvas save adopts a same-named row: a second card would share the first one's record.
+  const taken = await ctx.db
+    .query("sandboxConfigs")
+    .withIndex("by_stageId_and_name", (q) =>
+      q.eq("stageId", stageId).eq("name", trimmed),
+    )
+    .first();
+  if (taken) {
+    throw new ClientError(
+      `A sandbox named ${trimmed} already exists in this stage.`,
+      "conflict",
+    );
+  }
+
+  const now = Date.now();
+  const nodes = (layout?.nodes ?? []) as CanvasNode[];
+  const takenIds = new Set(nodes.map((node) => node.id));
+  let nodeId = now;
+  while (takenIds.has(String(nodeId))) nodeId += 1;
+  const data = { label: trimmed, status: "idle", config: options.config };
+  const node = await materializeSandboxNode(ctx, {
+    account: account,
+    projectId: projectId,
+    stageId: stageId,
+    node: {
+      id: String(nodeId),
+      type: "sandbox",
+      position: freeCardPosition(nodes),
+      data: data,
+    },
+    data: data,
+    name: trimmed,
+    description: undefined,
+    resourceId: "",
+    changed: true,
+    now: now,
+    previousData: {},
+  });
+  const sandboxId = ctx.db.normalizeId(
+    "sandboxConfigs",
+    String(node.data.resourceId),
+  );
+  if (!sandboxId) throw new Error("Sandbox record was not created.");
+  const edges = options.agent
+    ? [
+        await connectSandboxToAgent(ctx, {
+          accountId: account._id,
+          projectId: projectId,
+          stageId: stageId,
+          nodes: nodes,
+          agent: options.agent,
+          sandboxNodeId: node.id,
+          sandboxId: sandboxId,
+        }),
+      ]
+    : [];
+
+  const card = { ...node, data: { ...node.data, addedAt: now } };
+
+  if (layout) {
+    await ctx.db.patch(layout._id, {
+      nodes: [...nodes, card],
+      edges: [...layout.edges, ...edges],
+      updatedAt: now,
+    });
+  } else {
+    await ctx.db.insert("canvasLayouts", {
+      authId: options.authId,
+      projectId: projectId,
+      stageId: stageId,
+      nodes: [card],
+      edges: edges,
+      updatedAt: now,
+    });
+  }
+
+  return { nodeId: node.id, sandboxId: sandboxId };
+}
+
+// Writes what drawing the edge on the canvas writes: the edge, and the agent's sandbox list.
+async function connectSandboxToAgent(
+  ctx: MutationCtx,
+  options: {
+    accountId: Id<"accounts">;
+    projectId: Id<"projects">;
+    stageId: Id<"stages">;
+    nodes: CanvasNode[];
+    agent: string;
+    sandboxNodeId: string;
+    sandboxId: Id<"sandboxConfigs">;
+  },
+): Promise<CanvasEdge> {
+  const configs = await ctx.db
+    .query("agentConfigs")
+    .withIndex("by_projectId_and_stageId", (q) =>
+      q.eq("projectId", options.projectId).eq("stageId", options.stageId),
+    )
+    .collect();
+  const config = configs.find((entry) => entry.name === options.agent);
+  if (!config) {
+    throw new ClientError(
+      `Agent ${options.agent} not found in this stage.`,
+      "not_found",
+    );
+  }
+  if (config.managedBy === "cli" || config.managedBy === "api") {
+    throw new ClientError(
+      `Agent ${options.agent} is defined in code, and its code decides its sandboxes. Declare the sandbox there.`,
+      "conflict",
+    );
+  }
+  const card = options.nodes.find(
+    (node) => node.type === "agent" && node.data.agentConfigId === config._id,
+  );
+  if (!card) {
+    throw new ClientError(
+      `Agent ${options.agent} has no card on Architecture to connect to.`,
+      "conflict",
+    );
+  }
+  const extraConfig = {
+    ...config.extraConfig,
+    sandboxes: [...(config.extraConfig?.sandboxes ?? []), options.sandboxId],
+  };
+  assertAgentRuntimeRefs(
+    toNestedAgentConfig({ ...config, extraConfig: extraConfig }),
+  );
+  await ctx.db.patch(config._id, {
+    extraConfig: extraConfig,
+    updatedAt: Date.now(),
+  });
+  await ensureAgentsRowForConfig(
+    ctx,
+    config._id,
+    config.authId,
+    options.accountId,
+  );
+  await pushEncryptedConfigToAgentRow(ctx, config._id, options.accountId);
+
+  return {
+    id: `xy-edge__${card.id}-${options.sandboxNodeId}`,
+    source: card.id,
+    target: options.sandboxNodeId,
+  };
+}
+
+// A canvas with unsaved edits never drew a card added elsewhere: its save must not drop it.
+function withUnseenCards(
+  sent: { nodes: CanvasNode[]; edges: CanvasEdge[] },
+  existing: Doc<"canvasLayouts"> | null,
+  seen: number | undefined,
+): { nodes: CanvasNode[]; edges: CanvasEdge[] } {
+  if (!existing || seen === undefined) return sent;
+  const sentIds = new Set(sent.nodes.map((node) => node.id));
+  const unseen = (existing.nodes as CanvasNode[]).filter(
+    (node) =>
+      !sentIds.has(node.id) &&
+      typeof node.data.addedAt === "number" &&
+      node.data.addedAt > seen,
+  );
+  if (unseen.length === 0) return sent;
+  const unseenIds = new Set(unseen.map((node) => node.id));
+  const sentEdgeIds = new Set(sent.edges.map((edge) => edge.id));
+
+  return {
+    nodes: [...sent.nodes, ...unseen],
+    edges: [
+      ...sent.edges,
+      ...existing.edges.filter(
+        (edge) =>
+          !sentEdgeIds.has(edge.id) &&
+          (unseenIds.has(edge.source) || unseenIds.has(edge.target)),
+      ),
+    ],
+  };
+}
+
+async function canvasWriteScope(
+  ctx: MutationCtx,
+  projectId: Id<"projects">,
+  stageId: Id<"stages">,
+): Promise<{
+  authId: string;
+  account: Doc<"accounts"> | null;
+  existing: Doc<"canvasLayouts"> | null;
+}> {
+  const authUser = await authKit.getAuthUser(ctx);
+  if (!authUser) throw new Error("User not found or not authenticated");
+
+  const project = await getProjectForWrite(
+    ctx,
+    authUser.id,
+    projectId,
+    "admin",
+  );
+  if (!project) {
+    throw new ClientError(
+      "The canvas can only be changed by an org admin.",
+      "forbidden",
+    );
+  }
+
+  const stage = await getOwnedStage(ctx, authUser.id, stageId, "admin");
+  if (!stage || stage.projectId !== projectId) {
+    throw new Error("Stage not found.");
+  }
+
+  return {
+    authId: authUser.id,
+    account: await accountForProject(ctx, project),
+    existing: await ctx.db
+      .query("canvasLayouts")
+      .withIndex("by_projectId_and_stageId", (q) =>
+        q.eq("projectId", projectId).eq("stageId", stageId),
+      )
+      .unique(),
+  };
+}
 
 async function accountForProject(
   ctx: MutationCtx,
@@ -328,17 +652,25 @@ async function accountForProject(
     .unique();
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
+/** Right of the rightmost card: the server has no viewport to centre in. */
+function freeCardPosition(nodes: CanvasNode[]): CanvasNode["position"] {
+  const occupied = nodes.map((node) => ({
+    ...node.position,
+    width: NODE_WIDTH,
+    height: NODE_HEIGHT,
+  }));
+  if (nodes.length === 0) return findFreePosition({ x: 0, y: 0 }, occupied);
+
+  return findFreePosition(
+    {
+      x: Math.max(...nodes.map((node) => node.position.x)) + NODE_WIDTH + GRID,
+      y: Math.min(...nodes.map((node) => node.position.y)),
+    },
+    occupied,
+  );
 }
 
-/**
- * Encrypt a plaintext sandbox config object into the at-rest blob fields, or
- * `null` when the encryption secret is unavailable (then the row is stored
- * config-less rather than failing the whole canvas save).
- */
+/** Null without the encryption secret: the row is stored config-less, the save goes on. */
 async function encryptSandboxConfigFields(
   ctx: MutationCtx,
   accountId: Id<"accounts">,
@@ -362,14 +694,6 @@ async function encryptSandboxConfigFields(
   };
 }
 
-/**
- * Points canvas workspace/sandbox nodes at real, stage-scoped core
- * resource rows. Creates a `managedBy: "dashboard"` row for new nodes and patches
- * existing dashboard-owned rows from the node's edited config, so dashboard adds
- * and edits become real (the runtime resolves these rows by `_id`). Rows owned by
- * a `broods/` project (`managedBy: "cli"`) are left untouched. Code is their
- * source of truth and the side panel shows them as locked.
- */
 async function materializeRuntimeNodes(
   ctx: MutationCtx,
   account: Doc<"accounts"> | null,
@@ -388,14 +712,27 @@ async function materializeRuntimeNodes(
       continue;
     }
 
-    const data = asRecord(node.data);
+    const data = parseOr(configObject, node.data, {});
     const name = nodeName(data) || node.type;
     const description =
       typeof data.description === "string" ? data.description : undefined;
     const resourceId =
       typeof data.resourceId === "string" ? data.resourceId.trim() : "";
+    // Only a sync draws an account-level sandbox. One the layout lost came from a stale tab.
+    const sandboxId =
+      node.type === "sandbox" && !previousById.has(node.id)
+        ? ctx.db.normalizeId("sandboxConfigs", resourceId)
+        : null;
+    const sandbox = sandboxId ? await ctx.db.get(sandboxId) : null;
+    if (sandbox?.accountId === account._id && sandbox.stageId === undefined) {
+      continue;
+    }
     const now = Date.now();
-    const previousData = asRecord(previousById.get(node.id)?.data);
+    const previousData = parseOr(
+      configObject,
+      previousById.get(node.id)?.data,
+      {},
+    );
     const changed = resourceFieldsChanged(data, previousData);
 
     const materialize =
@@ -422,12 +759,6 @@ async function materializeRuntimeNodes(
   return result;
 }
 
-/**
- * Sandbox arm of `materializeRuntimeNodes`: binds the node to its
- * `sandboxConfigs` row (creating or patching a dashboard-owned one) and
- * returns the node to persist. The config blob is encrypted at rest (may
- * carry provider secrets).
- */
 async function materializeSandboxNode(
   ctx: MutationCtx,
   options: MaterializeNodeOptions,
@@ -435,7 +766,7 @@ async function materializeSandboxNode(
   const { account, projectId, stageId, node, data, name, description } =
     options;
   const { resourceId, changed, now, previousData } = options;
-  const sandboxConfig = asRecord(data.config);
+  const sandboxConfig = parseOr(configObject, data.config, {});
   const hasConfig = Object.keys(sandboxConfig).length > 0;
   const encrypted =
     changed && hasConfig
@@ -445,6 +776,10 @@ async function materializeSandboxNode(
     ? ctx.db.normalizeId("sandboxConfigs", resourceId)
     : null;
   const byId = normalized ? await ctx.db.get(normalized) : null;
+  // An account-level record serves other stages too: its card is shown, never adopted.
+  if (byId && byId.accountId === account._id && byId.stageId === undefined) {
+    return sandboxLayoutNode(node, data, byId._id, previousData.config);
+  }
   if (
     byId &&
     byId.accountId === account._id &&
@@ -467,6 +802,16 @@ async function materializeSandboxNode(
     const codeManaged =
       existing.managedBy === "cli" || existing.managedBy === "api";
     if (!codeManaged && changed) {
+      // Even an unchanged snapshot: the canvas copy can be older than the row.
+      await assertSnapshotInScope(
+        ctx,
+        account._id,
+        { projectId: projectId, stageId: stageId },
+        sandboxConfig.snapshot,
+      );
+      if (name !== existing.name) {
+        await assertComputerNameFree(ctx, account._id, name, existing._id);
+      }
       await ctx.db.patch(existing._id, {
         projectId: projectId,
         stageId: stageId,
@@ -491,6 +836,12 @@ async function materializeSandboxNode(
     accountId: account._id,
     name: name,
   });
+  await assertSnapshotInScope(
+    ctx,
+    account._id,
+    { projectId: projectId, stageId: stageId },
+    sandboxConfig.snapshot,
+  );
   const createdId = await ctx.db.insert("sandboxConfigs", {
     accountId: account._id,
     projectId: projectId,
@@ -506,11 +857,6 @@ async function materializeSandboxNode(
   return sandboxLayoutNode(node, data, createdId, data.config);
 }
 
-/**
- * Workspace arm of `materializeRuntimeNodes`: binds the node to its
- * `workspaceConfigs` row (creating or patching a dashboard-owned one) and
- * returns the node to persist.
- */
 async function materializeWorkspaceNode(
   ctx: MutationCtx,
   options: MaterializeNodeOptions,
@@ -533,9 +879,7 @@ async function materializeWorkspaceNode(
       "Workspace resource belongs to a different project or stage.",
     );
   }
-  // Fall back to (stage, name) so a node named like an existing row
-  // binds to it instead of inserting a duplicate. Duplicates would later
-  // break the CLI's by-name `.unique()` lookup on deploy.
+  // Bind by (stage, name) too: a duplicate row breaks the CLI's by-name `.unique()` on deploy.
   const existing =
     byId && byId.accountId === account._id
       ? byId
@@ -546,7 +890,6 @@ async function materializeWorkspaceNode(
           )
           .first();
   if (existing && existing.accountId === account._id) {
-    // Code owns CLI/API-managed rows; dashboard edits are not written back.
     if (
       existing.managedBy !== "cli" &&
       existing.managedBy !== "api" &&
@@ -588,7 +931,6 @@ async function materializeWorkspaceNode(
   return { ...node, data: { ...data, resourceId: createdId } };
 }
 
-/** A node's trimmed resource name: `mountName`, else `label`, else empty. */
 function nodeName(data: Record<string, unknown>): string {
   const name =
     typeof data.mountName === "string"
@@ -601,13 +943,8 @@ function nodeName(data: Record<string, unknown>): string {
 }
 
 /**
- * Delete dashboard-owned workspace/sandbox rows in this stage that no
- * canvas node references anymore, making node deletion a real resource delete.
- * CLI-owned (`managedBy: "cli"`) rows are never touched. Code owns their
- * lifecycle and prune removes them via the CLI instead. A sandbox config that
- * still holds a reserved instance is kept, like the CLI prune does, so the
- * instance never names a config that is gone; once the sweeper releases it,
- * `pruneReleasedDashboardSandbox` drops the config.
+ * A config still holding a reserved instance is kept, as the CLI prune does, so the instance
+ * never names a gone config; `pruneReleasedDashboardSandbox` drops it once released.
  */
 export async function pruneOrphanedDashboardRows(
   ctx: MutationCtx,
@@ -619,7 +956,7 @@ export async function pruneOrphanedDashboardRows(
 
   const referenced = new Set(
     persistedNodes
-      .map((node) => asRecord(node.data).resourceId)
+      .map((node) => parseOr(configObject, node.data, {}).resourceId)
       .filter((id): id is string => typeof id === "string" && id.length > 0),
   );
 
@@ -649,10 +986,6 @@ export async function pruneOrphanedDashboardRows(
   }
 }
 
-/**
- * Called when an instance row goes: deletes the dashboard sandbox config the
- * canvas prune kept for it, once no card and no other instance holds it.
- */
 export async function pruneReleasedDashboardSandbox(
   ctx: MutationCtx,
   sandboxConfigId: Id<"sandboxConfigs">,
@@ -670,12 +1003,11 @@ export async function pruneReleasedDashboardSandbox(
     .unique();
   if (!layout) return;
   const referenced = layout.nodes.some(
-    (node) => asRecord(node.data).resourceId === config._id,
+    (node) => parseOr(configObject, node.data, {}).resourceId === config._id,
   );
   if (!referenced) await ctx.db.delete(config._id);
 }
 
-/** Compare only the node fields that materialize into runtime resource rows. */
 function resourceFieldsChanged(
   next: Record<string, unknown>,
   previous: Record<string, unknown>,
@@ -690,7 +1022,7 @@ function resourceFieldsChanged(
 
 function resourceReferenceSignature(nodes: CanvasNode[]): string {
   return nodes
-    .map((node) => asRecord(node.data).resourceId)
+    .map((node) => parseOr(configObject, node.data, {}).resourceId)
     .filter((id): id is string => typeof id === "string" && id.length > 0)
     .sort()
     .join("\n");
@@ -705,15 +1037,8 @@ function rowBelongsToStage(
 }
 
 /**
- * Canvas layouts are UI state, not a secret store. Sandbox config may include
- * provider credentials/env vars, so persist only display metadata + resource
- * id. Keep the fields the node renders, though, or the globe and the
- * `persistent` badge go dark on the first save after a deploy.
- *
- * `displayConfig` is the authoritative side: a code-managed row ignores the
- * incoming node data (the save never patches that row, so an edit there would
- * paint state the sandbox does not have) and re-derives from what was already
- * persisted.
+ * Layouts are UI state, not a secret store: only the display fields the node renders persist.
+ * A code-managed row re-derives them from what was persisted, as the save never patches it.
  */
 function sandboxLayoutNode(
   node: CanvasNode,
@@ -732,4 +1057,38 @@ function sandboxLayoutNode(
       ...(Object.keys(display).length > 0 ? { config: display } : {}),
     },
   };
+}
+
+async function accountStageRows(
+  ctx: QueryCtx,
+  authId: string,
+  projectId: Id<"projects">,
+  stageId: Id<"stages">,
+): Promise<{
+  workspaces: Doc<"workspaceConfigs">[];
+  sandboxes: Doc<"sandboxConfigs">[];
+} | null> {
+  const project = await getProjectForRole(ctx, authId, projectId);
+  if (!project) return null;
+  const stage = await getOwnedStage(ctx, authId, stageId);
+  if (!stage || stage.projectId !== projectId) return null;
+  const account = await ctx.db
+    .query("accounts")
+    .withIndex("by_orgId", (q) => q.eq("orgId", project.orgId))
+    .unique();
+  if (!account) return null;
+  const [workspaces, sandboxes] = await Promise.all([
+    ctx.db
+      .query("workspaceConfigs")
+      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+      .collect(),
+    ctx.db
+      .query("sandboxConfigs")
+      .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
+      .collect(),
+  ]);
+  const owned = <T extends { accountId: Id<"accounts"> }>(list: T[]): T[] =>
+    list.filter((row) => row.accountId === account._id);
+
+  return { workspaces: owned(workspaces), sandboxes: owned(sandboxes) };
 }

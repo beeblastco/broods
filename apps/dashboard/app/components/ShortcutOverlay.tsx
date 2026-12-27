@@ -1,10 +1,5 @@
 "use client";
 
-/**
- * The `?` sheet. Reads the same registry the dispatcher does, and dims what the
- * page you are on has not claimed, so the list is never a promise the app
- * cannot keep.
- */
 import {
   useShortcut,
   useShortcutRegistry,
@@ -28,15 +23,15 @@ export function ShortcutOverlay(): React.JSX.Element {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
         </DialogHeader>
 
-        <div className="grid grid-cols-2 gap-x-8 gap-y-5">
+        <div className="grid gap-x-8 gap-y-5 sm:grid-cols-2">
           {SHORTCUT_SCOPES.map((scope) => (
             <section key={scope} className="flex flex-col gap-1">
-              <h3 className="text-2xs uppercase tracking-wide text-muted-foreground">
+              <h3 className="text-sm font-medium text-muted-foreground">
                 {scopeTitle(scope)}
               </h3>
               {SHORTCUTS.filter((shortcut) => shortcut.scope === scope).map(
@@ -49,7 +44,7 @@ export function ShortcutOverlay(): React.JSX.Element {
                       data-shortcut-row={shortcut.id}
                       data-live={isLive}
                       className={cn(
-                        "flex items-center gap-3 text-xs",
+                        "flex items-center gap-3 text-sm",
                         isLive ? "text-foreground" : "text-muted-foreground",
                       )}
                     >
@@ -67,7 +62,7 @@ export function ShortcutOverlay(): React.JSX.Element {
           ))}
         </div>
 
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Dimmed rows belong to a surface that is not open right now.
         </p>
       </DialogContent>

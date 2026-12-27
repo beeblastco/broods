@@ -1,12 +1,5 @@
 "use client";
 
-/**
- * The agent's Policies tab: the org policies this agent runs under, with
- * attach and detach. Core's OPA checks the agent's tool calls, sandbox
- * actions and subagent runs against them; a policy's audit or enforce mode
- * is set on the policy under Organization › Policies.
- */
-
 import {
   DataTable,
   DataTableBody,
@@ -15,6 +8,10 @@ import {
   DataTableHeader,
   DataTableRow,
 } from "@/app/components/DataTable";
+import {
+  CodeSetLock,
+  CodeSetRow,
+} from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import {
   DropdownMenu,
@@ -22,20 +19,25 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/app/components/ui/dropdown-menu";
+import { toErrorMessage } from "@/app/lib/errors";
 import { api } from "@broods/convex/_generated/api";
 import { useQuery } from "convex/react";
+import { useState } from "react";
 
 interface Props {
-  /** The policy ids attached to the agent's config. */
   assignedPolicyIds: string[];
-  /** Writes the new list; null clears it. Absent when the viewer cannot write. */
+  /** A code-managed agent: its deploy writes the list, so it reads as code-set and never saves. */
+  locked: boolean;
+  /** `null` clears the list. Absent when the viewer cannot write. */
   onUpdatePolicyConfig?: (policies: string[] | null) => Promise<void>;
 }
 
 export function PoliciesTab({
   assignedPolicyIds,
+  locked,
   onUpdatePolicyConfig,
 }: Props): React.JSX.Element {
+  const update = locked ? undefined : onUpdatePolicyConfig;
   const policies = useQuery(api.access.listPolicies, {});
   const assigned = new Set(assignedPolicyIds);
   const attached = (policies ?? []).filter((policy) =>
@@ -45,15 +47,22 @@ export function PoliciesTab({
     (policy) => !assigned.has(policy._id),
   );
 
+  const [error, setError] = useState<string | null>(null);
   const write = (next: string[]): void => {
-    void onUpdatePolicyConfig?.(next.length === 0 ? null : next);
+    setError(null);
+    update?.(next.length === 0 ? null : next).catch((e: unknown): void =>
+      setError(toErrorMessage(e)),
+    );
   };
 
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
       <div className="flex items-center justify-between">
-        <h3 className="text-xs font-semibold">Policies</h3>
-        {onUpdatePolicyConfig && attachable.length > 0 && (
+        <h3 className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
+          Policies
+          {locked && <CodeSetLock />}
+        </h3>
+        {update && attachable.length > 0 && (
           <DropdownMenu>
             <DropdownMenuTrigger
               render={
@@ -80,52 +89,59 @@ export function PoliciesTab({
           </DropdownMenu>
         )}
       </div>
-      {policies === undefined ? (
-        <p className="text-xs text-muted-foreground">Loading…</p>
-      ) : attached.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          Without a policy the agent can only answer.
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
         </p>
-      ) : (
-        <DataTable>
-          <DataTableHeader className="static">
-            <tr>
-              <DataTableHead>Policy</DataTableHead>
-              <DataTableHead>Permissions</DataTableHead>
-              <DataTableHead>Mode</DataTableHead>
-              <DataTableHead align="right" />
-            </tr>
-          </DataTableHeader>
-          <DataTableBody>
-            {attached.map((policy) => (
-              <DataTableRow key={policy._id}>
-                <DataTableCell>{policy.name}</DataTableCell>
-                <DataTableCell muted className="max-w-48 truncate font-mono">
-                  {policy.permissions.join(", ") || "—"}
-                </DataTableCell>
-                <DataTableCell muted>{policy.mode}</DataTableCell>
-                <DataTableCell align="right">
-                  {onUpdatePolicyConfig && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      tone="muted"
-                      className="cursor-pointer"
-                      onClick={() =>
-                        write(
-                          assignedPolicyIds.filter((id) => id !== policy._id),
-                        )
-                      }
-                    >
-                      Detach
-                    </Button>
-                  )}
-                </DataTableCell>
-              </DataTableRow>
-            ))}
-          </DataTableBody>
-        </DataTable>
       )}
+      <CodeSetRow locked={locked}>
+        {policies === undefined ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : attached.length === 0 ? (
+          <p className="text-sm text-muted-foreground">
+            Without a policy, nothing is checked.
+          </p>
+        ) : (
+          <DataTable>
+            <DataTableHeader className="static">
+              <tr>
+                <DataTableHead>Policy</DataTableHead>
+                <DataTableHead>Permissions</DataTableHead>
+                <DataTableHead>Mode</DataTableHead>
+                <DataTableHead align="right" />
+              </tr>
+            </DataTableHeader>
+            <DataTableBody>
+              {attached.map((policy) => (
+                <DataTableRow key={policy._id}>
+                  <DataTableCell>{policy.name}</DataTableCell>
+                  <DataTableCell muted className="max-w-48 truncate font-mono">
+                    {policy.permissions.join(", ") || "—"}
+                  </DataTableCell>
+                  <DataTableCell muted>{policy.mode}</DataTableCell>
+                  <DataTableCell align="right">
+                    {update && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        tone="muted"
+                        className="cursor-pointer"
+                        onClick={() =>
+                          write(
+                            assignedPolicyIds.filter((id) => id !== policy._id),
+                          )
+                        }
+                      >
+                        Detach
+                      </Button>
+                    )}
+                  </DataTableCell>
+                </DataTableRow>
+              ))}
+            </DataTableBody>
+          </DataTable>
+        )}
+      </CodeSetRow>
     </div>
   );
 }

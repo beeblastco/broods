@@ -88,7 +88,10 @@ export const agent = defineAgent({
 | `project`, `stage`, `agentId`      | Where the run is                                                    |
 | `channel`, `channelId`, `threadId` | Which chat it came from                                             |
 | `userId`, `userName`, `userRoles`  | Who sent it. `userRoles` comes from `tagRoles` on a channel record. |
+| `trigger`                          | `channel`, `direct` or `cron`                                       |
 | `sandboxPermissionMode`            | The sandbox's `permissionMode`                                      |
+
+A direct run started by a user signed in over MCP has `channel` `mcp` and their WorkOS `userId`, and so do its subagents. A plain API key, a deployment key's user (only the caller's claim) and a run someone else steered have neither. Pair a `userId` condition with `channel`, since ids from different chats and logins can collide. A rule with `channel notEquals` or `notIn` now also matches these MCP runs.
 
 The full schema, including every operator, is `PolicyDocument` in the [API reference](/api-reference).
 

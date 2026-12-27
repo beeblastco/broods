@@ -1,20 +1,41 @@
-/**
- * Authenticated browser bridge for `broods login`. Sets up the caller's org on
- * a first login, mints a one-time code and redirects to the CLI's localhost
- * callback. A failure once the callback is known goes back to it as `error`
- * (with `state`), so the CLI stops waiting at once; a bad link renders here.
- */
+// `broods login`'s browser step: the terminal prints a code and waits. Typing that code
+// here and approving is what it collects.
 
-import { StatusPage } from "@/app/components/StatusPage";
+import { Private } from "@/app/components/Private";
+import { StatusFacts, StatusPage } from "@/app/components/StatusPage";
+import { SubmitButton } from "@/app/components/SubmitButton";
 import { Button } from "@/app/components/ui/button";
-import { toErrorMessage } from "@/app/lib/errors";
-import { currentSession, selfHosted } from "@/app/lib/selfHostSession";
+import { Input } from "@/app/components/ui/input";
+import { approveCliLogin } from "@/app/cli-auth/start/actions";
+import { selfHosted } from "@/app/lib/selfHostSession";
+import {
+  firstParam,
+  provisionOrg,
+  signedInAccessToken,
+  syncedCaller,
+} from "@/app/lib/serverPage";
 import { api } from "@broods/convex/_generated/api";
 import { withAuth } from "@workos-inc/authkit-nextjs";
-import { ConvexHttpClient } from "convex/browser";
+import type { ConvexHttpClient } from "convex/browser";
+import type { FunctionReturnType } from "convex/server";
 import Link from "next/link";
-import { redirect } from "next/navigation";
 
+// What Convex accepts as a challenge: a link cut short in copying is caught before the form.
+const CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43,128}$/;
+// A host name only: the link picks this text, and it sits beside the approve button.
+const DEVICE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+const OUTCOMES = {
+  approved: {
+    title: "Approved",
+    description: "Return to your terminal. You can close this tab.",
+  },
+  cancelled: {
+    title: "Sign-in cancelled",
+    description: "Press Ctrl+C in the terminal, then close this tab.",
+  },
+};
+
+type McpSignInOrgs = FunctionReturnType<typeof api.cli.auth.mcpSignInOrgs>;
 type SearchParams = Record<string, string | string[] | undefined>;
 
 export default async function CliAuthStartPage({
@@ -24,123 +45,153 @@ export default async function CliAuthStartPage({
 }): Promise<React.JSX.Element> {
   const accessToken = await signedInAccessToken();
   const params = await searchParams;
-  const callback = firstParam(params.callback);
-  const state = firstParam(params.state);
   const codeChallenge = firstParam(params.code_challenge);
-  if (!callback || !state || !codeChallenge || !isLocalCallback(callback)) {
+  const outcome = firstParam(params.outcome);
+  if (outcome === "approved" || outcome === "cancelled") {
     return (
       <StatusPage
-        title="broods login failed"
-        description="This login link is incomplete. Run broods login again."
-        error={true}
+        label="broods login"
+        title={OUTCOMES[outcome].title}
+        description={OUTCOMES[outcome].description}
       >
-        <Button
-          nativeButton={false}
-          render={<Link href="/" />}
-          className="cursor-pointer"
-        >
-          Open dashboard
-        </Button>
+        {null}
       </StatusPage>
     );
   }
-
-  const target = new URL(callback);
-  target.searchParams.set("state", state);
-  try {
-    const code = await mintLoginCode(accessToken, codeChallenge);
-    target.searchParams.set("code", code);
-    // BROODS_BASE_URL advertises the unified public domain (the gateway,
-    // which proxies /v1/account/* to Convex); without it we point the CLI at
-    // the Convex deployment directly.
-    target.searchParams.set("base_url", advertisedBaseUrl());
-  } catch (error) {
-    console.error("[cli-auth] broods login failed", error);
-    target.searchParams.delete("code");
-    target.searchParams.set("error", toErrorMessage(error));
-  }
-
-  redirect(target.toString());
-}
-
-/** Public base URL the CLI should call for the /v1/account/* control-plane routes. */
-function advertisedBaseUrl(): string {
-  const explicit = process.env.BROODS_BASE_URL;
-  if (explicit) {
-    return new URL(explicit).origin;
-  }
-  // Self-hosted Convex has no derivable HTTP-actions host; it must be provided.
-  const siteUrl = process.env.CONVEX_SITE_URL;
-  if (siteUrl) {
-    return new URL(siteUrl).origin;
-  }
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-  if (!convexUrl)
-    throw new Error("login base URL is not configured; set BROODS_BASE_URL");
-
-  return new URL(convexUrl.replace(".convex.cloud", ".convex.site")).origin;
-}
-
-function firstParam(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
-}
-
-// A self-hosted session token is the Convex token itself. The proxy already
-// sent a signed-out caller to the key page with this link as `returnTo`.
-async function signedInAccessToken(): Promise<string> {
-  if (!selfHosted)
-    return (await withAuth({ ensureSignedIn: true })).accessToken;
-  const session = await currentSession();
-  if (!session) redirect("/auth/sign-in");
-
-  return session.token;
-}
-
-function isLocalCallback(value: string): boolean {
-  try {
-    const url = new URL(value);
-
+  if (outcome) {
     return (
-      url.protocol === "http:" &&
-      (url.hostname === "127.0.0.1" || url.hostname === "localhost")
+      <Failure description="The sign-in could not be approved. Press Ctrl+C in the terminal, then run broods login again." />
     );
-  } catch {
-    return false;
   }
+  if (firstParam(params.callback) || firstParam(params.code)) {
+    return (
+      <Failure description="This link is from an older broods CLI. Press Ctrl+C in the terminal, update broods, then run broods login again." />
+    );
+  }
+  if (!codeChallenge || !CHALLENGE_PATTERN.test(codeChallenge)) {
+    return (
+      <Failure description="This login link is incomplete. Press Ctrl+C in the terminal, then run broods login again." />
+    );
+  }
+
+  const org = await loginOrg(await syncedCaller(accessToken));
+  if (typeof org === "string") return <Failure description={org} />;
+  const email = selfHosted ? undefined : (await withAuth()).user?.email;
+  const named = firstParam(params.device);
+  const device = named && DEVICE_PATTERN.test(named) ? named : undefined;
+  const wrong = Boolean(firstParam(params.wrong));
+
+  return (
+    <StatusPage label="broods login" title="Approve broods login?">
+      <form
+        action={approveCliLogin}
+        className="flex w-72 flex-col items-center gap-3"
+      >
+        <input type="hidden" name="code_challenge" value={codeChallenge} />
+        <input type="hidden" name="org" value={org.slug} />
+        {device && <input type="hidden" name="device" value={device} />}
+        <div className="flex flex-col items-center gap-1">
+          <Input
+            id="code"
+            name="code"
+            aria-describedby={wrong ? "code-error" : undefined}
+            aria-invalid={wrong || undefined}
+            aria-label="Code from your terminal"
+            autoCapitalize="characters"
+            autoComplete="off"
+            placeholder="XXXX-XXXX"
+            required
+            spellCheck={false}
+            className="w-48 text-center font-mono tracking-widest"
+          />
+          {wrong ? (
+            <p
+              id="code-error"
+              role="alert"
+              className="text-sm text-destructive"
+            >
+              Not the code in your terminal
+            </p>
+          ) : (
+            <label htmlFor="code" className="text-sm text-muted-foreground">
+              Code from your terminal
+            </label>
+          )}
+        </div>
+        <StatusFacts
+          facts={[
+            ["Account", email ? <Private>{email}</Private> : null],
+            ["Organization", org.name],
+            ["Device", device && <span className="font-mono">{device}</span>],
+          ]}
+        />
+        <p className="text-sm font-medium text-foreground">
+          Only approve a login you started.
+        </p>
+        <div className="flex justify-center gap-2">
+          <SubmitButton>Approve</SubmitButton>
+          <Button
+            variant="outline"
+            nativeButton={false}
+            render={<Link href="/cli-auth/start?outcome=cancelled" />}
+            className="cursor-pointer"
+          >
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </StatusPage>
+  );
 }
 
-/**
- * Bootstraps the caller's org the way the dashboard home does, provisions its
- * API account on a first login, then mints the one-time code. A CLI signup
- * never sees the provisioned account key; it can be rotated under
- * Organization > API Access.
- */
-async function mintLoginCode(
-  accessToken: string,
-  codeChallenge: string,
-): Promise<string> {
-  const convexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
-  if (!convexUrl) throw new Error("The login backend is not configured.");
-
-  const client = new ConvexHttpClient(convexUrl);
-  client.setAuth(accessToken);
-  // A login right after signup can beat the WorkOS webhook that creates the
-  // user row; sync it before bootstrapping.
-  await client.action(api.user.ensureSynced, {});
-  const org = await client.mutation(api.org.orgs.getOrCreate, {});
-  if (org.needsProvision) {
+/** The organization a login lands in, with its API account made when missing, or why it cannot. */
+async function loginOrg(
+  client: ConvexHttpClient,
+): Promise<McpSignInOrgs[number] | string> {
+  // A first sign-in creates the user's own org, as the dashboard does.
+  await client.mutation(api.org.orgs.getOrCreate, {});
+  const current = async (): Promise<McpSignInOrgs[number] | undefined> =>
+    (await client.query(api.cli.auth.mcpSignInOrgs, {})).find(
+      ({ selected }) => selected,
+    );
+  const org = await current();
+  if (!org) {
+    return "Signing in the CLI needs membership in your current organization. Press Ctrl+C in the terminal, switch organizations in the dashboard, then run broods login again.";
+  }
+  if (!org.provisioned) {
     try {
-      await client.action(api.org.lifecycle.provision, { orgId: org.orgId });
+      await provisionOrg(
+        client,
+        org.orgId,
+        async () => !(await current())?.provisioned,
+      );
     } catch (error) {
-      // Another tab may have provisioned first; only a still-missing account
-      // is a failure.
-      if ((await client.mutation(api.org.orgs.getOrCreate, {})).needsProvision)
-        throw error;
+      console.error("[cli-auth] no API account could be made", error);
+
+      return `${org.name} has no API account yet. Press Ctrl+C in the terminal and ask an owner to set it up under Organization > API Access.`;
     }
   }
-  const { code } = await client.mutation(api.cli.auth.createLoginCode, {
-    codeChallenge: codeChallenge,
-  });
+  if (org.disabled) {
+    return `${org.name}'s API account is turned off. Press Ctrl+C in the terminal and ask support to turn it back on.`;
+  }
 
-  return code;
+  return org;
+}
+
+function Failure({ description }: { description: string }): React.JSX.Element {
+  return (
+    <StatusPage
+      title="broods login failed"
+      description={description}
+      error={true}
+    >
+      <Button
+        nativeButton={false}
+        render={<Link href="/" />}
+        className="cursor-pointer"
+      >
+        Open dashboard
+      </Button>
+    </StatusPage>
+  );
 }

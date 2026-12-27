@@ -1,12 +1,4 @@
-/**
- * Connection state of `machine` sandboxes. Core holds each `broods machine`
- * daemon's socket and mirrors its connect, a heartbeat every minute and its
- * disconnect here, so the dashboard can list the computer beside the cloud
- * instances. `connectionId` changes on every connect: a replaced socket's late
- * heartbeat or disconnect names the old id and changes nothing.
- */
-
-import { v, type ObjectType } from "convex/values";
+import { v, type Infer, type ObjectType } from "convex/values";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
@@ -14,7 +6,7 @@ import {
   type MutationCtx,
 } from "../_generated/server";
 import { getProjectStage } from "../model/ownership/stage";
-import { getActiveCaller } from "../org/orgs";
+import { getActiveCaller } from "../model/activeCaller";
 import { machineConnectionsFields } from "../schema";
 
 const connectionRef = {
@@ -28,13 +20,14 @@ const namedConnection = v.object({
   _id: v.id("machineConnections"),
   _creationTime: v.number(),
   name: v.string(),
+  // Only on a computer registered with `broods machine setup`: the agents its key serves.
+  allowedAgents: v.optional(v.array(v.string())),
 });
 
 type ConnectionRef = ObjectType<typeof connectionRef>;
 
-type NamedConnection = Doc<"machineConnections"> & { name: string };
+type NamedConnection = Infer<typeof namedConnection>;
 
-/** A daemon claimed its sandbox; it takes the row over from any earlier connection. */
 export const connected = internalMutation({
   args: {
     ...connectionRef,
@@ -51,8 +44,7 @@ export const connected = internalMutation({
     const now = Date.now();
     const row = {
       ...args,
-      // The client drops an undefined arg, so a daemon that sent no size must
-      // still unset the size an earlier connection left.
+      // The client drops undefined args: a size-less daemon must still unset an old size.
       specs: args.specs,
       projectId: config.projectId,
       stageId: config.stageId,
@@ -82,11 +74,10 @@ export const disconnected = internalMutation({
   },
 });
 
-/** The stage's computers that ever connected, named after their current sandbox config. */
 export const listForActiveOrg = query({
   args: {
     projectId: v.id("projects"),
-    // Absent reads the project's default stage, as canvas.getByProject does.
+    // Absent reads the project's default stage.
     stageId: v.optional(v.id("stages")),
   },
   returns: v.array(namedConnection),
@@ -110,12 +101,33 @@ export const listForActiveOrg = query({
           .eq("stageId", stage._id),
       )
       .take(100);
+    // A registered computer is account-level and serves any stage that lists it.
+    const accountLevel = await ctx.db
+      .query("machineConnections")
+      .withIndex("by_accountId_projectId_and_stageId", (q) =>
+        q
+          .eq("accountId", account._id)
+          .eq("projectId", undefined)
+          .eq("stageId", undefined),
+      )
+      .take(100);
     const named = await Promise.all(
-      rows.map(async (row): Promise<NamedConnection | null> => {
-        const config = await ctx.db.get(row.sandboxConfigId);
+      [...rows, ...accountLevel].map(
+        async (row): Promise<NamedConnection | null> => {
+          const config = await ctx.db.get(row.sandboxConfigId);
+          if (!config) return null;
+          const key = await ctx.db
+            .query("machineKeys")
+            .withIndex("by_sandboxConfigId", (q) =>
+              q.eq("sandboxConfigId", row.sandboxConfigId),
+            )
+            .unique();
 
-        return config ? { ...row, name: config.name } : null;
-      }),
+          return key
+            ? { ...row, name: config.name, allowedAgents: key.allowedAgents }
+            : { ...row, name: config.name };
+        },
+      ),
     );
 
     return named.filter((row): row is NamedConnection => row !== null);
@@ -145,7 +157,7 @@ async function connectionFor(
     .unique();
 }
 
-// The row, only while this connection still holds it.
+// connectionId changes on every connect, so a replaced socket's late write changes nothing.
 async function heldConnection(
   ctx: MutationCtx,
   ref: ConnectionRef,

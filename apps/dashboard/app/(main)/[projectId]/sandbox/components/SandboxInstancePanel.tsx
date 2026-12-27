@@ -16,24 +16,26 @@ import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { toErrorMessage } from "@/app/lib/errors";
-import { formatDateTime, formatTime } from "@/app/lib/formatTime";
+import {
+  formatDateTime,
+  formatDuration,
+  formatTime,
+} from "@/app/lib/formatTime";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { SNAPSHOT_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { useAction, useQuery } from "convex/react";
-import { Camera, ExternalLink } from "lucide-react";
+import { ArrowRight, Camera } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
-import type { DockTab } from "./SandboxDock";
+import type { DockSessionKind } from "./dockSessions";
 import { controllable, dashboardHref, TraceLink } from "./sandboxFormat";
 import { sandboxLogId } from "./SandboxLogTail";
 
-// Activity rows shown before "Show all"; the query holds the rest.
-const ACTIVITY_PREVIEW = 5;
 const ACTIVITY_LIMIT = 50;
 
-/** Actor source as shown on an activity row; core calls itself "service". */
+// Core records itself as "service"; readers know it as the runtime.
 const ACTOR_LABEL: Record<SandboxAuditEvent["actorSource"], string> = {
   dashboard: "dashboard",
   agent: "agent",
@@ -45,20 +47,12 @@ type SandboxAuditEvent = Doc<"sandboxAuditEvents">;
 
 interface Props {
   instance: Doc<"sandboxInstances">;
-  /** The account's snapshots, so the one this instance booted from reads as a name. */
   snapshots: Doc<"sandboxSnapshots">[];
-  /** Builds the trace deep links. */
   projectId: Id<"projects">;
-  /** Opens the dock under the table on the given tab. */
-  onOpenDock: (tab: DockTab) => void;
+  onOpenDock: (kind: DockSessionKind) => void;
   onClose: () => void;
 }
 
-/**
- * The selected instance. The title line carries the ways out of it: its
- * trace, its logs and its shell. The body holds what the row does not: ids,
- * the activity trail, snapshots, and the danger zone.
- */
 export function SandboxInstancePanel({
   instance,
   snapshots,
@@ -80,8 +74,7 @@ export function SandboxInstancePanel({
   const [snapMessage, setSnapMessage] = useState<string | null>(null);
 
   const actionable = controllable(instance);
-  // workdir, Daytona, E2B and Vercel capture a running sandbox; a lambda MicroVM
-  // is rebuilt as a new image from the files it changed.
+  // A lambda MicroVM is rebuilt as a new image from its changed files; the rest capture live.
   const supportsSnapshot = SNAPSHOT_SANDBOX_PROVIDERS.has(instance.provider);
   const buildsSnapshot = instance.provider === "lambda";
   const traceId = instance.lastUsedTraceId ?? instance.createdByTraceId;
@@ -126,6 +119,7 @@ export function SandboxInstancePanel({
               size="sm"
               tone="muted"
               className="cursor-pointer"
+              nativeButton={false}
               render={
                 <Link
                   href={dashboardHref(projectId, stage, {
@@ -136,7 +130,7 @@ export function SandboxInstancePanel({
               }
             >
               View trace
-              <ExternalLink className="size-3.5" />
+              <ArrowRight className="size-3.5" />
             </Button>
           )}
           {sandboxLogId(instance.logStream) !== undefined && (
@@ -156,7 +150,7 @@ export function SandboxInstancePanel({
               size="sm"
               tone="muted"
               className="cursor-pointer"
-              onClick={() => onOpenDock("terminal")}
+              onClick={() => onOpenDock("shell")}
             >
               Terminal
             </Button>
@@ -167,13 +161,17 @@ export function SandboxInstancePanel({
     >
       <DetailRows rows={instanceFacts(instance, snapshot)} />
 
-      <h4 className="mt-5 mb-1.5 text-sm font-medium">Activity</h4>
+      <h4 className="mt-5 mb-1.5 text-sm font-medium text-muted-foreground">
+        Activity
+      </h4>
       <ActivityTable events={auditEvents} projectId={projectId} stage={stage} />
 
       {supportsSnapshot && (
         <div className="mt-5">
-          <h4 className="text-sm font-medium">Snapshot</h4>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <h4 className="text-sm font-medium text-muted-foreground">
+            Snapshot
+          </h4>
+          <p className="mt-1 text-sm text-muted-foreground">
             {buildsSnapshot
               ? "Save the files changed since this machine started as a new image. Workspace files stay in the workspace."
               : "Capture the current sandbox state as a reusable image."}
@@ -199,7 +197,7 @@ export function SandboxInstancePanel({
             )}
           </div>
           {snapMessage && (
-            <p className="mt-2 text-xs text-muted-foreground">{snapMessage}</p>
+            <p className="mt-2 text-sm text-muted-foreground">{snapMessage}</p>
           )}
         </div>
       )}
@@ -224,7 +222,7 @@ export function SandboxInstancePanel({
       )}
 
       {!actionable && (
-        <p className="mt-3 text-xs text-muted-foreground">
+        <p className="mt-3 text-sm text-muted-foreground">
           {instance.ephemeral
             ? "This instance exists only for the call that created it, so it can be watched but not controlled here. Make the sandbox persistent to reserve one you can suspend, resume, and shell into."
             : "This instance predates the config link, so it can be viewed but not controlled here."}
@@ -234,11 +232,7 @@ export function SandboxInstancePanel({
   );
 }
 
-/**
- * Expects `events` newest first. One row per lifecycle event: when, what,
- * how it went or who did it, and its trace. The newest few show first;
- * "Show all" unfolds the rest of the query.
- */
+// Expects `events` newest first.
 function ActivityTable({
   events,
   projectId,
@@ -248,20 +242,22 @@ function ActivityTable({
   projectId: Id<"projects">;
   stage: string | null;
 }): React.JSX.Element {
-  const [expanded, setExpanded] = useState(false);
   if (events === undefined || events.length === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
+      <p className="text-sm text-muted-foreground">
         {events === undefined ? "Loading activity…" : "No activity recorded."}
       </p>
     );
   }
-  const shown = expanded ? events : events.slice(0, ACTIVITY_PREVIEW);
 
   return (
-    <>
+    <section
+      aria-label="Activity"
+      tabIndex={0}
+      className="max-h-64 overflow-auto"
+    >
       <DataTable className="table-fixed">
-        <DataTableHeader className="static bg-transparent">
+        <DataTableHeader>
           <tr>
             <DataTableHead className="w-20">Time</DataTableHead>
             <DataTableHead className="w-24">Event</DataTableHead>
@@ -270,8 +266,16 @@ function ActivityTable({
           </tr>
         </DataTableHeader>
         <DataTableBody>
-          {shown.map((event) => {
-            const detail = auditDetail(event);
+          {events.map((event) => {
+            const detail = [
+              auditDetail(event),
+              event.durationMs !== undefined
+                ? formatDuration(event.durationMs)
+                : null,
+              event.truncated ? "Output truncated" : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
 
             return (
               <DataTableRow key={event._id}>
@@ -311,28 +315,16 @@ function ActivityTable({
           })}
         </DataTableBody>
       </DataTable>
-      {!expanded && events.length > ACTIVITY_PREVIEW && (
-        <Button
-          variant="ghost"
-          size="xs"
-          tone="muted"
-          className="mt-1 cursor-pointer"
-          onClick={() => setExpanded(true)}
-        >
-          Show all
-        </Button>
-      )}
-    </>
+    </section>
   );
 }
 
-/** The rows the table does not show: ids, where it came from, and why it failed. */
 function instanceFacts(
   instance: Doc<"sandboxInstances">,
   snapshot: Doc<"sandboxSnapshots"> | undefined,
 ): DetailRow[] {
   const rows: DetailRow[] = [
-    { key: "external", label: "External id", value: instance.externalId },
+    { key: "external", label: "External ID", value: instance.externalId },
     {
       key: "reservation",
       label: "Reservation",
@@ -375,7 +367,6 @@ function instanceFacts(
   return rows;
 }
 
-/** The error for a failure, the exit code for a command, else who did it. */
 function auditDetail(event: SandboxAuditEvent): string {
   if (event.result === "error") return event.errorMessage ?? "failed";
   const who = event.actorEmail ?? event.actorName ?? event.actorId;
@@ -386,5 +377,11 @@ function auditDetail(event: SandboxAuditEvent): string {
     return `exit ${event.exitCode} · ${actor}`;
   }
 
-  return event.status ? `${event.status} · ${actor}` : actor;
+  // A refresh that finds the instance gone records "terminating": to a reader it stopped.
+  const status =
+    event.action === "refresh" && event.status === "terminating"
+      ? "stopped"
+      : event.status;
+
+  return status ? `${status} · ${actor}` : actor;
 }

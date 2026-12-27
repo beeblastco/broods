@@ -1,25 +1,44 @@
 "use client";
 
+import { useWarmPanel } from "@/app/hooks/useWarmPanel";
 import { ORG_TABS, pickTab } from "@/app/lib/navigation";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import { useQuery } from "convex/react";
+import { lazyComponent } from "@/app/components/LazyComponent";
 import { useSearchParams } from "next/navigation";
-import { ApiAccessPanel } from "./components/ApiAccessPanel";
-import { MembersPanel } from "./components/MembersPanel";
-import { OrgDangerPanel } from "./components/OrgDangerPanel";
 import { OrgGeneralPanel } from "./components/OrgGeneralPanel";
-import { OrgPoliciesPanel } from "./components/OrgPoliciesPanel";
-import { PermissionsPanel } from "./components/PermissionsPanel";
-import { RolesPanel } from "./components/RolesPanel";
+import {
+  loadAllowanceUsage,
+  loadApiAccessPanel,
+  loadBillingPanel,
+  loadMembersPanel,
+  loadOrgDangerPanel,
+  loadOrgPoliciesPanel,
+  loadPermissionsPanel,
+  loadRolesPanel,
+  ORG_PANELS,
+} from "./panels";
 
-// The key list takes the full width but keeps the card frame and margins.
-const WIDE_TABS = new Set<string>(["api-access"]);
+function ColumnLoading(): React.JSX.Element {
+  return <p className="text-sm text-muted-foreground">Loading…</p>;
+}
 
-// The member and access lists are laid out like Monitoring: the toolbar, the
-// table and the detail panel fill the page edge to edge, nothing scrolls but
-// the table.
+function FlushLoading(): React.JSX.Element {
+  return <p className="px-6 pt-6 text-sm text-muted-foreground">Loading…</p>;
+}
+
+const AllowanceUsage = lazyComponent(loadAllowanceUsage, ColumnLoading);
+const BillingPanel = lazyComponent(loadBillingPanel, ColumnLoading);
+const MembersPanel = lazyComponent(loadMembersPanel, FlushLoading);
+const RolesPanel = lazyComponent(loadRolesPanel, FlushLoading);
+const OrgPoliciesPanel = lazyComponent(loadOrgPoliciesPanel, FlushLoading);
+const PermissionsPanel = lazyComponent(loadPermissionsPanel, FlushLoading);
+const ApiAccessPanel = lazyComponent(loadApiAccessPanel, FlushLoading);
+const OrgDangerPanel = lazyComponent(loadOrgDangerPanel, ColumnLoading);
+
 const FLUSH_TABS = new Set<string>([
+  "api-access",
   "members",
   "roles",
   "policies",
@@ -27,15 +46,21 @@ const FLUSH_TABS = new Set<string>([
 ]);
 
 export default function OrgSettingsPage(): React.JSX.Element {
-  const org = useQuery(api.org.orgs.getActive, {});
+  const org = useQuery(api.dashboardReads.activeOrg, {});
   const searchParams = useSearchParams();
   const tab = pickTab(ORG_TABS, searchParams.get("tab"));
+  useWarmPanel(ORG_PANELS[tab.id]);
 
   const renderPanel = (): React.JSX.Element | null => {
     if (!org) return null;
     switch (tab.id) {
       case "general":
-        return <OrgGeneralPanel org={org} />;
+        return <OrgGeneralPanel key={org._id} org={org} />;
+      case "usage":
+        // Keyed so an org switch resets the held month.
+        return <AllowanceUsage key={org._id} view={{ scope: "all" }} />;
+      case "billing":
+        return <BillingPanel key={org._id} basePath="/settings/org" />;
       case "api-access":
         return <ApiAccessPanel org={org} />;
       case "members":
@@ -48,20 +73,16 @@ export default function OrgSettingsPage(): React.JSX.Element {
         return <PermissionsPanel />;
       case "danger":
         return <OrgDangerPanel org={org} />;
-      default:
-        return <OrgGeneralPanel org={org} />;
     }
   };
 
   const flush = FLUSH_TABS.has(tab.id);
 
-  // The states before a panel have one line or card to show and sit in the
-  // narrow column whatever the tab; only the panel slot follows the tab.
   const body = (): React.JSX.Element | null => {
     if (org === undefined) {
       return (
         <p className="mx-auto w-full max-w-2xl px-6 pt-6 text-sm text-muted-foreground">
-          Loading...
+          Loading…
         </p>
       );
     }
@@ -81,11 +102,8 @@ export default function OrgSettingsPage(): React.JSX.Element {
       <div
         className={cn(
           "mx-auto w-full",
-          flush
-            ? "flex min-h-0 flex-1 flex-col"
-            : WIDE_TABS.has(tab.id)
-              ? "flex min-h-0 flex-1 flex-col px-6 pt-6 pb-12"
-              : "max-w-2xl px-6 pt-6 pb-12",
+          flush ? "flex min-h-0 flex-1 flex-col" : "px-6 pt-6 pb-12",
+          !flush && (tab.id === "usage" ? "max-w-6xl" : "max-w-2xl"),
         )}
       >
         {renderPanel()}

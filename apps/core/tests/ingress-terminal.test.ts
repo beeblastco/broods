@@ -117,7 +117,6 @@ describe("stream ownership check", () => {
       });
       const checkOwner = ownerCheckForStream(session);
 
-      // No proof yet: the first chunk reads, even this early in the process.
       await checkOwner({ type: "text-delta" });
       expect(reads).toHaveBeenCalledTimes(1);
 
@@ -133,7 +132,6 @@ describe("stream ownership check", () => {
       await checkOwner({ type: "waiting" });
       expect(reads).toHaveBeenCalledTimes(3);
 
-      // That read at 6000 is a proof until the interval passes.
       now.mockReturnValue(6_000 + OWNER_CHECK_INTERVAL_MS - 1);
       await checkOwner({ type: "text-delta" });
       expect(reads).toHaveBeenCalledTimes(3);
@@ -147,6 +145,58 @@ describe("stream ownership check", () => {
       expect(reads).toHaveBeenCalledTimes(5);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  it("refuses to settle completed without staged final assistant history", async () => {
+    const settledStatuses: string[] = [];
+    const mutate = spyOn(runtime, "mutate").mockImplementation(
+      async <T>(name: string, args: unknown): Promise<T> => {
+        const record = args as {
+          status?: string;
+          events?: unknown[];
+        };
+        if (
+          name === "appendFencedConversationEvent" ||
+          name === "appendConversationEvent"
+        ) {
+          throw new Error("history write rejected");
+        }
+        if (name === "settleIngress") {
+          if (record.events && record.events.length > 0) {
+            throw new Error("combined history write rejected");
+          }
+          settledStatuses.push(record.status ?? "unknown");
+
+          return 1 as T;
+        }
+
+        return null as T;
+      },
+    );
+    try {
+      const session = new Session({
+        eventId: "evt_staged_fail",
+        conversationKey: "acct:a:agent:b:api:staged-fail",
+        accountId: "a",
+        agentId: "b",
+        ownerGeneration: 1,
+      });
+      await session.stageModelMessages([
+        { role: "assistant", content: "durable reply" },
+      ]);
+
+      await expect(
+        session.settleIngress("completed", { result: "durable reply" }),
+      ).rejects.toThrow("combined history write rejected");
+      expect(settledStatuses).toEqual([]);
+
+      await session.settleIngress("failed", {
+        error: "combined history write rejected",
+      });
+      expect(settledStatuses).toEqual(["failed"]);
+    } finally {
+      mutate.mockRestore();
     }
   });
 });

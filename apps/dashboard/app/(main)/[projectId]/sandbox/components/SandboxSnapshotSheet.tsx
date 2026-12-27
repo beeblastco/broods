@@ -1,10 +1,5 @@
 "use client";
 
-/**
- * Read-only. A snapshot is captured from a running instance, or published by
- * the image pipeline.
- */
-
 import {
   Sheet,
   SheetContent,
@@ -13,32 +8,19 @@ import {
   SheetTitle,
 } from "@/app/components/ui/sheet";
 import type { Doc } from "@broods/convex/_generated/dataModel";
+import { snapshotStage } from "@/app/lib/sandboxSnapshots";
 import {
+  DetailField,
   formatProvider,
   relativeTime,
   snapshotStatusDot,
 } from "./sandboxFormat";
 
 interface Props {
-  snapshot: Doc<"sandboxSnapshots">;
+  snapshot: Doc<"sandboxSnapshots"> & { stageName?: string };
   /** The parent table's clock, so both tick together off one timer. */
   now: number;
   onClose: () => void;
-}
-
-function Field({
-  label,
-  value,
-}: {
-  label: string;
-  value: React.ReactNode;
-}): React.JSX.Element {
-  return (
-    <div className="flex items-start justify-between gap-4 border-b border-border py-2 last:border-0">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-right text-xs text-foreground">{value}</span>
-    </div>
-  );
 }
 
 export function SandboxSnapshotSheet({
@@ -60,11 +42,15 @@ export function SandboxSnapshotSheet({
         </SheetHeader>
 
         <div className="px-4 pb-4">
-          <div className="rounded-lg border border-border bg-card px-4">
-            <Field label="Provider" value={formatProvider(snapshot.provider)} />
-            <Field label="Status" value={snapshot.status} />
-            <Field label="Base image" value={snapshot.baseImage} />
-            <Field
+          <div className="rounded-lg border border-border px-4">
+            <DetailField
+              label="Provider"
+              value={formatProvider(snapshot.provider)}
+            />
+            <DetailField label="Status" value={snapshot.status} />
+            <DetailField label="Stage" value={snapshotStage(snapshot)} />
+            <DetailField label="Base image" value={snapshot.baseImage} />
+            <DetailField
               label="Image ID"
               value={
                 <code className="font-mono break-all">
@@ -72,21 +58,22 @@ export function SandboxSnapshotSheet({
                 </code>
               }
             />
-            <Field label="Pulled" value={snapshot.pulledCount} />
-            <Field
+            <DetailField label="Pulled" value={snapshot.pulledCount} />
+            <DetailField
               label="Created"
               value={relativeTime(snapshot.createdAt, now)}
             />
-            <Field
+            <DetailField
               label="Last used"
               value={relativeTime(snapshot.lastUsedAt, now)}
             />
           </div>
 
-          <p className="mt-4 text-xs text-muted-foreground">
-            Launch a sandbox from this image with the Snapshot select on its
-            sandbox node, or set <code className="font-mono">snapshot</code> to
-            the image id in code.
+          <p className="mt-4 text-sm text-muted-foreground">
+            Launch a sandbox on the stage it was taken on from this image with
+            the Snapshot select on its sandbox node, or set{" "}
+            <code className="font-mono">snapshot</code> to the image id in code.
+            A sandbox on another stage cannot boot it.
           </p>
         </div>
       </SheetContent>

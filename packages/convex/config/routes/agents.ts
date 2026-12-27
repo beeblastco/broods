@@ -1,9 +1,3 @@
-/**
- * Agent config CRUD (`/v1/agents*`) plus the live channel-directory lookup
- * (`/v1/agents/{id}/channels/{type}/directory`). Owns agent config
- * encrypt/decrypt, env-placeholder resolution, and reference validation.
- */
-
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
@@ -18,10 +12,10 @@ import {
   type AgentConfig,
 } from "../../model/agentRules";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
-import { isPlainObject } from "../../model/objects";
 import { toPublicAgentResponse } from "../../model/responses";
 import { fetchSlackChannelDirectory } from "../../model/slackDirectory";
 import type { RolePrincipal } from "../../model/apiAuthorization";
+import { hookRefIds } from "../../model/hookRefs";
 import type { StageScopedRef } from "../../model/projectScope";
 import {
   accountCipherForAction,
@@ -34,14 +28,14 @@ import {
   writeAudit,
 } from "./shared";
 import { ClientError } from "../../model/clientError";
+import { validateSkillName } from "../../model/skillRules";
 
 type PreparedAccountAgentConfig = {
   encrypted: EncryptedBlob;
   source?: EncryptedBlob;
 };
 
-// Skills are account-scoped, so bare names canonicalize to <accountId>/<name>
-// in place. Callers must run this BEFORE the config is encrypted to persist.
+// Mutates in place, so callers run it before the config is encrypted.
 export function canonicalizeAgentSkillPaths(
   accountId: Id<"accounts">,
   config: AgentConfig | undefined,
@@ -53,12 +47,7 @@ export function canonicalizeAgentSkillPaths(
   );
 }
 
-/**
- * Lists the live channel directory (id, name, privacy, bot membership) for an
- * agent's configured messaging channel, Slack only for now. The decrypted
- * stored credential is used server-side and never included in the response, so
- * dashboards can offer a pick-a-channel UX without re-collecting tokens.
- */
+// The stored bot token is used server-side only and never returned.
 export async function handleAgentChannelDirectoryRoute(
   ctx: ActionCtx,
   req: Request,
@@ -68,7 +57,7 @@ export async function handleAgentChannelDirectoryRoute(
 ): Promise<Response> {
   if (req.method !== "GET") return methodNotAllowed(["GET"]);
   const record: Doc<"agents"> | null = await ctx.runQuery(
-    internal.agent.agents.getById,
+    internal.runtimeLookups.agentById,
     {
       accountId: accountId,
       agentId: agentId,
@@ -82,15 +71,12 @@ export async function handleAgentChannelDirectoryRoute(
       { code: "unsupported_channel_type", param: "channelType" },
     );
   }
-  // The resolved config (env placeholders substituted), not the public-read
-  // source config. This is the same view the runtime uses to post messages.
+  // The resolved config (placeholders substituted): the view the runtime posts with.
   const config = await decryptAgentConfig(
     await accountCipherForAction(ctx, accountId, "read"),
     record,
   );
-  const channels = isPlainObject(config.channels) ? config.channels : undefined;
-  const slack =
-    channels && isPlainObject(channels.slack) ? channels.slack : undefined;
+  const slack = config.channels?.slack;
   const botToken =
     typeof slack?.botToken === "string" ? slack.botToken.trim() : "";
   if (!botToken) {
@@ -115,7 +101,6 @@ export async function handleAgentChannelDirectoryRoute(
   return json({ channels: directory.channels, truncated: directory.truncated });
 }
 
-/** Mirrors core's former handleAgentRoute contract. */
 export async function handleAgentConfigRoute(
   ctx: ActionCtx,
   req: Request,
@@ -129,7 +114,7 @@ export async function handleAgentConfigRoute(
 
   if (req.method === "GET") {
     const record: Doc<"agents"> | null = await ctx.runQuery(
-      internal.agent.agents.getById,
+      internal.runtimeLookups.agentById,
       {
         accountId: accountId,
         agentId: agentId,
@@ -160,25 +145,29 @@ export async function handleAgentConfigRoute(
   }
   if (req.method === "DELETE") {
     const existing: Doc<"agents"> | null = await ctx.runQuery(
-      internal.agent.agents.getById,
+      internal.runtimeLookups.agentById,
       {
         accountId: accountId,
         agentId: agentId,
       },
     );
     if (!existing) return jsonError(404, "Agent not found");
-    // Takes its crons, conversations, queued work and status rows with it.
-    await ctx.runMutation(internal.agent.agents.remove, {
+    const scope = await ctx.runMutation(internal.agent.agents.remove, {
       accountId: accountId,
       agentId: agentId,
     });
     await writeAudit(ctx, {
       accountId: accountId,
+      projectId: scope?.projectId,
+      stageId: scope?.stageId,
       actor: actor,
       action: "deleted",
       resource: { kind: "agent", id: existing._id, name: existing.name },
       summary: "Agent deleted",
-      detailsJson: auditDetailsJson({ agentId: existing._id }),
+      detailsJson: auditDetailsJson({
+        agentId: existing._id,
+        managedBy: scope?.managedBy,
+      }),
     });
 
     return json({ deleted: true });
@@ -204,7 +193,7 @@ async function decryptAgentConfig(
   return decrypted as AgentConfig;
 }
 
-/** Decrypt the unresolved config when present so API reads and PATCHes preserve placeholders. */
+// The unresolved source config when present, so reads and PATCHes keep env placeholders.
 async function decryptAgentConfigForPublicRead(
   cipher: AccountCipher,
   doc: Doc<"agents">,
@@ -253,8 +242,7 @@ async function handleAgentCollectionRoute(
   }
   if (req.method === "POST") {
     const input = normalizeCreateAgentInput(await req.json());
-    // Names identify agents to config-plane clients (lookup-before-create
-    // upserts), so a duplicate must 409 instead of silently forking.
+    // Clients upsert by name (lookup-before-create), so a duplicate 409s instead of forking.
     const duplicate: Doc<"agents"> | null = await ctx.runQuery(
       internal.agent.agents.getByName,
       {
@@ -270,7 +258,6 @@ async function handleAgentCollectionRoute(
       );
     }
     assertRoleMayReadEnv(role, undefined, input.config);
-    // Before encryption: canonicalization must land in the persisted config.
     canonicalizeAgentSkillPaths(accountId, input.config);
     const config = await prepareAccountAgentConfig(
       ctx,
@@ -298,7 +285,7 @@ async function handleAgentCollectionRoute(
       },
     );
     const created: Doc<"agents"> | null = await ctx.runQuery(
-      internal.agent.agents.getById,
+      internal.runtimeLookups.agentById,
       {
         accountId: accountId,
         agentId: createdId,
@@ -337,7 +324,7 @@ async function patchAgentConfigRoute(
   role: RolePrincipal | undefined,
 ): Promise<Response> {
   const existing: Doc<"agents"> | null = await ctx.runQuery(
-    internal.agent.agents.getById,
+    internal.runtimeLookups.agentById,
     {
       accountId: accountId,
       agentId: agentId,
@@ -367,7 +354,6 @@ async function patchAgentConfigRoute(
     }
   }
   assertRoleMayReadEnv(role, existingConfig, patch.config);
-  // Before encryption: canonicalization must land in the persisted config.
   canonicalizeAgentSkillPaths(accountId, patch.config);
   const config = await prepareAccountAgentConfig(
     ctx,
@@ -376,16 +362,20 @@ async function patchAgentConfigRoute(
     patch.config,
   );
   await validateAgentReferences(ctx, accountId, patch.config);
-  await assertRefsInPin(ctx, accountId, role, agentConfigRefs(patch.config));
+  const listedHooks = new Set(hookRefIds(existingConfig));
+  await assertRefsInPin(ctx, accountId, role, [
+    ...agentConfigRefs(patch.config),
+    // Only the hooks it adds: the agent may still list an account-wide one, which has no stage.
+    ...hookRefIds(patch.config)
+      .filter((id) => !listedHooks.has(id))
+      .map((id) => ({ type: "hooks" as const, id: id })),
+  ]);
   await ctx.runMutation(internal.agent.agents.update, {
     accountId: accountId,
     agentId: agentId,
     ...(patch.name !== undefined ? { name: patch.name } : {}),
-    // Null is dropped, not forwarded: core's adapter has always done
-    // `?? undefined` here, so PATCH {description: null} is a no-op
-    // for agents (unlike policies, where null clears).
     ...(patch.description !== undefined
-      ? { description: patch.description ?? undefined }
+      ? { description: patch.description ?? "" }
       : {}),
     encryptedConfig: config.encrypted.ciphertext,
     encryptionIv: config.encrypted.iv,
@@ -399,7 +389,7 @@ async function patchAgentConfigRoute(
       : { clearSourceConfig: true }),
   });
   const updated: Doc<"agents"> | null = await ctx.runQuery(
-    internal.agent.agents.getById,
+    internal.runtimeLookups.agentById,
     {
       accountId: accountId,
       agentId: agentId,
@@ -456,25 +446,6 @@ async function prepareAccountAgentConfig(
   };
 }
 
-async function validateAgentPolicyIds(
-  ctx: ActionCtx,
-  accountId: Id<"accounts">,
-  config: AgentConfig,
-): Promise<void> {
-  for (const policyId of config.policies ?? []) {
-    const policy: Doc<"agentPolicies"> | null = await ctx.runQuery(
-      internal.agent.policies.getById,
-      {
-        accountId: accountId,
-        policyId: policyId,
-      },
-    );
-    if (!policy)
-      throw new ClientError(`Agent policy not found: ${policyId}`, "not_found");
-  }
-}
-
-/** The stage-scoped resources an agent config names. */
 function agentConfigRefs(config: AgentConfig | undefined): StageScopedRef[] {
   return [
     ...(config?.sandboxes ?? []).map((id) => ({
@@ -500,22 +471,69 @@ function agentConfigRefs(config: AgentConfig | undefined): StageScopedRef[] {
   ];
 }
 
+// Lookups run at once, once per distinct name; the first failure in input order is thrown,
+// skills then subagents then policies, as if each reference were checked in turn.
 async function validateAgentReferences(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   config: AgentConfig,
 ): Promise<void> {
-  await validateAgentSkillPaths(ctx, accountId, config);
-  await validateAgentSubagentIds(ctx, accountId, config);
-  await validateAgentPolicyIds(ctx, accountId, config);
+  const skills = (config.skills?.allowed ?? []).map((skillPath) =>
+    agentSkillName(accountId, skillPath),
+  );
+  const skillNames = [
+    ...new Set(skills.filter((skill) => typeof skill === "string")),
+  ];
+  const subagentIds = [...new Set(config.subagent?.allowed ?? [])];
+  const policyIds = [...new Set(config.policies ?? [])];
+  const [missingSkills, ...found] = await Promise.allSettled([
+    skillNames.length === 0
+      ? Promise.resolve([])
+      : ctx.runAction(internal.aws.skills.missing, {
+          accountId: accountId,
+          skillNames: skillNames,
+        }),
+    ...subagentIds.map(async (agentId) =>
+      Boolean(
+        await ctx.runQuery(internal.runtimeLookups.agentById, {
+          accountId: accountId,
+          agentId: agentId,
+        }),
+      ),
+    ),
+    ...policyIds.map(async (policyId) =>
+      Boolean(
+        await ctx.runQuery(internal.runtimeLookups.policyById, {
+          accountId: accountId,
+          policyId: policyId,
+        }),
+      ),
+    ),
+  ]);
+  for (const skill of skills) {
+    if (skill instanceof ClientError) throw skill;
+    if (missingSkills.status === "rejected") throw missingSkills.reason;
+    if (missingSkills.value.includes(skill))
+      throw new ClientError(
+        `Skill not found: ${accountId}/${skill}`,
+        "not_found",
+      );
+  }
+  const labels = [
+    ...subagentIds.map((id) => `Subagent not found: ${id}`),
+    ...policyIds.map((id) => `Agent policy not found: ${id}`),
+  ];
+  found.forEach((result, index) => {
+    if (result.status === "rejected") throw result.reason;
+    if (!result.value) throw new ClientError(labels[index], "not_found");
+  });
 }
 
-async function validateAgentSkillPaths(
-  ctx: ActionCtx,
+function agentSkillName(
   accountId: Id<"accounts">,
-  config: AgentConfig,
-): Promise<void> {
-  for (const skillPath of config.skills?.allowed ?? []) {
+  skillPath: string,
+): string | ClientError {
+  try {
     const parts = skillPath.split("/");
     if (parts.length !== 2 || !parts[0] || !parts[1]) {
       throw new ClientError(`Invalid skill path: ${skillPath}`);
@@ -526,29 +544,11 @@ async function validateAgentSkillPaths(
         "unauthorized",
       );
     }
-    const skill = await ctx.runAction(internal.aws.skills.get, {
-      accountId: accountId,
-      skillName: parts[1],
-    });
-    if (!skill)
-      throw new ClientError(`Skill not found: ${skillPath}`, "not_found");
-  }
-}
+    validateSkillName(parts[1]);
 
-async function validateAgentSubagentIds(
-  ctx: ActionCtx,
-  accountId: Id<"accounts">,
-  config: AgentConfig,
-): Promise<void> {
-  for (const agentId of config.subagent?.allowed ?? []) {
-    const agent: Doc<"agents"> | null = await ctx.runQuery(
-      internal.agent.agents.getById,
-      {
-        accountId: accountId,
-        agentId: agentId,
-      },
-    );
-    if (!agent)
-      throw new ClientError(`Subagent not found: ${agentId}`, "not_found");
+    return parts[1];
+  } catch (error) {
+    if (error instanceof ClientError) return error;
+    throw error;
   }
 }

@@ -1,11 +1,18 @@
 name: Lean verification
 
-# Always reports the uniquely named required check. The models and their
-# TypeScript contract tests run together; neither replaces implementation review.
+# The models, their pinned statements and mirrored code, and the TypeScript
+# contract tests run together. The check is required, so the trigger has no path
+# filter: a pull request that touches nothing it reads skips the job, which passes.
 on:
   pull_request:
+  # The merge queue tests a pull request on top of the dev it will land on.
+  merge_group:
   push:
     branches: [dev]
+  # Nightly: the oracles on a random seed and 10x the cases, since a fixed seed finds
+  # nothing new after the first day. The log prints the seed to replay a failure.
+  schedule:
+    - cron: "23 3 * * *"
   workflow_dispatch:
 
 permissions: {}
@@ -15,7 +22,33 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  lean-changes:
+    # Only a pull request to dev can skip: anything else leaves the output empty.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      lean: ${{ steps.lean.outputs.changed }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The merge commit and its base parent, enough to diff the pull request.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: lean
+        if: github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/lean-verification.yaml apps/cloudflare-sandbox apps/cloudflare-worker
+            apps/core apps/edge apps/gateway packages/ai-sdk-sandbox packages/broods packages/convex verification
+
   lean-verification:
+    needs: lean-changes
+    if: ${{ !cancelled() && needs.lean-changes.outputs.lean != 'false' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -26,32 +59,71 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
       - name: Install dependencies
-        working-directory: .
-        run: bun install --ignore-scripts --frozen-lockfile
+        uses: ./.github/actions/bun-install
 
       - name: Generate the core prompt
         working-directory: apps/core
         run: bun run scripts/compaction-prompt.ts
 
-      - name: Check the TypeScript contracts
-        working-directory: .
-        run: bun run verification:test
+      - name: Restore the Lean toolchain and build
+        id: lean-cache
+        # elan with its Lean, and lake's build outputs. A source change on dev
+        # saves fresh outputs over the last ones; a manifest change keeps the
+        # toolchain and rebuilds; a toolchain change downloads a fresh one.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.elan
+            verification/.lake
+          key: lean-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain') }}-${{ hashFiles('verification/lake-manifest.json') }}-${{ hashFiles('verification/**/*.lean', 'verification/lakefile.toml') }}
+          restore-keys: |
+            lean-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain') }}-${{ hashFiles('verification/lake-manifest.json') }}-
+            lean-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain') }}-
 
       # elan reads verification/lean-toolchain and installs that exact Lean.
-      # The installer is pinned to the v4.2.4 release commit.
+      # The installer is pinned to the v4.2.4 release commit. A cached elan
+      # is kept; the step still puts it on PATH.
       - name: Install elan
         run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/227caca133724d5516bee25c2aeb3e609478f2d8/elan-init.sh \
-            | sh -s -- -y --default-toolchain none
+          if [[ ! -x "$HOME/.elan/bin/elan" ]]; then
+            curl -sSfL https://raw.githubusercontent.com/leanprover/elan/227caca133724d5516bee25c2aeb3e609478f2d8/elan-init.sh \
+              | sh -s -- -y --default-toolchain none
+          fi
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       # Broods.lean fails the build when a proof rests on `sorry`,
       # `native_decide` or an axiom past the three standard ones.
       - name: Build and check every proof
-        run: lake build
+        run: lake build && lake build gateway-oracle sync-oracle cron-oracle
+
+      - name: Check theorem statements against statements.txt
+        run: lake env lean Statements.lean
+
+      # From dev only: a pull request's copy serves no other branch and takes
+      # room in the repository's 10 GB of cache.
+      - name: Save the Lean toolchain and build
+        if: github.ref == 'refs/heads/dev' && steps.lean-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.elan
+            verification/.lake
+          key: ${{ steps.lean-cache.outputs.cache-primary-key }}
+
+      - name: Check mirrored TypeScript against mirrors.json
+        working-directory: .
+        run: bun verification/drift.ts
+
+      - name: Pick a random oracle seed
+        if: github.event_name == 'schedule'
+        run: |
+          seed=$(( (RANDOM << 15 | RANDOM) + 1 ))
+          echo "ORACLE_SEED=$seed" >> "$GITHUB_ENV"
+          echo "ORACLE_RUNS=50000" >> "$GITHUB_ENV"
+          echo "oracle seed $seed: replay with ORACLE_SEED=$seed ORACLE_RUNS=50000 bun run verification:test"
+
+      # Includes the differential tests that run the Lean gateway, sync and cron models as oracles.
+      - name: Check the TypeScript contracts
+        working-directory: .
+        run: bun run verification:test

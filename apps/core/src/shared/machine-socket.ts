@@ -1,47 +1,60 @@
-/**
- * Frames between the `broods machine` daemon and core. The gateway relays
- * them unchanged and the CLI bundles this file. `computerInput` is also the
- * computer tool's input schema, so the model and the wire share one shape. MCP
- * replies carry the SDK's JSON as is; core parses them with the SDK's schemas.
- */
+// The CLI bundles this file, and the gateway relays these frames unchanged.
 
 import { z } from "zod";
 
-const COMPUTER_ACTIONS = [
+export const COMPUTER_STEP_ACTIONS = [
+  "click_element",
   "cursor_position",
   "double_click",
   "hold_key",
+  "inspect_ui",
   "key",
   "left_click",
   "left_click_drag",
   "left_mouse_down",
   "left_mouse_up",
+  "list_windows",
   "middle_click",
   "mouse_move",
+  "open_application",
   "right_click",
   "screenshot",
   "scroll",
   "triple_click",
   "type",
   "wait",
+  "wait_for_change",
   "zoom",
 ] as const;
 
+export const COMPUTER_ACTIONS = ["batch", ...COMPUTER_STEP_ACTIONS] as const;
+
+export const MAX_COMPUTER_BATCH = 32;
+
 /** Actions that only look, so they never need approval. */
-export const COMPUTER_READ_ACTIONS: ReadonlySet<string> = new Set([
+export const COMPUTER_READ_ACTIONS: ReadonlySet<string> = new Set<
+  (typeof COMPUTER_ACTIONS)[number]
+>([
   "cursor_position",
+  "inspect_ui",
+  "list_windows",
   "screenshot",
   "wait",
+  "wait_for_change",
   "zoom",
-] as const satisfies readonly (typeof COMPUTER_ACTIONS)[number][]);
+]);
 
-// The holder's host in an `occupied` reason, cut on a byte boundary: a close reason
-// is capped at 123 bytes, and one cut mid-character reaches the daemon as 1007.
+// A close reason is capped at 123 bytes, and one cut mid-character reaches the daemon as 1007.
 const HOLDER_MAX_BYTES = 40;
 
 export const MACHINE_CLOSE = {
   badFrame: { code: 4400, reason: "Malformed frame" },
+  expired: { code: 4419, reason: "Credential expired" },
   occupied: { code: 4423, reason: "Already connected from another daemon" },
+  registered: {
+    code: 4401,
+    reason: "sandbox is registered to a computer, only its key connects",
+  },
   replaced: { code: 4409, reason: "Replaced by a newer connection" },
   unauthorized: { code: 4401, reason: "Unauthorized; run broods login" },
   unknownSandbox: {
@@ -50,56 +63,57 @@ export const MACHINE_CLOSE = {
   },
 } as const;
 
-// Largest frame either side sends; the gateway relays up to this too.
 export const MACHINE_MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
 export const MACHINE_WEBSOCKET_PATH = "/v1/machines/ws";
 
-// Anthropic's computer-use field names. Arrays, not tuples: some providers
-// reject JSON Schema tuple items.
-export const computerInput = z.object({
-  action: z.enum(COMPUTER_ACTIONS),
+// Anthropic's computer-use field names; arrays, not tuples: some providers reject tuple items.
+const computerStepFields = {
   coordinate: z
     .array(z.number().int())
     .length(2)
     .optional()
-    .describe("[x, y] in screenshot pixels for mouse actions."),
+    .describe("[x, y] screenshot px."),
   start_coordinate: z
     .array(z.number().int())
     .length(2)
     .optional()
-    .describe("[x, y] where a left_click_drag starts."),
+    .describe("[x, y] drag start."),
+  element: z.string().optional().describe("Ref/label from inspect_ui."),
   text: z
     .string()
     .optional()
-    .describe(
-      "Text for type, the key chord for key and hold_key, or modifiers to hold during a click, drag or scroll.",
-    ),
+    .describe("Type text, key chord, app name/bundle id, or click modifiers."),
   scroll_direction: z.enum(["down", "left", "right", "up"]).optional(),
   scroll_amount: z
     .number()
     .int()
     .min(1)
     .optional()
-    .describe("Scroll clicks, default 3."),
+    .describe("Scroll clicks (default 3)."),
   duration: z
     .number()
     .min(0)
     .max(300)
     .optional()
-    .describe("Seconds for wait and hold_key."),
+    .describe("Seconds (wait/hold_key)."),
   region: z
     .array(z.number().int())
     .length(4)
     .optional()
-    .describe("[x0, y0, x1, y1] of the screenshot to zoom into."),
-  repeat: z
-    .number()
-    .int()
-    .min(1)
-    .max(100)
-    .optional()
-    .describe("How many times to press the key."),
+    .describe("[x0,y0,x1,y1] zoom box."),
+  repeat: z.number().int().min(1).max(100).optional().describe("Key repeats."),
+};
+
+export const computerStepInput = z.object({
+  action: z.enum(COMPUTER_STEP_ACTIONS),
+  ...computerStepFields,
+});
+
+export const computerInput = z.object({
+  action: z.enum(COMPUTER_ACTIONS),
+  ...computerStepFields,
+  actions: z.array(computerStepInput).min(1).max(MAX_COMPUTER_BATCH).optional(),
 });
 
 const computerFrame = computerInput.extend({
@@ -112,9 +126,13 @@ const computerResultFrame = z.object({
   id: z.string(),
   text: z.string().optional(),
   image: z.object({ data: z.string(), mediaType: z.string() }).optional(),
-  // Bundle id of the frontmost app after the action.
   app: z.string().optional(),
   error: z.string().optional(),
+});
+
+const credentialFrame = z.object({
+  type: z.literal("credential"),
+  token: z.string().min(1),
 });
 
 const execFrame = z.object({
@@ -133,15 +151,21 @@ const helloFrame = z.object({
   hostname: z.string().optional(),
   platform: z.string().optional(),
   computer: z.boolean().optional(),
-  // Names of the MCP servers in the daemon's --mcp file.
+  // Plain strings: a newer CLI's action must not make an older core refuse the hello.
+  computerActions: z.array(z.string()).optional(),
+  computerUnavailable: z.string().max(500).optional().catch(undefined),
+  display: z
+    .object({
+      width: z.number().int().positive(),
+      height: z.number().int().positive(),
+    })
+    .optional()
+    .catch(undefined),
   mcp: z.array(z.string()).optional(),
-  // One id per daemon process, so the same process reconnecting after a network
-  // drop reclaims its record and any other daemon does not.
+  // Per process: a reconnect after a network drop reclaims its record, another daemon does not.
   instance: z.string().optional(),
-  // Take the record over from another daemon.
   force: z.boolean().optional(),
-  // The computer's own CPU count, memory and disk, shown as its size. Display
-  // only, so a malformed one reads as absent instead of refusing the daemon.
+  // Display only, so a malformed one reads as absent instead of refusing the daemon.
   specs: z
     .object({
       vcpu: z.number().positive(),
@@ -166,7 +190,6 @@ const mcpListFrame = z.object({
   server: z.string(),
 });
 
-// The SDK's CallToolResult, checked down to what core reads off it.
 const mcpResultFrame = z.object({
   type: z.literal("mcp-result"),
   id: z.string(),
@@ -174,7 +197,6 @@ const mcpResultFrame = z.object({
   error: z.string().optional(),
 });
 
-// The SDK's Tool[], likewise.
 const mcpToolsFrame = z.object({
   type: z.literal("mcp-tools"),
   id: z.string(),
@@ -192,6 +214,8 @@ const mcpToolsFrame = z.object({
 const readyFrame = z.object({
   type: z.literal("ready"),
   sandboxId: z.string(),
+  // Relative, so a daemon whose clock is off still refreshes its stage ticket in time.
+  expiresInMs: z.number().optional(),
 });
 
 const resultFrame = z.object({
@@ -215,6 +239,7 @@ const coreFrame = z.discriminatedUnion("type", [
 
 const daemonFrame = z.discriminatedUnion("type", [
   computerResultFrame,
+  credentialFrame,
   helloFrame,
   mcpResultFrame,
   mcpToolsFrame,
@@ -222,6 +247,7 @@ const daemonFrame = z.discriminatedUnion("type", [
 ]);
 
 export type ComputerInput = z.infer<typeof computerInput>;
+export type ComputerStepInput = z.infer<typeof computerStepInput>;
 export type MachineComputerFrame = z.infer<typeof computerFrame>;
 export type MachineComputerResultFrame = z.infer<typeof computerResultFrame>;
 export type MachineCoreFrame = z.infer<typeof coreFrame>;
@@ -235,7 +261,30 @@ export type MachineMcpToolsFrame = z.infer<typeof mcpToolsFrame>;
 export type MachineReadyFrame = z.infer<typeof readyFrame>;
 export type MachineResultFrame = z.infer<typeof resultFrame>;
 
-/** The reason core closes a refused claim with, naming who holds the record. */
+export function isComputerReadOnly(input: Record<string, unknown>): boolean {
+  if (Array.isArray(input.safetyChecks) && input.safetyChecks.length > 0) {
+    return false;
+  }
+  if (input.action === "batch") {
+    const actions: unknown[] = Array.isArray(input.actions)
+      ? input.actions
+      : [];
+
+    return (
+      actions.length > 0 &&
+      actions.every((step: unknown): boolean => {
+        if (typeof step !== "object" || step === null || !("action" in step)) {
+          return false;
+        }
+
+        return COMPUTER_READ_ACTIONS.has(String(step.action));
+      })
+    );
+  }
+
+  return COMPUTER_READ_ACTIONS.has(String(input.action));
+}
+
 export function occupiedReason(holder: string | undefined): string {
   const host = new TextDecoder().decode(
     new TextEncoder()

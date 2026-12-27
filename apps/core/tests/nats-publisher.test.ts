@@ -4,14 +4,15 @@ import * as realNats from "nats";
 const MAX_PAYLOAD = 4096;
 const connections: FakeConnection[] = [];
 const originalNatsUrl = process.env.NATS_URL;
+const originalEnvironment = process.env.DEPLOYMENT_ENVIRONMENT;
+let isSilent = false;
 
 interface FakeConnection {
   options: Record<string, unknown>;
-  published: { subject: string; data: Uint8Array }[];
+  published: { subject: string; data: Uint8Array; id?: string }[];
   close: () => void;
 }
 
-// Only the dial is faked; the subject and stream helpers stay real.
 await mock.module("nats", (): Record<string, unknown> => ({
   ...realNats,
   connect: async (options: Record<string, unknown>): Promise<unknown> => {
@@ -29,9 +30,19 @@ await mock.module("nats", (): Record<string, unknown> => ({
     return {
       info: { max_payload: MAX_PAYLOAD },
       closed: (): Promise<void> => closed,
-      flush: async (): Promise<void> => {},
-      publish: (subject: string, data: Uint8Array): void => {
-        fake.published.push({ subject: subject, data: data });
+      flush: async (): Promise<void> => {
+        if (isSilent) await new Promise<never>((): void => {});
+      },
+      // As JetStream does: a message id seen inside the duplicate window is dropped.
+      publish: (
+        subject: string,
+        data: Uint8Array,
+        options?: realNats.PublishOptions,
+      ): void => {
+        const id = options?.headers?.get("Nats-Msg-Id") || undefined;
+        if (id && fake.published.some((sent): boolean => sent.id === id))
+          return;
+        fake.published.push({ subject: subject, data: data, id: id });
       },
       jetstreamManager: async (): Promise<unknown> => ({
         streams: {
@@ -47,12 +58,17 @@ const { getSharedNatsConn } = await import("../src/shared/nats.ts");
 const { LiveNatsPublisher } = await import("../src/harness/nats-publisher.ts");
 
 beforeEach((): void => {
+  isSilent = false;
   process.env.NATS_URL = "nats://nats.test:4222";
+  process.env.DEPLOYMENT_ENVIRONMENT = "test";
 });
 
 afterAll((): void => {
   if (originalNatsUrl === undefined) delete process.env.NATS_URL;
   else process.env.NATS_URL = originalNatsUrl;
+  if (originalEnvironment === undefined)
+    delete process.env.DEPLOYMENT_ENVIRONMENT;
+  else process.env.DEPLOYMENT_ENVIRONMENT = originalEnvironment;
 });
 
 describe("shared NATS connection", (): void => {
@@ -109,6 +125,70 @@ describe("LiveNatsPublisher", (): void => {
     expect(frames[1]!.sequence).toBe(2);
   });
 
+  it("closes a finished run when NATS never answers the flush", async (): Promise<void> => {
+    const publisher = new LiveNatsPublisher({
+      accountId: "acct_1",
+      agentId: "agent_1",
+      conversationKey: "conversation-silent",
+      eventId: "event-1",
+      connectionId: "socket-1",
+    });
+    await publisher.publish({ type: "done" });
+    isSilent = true;
+
+    const closed = publisher.close().then((): string => "closed");
+    expect(await Promise.race([closed, Bun.sleep(4_000)])).toBe("closed");
+  });
+
+  it("keeps the payload of a frame of exactly max_payload and drops it one byte over", async (): Promise<void> => {
+    const publisher = new LiveNatsPublisher({
+      accountId: "acct_1",
+      agentId: "agent_1",
+      conversationKey: "conversation-1",
+      eventId: "event-1",
+      connectionId: "socket-1",
+    });
+    const sent = (): Uint8Array => connections.at(-1)!.published.at(-1)!.data;
+    await publisher.publish({ type: "text-delta", text: "" });
+    const room = MAX_PAYLOAD - sent().byteLength;
+
+    await publisher.publish({ type: "text-delta", text: "x".repeat(room) });
+    expect(sent().byteLength).toBe(MAX_PAYLOAD);
+    expect(new TextDecoder().decode(sent())).toContain("x".repeat(room));
+
+    await publisher.publish({ type: "text-delta", text: "x".repeat(room + 1) });
+    expect(JSON.parse(new TextDecoder().decode(sent())).data).toEqual({
+      type: "text-delta",
+      truncated: true,
+      originalBytes: MAX_PAYLOAD + 1,
+    });
+  });
+
+  it("keeps every frame of a background job's answer under its run's event id", async (): Promise<void> => {
+    const headers = {
+      accountId: "acct_1",
+      agentId: "agent_1",
+      conversationKey: "conversation-job",
+      eventId: "event-job",
+      connectionId: "socket-1",
+    };
+    const turn = new LiveNatsPublisher(headers);
+    await turn.publish({ type: "text-delta", text: "started" });
+    await turn.publish({ type: "done" });
+    const answer = new LiveNatsPublisher(headers);
+    await answer.publish({ type: "text-delta", text: "finished" });
+    await answer.publish({ type: "done" });
+
+    const texts = connections
+      .at(-1)!
+      .published.slice(-4)
+      .map(
+        (message): unknown =>
+          JSON.parse(new TextDecoder().decode(message.data)).data.text,
+      );
+    expect(texts).toEqual(["started", undefined, "finished", undefined]);
+  });
+
   it("scrubs the run's secrets from text and tool payloads, not from frame structure", async (): Promise<void> => {
     const publisher = new LiveNatsPublisher(
       {
@@ -158,7 +238,6 @@ describe("LiveNatsPublisher", (): void => {
         // Structural: left alone even when it carries the value.
         toolCallId: "call-hdr-secret-abc123",
         toolName: "bash",
-        // Values are scrubbed, keys never: a token that is no secret stays.
         input: { command: "echo [redacted]", token: "t" },
       },
       {

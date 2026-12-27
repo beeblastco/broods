@@ -8,10 +8,12 @@ import type { ChannelRecord } from "../src/shared/domain/channel-record.ts";
 import type { CronRecord, CronRunRecord } from "../src/shared/domain/cron.ts";
 import type { SandboxConfigRecord } from "../src/shared/domain/sandbox-config.ts";
 import {
+  getStorage,
   resetStorageForTests,
   setStorageForTests,
   type Storage,
 } from "../src/shared/storage.ts";
+import { fillerLease } from "./helpers/filler-lease.ts";
 
 const { handler } = await import("../src/harness/handler.ts");
 
@@ -44,6 +46,7 @@ const CHANNEL_TARGET: ConversationDispatchTarget = {
 
 const originalQuery = runtime.query.bind(runtime);
 const originalMutate = runtime.mutate.bind(runtime);
+const originalPublicBaseUrl = process.env.PUBLIC_BASE_URL;
 
 let channelTarget: ConversationDispatchTarget | null;
 let conversationKey: string | undefined;
@@ -51,8 +54,11 @@ let scheduleExpression: string;
 let admitted: Record<string, unknown>[];
 let failures: string[];
 let removed: string[];
+let policyServer: ReturnType<typeof Bun.serve> | undefined;
+let previousOpaUrl: string | undefined;
 
 beforeEach(() => {
+  delete process.env.PUBLIC_BASE_URL;
   channelTarget = null;
   conversationKey = undefined;
   scheduleExpression = "cron(0 9 * * ? *)";
@@ -116,8 +122,7 @@ beforeEach(() => {
   runtime.query = async function (name: string) {
     return name === "getConversationTarget" ? channelTarget : null;
   } as never;
-  // Admitting as "queued" stops before the async worker: the envelope the cron
-  // hands to the coordinator is what these tests assert.
+  // Admitting as "queued" stops before the async worker, leaving the envelope to assert on.
   runtime.mutate = async function (name: string, args: unknown) {
     if (name === "acceptIngress") {
       admitted.push(args as Record<string, unknown>);
@@ -128,17 +133,98 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (originalPublicBaseUrl === undefined) delete process.env.PUBLIC_BASE_URL;
+  else process.env.PUBLIC_BASE_URL = originalPublicBaseUrl;
   resetStorageForTests();
   runtime.query = originalQuery;
   runtime.mutate = originalMutate;
 });
 
 describe("handleScheduledCron", () => {
+  it("checks a project schedule with its overrides before queuing the exact limits", async (): Promise<void> => {
+    const overrides = {
+      model: { modelId: "small" },
+      tools: { activeTools: ["read"] },
+    };
+    const requests = enforcePolicy({
+      allowed: true,
+      matchedRuleIds: ["scheduled"],
+    });
+    try {
+      getStorage().crons.getById = async (): Promise<CronRecord> => ({
+        ...cron(),
+        managedBy: "cli",
+        ...overrides,
+      });
+      await expect(invokeCron()).rejects.toThrow(
+        "Cron conversation is already processing another turn",
+      );
+      expect(requests[0]).toMatchObject({
+        input: {
+          action: "agent.invoke",
+          trigger: "cron",
+          cronName: cron().name,
+          cronManagedBy: "cli",
+          delivery: "direct",
+          override: { ...overrides, hasModel: true, hasTools: true },
+        },
+      });
+      expect(admitted[0]?.configRef).toEqual(overrides);
+    } finally {
+      await stopPolicy();
+    }
+  });
+  it("refuses a scheduled override before admission when no allow rule matches", async (): Promise<void> => {
+    enforcePolicy({ allowed: false, matchedRuleIds: [] });
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      tools: { activeTools: ["read"] },
+      model: { modelId: "small" },
+    });
+    const failures: string[] = [];
+    getStorage().crons.markFailed = async (
+      _accountId: string,
+      _cronId: string,
+      error: string,
+    ): Promise<void> => {
+      failures.push(error);
+    };
+    await expect(invokeCron()).rejects.toThrow("refused by an agent policy");
+    expect(failures).toEqual([
+      "Scheduled invocation was refused by an agent policy",
+    ]);
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    try {
+      const response = await handler({
+        method: "POST",
+        path: "/v1/cron-runs",
+        search: "",
+        query: new URLSearchParams(),
+        headers: { authorization: "Bearer service-secret" },
+        body: JSON.stringify({
+          kind: "cron",
+          accountId: "acct_1",
+          cronId: "cron_1",
+          manual: true,
+        }),
+        clientIp: "",
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        error: { code: "invocation_denied" },
+      });
+    } finally {
+      delete process.env.SERVICE_AUTH_SECRET;
+      await stopPolicy();
+    }
+    expect(admitted).toHaveLength(0);
+  });
+
   it("resumes the channel session named by the cron and replies there", async () => {
     channelTarget = CHANNEL_TARGET;
     conversationKey = "slack:T1:C1";
 
-    expect(invokeCron()).rejects.toThrow(
+    await expect(invokeCron()).rejects.toThrow(
       "Cron conversation is already processing another turn",
     );
     expect(admitted).toHaveLength(1);
@@ -150,7 +236,6 @@ describe("handleScheduledCron", () => {
       channel: "slack",
       source: CHANNEL_TARGET.source,
     });
-    // The envelope carries the rows to rebuild from, never the config itself.
     expect(admitted[0]?.configRef).toEqual({
       channel: { channelName: "slack" },
     });
@@ -160,10 +245,67 @@ describe("handleScheduledCron", () => {
     ]);
   });
 
+  it("answers 400 to an on-demand run whose limits the agent cannot take", async (): Promise<void> => {
+    getStorage().agents.getById = async (): Promise<AgentRecord> => ({
+      ...AGENT,
+      config: {
+        ...AGENT.config,
+        harness: { type: "codex", permissionMode: "allow-all" },
+        sandboxes: ["sandbox_1"],
+      },
+    });
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      tools: { requireHook: ["read"] },
+    });
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    try {
+      const response = await handler({
+        method: "POST",
+        path: "/v1/cron-runs",
+        search: "",
+        query: new URLSearchParams(),
+        headers: { authorization: "Bearer service-secret" },
+        body: JSON.stringify({
+          kind: "cron",
+          accountId: "acct_1",
+          cronId: "cron_1",
+          manual: true,
+        }),
+        clientIp: "",
+      });
+
+      expect(response.status).toBe(400);
+      expect(admitted).toHaveLength(0);
+    } finally {
+      delete process.env.SERVICE_AUTH_SECRET;
+    }
+  });
+
+  it("skips an on-demand dispatch once the job became one-time", async (): Promise<void> => {
+    scheduleExpression = "at(2027-01-01T09:00:00)";
+    await invokeCron({ manual: true });
+    expect(admitted).toHaveLength(0);
+    expect(removed).toHaveLength(0);
+  });
+
+  it("runs a paused timer only on explicit dispatch", async (): Promise<void> => {
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      status: "paused",
+    });
+    await invokeCron();
+    expect(admitted).toHaveLength(0);
+    await expect(invokeCron({ manual: true })).rejects.toThrow(
+      "Cron conversation is already processing another turn",
+    );
+    expect(admitted).toHaveLength(1);
+  });
+
   it("admits a run under the same id its own status URL names", async () => {
     conversationKey = "nightly-maintenance";
 
-    expect(invokeCron()).rejects.toThrow(
+    await expect(invokeCron()).rejects.toThrow(
       "Cron conversation is already processing another turn",
     );
 
@@ -173,17 +315,129 @@ describe("handleScheduledCron", () => {
       statusUrl?: string;
     };
     expect(delivery.kind).toBe("async");
-    // The envelope was once stored under an id minted at admission while its
-    // own statusUrl still named the one built before it, so a client following
-    // that URL resolved nothing.
     expect(candidate?.runId).toMatch(/^run_[0-9a-f]{32}$/);
     expect(delivery.statusUrl).toBe(`/v1/runs/${String(candidate?.runId)}`);
   });
 
+  it("runs an inherited job apart from the chat it copies", async (): Promise<void> => {
+    runtime.query = async function (
+      name: string,
+      args: { conversationKey: string },
+    ) {
+      return name === "getConversationTarget" &&
+        args.conversationKey.endsWith("slack:T1:C1")
+        ? CHANNEL_TARGET
+        : null;
+    } as never;
+    conversationKey = "slack:T1:C1";
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      context: "inherited",
+    });
+
+    for (let run = 0; run < 2; run += 1) {
+      await expect(invokeCron()).rejects.toThrow(
+        "Cron conversation is already processing another turn",
+      );
+    }
+
+    const keys = admitted.map(
+      (candidate): unknown => candidate.conversationKey,
+    );
+    expect(keys[0]).toMatch(/^acct:acct_1:agent:agent_1:api:cron:cron_1-/);
+    expect(new Set(keys).size).toBe(2);
+    expect(admitted[0]?.delivery).toMatchObject({ kind: "async" });
+    expect(JSON.stringify(admitted[0]?.events)).toContain(
+      "copy of conversation slack:T1:C1",
+    );
+  });
+
+  it("copies a channel the agent has only listened to", async (): Promise<void> => {
+    runtime.query = async function (
+      name: string,
+      args: { conversationKey: string },
+    ) {
+      return name === "listConversationEvents"
+        ? {
+            page: args.conversationKey.includes(":api:") ? [] : [{}],
+            isDone: true,
+            continueCursor: null,
+          }
+        : null;
+    } as never;
+    conversationKey = "slack:T1:C1";
+    getStorage().crons.getById = async (): Promise<CronRecord> => ({
+      ...cron(),
+      context: "inherited",
+    });
+
+    await expect(invokeCron()).rejects.toThrow(
+      "Cron conversation is already processing another turn",
+    );
+    expect(admitted[0]?.conversationKey).toMatch(/:api:cron:cron_1-/);
+  });
+
+  it.each([
+    ["the chat does not exist", {}, "Conversation not found: slack:T1:C1"],
+    [
+      "the agent runs on a harness",
+      {
+        harness: {
+          type: "codex" as const,
+          permissionMode: "allow-all" as const,
+        },
+      },
+      "does not work on a harness agent",
+    ],
+  ])(
+    "fails an inherited run when %s",
+    async (_when, config, message): Promise<void> => {
+      conversationKey = "slack:T1:C1";
+      const query = runtime.query.bind(runtime);
+      runtime.query = async function (name: string, args: unknown) {
+        return name === "listConversationEvents"
+          ? { page: [], isDone: true, continueCursor: null }
+          : query(name as never, args as never);
+      } as never;
+      getStorage().agents.getById = async (): Promise<AgentRecord> => ({
+        ...AGENT,
+        config: { ...AGENT.config, ...config },
+      });
+      getStorage().crons.getById = async (): Promise<CronRecord> => ({
+        ...cron(),
+        context: "inherited",
+      });
+
+      process.env.SERVICE_AUTH_SECRET = "service-secret";
+      try {
+        const response = await handler({
+          method: "POST",
+          path: "/v1/cron-runs",
+          search: "",
+          query: new URLSearchParams(),
+          headers: { authorization: "Bearer service-secret" },
+          body: JSON.stringify({
+            kind: "cron",
+            accountId: "acct_1",
+            cronId: "cron_1",
+            manual: true,
+          }),
+          clientIp: "",
+        });
+
+        expect(response.status).toBe(400);
+        expect(await response.text()).toContain(message);
+        expect(admitted).toHaveLength(0);
+      } finally {
+        delete process.env.SERVICE_AUTH_SECRET;
+      }
+    },
+  );
+
   it("keeps a cron with no live session on its own direct conversation", async () => {
     conversationKey = "nightly-maintenance";
 
-    expect(invokeCron()).rejects.toThrow(
+    await expect(invokeCron()).rejects.toThrow(
       "Cron conversation is already processing another turn",
     );
     expect(admitted[0]?.conversationKey).toBe(
@@ -196,14 +450,86 @@ describe("handleScheduledCron", () => {
   it("retires a one-time job whose run could not even start", async () => {
     scheduleExpression = "at(2027-01-01T09:00:00)";
 
-    expect(invokeCron()).rejects.toThrow(
+    await expect(invokeCron()).rejects.toThrow(
       "Cron conversation is already processing another turn",
     );
     expect(removed).toEqual(["cron_1"]);
   });
 
-  it("frames the stored instructions with the schedule that fired", async () => {
+  it("settles an owned run whose worker the full queue refused", async (): Promise<void> => {
+    const { dispatchInProcessWorker, drainInProcessWorkers } =
+      await import("../src/harness/worker-queue.ts");
+    const releases: (() => void)[] = [];
+    for (let index = 0; index < 1008; index += 1) {
+      dispatchInProcessWorker(
+        "busy",
+        (): Promise<void> =>
+          index < 8
+            ? new Promise<void>((resolve): void => {
+                releases.push(resolve);
+              })
+            : Promise.resolve(),
+        fillerLease(index),
+      );
+    }
+    const mutations: [string, Record<string, unknown>][] = [];
+    runtime.mutate = async function (
+      name: string,
+      args: Record<string, unknown>,
+    ) {
+      mutations.push([name, args]);
+      if (name === "acceptIngress") {
+        return { outcome: "owner", ownerGeneration: 1 };
+      }
+
+      return name === "createAsyncAgentResult" ? true : null;
+    } as never;
+    try {
+      await expect(invokeCron()).rejects.toThrow(
+        "In-process worker queue is full",
+      );
+    } finally {
+      for (const release of releases.splice(0)) release();
+      await drainInProcessWorkers();
+    }
+
+    expect(failures).toEqual(["In-process worker queue is full"]);
+    expect(mutations.map(([name]): string => name)).toContain(
+      "updateAsyncAgentResult",
+    );
     expect(
+      mutations.find(([name]): boolean => name === "settleIngress")?.[1],
+    ).toMatchObject({ status: "failed", ownerGeneration: 1 });
+  });
+
+  it("releases an owned conversation when marking the cron run failed also fails", async (): Promise<void> => {
+    getStorage().crons.failRun = async function (): Promise<void> {
+      throw new Error("cron store unavailable");
+    };
+    const mutations: [string, Record<string, unknown>][] = [];
+    runtime.mutate = async function (
+      name: string,
+      args: Record<string, unknown>,
+    ) {
+      mutations.push([name, args]);
+      if (name === "acceptIngress") {
+        return { outcome: "owner", ownerGeneration: 1 };
+      }
+      if (name === "createAsyncAgentResult") {
+        throw new Error("result store unavailable");
+      }
+
+      return null;
+    } as never;
+
+    await expect(invokeCron()).rejects.toThrow("result store unavailable");
+    expect(
+      mutations.find(([name]): boolean => name === "settleIngress")?.[1],
+    ).toMatchObject({ status: "failed", ownerGeneration: 1 });
+  });
+
+  it("frames the stored instructions with the schedule that fired", async () => {
+    await expect(
       invokeCron({ scheduledTime: "2026-08-14T09:00:00Z" }),
     ).rejects.toThrow("Cron conversation is already processing another turn");
 
@@ -268,7 +594,6 @@ describe("background job continuation", () => {
       query: new URLSearchParams(),
       headers: { "x-job-token": "token" },
       body: JSON.stringify({ status: "completed", response: "done" }),
-      cookies: [],
       clientIp: "127.0.0.1",
     });
 
@@ -353,7 +678,6 @@ describe("background job continuation", () => {
           nextPageToken: "page-2",
         },
       }),
-      cookies: [],
       clientIp: "127.0.0.1",
     });
 
@@ -375,7 +699,7 @@ describe("queued envelope without a config ref", () => {
       return null;
     } as never;
 
-    expect(
+    await expect(
       dispatchAppliedIngress(
         {
           accountId: "acct_1",
@@ -413,19 +737,16 @@ describe("queued envelope without a config ref", () => {
 });
 
 describe("settleCronRun", () => {
-  it("retires a one-time job once its run settles", async () => {
+  it("records the outcome of a run that settled", async () => {
     const { settleCronRun } = await import("../src/harness/handler.ts");
     const completeRun = mock(async function (): Promise<void> {});
-    const remove = mock(async function (): Promise<boolean> {
-      return true;
-    });
     setStorageForTests({
-      crons: { completeRun: completeRun, remove: remove },
+      crons: { completeRun: completeRun },
     } as unknown as Storage);
 
     await settleCronRun(
       "acct_1",
-      { cronId: "cron_1", runId: "run_1", oneShot: true },
+      { cronId: "cron_1", runId: "run_1" },
       { status: "completed", response: "done" },
     );
 
@@ -435,53 +756,22 @@ describe("settleCronRun", () => {
       "run_1",
       "done",
     );
-    expect(remove).toHaveBeenCalledWith("acct_1", "cron_1");
   });
 
-  it("retires a one-time job whose run failed, and keeps a recurring one", async () => {
+  it("leaves a paused run open for the turn that answers it", async () => {
     const { settleCronRun } = await import("../src/harness/handler.ts");
     const failRun = mock(async function (): Promise<void> {});
-    const remove = mock(async function (): Promise<boolean> {
-      return true;
-    });
     setStorageForTests({
-      crons: { failRun: failRun, remove: remove },
+      crons: { failRun: failRun },
     } as unknown as Storage);
 
     await settleCronRun(
       "acct_1",
-      { cronId: "cron_1", runId: "run_1", oneShot: true },
-      { status: "failed", error: "model refused" },
-    );
-    await settleCronRun(
-      "acct_1",
-      { cronId: "cron_2", runId: "run_2" },
-      { status: "failed", error: "model refused" },
+      { cronId: "cron_1", runId: "run_1" },
+      { status: "awaiting_approval", approvals: [] },
     );
 
-    expect(failRun).toHaveBeenCalledTimes(2);
-    expect(remove).toHaveBeenCalledTimes(1);
-    expect(remove).toHaveBeenCalledWith("acct_1", "cron_1");
-  });
-
-  it("keeps the run alive when the cleanup delete fails", async () => {
-    const { settleCronRun } = await import("../src/harness/handler.ts");
-    setStorageForTests({
-      crons: {
-        completeRun: async function (): Promise<void> {},
-        remove: async function (): Promise<boolean> {
-          throw new Error("scheduler unreachable");
-        },
-      },
-    } as unknown as Storage);
-
-    expect(
-      await settleCronRun(
-        "acct_1",
-        { cronId: "cron_1", runId: "run_1", oneShot: true },
-        { status: "completed", response: "done" },
-      ),
-    ).toBeUndefined();
+    expect(failRun).not.toHaveBeenCalled();
   });
 });
 
@@ -500,8 +790,49 @@ function cron(): CronRecord {
   };
 }
 
+// Serves one fixed OPA decision under an enforcing policy; returns the inputs OPA saw.
+function enforcePolicy(result: {
+  allowed: boolean;
+  matchedRuleIds: string[];
+}): unknown[] {
+  const requests: unknown[] = [];
+  policyServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: async (request): Promise<Response> => {
+      requests.push(await request.json());
+      return Response.json({ result: result });
+    },
+  });
+  previousOpaUrl = process.env.OPA_BASE_URL;
+  process.env.OPA_BASE_URL = policyServer.url.origin;
+  getStorage().agents.getById = async (): Promise<AgentRecord> => ({
+    ...AGENT,
+    config: { ...AGENT.config, policies: ["policy"] },
+  });
+  getStorage().agentPolicies = {
+    getById: async () => ({
+      accountId: AGENT.accountId,
+      policyId: "policy",
+      name: "policy",
+      document: {
+        version: 1,
+        mode: "enforce",
+        rules: [
+          { id: "scheduled", actions: ["agent.invoke"], effect: "allow" },
+        ],
+      },
+      status: "active",
+      createdAt: AGENT.createdAt,
+      updatedAt: AGENT.updatedAt,
+    }),
+  };
+
+  return requests;
+}
+
 function invokeCron(
-  overrides: { scheduledTime?: string } = {},
+  overrides: { scheduledTime?: string; manual?: boolean } = {},
 ): Promise<Response> {
   return handler({
     kind: "cron",
@@ -509,4 +840,11 @@ function invokeCron(
     cronId: "cron_1",
     ...overrides,
   } as Parameters<typeof handler>[0]);
+}
+
+async function stopPolicy(): Promise<void> {
+  await policyServer?.stop(true);
+  policyServer = undefined;
+  if (previousOpaUrl === undefined) delete process.env.OPA_BASE_URL;
+  else process.env.OPA_BASE_URL = previousOpaUrl;
 }

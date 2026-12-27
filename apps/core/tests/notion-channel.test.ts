@@ -1,5 +1,3 @@
-/** Notion adapter: the verification handshake and event signature, parsing a comment event, and the reply comment. */
-
 import { afterEach, describe, expect, it } from "bun:test";
 import { createHmac } from "node:crypto";
 import type { ChannelRequest } from "../src/shared/channels.ts";
@@ -166,7 +164,7 @@ function delivery(body: string, signature: string): ChannelRequest {
   };
 }
 
-// Answers the Comments API: the comment the event names, and each reply posted.
+// Answers the Comments API: the comment the event names, its page's list, and each reply.
 function mockNotion(
   requested: string[],
   text: string,
@@ -187,6 +185,15 @@ function mockNotion(
         });
 
         return Response.json({ ...comment(text), id: "reply-1" });
+      }
+      // The adapter checks the discussion is on the page before it replies.
+      if (url.includes("/comments?")) {
+        return Response.json({
+          object: "list",
+          results: [comment(text)],
+          has_more: false,
+          next_cursor: null,
+        });
       }
 
       return Response.json(comment(text));

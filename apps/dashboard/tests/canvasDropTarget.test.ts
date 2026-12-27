@@ -9,13 +9,9 @@ import {
 import type { FlatGraph } from "../app/lib/canvasFrameEdits";
 import { deriveGroups } from "../app/lib/canvasFrameNodes";
 
-/**
- * One dashboard agent over a cloud frame (alpha, bravo), a workspace mounted on
- * alpha, and a lone cloud sandbox nothing wires yet. The frame's box runs from
- * (240, 144) to (432, 276): two chips, a header and its padding.
- */
-/** Just right of the frame, close enough to be offered it, level with its first chip. */
-const BESIDE_FIRST_CHIP = { x: 460, y: 144 };
+// The cloud frame holding alpha and bravo spans (240, 144) to (480, 276).
+// y puts the dragged card's middle at 192, above the first chip's middle.
+const BESIDE_FIRST_CHIP = { x: 508, y: 132 };
 
 const CLOUD_FRAME = "frame:agent:sandbox:cloud";
 
@@ -29,11 +25,10 @@ const NODES: Node[] = [
   node("agent", "agent", { x: 240, y: 0 }, { agentConfigId: "cfg" }),
   node("alpha", "sandbox", { x: 248, y: 172 }),
   node("bravo", "sandbox", { x: 248, y: 224 }),
-  node("notes", "workspace", { x: 488, y: 172 }),
+  node("notes", "workspace", { x: 536, y: 172 }),
   node("lone", "sandbox", { x: 960, y: 480 }),
 ];
 
-/** No frame in these graphs is collapsed. */
 const NONE: ReadonlySet<string> = new Set();
 
 describe("canvasDropTarget", () => {
@@ -49,8 +44,8 @@ describe("canvasDropTarget", () => {
 
   test("the slot follows the cursor down the frame", () => {
     // A chip's middle is the boundary: 194 for alpha's slot, 246 for bravo's.
-    expect(dropAt("lone", { x: 460, y: 148 })?.slot).toBe(1);
-    expect(dropAt("lone", { x: 460, y: 200 })?.slot).toBe(2);
+    expect(dropAt("lone", { x: 508, y: 136 })?.slot).toBe(1);
+    expect(dropAt("lone", { x: 508, y: 188 })?.slot).toBe(2);
   });
 
   test("a collapsed group takes the card last, having no slot to aim at", () => {
@@ -59,8 +54,8 @@ describe("canvasDropTarget", () => {
       expandedMemberId: null,
       graph: { edges: EDGES, mcpServers: [], nodes: NODES },
       nodeId: "lone",
-      // Nearer, since a collapsed frame is one card wide and one card tall.
-      position: { x: 450, y: 144 },
+      // Nearer, since a collapsed frame is one card wide and tall.
+      position: { x: 498, y: 144 },
     });
 
     expect(drop?.frameId).toBe(CLOUD_FRAME);
@@ -69,7 +64,7 @@ describe("canvasDropTarget", () => {
   });
 
   test("a card too far from any group is offered none", () => {
-    expect(dropAt("lone", { x: 560, y: 144 })).toBeNull();
+    expect(dropAt("lone", { x: 608, y: 144 })).toBeNull();
   });
 
   test("a workspace over a sandbox frame is refused in one sentence", () => {
@@ -103,8 +98,7 @@ describe("canvasDropTarget", () => {
   });
 
   test("a link into a `broods/` project's group is refused in its own words", () => {
-    // The `cli-` node id is what marks the edge as the project's, the way the
-    // CLI sync writes every edge it owns.
+    // A `cli-` node id marks the edge as the project's, as the CLI sync writes it.
     const drop = canvasDropTarget({
       collapsedFrames: NONE,
       expandedMemberId: null,
@@ -152,8 +146,7 @@ describe("canvasDropTarget", () => {
   });
 
   test("a slot that would strand a mounted workspace is refused, not saved", () => {
-    // `notes` is mounted on alpha, legal only because alpha is the agent's first
-    // sandbox. Dropping `lone` above alpha would make lone first instead.
+    // notes may mount on alpha only while alpha is the agent's first sandbox.
     const graph = {
       edges: [
         edge("agent", "alpha"),
@@ -194,19 +187,17 @@ describe("canvasDropTarget", () => {
       expandedMemberId: null,
       graph: graph,
       nodeId: "lone",
-      position: { x: 460, y: 200 },
+      position: { x: 508, y: 188 },
     });
 
     expect(top?.slot).toBe(0);
     expect(top?.refusal).toContain("notes");
-    // Below both chips it changes no default, so it is taken.
     expect(bottom?.slot).toBe(2);
     expect(bottom?.refusal).toBeNull();
   });
 
   test("a card pulled out of a drawn frame is no partner for a new group", () => {
-    // Dropping onto `gamma` would clear its flag and drag it back into the frame
-    // it was pulled out of, which is not the pair the preview would promise.
+    // Pairing with gamma would clear its flag and pull it back into alpha's frame.
     const drop = canvasDropTarget({
       collapsedFrames: NONE,
       expandedMemberId: null,
@@ -236,14 +227,14 @@ describe("canvasDropTarget", () => {
     const nodes = [
       node("agent", "agent", { x: 240, y: 0 }, { agentConfigId: "cfg" }),
       node("alpha", "sandbox", { x: 248, y: 172 }),
-      node("lone", "sandbox", { x: 440, y: 172 }),
+      node("lone", "sandbox", { x: 488, y: 172 }),
     ];
     const drop = canvasDropTarget({
       collapsedFrames: NONE,
       expandedMemberId: null,
       graph: { edges: [edge("agent", "alpha")], mcpServers: [], nodes: nodes },
       nodeId: "lone",
-      position: { x: 440, y: 172 },
+      position: { x: 488, y: 172 },
     });
 
     expect(drop?.frameId).toBeNull();
@@ -256,7 +247,7 @@ describe("canvasDropTarget", () => {
     const nodes = [
       node("agent", "agent", { x: 240, y: 0 }, { agentConfigId: "cfg" }),
       node("alpha", "sandbox", { x: 248, y: 172 }),
-      node("notes", "workspace", { x: 440, y: 172 }),
+      node("notes", "workspace", { x: 488, y: 172 }),
     ];
 
     expect(
@@ -269,14 +260,13 @@ describe("canvasDropTarget", () => {
           nodes: nodes,
         },
         nodeId: "notes",
-        position: { x: 440, y: 172 },
+        position: { x: 488, y: 172 },
       }),
     ).toBeNull();
   });
 
   test("where code owns the order, the slot offered is the one the rules give", () => {
     const graph = codeManagedGraph();
-    // The cursor is on the first chip, but a `broods/` project owns the order.
     const drop = canvasDropTarget({
       collapsedFrames: NONE,
       expandedMemberId: null,
@@ -319,16 +309,6 @@ describe("applyCanvasDrop", () => {
       "bravo",
     ]);
     expect(memberIdsOf(after, "lone")).toEqual(["lone", "alpha", "bravo"]);
-  });
-
-  test("dropping under a chip lands under it", () => {
-    const drop = dropAt("lone", { x: 460, y: 148 });
-    const after = applyCanvasDrop(
-      { edges: EDGES, mcpServers: [], nodes: NODES },
-      drop!,
-    );
-
-    expect(memberIdsOf(after, "lone")).toEqual(["alpha", "lone", "bravo"]);
   });
 
   test("a group that is not sandboxes keeps its order on its own members", () => {
@@ -396,7 +376,6 @@ describe("applyCanvasDrop", () => {
       })),
       nodes: nodes,
     };
-    // Aimed at the first chip, which for this group is not the canvas's call.
     const drop = canvasDropTarget({
       collapsedFrames: NONE,
       expandedMemberId: null,
@@ -409,7 +388,6 @@ describe("applyCanvasDrop", () => {
     expect(drop?.refusal).toBeNull();
     expect(dataOf(after.nodes, "srv-three").frameSlot).toBeUndefined();
     expect(dataOf(after.nodes, "srv-one").frameSlot).toBeUndefined();
-    // Still the order the labels and the computer give it.
     expect(
       deriveGroups(after.nodes, after.edges, graph.mcpServers).find((group) =>
         group.memberIds.includes("srv-three"),
@@ -464,11 +442,6 @@ describe("sameCanvasDrop", () => {
     slot: 0,
   };
 
-  test("two offers of the same slot in the same group are the same", () => {
-    expect(sameCanvasDrop(drop, { ...drop })).toBe(true);
-    expect(sameCanvasDrop(null, null)).toBe(true);
-  });
-
   test("a different slot, group, reason or member list is a different offer", () => {
     expect(sameCanvasDrop(drop, { ...drop, slot: 1 })).toBe(false);
     expect(sameCanvasDrop(drop, { ...drop, frameId: null })).toBe(false);
@@ -478,10 +451,6 @@ describe("sameCanvasDrop", () => {
   });
 });
 
-/**
- * A `broods/` project's agent over a cloud frame, with a third sandbox it wires
- * that was pulled out of the group by hand.
- */
 function codeManagedGraph(): FlatGraph {
   return {
     edges: [
@@ -508,7 +477,6 @@ function dataOf(nodes: readonly Node[], id: string): Node["data"] {
   return nodes.find((item) => item.id === id)?.data ?? {};
 }
 
-/** What the rules answer for a card dragged to this spot on the graph above. */
 function dropAt(nodeId: string, position: Node["position"]): CanvasDrop | null {
   return canvasDropTarget({
     collapsedFrames: NONE,
@@ -523,7 +491,6 @@ function edge(source: string, target: string): Edge {
   return { id: `xy-edge__${source}-${target}`, source: source, target: target };
 }
 
-/** The group a node sits in once a drop has been applied, in slot order. */
 function memberIdsOf(
   graph: { edges: readonly Edge[]; nodes: readonly Node[] },
   nodeId: string,

@@ -1,38 +1,37 @@
 "use client";
 
+import { prefersReducedMotion } from "@/app/lib/motion";
 import { resampleRows } from "@/app/lib/usageChart";
 import { useEffect, useRef, useState } from "react";
 
 const TWEEN_MS = 600;
 
-/**
- * Eases displayed rows from what is on screen to `target` over one short
- * ease-in-out pass, resampling first when the row count changes. Used by the
- * usage charts and tiles so a range switch or live update morphs instead of
- * jumping. `target` must be memoized; a new identity starts a new pass.
- */
+// `target` must be memoized: a new identity restarts a running pass.
 export function useTween(target: number[][]): number[][] {
   const [shown, setShown] = useState(target);
   const shownRef = useRef(target);
 
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- requestAnimationFrame loop
   useEffect(() => {
+    if (sameRows(shownRef.current, target)) return;
     const from = resampleRows(shownRef.current, target.length);
-    const reduced = window.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
+    const reduced = prefersReducedMotion();
     let start: number | null = null;
     let frame = 0;
     const step = (now: number): void => {
       start ??= now;
       const t = reduced ? 1 : Math.min(1, (now - start) / TWEEN_MS);
       const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
-      const next = target.map((row, i) =>
-        row.map((value, k) => {
-          const a = from[i]?.[k] ?? 0;
+      const next =
+        t < 1
+          ? target.map((row, i) =>
+              row.map((value, k) => {
+                const a = from[i]?.[k] ?? 0;
 
-          return a + (value - a) * e;
-        }),
-      );
+                return a + (value - a) * e;
+              }),
+            )
+          : target;
       shownRef.current = next;
       setShown(next);
       if (t < 1) frame = requestAnimationFrame(step);
@@ -43,4 +42,15 @@ export function useTween(target: number[][]): number[][] {
   }, [target]);
 
   return shown;
+}
+
+function sameRows(a: number[][], b: number[][]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (row, i) =>
+        row.length === b[i].length &&
+        row.every((value, k) => value === b[i][k]),
+    )
+  );
 }

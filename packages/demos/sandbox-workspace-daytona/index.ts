@@ -1,15 +1,14 @@
-/**
- * Example: Daytona sandbox + S3-backed workspace via declarative broods resources.
- */
-
-import { BroodsClient } from "broods";
+import { BroodsClient, signUserToken } from "broods";
 import { api } from "./broods/_generated/api";
 
-const client = new BroodsClient();
+// These agents need a signed user token; your backend signs one per signed-in user.
+const client = new BroodsClient({
+  userToken: () => signUserToken({ userId: "demo-user" }),
+});
 
 for await (const chunk of client.stream(api.agents.sandboxAssistant, {
   input:
-    "Interacte with the sandbox for me, write file, access internet, etc. Play with it.",
+    "Try out the sandbox: write a file, read it back, and fetch a page from the internet.",
 })) {
   switch (chunk.type) {
     case "reasoning-delta":

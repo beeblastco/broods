@@ -15,11 +15,6 @@ type Choice =
   | { kind: "option"; label: string }
   | { kind: "text"; text: string };
 
-/**
- * The open `ask_questions` prompts at the end of a chat turn. One option row
- * per choice, a text field when the question allows it, one Answer button for
- * every question. Submits `answers` keyed by prompt statusId.
- */
 export function QuestionCard({
   prompts,
   onAnswer,
@@ -56,7 +51,7 @@ export function QuestionCard({
   }
 
   return (
-    <div className="rounded-md border border-border bg-background text-xs">
+    <div className="rounded-md border border-border bg-background text-sm">
       {questions.map((question) => {
         const current = choices[question.id];
 
@@ -66,7 +61,7 @@ export function QuestionCard({
             className="border-b border-border/60 px-2.5 py-2 last:border-b-0"
           >
             <p className="mb-1.5 flex items-center gap-2">
-              <span className="rounded-sm border border-border px-1 text-3xs uppercase tracking-wider text-muted-foreground">
+              <span className="rounded-sm border border-border px-1 text-xs text-muted-foreground">
                 {question.header}
               </span>
               <span className="text-foreground">{question.question}</span>
@@ -83,8 +78,8 @@ export function QuestionCard({
                   onClick={() =>
                     choose(question.id, { kind: "option", label: option.label })
                   }
-                  className={`grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-2 rounded-sm px-1.5 py-1 text-left transition-colors hover:bg-accent/40 ${
-                    selected ? "bg-accent/60" : ""
+                  className={`grid w-full cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-2 rounded-sm px-1.5 py-1 text-left transition-colors ${
+                    selected ? "bg-accent/60" : "hover:bg-accent/40"
                   }`}
                 >
                   <span
@@ -111,7 +106,7 @@ export function QuestionCard({
               }
               placeholder="Or type an answer"
               aria-label={`Your answer to: ${question.question}`}
-              className="h-7 text-xs"
+              className="h-7"
             />
           </div>
         );

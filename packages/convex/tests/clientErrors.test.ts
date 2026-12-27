@@ -1,9 +1,4 @@
 /// <reference types="vite/client" />
-/**
- * A caller's own mistake answers 400 or 409 with its reason, wherever the rule
- * that caught it runs: in the HTTP action or inside a mutation behind
- * `ctx.runMutation`. Anything else is a 500 that names no internals.
- */
 
 import { convexTest } from "convex-test";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -29,7 +24,12 @@ test("a malformed hook answers 400", async () => {
   const t = errorTest();
   await seed(t);
 
-  const response = await send(t, "POST", "/v1/hooks", { events: [] });
+  const response = await send(
+    t,
+    "POST",
+    "/v1/hooks?project=demo-app&stage=development",
+    { events: [] },
+  );
 
   expect(response.status).toBe(400);
   expect(await errorOf(response)).toEqual({
@@ -106,7 +106,8 @@ test("an unexpected CLI failure answers a generic 500", async () => {
 
   expect(response.status).toBe(500);
   expect(await errorOf(response)).toEqual({
-    message: "CLI request failed",
+    message:
+      "The server hit an unexpected error. Try again. On a self-hosted server, the Convex logs have the cause.",
     type: "api_error",
     code: "internal_error",
   });
@@ -118,10 +119,6 @@ async function errorOf(response: Response): Promise<ApiErrorBody["error"]> {
   return body.error;
 }
 
-/**
- * One org account with an agent, a `demo-app` project and its Development
- * stage holding one environment variable.
- */
 async function seed(t: T): Promise<{ agentId: Id<"agents"> }> {
   return await t.run(async (ctx) => {
     const now = Date.now();
