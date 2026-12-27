@@ -534,7 +534,9 @@ body {
 
 /* A page is one sheet on that ground; in dark it is one step above black. */
 .dark .page-sheet,
-.dark [data-slot="sidebar"][data-variant="inset"] ~ [data-slot="sidebar-inset"] {
+.dark
+  [data-slot="sidebar"][data-variant="inset"]
+  ~ [data-slot="sidebar-inset"] {
   --background: var(--card);
 }
 
