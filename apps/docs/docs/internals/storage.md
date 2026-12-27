@@ -105,43 +105,56 @@ A folder has an owner when its name is one core still gives: an agent the accoun
 
 Two deletes take the old objects with them, each only those under the namespace it deletes and with keys scoped to it: the end of a partitioned conversation, whose disk would import them again when it reopens, and an account delete, workspaces in the trash included. The old objects go first, in up to three tries, and a disk goes only when none is left. An account delete that fails is repeated. A conversation keeps its disk, and core logs `Channel cleanup released a conversation's sandboxes but kept its disk` with the `namespace`; what those sandboxes had not saved is dropped, as at any end of a conversation. Closing the conversation again finishes it, or an operator does: `aws s3 rm "s3://$BUCKET/<namespace>/" --recursive`, then purge that disk (step 6). If core dies between the two, only the disk is left, without a log line, and a file its import had not copied yet does not open there. Core takes no webhook before the setting is there, so no conversation ends without it.
 
-Nothing else deletes old objects on its own. A workspace purge (`?purge=1`) while `LEGACY_WORKSPACE_BUCKET` is set does not either: it deletes the file server's copy, answers `oldFilesKept: true`, and leaves the `<namespace>/` objects for the operator to delete by hand, as the workspace that `deleteSource` needs is gone. The operator actions in `workspace/legacyImport.ts` are internal functions, on no account route. Run the steps in `packages/convex`, with core's in-cluster address in `CORE` and `SERVICE_AUTH_SECRET` set: on core, past the gateway, that secret acts for any account. `broods workspace` reaches only your own.
+Nothing else deletes old objects on its own. A workspace purge (`?purge=1`) while `LEGACY_WORKSPACE_BUCKET` is set does not either: it deletes the file server's copy, answers `oldFilesKept: true`, and leaves the `<namespace>/` objects for the operator to delete by hand, as the workspace that `deleteSource` needs is gone. The operator actions in `workspace/legacyImport.ts` are internal functions, on no account route. Run the steps in `packages/convex`, with core's in-cluster address in `CORE` and `SERVICE_AUTH_SECRET` set: on core, past the gateway, that secret acts for any account. `broods workspace` reaches only your own. In bash, first define what the steps share:
+
+```bash
+rows() { # rows <table>: every row in <table>.all, one JSON object a line; fails when it did not get them all
+  npx convex data "$1" --limit 8000 --format jsonl < /dev/null > "$1.all" && [ "$(wc -l < "$1.all")" -lt 8000 ] && return
+  echo "$1: not all rows were read, STOP" >&2; return 1
+}
+api() { # api <account> <curl arguments>: a call as that account, its secret not in `ps`
+  curl -sS -H @<(printf 'Authorization: Bearer %s\nX-Account-Id: %s\n' "$SERVICE_AUTH_SECRET" "$1") "${@:2}"
+}
+```
+
+A list below is whole only when it ends with `end of list`. Without that line a call failed: nothing it shows, or does not show, counts. For a table of 8,000 rows or more, raise both numbers in `rows`. The `.all` files hold account data: delete them when you no longer need to go back.
 
 1. Give core and Convex their new settings while the old version still runs, which ignores them: `LEGACY_WORKSPACE_BUCKET` (what `FILESYSTEM_BUCKET_NAME` names, which stays), `AWS_REGION`, `FILE_SYSTEM_URL` and `FILE_SYSTEM_ADMIN_SECRET` on both, `FILE_SYSTEM_TOKEN_SECRET` and `FILE_SYSTEM_MOUNT_ADDRESS` on core. For Convex: `npx convex env set`. For our core: `env` in infra's `kubernetes/charts/releases/core-dev.yaml` (`core.yaml` for prod), secrets in the Secret `core-dev-secrets`; its deploy restarts the old core. The new core does not start without them. Deploy the file server: `docs/file-system-dev.md` in the infra repo for our dev, else `deploy/helm/file-system` in the file system's repo. Build the sandbox images with its `file-system`.
 
-   A workspace over its plan's storage (`storageGb` in `model/planLimits.ts`), or over `WORKSPACE_MAX_BYTES`, imports whole and then refuses every write that grows it. This lists those over `$limit` bytes, private folders counted in, which later count on their own. Raise the plan or tell the owner first:
+   A workspace over its plan's storage (`storageGb` in `model/planLimits.ts`), or over `WORKSPACE_MAX_BYTES` where Convex does not have `BROODS_MANAGED_SERVICE=true`, imports whole and then refuses every write that grows it. This lists those over `$limit` bytes, private folders counted in, which later count on their own. Run it with `limit=0` first: it must name every workspace that has files, or `$BUCKET` or the deployment is the wrong one. Then use the lowest cap, `limit=10000000000` for the free plan or your `WORKSPACE_MAX_BYTES`, and compare each hit with its own account's cap. Raise the plan or tell the owner first:
 
    ```bash
-   aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[].[Size, Key]" --output text |
-     awk -v limit="$limit" '{ split($2, path, "/"); size[path[1]] += $1 }
-       END { for (name in size) if (size[name] > limit) print name, size[name] }' > large
-   npx convex data workspaceConfigs --limit 8000 --format jsonl | jq -r '[.accountId, ._id, .name] | @tsv' |
-     while read -r account workspace name; do
-       hash=$(printf 'filesystem-namespace\0%s' "$account:$workspace" | sha256sum | cut -c1-40)
-       grep "^fs-$hash " large | sed "s|\$| $account $workspace $name|"
-     done
+   aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[].[Size, Key]" --output text > objects &&
+     rows workspaceConfigs && {
+     awk -v limit="${limit:?}" '{ split($2, path, "/"); size[path[1]] += $1 }
+       END { for (name in size) if (size[name] > limit + 0) print name, size[name] }' objects > large
+     jq -r '[.accountId, ._id, .name] | @tsv' workspaceConfigs.all |
+       while read -r account workspace name; do
+         hash=$(printf 'filesystem-namespace\0%s' "$account:$workspace" | sha256sum | cut -c1-40)
+         grep "^fs-$hash " large | sed "s|\$| $account $workspace $name|"
+       done
+     echo "end of list"
+   }
    ```
 
 2. Release every sandbox that mounts the old bucket, through the old core. This ends its background jobs and loses its files outside the workspace. The `worker` sandboxes of [retired `disk` workspaces](#retired-disk-workspaces) are left alone:
 
    ```bash
-   api() { # api <account> <curl arguments>: a call as that account, its secret not in `ps`
-     curl -sS -H @<(printf 'Authorization: Bearer %s\nX-Account-Id: %s\n' "$SERVICE_AUTH_SECRET" "$1") "${@:2}"
-   }
    release() { # release <time> [providers]: what was reserved before that time, then what still is
      before=$1 providers=${2:-daytona lambda sandbox vercel}
      old='select((._creationTime / 1000 | floor | todate) < $before)
        | select(.provider | IN($providers | split(" ")[]))'
-     npx convex data sandboxInstances --limit 8000 --format jsonl |
-       jq -r --arg before "$before" --arg providers "$providers" "$old"'
-         | select(.ephemeral != true and .sandboxConfigId != null)
-         | [.accountId, .sandboxConfigId, .reservationKey] | @tsv' |
+     rows sandboxInstances || return
+     jq -r --arg before "$before" --arg providers "$providers" "$old"'
+       | select(.ephemeral != true and .sandboxConfigId != null)
+       | [.accountId, .sandboxConfigId, .reservationKey] | @tsv' sandboxInstances.all |
        while read -r account sandbox key; do
          api "$account" "$CORE/v1/sandboxes/$sandbox/terminate" --json "{\"reservationKey\": \"$key\"}"
        done
+     rows sandboxReservations || return
      echo; echo "still reserved:"
-     npx convex data sandboxReservations --limit 8000 --format jsonl |
-       jq -c --arg before "$before" --arg providers "$providers" "$old"' | {provider, externalId, reservationKey}'
+     jq -c --arg before "$before" --arg providers "$providers" "$old"' | {provider, externalId, reservationKey}' \
+       sandboxReservations.all && echo "end of list"
    }
    release "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
    ```
@@ -151,24 +164,25 @@ Nothing else deletes old objects on its own. A workspace purge (`?purge=1`) whil
 3. Stop core and wait until its last pod is gone, up to 90 seconds: `helm upgrade core-dev kubernetes/charts/app -n beeblast --skip-schema-validation --reuse-values --set replicaCount=0` for our dev release, `core` for prod. Not `kubectl scale`: a failed deploy goes back to Helm's last release, the old core. Nor push to infra's `main` without `[skip ci]` before step 4 is done, as its deploy starts the old core. Until then, about 10 minutes with CI, no agent, channel message or cron job runs.
 4. Note the time, `stopped=$(date -u +%Y-%m-%dT%H:%M:%SZ); first=${first:-$stopped}`, and publish the images. Point core's values at the new MicroVM image (`MICROVM_IMAGE_IDENTIFIER`, and `MICROVM_IMAGE_VERSION` where pinned, as on prod). Deploy Convex, then core: a merge to `dev`, or "Promote dev to main" for prod, does both and starts one replica.
 5. Release what a last run reserved, through the new core, or its jobs go on writing to the old bucket: `release "$stopped"`. Take new snapshots: older ones have no `file-system`.
-6. Make the disks: `npx convex run workspace/legacyImport:start '{}'`. Run it again with `accountId` and `workspaceId` for each workspace in `failed`; nothing written since is lost. To import a disk from the start, purge it with core stopped and run `start` at once. That throws away everything written to it since the cutover, its checkpoints too:
+6. Make the disks: `npx convex run workspace/legacyImport:start '{}'`. Run it again with `accountId` and `workspaceId` for each workspace in `failed`; nothing written since is lost. It answers for the first 100 workspaces and does the rest behind: step 7 shows those. To import a disk from the start, purge it with core stopped and run `start` at once. That throws away everything written to it since the cutover, its checkpoints too:
 
    ```bash
-   curl -sS -X DELETE -H @<(printf 'Authorization: Bearer %s' "$FILE_SYSTEM_ADMIN_SECRET") "$FILE_SYSTEM_URL/v1/disks/$disk?purge=1"
+   curl -sS -w '%{http_code}\n' -X DELETE -H @<(printf 'Authorization: Bearer %s' "$FILE_SYSTEM_ADMIN_SECRET") \
+     "$FILE_SYSTEM_URL/v1/disks/${disk:?}?purge=1" # it is gone only on a 2xx
    ```
 
-7. Repeat until each `state` is `complete`, or null where nothing was imported, and `waiting` is empty. Only this shows what failed in private folders:
+7. Repeat until each `state` is `complete`, or null where nothing was imported, `waiting` is empty and no line says `FAILED`. `disks` is never empty: where it is, run `start` for that workspace. Only this shows what failed in private folders:
 
    ```bash
-   npx convex data workspaceConfigs --limit 8000 --format jsonl |
-     jq -r 'select(.deletedAt == null and .config.storage.bucket == null) | [.accountId, ._id] | @tsv' |
+   rows workspaceConfigs &&
+     jq -r 'select(.deletedAt == null and .config.storage.bucket == null) | [.accountId, ._id] | @tsv' workspaceConfigs.all |
      while read -r account workspace; do
        npx convex run workspace/legacyImport:status \
-         "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null |
-         jq -c --arg workspace "$workspace" '{workspace: $workspace, waiting, unowned,
+         "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null > status &&
+         jq -ce --arg workspace "$workspace" '{workspace: $workspace, waiting, unowned,
            disks: [.disks[] | {disk, folder, state: .import.state, errors: .import.errors,
-             leftOut: .import.leftOut}]}'
-     done
+             leftOut: .import.leftOut}]}' status || echo "$workspace: FAILED"
+     done && echo "end of list"
    ```
 
    `unowned` folders belong to nobody and stay in the bucket. `errors` names old objects that changed or went away before their copy: such a file cannot be read (EIO) and holds the disk at `copying`. Copy the newer object in as in step 8 or delete the file; one written only in part stays an error. Within about a minute the disk is `complete` and names the object in `leftOut`; step 10 never deletes it. An earlier checkpoint keeps the unreadable file.
@@ -176,25 +190,36 @@ Nothing else deletes old objects on its own. A workspace purge (`?purge=1`) whil
 8. Per workspace, list what was written to the old bucket after core first stopped and is missing. `$disk`, the shared one of step 7, is also the first folder of the old keys:
 
    ```bash
-   aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[?LastModified>='$first'].[Key]" --output text > late
-   grep "^$disk/.*[^/]$" late | cut -d/ -f2- | grep -vxFf <(npx convex run aws/workspaceFiles:list \
-     "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null | jq -r '.[].path')
+   aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[?LastModified>='${first:?}'].[Key]" --output text > late &&
+     npx convex run aws/workspaceFiles:list \
+       "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null > files &&
+     jq -r '.[].path' files > present && {
+     grep "^${disk:?}/.*[^/]$" late | cut -d/ -f2- | grep -vxFf present
+     echo "end of list"
+   }
    ```
 
    Copy these paths in, and what `errors` names. Leave the rest, imported or written since; after going back compare it, as the old version may have changed a file. An own bucket is listed again by itself every 5 minutes.
 
    ```bash
-   aws s3 cp "s3://$BUCKET/$disk/$path" - |
-     api "$account" -T - "$CORE/v1/workspaces/$workspace/file?path=$(jq -rn --arg path "$path" '$path | @uri')"
+   copy_in() { # copy_in <path>: only a whole download is uploaded, and only a 2xx counts
+     size=$(aws s3api head-object --bucket "$BUCKET" --key "${disk:?}/$1" --query ContentLength --output text) &&
+       aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$1" part && [ "$(wc -c < part)" -eq "$size" ] &&
+       api "$account" -T part -w '\n%{http_code}\n' \
+         "$CORE/v1/workspaces/$workspace/file?path=$(jq -rn --arg path "$1" '$path | @uri')" | tee answer |
+       tail -1 | grep -q '^2..$' && echo "copied: $1" || { echo "NOT copied: $1" >&2; cat answer 2> /dev/null; }
+     rm -f part answer
+   }
+   copy_in "$path"
    ```
 
-9. Check the copies: `npx convex run workspace/legacyImport:verify '{"accountId": "…", "workspaceId": "…"}'` only compares. `mismatched` names an old object written again after its copy. Compare the two, and copy the old bucket's in as in step 8 when that is the right one. It stays `mismatched`, so step 10 refuses the workspace. Tell users to reload an open dashboard.
+9. Check the copies: `npx convex run workspace/legacyImport:verify '{"accountId": "…", "workspaceId": "…"}'` only compares. Every disk must say `verified: true`; `[]` means that nothing was imported. `mismatched` names an old object written again after its copy. Compare the two, and copy the old bucket's in as in step 8 when that is the right one. It stays `mismatched`, so step 10 refuses the workspace. Tell users to reload an open dashboard.
 10. Delete old objects only for a workspace whose owner asked: `workspace/legacyImport:deleteSource`, same arguments. It refuses when a disk does not verify. An old object changed or removed since its copy blocks it for good: delete that workspace's old objects by hand.
 11. First deal with the workspaces in the trash, which step 7 leaves out: one brought back later still needs its old objects while its import is unfinished. This lists them:
 
     ```bash
-    npx convex data workspaceConfigs --limit 8000 --format jsonl | jq -c 'select(.deletedAt != null) |
-      {accountId, workspaceId: ._id}'
+    rows workspaceConfigs && jq -c 'select(.deletedAt != null) | {accountId, workspaceId: ._id}' workspaceConfigs.all &&
+      echo "end of list"
     ```
 
     Bring each `$row` back and take it through step 7, purge it, or wait until its 7 days are over:
@@ -204,10 +229,11 @@ Nothing else deletes old objects on its own. A workspace purge (`?purge=1`) whil
     npx convex run workspace/configs:purge "$row"
     ```
 
-    Core does not start without the setting while the bucket holds a `fs-<40 hex>/` folder, also an `unowned` one or a purged workspace's. The first command lists the files still there, also those copied in by hand: deal with each. Once it prints nothing or `None`, the second removes the empty folders. Then unset the setting.
+    Core does not start without the setting while the bucket holds a `fs-<40 hex>/` folder, also an `unowned` one or a purged workspace's. The first command lists the files still there, also those copied in by hand: deal with each. Once it prints only `end of list`, or `None` before it, the second removes the empty folders. Then unset the setting.
 
     ```bash
-    aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[?!ends_with(Key, '/')].[Key]" --output text
+    aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[?!ends_with(Key, '/')].[Key]" --output text &&
+      echo "end of list"
     aws s3 rm "s3://$BUCKET/" --recursive --exclude '*' --include 'fs-*/'
     ```
 
@@ -215,15 +241,15 @@ Nothing else deletes old objects on its own. A workspace purge (`?purge=1`) whil
 
 Going back deletes nothing, but hides files both ways: the old version shows the files as at the cutover, and what it writes stays hidden after the next way forward until step 8. A workspace whose old objects were deleted has none there. An own bucket shows both sides' files once listed again.
 
-1. Copy out what is needed from the new version: `api "$account" "$CORE/v1/workspaces/$workspace/file?path=<path>" > <file>`.
+1. Copy out what is needed from the new version: `api "$account" -f -o <file> "$CORE/v1/workspaces/$workspace/file?path=<path>" && echo saved`. Without `saved` the file is missing or cut short.
 2. Release every sandbox but the `worker` ones, which hold no mount and may hold a retired `disk` workspace's only files: `release "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "cloudflare daytona e2b lambda sandbox vercel"`.
 3. Bring back the workspaces in the trash, as in step 11 above: the old version has no trash and would show them. One whose purge stopped half way is refused, as disks of it are gone. The first command of step 11 now lists only those: finish each purge with the last one.
 4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, all but the upload and preview links, which the old version would answer as downloads. The `.all` files are what the tables held; a dashboard change made in those seconds is lost. The first `rewrite` stops them all, before any change, while a workspace is in the trash:
 
    ```bash
    rewrite() { # rewrite <table> <jq filter>; an empty table is left alone
-     npx convex data "$1" --limit 8000 --format jsonl | grep '^{' > "$1.all" && [ "$(wc -l < "$1.all")" -lt 8000 ] &&
-       jq -cs "map($2)[]" "$1.all" > "$1.jsonl" && npx convex import --table "$1" --replace -y "$1.jsonl"
+     rows "$1" && { [ ! -s "$1.all" ] ||
+       { jq -cs "map($2)[]" "$1.all" > "$1.jsonl" && npx convex import --table "$1" --replace -y "$1.jsonl"; }; }
    }
    rewrite workspaceConfigs 'if .deletedAt then error("in the trash: " + ._id) else del(.forkedFrom, .deletedAt, .trashedDisks) end' && {
      rewrite sandboxReservations 'del(.mountRoot, .mountSub, .unsavedSince)'
@@ -242,7 +268,7 @@ A workspace stored with `storage.provider: "disk"`, from before the file system,
 
 After the deploy, every use of the workspace answers that `"disk"` was removed. Its canvas card says "Storage removed" and the rest of the canvas still saves (an agent that uses it still shows "Healthy", though none of its runs starts), a closed conversation leaves it alone, and the sandbox sweep keeps its sandbox. To copy the files out:
 
-1. List these workspaces: `npx convex run workspace/configs:listStorageRuleViolations '{"paginationOpts": {"numItems": 100, "cursor": null}}'`.
+1. List these workspaces: `npx convex run workspace/configs:listStorageRuleViolations '{"paginationOpts": {"numItems": 100, "cursor": null}}'`. It reads 100 workspaces a call, so an empty `violations` is not the end: go on with its `continueCursor` as `cursor` until `isDone` is true.
 2. Find the sandbox: the `sandboxReservations` row with provider `worker` whose `reservationKey` is the workspace's namespace (`workspaceNamespace(accountId, workspaceId)`), or starts with it for a workspace with private folders. Its `externalId` is the id to call.
 3. Run commands in it through the Worker. Every field is required, and `script` is just-bash, which has no `tar`:
 
