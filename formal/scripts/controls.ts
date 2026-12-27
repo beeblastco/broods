@@ -74,7 +74,12 @@ async function runSuite(
   );
 
   return {
-    failed: Number(/(\d+) fail\b/.exec(output)?.[1] ?? 0),
+    // A failing run can exit before a full pipe takes its summary, so its failed tests count too.
+    failed: Number(
+      /^ *(\d+) fail\b/m.exec(output)?.[1] ??
+        output.match(/^\(fail\)/gm)?.length ??
+        0,
+    ),
     passed: Number(/(\d+) pass\b/.exec(output)?.[1] ?? 0),
     output: output,
   };
