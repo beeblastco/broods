@@ -717,6 +717,28 @@ test("a self-hosted install is told extra usage is off", async () => {
   });
 });
 
+test("an owner listed as unlimited is never charged, and their page shows extra usage off", async () => {
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", `auth_other, ${PAYER}`);
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 600 });
+
+  await sweepAt(t, FEB_10);
+  await sweepAt(t, MAR_2);
+  vi.useFakeTimers({ now: MAR_2 });
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
+
+  expect(await charges(t)).toEqual([]);
+  expect(stripe.created).toEqual([]);
+  expect(await pageAt(t, FEB_20)).toMatchObject({
+    state: "off",
+    charged: false,
+    cents: { egressGb: 0 },
+  });
+});
+
 test("an invoice of another kind changes no charge", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");

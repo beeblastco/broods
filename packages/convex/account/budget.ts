@@ -28,7 +28,7 @@ import {
   type ExtraUsageView,
   extraUsageView,
 } from "../model/extraUsageCharges";
-import { accountOrg, isManagedService } from "../model/planLimits";
+import { accountOrg } from "../model/planLimits";
 import { meterDay, meterMonth } from "../model/pricing";
 import {
   extraUsageChargesFields,
@@ -191,7 +191,6 @@ export const extraUsageForActiveOrg = query({
       args.month !== undefined && /^\d{4}-\d{2}$/.test(args.month)
         ? args.month
         : meterMonth(Date.now()),
-      isManagedService(),
     );
 
     return active.role === "owner"

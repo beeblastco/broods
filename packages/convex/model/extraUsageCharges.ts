@@ -16,7 +16,7 @@ import {
   sumCents,
   unbilledCents,
 } from "./extraUsage";
-import { isManagedService, PLAN_LIMITS, type ResourceCaps } from "./planLimits";
+import { limitsApply, PLAN_LIMITS, type ResourceCaps } from "./planLimits";
 import { meterHours, meterMonth } from "./pricing";
 
 export interface DueCharge {
@@ -57,7 +57,7 @@ export async function dueCharge(
   ownerAuthId: string,
   month: string,
 ): Promise<DueCharge | null> {
-  if (!chargesExtraUsage(month)) return null;
+  if (!limitsApply(ownerAuthId) || !chargesExtraUsage(month)) return null;
   const extra = await monthExtra(ctx, ownerAuthId, month);
 
   return {
@@ -70,8 +70,8 @@ export async function extraUsageView(
   ctx: QueryCtx,
   org: Doc<"orgs"> | null,
   month: string,
-  enforced: boolean,
 ): Promise<ExtraUsageView> {
+  const enforced = limitsApply(org?.ownerAuthId);
   const charged = enforced && chargesExtraUsage(month);
   const extra =
     enforced && org ? await monthExtra(ctx, org.ownerAuthId, month) : null;
@@ -134,7 +134,6 @@ export async function openLastCharges(
   ownerAuthId: string,
   now: number,
 ): Promise<void> {
-  if (!isManagedService()) return;
   const month = meterMonth(now);
   for (const open of [previousMonth(month), month]) {
     const chargeId = await openCharge(

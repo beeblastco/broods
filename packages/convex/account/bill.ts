@@ -72,7 +72,6 @@ export const forStage = internalQuery({
       ctx,
       await accountOrg(ctx, accountId),
       pace.month,
-      budget.enforced,
     );
     const priced = extra.state !== "off" && extra.charged;
 

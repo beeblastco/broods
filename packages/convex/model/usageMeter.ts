@@ -9,7 +9,7 @@ import {
   BUDGET_WARNING_RATIO,
   type BudgetLevel,
   budgetLevel,
-  isManagedService,
+  limitsApply,
   PLAN_LIMITS,
   type Plan,
   type ResourceCaps,
@@ -358,7 +358,7 @@ export async function budgetUsage(
       ? await latestStorageGb(ctx, accountId, month, meter)
       : (meter?.storageGb ?? null),
   );
-  const enforced = limitsApply(org);
+  const enforced = limitsApply(org?.ownerAuthId);
   const caps = PLAN_LIMITS[plan].caps;
   const orgShares = enforced ? capShares(totals, caps) : costShares(usage);
   // An account no org owns is its own pool.
@@ -629,14 +629,6 @@ async function addPoolUsage(
   });
 }
 
-// `BROODS_UNLIMITED_OWNERS` lists owner auth ids, comma separated: our own developers.
-function limitsApply(org: Doc<"orgs"> | null): boolean {
-  if (!isManagedService()) return false;
-  const unlimited = process.env.BROODS_UNLIMITED_OWNERS?.split(",") ?? [];
-
-  return !unlimited.some((owner) => owner.trim() === org?.ownerAuthId);
-}
-
 async function readBudget(
   ctx: QueryCtx,
   accountId: Id<"accounts">,
@@ -653,7 +645,7 @@ async function readBudget(
 
   return {
     status: {
-      enforced: limitsApply(org),
+      enforced: limitsApply(org?.ownerAuthId),
       extraUsage: await extraUsageState(ctx, org),
       plan: plan,
       month: month,
