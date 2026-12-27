@@ -301,6 +301,9 @@ function assembleNestedConfig(
     ...(typeof extra.allowRunOverrides === "boolean"
       ? { allowRunOverrides: extra.allowRunOverrides }
       : {}),
+    ...(typeof extra.dreaming === "boolean"
+      ? { dreaming: extra.dreaming }
+      : {}),
   };
 }
 
@@ -395,6 +398,7 @@ function collectExtraConfig(
     extra.publicAccess = nested.publicAccess;
   if (typeof nested.allowRunOverrides === "boolean")
     extra.allowRunOverrides = nested.allowRunOverrides;
+  if (typeof nested.dreaming === "boolean") extra.dreaming = nested.dreaming;
 
   // Untyped input: Convex checks it against agentExtraConfigColumn when the row is written.
   return extra as StoredExtraConfig;

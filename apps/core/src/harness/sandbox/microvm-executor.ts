@@ -1449,6 +1449,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       res.status === 429 ||
       (retry.warmingStatus && (res.status === 502 || res.status === 503))
     ) {
+      await res.body?.cancel();
+
       return { retry: true, status: res.status };
     }
     const text = await boundedText(res, request.path);

@@ -11,10 +11,12 @@ import type {
   AgentWebhookHookConfig,
   AgentDiscordChannelConfig,
   AgentGitHubChannelConfig,
+  AgentGmailChannelConfig,
   AgentGoogleChatChannelConfig,
   AgentInstagramChannelConfig,
   AgentLinearChannelConfig,
   AgentMessengerChannelConfig,
+  AgentNotionChannelConfig,
   AgentPancakeChannelConfig,
   AgentSlackChannelConfig,
   AgentTeamsChannelConfig,
@@ -46,8 +48,10 @@ import type { ChannelReplyIn } from "../../../apps/core/src/shared/domain/channe
 
 export type { TelegramSource } from "../../../apps/core/src/shared/telegram-channel.ts";
 export type { GoogleChatSource } from "../../../apps/core/src/shared/gchat-channel.ts";
+export type { GmailSource } from "../../../apps/core/src/shared/gmail-channel.ts";
 export type { GitHubSource } from "../../../apps/core/src/shared/github-channel.ts";
 export type { LinearSource } from "../../../apps/core/src/shared/linear-channel.ts";
+export type { NotionSource } from "../../../apps/core/src/shared/notion-channel.ts";
 export type { SlackSource } from "../../../apps/core/src/shared/slack-channel.ts";
 export type { DiscordSource } from "../../../apps/core/src/shared/discord-channel.ts";
 export type { PancakeSource } from "../../../apps/core/src/shared/pancake-channel.ts";
@@ -76,10 +80,12 @@ export type {
   AgentWebhookHookConfig,
   AgentDiscordChannelConfig,
   AgentGitHubChannelConfig,
+  AgentGmailChannelConfig,
   AgentGoogleChatChannelConfig,
   AgentInstagramChannelConfig,
   AgentLinearChannelConfig,
   AgentMessengerChannelConfig,
+  AgentNotionChannelConfig,
   AgentPancakeChannelConfig,
   AgentSlackChannelConfig,
   AgentTeamsChannelConfig,

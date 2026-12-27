@@ -72,6 +72,33 @@ describe("harness shell process", () => {
     expect(sandbox.killed).toBe(false);
   });
 
+  // skip: core launches commands with setsid, which macOS does not have
+  test.skipIf(!Bun.which("setsid"))(
+    "sends a kill again after one that failed",
+    async () => {
+      let refuseNext = false;
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async (command) => {
+            if (refuseNext) {
+              refuseNext = false;
+              throw new Error("connection reset");
+            }
+
+            return bash.exec(command);
+          },
+        },
+        command: "exec sleep 60",
+        workingDirectory: "/",
+      });
+
+      refuseNext = true;
+      await expect(process.kill()).rejects.toThrow("connection reset");
+      await process.kill();
+      expect(await process.wait()).toEqual({ exitCode: 143 });
+    },
+  );
+
   test("waits for a slow kill past the output cap and throws the output error", async () => {
     const sandbox = slowKillSandbox(
       new Uint8Array(HARNESS_OUTPUT_MAX_BYTES + 1).fill(120),
@@ -399,6 +426,41 @@ describe("harness shell process", () => {
       "Sandbox sent only a part of a command's output",
     );
   });
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid")).each([
+    {
+      name: "its size cannot be read",
+      break: "wc() { return 1; }",
+      spoil: (stdout: string): string => stdout,
+      // The shell stopped there, so the state is all it printed.
+      message: /^running\n$/,
+    },
+    {
+      name: "the line of its size is missing",
+      break: "",
+      spoil: (stdout: string): string => stdout.replace(/\n\d+\n/, "\n"),
+      message: "Sandbox sent only a part of a command's output",
+    },
+  ])(
+    "never takes stderr for stdout of a running command when $name",
+    async (row) => {
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (script) {
+            if (!isHarnessLook(script)) return bash.exec(script);
+            const result = await bash.exec(`${row.break}\n${script}`);
+
+            return { ...result, stdout: row.spoil(result.stdout) };
+          },
+        },
+        command: "echo out; echo wrong >&2; sleep 5",
+        workingDirectory: "/",
+      });
+
+      await expect(process.collect()).rejects.toThrow(row.message);
+    },
+  );
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid"))(

@@ -49,7 +49,7 @@
   },
   "Gateway": {
     "apps/edge/src/routes.ts": {
-      "ROUTERS": "956ee52d7abe78d6",
+      "ROUTERS": "5117aad0d1139a16",
       "resolveRouter": "3ee948aef0561a03"
     },
     "apps/core/src/shared/paths.ts": {
@@ -132,7 +132,7 @@
       "upsertDeclaredCron": "ae51ab6623c98f3a"
     },
     "packages/convex/model/agentSync.ts": {
-      "deleteAgentRow": "cb6d1eb5bcb814e8"
+      "deleteAgentRow": "fbde64a4d0436930"
     }
   },
   "SyncEnv": {

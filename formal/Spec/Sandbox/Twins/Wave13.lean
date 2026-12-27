@@ -516,6 +516,7 @@ private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs :
   | .ok response =>
     let status := intOf (field (field response "$response") "status")
     if status == 429 || (warming && (status == 502 || status == 503)) then
+      let _ ← effect "res.body?.cancel"
       return .retry (toJson status)
     let text ← effect "boundedText" [response, toJson path]
     if status < 200 || status > 299 then

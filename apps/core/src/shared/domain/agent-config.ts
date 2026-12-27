@@ -3,6 +3,7 @@ import type { GoogleChatAdapterBaseConfig } from "@chat-adapter/gchat";
 import type { GitHubAdapterConfig } from "@chat-adapter/github";
 import type { InstagramAdapterConfig } from "@chat-adapter/instagram";
 import type { LinearAdapterAPIKeyConfig } from "@chat-adapter/linear";
+import type { NotionAdapterConfig } from "@chat-adapter/notion";
 import type { MessengerAdapterConfig } from "@chat-adapter/messenger";
 import type { SlackAdapterConfig } from "@chat-adapter/slack";
 import type { TeamsAdapterConfig } from "@chat-adapter/teams";
@@ -82,6 +83,8 @@ export interface AgentConfig {
   /** Opens the runtime-key path; account keys, cron and channel webhooks never need it. */
   publicAccess?: boolean;
   allowRunOverrides?: boolean;
+  /** Learns from its chats every night: core rewrites its memory (`harness/dream.ts`). */
+  dreaming?: boolean;
   runTools?: RunOverrides["tools"];
   [key: string]: unknown;
 }
@@ -287,7 +290,9 @@ export interface AgentChannelsConfig {
   telegram?: AgentTelegramChannelConfig;
   gchat?: AgentGoogleChatChannelConfig;
   github?: AgentGitHubChannelConfig;
+  gmail?: AgentGmailChannelConfig;
   linear?: AgentLinearChannelConfig;
+  notion?: AgentNotionChannelConfig;
   slack?: AgentSlackChannelConfig;
   discord?: AgentDiscordChannelConfig;
   pancake?: AgentPancakeChannelConfig;
@@ -341,6 +346,17 @@ type ChannelCredentialDrift = AssertAllExact<
     Exactly<LinearAdapterAPIKeyConfig["apiUrl"], string | undefined>,
     Exactly<LinearAdapterAPIKeyConfig["userName"], string | undefined>,
     Exactly<LinearAdapterAPIKeyConfig["webhookSecret"], string | undefined>,
+    Exactly<NotionAdapterConfig["keywords"], string[] | undefined>,
+    Exactly<
+      NotionAdapterConfig["mentionMode"],
+      AgentNotionChannelConfig["mentionMode"]
+    >,
+    Exactly<
+      SerializedCredential<NotionAdapterConfig["token"]>,
+      string | undefined
+    >,
+    Exactly<NotionAdapterConfig["userName"], string | undefined>,
+    Exactly<NotionAdapterConfig["verificationToken"], string | undefined>,
     Exactly<SlackAdapterConfig["apiUrl"], string | undefined>,
     Exactly<SlackAdapterConfig["signingSecret"], string | undefined>,
     Exactly<DiscordAdapterConfig["apiUrl"], string | undefined>,
@@ -454,6 +470,24 @@ export interface AgentLinearChannelConfig {
   [key: string]: unknown;
 }
 
+// `verificationToken` signs every event; Notion sends it once, in the subscription handshake.
+export interface AgentNotionChannelConfig {
+  allowedChannelIds?: string[];
+  allowedUserIds?: string[];
+  id?: string;
+  /** Words that address the agent when `mentionMode` is `keyword`. */
+  keywords?: string[];
+  /** `mention` (default) answers `@userName`, `all-comments` every comment. */
+  mentionMode?: "mention" | "all-comments" | "keyword";
+  token?: string;
+  /** Plain-text name comments address, e.g. `@acme-agent`. Defaults to `notion-bot`. */
+  userName?: string;
+  verificationToken?: string;
+  trace?: "enabled" | "disabled";
+  partition?: ChannelPartition;
+  [key: string]: unknown;
+}
+
 export interface AgentSlackChannelConfig {
   id?: string;
   apiUrl?: string;
@@ -544,6 +578,31 @@ export interface AgentGoogleChatChannelConfig {
   googleChatProjectNumber?: string;
   workspaceAddOnServiceAccountEmail?: string;
   userName?: string;
+  trace?: "enabled" | "disabled";
+  partition?: ChannelPartition;
+  [key: string]: unknown;
+}
+
+// One mailbox, read through a Gmail watch whose Pub/Sub push subscription posts to the webhook.
+// `allowedUserIds` lists sender addresses; replies are drafts unless `autoSend` is true.
+export interface AgentGmailChannelConfig {
+  allowedChannelIds?: string[];
+  allowedUserIds?: string[];
+  id?: string;
+  /** Push subscription token audience. Defaults to the webhook URL, as Pub/Sub does. */
+  audience?: string;
+  autoSend?: boolean;
+  clientId?: string;
+  clientSecret?: string;
+  /** The address the refresh token was granted for. */
+  mailbox?: string;
+  refreshToken?: string;
+  /** The push subscription's service account, which signs every delivery. */
+  serviceAccountEmail?: string;
+  /** `projects/{project}/subscriptions/{name}`. */
+  subscription?: string;
+  /** `projects/{project}/topics/{name}`, where the Gmail watch publishes. */
+  topicName?: string;
   trace?: "enabled" | "disabled";
   partition?: ChannelPartition;
   [key: string]: unknown;

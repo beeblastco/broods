@@ -242,7 +242,11 @@ export class HarnessShellProcess {
   }
 
   kill(): Promise<void> {
-    this.#killPromise ??= this.#kill();
+    this.#killPromise ??= this.#kill().catch((error: unknown): never => {
+      // So a later kill is sent again.
+      this.#killPromise = undefined;
+      throw error;
+    });
 
     return this.#killPromise;
   }
@@ -310,11 +314,12 @@ export class HarnessShellProcess {
         // The state comes before the bytes, so those of an ended command are complete. The exit
         // code lands before `.running` goes, so it is read last and never while empty.
         `if [ ! -s ${q(`${root}.exit`)} ] && [ -f ${q(`${root}.running`)} ] && { [ ! -f ${q(`${root}.pid`)} ] || kill -0 "$(cat ${q(`${root}.pid`)})" 2>/dev/null; }; then echo running; elif [ -s ${q(`${root}.exit`)} ]; then echo "done $(cat ${q(`${root}.exit`)})"; else echo unknown; fi`,
-        // The sizes come before the bytes, so a reply that lost some of them shows it.
+        // The sizes come before the bytes, so a reply that lost some of them shows it. A size that
+        // fails ends the look: one line less, and one stream would pass for the other.
         ...spools.map((spool) =>
           spool.cancelled
             ? "echo 0"
-            : `if [ -f ${q(spool.path)} ]; then wc -c < ${q(spool.path)}; else echo 0; fi`,
+            : `if [ -f ${q(spool.path)} ]; then wc -c < ${q(spool.path)} || exit 1; else echo 0; fi`,
         ),
         ...spools.map((spool) =>
           spool.cancelled
@@ -333,8 +338,8 @@ export class HarnessShellProcess {
       const bytes = new Uint8Array(
         Buffer.from(lines[index + from.length] ?? "", "base64"),
       );
-      const size = Number.parseInt(lines[index] ?? "", 10);
-      if (state !== "running")
+      const size = Number(lines[index] || "none");
+      if (state !== "running" || Number.isNaN(size))
         assertWhole(bytes, Math.min(size - offset, LOOK_STREAM_BYTES));
 
       return { bytes: bytes, from: offset };
