@@ -513,7 +513,8 @@ private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs :
   | .pending => unsupported "fetch never settled"
   | .ok response =>
     let status := intOf (field (field response "$response") "status")
-    if warming && (status == 502 || status == 503) then return .retry (toJson status)
+    if status == 429 || (warming && (status == 502 || status == 503)) then
+      return .retry (toJson status)
     let text ← effect "boundedText" [response, toJson path]
     if status < 200 || status > 299 then
       if str text == "" then return ← unsupported "an error answer with an empty body"

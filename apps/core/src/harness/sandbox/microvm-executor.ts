@@ -1426,7 +1426,11 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         status: err instanceof Error ? err.message : "fetch error",
       };
     }
-    if (retry.warmingStatus && (res.status === 502 || res.status === 503)) {
+    // The endpoint itself answers 429, so the guest never got the call.
+    if (
+      res.status === 429 ||
+      (retry.warmingStatus && (res.status === 502 || res.status === 503))
+    ) {
       return { retry: true, status: res.status };
     }
     const text = await boundedText(res, request.path);

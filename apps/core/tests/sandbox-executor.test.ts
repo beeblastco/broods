@@ -2085,6 +2085,33 @@ describe("createSandboxExecutor", () => {
     },
   );
 
+  it("sends a command again when the endpoint refused it with 429", async () => {
+    storedSandboxExternalId = "microvm-1";
+    let commands = 0;
+    globalThis.fetch = guestFetch(async () => {
+      commands += 1;
+
+      return commands === 1
+        ? new Response("Rate limit exceeded", { status: 429 })
+        : Response.json(microvmExecPayload);
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    const result = await new MicrovmSandboxExecutor({
+      provider: "lambda",
+    }).runHarnessCommand({
+      microvmId: "microvm-1",
+      endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+      reservationKey: microvmNamespace(),
+      code: "echo hi",
+    });
+
+    expect(result.stdout).toBe("shell ok\n");
+    expect(commands).toBe(2);
+  });
+
   it.each([502, 503])(
     "never resends an MCP call the proxy answered with %i once the VM was ready",
     async (status) => {

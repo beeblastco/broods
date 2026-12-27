@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
   readHarnessStream,
 } from "../src/harness/sandbox/harness-shell-process.ts";
 import { SandboxOutputTooLargeError } from "../src/shared/errors.ts";
+import { harnessLookOutput, isHarnessLook } from "./helpers/harness-look.ts";
 
 const CHUNK_BYTES = 180 * 1024;
 const SLOW_KILL_MS = 1000;
@@ -320,6 +321,75 @@ describe("harness shell process", () => {
     },
   );
 
+  test("looks at a quiet command with one request, less and less often", async () => {
+    jest.useFakeTimers();
+    try {
+      const looks: number[] = [];
+      const silent = new Uint8Array();
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            if (command.includes("setsid")) {
+              return { exitCode: 0, stdout: "", stderr: "" };
+            }
+            looks.push(Date.now());
+
+            return {
+              exitCode: 0,
+              stdout: harnessLookOutput(command, {
+                stdout: silent,
+                stderr: silent,
+                exitCode: 0,
+                running: looks.at(-1)! - looks[0]! < 10_000,
+              }),
+              stderr: "",
+            };
+          },
+        },
+        command: "sleep 10",
+        workingDirectory: "/",
+      });
+      const ended = process.wait();
+      for (let ms = 0; ms < 10_500; ms += 5) {
+        jest.advanceTimersByTime(5);
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+      }
+
+      expect(await ended).toEqual({ exitCode: 0 });
+      const between = (from: number, to: number): number =>
+        looks.filter((at) => at - looks[0]! >= from && at - looks[0]! < to)
+          .length;
+      expect(between(0, 250)).toBe(10);
+      expect(between(9_000, 10_000)).toBe(4);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "hands on every byte once when a look began before the bytes a chunk read brought",
+    async () => {
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            const result = await bash.exec(command);
+            // So the stderr reader's look starts during the chunk read, and stdout joins it after.
+            await Bun.sleep(isHarnessLook(command) ? 200 : 60);
+
+            return result;
+          },
+        },
+        command: "seq 1 60000; sleep 0.5; echo end",
+        workingDirectory: "/",
+      });
+      const lines = Array.from({ length: 60_000 }, (_, index) => index + 1);
+      const { stdout } = await process.collect();
+
+      expect(stdout === `${lines.join("\n")}\nend\n`).toBe(true);
+    },
+  );
+
   test("stamps a symlinked file with the size of the file it points to", async () => {
     const dir = await mkdtemp(join(tmpdir(), "harness-shell-"));
     try {
@@ -348,10 +418,17 @@ function slowKillSandbox(stdout: Uint8Array): {
 
         return { exitCode: 0, stdout: "", stderr: "" };
       }
-      if (command.includes("echo running")) {
+      if (isHarnessLook(command)) {
+        const process = {
+          stdout: stdout,
+          stderr: new Uint8Array(),
+          exitCode: 143,
+          running: !killed,
+        };
+
         return {
           exitCode: 0,
-          stdout: killed ? "done 143" : "running",
+          stdout: harnessLookOutput(command, process),
           stderr: "",
         };
       }
