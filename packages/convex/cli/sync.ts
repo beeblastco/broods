@@ -1,4 +1,5 @@
 import { type Infer, v } from "convex/values";
+import { heldMcpBundle } from "../model/bundles";
 import { getStageForWrite } from "../model/ownership/stage";
 import type { GeneratedIds } from "./types";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -6,6 +7,7 @@ import {
   internalMutation,
   internalQuery,
   type MutationCtx,
+  type QueryCtx,
 } from "../_generated/server";
 import {
   ensureStageDeployment,
@@ -534,7 +536,12 @@ export const getManifestBySecretHash = internalQuery({
   },
   returns: v.union(
     v.null(),
-    v.object({ manifest: v.any(), ids: idsValidator, revision: v.number() }),
+    v.object({
+      manifest: v.any(),
+      ids: idsValidator,
+      revision: v.number(),
+      heldMcpBundles: v.record(v.string(), v.string()),
+    }),
   ),
   handler: async (ctx, args) => {
     const { secretHash, project, stage } = args;
@@ -565,6 +572,7 @@ export const getManifestBySecretHash = internalQuery({
       },
       ids: ids,
       revision: await manifestRevision(ctx, stageDoc._id),
+      heldMcpBundles: await heldMcpHashes(ctx, stageDoc._id),
     };
   },
 });
@@ -619,8 +627,20 @@ export const handChangesBySecretHash = internalQuery({
     project: v.string(),
     stage: v.string(),
   },
-  returns: v.union(v.null(), handChangesValidator),
-  handler: async (ctx, args): Promise<HandChanges | null> => {
+  returns: v.union(
+    v.null(),
+    v.object({
+      handChanges: v.union(v.null(), handChangesValidator),
+      heldMcpBundles: v.record(v.string(), v.string()),
+    }),
+  ),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    handChanges: HandChanges | null;
+    heldMcpBundles: Record<string, string>;
+  } | null> => {
     const account = await accountFromSecretHash(ctx, args.secretHash);
     if (!account) return null;
     const resolved = await resolveProjectStage(
@@ -632,11 +652,14 @@ export const handChangesBySecretHash = internalQuery({
     if (!resolved) return null;
     const { projectDoc, stageDoc } = resolved;
 
-    return await handChangesForStage(ctx, {
-      accountId: account._id,
-      projectId: projectDoc._id,
-      stageId: stageDoc._id,
-    });
+    return {
+      handChanges: await handChangesForStage(ctx, {
+        accountId: account._id,
+        projectId: projectDoc._id,
+        stageId: stageDoc._id,
+      }),
+      heldMcpBundles: await heldMcpHashes(ctx, stageDoc._id),
+    };
   },
 });
 
@@ -1370,6 +1393,27 @@ export const syncManifestBySecretHash = internalMutation({
     };
   },
 });
+
+// Server name to the sha256 of the bundle its row holds: what a sync may name instead of sending.
+async function heldMcpHashes(
+  ctx: QueryCtx,
+  stageId: Id<"stages">,
+): Promise<Record<string, string>> {
+  const rows = await ctx.db
+    .query("mcp")
+    .withIndex("by_stageId_and_status_and_name", (q) =>
+      q.eq("stageId", stageId).eq("status", "active"),
+    )
+    .collect();
+
+  return Object.fromEntries(
+    rows.flatMap((row) => {
+      const held = heldMcpBundle(row);
+
+      return held ? [[row.name, held.sha256]] : [];
+    }),
+  );
+}
 
 // Throttled: nearly every dashboard subscription reads the project doc, and `broods dev`
 // syncs on every save.
