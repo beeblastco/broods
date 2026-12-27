@@ -200,6 +200,8 @@ export interface FileSystemImportSkips {
 
 export interface FileSystemDiskListing {
   disks: string[];
+  /** The file server's own time (Unix ms) just before it listed; unset by one that is too old. */
+  now?: number;
   /** Disk id to the folder an isolated disk holds. */
   labels: Record<string, string>;
   /**
@@ -236,7 +238,7 @@ export interface FileSystemDestroyOptions {
   fence?: number;
   /** Ends the disk's tokens issued before this (Unix ms) first, so a mount frees it. */
   before?: number;
-  /** Only a disk made before this (Unix ms), not one that took its id since. */
+  /** Only a disk made before this, by the file server's clock: not one that took its id since. */
   madeBefore?: number;
   /** With `purge`: only while the disk is as it was at this `mark`, so nothing newer is lost. */
   since?: FileSystemDiskMark;
@@ -1450,9 +1452,9 @@ export function fileSystemServer(): FileSystemServer {
 
 /**
  * Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash.
- * `purge` deletes them now, those already in the trash too, and throws when one refuses, as nothing
- * comes after a purge. `onlyIf` is asked once they are listed.
- * Answers how many are deleted now: without `purge`, those that a restore can bring back.
+ * `purge` deletes them now, those already in the trash too. `onlyIf` is asked once they are listed.
+ * Answers how many are deleted now: without `purge`, those that a restore can bring back. Throws
+ * when a disk is left, unless `fence` is of a delete that a restore may overtake.
  */
 export async function destroyFileSystemWorkspace(
   baseNamespace: string,
@@ -1461,13 +1463,20 @@ export async function destroyFileSystemWorkspace(
   } = {},
 ): Promise<number> {
   const server = fileSystemServer();
-  // Of before `onlyIf`, so it ends no token of a workspace that is restored after that, and of
-  // before the list, so a folder that is purged and made again since stays.
+  // Of before `onlyIf`, so it ends no token of a workspace that is restored after that.
   const before = Date.now() + 1;
-  const { disks, trash } = await listFileSystemDisks(server, baseNamespace);
+  const { disks, now, trash } = await listFileSystemDisks(
+    server,
+    baseNamespace,
+  );
+  if (now === undefined)
+    throw new Error(
+      "The file server does not tell its time, without which a delete could take a newer disk: update it",
+    );
   const live = workspaceDiskIds(baseNamespace, disks);
   const trashed = workspaceDiskIds(baseNamespace, Object.keys(trash));
   if (options.onlyIf && !(await options.onlyIf())) return 0;
+  const left: string[] = [];
   let deleted = options.purge
     ? 0
     : trashed.filter((id): boolean => !trash[id]?.purging).length;
@@ -1476,11 +1485,16 @@ export async function destroyFileSystemWorkspace(
       purge: options.purge,
       fence: options.fence,
       before: before,
-      madeBefore: before,
+      // So a folder that is purged and made again since the list stays.
+      madeBefore: now + 1,
     });
-    if (options.purge && destroyed === "overtaken")
-      throw new Error(`disk ${id} is newer than this purge`);
+    if (destroyed === "overtaken") left.push(id);
     if (destroyed === "deleted") deleted++;
+  }
+  if (left.length > 0) {
+    const message = `disk ${left.join(", ")} is still there: it is newer than this delete, or a later one came first`;
+    if (options.purge || options.fence === undefined) throw new Error(message);
+    console.warn(message);
   }
 
   return deleted;
@@ -1570,6 +1584,7 @@ export async function listFileSystemDisks(
 
   return {
     disks: listing.disks ?? [],
+    now: listing.now,
     labels: listing.labels ?? {},
     trash: listing.trash ?? {},
     usage: listing.usage ?? {},

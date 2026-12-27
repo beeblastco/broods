@@ -126,9 +126,25 @@ test("a purge that a disk refuses fails and leaves the disk", async () => {
 
   await expect(
     destroyFileSystemWorkspace(BASE, { fence: 4, purge: true }),
-  ).rejects.toThrow("is newer than this purge");
+  ).rejects.toThrow("is still there");
   expect(fileSystem.trash.size).toBe(2);
   expect(
     await destroyFileSystemWorkspace(BASE, { fence: 5, purge: true }),
   ).toBe(2);
+});
+
+test("a delete that a restore overtook leaves the disks and does not fail", async () => {
+  await destroyFileSystemWorkspace(BASE, { fence: 5 });
+  await undeleteFileSystemWorkspace(BASE, { fence: 6, before: 1_000 });
+
+  expect(await destroyFileSystemWorkspace(BASE, { fence: 5 })).toBe(0);
+  expect(fileSystem.disks.size).toBe(2);
+});
+
+test("nothing is deleted on a file server that does not tell its time", async () => {
+  fileSystem.before = (method): Response | undefined =>
+    method === "GET" ? Response.json({ disks: ids }) : undefined;
+
+  await expect(destroyFileSystemWorkspace(BASE)).rejects.toThrow("update it");
+  expect(fileSystem.disks.size).toBe(2);
 });

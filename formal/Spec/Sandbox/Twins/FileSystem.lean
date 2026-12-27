@@ -780,7 +780,9 @@ def listFileSystemDisks (call : Json) : Prog Json := do
   let labels := field listing "labels"
   let trash := field listing "trash"
   let usage := field listing "usage"
-  return Json.mkObj [("disks", if isUndef disks || disks == .null then Json.arr #[] else disks),
+  let now := field listing "now"
+  return Json.mkObj <| (if isUndef now then [] else [("now", now)]) ++
+   [("disks", if isUndef disks || disks == .null then Json.arr #[] else disks),
     ("labels", if isUndef labels || labels == .null then Json.mkObj [] else labels),
     ("trash", if isUndef trash || trash == .null then Json.mkObj [] else trash),
     ("usage", if isUndef usage || usage == .null then Json.mkObj [] else usage)]
@@ -815,15 +817,19 @@ def isolatedFolders (call : Json) : Prog Json := do
 private def comesBack (trash id : Json) : Bool := !truthy (field (field trash (str id)) "purging")
 
 /-- `destroyFileSystemWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
-`purge` those already in the trash too, unless `onlyIf` says no. The time up to which tokens end, and before
-which a disk must have been made, is of before the list. Answers how many are deleted now: without `purge` those in the trash before count, but
-not one whose purge began, nor one that was gone or overtaken when its delete came. A purge that a disk
-refuses as overtaken fails. -/
+`purge` those already in the trash too, unless `onlyIf` says no. The time up to which tokens end is of before
+the list by this side's clock; the one before which a disk must have been made comes with the list. Answers how
+many are deleted now: without `purge` those in the trash before count, but not one whose purge began, nor one
+that was gone or overtaken when its delete came. Where a disk was overtaken it fails at its end, unless it has the
+fence of a delete that is no purge. -/
 def destroyFileSystemWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "fileSystemServer"
   let some now := (← Prog.effect "Date.now").getInt?.toOption
     | Prog.unsupported "a clock that is not an integer"
   let ids ← Prog.effect "listFileSystemDisks" [server, Twin.callArg call 0]
+  let some listedAt := (field ids "now").getInt?.toOption
+    | Prog.throwError "Error"
+        "The file server does not tell its time, without which a delete could take a newer disk: update it"
   let options := if isUndef (Twin.callArg call 1) then Json.mkObj [] else Twin.callArg call 1
   let live ← Prog.effect "workspaceDiskIds" [Twin.callArg call 0, field ids "disks"]
   let trashed ← Prog.effect "workspaceDiskIds"
@@ -832,14 +838,17 @@ def destroyFileSystemWorkspace (call : Json) : Prog Json := do
     if !truthy (← Prog.effect "options.onlyIf") then return toJson (0 : Nat)
   let isPurge := truthy (field options "purge")
   let mut deleted := if isPurge then 0 else ((items trashed).filter (comesBack (field ids "trash"))).length
+  let mut left : List String := []
   for id in items live ++ (if isPurge then items trashed else []) do
     let _ ← Prog.effect "new FileSystemDisk" [server, id]
     let destroyed ← Prog.effect "new FileSystemDisk(server, id).destroy"
       [Json.mkObj (((["purge", "fence"].map fun name => (name, field options name)).filter
-        fun (_, value) => !isUndef value) ++ [("before", toJson (now + 1)), ("madeBefore", toJson (now + 1))])]
-    if isPurge && destroyed == .str "overtaken" then
-      return ← Prog.throwError "Error" s!"disk {str id} is newer than this purge"
+        fun (_, value) => !isUndef value) ++ [("before", toJson (now + 1)), ("madeBefore", toJson (listedAt + 1))])]
+    if destroyed == .str "overtaken" then left := left ++ [str id]
     if destroyed == .str "deleted" then deleted := deleted + 1
+  if !left.isEmpty && (isPurge || isUndef (field options "fence")) then
+    return ← Prog.throwError "Error"
+      s!"disk {", ".intercalate left} is still there: it is newer than this delete, or a later one came first"
   return toJson deleted
 
 /-- `undeleteFileSystemWorkspace`: gives each of the workspace's disks, in the trash or not, the restore's

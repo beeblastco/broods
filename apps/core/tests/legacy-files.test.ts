@@ -109,6 +109,43 @@ test("an account delete takes the old objects of all its workspaces, the trash i
   expect([...objects]).toEqual([kept]);
 });
 
+test("an account delete takes a disk made just before it, whatever the file server's clock says", async () => {
+  accountToDelete([record("live")], []);
+  await startLegacyImport();
+  fileSystem.aheadMs = 60 * 60 * 1000;
+  await (await fileSystemDisk(workspaceNamespace("acct_1", "live"))).create();
+
+  await deleteAccountRuntimeData({ accountId: "acct_1" } as never);
+
+  expect(fileSystem.disks.size).toBe(0);
+});
+
+test("an account delete ends with an error while one of its disks is live, and a repeat takes it", async () => {
+  accountToDelete([record("live"), record("other")], []);
+  await startLegacyImport();
+  const disks = await Promise.all(
+    ["live", "other"].map((id) =>
+      fileSystemDisk(workspaceNamespace("acct_1", id)),
+    ),
+  );
+  for (const disk of disks) await disk.create();
+  // Purged and made again between the list and the delete.
+  fileSystem.before = async (method, path): Promise<undefined> => {
+    if (method !== "DELETE" || !path.includes(disks[0]!.id)) return;
+    fileSystem.before = undefined;
+    await Bun.sleep(5);
+    fileSystem.settings.get(disks[0]!.id)!.made = Date.now();
+  };
+  const run = (): Promise<unknown> =>
+    deleteAccountRuntimeData({ accountId: "acct_1" } as never);
+
+  await expect(run()).rejects.toThrow("is still there");
+  expect([...fileSystem.disks.keys()]).toEqual([disks[0]!.id, disks[1]!.id]);
+
+  await run();
+  expect(fileSystem.disks.size).toBe(0);
+});
+
 test("a disk that a late call makes during an account delete takes no old file in, and goes too", async () => {
   accountToDelete([record("live")], []);
   const folder = `${workspaceNamespace("acct_1", "live")}/threads/fs-${"b".repeat(40)}`;

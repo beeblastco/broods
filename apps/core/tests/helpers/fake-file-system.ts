@@ -51,6 +51,8 @@ export interface FakeFileSystemServer {
   unlistable?: boolean;
   /** Set, a purge begins and answers 503 before it is done, as with an upload nobody answered. */
   stopsPurge?: boolean;
+  /** How far its clock is ahead of this process's, below 0 behind. */
+  aheadMs: number;
   /** Set, it is a file server from before `exclude_patterns`, which it ignores. */
   old?: boolean;
   /** `METHOD /v1/disks/...` of every request in order, a ranged read ending in its range. */
@@ -143,6 +145,7 @@ export function fakeFileSystemServer(): FakeFileSystemServer {
     plain: new Map(),
     settings: new Map(),
     bucket: new Map(),
+    aheadMs: 0,
     requests: [],
     handle: async (request): Promise<Response> => {
       const url = new URL(request.url);
@@ -256,7 +259,7 @@ async function answer(
     if (fake.disks.has(body.new_disk) || fake.trash.has(body.new_disk))
       return refuse(409, `disk ${body.new_disk} already exists`);
     fake.disks.set(body.new_disk, new Map(held));
-    settingsOf(fake, body.new_disk).made = Date.now();
+    settingsOf(fake, body.new_disk).made = clock(fake);
 
     return Response.json({ id: body.new_disk }, { status: 201 });
   }
@@ -386,7 +389,7 @@ async function diskRoute(
       label: body.label ?? disk.label,
       limits: body.limits ?? disk.limits,
       ack: there ? disk.ack : body.ack,
-      made: there ? disk.made : Date.now(),
+      made: there ? disk.made : clock(fake),
       patterns: disk.patterns ?? (body.plain && patterns),
       import: disk.import,
     });
@@ -439,7 +442,7 @@ async function diskRoute(
     const kept = files && purgeRefusal(fake, id, query);
     if (kept) return kept;
     takeFence(fake, id, query);
-    endTokens(fake, id, Date.now() + 1);
+    endTokens(fake, id, clock(fake) + 1);
     fake.disks.delete(id);
     if (purge && fake.stopsPurge) {
       settingsOf(fake, id).purging = true;
@@ -564,6 +567,7 @@ function listDisks(fake: FakeFileSystemServer, url: URL): Response {
   const all = [...under(fake.disks), ...under(fake.trash)];
 
   return Response.json({
+    now: clock(fake),
     disks: under(fake.disks).map(([id]) => id),
     labels: Object.fromEntries(
       all.flatMap(([id]) => {
@@ -722,6 +726,10 @@ function isWritten(disk: Omit<FakeDisk, "files">): boolean {
   return (
     disk.writerFrom !== undefined && disk.writerFrom >= (disk.tokensFrom ?? 0)
   );
+}
+
+function clock(fake: FakeFileSystemServer): number {
+  return Date.now() + fake.aheadMs;
 }
 
 function coded(statusCode: number, code: string, error: string): Response {

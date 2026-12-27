@@ -238,6 +238,7 @@ export class World {
 
       return Response.json({
         disks: disks.map(([key]) => key),
+        now: Date.now(),
         labels: Object.fromEntries(
           disks.flatMap(([key, { label }]) => (label ? [[key, label]] : [])),
         ),
