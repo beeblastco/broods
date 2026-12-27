@@ -1,6 +1,9 @@
 "use client";
 
-import { FIT_VIEW_OPTIONS } from "@/app/components/canvas/CanvasControl";
+import {
+  CANVAS_MIN_ZOOM,
+  FIT_VIEW_OPTIONS,
+} from "@/app/components/canvas/CanvasControl";
 import {
   CanvasFramesProvider,
   type CanvasFramesValue,
@@ -126,6 +129,7 @@ export function DeployCanvasView({
               connectionMode={ConnectionMode.Loose}
               fitView
               fitViewOptions={FIT_VIEW_OPTIONS}
+              minZoom={CANVAS_MIN_ZOOM}
               maxZoom={1.5}
               nodesConnectable={false}
               nodesDraggable={false}

@@ -41,14 +41,17 @@ export const SNAP_GRID: [number, number] = [8, GRID];
 
 const STACK_GAP = 48;
 
-export const SERVICE_TOP = NODE_HEIGHT + STACK_GAP;
+// Under the lowest bus: an agent's edge carries a lock there, which must clear the arrowhead.
+const BUS_CLEARANCE = 60;
+
+export const SERVICE_TOP = NODE_HEIGHT + BUS_INSET + BUS_CLEARANCE;
 
 // Cell space x is `column * COLUMN_UNIT` (plus a chip's inset) until columns get real widths.
 const COLUMN_UNIT = 1000;
 
 // Fits a side edge's word or lock between two arrow runs. Not rounded to the dot grid: a card
 // (224) is no grid multiple, so rounding left it a narrower gap than a frame (240).
-const COLUMN_GAP = 96;
+const COLUMN_GAP = 120;
 
 const NODE_MARGIN = 16;
 
@@ -226,7 +229,7 @@ export function workspaceStateText(
       ? sandboxLabels[0]
       : `${sandboxLabels.length} sandboxes`;
 
-  return `${sandboxes} · ${kind === "override" ? "mounted" : "inherited"}`;
+  return `on ${sandboxes}`;
 }
 
 function busShortfall(
@@ -245,7 +248,7 @@ function busShortfall(
       const route = routes.agent.get(edge.id);
       if (!agent || !route) return [];
 
-      return [agent.y + agent.height + route.busDrop + BUS_INSET - rowTop];
+      return [agent.y + agent.height + route.busDrop + BUS_CLEARANCE - rowTop];
     }),
   );
 }
