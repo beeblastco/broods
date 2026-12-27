@@ -5122,11 +5122,13 @@ paths:
         into an existing folder when nothing clashes. A folder moves up to 16 files at a time, so a
         call that fails halfway leaves the rest in place, and the same call again moves it, with two
         exceptions. If it failed between the copy and the delete of files over 16 MiB whose ETag the
-        copy changed, each next call is refused and names one of them: delete one of its two copies
-        and call again. If the path is both a file and a folder, the next call can be refused
-        because the new name is taken: rename what is left to an unused name. The check runs before
-        the move: a file another writer adds at the destination meanwhile is overwritten, and an
-        edit to a file while it is being moved can be lost.
+        copy changed, or of any files in storage that sends no ETags, each next call is refused and
+        names one of them: delete one of its two copies and call again. If the path is both a file
+        and a folder, the next call can be refused because the new name is taken: rename what is
+        left to an unused name. The check runs before the move: a file another writer adds at the
+        destination meanwhile is overwritten. An edit to a file while it is being moved stops the
+        move with 409, and the file is at both names: check both, then call again if they are equal
+        or delete one. An edit in the moment right before the delete can still be lost.
       security: [{ BearerAuth: [] }]
       parameters:
         - {

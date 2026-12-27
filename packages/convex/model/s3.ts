@@ -34,6 +34,11 @@ export interface S3ObjectInfo {
   etag?: string;
 }
 
+/** An ETag without the quotes S3 sends it in. */
+export function bareETag(etag: string | undefined): string | undefined {
+  return etag?.replace(/^"|"$/g, "");
+}
+
 /** The copy keeps the source's content type and POSIX metadata, as S3 does by default. */
 export async function copyS3Object(
   sourceBucket: string,
@@ -280,6 +285,15 @@ export async function readS3Bytes(
   key: string,
   access?: S3Access,
 ): Promise<Uint8Array> {
+  return (await readS3Object(bucket, key, access)).bytes;
+}
+
+/** The bytes with the ETag they were sent under. */
+export async function readS3Object(
+  bucket: string,
+  key: string,
+  access?: S3Access,
+): Promise<{ bytes: Uint8Array; etag?: string }> {
   const client = await s3Client(access);
   const result = await client.send(
     new GetObjectCommand({ Bucket: bucket, Key: key }),
@@ -288,7 +302,10 @@ export async function readS3Bytes(
     throw new Error(`S3 object has no body: ${key}`);
   }
 
-  return result.Body.transformToByteArray();
+  return {
+    bytes: await result.Body.transformToByteArray(),
+    etag: bareETag(result.ETag),
+  };
 }
 
 export async function readS3Text(bucket: string, key: string): Promise<string> {
@@ -303,6 +320,7 @@ export async function s3ObjectExists(
   return (await findS3Object(bucket, key, access)) !== null;
 }
 
+/** Null when there is no object, Infinity when the store does not say its size. */
 export async function s3ObjectSize(
   bucket: string,
   key: string,
@@ -310,7 +328,7 @@ export async function s3ObjectSize(
 ): Promise<number | null> {
   const object = await findS3Object(bucket, key, access);
 
-  return object ? (object.size ?? 0) : null;
+  return object ? (object.size ?? Infinity) : null;
 }
 
 export async function writeS3Object(
@@ -352,9 +370,7 @@ function objectInfo(item: _Object, key: string): S3ObjectInfo {
     ...(item.LastModified !== undefined
       ? { lastModified: item.LastModified.toISOString() }
       : {}),
-    ...(item.ETag !== undefined
-      ? { etag: item.ETag.replace(/^"|"$/g, "") }
-      : {}),
+    ...(item.ETag !== undefined ? { etag: bareETag(item.ETag) } : {}),
   };
 }
 
