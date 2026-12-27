@@ -30,6 +30,8 @@ import { ClientError } from "./clientError";
 
 // Two files are held in memory to compare them; larger ones only compare by ETag.
 const MAX_COMPARED_BYTES = 16 * 1024 * 1024;
+// S3 copies a larger object only in parts.
+const MAX_COPIED_BYTES = 5 * 1024 ** 3;
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -199,6 +201,13 @@ export async function renameWorkspacePath(
       "conflict",
     );
   }
+  const tooLarge = moves.find(
+    ({ from, to }) => (from.size ?? 0) > MAX_COPIED_BYTES && !taken.has(to),
+  );
+  if (tooLarge)
+    throw new ClientError(
+      `${tooLarge.from.key.slice(target.prefix.length)} is over 5 GiB, too large to move, so this move changed nothing`,
+    );
   const blocker =
     filesAbove.find((key) => key !== null) ??
     (await findBlocker(target, moves, taken, destinationKey));
@@ -223,7 +232,7 @@ export async function renameWorkspacePath(
         target.access,
       );
       marked.add(to);
-    } else if (!to.endsWith("/")) {
+    } else if (!isFolderMarker(from)) {
       const now = await Promise.all(
         [from, copy].map((file) =>
           findS3Object(target.bucket, file.key, target.access),
@@ -342,7 +351,7 @@ async function findBlocker(
   for (const { from, to } of moves) {
     const file = foldersOf(to, root).find((folder) => taken.has(folder));
     if (file !== undefined) return file;
-    if (to.endsWith("/")) continue;
+    if (isFolderMarker(from)) continue;
     if (takenFolders.has(to)) return to;
     // Equal content is what a cut off try of this move left behind.
     const there = taken.get(to);
@@ -363,6 +372,11 @@ function foldersOf(key: string, root: string): string[] {
     folders.push(key.slice(0, at));
 
   return folders;
+}
+
+// A bucket of the account's own can hold a file whose name ends in a slash.
+function isFolderMarker({ key, size }: S3ObjectInfo): boolean {
+  return key.endsWith("/") && size === 0;
 }
 
 async function isSameContent(

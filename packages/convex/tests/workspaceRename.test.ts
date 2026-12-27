@@ -8,6 +8,11 @@ let writesLeft = Infinity;
 // How S3 ends the ETag of a multipart upload, as every file a sandbox writes is; a copy has none.
 const MULTIPART = "-1";
 const HUGE = "huge";
+const OVER_COPY_LIMIT = "over";
+const SIZES = vi.hoisted((): Record<string, number> => ({
+  huge: 2 ** 30,
+  over: 5 * 2 ** 30 + 1,
+}));
 
 const info = vi.hoisted(() => (key: string): S3ObjectInfo => {
   const etag = objects.get(key) ?? "";
@@ -15,7 +20,7 @@ const info = vi.hoisted(() => (key: string): S3ObjectInfo => {
   return {
     key: key,
     etag: etag,
-    size: etag.startsWith("huge") ? 2 ** 40 : etag.replace("-1", "").length,
+    size: SIZES[etag.slice(0, 4)] ?? etag.replace("-1", "").length,
   };
 });
 
@@ -126,6 +131,12 @@ test.each<{
     move: ["x", "y"],
     message: "y already exists",
   },
+  {
+    name: "a file whose name ends in a slash onto another",
+    files: { "a/": "one", "a/x.txt": "x", "b/": "two" },
+    move: ["a", "b"],
+    message: "b/ already exists",
+  },
 ])("moving $name is refused and changes nothing", async (row) => {
   fill(row.files);
 
@@ -136,6 +147,17 @@ test.each<{
   });
 
   expect(files()).toEqual(row.files);
+});
+
+test("a folder with a file over the copy limit is refused before anything moves", async () => {
+  const before = { "a/x.txt": "x", "a/y.bin": OVER_COPY_LIMIT };
+  fill(before);
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
+    "a/y.bin is over 5 GiB",
+  );
+
+  expect(files()).toEqual(before);
 });
 
 test("a file too large to read twice is refused when its ETag differs", async () => {
@@ -211,7 +233,7 @@ test("a file can take the name of the folder it leaves empty", async () => {
 
 test("a folder joins one that holds other files", async () => {
   fill({
-    "a/": "marker",
+    "a/": "",
     "a/x.txt": "x",
     "b/": "own marker",
     "b/y.txt": "y",
