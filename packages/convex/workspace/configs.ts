@@ -357,8 +357,8 @@ export const trash = internalMutation({
 });
 
 /**
- * Starts a purge, or goes on with one, of a live workspace or one in the trash. Final: the row
- * stays, read as gone, until a pass has deleted every disk.
+ * Purges a workspace, live or in the trash. Final: the row stays, read as gone, until a pass has
+ * deleted every disk. A repeat takes over from the purge before it, with a newer fence and passes.
  */
 export const purge = internalMutation({
   args: ownWorkspace,
@@ -367,7 +367,6 @@ export const purge = internalMutation({
     const doc = await ownRow(ctx, args);
     if (!doc || doc.pending === "creating")
       throw new ClientError("Workspace not found", "not_found");
-    if (doc.pending) return fenceOf(doc);
     const forks = (
       await ctx.db
         .query("workspaceConfigs")

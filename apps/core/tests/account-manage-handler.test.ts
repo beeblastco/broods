@@ -328,6 +328,7 @@ describe("account management HTTP handler", () => {
       if (path === "/v1/disks")
         return Response.json({
           disks: [namespace, `${namespace}-${"a".repeat(20)}`, "fs-other"],
+          now: Date.now(),
         });
       if (path.endsWith("/revoke")) {
         const body = JSON.parse(

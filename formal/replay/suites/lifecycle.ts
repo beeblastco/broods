@@ -73,6 +73,13 @@ export const suite: Suite = {
       replace: "",
     },
     {
+      name: "a repeat of a purge changes nothing",
+      file: CONFIGS,
+      find: "    const forks = (\n",
+      replace:
+        "    if (doc.pending) return fenceOf(doc);\n    const forks = (\n",
+    },
+    {
       name: "a purge can be taken back",
       file: CONFIGS,
       find: `if (doc?.pending === "purging")

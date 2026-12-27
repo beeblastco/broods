@@ -23,7 +23,7 @@ inductive Step where
   /-- Core mints with its clock at this time, and lifts the stamp to the first one the disk takes. -/
   | mintAt (clock : Nat) (sub : Nat)
   /-- The last request of this purge pass is answered. -/
-  | drop (id : Nat)
+  | drop (id fence : Nat)
 
 deriving instance Inhabited for Token
 
@@ -47,7 +47,7 @@ def inputJson : Input → List (String × Json)
   | .claim id => [("op", "claim"), ("id", toJson id)]
   | .publish id => [("op", "publish"), ("id", toJson id)]
   | .abandon id => [("op", "abandon"), ("id", toJson id)]
-  | .drop => [("op", "drop")]
+  | .drop _ => [("op", "drop")]
   | .expire => [("op", "expire")]
   | .serverExpire d => [("op", "serverExpire"), ("disk", toJson d)]
   | .upload d f => [("op", "upload"), ("disk", toJson d), ("file", toJson f)]
@@ -67,7 +67,7 @@ def inputJson : Input → List (String × Json)
 def stepJson : Step → List (String × Json)
   | .input i => inputJson i
   | .mintAt clock sub => [("op", "mint"), ("now", toJson clock), ("sub", toJson sub)]
-  | .drop id => [("op", "drop"), ("id", toJson id)]
+  | .drop id _ => [("op", "drop"), ("id", toJson id)]
 
 def phaseText : Option Phase → String
   | none => "none"
@@ -107,18 +107,17 @@ def run1 (w : World) (s : State) (i : Step) : State × List Effect :=
   | .mintAt clock sub =>
     let first := (s.slots 0).map (·.from_) |>.getD 0
     one s (.mint ⟨0, sub, max clock first⟩)
-  | .drop _ => one s .drop
+  | .drop _ fence => one s (.drop fence)
   | .input (.list id) =>
     let (s', _) := one s (.list id)
     match s'.calls id with
     | some (.attempt _ _ (some [])) => one s' (.publish id)
     | _ => (s', [])
   | .input (.claim id) =>
-    let purged : Bool := match s.calls id with
-      | some (.pass fence true (some [])) => s.row.all (·.fence = fence)
-      | _ => false
     let (s', _) := one s (.claim id)
-    if purged then one s' .drop else (s', [])
+    match s.calls id with
+    | some (.pass fence true (some [])) => one s' (.drop fence)
+    | _ => (s', [])
   | .input i =>
     -- A caller hears once that its upload is stored, however often the request arrives.
     let (s', effects) := one s i
@@ -126,23 +125,24 @@ def run1 (w : World) (s : State) (i : Step) : State × List Effect :=
       | .confirmed d f => !s.confirmed.contains (d, f)
       | _ => true)
 
-/-- A run as it goes: the purge passes whose last request has no answer yet, and the next free numbers. -/
+/-- A run as it goes: the purge passes whose last request has no answer yet, with their fences, and the
+next free numbers. -/
 structure Run where
   s : State
-  purging : List Nat := []
+  purging : List (Nat × Nat) := []
   sub : Nat := 1
   file : Nat := 1
   machine : Nat := 1
   now : Nat := 10
 
 def Run.after (r : Run) (w : World) (i : Step) : Run :=
-  let sends : Option Nat := match i with
+  let sends : Option (Nat × Nat) := match i with
     | .input (.claim id) => match r.s.calls id with
-      | some (.pass fence true (some (_ :: _))) => if r.s.row.all (·.fence = fence) then some id else none
+      | some (.pass fence true (some (_ :: _))) => if r.s.row.all (·.fence = fence) then some (id, fence) else none
       | _ => none
     | _ => none
   { s := (run1 w r.s i).1
-    purging := (match i with | .drop id => r.purging.filter (· ≠ id) | _ => r.purging) ++ sends.toList
+    purging := (match i with | .drop id _ => r.purging.filter (·.1 ≠ id) | _ => r.purging) ++ sends.toList
     sub := match i with | .mintAt _ _ => r.sub + 1 | _ => r.sub
     file := match i with | .input (.upload _ _) => r.file + 1 | _ => r.file
     machine := match i with | .input (.reserve _) => r.machine + 1 | _ => r.machine
@@ -154,7 +154,7 @@ def randomStep (seed : Nat) (r : Run) : Step :=
   let choice := pick seed 100
   let a := next seed
   let b := next a
-  let free := ids.filter fun id => (s.calls id).isNone && !r.purging.contains id
+  let free := ids.filter fun id => (s.calls id).isNone && r.purging.all (·.1 ≠ id)
   let id := free.headD 0
   let live : Bool := s.phase = some .live
   let trashed : Bool := s.phase = some .trash
@@ -201,8 +201,9 @@ def randomStep (seed : Nat) (r : Run) : Step :=
       let t := s.tokens[pick a s.tokens.length]!
       if live && pick b 2 = 0 then .input (.revoke t) else .input (.mark t)
   else if choice < 98 then (if trashed then .input .expire else goOn ())
-  else if r.purging.isEmpty then .input (.serverExpire 0)
-  else .drop (r.purging.headD 0)
+  else match r.purging with
+    | [] => .input (.serverExpire 0)
+    | (id, fence) :: _ => .drop id fence
 
 def randomRun (w : World) (r : Run) : Nat → Nat → List Step
   | 0, _ => []
@@ -262,6 +263,9 @@ def directed : List (String × World × List Input) :=
 def run (count length seed : Nat) : IO Unit := do
   for (name, w, steps) in directed do
     IO.println (vector name w (steps.map .input)).compress
+  IO.println (vector "a purge that is repeated outlives the passes of the first" {}
+    ((Controls.used ++ ([.purge, .pass 0, .list 0, .claim 0, .pass 1, .list 1, .purge, .claim 1] : List Input)).map .input ++
+      [.drop 0 1, .input (.pass 2), .input (.list 2), .input (.claim 2), .input (.deliver 3), .drop 2 2])).compress
   IO.println (vector "a token made by a clock that is behind the disk" {}
     ((Controls.tokenThrough 9).map .input ++ [.mintAt 7 9])).compress
   for i in List.range count do
