@@ -141,40 +141,45 @@ test("a bundle the stage holds is left out, and only the ones the server refuses
   expect(sent).toEqual(["GET", ["edited"], ["files", "edited"]]);
 });
 
-test("a held bundle beside another connection is still sent, so the server can refuse the pair", async (): Promise<void> => {
-  const bundle = `export default () => new Response("ok")`;
-  const resources = [
-    { url: "https://mcp.example.com" },
-    { sandbox: "machine" },
-    { bundleStorageId: "st_123" },
-  ].map((other, index): CliManifest["resources"][number] => ({
-    kind: "mcp",
-    name: `server-${index}`,
-    config: { bundle: bundle, sha256: sha(bundle), ...other },
-  }));
-  const manifest = { ...manifestWithBundle(bundle), resources: resources };
-  let synced = "";
-  const client = new BroodsSyncClient({
-    baseUrl: "https://convex.example.com",
-    token: "tok",
-    fetch: async (_input, init): Promise<Response> => {
-      if (init?.method === "PUT") synced = init.body as string;
+test.each([
+  ["held", `export default () => new Response("ok")`],
+  ["over the inline limit", "x".repeat(10 * 1024 * 1024 + 1)],
+])(
+  "a bundle %s beside another connection is still sent, so the server can refuse the pair",
+  async (_size, bundle): Promise<void> => {
+    const resources = [
+      { url: "https://mcp.example.com" },
+      { sandbox: "machine" },
+      { bundleStorageId: "st_123" },
+    ].map((other, index): CliManifest["resources"][number] => ({
+      kind: "mcp",
+      name: `server-${index}`,
+      config: { bundle: bundle, sha256: sha(bundle), ...other },
+    }));
+    const manifest = { ...manifestWithBundle(bundle), resources: resources };
+    let synced = "";
+    const client = new BroodsSyncClient({
+      baseUrl: "https://convex.example.com",
+      token: "tok",
+      fetch: async (_input, init): Promise<Response> => {
+        if (init?.method === "PUT") synced = init.body as string;
 
-      return Response.json({
-        manifest: manifest,
-        ids: {},
-        heldMcpBundles: Object.fromEntries(
-          resources.map(({ name }): [string, string] => [name, sha(bundle)]),
-        ),
-      });
-    },
-  });
+        return Response.json({
+          manifest: manifest,
+          ids: {},
+          heldMcpBundles: Object.fromEntries(
+            resources.map(({ name }): [string, string] => [name, sha(bundle)]),
+          ),
+        });
+      },
+    });
 
-  await client.getManifest("demo-app", "staging");
-  await client.putManifest(manifest, false);
+    await client.getManifest("demo-app", "staging");
+    await client.putManifest(manifest, false);
 
-  expect(JSON.parse(synced)).toMatchObject({ manifest: manifest });
-});
+    expect(JSON.parse(synced)).toMatchObject({ manifest: manifest });
+  },
+);
 
 test("a server that does not say what it holds gets every bundle whole, once", async (): Promise<void> => {
   const manifest = manifestWithBundle("x".repeat(100_000));

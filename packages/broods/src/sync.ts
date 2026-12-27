@@ -360,19 +360,19 @@ export class BroodsSyncClient {
         async (resource, index): Promise<CliManifestResource> => {
           const bundle = mcpBundleOf(resource);
           if (bundle === null) return resource;
-          if (retry && !retry.stale.has(resource.name)) {
-            return retry.sent.resources[index] ?? resource;
-          }
           const { bundle: _bundle, ...rest } = resource.config as Record<
             string,
             unknown
           >;
+          // The server refuses a second connection, which it sees only beside the bundle.
+          const others = [rest.url, rest.sandbox, rest.bundleStorageId];
+          if (others.some((value): boolean => value !== undefined))
+            return resource;
+          if (retry && !retry.stale.has(resource.name)) {
+            return retry.sent.resources[index] ?? resource;
+          }
           const config = { ...rest, sha256: sha256Hex(bundle) };
-          // Without its bundle, a config that also names another connection would pass as that one.
-          const only = [rest.url, rest.sandbox, rest.bundleStorageId].every(
-            (value): boolean => value === undefined,
-          );
-          if (only && held[resource.name] === config.sha256) {
+          if (held[resource.name] === config.sha256) {
             return { ...resource, config: config };
           }
           if (Buffer.byteLength(bundle) <= INLINE_MCP_BUNDLE_BYTES) {
