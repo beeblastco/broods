@@ -745,12 +745,6 @@ private def machinesNote (args : Json) : Json :=
   toJson ("You can reach more than one computer, each with its own screen. Pass `sandbox` with the one to act on, and take a screenshot after switching, since coordinates never carry from one screen to another:\n" ++
     String.intercalate "\n" entries)
 
-/-- `delay`: the promise's executor is entered, then arms the timer with `resolve`. -/
-private def delayTwin (call : Json) : Prog Json := do
-  Prog.drain (fun _ _ => pure ()) 1
-  let _ ← Prog.effect "setTimeout" [Json.mkObj [("$fn", toJson "")], Twin.callArg call 0]
-  return voidJson
-
 /-- `evictToCap` below the cap. Above it the function only mutates a map no recording shows. -/
 private def evictToCap (call : Json) : Prog Json :=
   if (items (get (Twin.callArg call 0) "$map")).length < 512 then pure voidJson
@@ -1631,7 +1625,6 @@ Twin.traced "apps/cloudflare-worker/src/vfs-state.ts#packState" packState,
    Twin.traced (sandbox "live-status" "occupySandbox") occupySandbox,
    Twin.traced (sandbox "index" "providerExecutor") providerExecutor,
    plain "apps/core/src/harness/tools/computer.tool.ts#machinesNote" machinesNote,
-   Twin.traced (sandbox "microvm-executor" "delay") delayTwin,
    Twin.traced (sandbox "microvm-executor" "evictToCap") evictToCap,
    Twin.traced "apps/core/src/harness/tools/bash.tool.ts#backgroundAvailable" backgroundAvailable,
    Twin.traced (sandbox "live-status" "reportSandboxUsage") reportSandboxUsage,
