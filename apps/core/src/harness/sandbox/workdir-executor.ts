@@ -705,16 +705,22 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         return { sandbox: created, isFirstCreate: true };
       }
     } catch (error) {
-      // The claim may have committed even though it rejected.
-      await Promise.allSettled([
-        created.delete(),
-        deleteSandboxInstance(
-          "sandbox",
-          ns,
-          this.#config.controlPlane?.accountId,
-          created.id,
-        ),
-      ]);
+      // The claim may have committed despite the rejection. Its record goes only after the sandbox.
+      await this.#deleteFromHost(created)
+        .then(() =>
+          deleteSandboxInstance(
+            "sandbox",
+            ns,
+            this.#config.controlPlane?.accountId,
+            created.id,
+          ),
+        )
+        .catch((failure: unknown): void => {
+          logWarn("workdir sandbox cleanup failed", {
+            sandboxId: created.id,
+            error: toErrorMessage(failure),
+          });
+        });
       throw error;
     }
     const winner = await getSandboxExternalId("sandbox", ns);

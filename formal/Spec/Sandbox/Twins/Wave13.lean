@@ -440,7 +440,7 @@ private def terminate (id : Json) : M Unit := do
   | .threw error _ =>
     if !truthy (← effect "isMicrovmGone" [error]) then
       let _ ← effect "toErrorMessage" [error]
-      fail s!"failed to terminate MicroVM {jsText id} ({str (field error "name")})"
+      fail s!"failed to terminate MicroVM {jsText id} ({str (field (field error "$error") "name")})"
   | .pending => unsupported "terminate never settled"
 
 /-- `#terminate` without waiting, as the ephemeral run's `finally` hands it to `waitUntil`. -/
@@ -831,7 +831,7 @@ private def acquire (call cfg request : Json) : M Acquired := do
   let claimed ← attemptM (effect "claimSandboxInstance"
     [provider, keyJson, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"])
   match claimed with
-  | .error _ => return ← unsupported "the claim was rejected and both sides are undone together"
+  | .error _ => return ← unsupported "a rejected claim and its rollback are not modelled"
   | .ok won =>
     if truthy won then
       queueUpsert cfg keyJson id (field request "metadata") [("logStream", stream)]

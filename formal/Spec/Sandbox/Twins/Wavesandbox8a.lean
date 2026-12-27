@@ -247,10 +247,13 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
         (sandboxId created) (metadataOf request) (some [("specs", specs)])]
     return some (created, true)
   let claimed ← tryCatch claim fun error => do
-    if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
-    let _ ← Prog.all
-      [("created.delete", []),
-       ("deleteSandboxInstance", [toJson "sandbox", key, accountId, sandboxId created])]
+    if isUnsupported error then Prog.fail error
+    let undo : Prog Json := do
+      deleteFromHost created
+      Prog.effect "deleteSandboxInstance" [toJson "sandbox", key, accountId, sandboxId created]
+    let _ ← tryCatch undo fun failure => do
+      if isUnsupported failure then Prog.fail failure
+      Prog.effect "toErrorMessage" [failure]
     Prog.fail error
   if let some reservation := claimed then return reservation
   let winner ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
