@@ -462,17 +462,14 @@ describe("prepareHarnessTurn", () => {
             sandboxSession: machine,
           }) as never,
       });
-      const turn = await prepareHarnessTurn({
-        ...options,
-        session: {
-          ...options.session,
-          loadHarnessSession: async (): Promise<StoredHarnessSession> => ({
-            harnessType: type,
-            sessionId: "native-session",
-          }),
-          saveHarnessSession: save,
-        } as never,
+      Object.assign(options.session, {
+        loadHarnessSession: async (): Promise<StoredHarnessSession> => ({
+          harnessType: type,
+          sessionId: "native-session",
+        }),
+        saveHarnessSession: save,
       });
+      const turn = await prepareHarnessTurn(options);
       await turn.dispose();
 
       expect(machine.destroy).not.toHaveBeenCalled();
