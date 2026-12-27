@@ -126,10 +126,11 @@ def resolveConfiguredModel (call : Json) : Prog Json := do
   let base ← Prog.effect "provider" [modelId]
   let retry := if storedItemProviders.contains (text providerName)
     then [members ["wrapGenerate", "wrapStream"]] else []
+  let mark := if providerName == toJson "bedrock" then [members ["transformParams"]] else []
   let model ← Prog.effect "wrapLanguageModel"
     [Json.mkObj
       [("model", base),
-       ("middleware", .arr (#[members ["wrapGenerate", "wrapStream"]] ++ retry.toArray))]]
+       ("middleware", .arr (#[members ["wrapGenerate", "wrapStream"]] ++ retry.toArray ++ mark.toArray))]]
   return Json.mkObj [("providerName", providerName), ("provider", provider), ("model", model)]
 
 /-- `createRunFinalizer`: the two closures that settle the run once and report whether they have. -/
