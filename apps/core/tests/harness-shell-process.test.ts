@@ -9,6 +9,7 @@ import {
   readFileChunk,
   readHarnessStream,
 } from "../src/harness/sandbox/harness-shell-process.ts";
+import { BudgetExhaustedError } from "../src/harness/plan-limits.ts";
 import { SandboxOutputTooLargeError } from "../src/shared/errors.ts";
 
 const CHUNK_BYTES = 180 * 1024;
@@ -68,6 +69,32 @@ describe("harness shell process", () => {
     await expect(process.collect()).rejects.toBe(failure);
     expect(performance.now() - started).toBeLessThan(SLOW_KILL_MS / 2);
     expect(sandbox.killed).toBe(false);
+  });
+
+  test("stops a running command nobody else stops once the budget is spent", async () => {
+    let spent = false;
+    const stopped = Promise.withResolvers<void>();
+    const process = await HarnessShellProcess.start({
+      executor: {
+        exec: async (command, options) => {
+          if (spent && !options?.stopsCommand)
+            throw new BudgetExhaustedError("sandbox budget exhausted");
+          const result = await bash.exec(command);
+          if (options?.stopsCommand) stopped.resolve();
+
+          return result;
+        },
+      },
+      command: "echo $$; exec sleep 60",
+      workingDirectory: "/",
+    });
+    const { value } = await process.stdout.getReader().read();
+    const pid = Number(new TextDecoder().decode(value));
+    spent = true;
+
+    await expect(process.wait()).rejects.toThrow("sandbox budget exhausted");
+    await stopped.promise;
+    expect(isRunning(pid)).toBe(false);
   });
 
   test("waits for a slow kill past the output cap and throws the output error", async () => {
@@ -229,6 +256,14 @@ describe("harness shell process", () => {
     }
   });
 });
+
+function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
 
 function slowKillSandbox(stdout: Uint8Array): {
   executor: HarnessShellExecutor;

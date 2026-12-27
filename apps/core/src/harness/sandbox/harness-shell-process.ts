@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { SandboxOutputTooLargeError } from "../../shared/errors.ts";
+import { BudgetExhaustedError } from "../plan-limits.ts";
 import { shellQuote } from "./utils.ts";
 
 // Base64 grows a chunk to 240 KB, under the 256 KB of stdout one MicroVM exec returns.
@@ -218,7 +219,12 @@ export class HarnessShellProcess {
 
   async #waitForExit(): Promise<{ exitCode: number }> {
     for (;;) {
-      const status = await this.#status();
+      const status = await this.#status().catch((error: unknown): never => {
+        // Some harnesses take the refused look as the command's end and never stop it themselves.
+        if (error instanceof BudgetExhaustedError)
+          void this.kill().catch(() => {});
+        throw error;
+      });
       if (status.state !== "running") {
         const result = {
           exitCode: status.state === "done" ? status.exitCode : 1,
