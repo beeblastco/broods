@@ -56,19 +56,19 @@ bun bench/bundles.ts --check dashboard|cli   # payload budgets, run where each i
   across every gated case: a slower host in the same runner pool moves every
   case by about the same factor, and that factor is subtracted before any case
   is graded. A code regression moves one path and still stands out. A case
-  counts as slower only when it is slower by both the raw and the adjusted
-  clock, since a host far from the baseline's does not move every path by the
-  same factor. Blocks only when the run's `platform/arch` match the
+  counts as slower only when the raw clock agrees with at least half the
+  allowance, since a host far from the baseline's does not move every path by
+  the same factor. Blocks only when the run's `platform/arch` match the
   baseline's, since a different arch shifts the paths unevenly and the ratio
   cannot cancel that.
 
 When a case fails, the whole suite runs once more in a fresh process and that run
 is graded by itself, with its own machine ratio. One process can run a single
 case far slower than the next one does, with a low spread, so its samples alone
-do not show it. The case clears only when the second run has it as a pass inside
-`noiseCeilingPct`; slow, noisy, skipped or missing keeps it red. `--out` keeps the
-first run. A regression close to the limit can still land under it in one of the
-two runs and pass.
+do not show it. The case clears only when the second run has it inside three
+quarters of its allowance and inside `noiseCeilingPct`; anything else, skipped or
+missing included, keeps it red. `--out` keeps the first run. A regression close to
+the allowance can still pass, because a case drifts by up to 20% between hosts.
 
 A case whose own spread exceeds `noiseCeilingPct` reports as `NOISY` and never
 fails on drift; it still fails the ceiling when even its fastest sample is over

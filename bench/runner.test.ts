@@ -268,6 +268,22 @@ describe("compareToBaselines", () => {
 
     expect(orphaned).toEqual(["gated/tight", "watched/case"]);
   });
+
+  it("convicts a case that got 40% slower on a host 14% faster than the baseline's", () => {
+    const { comparisons } = compareToBaselines(
+      SUITE_NAMES.map((name, index) =>
+        measurement({ name: name, nsPerOp: index === 0 ? 86 * 1.4 : 86 }),
+      ),
+      SUITE_BASELINES,
+      SAME_MACHINE,
+    );
+
+    expect(comparisons[0]?.deltaPct).toBeCloseTo(40, 5);
+    expect(comparisons.map(({ failing }) => failing)).toEqual([
+      true,
+      ...SUITE_NAMES.slice(1).map(() => false),
+    ]);
+  });
 });
 
 describe("confirmFailures", () => {
@@ -287,7 +303,7 @@ describe("confirmFailures", () => {
       BASELINES.policy,
     );
 
-  it("clears a failing case that comes back as a steady pass", () => {
+  it("clears a failing case that comes back as a clear pass", () => {
     const [cleared] = second(measurement({ name: "gated/case", nsPerOp: 105 }));
     expect(cleared?.failing).toBe(false);
     expect(cleared?.measurement.nsPerOp).toBe(105);
@@ -297,6 +313,7 @@ describe("confirmFailures", () => {
     ["slow again, though faster", { nsPerOp: 140, rsdPct: 2 }],
     ["slow with a wide spread", { nsPerOp: 159, rsdPct: 16 }],
     ["a pass with a wide spread", { nsPerOp: 105, rsdPct: 16 }],
+    ["right under its allowance", { nsPerOp: 125 }],
     ["skipped", { nsPerOp: 0, skipped: true }],
   ])("keeps a failing case red when it comes back %s", (_name, again) => {
     const [kept] = second(measurement({ name: "gated/case", ...again }));
