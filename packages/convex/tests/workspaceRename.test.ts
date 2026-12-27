@@ -84,7 +84,7 @@ test.each<{
     name: "a folder up while it holds a folder of its own name",
     files: { "a/b/x.txt": "outer", "a/b/b/y.txt": "inner" },
     move: ["a/b", "a"],
-    message: "a/b holds an item that would land inside a/b again",
+    message: "a/b/b/y.txt would land inside a/b again",
   },
 ])("moving $name is refused and changes nothing", async (row) => {
   fill(row.files);

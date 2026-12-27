@@ -176,9 +176,12 @@ export async function renameWorkspacePath(
     etag: etag,
   }));
   // Run again after a cut, such a move could not tell a moved file from one still to move.
-  if (moves.some(({ to }) => `${to}/`.startsWith(`${sourceKey}/`)))
+  const returning = moves.find(({ to }) =>
+    `${to}/`.startsWith(`${sourceKey}/`),
+  );
+  if (returning)
     throw new ClientError(
-      `${path} holds an item that would land inside ${path} again, so nothing was moved. Rename that item first`,
+      `${returning.from.slice(target.prefix.length)} would land inside ${path} again, so nothing was moved. Rename it first`,
       "conflict",
     );
   const blocker = findBlocker(moves, taken, destinationKey);
