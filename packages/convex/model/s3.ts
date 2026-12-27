@@ -9,9 +9,11 @@ import {
   ListObjectsV2Command,
   PutObjectCommand,
   type HeadObjectCommandOutput,
+  type _Object,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { s3Client, type S3Access } from "./aws";
+import { ClientError } from "./clientError";
 
 // The workdir FUSE mount presents these to the sandbox guest as file owner and group.
 const SANDBOX_GID = "990";
@@ -22,12 +24,19 @@ const RETRYABLE_DELETE_CODES = new Set([
   "SlowDown",
 ]);
 const DELETE_ATTEMPTS = 3;
+// Under the SDK's 50 sockets per client and far under S3's 3,500 writes a second per prefix.
+const S3_CONCURRENCY = 16;
 
 export interface S3ObjectInfo {
   key: string;
   size?: number;
   lastModified?: string;
   etag?: string;
+}
+
+/** An ETag without its quotes, and without the mark of a weak one: a store can send both forms. */
+export function bareETag(etag: string | undefined): string | undefined {
+  return etag?.replace(/^(W\/)?"|"$/g, "");
 }
 
 /** The copy keeps the source's content type and POSIX metadata, as S3 does by default. */
@@ -111,27 +120,73 @@ export async function deleteS3Prefix(
 }
 
 // `root` ends in "/" or is empty. Keys scoped to a customer's prefix cannot write above it.
+// Skips the folders in `marked` and adds those it writes, so one set can serve many keys.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
   key: string,
   root: string,
   access?: S3Access,
+  marked: Set<string> = new Set(),
 ): Promise<void> {
-  const parts = key.split("/").filter(Boolean);
+  // Cut by one, as a marker's own key ends in a slash. Empty parts stay: `a//b` is not `a/b`.
+  const parts = key.slice(0, -1).split("/");
   parts.pop();
 
   let prefix = "";
   for (const part of parts) {
     prefix = prefix ? `${prefix}/${part}` : part;
-    if (!`${prefix}/`.startsWith(root)) continue;
+    const marker = `${prefix}/`;
+    if (!part || !marker.startsWith(root) || marked.has(marker)) continue;
     await writeS3Object(
       bucket,
-      `${prefix}/`,
+      marker,
       "",
       { contentType: "application/x-directory" },
       access,
     );
+    marked.add(marker);
   }
+}
+
+/** One object without its body. A list, because a role that may list only under a prefix gets 403,
+ * not 404, for a HEAD on a key that does not exist. */
+export async function findS3Object(
+  bucket: string,
+  key: string,
+  access?: S3Access,
+): Promise<S3ObjectInfo | null> {
+  const client = await s3Client(access);
+  const result = await client.send(
+    new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 }),
+  );
+  // The key itself sorts before every longer one.
+  const [item] = result.Contents ?? [];
+
+  return item?.Key === key ? objectInfo(item, key) : null;
+}
+
+/**
+ * Runs a few at a time. After a failure it starts no more, and rejects once none is running, with
+ * the error that is meant for the caller if there is one.
+ */
+export async function forEachS3<T>(
+  items: T[],
+  run: (item: T) => Promise<void>,
+): Promise<void> {
+  const errors: unknown[] = [];
+  let next = 0;
+  const work = async (): Promise<void> => {
+    while (next < items.length && errors.length === 0) {
+      try {
+        await run(items[next++]!);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: S3_CONCURRENCY }, work));
+  if (errors.length > 0)
+    throw errors.find((error) => error instanceof ClientError) ?? errors[0];
 }
 
 export async function getS3ObjectUrl(
@@ -215,16 +270,7 @@ export async function listS3Prefix(
       if (!item.Key) {
         continue;
       }
-      objects.push({
-        key: item.Key,
-        ...(item.Size !== undefined ? { size: item.Size } : {}),
-        ...(item.LastModified !== undefined
-          ? { lastModified: item.LastModified.toISOString() }
-          : {}),
-        ...(item.ETag !== undefined
-          ? { etag: item.ETag.replace(/^"|"$/g, "") }
-          : {}),
-      });
+      objects.push(objectInfo(item, item.Key));
     }
 
     continuationToken = result.NextContinuationToken;
@@ -238,6 +284,15 @@ export async function readS3Bytes(
   key: string,
   access?: S3Access,
 ): Promise<Uint8Array> {
+  return (await readS3Object(bucket, key, access)).bytes;
+}
+
+/** The bytes with the ETag they were sent under. */
+export async function readS3Object(
+  bucket: string,
+  key: string,
+  access?: S3Access,
+): Promise<{ bytes: Uint8Array; etag?: string }> {
   const client = await s3Client(access);
   const result = await client.send(
     new GetObjectCommand({ Bucket: bucket, Key: key }),
@@ -246,7 +301,10 @@ export async function readS3Bytes(
     throw new Error(`S3 object has no body: ${key}`);
   }
 
-  return result.Body.transformToByteArray();
+  return {
+    bytes: await result.Body.transformToByteArray(),
+    etag: bareETag(result.ETag),
+  };
 }
 
 export async function readS3Text(bucket: string, key: string): Promise<string> {
@@ -258,17 +316,18 @@ export async function s3ObjectExists(
   key: string,
   access?: S3Access,
 ): Promise<boolean> {
-  return (await s3ObjectSize(bucket, key, access)) !== null;
+  return (await findS3Object(bucket, key, access)) !== null;
 }
 
+/** Null when there is no object, Infinity when the store does not say its size. */
 export async function s3ObjectSize(
   bucket: string,
   key: string,
   access?: S3Access,
 ): Promise<number | null> {
-  const head = await headS3Object(bucket, key, access);
+  const object = await findS3Object(bucket, key, access);
 
-  return head ? (head.ContentLength ?? 0) : null;
+  return object ? (object.size ?? Infinity) : null;
 }
 
 export async function writeS3Object(
@@ -301,6 +360,17 @@ export async function writeS3Object(
   );
 
   return size;
+}
+
+function objectInfo(item: _Object, key: string): S3ObjectInfo {
+  return {
+    key: key,
+    ...(item.Size !== undefined ? { size: item.Size } : {}),
+    ...(item.LastModified !== undefined
+      ? { lastModified: item.LastModified.toISOString() }
+      : {}),
+    ...(item.ETag !== undefined ? { etag: bareETag(item.ETag) } : {}),
+  };
 }
 
 function posixMetadata(
