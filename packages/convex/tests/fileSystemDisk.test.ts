@@ -178,6 +178,34 @@ test("a disk delete gives up once the grace period is over", async () => {
   await failed;
 });
 
+test("a purge that the file server cannot end yet is asked for again, and is done then", async () => {
+  vi.useFakeTimers();
+  fileSystem.stopsPurge = true;
+  const destroyed = disk().destroy({ purge: true });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(fileSystem.settings.get("fs-a")?.purging).toBe(true);
+  fileSystem.stopsPurge = false;
+  await vi.advanceTimersByTimeAsync(2_000);
+
+  expect(await destroyed).toBe("deleted");
+  expect(fileSystem.trash.has("fs-a")).toBe(false);
+});
+
+test("whoever opens a folder that is being cleared is told so, and to try again", async () => {
+  const busy =
+    "This folder is being cleared, so it cannot be used yet: try again in a minute";
+  fileSystem.stopsPurge = true;
+  await fileSystem.handle(
+    new Request(`${SERVER.url}/v1/disks/fs-a?purge=1`, { method: "DELETE" }),
+  );
+  const own = new FileSystemDisk(SERVER, "fs-a");
+
+  await expect(disk().create()).rejects.toThrow(busy);
+  await expect(
+    own.attachPlain({ bucket: "acme", prefix: "a/" }),
+  ).rejects.toThrow(busy);
+});
+
 test("a disk delete revokes the disk's tokens first, this second's included", async () => {
   const bodies: string[] = [];
   const answer = globalThis.fetch;
@@ -263,6 +291,17 @@ test("an own-bucket disk hides every private folder in its bucket from the momen
     folders: [AGENT, FOLDER].sort(),
     count: 2,
   });
+});
+
+test("an own-bucket disk in the trash takes keys, yet nobody gets it as ready", async () => {
+  const own = new FileSystemDisk(SERVER, BASE);
+  await own.attachPlain(STORE);
+  await own.destroy();
+
+  expect(await own.attachPlain(STORE, false)).toBe(false);
+  await expect(own.attachPlain(STORE)).rejects.toThrow(
+    "The workspace's files are in the trash: restore the workspace first",
+  );
 });
 
 test("a purge of a private folder's own-bucket disk gives it back to no other disk", async () => {

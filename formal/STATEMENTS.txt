@@ -896,6 +896,10 @@ Spec.Sandbox.Lifecycle.purge_is_final
           e ∈ (Spec.Sandbox.Lifecycle.step { } w ((Spec.Sandbox.Lifecycle.system { } w).final (trace ++ later)) i).snd →
             (∃ t, e = Spec.Sandbox.Lifecycle.Effect.opened t) ∨ ∃ m, e = Spec.Sandbox.Lifecycle.Effect.stopped m
 
+Spec.Sandbox.Lifecycle.restore_finds_what_was_counted
+  ∀ (n : Nat) (trace : List Spec.Sandbox.Lifecycle.Closing.Input),
+  (Spec.Sandbox.Lifecycle.Closing.after { } n trace).count ≤ (Spec.Sandbox.Lifecycle.Closing.after { } n trace).found n
+
 Spec.Sandbox.Lifecycle.revoked_token_is_dead
   ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input) (t : Spec.Sandbox.Lifecycle.Token),
   t ∈ ((Spec.Sandbox.Lifecycle.system { } w).final trace).revoked →

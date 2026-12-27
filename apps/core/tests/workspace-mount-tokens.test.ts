@@ -32,6 +32,7 @@ beforeEach((): void => {
     workspaceId: "ws_1",
     name: "notes",
     config: { storage: { provider: "s3" } },
+    fence: 0,
     createdAt: ACCOUNT.createdAt,
     updatedAt: ACCOUNT.updatedAt,
   });
@@ -106,6 +107,7 @@ it("a retired disk workspace gets no mount token, and is told why", async (): Pr
     workspaceId: "ws_1",
     name: "notes",
     config: { storage: { provider: "disk" as never } },
+    fence: 0,
     createdAt: ACCOUNT.createdAt,
     updatedAt: ACCOUNT.updatedAt,
   });

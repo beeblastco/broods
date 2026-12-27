@@ -327,7 +327,12 @@ test("a restore brings back nothing and says how many disks are missing, also af
   });
   expect(fileSystem.trash.size).toBe(1);
   fileSystem.before = undefined;
-  fileSystem.disks.delete(isolated);
+  await t.action(internal.aws.workspaceFiles.deleteDisks, {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+    fence: 1,
+  });
+  expect(fileSystem.trash.delete(isolated)).toBe(true);
 
   const partial = await call(t, "POST", `${path}/undelete`);
 

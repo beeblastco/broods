@@ -297,15 +297,17 @@ def settled (call : Json) : Prog Json := do
   let reason := if isUndef message then str (field (field response "$response") "statusText") else str message
   Prog.throwError "Error" s!"File server {action} failed ({code}): {reason}"
 
-/-- `isOvertaken`: whether a refusal says that a later delete, restore or write overtook the call. -/
+/-- `isOvertaken`: whether a refusal says that a later delete, restore or write overtook the call, or that
+the disk went to the trash with its workspace. -/
 def isOvertaken (_call : Json) : Prog Json := do
   match ← Prog.attempt "refusal.json" with
-  | .ok body => return .bool (["fenced", "changed"].any fun code => same (field body "code") (.str code))
+  | .ok body => return .bool (["changed", "fenced", "trashed"].any fun code => same (field body "code") (.str code))
   | .threw _ _ => return .bool false
   | .pending => Prog.unsupported "a refusal whose body never came"
 
-/-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort. True once the disk is gone; false,
-with nothing done, when a restore gave it a higher fence or it is no longer at the mark `since`. -/
+/-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort. `missing` when there was no
+disk; `overtaken`, with nothing done, when a restore gave it a higher fence, or it is in the trash or no longer
+at the mark `since`. -/
 def destroy (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let clock : Prog Int := do
@@ -326,13 +328,14 @@ def destroy (call : Json) : Prog Json := do
   -- At least one try every `DESTROY_RETRY_MS` inside `WRITER_GRACE_MS`, so this bound is loose.
   for _ in List.range (writerGraceMs / destroyRetryMs + 2) do
     let response ← callDisk (Twin.self call) "DELETE" (if query.isEmpty then "" else "?" ++ query)
-    if status response == 404 then return .bool true
-    let expired ← if status response != 409 then pure true else do
-      if truthy (← Prog.effect "isOvertaken" [← Prog.effect "response.clone"]) then return .bool false
+    if status response == 404 then return .str "missing"
+    if status response == 409 then
+      if truthy (← Prog.effect "isOvertaken" [← Prog.effect "response.clone"]) then return .str "overtaken"
+    let expired ← if status response != 409 && status response != 503 then pure true else do
       pure (decide ((← clock) ≥ started + writerGraceMs))
     if expired then
       settledEffect response "delete disk"
-      return .bool true
+      return .str "deleted"
     let _ ← Prog.effect "response.body?.cancel"
     let _ ← Prog.effect "new Promise" [Json.mkObj [("$fn", .str "")]]
   Prog.unsupported "a disk still held past the retries this bound allows"
@@ -342,6 +345,23 @@ def mark (call : Json) : Prog Json := do
   let status ← diskStatus (Twin.self call)
   if !truthy status then return .null
   return Json.mkObj [("seq", field status "head_seq"), ("identity", field status "identity")]
+
+/-- `FileSystemDisk.inTrash`: the disk's own entry among the trashed ones whose id starts with its id. -/
+def inTrash (call : Json) : Prog Json := do
+  let self := Twin.self call
+  let id := Twin.field self "id"
+  let held := field (field (← Prog.effect "listFileSystemDisks" [Twin.field self "#server", id]) "trash") (str id)
+  return if !truthy held then .null
+    else .str (if truthy (field held "purging") then "purging" else "trashed")
+
+/-- `#settledCreate`: a create over a disk that a purge is still clearing is told to come back. -/
+private def settledCreate (made : Json) (action : String) : Prog Unit := do
+  if status made == 409 then
+    if (← Prog.effect "this.inTrash") == .str "purging" then
+      let _ ← Prog.fail (α := Json) (← Prog.effect "new ClientError"
+        [.str "This folder is being cleared, so it cannot be used yet: try again in a minute",
+         .str "service_unavailable"])
+  settledEffect made action
 
 /-- `new Date(mtime_ns / 1e6).toISOString()`: the time value truncates to whole milliseconds. -/
 private def isoOfNanos (nanos : Json) : Option String :=
@@ -632,7 +652,7 @@ def create (call : Json) : Prog Json := do
     (if truthy legacy then [("import", legacy)] else [])
   let response ← callDisk (Twin.self call) "PUT" s!"?mode={diskRootMode}" jsonHeaders
     (some (.str (stringifyIn body)))
-  settledEffect response "create disk"
+  settledCreate response "create disk"
   let answer ← hidden (Twin.self call) response
     (if truthy legacy then some "import" else none)
   if truthy (field answer "import") then
@@ -765,10 +785,13 @@ def isolatedFolders (call : Json) : Prog Json := do
       | .ok (.str label) => if label.isEmpty then none else some (Json.str label)
       | _ => none)
 
+/-- Whether a restore can bring back a disk of the trash: its purge did not begin. -/
+private def comesBack (trash id : Json) : Bool := !truthy (field (field trash (str id)) "purging")
+
 /-- `destroyFileSystemWorkspace`: deletes the workspace's disk and each of its isolated disks, and with
-`purge` those already in the trash too, unless `onlyIf`, told how many there are, says no. The time up to
-which tokens end is of before that question. Answers how many are deleted now, the ones in the trash before
-included. -/
+`purge` those already in the trash too, unless `onlyIf` says no. The time up to which tokens end is of
+before that question. Answers how many are deleted now: without `purge` those in the trash before count, but
+not one whose purge began, nor one that was gone or overtaken when its delete came. -/
 def destroyFileSystemWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "fileSystemServer"
   let some now := (← Prog.effect "Date.now").getInt?.toOption
@@ -779,18 +802,20 @@ def destroyFileSystemWorkspace (call : Json) : Prog Json := do
   let trashed ← Prog.effect "workspaceDiskIds"
     [Twin.callArg call 0, .arr (objectKeys (field ids "trash")).toArray]
   if truthy (field options "onlyIf") then
-    let count := (items live).length + (items trashed).length
-    if !truthy (← Prog.effect "options.onlyIf" [toJson count]) then return toJson (0 : Nat)
-  for id in items live ++ (if truthy (field options "purge") then items trashed else []) do
+    if !truthy (← Prog.effect "options.onlyIf") then return toJson (0 : Nat)
+  let isPurge := truthy (field options "purge")
+  let mut deleted := if isPurge then 0 else ((items trashed).filter (comesBack (field ids "trash"))).length
+  for id in items live ++ (if isPurge then items trashed else []) do
     let _ ← Prog.effect "new FileSystemDisk" [server, id]
-    let _ ← Prog.effect "new FileSystemDisk(server, id).destroy"
+    let destroyed ← Prog.effect "new FileSystemDisk(server, id).destroy"
       [Json.mkObj (((["purge", "fence"].map fun name => (name, field options name)).filter
         fun (_, value) => !isUndef value) ++ [("before", toJson (now + 1))])]
-  return toJson ((items live).length + (items trashed).length)
+    if destroyed == .str "deleted" then deleted := deleted + 1
+  return toJson deleted
 
 /-- `undeleteFileSystemWorkspace`: gives each of the workspace's disks, in the trash or not, the restore's
 fence, and ends its tokens up to `before`. Refuses before the first call when there are fewer than
-`expected`, and at the first disk that is gone or that a later delete or restore overtook. -/
+`expected`, not counting one whose purge began, and at the first disk that is gone or that a later delete or restore overtook. -/
 def undeleteFileSystemWorkspace (call : Json) : Prog Json := do
   let ns := Twin.callArg call 0
   let options := Twin.callArg call 1
@@ -800,7 +825,7 @@ def undeleteFileSystemWorkspace (call : Json) : Prog Json := do
   let server ← Prog.effect "fileSystemServer"
   let ids ← Prog.effect "listFileSystemDisks" [server, ns]
   let owned := items (← Prog.effect "workspaceDiskIds"
-    [ns, .arr (items (field ids "disks") ++ objectKeys (field ids "trash")).toArray])
+    [ns, .arr (items (field ids "disks") ++ (objectKeys (field ids "trash")).filter (comesBack (field ids "trash"))).toArray])
   if owned.length < expected then
     refuse s!"{expected - owned.length} of the workspace's {expected} disks are gone from the trash, so it cannot be restored: create a new workspace"
   for id in owned do
@@ -869,14 +894,15 @@ private def orderedPairs (value : Json) : List (String × Json) :=
 
 /-- `#hidePrivate`: a plain disk from before the pattern gets it before anyone reads it. One whose
 bucket is not listed, unless the caller `relists` it, that cannot take the pattern or is on an older
-server is refused. -/
-private def hidePrivate (self : Json) (relists : Bool) : Prog Unit := do
+server is refused. False when no disk is there. -/
+private def hidePrivate (self : Json) (relists : Bool) : Prog Bool := do
   let status ← send self "GET" "" [] none
+  if FileSystem.status status == 404 then return false
   settledEffect status "status"
   let answer ← Prog.effect "status.json"
   if same (field answer "listed") (.bool false) && !relists then
     let _ ← Prog.fail (α := Json) (← Prog.effect "bucketUnlisted")
-  if truthy (← Prog.effect "hidesPrivate" [field answer "plain"]) then return
+  if truthy (← Prog.effect "hidesPrivate" [field answer "plain"]) then return true
   let changed ← send self "POST" "/exclude" jsonHeaders
     (some (.str (stringifyIn [("add_patterns", .arr #[.str privateFolders])])))
   if FileSystem.status changed == 404 || FileSystem.status changed == 405 then
@@ -889,9 +915,11 @@ private def hidePrivate (self : Json) (relists : Bool) : Prog Unit := do
   settledEffect changed "hide private folders"
   if !truthy (← Prog.effect "hidesPrivate" [← Prog.effect "changed.json"]) then
     let _ ← Prog.fail (α := Json) (← Prog.effect "fileSystemTooOldToHide")
+  return true
 
 /-- `FileSystemDisk.attachPlain`: fresh keys for a plain disk, named with the store they are for; a
-missing disk is made with its store only when `create` is not false, and answers false otherwise.
+missing disk is made with its store only when `create` is not false, and answers false otherwise, as
+one in the trash does, which takes the keys all the same.
 Before it answers true, the disk leaves every private folder out by name. -/
 def attachPlain (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -906,12 +934,11 @@ def attachPlain (call : Json) : Prog Json := do
       send self "PUT" "/credentials" jsonHeaders
         (some (.str (stringifyIn (orderedPairs location ++ orderedPairs keys))))
     else send self "GET" "" [] none
-  if status refreshed != 404 then
-    settledEffect refreshed "refresh keys"
-    let _ ← Prog.effect "refreshed.body?.cancel"
-    hidePrivate self (truthy (Twin.callArg call 3))
-    return .bool true
+  let known := status refreshed != 404
+  if known then settledEffect refreshed "refresh keys"
   let _ ← Prog.effect "refreshed.body?.cancel"
+  if known then
+    if ← hidePrivate self (truthy (Twin.callArg call 3)) then return .bool true
   if !create then return .bool false
   let access ← if truthy credentials then do
       let again ← Prog.effect "plainCredentials" [credentials]
@@ -921,7 +948,7 @@ def attachPlain (call : Json) : Prog Json := do
     stringifyIn (orderedPairs location ++ [("exclude_patterns", .arr #[.str privateFolders])] ++ access) ++
     (if truthy label then s!",\"label\":{label.compress}" else "") ++ "}"
   let made ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
-  settledEffect made "create plain disk"
+  settledCreate made "create plain disk"
   let _ ← hidden self made (some "plain")
   return .bool true
 
@@ -1168,6 +1195,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "FileSystemDisk.revocation") revocation,
    Twin.traced (model "FileSystemDisk.entries") entries,
    Twin.traced (model "FileSystemDisk.mark") mark,
+   Twin.traced (model "FileSystemDisk.inTrash") inTrash,
    Twin.traced (model "FileSystemDisk.list") list,
    Twin.traced (model "listedFile") listedFile,
    Twin.traced (model "FileSystemDisk.open") openFile,

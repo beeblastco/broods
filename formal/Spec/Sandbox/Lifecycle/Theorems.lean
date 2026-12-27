@@ -1,3 +1,4 @@
+import Spec.Sandbox.Lifecycle.Closing
 import Spec.Sandbox.Lifecycle.Machines
 
 /-! What a user may count on when a workspace is deleted, purged, restored or forked. No leakage theorem:
@@ -94,5 +95,15 @@ theorem config_tells_what_is_asked (w : World) (s : State) (i : Input) (d : Disk
     (sent : .saves d fast ∈ (step {} w s i).1.net) :
     .saves d fast ∈ s.net ∨ (i = .apply d ∧ fast = s.fast ∧ s.phase = some .live) :=
   Proofs.told_as_asked w s i d fast sent
+
+/-- A workspace in the trash can be restored: of its `n` folders at least as many come back as its delete
+counted, whichever conversations closed before it and whenever their purges arrive, also after a restore that
+died. Assumes that the file server keeps its trash. -/
+theorem restore_finds_what_was_counted (n : Nat) (trace : List Closing.Input) :
+    (Closing.after {} n trace).count ≤ (Closing.after {} n trace).found n := by
+  have g := Closing.good n trace
+  refine Nat.le_trans g.count (List.countP_mono_left fun d _ h => ?_)
+  obtain ⟨disk, e, p, _⟩ := g.safe d h
+  simp [Closing.Disk.comesBack, e, p]
 
 end Spec.Sandbox.Lifecycle

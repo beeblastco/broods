@@ -159,7 +159,12 @@ async function closeTakesTheFolder(context: VerifyContext): Promise<void> {
         name: name,
         owner: { login: "owner" },
       },
-      issue: { number: 7, title: "Bug", body: "Details" },
+      issue: {
+        number: 7,
+        title: "Bug",
+        body: "Details",
+        closed_at: new Date().toISOString(),
+      },
       installation: { id: 1 },
     });
     const response = await fetch(

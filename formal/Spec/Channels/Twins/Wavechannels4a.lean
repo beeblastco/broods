@@ -485,6 +485,7 @@ private def receiveChannelWebhook (c : Json) : Prog Json := do
   let context := a c 4
   let accountId := get account "accountId"
   let agentId := get agent "agentId"
+  let before ← Prog.effect "readBeforeClose" [accountId, agent, adapter, a c 1]
   let deployment ← Prog.effect "context.deploymentLoader" [accountId, agentId]
   let hasScope := live deployment
   if hasScope then
@@ -507,7 +508,8 @@ private def receiveChannelWebhook (c : Json) : Prog Json := do
         let _ ← Prog.attempt "cleanupChannelPartitions"
           [obj [("accountId", get account "accountId"), ("agentId", agentId),
                 ("agentConfig", get agent "config"), ("channelName", get parsed "channelName"),
-                ("conversationKey", get parsed "conversationKey"), ("eventId", get parsed "eventId")]]
+                ("conversationKey", get parsed "conversationKey"), ("eventId", get parsed "eventId"),
+                ("before", before)]]
         return obj [("kind", .str "accepted"), ("ack", ack)]
       if kind == "batch" then
         return ← Prog.unsupported "a batch admits after the receipt returns"

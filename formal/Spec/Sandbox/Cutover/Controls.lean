@@ -126,9 +126,9 @@ theorem purge_anyway_brings_back :
 file is back when the setting comes. -/
 theorem no_look_at_end_brings_back :
     let R : Rules := { looksAtEnd := false }
-    said R forgotten (ends 1) = [.cleaned 0] ∧
-      shows R forgotten (ends 1 ++ [.configure .core { legacy := .right }]) 3 = true ∧
-      said {} forgotten (ends 1) = [.cleanupFailed 0] := by decide
+    said R forgotten (ends 2) = [.cleaned 0] ∧
+      shows R forgotten (ends 2 ++ [.configure .core { legacy := .right }]) 3 = true ∧
+      said {} forgotten (ends 2) = [.cleanupFailed 0] := by decide
 
 /-- What a crash of core between the two parts of an end leaves: no old object, and the disk with the files
 it had copied, which a later run shows. The cleanup is over and said nothing. -/
@@ -187,7 +187,7 @@ theorem endless_run_is_left_to_the_next :
 
 /-- A disk that the last run makes while the old files go is deleted too. -/
 theorem disk_made_during_the_end_goes :
-    let trace := ends 3 ++ whole .core .mount 4 ++ [.edit [] [.name 7] false]
+    let trace := ends 4 ++ whole .core .mount 4 ++ [.edit [] [.name 7] false]
     (newFiles {} trace).isSome = true ∧ newFiles {} (trace ++ List.replicate 5 (.sweep 0 .ok)) = none ∧
       said {} during (trace ++ List.replicate 5 (.sweep 0 .ok)) = [.answered 0 [] [] [], .cleaned 0] := by decide
 

@@ -1,10 +1,18 @@
 // A conversation that closes while a run of it, or of a message that reopens it, still writes.
 
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { fileSystemDisk } from "@broods/convex/model/fileSystem";
+import {
+  destroyFileSystemWorkspace,
+  fileSystemDisk,
+  undeleteFileSystemWorkspace,
+} from "@broods/convex/model/fileSystem";
+import { runtime } from "../src/shared/convex/runtime.ts";
 import * as log from "../src/shared/log.ts";
 import * as sandboxes from "../src/shared/sandbox-cleanup.ts";
-import { resetStorageForTests } from "../src/shared/storage.ts";
+import {
+  resetStorageForTests,
+  setStorageForTests,
+} from "../src/shared/storage.ts";
 import { workspaceDisk } from "../src/harness/sandbox/file-system-mount.ts";
 import { closeIssue } from "./helpers/close-issue.ts";
 import {
@@ -67,6 +75,46 @@ test("what a message saved that came after the close and was done before the fir
   expect([...fileSystem.disks.get(id)!.keys()]).toEqual(["old.md", "new.md"]);
 });
 
+test("what a message saved that came while the close was still being claimed stays", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  const claims = spyOn(runtime, "mutate");
+  claims.mockImplementationOnce((async (): Promise<boolean> => {
+    latest = 2;
+    fileSystem.disks.get(id)!.set("new.md", bytes("new"));
+
+    return true;
+  }) as never);
+
+  await closing.run();
+
+  expect(claims).toHaveBeenCalled();
+  expect([...(fileSystem.disks.get(id) ?? new Map()).keys()]).toEqual([
+    "old.md",
+    "new.md",
+  ]);
+});
+
+test("what a message saved that came while core looked up the close's deployment stays", async () => {
+  let id = "";
+  const closing = closeIssue(
+    undefined,
+    () => latest,
+    (): void => {
+      latest = 2;
+      fileSystem.disks.get(id)!.set("new.md", bytes("new"));
+    },
+  );
+  id = await folderWith(closing.namespace, "old.md");
+
+  await closing.run();
+
+  expect([...(fileSystem.disks.get(id) ?? new Map()).keys()]).toEqual([
+    "old.md",
+    "new.md",
+  ]);
+});
+
 test("a close that is delivered again after the conversation reopened deletes nothing", async () => {
   const closing = closeIssue(undefined, () => latest);
   const id = await folderWith(closing.namespace, "old.md");
@@ -79,6 +127,21 @@ test("a close that is delivered again after the conversation reopened deletes no
   expect([...fileSystem.disks.get(id)!.keys()]).toEqual(["new.md"]);
 
   await closing.run("delivery-2");
+  expect(fileSystem.disks.has(id)).toBe(false);
+});
+
+test("a close that arrives late for the first time keeps what a newer message saved", async () => {
+  const closedAt = Date.now() - 60 * 60_000;
+  latest = closedAt + 60_001;
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "new.md");
+
+  await closing.run("late", closedAt);
+  expect(fileSystem.disks.has(id)).toBe(true);
+
+  // A comment sent along with the close is admitted a moment after it.
+  latest = closedAt + 60_000;
+  await closing.run("late-too", closedAt);
   expect(fileSystem.disks.has(id)).toBe(false);
 });
 
@@ -108,6 +171,77 @@ test("a folder that a run of the closed conversation writes to all the time is l
   fileSystem.before = undefined;
   await closing.run();
   expect(fileSystem.disks.has(id)).toBe(false);
+});
+
+test("a workspace that is deleted while a close runs comes back from the trash whole", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  const base = closing.namespace.slice(0, closing.namespace.indexOf("/"));
+  await folderWith(base, "shared.md");
+  let trashed = 0;
+  onFirst("GET", id, async (): Promise<void> => {
+    fileSystem.before = async (method, path): Promise<undefined> => {
+      if (method !== "DELETE" || !path.includes("if_seq")) return;
+      fileSystem.before = undefined;
+      trashed = await destroyFileSystemWorkspace(base, {
+        fence: 1,
+      });
+    };
+  });
+
+  await closing.run();
+
+  expect(trashed).toBe(2);
+  await undeleteFileSystemWorkspace(base, {
+    fence: 2,
+    before: Date.now(),
+    expected: trashed,
+  });
+  expect([...fileSystem.disks.keys()].sort()).toEqual([base, id].sort());
+  expect(log.logWarn).toHaveBeenCalledWith(
+    "Channel cleanup left a conversation's folder",
+    expect.objectContaining({ reason: "its workspace is in the trash" }),
+  );
+});
+
+test("a close from before a delete takes no folder that a restore brought back and then died", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  const base = closing.namespace.slice(0, closing.namespace.indexOf("/"));
+  await folderWith(base, "shared.md");
+  let trashed = 0;
+  onFirst("DELETE", id, async (): Promise<void> => {
+    trashed = await destroyFileSystemWorkspace(base, { fence: 1 });
+    await fetch(
+      `${process.env.FILE_SYSTEM_URL}/v1/disks/${id}/undelete?fence=2`,
+      { method: "POST" },
+    );
+  });
+
+  await closing.run();
+
+  await undeleteFileSystemWorkspace(base, {
+    fence: 3,
+    before: Date.now(),
+    expected: trashed,
+  });
+  expect([...fileSystem.disks.keys()].sort()).toEqual([base, id].sort());
+});
+
+test("a close whose workspace is in the trash says that the folder stays", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  setStorageForTests({
+    workspaceConfigs: { getById: async () => null },
+  } as never);
+
+  await closing.run();
+
+  expect(fileSystem.disks.has(id)).toBe(true);
+  expect(log.logWarn).toHaveBeenCalledWith(
+    "Channel cleanup passed a workspace over that is in the trash or gone",
+    { accountId: "acct_1", workspaceId: "ws_issue" },
+  );
 });
 
 test("a folder that was deleted and made again since a close looked at it stays", async () => {

@@ -142,7 +142,7 @@ def sweepJson : Sweep → Json
   | .keys b => toJson ["keys", settingText b]
   | .list _ _ => toJson ["list"]
   | .delete _ page _ _ => toJson ("delete" :: page.map keyText)
-  | .disks => toJson ["disks"]
+  | .disks | .trash => toJson ["disks"]
   | .drop _ => toJson ["drop"]
 
 def phaseText : Option Phase → String
@@ -396,7 +396,7 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
       call 0 .core ending .mount ++ cleanup (some ending) 3 ++ (List.replicate 3 (write :: sweeps 4)).flatten ++
         cleanup (some ending) 4),
     ("the last run of a conversation makes its disk while the old files go", both, all,
-      cleanup (some ending) 3 ++ call 0 .core ending .mount ++ [write] ++ sweeps 5),
+      cleanup (some ending) 4 ++ call 0 .core ending .mount ++ [write] ++ sweeps 5),
     ("a folder is deleted by another end, and made again with as many writes", both, all,
       call 0 .core ending .mount ++ [write] ++ cleanup (some ending) 3 ++ [.input (.cleanup 1 (some ending))] ++
         List.replicate 4 (.input (.sweep 1 .ok)) ++ [.input (.message ending)] ++ call 0 .core ending .mount ++ [write] ++
@@ -408,8 +408,8 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
       call 0 .core ending .mount ++ cleanup (some ending) 3 ++ [.input (.restart .core)] ++
         call 0 .core ending .mount ++ cleanup (some ending) 4),
     ("an end while the setting is missing", forgotten, all,
-      cleanup (some ending) 1 ++ [.input (.configure .core { legacy := .right, platform := .right })] ++
-        cleanup (some ending) 4 ++ call 0 .core ending .mount),
+      cleanup (some ending) 2 ++ [.input (.configure .core { legacy := .right, platform := .right })] ++
+        cleanup (some ending) 5 ++ call 0 .core ending .mount),
     ("an account goes while a call still runs", both, all,
       call 0 .core [] .mount ++ call 0 .convex agent .list ++ cleanup none 3 ++ call 1 .core person .mount ++
         sweeps 20 ++ call 0 .core [] .mount ++ call 0 .core person .list),

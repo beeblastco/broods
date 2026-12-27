@@ -161,8 +161,8 @@ export const suite: Suite = {
     {
       name: "an ended conversation's disk goes to the trash",
       file: INTEGRATIONS,
-      find: "          purge: true,\n          before: closedAt,\n",
-      replace: "          before: closedAt,\n",
+      find: "          purge: true,\n          fence: fence,\n",
+      replace: "          fence: fence,\n",
     },
     {
       name: "an ended conversation's folder goes in whatever state it is",
@@ -179,15 +179,21 @@ export const suite: Suite = {
     {
       name: "nobody asks for a new message after the look",
       file: INTEGRATIONS,
-      find: "    if (await isReopened())\n",
-      replace: "    if (pass < 0 && (await isReopened()))\n",
+      find: "const kept = (await isReopened())",
+      replace: "const kept = pass < 0 && (await isReopened())",
     },
     {
       name: "a message is looked for before the disk's state is read",
       file: INTEGRATIONS,
-      find: "    const mark = await disk.mark();\n    if (await isReopened())",
+      find: "    const mark = await disk.mark();\n    const kept = (await isReopened())",
       replace:
-        "    const again = await isReopened();\n    const mark = await disk.mark();\n    if (again)",
+        "    const again = await isReopened();\n    const mark = await disk.mark();\n    const kept = again",
+    },
+    {
+      name: "a folder without a disk is not looked for in the trash",
+      file: INTEGRATIONS,
+      find: "!mark && KEPT_IN_TRASH",
+      replace: "!mark && pass < 0 && KEPT_IN_TRASH",
     },
     {
       name: "a changed folder is not looked at again",

@@ -26,6 +26,8 @@ interface FakeDisk {
   identity?: string;
   /** The disk's `head_seq`, and the files it had when that was last asked for. */
   head?: { seq: number; files: Files };
+  /** Its purge began: it is in the trash, and only a purge still reaches it. */
+  purging?: true;
   /** The `iat_ms` of its writable mount's token; the mount is gone once the disk refuses that. */
   writerFrom?: number;
 }
@@ -45,6 +47,8 @@ export interface FakeFileSystemServer {
    * Set, a create with an import leaves its disk unlisted and answers 502, as the file server does.
    */
   unlistable?: boolean;
+  /** Set, a purge begins and answers 503 before it is done, as with an upload nobody answered. */
+  stopsPurge?: boolean;
   /** Set, it is a file server from before `exclude_patterns`, which it ignores. */
   old?: boolean;
   /** `METHOD /v1/disks/...` of every request in order, a ranged read ending in its range. */
@@ -145,6 +149,7 @@ async function answer(
     if (!files) return missing();
     const fenced = takeFence(fake, id, url.searchParams);
     if (fenced) return fenced;
+    if (settingsOf(fake, id).purging) return missing();
     fake.trash.delete(id);
     fake.disks.set(id, files);
     endTokens(fake, id, Number(url.searchParams.get("before") ?? -1) + 1);
@@ -152,6 +157,9 @@ async function answer(
     return new Response(null, { status: 204 });
   }
   const disk = liveDisk(fake, id);
+  // A purge may wait for keys, so the trash takes them too.
+  if (!disk && route === "credentials" && fake.trash.has(id))
+    return Response.json({});
   if (!disk) return missing();
   const { method } = request;
   if (route === "branches") {
@@ -326,12 +334,25 @@ async function diskRoute(
     if (!files && !(trashed && (purge || query.has("fence")))) return missing();
     const fenced = takeFence(fake, id, query);
     if (fenced) return fenced;
+    const { purging } = settingsOf(fake, id);
+    if (purging && !purge) return missing();
+    if (trashed && isBound && !purging)
+      return Response.json(
+        { error: "the disk is in the trash", code: "trashed" },
+        { status: 409 },
+      );
     if (isWritten(settingsOf(fake, id)))
       return refuse(409, "a writer is connected");
     const kept = files && purgeRefusal(fake, id, query);
     if (kept) return kept;
     endTokens(fake, id, Date.now() + 1);
     fake.disks.delete(id);
+    if (purge && fake.stopsPurge) {
+      settingsOf(fake, id).purging = true;
+      fake.trash.set(id, files ?? fake.trash.get(id)!);
+
+      return refuse(503, "an upload to the bucket ended without an answer");
+    }
     if (purge) {
       fake.trash.delete(id);
       fake.settings.delete(id);
@@ -458,7 +479,13 @@ function listDisks(fake: FakeFileSystemServer, url: URL): Response {
       }),
     ),
     trash: Object.fromEntries(
-      under(fake.trash).map(([id]) => [id, { deleted_at: 1_797_000_000 }]),
+      under(fake.trash).map(([id]) => [
+        id,
+        {
+          deleted_at: 1_797_000_000,
+          ...(fake.settings.get(id)?.purging ? { purging: true } : {}),
+        },
+      ]),
     ),
     ...(url.searchParams.get("usage") === "1"
       ? {

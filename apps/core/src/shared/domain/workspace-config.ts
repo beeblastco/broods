@@ -22,6 +22,8 @@ export interface WorkspaceConfigRecord {
   name: string;
   description?: string;
   config: WorkspaceRuntimeConfig;
+  /** Raised by each delete and restore: a purge that names an older one is refused. */
+  fence: number;
   createdAt: string;
   updatedAt: string;
 }

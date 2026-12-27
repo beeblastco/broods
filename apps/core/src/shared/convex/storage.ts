@@ -526,6 +526,7 @@ interface ConvexWorkspaceConfigDoc {
   name: string;
   description?: string;
   config: WorkspaceConfig;
+  fence?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -550,6 +551,7 @@ function workspaceConfigFromConvex(
         owner: { accountId: doc.accountId, workspaceId: doc._id },
       },
     },
+    fence: doc.fence ?? 0,
     createdAt: new Date(doc.createdAt).toISOString(),
     updatedAt: new Date(doc.updatedAt).toISOString(),
   };

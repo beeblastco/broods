@@ -165,8 +165,8 @@ structure Mark where
   seq : Nat := 0
   deriving DecidableEq, Repr
 
-/-- The next request of a cleanup. `mark` reads the state of a conversation's disk, and `made` asks whether
-one is there after all. `look` is the search for old files of a core without the setting; `list` asks for the page
+/-- The next request of a cleanup. `mark` reads the state of a conversation's disk, `trash` asks for one that
+is not there whether its workspace was deleted, which none is here, and `made` whether one is there after all. `look` is the search for old files of a core without the setting; `list` asks for the page
 after the keys `seen`, and `delete` takes the page it got. -/
 inductive Sweep where
   | mark
@@ -177,6 +177,7 @@ inductive Sweep where
   | delete (bucket : Setting) (page seen : List Key) (more : Bool)
   | disks
   | drop (folders : List Folder)
+  | trash
   deriving DecidableEq, Repr
 
 /-- What core deletes for good: the folder of an ended conversation, whose disk is purged, or with
@@ -653,12 +654,15 @@ def sweep (R : Rules) (s : State) (id : Nat) (c : Cleanup) (net : Net) : State Ã
   | .mark =>
     if net = .lost || net = .late then s.close id (.cleanupFailed id)
     else if R.asksAgain && c.reopened.isSome then s.close id (.cleanupLeft id)
-    else sweepObjects R s id
-      { c with seen := (s.disk c.folder).map fun _ => s.marks c.folder, tries := cleanupTries - 1 }
+    else
+      let c := { c with seen := (s.disk c.folder).map fun _ => s.marks c.folder, tries := cleanupTries - 1 }
+      if c.seen.isNone then s.sweeps id c .trash else sweepObjects R s id c
   | .made =>
     if net = .lost || net = .late then s.close id (.cleanupFailed id)
     else if (s.disk c.folder).isSome then sweepAgain s id c
     else s.close id (.cleaned id)
+  | .trash =>
+    if net = .lost || net = .late then s.close id (.cleanupFailed id) else sweepObjects R s id c
 
 /-- `verify` and `deleteSource` up to the reports: none when a disk cannot be verified yet. -/
 def reports (s : State) : Option (List Bool) :=

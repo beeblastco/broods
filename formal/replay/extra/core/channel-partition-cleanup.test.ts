@@ -139,6 +139,7 @@ function install(lookups: string[], storage?: Record<string, unknown>): void {
               workspaceId === "ws_conversation" ? "conversation" : "agent",
             ...(storage ? { storage: storage } : {}),
           },
+          fence: 0,
         };
       },
     },

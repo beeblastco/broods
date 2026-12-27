@@ -45,6 +45,7 @@ beforeEach((): void => {
     workspaceId: "ws_1",
     name: "notes",
     config: { storage: { provider: "s3" } },
+    fence: 0,
     createdAt: CREATED,
     updatedAt: CREATED,
   });
@@ -110,6 +111,7 @@ describe("on an own bucket whose keys the file server lost in a restart", () => 
           owner: { accountId: "acct_1", workspaceId: "ws_1" },
         },
       },
+      fence: 0,
       createdAt: CREATED,
       updatedAt: CREATED,
     });
@@ -204,6 +206,7 @@ it("a file of a disk whose old files were never listed is a refusal, not a missi
     workspaceId: "ws_unlisted",
     name: "notes",
     config: { storage: { provider: "s3" } },
+    fence: 0,
     createdAt: CREATED,
     updatedAt: CREATED,
   });
