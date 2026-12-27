@@ -217,8 +217,12 @@ A list below is whole only when it ends with `end of list`. Without that line a 
    copy_in() ( # copy_in <path> [etag]: a new file, or one in place of exactly that version
      set -o pipefail; trap 'rm -f part answer' EXIT; match=()
      [ -z "$2" ] || match=(-H "If-Match: $2")
-     size=$(aws s3api head-object --bucket "$BUCKET" --key "${disk:?}/$1" --query ContentLength --output text) &&
-       aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$1" part && [ "$(wc -c < part)" -eq "$size" ] &&
+     no() { echo "NOT copied: $1" >&2; exit 1; }
+     node -e 'const path = process.argv[1]; process.exit(path === path.trim().replace(/^\/+|\/+$/g, "") ? 0 : 1)' -- "$1" ||
+       no "core would change the name '$1', use mount_in"
+     size=$(aws s3api head-object --bucket "$BUCKET" --key "${disk:?}/$1" --query ContentLength --output text) || no "$1"
+     [ "$size" -le 67108864 ] || no "$1 is over the 64 MiB of one call, use mount_in"
+     aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$1" part && [ "$(wc -c < part)" -eq "$size" ] &&
        [ "$(etag "$1")" = "${2:-none}" ] &&
        api "$account" -T part "${match[@]}" -w '\n%{http_code}\n' \
          "$CORE/v1/workspaces/$workspace/file?path=$(jq -rn --arg path "$1" '$path | @uri')" > answer &&
@@ -226,6 +230,22 @@ A list below is whole only when it ends with `end of list`. Without that line a 
      echo "NOT copied: $1, which is now at version $(etag "$1")" >&2; cat answer 2> /dev/null; exit 1
    )
    ```
+
+   A file over 64 MiB, or with white space at either end of its path, goes in through a mount in the same pause. That needs Linux with `fuse3` and the server's `file-system`, the mount address in `MOUNT` and a token: `export FILE_SYSTEM_TOKEN=$(file-system token "$disk" 3600)` with the server's `FILE_SYSTEM_TOKEN_SECRET`, or that command run in its pod. Leave out `--tls` when the server has none. It refuses a file that is there: to replace one, compare the two and delete it first. It also refuses a path no disk can hold, with an empty, `.` or `..` part: leave that one in the bucket. When it says that the mount did not save in time, the mount stays up: once the server answers, run `file-system session down` on that folder before the pause ends.
+
+   ```bash
+   mount_in() ( # mount_in <path>
+     umask 0; root=$(realpath "$(mktemp -d)"); to="$root/$1"; ok=
+     file-system session up --server "${MOUNT:?}" --tls "$root" || exit 1
+     [ "$(realpath -m "$to")" = "$to" ] && [ ! -e "$to" ] && mkdir -p "$(dirname "$to")" &&
+       size=$(aws s3api head-object --bucket "$BUCKET" --key "${disk:?}/$1" --query ContentLength --output text) &&
+       aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$1" "$to" && [ "$(wc -c < "$to")" -eq "$size" ] && ok=1
+     file-system session down "$root" && [ "$ok" ] && echo "copied: '$1'" && exit
+     echo "NOT copied: '$1'" >&2; exit 1
+   )
+   ```
+
+   After the last copy, still in the pause, run the list again: only the paths you left out on purpose may remain.
 
 9. Check the copies: `npx convex run workspace/legacyImport:verify '{"accountId": "…", "workspaceId": "…"}'` only compares. Every disk must say `verified: true`; `[]` means that nothing was imported. `mismatched` names an old object written again after its copy. Note `etag <path>` first, then compare the two. When the old bucket's is the right one, `copy_in <path> '<etag>'` replaces exactly the version you compared, in a pause as in step 8. It stays `mismatched`, so step 10 refuses the workspace. Tell users to reload an open dashboard.
 10. Delete old objects only for a workspace whose owner asked: `workspace/legacyImport:deleteSource`, same arguments. It refuses when a disk does not verify. An old object changed or removed since its copy blocks it for good: delete that workspace's old objects by hand.
