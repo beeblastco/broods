@@ -645,6 +645,8 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
     if socketReady socket != num 1 then return undef
     let buffered ← Prog.effect "socket.getBufferedAmount"
     if n buffered <= limit then return undef
+    let full ← Prog.effect "isQueueFull"
+    if truth full then return undef
     let now ← Prog.effect "Date.now"
     if n now >= deadline then return undef
     Prog.input fun
@@ -853,7 +855,7 @@ private def stageSessionAuth (call : Json) : Prog Json := do
        [("expiresAt", f ticket "expiresAt")]))])
 
 private def serviceAccount (headers : Json) : Prog Json := do
-  let accountId := orElse (f headers "x-account-id") (f headers "X-Account-Id")
+  let accountId := f headers "x-account-id"
   if !truth accountId then return Json.null
   let _ ← Prog.effect "getStorage"
   let account ← Prog.effect "getStorage().accounts.getById" [accountId]
@@ -977,7 +979,8 @@ private def sendObservability (call : Json) : Prog Json := do
   match ← Prog.attempt "socket.send"
       [j (Twin.jsonStringify 16 payload), f (socketData socket) "compress"] with
   | .threw _ _ => pure (toJson false)
-  | _ => pure (toJson true)
+  | .ok written => pure (toJson (written != num 0))
+  | .pending => Prog.unsupported "an unfinished send"
 
 private def waveTwins : List Twin :=
   [Twin.traced "apps/gateway/src/utils.ts#mapWithConcurrency" mapConcurrent,

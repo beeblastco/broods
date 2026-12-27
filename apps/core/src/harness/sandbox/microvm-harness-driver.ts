@@ -17,6 +17,7 @@ import {
   HarnessShellProcess,
   type HarnessShellExecutor,
   readFileChunk,
+  shellProcessError,
 } from "./harness-shell-process.ts";
 import { type SandboxUsage, reportSandboxUsage } from "./live-status.ts";
 import type { MicrovmHarnessReservation } from "./microvm-executor.ts";
@@ -319,7 +320,8 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
       ].join(" && "),
       options.abortSignal ? { abortSignal: options.abortSignal } : undefined,
     );
-    if (result.exitCode !== 0) throw microvmError("write file", result);
+    if (result.exitCode !== 0)
+      throw shellProcessError("write file", result, "MicroVM");
   }
 
   async getPortUrl(options: {
@@ -367,16 +369,5 @@ function isMicrovmHarnessExecutor(
     typeof value.runHarnessCommand === "function" &&
     "createHarnessAuthToken" in value &&
     typeof value.createHarnessAuthToken === "function"
-  );
-}
-
-function microvmError(
-  operation: string,
-  result: { stdout: string; stderr: string; exitCode: number },
-): Error {
-  return new Error(
-    result.stderr ||
-      result.stdout ||
-      `MicroVM failed to ${operation} (exit ${result.exitCode})`,
   );
 }

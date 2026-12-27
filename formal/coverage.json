@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 21232,
-    "excluded": 747,
-    "verifiable": 20485,
-    "verified": 10875,
-    "byTwin": 10173,
-    "byReplay": 702,
-    "arms": 15672,
-    "armsVerified": 7875
+    "statements": 21747,
+    "excluded": 728,
+    "verifiable": 21019,
+    "verified": 10916,
+    "byTwin": 10144,
+    "byReplay": 772,
+    "arms": 15966,
+    "armsVerified": 7930
   },
-  "twins": 1948,
+  "twins": 1950,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -51,30 +51,26 @@
     "apps/core/src/accounts/mcp-service.ts#parseProbe",
     "apps/core/src/accounts/mcp-service.ts#probeRecord",
     "apps/core/src/harness/ai-sdk-harness/adapters/claude-code.ts#createClaudeCodeAdapter",
-    "apps/core/src/harness/ai-sdk-harness/adapters/claude-code.ts#createConfiguredClaudeCodeAdapter",
+    "apps/core/src/harness/ai-sdk-harness/adapters/claude-code.ts#createConfiguredClaudeCode",
     "apps/core/src/harness/ai-sdk-harness/adapters/codex.ts#createCodexAdapter",
-    "apps/core/src/harness/ai-sdk-harness/adapters/codex.ts#createConfiguredCodexAdapter",
-    "apps/core/src/harness/ai-sdk-harness/adapters/deepagents.ts#createConfiguredDeepAgentsAdapter",
+    "apps/core/src/harness/ai-sdk-harness/adapters/codex.ts#createConfiguredCodex",
+    "apps/core/src/harness/ai-sdk-harness/adapters/deepagents.ts#createConfiguredDeepAgents",
     "apps/core/src/harness/ai-sdk-harness/adapters/deepagents.ts#createDeepAgentsAdapter",
     "apps/core/src/harness/ai-sdk-harness/adapters/index.ts#createAiSdkHarnessAdapter",
-    "apps/core/src/harness/ai-sdk-harness/adapters/index.ts#createConfiguredAiSdkHarnessAdapter",
     "apps/core/src/harness/ai-sdk-harness/adapters/index.ts#harnessAdapterVersion",
     "apps/core/src/harness/ai-sdk-harness/adapters/index.ts#harnessSessionParking",
     "apps/core/src/harness/ai-sdk-harness/adapters/index.ts#harnessSharesSandbox",
     "apps/core/src/harness/ai-sdk-harness/adapters/index.ts#harnessSteersMidTurn",
     "apps/core/src/harness/ai-sdk-harness/adapters/index.ts#harnessTextBeforeImages",
-    "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#createConfiguredOpenCodeAdapter",
+    "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#createConfiguredOpenCode",
     "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#createOpenCodeAdapter",
     "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#openCodeAnthropicVariants",
     "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#openCodeOpenAiVariants",
     "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#openCodeVariant",
     "apps/core/src/harness/ai-sdk-harness/adapters/opencode.ts#openCodeVariants",
-    "apps/core/src/harness/ai-sdk-harness/adapters/pi.ts#createConfiguredPiAdapter",
     "apps/core/src/harness/ai-sdk-harness/adapters/pi.ts#createPiAdapter",
-    "apps/core/src/harness/ai-sdk-harness/adapters/pi.ts#createPiSessionStorage",
-    "apps/core/src/harness/ai-sdk-harness/adapters/pi.ts#resolvePrefixedAuthEnv",
-    "apps/core/src/harness/ai-sdk-harness/adapters/pi.ts#trim",
     "apps/core/src/harness/ai-sdk-harness/provider.ts#anthropicHarnessReasoning",
+    "apps/core/src/harness/ai-sdk-harness/provider.ts#harnessAuth",
     "apps/core/src/harness/ai-sdk-harness/provider.ts#harnessEffort",
     "apps/core/src/harness/ai-sdk-harness/provider.ts#requireHarnessModelId",
     "apps/core/src/harness/ai-sdk-harness/provider.ts#requireHarnessProviderName",
@@ -84,10 +80,13 @@
     "apps/core/src/harness/ai-sdk-harness/provider.ts#resolveGatewayAuthEnv",
     "apps/core/src/harness/ai-sdk-harness/provider.ts#resolveHarnessProviderBaseUrl",
     "apps/core/src/harness/ai-sdk-harness/provider.ts#resolveOpenAiAuthEnv",
+    "apps/core/src/harness/ai-sdk-harness/runtime.ts#builtinToolApprovalPolicy",
     "apps/core/src/harness/ai-sdk-harness/runtime.ts#createHarnessAgent",
+    "apps/core/src/harness/ai-sdk-harness/runtime.ts#harnessV2Settings",
     "apps/core/src/harness/ai-sdk-harness/runtime.ts#resolveHarnessToolFiltering",
     "apps/core/src/harness/ai-sdk-harness/runtime.ts#withoutHarnessBuiltinTools",
     "apps/core/src/harness/ai-sdk-harness/runtime.ts#withoutHarnessQuestionPrompt",
+    "apps/core/src/harness/ai-sdk-harness/sandbox.ts#harnessV2Session",
     "apps/core/src/harness/ai-sdk-harness/sandbox.ts#requireAiSdkHarnessCompute",
     "apps/core/src/harness/ai-sdk-harness/sandbox.ts#versionScopedReservationKey",
     "apps/core/src/harness/ai-sdk-harness/session.ts#destroyHarnessSession",
@@ -141,6 +140,7 @@
     "apps/core/src/harness/channel-media.ts#mediaReferenceUrl",
     "apps/core/src/harness/channel-media.ts#nativePart",
     "apps/core/src/harness/channel-media.ts#parseMediaReference",
+    "apps/core/src/harness/channel-media.ts#recordInboundBytes",
     "apps/core/src/harness/channel-media.ts#replayedImageLink",
     "apps/core/src/harness/channel-media.ts#resolveMediaType",
     "apps/core/src/harness/channel-media.ts#sealBytes",
@@ -178,7 +178,6 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
-    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -199,6 +198,7 @@
     "apps/core/src/harness/handler.ts#isNatsWorkerInvocation",
     "apps/core/src/harness/handler.ts#loadReentryTarget",
     "apps/core/src/harness/handler.ts#onSocket",
+    "apps/core/src/harness/handler.ts#openTurnTrace",
     "apps/core/src/harness/handler.ts#ownerCheckForStream",
     "apps/core/src/harness/handler.ts#ownerCheckForStream/return",
     "apps/core/src/harness/handler.ts#parseAccountAgentFromScopedKey",
@@ -210,6 +210,7 @@
     "apps/core/src/harness/handler.ts#scheduledFireTime",
     "apps/core/src/harness/handler.ts#senderFields",
     "apps/core/src/harness/handler.ts#settleCronRun",
+    "apps/core/src/harness/harness.ts#contextOnTrace",
     "apps/core/src/harness/harness.ts#errorMessage",
     "apps/core/src/harness/harness.ts#extractApprovalRequests",
     "apps/core/src/harness/harness.ts#foldAgentFinished",
@@ -230,6 +231,7 @@
     "apps/core/src/harness/harness.ts#summarizeApprovalRequest",
     "apps/core/src/harness/harness.ts#summarizeToolsUsed",
     "apps/core/src/harness/harness.ts#systemTraceAttributes",
+    "apps/core/src/harness/harness.ts#takeIntakeTraceId",
     "apps/core/src/harness/harness.ts#toToolCallPart",
     "apps/core/src/harness/harness.ts#toolOutputWithoutMediaBytes",
     "apps/core/src/harness/harness.ts#toolSpanDurationMs",
@@ -386,8 +388,8 @@
     "apps/core/src/harness/mcp-tasks.ts#updateTask",
     "apps/core/src/harness/mcp/client.ts#chainWithoutNames",
     "apps/core/src/harness/mcp/client.ts#clampTtlMs",
-    "apps/core/src/harness/mcp/client.ts#connectClient",
     "apps/core/src/harness/mcp/client.ts#isImageLink",
+    "apps/core/src/harness/mcp/client.ts#listingAge",
     "apps/core/src/harness/mcp/client.ts#mcpConnection",
     "apps/core/src/harness/mcp/client.ts#mcpRequestHeaders",
     "apps/core/src/harness/mcp/client.ts#principalHeaders",
@@ -427,7 +429,6 @@
     "apps/core/src/harness/plan-limits.ts#planRefusalResponse",
     "apps/core/src/harness/plan-limits.ts#planRefusalText",
     "apps/core/src/harness/plan-limits.ts#refundRun",
-    "apps/core/src/harness/plan-limits.ts#resetPlanLimitsForTests",
     "apps/core/src/harness/plan-limits.ts#storageLimit",
     "apps/core/src/harness/policy.ts#approvalDecision",
     "apps/core/src/harness/policy.ts#channelPolicyIdentity",
@@ -530,6 +531,7 @@
     "apps/core/src/harness/run-spans.ts#createRunSpanTracker",
     "apps/core/src/harness/run-spans.ts#createRunSpanTracker/get",
     "apps/core/src/harness/run-spans.ts#createRunSpanTracker/late",
+    "apps/core/src/harness/run-spans.ts#createRunSpanTracker/phase",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.getInstanceInfo",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#CloudflareSandboxExecutor.run",
     "apps/core/src/harness/sandbox/cloudflare-executor.ts#cloudflareConnection",
@@ -592,6 +594,7 @@
     "apps/core/src/harness/sandbox/live-status.ts#sandboxNeighbours",
     "apps/core/src/harness/sandbox/machine-executor.ts#assertAgentAllowed",
     "apps/core/src/harness/sandbox/machine-executor.ts#connectedMachine",
+    "apps/core/src/harness/sandbox/machine-executor.ts#connectionFor",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineUpgrade",
     "apps/core/src/harness/sandbox/machine-executor.ts#machineServingMcp",
@@ -659,11 +662,13 @@
     "apps/core/src/harness/sandbox/s3-mount.ts#sessionIdentity",
     "apps/core/src/harness/sandbox/s3-mount.ts#workspaceReadContext",
     "apps/core/src/harness/sandbox/utils.ts#assertSnapshotBootable",
+    "apps/core/src/harness/sandbox/utils.ts#configScopedKey",
     "apps/core/src/harness/sandbox/utils.ts#configString",
     "apps/core/src/harness/sandbox/utils.ts#configuredSandboxSpecs",
     "apps/core/src/harness/sandbox/utils.ts#execRunResult",
     "apps/core/src/harness/sandbox/utils.ts#isExecResponse",
     "apps/core/src/harness/sandbox/utils.ts#isSandboxGoneError",
+    "apps/core/src/harness/sandbox/utils.ts#keyNamespace",
     "apps/core/src/harness/sandbox/utils.ts#mergeSandboxEnv",
     "apps/core/src/harness/sandbox/utils.ts#meterEphemeralSandbox",
     "apps/core/src/harness/sandbox/utils.ts#meterEphemeralSandbox/return~2",
@@ -729,12 +734,12 @@
     "apps/core/src/harness/session.ts#Session.claim",
     "apps/core/src/harness/session.ts#Session.claimMessageTurn",
     "apps/core/src/harness/session.ts#Session.confirmOwner",
+    "apps/core/src/harness/session.ts#Session.enableDefaultHarness",
     "apps/core/src/harness/session.ts#Session.isWorkspaceEnabled",
     "apps/core/src/harness/session.ts#Session.markSensitive",
     "apps/core/src/harness/session.ts#Session.nextCreatedAt",
     "apps/core/src/harness/session.ts#Session.noteSensitiveEntries",
     "apps/core/src/harness/session.ts#Session.policyContext",
-    "apps/core/src/harness/session.ts#Session.readHarnessSessionEntries",
     "apps/core/src/harness/session.ts#Session.recordToolResultRead",
     "apps/core/src/harness/session.ts#Session.release",
     "apps/core/src/harness/session.ts#Session.releaseMessageTurn",
@@ -1043,10 +1048,8 @@
     "apps/core/src/harness/usage-metering.ts#modelTokenAttributes",
     "apps/core/src/harness/usage-metering.ts#usageTokenTotals",
     "apps/core/src/harness/usage-metering.ts#windowMs",
-    "apps/core/src/harness/worker-queue.ts#dispatchInProcessWorker",
-    "apps/core/src/harness/worker-queue.ts#dispatchInProcessWorker/arg0~2",
     "apps/core/src/harness/worker-queue.ts#drainInProcessWorkers",
-    "apps/core/src/harness/worker-queue.ts#enqueueWorker",
+    "apps/core/src/harness/worker-queue.ts#fairestPendingRun",
     "apps/core/src/harness/worker-queue.ts#renewQueuedLease",
     "apps/core/src/harness/worker-queue.ts#withQueuePlace",
     "apps/core/src/harness/worker-queue.ts#workerQueueFull",
@@ -1059,6 +1062,7 @@
     "apps/core/src/shared/auth.ts#claimLastUsedWrite",
     "apps/core/src/shared/auth.ts#extractBearerToken",
     "apps/core/src/shared/auth.ts#isServiceToken",
+    "apps/core/src/shared/auth.ts#openDeploymentUser",
     "apps/core/src/shared/auth.ts#resolveAccountSecretAuth",
     "apps/core/src/shared/auth.ts#resolveBearerAuth",
     "apps/core/src/shared/auth.ts#resolveRoleSessionAuth",
@@ -1113,9 +1117,13 @@
     "apps/core/src/shared/convex/sandbox-instances.ts#upsertSandboxInstance",
     "apps/core/src/shared/convex/sandbox-snapshots.ts#findSandboxSnapshot",
     "apps/core/src/shared/convex/sandbox-snapshots.ts#upsertSandboxSnapshot",
+    "apps/core/src/shared/convex/storage.ts#accountFromConvex",
+    "apps/core/src/shared/convex/storage.ts#accountHookFromConvex",
     "apps/core/src/shared/convex/storage.ts#agentFromConvex",
     "apps/core/src/shared/convex/storage.ts#agentPolicyFromConvex",
+    "apps/core/src/shared/convex/storage.ts#channelRecordFromConvex",
     "apps/core/src/shared/convex/storage.ts#cronFromConvex",
+    "apps/core/src/shared/convex/storage.ts#mcpFromConvex",
     "apps/core/src/shared/convex/storage.ts#sandboxConfigFromConvex",
     "apps/core/src/shared/convex/storage.ts#workspaceConfigFromConvex",
     "apps/core/src/shared/discord-channel.ts#BroodsDiscordAdapter.parseCommand",
@@ -1133,6 +1141,7 @@
     "apps/core/src/shared/discord-channel.ts#discordAttachments",
     "apps/core/src/shared/discord-channel.ts#discordMediaType",
     "apps/core/src/shared/discord-channel.ts#discordStickers",
+    "apps/core/src/shared/discord-channel.ts#ephemeralReply",
     "apps/core/src/shared/discord-channel.ts#formatDiscordMessageText",
     "apps/core/src/shared/discord-channel.ts#gatewayAck",
     "apps/core/src/shared/discord-channel.ts#isGatewayMessage",
@@ -1142,7 +1151,6 @@
     "apps/core/src/shared/discord-channel.ts#toDiscordGatewayThread",
     "apps/core/src/shared/discord-channel.ts#toDiscordInteractionThread",
     "apps/core/src/shared/discord-channel.ts#toDiscordSource",
-    "apps/core/src/shared/discord-channel.ts#unsupportedInteractionResponse",
     "apps/core/src/shared/discord-wire.ts#discordForwarderToken",
     "apps/core/src/shared/domain/accounts.ts#createAccountId",
     "apps/core/src/shared/domain/accounts.ts#createAccountSecret",
@@ -1237,9 +1245,11 @@
     "apps/core/src/shared/http.ts#lookupUntilAborted",
     "apps/core/src/shared/http.ts#normalizePath",
     "apps/core/src/shared/http.ts#parseJsonBody",
+    "apps/core/src/shared/http.ts#publicHostAddress",
     "apps/core/src/shared/http.ts#publicHostFetch",
     "apps/core/src/shared/http.ts#readCappedBody",
     "apps/core/src/shared/http.ts#resetPublicHostsForTests",
+    "apps/core/src/shared/http.ts#uncompressed",
     "apps/core/src/shared/in-flight.ts#inFlightForTests",
     "apps/core/src/shared/in-flight.ts#waitUntil",
     "apps/core/src/shared/instagram-channel.ts#createInstagramChannel",
@@ -1321,7 +1331,6 @@
     "apps/core/src/shared/pancake-channel.ts#pancakeDropReason",
     "apps/core/src/shared/pancake-channel.ts#parseJsonBody",
     "apps/core/src/shared/pancake-channel.ts#postPancakeMessage",
-    "apps/core/src/shared/pancake-channel.ts#sendPancakeMessage",
     "apps/core/src/shared/pancake-channel.ts#toPancakeSource",
     "apps/core/src/shared/paths.ts#stripTrailingSlashes",
     "apps/core/src/shared/run-token.ts#derivedKey",
@@ -1361,6 +1370,7 @@
     "apps/core/src/shared/s3.ts#isMissingS3Error",
     "apps/core/src/shared/s3.ts#listS3Prefix",
     "apps/core/src/shared/s3.ts#posixMetadata",
+    "apps/core/src/shared/s3.ts#publicEndpointOnly",
     "apps/core/src/shared/s3.ts#putS3Object",
     "apps/core/src/shared/s3.ts#s3ObjectExists",
     "apps/core/src/shared/s3.ts#writeS3Object",
@@ -1444,7 +1454,6 @@
     "apps/core/src/shared/teams-channel.ts#createTeamsChannel/actions",
     "apps/core/src/shared/teams-channel.ts#createTeamsChannel/authenticate",
     "apps/core/src/shared/teams-channel.ts#createTeamsChannel/parse",
-    "apps/core/src/shared/teams-channel.ts#createTeamsChannel/sendText",
     "apps/core/src/shared/teams-channel.ts#teamsIdentity",
     "apps/core/src/shared/teams-channel.ts#toInboundMessage",
     "apps/core/src/shared/teams-channel.ts#toTeamsSource",
@@ -1535,7 +1544,6 @@
     "apps/core/src/shared/zalo-channel.ts#createZaloChannel/authenticate",
     "apps/core/src/shared/zalo-channel.ts#createZaloChannel/canHandle",
     "apps/core/src/shared/zalo-channel.ts#createZaloChannel/parse",
-    "apps/core/src/shared/zalo-channel.ts#describeZaloUpdate",
     "apps/core/src/shared/zalo-channel.ts#formatZaloError",
     "apps/core/src/shared/zalo-channel.ts#ignoreZaloUpdate",
     "apps/core/src/shared/zalo-channel.ts#isZaloChatType",
@@ -1628,13 +1636,11 @@
     "apps/gateway/src/agent.ts#stopActiveRun",
     "apps/gateway/src/agent.ts#submitControl",
     "apps/gateway/src/agent.ts#userScoped",
-    "apps/gateway/src/agent.ts#waitForNatsTail",
     "apps/gateway/src/agent.ts#watchUserTokenLifetime",
     "apps/gateway/src/agent.ts#watchUserTokenLifetime/arg0",
     "apps/gateway/src/main.ts#createGateway",
     "apps/gateway/src/main.ts#createGateway/close",
     "apps/gateway/src/main.ts#createGateway/open",
-    "apps/gateway/src/main.ts#gatewayConfigFromEnv",
     "apps/gateway/src/observability.ts#cleanupObservabilityStream",
     "apps/gateway/src/observability.ts#closeIfExpired",
     "apps/gateway/src/observability.ts#fetchLokiBackfill",
@@ -1671,7 +1677,6 @@
     "apps/gateway/src/terminal.ts#isSessionInitFrame",
     "apps/gateway/src/terminal.ts#natsSpentTickets",
     "apps/gateway/src/terminal.ts#openTerminalTicketWithSecrets",
-    "apps/gateway/src/terminal.ts#openTerminalUpstream",
     "apps/gateway/src/terminal.ts#relayCloseCode",
     "apps/gateway/src/terminal.ts#relayTerminalInput",
     "apps/gateway/src/terminal.ts#spentTicketKey",
@@ -1680,7 +1685,6 @@
     "apps/gateway/src/utils.ts#bearerToken",
     "apps/gateway/src/utils.ts#errorMessage",
     "apps/gateway/src/utils.ts#errorText",
-    "apps/gateway/src/utils.ts#gatewayLimitsFromEnv",
     "apps/gateway/src/utils.ts#isOriginAllowed",
     "apps/gateway/src/utils.ts#mapWithConcurrency",
     "apps/gateway/src/utils.ts#normalizeBaseUrl",
@@ -1817,7 +1821,6 @@
     "packages/convex/model/envelope.ts#webKey",
     "packages/convex/model/envelope.ts#wrapAad",
     "packages/convex/model/envelope.ts#wrapAccountKey",
-    "packages/convex/model/harnessSessionEntries.ts#harnessEntryBytes",
     "packages/convex/model/httpJson.ts#json",
     "packages/convex/model/httpJson.ts#jsonError",
     "packages/convex/model/httpJson.ts#methodNotAllowed",
@@ -1963,9 +1966,9 @@
     "test-helper": 30,
     "platform-entry": 143,
     "vendor-passthrough": 8,
-    "telemetry": 254,
+    "telemetry": 246,
     "delegate": 1,
-    "out-of-process": 311
+    "out-of-process": 300
   },
   "table": [
     [
@@ -1978,60 +1981,60 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "2285", "145", "2140", "58.8%", "1240", "19", "937/1610"],
-    ["agent", "4751", "272", "4479", "43.8%", "1842", "119", "1450/3331"],
-    ["channels", "3829", "2", "3827", "67.4%", "2404", "176", "1929/3225"],
-    ["config", "631", "0", "631", "85.6%", "484", "56", "374/523"],
-    ["hosted", "2362", "320", "2042", "44.4%", "760", "147", "595/1382"],
-    ["runs", "1950", "8", "1942", "32.2%", "600", "26", "426/1414"],
-    ["sandbox", "5332", "0", "5332", "54.8%", "2788", "133", "2146/4155"],
-    ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "21232", "747", "20485", "53.1%", "10173", "702", "7875/15672"]
+    ["access", "2404", "145", "2259", "55.1%", "1224", "20", "932/1660"],
+    ["agent", "4970", "264", "4706", "41.4%", "1838", "111", "1464/3450"],
+    ["channels", "3842", "2", "3840", "67.2%", "2403", "177", "1928/3225"],
+    ["config", "632", "0", "632", "85.6%", "485", "56", "385/528"],
+    ["hosted", "2405", "309", "2096", "43.5%", "733", "179", "570/1420"],
+    ["runs", "1967", "8", "1959", "33.2%", "624", "27", "479/1425"],
+    ["sandbox", "5417", "0", "5417", "54.3%", "2807", "133", "2161/4213"],
+    ["workers", "110", "0", "110", "90.0%", "30", "69", "11/45"],
+    ["all", "21747", "728", "21019", "51.9%", "10144", "772", "7930/15966"]
   ],
   "largestUnverified": [
     {
       "source": "apps/core/src/harness/harness.ts#runAgentLoop",
-      "count": 474
+      "count": 484
+    },
+    {
+      "source": "packages/convex/agent/crons.ts#<unlisted>",
+      "count": 164
     },
     {
       "source": "apps/core/src/shared/convex/storage.ts#<unlisted>",
       "count": 154
     },
     {
-      "source": "packages/convex/agent/crons.ts#<unlisted>",
-      "count": 150
+      "source": "apps/gateway/src/agent.ts#followExecution",
+      "count": 117
     },
     {
       "source": "apps/core/src/shared/slack-channel.ts#toSlackStream",
-      "count": 118
+      "count": 106
     },
     {
       "source": "apps/core/src/harness/handler.ts#runChannelTurns",
-      "count": 98
+      "count": 101
     },
     {
       "source": "apps/lambda/handler.mjs#runRequest",
-      "count": 89
+      "count": 94
     },
     {
       "source": "apps/core/src/harness/tools/index.ts#createTools",
       "count": 87
     },
     {
-      "source": "apps/gateway/src/agent.ts#followExecution",
-      "count": 71
-    },
-    {
       "source": "apps/gateway/src/observability.ts#fetchTempoBackfill",
       "count": 71
     },
     {
-      "source": "apps/core/src/harness/isolate/executor.ts#streamViaOneShot",
-      "count": 62
+      "source": "apps/core/src/harness/handler.ts#admitChannelMessage",
+      "count": 65
     },
     {
-      "source": "apps/core/src/harness/handler.ts#admitChannelMessage",
-      "count": 60
+      "source": "apps/core/src/harness/isolate/executor.ts#streamViaOneShot",
+      "count": 63
     },
     {
       "source": "apps/core/src/harness/handler.ts#handleNatsWorkerRequest",
@@ -2044,6 +2047,10 @@
     {
       "source": "apps/core/src/harness/handler.ts#handleAsyncWorkerRequest",
       "count": 54
+    },
+    {
+      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.runTask",
+      "count": 52
     },
     {
       "source": "packages/convex/model/agentRules.ts#<unlisted>",
@@ -2075,10 +2082,10 @@
     },
     {
       "source": "apps/core/src/harness/integrations.ts#parseDirectPayload",
-      "count": 45
+      "count": 44
     },
     {
-      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.runTask",
+      "source": "apps/core/src/harness/mcp/client.ts#listMcpTools",
       "count": 43
     },
     {
@@ -2090,24 +2097,32 @@
       "count": 41
     },
     {
-      "source": "apps/core/src/shared/otel.ts#initOtel",
-      "count": 40
-    },
-    {
       "source": "apps/core/src/harness/tools/async-status.tool.ts#asyncStatusTool",
       "count": 40
     },
     {
-      "source": "apps/core/src/harness/run-spans.ts#createRunSpanTracker",
+      "source": "apps/core/src/server.ts#readBody",
       "count": 39
     },
     {
-      "source": "apps/core/src/server.ts#<unlisted>",
-      "count": 36
+      "source": "apps/core/src/harness/ai-sdk-harness/session.ts#streamHarnessTurn",
+      "count": 39
     },
     {
-      "source": "apps/core/src/shared/auth.ts#resolveDirectAuthAndAgent",
-      "count": 35
+      "source": "apps/gateway/src/terminal.ts#connectUpstream",
+      "count": 38
+    },
+    {
+      "source": "apps/core/src/shared/otel.ts#initOtel",
+      "count": 38
+    },
+    {
+      "source": "apps/lambda/handler.mjs#<unlisted>",
+      "count": 38
+    },
+    {
+      "source": "apps/core/src/server.ts#<unlisted>",
+      "count": 37
     },
     {
       "source": "apps/core/src/accounts/mcp-service.ts#handleMcpServiceRpc",
@@ -2138,11 +2153,15 @@
       "count": 33
     },
     {
-      "source": "apps/core/src/harness/mcp/client.ts#listMcpTools",
+      "source": "apps/core/src/harness/mcp/connection.ts#finishSignIn",
       "count": 33
     },
     {
       "source": "apps/core/src/harness/handler.ts#handleDirectAnswers",
+      "count": 33
+    },
+    {
+      "source": "apps/core/src/harness/run-spans.ts#createRunSpanTracker",
       "count": 33
     },
     {
@@ -2178,19 +2197,11 @@
       "count": 31
     },
     {
-      "source": "apps/core/src/harness/mcp/connection.ts#finishSignIn",
-      "count": 31
-    },
-    {
       "source": "apps/core/src/harness/sandbox/microvm-websocket-proxy.ts#MicrovmWebSocketProxy.#connectUpstream",
       "count": 31
     },
     {
       "source": "apps/gateway/src/observability.ts#startSandboxLogPoll",
-      "count": 30
-    },
-    {
-      "source": "apps/lambda/handler.mjs#<unlisted>",
       "count": 30
     },
     {
@@ -2214,7 +2225,7 @@
       "count": 29
     },
     {
-      "source": "apps/core/src/harness/channel-media.ts#ingestInboundAttachments",
+      "source": "apps/core/src/harness/subagents.ts#resumeLostSubagentResults",
       "count": 28
     },
     {
@@ -2226,7 +2237,7 @@
       "count": 28
     },
     {
-      "source": "apps/core/src/server.ts#readBody",
+      "source": "apps/core/src/shared/auth.ts#resolveDirectAuthAndAgent",
       "count": 27
     },
     {
@@ -2235,6 +2246,14 @@
     },
     {
       "source": "apps/core/src/harness/skills.ts#loadConfiguredHarnessSkills",
+      "count": 27
+    },
+    {
+      "source": "apps/core/src/harness/channel-media.ts#ingestInboundAttachments",
+      "count": 27
+    },
+    {
+      "source": "apps/core/src/harness/handler.ts#dispatchAppliedIngress",
       "count": 27
     },
     {
@@ -2258,15 +2277,11 @@
       "count": 27
     },
     {
-      "source": "apps/gateway/src/terminal.ts#openTerminalUpstream",
-      "count": 26
-    },
-    {
       "source": "apps/core/src/harness/hook-dispatcher.ts#wrapToolsWithHooks",
       "count": 26
     },
     {
-      "source": "apps/core/src/harness/subagents.ts#resumeLostSubagentResults",
+      "source": "apps/core/src/harness/subagent-slots.ts#waitForSlot",
       "count": 26
     },
     {
@@ -2366,6 +2381,10 @@
       "count": 23
     },
     {
+      "source": "apps/core/src/harness/session.ts#Session.constructor",
+      "count": 23
+    },
+    {
       "source": "apps/core/src/harness/channel-media.ts#rehydrateMessage",
       "count": 23
     },
@@ -2394,7 +2413,7 @@
       "count": 23
     },
     {
-      "source": "apps/core/src/harness/session.ts#Session.constructor",
+      "source": "apps/gateway/src/observability.ts#fetchTempoTrace",
       "count": 22
     },
     {
@@ -2402,7 +2421,7 @@
       "count": 22
     },
     {
-      "source": "apps/core/src/harness/handler.ts#dispatchAppliedIngress",
+      "source": "apps/lambda/handler.mjs#spawnChild",
       "count": 22
     },
     {
@@ -2420,6 +2439,14 @@
     {
       "source": "apps/core/src/harness/tools/write.tool.ts#writeTool",
       "count": 22
+    },
+    {
+      "source": "apps/core/src/server.ts#createRoute",
+      "count": 21
+    },
+    {
+      "source": "apps/core/src/harness/harness.ts#readAgentFullStream",
+      "count": 21
     },
     {
       "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.resumeChild",
@@ -2444,10 +2471,6 @@
     {
       "source": "apps/core/src/harness/sandbox/mirror-writes.ts#pump",
       "count": 21
-    },
-    {
-      "source": "apps/core/src/server.ts#createRoute",
-      "count": 20
     },
     {
       "source": "apps/core/src/harness/harness.ts#runCompactionTask",
@@ -2514,10 +2537,6 @@
       "count": 19
     },
     {
-      "source": "apps/lambda/handler.mjs#spawnChild",
-      "count": 19
-    },
-    {
       "source": "apps/core/src/harness/mcp/connection.ts#mcpSignInLink",
       "count": 19
     },
@@ -2554,15 +2573,23 @@
       "count": 19
     },
     {
-      "source": "apps/gateway/src/observability.ts#fetchTempoTrace",
-      "count": 18
-    },
-    {
       "source": "apps/core/src/harness/ai-sdk-harness/session.ts#startHarnessLeaseMonitor",
       "count": 18
     },
     {
+      "source": "apps/core/src/harness/skills.ts#stageSkillFiles",
+      "count": 18
+    },
+    {
+      "source": "apps/core/src/harness/subagent-slots.ts#takeSubagentSlot",
+      "count": 18
+    },
+    {
       "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.startTask",
+      "count": 18
+    },
+    {
+      "source": "apps/core/src/harness/tool-execute.ts#wrapToolsWithSecretMask",
       "count": 18
     },
     {
@@ -2606,11 +2633,23 @@
       "count": 18
     },
     {
+      "source": "apps/gateway/src/agent.ts#waitForNatsTail",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/harness-checkpoint.ts#unwrapBase64",
+      "count": 17
+    },
+    {
       "source": "apps/core/src/harness/harness.ts#applyHarnessSteeringBeforeTurn",
       "count": 17
     },
     {
       "source": "apps/core/src/harness/policy.ts#sanitizePolicyValue",
+      "count": 17
+    },
+    {
+      "source": "apps/core/src/harness/session.ts#Session.saveHarnessSession",
       "count": 17
     },
     {
@@ -2658,10 +2697,6 @@
       "count": 16
     },
     {
-      "source": "apps/core/src/harness/session.ts#Session.saveHarnessSession",
-      "count": 16
-    },
-    {
       "source": "apps/core/src/harness/session.ts#Session.loadConversationEntries",
       "count": 16
     },
@@ -2706,6 +2741,10 @@
       "count": 16
     },
     {
+      "source": "apps/core/src/harness/sandbox/daytona-executor.ts#DaytonaSandboxExecutor.#create",
+      "count": 16
+    },
+    {
       "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#HarnessShellProcess.#probeStatus",
       "count": 16
     },
@@ -2715,6 +2754,10 @@
     },
     {
       "source": "apps/core/src/harness/sandbox/s3-mount.ts#resolveS3ReadTarget",
+      "count": 16
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/workdir-harness-driver.ts#WorkdirHarnessSession.constructor",
       "count": 16
     },
     {
@@ -2730,7 +2773,7 @@
       "count": 15
     },
     {
-      "source": "apps/core/src/harness/harness.ts#readAgentFullStream",
+      "source": "apps/core/src/harness/ai-sdk-harness/session.ts#steerHarnessTurn",
       "count": 15
     },
     {
@@ -2747,46 +2790,6 @@
     },
     {
       "source": "apps/core/src/harness/session.ts#withoutUnresolvedToolCalls",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/skills.ts#stageSkillBundleForSandbox",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.wakeChild",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/tool-execute.ts#wrapToolExecute",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/media.ts#handleMediaRequest",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/shared/discord-channel.ts#createDiscordActions",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/shared/gchat-channel.ts#createGoogleChatChannel",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/isolate/runner/pinned-fetch.mjs#readBodyBytes",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/mcp-tasks.ts#directReply",
-      "count": 15
-    },
-    {
-      "source": "apps/core/src/harness/mcp-tasks.ts#waitForRun",
       "count": 15
     }
   ]

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
 import * as realMount from "../src/harness/sandbox/s3-mount.ts";
-import type { S3ObjectInfo } from "../src/shared/s3.ts";
+import type { S3Access, S3ObjectInfo } from "../src/shared/s3.ts";
 import * as realS3 from "../src/shared/s3.ts";
 import type { WorkspaceRuntimeConfig } from "../src/shared/domain/workspace-config.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
@@ -56,7 +56,12 @@ const writeS3ObjectMock = mock(
   },
 );
 const ensureS3DirectoryMarkersMock = mock(
-  async (_bucket: string, _key: string) => {},
+  async (
+    _bucket: string,
+    _key: string,
+    _root: string,
+    _access?: S3Access,
+  ) => {},
 );
 const copyS3ObjectMock = mock(
   async (
@@ -541,6 +546,14 @@ describe("skill staging per workspace storage", () => {
       ["customer-bucket", "team/support/.agents/skills/run-skill/run.sh"],
     ]);
     expect(s3Writes[0]?.options?.access).toBe(access);
+    expect(ensureS3DirectoryMarkersMock.mock.calls).toEqual(
+      [".claude", ".agents"].map((dir) => [
+        "customer-bucket",
+        `team/support/${dir}/skills/run-skill/`,
+        "team/support/",
+        access,
+      ]),
+    );
   });
 
   it("marks each folder once, before the files are copied", async () => {

@@ -503,13 +503,14 @@ function raceWithAbort<T>(
   });
 }
 
-function shellProcessError(
+export function shellProcessError(
   operation: string,
   result: { stdout: string; stderr: string; exitCode: number },
+  subject = "Sandbox",
 ): Error {
   return new Error(
     result.stderr ||
       result.stdout ||
-      `Sandbox failed to ${operation} (exit ${result.exitCode})`,
+      `${subject} failed to ${operation} (exit ${result.exitCode})`,
   );
 }

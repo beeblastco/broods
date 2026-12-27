@@ -22,10 +22,8 @@ import {
   UNIT_RATES_EUR,
   type UsageQuantities,
 } from "./pricing";
+import { sandboxIdleMs } from "./sandboxIdle";
 import { workspaceSandboxLimits } from "./sandboxRules";
-
-// core's DEFAULT_IDLE_TIMEOUT_SECONDS: the provider bills an idle sandbox until then.
-export const DEFAULT_SANDBOX_IDLE_MS = 15 * 60 * 1000;
 
 // Hours are cost over one default-size hour: a bigger sandbox, a resume or a snapshot use more.
 const SANDBOX_HOUR_EUR =
@@ -538,14 +536,6 @@ export function burstUsage(
       gbSeconds: Math.max(reported.gbSeconds, since.gbSeconds),
     },
   };
-}
-
-export function sandboxIdleMs(
-  instance: Pick<Doc<"sandboxInstances">, "idleTimeoutSeconds">,
-): number {
-  return instance.idleTimeoutSeconds === undefined
-    ? DEFAULT_SANDBOX_IDLE_MS
-    : instance.idleTimeoutSeconds * 1000;
 }
 
 export function sandboxLaunchUsage(
