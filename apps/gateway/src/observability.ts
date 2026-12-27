@@ -1094,16 +1094,18 @@ export async function* fetchTempoBackfill(
       TEMPO_DETAIL_CONCURRENCY,
       (traceSummary) => fetchTempoTrace(tempoUrl, traceSummary.traceID),
     );
-    // Only a Tempo that stopped answering ends a page early, never a client that reads slowly.
-    if (results.every((result) => result.status === "rejected"))
-      budget?.throwIfAborted();
+    const failures = results.filter(
+      (result) => result.status === "rejected",
+    ).length;
+    // Only a Tempo that loses half of a batch ends a page early, never a client that reads slowly.
+    if (failures * 2 >= results.length) budget?.throwIfAborted();
     yield {
       rows: results
         .flatMap((result) =>
           result.status === "fulfilled" ? result.value : [],
         )
         .filter((row) => rowInScope(row, scope)),
-      failures: results.filter((result) => result.status === "rejected").length,
+      failures: failures,
       ...(page.nextTo !== undefined ? { nextTo: page.nextTo } : {}),
     };
   }
