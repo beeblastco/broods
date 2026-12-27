@@ -431,7 +431,7 @@ private def authToken (id : Json) (port : Nat) : M Json := do
     (Json.mkObj [("token", token), ("expiresAt", toJson (now + authTtlMs))])
   return token
 
-/-- `#terminate`: returns once the VM is gone or ending, and raises AWS's answer otherwise. -/
+/-- `#terminate`: returns once the VM is gone or ending, and raises with AWS's error name otherwise. -/
 private def terminate (id : Json) : M Unit := do
   cacheDelete .tokens fun key => !key.startsWith s!"{jsText id}:"
   let command ← effect "new TerminateMicrovmCommand" [commandInput id]
@@ -439,8 +439,8 @@ private def terminate (id : Json) : M Unit := do
   | .ok _ => pure ()
   | .threw error _ =>
     if !truthy (← effect "isMicrovmGone" [error]) then
-      let message ← effect "toErrorMessage" [error]
-      fail s!"failed to terminate MicroVM {jsText id} ({str message})"
+      let _ ← effect "toErrorMessage" [error]
+      fail s!"failed to terminate MicroVM {jsText id} ({str (field error "name")})"
   | .pending => unsupported "terminate never settled"
 
 /-- `#terminate` without waiting, as the ephemeral run's `finally` hands it to `waitUntil`. -/

@@ -996,16 +996,17 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         return { ...this.#cacheTarget(key, created), isFirstCreate: true };
       }
     } catch (error) {
-      // The claim may have committed despite the rejection, so undo both sides conditionally.
-      await Promise.allSettled([
-        this.#terminate(created.microvmId),
-        deleteSandboxInstance(
-          PROVIDER,
-          key,
-          this.#config.controlPlane?.accountId,
-          created.microvmId,
-        ),
-      ]);
+      // The claim may have committed despite the rejection. Its record goes only after the VM.
+      await this.#terminate(created.microvmId)
+        .then(() =>
+          deleteSandboxInstance(
+            PROVIDER,
+            key,
+            this.#config.controlPlane?.accountId,
+            created.microvmId,
+          ),
+        )
+        .catch(() => {});
       throw error;
     }
     const winner = await getSandboxExternalId(PROVIDER, key);
@@ -1703,7 +1704,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  /** Resolves only once the VM is gone or ending; a refusal throws with AWS's answer. */
+  /** Resolves once the VM is gone or ending; a refusal is logged and throws AWS's error name. */
   async #terminate(microvmId: string): Promise<void> {
     for (const key of authTokens.keys()) {
       if (key.startsWith(`${microvmId}:`)) authTokens.delete(key);
@@ -1715,8 +1716,13 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       );
     } catch (error) {
       if (isMicrovmGone(error)) return;
+      // AWS's text can name our role and account, so only the log gets it.
+      logWarn("failed to terminate MicroVM", {
+        microvmId: microvmId,
+        error: toErrorMessage(error),
+      });
       throw new Error(
-        `failed to terminate MicroVM ${microvmId} (${toErrorMessage(error)})`,
+        `failed to terminate MicroVM ${microvmId} (${error instanceof Error ? error.name : "unknown error"})`,
         { cause: error },
       );
     }

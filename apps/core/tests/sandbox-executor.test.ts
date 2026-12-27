@@ -478,6 +478,10 @@ await mock.module("@aws-sdk/client-sts", () => ({
   },
 }));
 
+// After the mocks, and outside a test: loading every harness takes seconds of its time limit.
+const { openAiSdkHarnessSession } =
+  await import("../src/harness/ai-sdk-harness/session.ts");
+
 // Null by default: an unregistered provider image, which every provider boots.
 let findSnapshotSpy: ReturnType<
   typeof spyOn<typeof sandboxSnapshots, "findSandboxSnapshot">
@@ -1340,7 +1344,7 @@ describe("createSandboxExecutor", () => {
 
       microvmSendMock.mockImplementation(send);
       expect(String(error)).toContain(
-        "failed to terminate MicroVM microvm-1 (Rate exceeded)",
+        "failed to terminate MicroVM microvm-1 (ThrottlingException)",
       );
       expect(isSandboxGoneError(error)).toBe(false);
       expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
@@ -2705,8 +2709,6 @@ describe("createSandboxExecutor", () => {
   ])(
     "starts a new conversation only when AWS says the machine is gone: $name",
     async ({ name, message }): Promise<void> => {
-      const { openAiSdkHarnessSession } =
-        await import("../src/harness/ai-sdk-harness/session.ts");
       const { createSandboxExecutor } =
         await import("../src/harness/sandbox/index.ts");
       storedSandboxExternalId = "microvm-gone";
@@ -2769,9 +2771,49 @@ describe("createSandboxExecutor", () => {
     });
     microvmSendMock.mockImplementationOnce(refuse);
     await expect(executor.release({ namespace: NS })).rejects.toThrow(
-      "failed to terminate MicroVM microvm-1",
+      "failed to terminate MicroVM microvm-1 (AccessDeniedException)",
     );
     expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["drops the record once the new MicroVM is stopped", false],
+    ["keeps the record when AWS refuses to stop the new MicroVM", true],
+  ])("after a claim that failed, %s", async (_name, refused) => {
+    const send = microvmSendMock.getMockImplementation()!;
+    microvmSendMock.mockImplementation(async (command) => {
+      if (
+        refused &&
+        (command as { _type?: string })._type === "TerminateMicrovm"
+      ) {
+        throw Object.assign(new Error("Rate exceeded"), {
+          name: "ThrottlingException",
+        });
+      }
+
+      return send(command);
+    });
+    claimSandboxInstanceMock.mockImplementationOnce(async () => {
+      throw new Error("claim response lost");
+    });
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    const run = createSandboxExecutor({
+      provider: "lambda",
+      persistent: true,
+    }).run({
+      code: "echo ok",
+      namespace: microvmNamespace(),
+      workspaceRoot: "/mnt/workspaces",
+      timeoutSeconds: 30,
+      outputLimitBytes: 4096,
+    });
+    await expect(run).rejects.toThrow("claim response lost");
+    microvmSendMock.mockImplementation(send);
+
+    expect(deleteSandboxInstanceMock).toHaveBeenCalledTimes(refused ? 0 : 1);
   });
 
   it("reports a missing reserved MicroVM as absent during status refresh", async () => {
