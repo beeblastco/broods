@@ -209,7 +209,7 @@ export async function renameWorkspacePath(
     );
   }
   const tooLarge = moves.find(
-    ({ from, to }) => (from.size ?? 0) > MAX_COPIED_BYTES && !taken.has(to),
+    ({ from }) => (from.size ?? 0) > MAX_COPIED_BYTES,
   );
   if (tooLarge)
     throw new ClientError(
@@ -243,7 +243,7 @@ export async function renameWorkspacePath(
         target.access,
       );
       marked.add(to);
-    } else if (!isFolderMarker(from)) {
+    } else {
       const now = await Promise.all(
         [from, copy].map((file) =>
           findS3Object(target.bucket, file.key, target.access),
@@ -253,8 +253,10 @@ export async function renameWorkspacePath(
         [from, copy].some(
           (file, at) =>
             now[at]?.size !== file.size ||
-            now[at]?.etag !== file.etag ||
-            now[at]?.lastModified !== file.lastModified,
+            // An upload rewrites the empty markers above it, which changes nothing in them.
+            (file.size !== 0 &&
+              (now[at]?.etag !== file.etag ||
+                now[at]?.lastModified !== file.lastModified)),
         )
       )
         throw new ClientError(

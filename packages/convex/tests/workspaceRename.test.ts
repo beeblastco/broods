@@ -4,6 +4,7 @@ import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 
 const objects = vi.hoisted(() => new Map<string, string>());
+const clock = vi.hoisted(() => ({ lastModified: "" }));
 let writesLeft = Infinity;
 // How S3 ends the ETag of a multipart upload, as every file a sandbox writes is; a copy has none.
 const MULTIPART = "-1";
@@ -20,6 +21,7 @@ const info = vi.hoisted(() => (key: string): S3ObjectInfo => {
   return {
     key: key,
     etag: etag,
+    lastModified: clock.lastModified,
     size: SIZES[etag.slice(0, 4)] ?? etag.replace("-1", "").length,
   };
 });
@@ -56,6 +58,7 @@ const ROOT = `${await workspaceNamespace(REF.accountId, REF.workspaceId)}/`;
 beforeEach(() => {
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
   objects.clear();
+  clock.lastModified = "before";
   vi.mocked(readS3Bytes).mockClear();
 });
 
@@ -218,22 +221,39 @@ test.each([
   }
 });
 
-test.each(["a/y.txt", "b/y.txt"])(
-  "an equal file is kept when %s is edited during the move",
-  async (edited) => {
-    fill({ "a/x.txt": "x", "a/y.txt": "y", "b/y.txt": "y" });
+test.each([
+  { file: "y.txt", edited: "a/y.txt" },
+  { file: "y.txt", edited: "b/y.txt" },
+  { file: "z/", edited: "a/z/" },
+])(
+  "an equal $file is kept when $edited is edited during the move",
+  async ({ file, edited }) => {
+    const body = file.endsWith("/") ? "" : "y";
+    fill({ "a/x.txt": "x", [`a/${file}`]: body, [`b/${file}`]: body });
     vi.mocked(copyS3Object).mockImplementationOnce(async () => {
       fill({ [edited]: "edited" });
     });
 
     await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
-      "a/y.txt or its copy changed during the move",
+      `a/${file} or its copy changed during the move`,
     );
 
-    expect(files()).toMatchObject({ "a/y.txt": expect.any(String) });
+    expect(files()).toMatchObject({ [`a/${file}`]: expect.any(String) });
     expect(files()[edited]).toBe("edited");
   },
 );
+
+test("an upload that rewrites a folder marker during the move does not stop it", async () => {
+  fill({ "a/x.txt": "x", "a/z/": "", "b/z/": "" });
+  vi.mocked(copyS3Object).mockImplementationOnce(async () => {
+    fill({ "b/x.txt": "x", "b/z/new.txt": "new" });
+    clock.lastModified = "after";
+  });
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(files()).toEqual({ "b/x.txt": "x", "b/z/": "", "b/z/new.txt": "new" });
+});
 
 test("a file already copied is only deleted, and not read when its ETag says so", async () => {
   fill({ x: "same", y: "same" });
