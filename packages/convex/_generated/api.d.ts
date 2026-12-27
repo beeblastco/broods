@@ -3272,6 +3272,96 @@ export declare const internal: {
         null
       >;
     };
+    hookCopies: {
+      accountWidePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Id<"accountHooks">>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+      copyStage: FunctionReference<
+        "mutation",
+        "internal",
+        { stageId: Id<"stages"> },
+        { copies: number; hookIds: Array<Id<"accountHooks">> }
+      >;
+      countStage: FunctionReference<
+        "query",
+        "internal",
+        { stageId: Id<"stages"> },
+        { copies: number; hookIds: Array<Id<"accountHooks">> }
+      >;
+      run: FunctionReference<
+        "action",
+        "internal",
+        { apply?: boolean },
+        {
+          agentsWithoutStage: number;
+          applied: boolean;
+          copies: number;
+          hooks: number;
+          stages: number;
+          unused: number;
+        }
+      >;
+      stagePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Id<"stages">>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+      strayAgentPage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<Array<Id<"accountHooks">>>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
+      >;
+    };
     hooks: {
       create: FunctionReference<
         "mutation",
@@ -3295,8 +3385,9 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
-          nameMustBeFree?: boolean;
+          projectId: Id<"projects">;
           sha256: string;
+          stageId: Id<"stages">;
         },
         Id<"accountHooks">
       >;
@@ -3327,7 +3418,9 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          projectId?: Id<"projects">;
           sha256: string;
+          stageId?: Id<"stages">;
           status: "active" | "deleted";
           updatedAt: number;
         } | null
@@ -3359,10 +3452,96 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          projectId?: Id<"projects">;
           sha256: string;
+          stageId?: Id<"stages">;
           status: "active" | "deleted";
           updatedAt: number;
         }>
+      >;
+      listForStage: FunctionReference<
+        "query",
+        "internal",
+        { stageId: Id<"stages"> },
+        Array<{
+          _creationTime: number;
+          _id: Id<"accountHooks">;
+          accountId: Id<"accounts">;
+          bundleStorageKey: string;
+          createdAt: number;
+          deletedAt?: number;
+          description?: string;
+          events: Array<
+            | "agent.started"
+            | "agent.step.finished"
+            | "agent.finished"
+            | "agent.failed"
+            | "agent.approval.required"
+            | "tool.call.started"
+            | "tool.call.finished"
+            | "tool.result"
+            | "subagent.task.started"
+            | "subagent.task.finished"
+            | "channel.message.received"
+            | "channel.message.sending"
+          >;
+          name: string;
+          projectId?: Id<"projects">;
+          sha256: string;
+          stageId?: Id<"stages">;
+          status: "active" | "deleted";
+          updatedAt: number;
+        }>
+      >;
+      listForStagePage: FunctionReference<
+        "query",
+        "internal",
+        {
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          stageId: Id<"stages">;
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            _creationTime: number;
+            _id: Id<"accountHooks">;
+            accountId: Id<"accounts">;
+            bundleStorageKey: string;
+            createdAt: number;
+            deletedAt?: number;
+            description?: string;
+            events: Array<
+              | "agent.started"
+              | "agent.step.finished"
+              | "agent.finished"
+              | "agent.failed"
+              | "agent.approval.required"
+              | "tool.call.started"
+              | "tool.call.finished"
+              | "tool.result"
+              | "subagent.task.started"
+              | "subagent.task.finished"
+              | "channel.message.received"
+              | "channel.message.sending"
+            >;
+            name: string;
+            projectId?: Id<"projects">;
+            sha256: string;
+            stageId?: Id<"stages">;
+            status: "active" | "deleted";
+            updatedAt: number;
+          }>;
+          pageStatus?: "SplitRecommended" | "SplitRequired" | null;
+          splitCursor?: string | null;
+        }
       >;
       listPage: FunctionReference<
         "query",
@@ -3404,7 +3583,9 @@ export declare const internal: {
               | "channel.message.sending"
             >;
             name: string;
+            projectId?: Id<"projects">;
             sha256: string;
+            stageId?: Id<"stages">;
             status: "active" | "deleted";
             updatedAt: number;
           }>;
@@ -4275,6 +4456,7 @@ export declare const internal: {
               | "agents"
               | "channels"
               | "crons"
+              | "hooks"
               | "mcp"
               | "policies"
               | "sandboxes"
@@ -4287,6 +4469,7 @@ export declare const internal: {
             | "agents"
             | "channels"
             | "crons"
+            | "hooks"
             | "mcp"
             | "policies"
             | "sandboxes"
@@ -4356,6 +4539,7 @@ export declare const internal: {
             | "agents"
             | "channels"
             | "crons"
+            | "hooks"
             | "mcp"
             | "policies"
             | "sandboxes"
@@ -9459,7 +9643,9 @@ export declare const internal: {
           | "channel.message.sending"
         >;
         name: string;
+        projectId?: Id<"projects">;
         sha256: string;
+        stageId?: Id<"stages">;
         status: "active" | "deleted";
         updatedAt: number;
       } | null

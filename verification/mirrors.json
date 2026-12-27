@@ -118,7 +118,7 @@
   },
   "SyncConcurrency": {
     "packages/convex/cli/httpRoutes.ts": {
-      "handleManifestSync": "fb06bae1f46d4fcc"
+      "handleManifestSync": "92a4dbc1894bb785"
     },
     "packages/convex/cli/sync.ts": {
       "recordExternalResourcesBySecretHash": "76a45716a84d6dda",
@@ -145,8 +145,8 @@
   },
   "SyncExternal": {
     "packages/convex/cli/httpRoutes.ts": {
-      "pruneExternalResources": "ef4ef3f4bf524bc7",
-      "syncExternalResources": "239ade212c82efc3"
+      "pruneExternalResources": "a2b2e5913e583fc7",
+      "syncExternalResources": "a59dfcf8418c9bb1"
     }
   },
   "LentObservability": {

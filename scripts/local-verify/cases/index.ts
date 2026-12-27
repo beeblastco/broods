@@ -51,6 +51,7 @@ import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
 import { stageBill } from "./stage-bill.ts";
 import { stageDelete } from "./stage-delete.ts";
+import { stageHooks } from "./stage-hooks.ts";
 import { projectCreate } from "./project-create.ts";
 import { statusReadHandback } from "./status-read-handback.ts";
 import { steerAtBoundary } from "./steer-at-boundary.ts";
@@ -124,6 +125,7 @@ export const verifyCases: readonly VerifyCase[] = [
   heldMcpBundle,
   stageSource,
   stageDelete,
+  stageHooks,
   sandboxAdd,
   projectCreate,
   applyTicket,

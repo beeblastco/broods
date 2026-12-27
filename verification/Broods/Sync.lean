@@ -15,7 +15,7 @@ them with the local manifest.
 
 Simplifications: names are `Nat`, a config is its settings plus artifact bytes,
 env refs are already normalized, and the diff is unsorted (sorting is a
-permutation). The account-wide rows behind skills and hooks are in
+permutation). The rows behind skills, hooks and MCP servers are in
 `Broods.SyncExternal`, crons in `Broods.SyncCron`, env vars in `Broods.SyncEnv`,
 and two sessions at once in `Broods.SyncConcurrency`.
 -/

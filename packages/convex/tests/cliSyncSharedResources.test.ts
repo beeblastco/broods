@@ -103,28 +103,34 @@ afterEach((): void => {
 });
 
 describe.each(["project key", "apply ticket"])("a deploy with a %s", (kind) => {
-  test.each([
-    ["hook", hook("notify", "v2")],
-    ["skill", skill("docs", "v2")],
-  ])(
-    "leaves a %s made outside the stage's deploys unchanged",
-    async (_kind, resource): Promise<void> => {
-      const tt = t();
-      const token = await seed(tt, kind);
-      await createOnAccount(tt, "v1");
-      const before = await contents(tt);
-      expect(before).toEqual({ hook: "v1", skill: "v1" });
+  test("leaves a skill made outside the stage's deploys unchanged", async (): Promise<void> => {
+    const tt = t();
+    const token = await seed(tt, kind);
+    await createOnAccount(tt, "v1");
 
-      const response = await deploy(tt, [resource], token);
+    const response = await deploy(tt, [skill("docs", "v2")], token);
 
-      expect(await contents(tt)).toEqual(before);
-      expect(response.status).toBe(409);
-      expect(await response.text()).toContain(
-        `not deployed by this stage: ${resource.kind}:${resource.name}`,
+    expect((await contents(tt)).skill).toBe("v1");
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain(
+      "not deployed by this stage: skill:docs",
+    );
+    expect(await recorded(tt)).toEqual([]);
+  });
+
+  test("makes its own hook beside an account-wide one of the same name", async (): Promise<void> => {
+    const tt = t();
+    const token = await seed(tt, kind);
+    await accountWideHook(tt, "v1");
+
+    for (const version of ["v2", "v3"])
+      expect((await deploy(tt, [hook("notify", version)], token)).status).toBe(
+        200,
       );
-      expect(await recorded(tt)).toEqual([]);
-    },
-  );
+
+    expect((await contents(tt)).hook).toBe("v3");
+    expect(await hookVersions(tt)).toEqual(["v1", "v3"]);
+  });
 
   test("refuses a skill made on the account before asking for its files", async (): Promise<void> => {
     const tt = t();
@@ -157,7 +163,7 @@ describe.each(["project key", "apply ticket"])("a deploy with a %s", (kind) => {
     );
 
     expect(response.status).toBe(409);
-    expect(await response.text()).toContain("skill:docs, hook:notify.");
+    expect(await response.text()).toContain("skill:docs.");
     expect([...bucket.keys()]).toEqual(stored);
     expect(await recorded(tt)).toEqual([]);
     expect(
@@ -202,57 +208,58 @@ test.each([
   },
 );
 
-test.each([
-  ["hook", hook("notify", "v2")],
-  ["skill", skill("docs", "v2")],
-])(
-  "a %s another stage deployed stays that stage's",
-  async (_kind, resource): Promise<void> => {
-    const tt = t();
-    const token = await seed(tt, "project key");
-    const deployed = [hook("notify", "v1"), skill("docs", "v1")];
-    expect((await deploy(tt, deployed, ACCOUNT_KEY, "production")).status).toBe(
-      200,
-    );
+test("a skill another stage deployed stays that stage's", async (): Promise<void> => {
+  const tt = t();
+  const token = await seed(tt, "project key");
+  const deployed = [skill("docs", "v1")];
+  expect((await deploy(tt, deployed, ACCOUNT_KEY, "production")).status).toBe(
+    200,
+  );
 
-    const response = await deploy(tt, [resource], token);
+  const response = await deploy(tt, [skill("docs", "v2")], token);
 
-    expect(response.status).toBe(409);
-    expect(await response.text()).toContain("Managed by another stage");
-    expect(await contents(tt)).toEqual({ hook: "v1", skill: "v1" });
-  },
-);
+  expect(response.status).toBe(409);
+  expect(await response.text()).toContain("Managed by another stage");
+  expect((await contents(tt)).skill).toBe("v1");
+});
 
-test("a name the owner deployed to two stages is closed to both project keys until one drops it", async (): Promise<void> => {
+test("a skill the owner deployed to two stages is closed to both project keys until one drops it", async (): Promise<void> => {
   const tt = t();
   const development = await seed(tt, "project key");
-  const notify = [hook("notify", "v1")];
+  const docs = [skill("docs", "v1")];
   for (const stage of ["development", "production"])
-    expect((await deploy(tt, notify, ACCOUNT_KEY, stage)).status).toBe(200);
+    expect((await deploy(tt, docs, ACCOUNT_KEY, stage)).status).toBe(200);
   const production = await productionKey(tt);
 
   for (const response of [
-    await deploy(tt, notify, development),
-    await deploy(tt, notify, production, "production"),
+    await deploy(tt, docs, development),
+    await deploy(tt, docs, production, "production"),
   ]) {
     expect(response.status).toBe(409);
     expect(await response.text()).toContain("Managed by another stage");
   }
 
-  const renamed = [hook("notify-production", "v1")];
+  const renamed = [skill("docs-production", "v1")];
   expect(
     (await deploy(tt, renamed, production, "production", true)).status,
   ).toBe(200);
-  expect((await deploy(tt, [hook("notify", "v2")], development)).status).toBe(
+  expect((await deploy(tt, [skill("docs", "v2")], development)).status).toBe(
     200,
   );
-  expect((await contents(tt)).hook).toBe("v2");
+  expect((await contents(tt)).skill).toBe("v2");
 });
 
-test("a hook made on the account during the deploy is not overwritten", async (): Promise<void> => {
+test("a hook made on the stage during the deploy is not overwritten", async (): Promise<void> => {
   const tt = t();
   const token = await seed(tt, "project key");
-  onWrite.run = async (): Promise<void> => await createOnAccount(tt, "v1");
+  onWrite.run = async (): Promise<void> => {
+    const created = await post(
+      tt,
+      `/v1/hooks?project=${PROJECT}&stage=development`,
+      { name: "notify", events: ["agent.finished"], bundle: bundle("v1") },
+    );
+    expect(created.status).toBe(201);
+  };
 
   expect((await deploy(tt, [hook("notify", "v2")], token)).status).toBe(409);
   expect((await contents(tt)).hook).toBe("v1");
@@ -265,19 +272,6 @@ test("a hook name with spaces around it deploys trimmed", async (): Promise<void
 
   expect((await deploy(tt, [hook(" notify ", "v1")], token)).status).toBe(200);
   expect(await recorded(tt)).toEqual(["hook:notify"]);
-});
-
-test("a hook made again on the account is not the one the stage deployed", async (): Promise<void> => {
-  const tt = t();
-  const token = await seed(tt, "project key");
-  expect((await deploy(tt, [hook("notify", "v1")], token)).status).toBe(200);
-  await deleteHooks(tt);
-  expect((await deploy(tt, [hook("notify", "v2")], token)).status).toBe(200);
-  await deleteHooks(tt);
-  await createOnAccount(tt, "v3");
-
-  expect((await deploy(tt, [hook("notify", "v4")], token)).status).toBe(409);
-  expect((await contents(tt)).hook).toBe("v3");
 });
 
 test("a skill made again on the account is not the one the stage deployed", async (): Promise<void> => {
@@ -293,20 +287,6 @@ test("a skill made again on the account is not the one the stage deployed", asyn
 
   expect((await deploy(tt, [skill("docs", "v3")], token)).status).toBe(409);
   expect((await contents(tt)).skill).toBe("v2");
-});
-
-test("updates its own hook and leaves a namesake made on the account alone", async (): Promise<void> => {
-  const tt = t();
-  const token = await seed(tt, "project key");
-  expect((await deploy(tt, [hook("notify", "v1")], token)).status).toBe(200);
-  await createOnAccount(tt, "v2");
-
-  expect((await deploy(tt, [hook("notify", "v3")], token)).status).toBe(200);
-
-  const rows = await tt.run((ctx) => ctx.db.query("accountHooks").collect());
-  expect(
-    rows.map((row) => bucket.get(row.bundleStorageKey)?.split("// ")[1]),
-  ).toEqual(["v3", "v2"]);
 });
 
 test("a deploy that failed after its first writes can be sent again", async (): Promise<void> => {
@@ -366,13 +346,34 @@ function bundle(version: string): string {
   return `export default {}; // ${version}`;
 }
 
-/** Version of the active `notify` hook and of the stored `docs` skill. */
+/** A `notify` hook from before hooks had a stage: on the account, on no stage. */
+async function accountWideHook(tt: T, version: string): Promise<void> {
+  bucket.set("old.mjs", bundle(version));
+  await tt.run(async (ctx): Promise<void> => {
+    const account = (await ctx.db.query("accounts").first())!;
+    await ctx.db.insert("accountHooks", {
+      accountId: account._id,
+      name: "notify",
+      events: ["agent.finished"],
+      bundleStorageKey: "old.mjs",
+      sha256: "old",
+      status: "active",
+      createdAt: 1,
+      updatedAt: 1,
+    });
+  });
+}
+
+/** Version of the stage's active `notify` hook and of the stored `docs` skill. */
 async function contents(
   tt: T,
 ): Promise<{ hook: string | undefined; skill: string | undefined }> {
   const row = await tt.run(async (ctx) =>
     (await ctx.db.query("accountHooks").collect()).find(
-      (hookRow) => hookRow.name === "notify" && hookRow.status === "active",
+      (hookRow) =>
+        hookRow.name === "notify" &&
+        hookRow.status === "active" &&
+        hookRow.stageId,
     ),
   );
   const stored = [...bucket].find(([key]) => key.endsWith("/docs/SKILL.md"));
@@ -383,29 +384,15 @@ async function contents(
   };
 }
 
-// The account API, which records no stage for what it creates.
+// The account API, which records no stage for the skill it creates.
 async function createOnAccount(tt: T, version: string): Promise<void> {
-  const created = await Promise.all([
-    post(tt, "/v1/hooks", {
-      name: "notify",
-      events: ["agent.finished"],
-      bundle: bundle(version),
-    }),
-    post(tt, "/v1/skills", {
-      source: "json",
-      name: "docs",
-      description: `Docs ${version}.`,
-      content: "Read them.",
-    }),
-  ]);
-  expect(created.map((response) => response.status)).toEqual([201, 201]);
-}
-
-async function deleteHooks(tt: T): Promise<void> {
-  await tt.run(async (ctx): Promise<void> => {
-    for (const row of await ctx.db.query("accountHooks").collect())
-      await ctx.db.patch(row._id, { status: "deleted" });
+  const created = await post(tt, "/v1/skills", {
+    source: "json",
+    name: "docs",
+    description: `Docs ${version}.`,
+    content: "Read them.",
   });
+  expect(created.status).toBe(201);
 }
 
 async function deploy(
@@ -442,6 +429,12 @@ function hook(name: string, version: string): Resource {
     name: name,
     config: { events: ["agent.finished"], bundle: bundle(version) },
   };
+}
+
+async function hookVersions(tt: T): Promise<Array<string | undefined>> {
+  const rows = await tt.run((ctx) => ctx.db.query("accountHooks").collect());
+
+  return rows.map((row) => bucket.get(row.bundleStorageKey)?.split("// ")[1]);
 }
 
 async function post(tt: T, path: string, body: unknown): Promise<Response> {
