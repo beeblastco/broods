@@ -58,9 +58,16 @@ private def rethrowAsError (body : Prog Json) : Prog Json :=
     | some _ => Prog.fail cause
     | none => Prog.throwError "Error" (render cause)
 
+/-- What the regular expression class `\s` matches. -/
+private def isJsSpace (char : Char) : Bool :=
+  let code := char.toNat
+  (9 ≤ code && code ≤ 13) || code == 0x20 || code == 0xA0 || code == 0x1680 ||
+    (0x2000 ≤ code && code ≤ 0x200A) || code == 0x2028 || code == 0x2029 || code == 0x202F ||
+    code == 0x205F || code == 0x3000 || code == 0xFEFF
+
 /-- `.replace(/\s+/g, " ").trim()`: the words of a string joined by single spaces. -/
 private def collapseSpaces (text : String) : String :=
-  " ".intercalate ((text.splitToList Char.isWhitespace).filter fun word => word != "")
+  " ".intercalate ((text.splitToList isJsSpace).filter fun word => word != "")
 
 /-- A string property, or `""` when it is missing, as in `(value ?? "")`. -/
 private def textOr (value : Json) : String :=

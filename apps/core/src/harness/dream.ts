@@ -226,6 +226,7 @@ interface Dream {
 }
 
 interface DreamChat {
+  mayRead: MayRead;
   mayWrite: MayWrite;
   session: Session;
   transcript: string;
@@ -245,6 +246,7 @@ interface FolderMemory {
 
 type DreamChanges = DreamOutcome["changes"];
 
+type MayRead = (file: string) => Promise<boolean>;
 type MayWrite = (
   toolName: "memory_save" | "memory_delete",
   file: string,
@@ -627,7 +629,14 @@ async function dreamFolder(
     workspace.config.storage,
     workspace.namespace,
   );
-  const memory = await loadMemory(target);
+  // A file one of these chats may not read could reach the others through a merged memory.
+  const memory = await loadMemory(target, async (file): Promise<boolean> => {
+    for (const chat of chats) {
+      if (!(await chat.mayRead(file))) return false;
+    }
+
+    return true;
+  });
   const memoryText = formatMemory(memory);
   const batches = batchChats(chats);
   // One batch goes straight to the writer; more are read apart, so only one ever writes.
@@ -758,7 +767,7 @@ async function loadFolders(
         sawFolder = true;
         const transcript = chatTranscript(entries, session.secretValues());
         if (!transcript) return null;
-        const mayWrite = await memoryWriteCheck(
+        const { mayRead, mayWrite } = await memoryAccess(
           session,
           dream.accountId,
           workspace,
@@ -767,6 +776,7 @@ async function loadFolders(
         if (!(await mayWrite("memory_save", "dream.md"))) return null;
 
         return {
+          mayRead: mayRead,
           mayWrite: mayWrite,
           session: session,
           transcript: transcript,
@@ -833,7 +843,10 @@ async function chatSession(
   });
 }
 
-async function loadMemory(target: S3ReadTarget): Promise<FolderMemory> {
+async function loadMemory(
+  target: S3ReadTarget,
+  mayRead: MayRead,
+): Promise<FolderMemory> {
   const prefix = `${target.prefix}${MEMORY_DIR}/`;
   const objects = await listS3Prefix(target.bucket, prefix, target.access);
   const files = new Map<string, string>();
@@ -843,7 +856,8 @@ async function loadMemory(target: S3ReadTarget): Promise<FolderMemory> {
     if (
       `${MEMORY_DIR}/${file}` === MEMORY_INDEX_PATH ||
       !MEMORY_FILE_NAME.test(file) ||
-      (object.size ?? 0) > MEMORY_FILE_BYTES
+      (object.size ?? 0) > MEMORY_FILE_BYTES ||
+      !(await mayRead(file))
     )
       continue;
     const text = await readMemoryText(target, file);
@@ -859,6 +873,7 @@ async function loadMemory(target: S3ReadTarget): Promise<FolderMemory> {
   };
 }
 
+// A failure waits for the calls already out, so what they cost is counted, and starts no more.
 async function mapLimited<Item, Result>(
   items: readonly Item[],
   limit: number,
@@ -866,21 +881,30 @@ async function mapLimited<Item, Result>(
 ): Promise<Result[]> {
   const results: Result[] = [];
   const entries = items.entries();
+  const failures: unknown[] = [];
   const worker = async (): Promise<void> => {
-    for (const [index, item] of entries) results[index] = await run(item);
+    for (const [index, item] of entries) {
+      if (failures.length > 0) return;
+      try {
+        results[index] = await run(item);
+      } catch (cause) {
+        failures.push(cause);
+      }
+    }
   };
   await Promise.all(Array.from({ length: limit }, worker));
+  if (failures.length > 0) throw failures[0];
 
   return results;
 }
 
 // Turning dreaming on is the person's yes to these writes, so an "ask" mode does not stop them;
 // a policy's deny still does.
-async function memoryWriteCheck(
+async function memoryAccess(
   session: Session,
   accountId: string,
   workspace: ResolvedWorkspace,
-): Promise<MayWrite> {
+): Promise<{ mayRead: MayRead; mayWrite: MayWrite }> {
   const { denyTools = [], policies = [] } = session.agentConfig;
   const byCaller = await judgesWorkspacesByCaller(accountId, policies);
   const approval = await createPolicyToolApproval(
@@ -908,12 +932,16 @@ async function memoryWriteCheck(
     return (typeof status === "object" ? status.type : status) === "denied";
   };
 
-  // A title may slug to another name than the file has, so the exact path is judged as well.
-  return async (toolName, file): Promise<boolean> =>
-    !byCaller &&
-    !denyTools.includes(toolName) &&
-    !(await denied(toolName, { title: slugOf(file) })) &&
-    !(await denied("write", { file_path: `${MEMORY_DIR}/${file}` }));
+  return {
+    mayRead: async (file): Promise<boolean> =>
+      !(await denied("read", { file_path: `${MEMORY_DIR}/${file}` })),
+    // A title may slug to another name than the file has, so the exact path is judged as well.
+    mayWrite: async (toolName, file): Promise<boolean> =>
+      !byCaller &&
+      !denyTools.includes(toolName) &&
+      !(await denied(toolName, { title: slugOf(file) })) &&
+      !(await denied("write", { file_path: `${MEMORY_DIR}/${file}` })),
+  };
 }
 
 // Tool text is redacted before it is cut, since half a secret matches nothing.

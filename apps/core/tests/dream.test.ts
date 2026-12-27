@@ -29,7 +29,8 @@ const exporter = new InMemorySpanExporter();
 const objects = new Map<string, string>();
 const rows = new Map<string, { cursor: string; event: unknown }[]>();
 const prompts: string[] = [];
-let answer = (_prompt: string): string => "{}";
+const PAGE_ROWS = 2;
+let answer = (_prompt: string): string | Promise<string> => "{}";
 let finished: DreamOutcome | undefined;
 let saved: DreamFile[] = [];
 let failWrites = Infinity;
@@ -41,7 +42,7 @@ await mock.module("ai", () => ({
     prompts.push(prompt);
 
     return {
-      text: answer(prompt),
+      text: await answer(prompt),
       usage: { inputTokens: 10, outputTokens: 2 },
     };
   },
@@ -81,12 +82,22 @@ await mock.module("../src/shared/convex/runtime.ts", () => ({
   runtime: {
     query: async (
       _name: string,
-      { conversationKey }: { conversationKey: string },
-    ): Promise<unknown> => ({
-      page: rows.get(conversationKey) ?? [],
-      isDone: true,
-      continueCursor: "",
-    }),
+      {
+        afterCursor,
+        conversationKey,
+      }: { afterCursor: string; conversationKey: string },
+    ): Promise<unknown> => {
+      const left = (rows.get(conversationKey) ?? []).filter(
+        ({ cursor }) => cursor > afterCursor,
+      );
+      const page = left.slice(0, PAGE_ROWS);
+
+      return {
+        page: page,
+        isDone: page.length === left.length,
+        continueCursor: page.at(-1)?.cursor ?? null,
+      };
+    },
   },
 }));
 
@@ -118,7 +129,10 @@ function chat(
   return conversationKey;
 }
 
-async function dream(conversationKeys: string[]): Promise<DreamOutcome> {
+async function dream(
+  conversationKeys: string[],
+  policies: string[] = [],
+): Promise<DreamOutcome> {
   await runDream(
     {
       accountId: ACCOUNT,
@@ -131,6 +145,7 @@ async function dream(conversationKeys: string[]): Promise<DreamOutcome> {
       agentConfig: {
         model: { provider: "openai", modelId: "gpt-test" },
         provider: { openai: { apiKey: "test-key" } },
+        policies: policies,
         sandboxes: ["sb-1"],
         workspaces: [{ name: "notes", workspaceId: WORKSPACE }],
       },
@@ -172,6 +187,11 @@ beforeEach((): void => {
       ): Promise<void> => {
         saved.push(...files);
       },
+    },
+    agentPolicies: {
+      getById: async (): Promise<unknown> => ({
+        document: { version: 1, mode: "enforce", rules: [] },
+      }),
     },
     sandboxConfigs: {
       getById: async (): Promise<unknown> => ({
@@ -322,6 +342,71 @@ describe("a dream", () => {
     expect(first?.namespace).toStartWith(`${SHARED}/users/`);
     expect(second?.namespace).not.toBe(first?.namespace);
     expect(objects.has(key("code.md"))).toBe(false);
+  });
+
+  it("never shows the model a memory file a policy hides", async () => {
+    objects.set(key("open.md"), "Open fact.");
+    objects.set(key("restricted.md"), "Restricted fact.");
+    const opa = Bun.serve({
+      port: 0,
+      fetch: async (request): Promise<Response> => {
+        const { input } = (await request.json()) as {
+          input: { action: string; filePath?: string };
+        };
+        const hidden =
+          input.action === "workspace.read" &&
+          input.filePath === "memory/restricted.md";
+
+        return Response.json({
+          result: { allow: !hidden, effect: hidden ? "deny" : "allow" },
+        });
+      },
+    });
+    process.env.OPA_BASE_URL = `http://127.0.0.1:${opa.port}`;
+    try {
+      await dream([chat("a", [["user", "hi"]])], ["policy-1"]);
+    } finally {
+      await opa.stop(true);
+      delete process.env.OPA_BASE_URL;
+    }
+
+    expect(prompts[0]).toContain("Open fact.");
+    expect(prompts[0]).not.toContain("Restricted fact.");
+  });
+
+  it("reads the end of a long chat", async () => {
+    await dream([
+      chat("a", [
+        ["user", "first"],
+        ["user", "second"],
+        ["user", "third"],
+        ["user", "fourth"],
+        ["user", "fifth"],
+      ]),
+    ]);
+
+    expect(prompts[0]).not.toContain("second");
+    expect(prompts[0]).toContain("third");
+    expect(prompts[0]).toContain("fifth");
+  });
+
+  it("counts a call still out when another one fails", async () => {
+    let calls = 0;
+    answer = async (): Promise<string> => {
+      calls += 1;
+      if (calls === 1) throw new Error("the model is down");
+      await Bun.sleep(20);
+
+      return "notes";
+    };
+    const long = "x".repeat(40_000);
+
+    const outcome = await dream(
+      ["a", "b", "c", "d"].map((name) => chat(name, [["user", long]])),
+    );
+
+    expect(calls).toBe(2);
+    expect(outcome).toMatchObject({ status: "failed", inputTokens: 10 });
   });
 
   it("is done with chats that hold nothing it may read", async () => {

@@ -142,6 +142,11 @@ test("dreams: list, start and undo go to the agent's own routes", async (): Prom
   ]);
 });
 
+test("listDreams names a missing agent instead of returning no dreams", async (): Promise<void> => {
+  const { client } = mockClient([{ status: 404, body: {} }]);
+  await expect(client.listDreams("nope")).rejects.toThrow("Agent not found");
+});
+
 test("envPlaceholder validates account env-var names", (): void => {
   expect(envPlaceholder("OVH_API_KEY")).toBe("${OVH_API_KEY}");
   expect((): string => envPlaceholder("lowercase")).toThrow();

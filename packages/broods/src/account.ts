@@ -1137,12 +1137,12 @@ export class BroodsAccountClient {
 
   /** An agent's last 30 dreams, newest first. */
   async listDreams(agentId: string): Promise<Dream[]> {
-    const result = await this.request<{ dreams: Dream[] }>(
-      "GET",
-      `/v1/agents/${encodeURIComponent(agentId)}/dreams`,
-    );
+    const path = `/v1/agents/${encodeURIComponent(agentId)}/dreams`;
+    const result = await this.request<{ dreams: Dream[] }>("GET", path);
+    if (!result)
+      throw new BroodsAccountApiError("GET", path, 404, "Agent not found");
 
-    return result?.dreams ?? [];
+    return result.dreams;
   }
 
   /** Dream now instead of tonight. False when no chat is new or a dream is already running. */
