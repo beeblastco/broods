@@ -486,7 +486,8 @@ function plainDiskKey(diskId: string, storage: WorkspaceStorageConfig): string {
   return `${diskId} ${workspaceStoreIdentity(storage)}`;
 }
 
-// Only renews: a disk deleted since (its workspace deleted) leaves the sweep, never comes back.
+// Only renews: a disk deleted since leaves the sweep. In the trash it gets no keys of the customer,
+// unless its purge began: that may wait for them.
 async function refreshPlainDisk(key: string, entry: PlainDisk): Promise<void> {
   const expiresAt = (await entry.keysExpireAt.catch((): null => null)) ?? 0;
   if (
@@ -494,15 +495,19 @@ async function refreshPlainDisk(key: string, entry: PlainDisk): Promise<void> {
     (await entry.disk.plainKeys()) === "valid"
   )
     return;
-  const renewed = await renewKeys(
-    entry,
-    entry.disk,
-    entry.storage,
-    entry.namespace,
-    entry.attribution,
-    false,
-  );
-  if (renewed === null && plainDisks.get(key) === entry) plainDisks.delete(key);
+  const where = await entry.disk.inTrash();
+  const isGone =
+    where === "trashed" ||
+    ((await renewKeys(
+      entry,
+      entry.disk,
+      entry.storage,
+      entry.namespace,
+      entry.attribution,
+      false,
+    )) === null &&
+      !where);
+  if (isGone && plainDisks.get(key) === entry) plainDisks.delete(key);
 }
 
 function renewKeys(

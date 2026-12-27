@@ -813,7 +813,7 @@ export class FileSystemDisk {
 
   /**
    * Hands a plain disk fresh keys, naming the store they are for so the file server refuses keys
-   * for another one. A missing disk is made only when `create`; otherwise this answers false.
+   * for another one. A missing disk is made only when `create`; otherwise, or in the trash, false.
    * An isolated disk is made with its folder as `label`. No plain disk shows a private folder.
    * One whose bucket was never listed is refused, unless the caller comes to `relists` it.
    */
@@ -835,14 +835,10 @@ export class FileSystemDisk {
           headers: JSON_HEADERS,
         })
       : await this.#send("GET", "");
-    if (refreshed.status !== 404) {
-      await settled(refreshed, "refresh keys");
-      await refreshed.body?.cancel();
-      await this.#hidePrivate(relists);
-
-      return true;
-    }
+    const isKnown = refreshed.status !== 404;
+    if (isKnown) await settled(refreshed, "refresh keys");
     await refreshed.body?.cancel();
+    if (isKnown && (await this.#hidePrivate(relists))) return true;
     if (!create) return false;
     const made = await this.#send("PUT", `?mode=${DISK_ROOT_MODE}`, {
       body: JSON.stringify({
@@ -1174,13 +1170,15 @@ export class FileSystemDisk {
   }
 
   // A disk from before the pattern gets it before anyone reads it. Asked at every attach, as no
-  // process knows what another made. `#send`, as a 502 here must not attach again.
-  async #hidePrivate(relists: boolean): Promise<void> {
+  // process knows what another made. `#send`, as a 502 here must not attach again. False when no
+  // disk is there.
+  async #hidePrivate(relists: boolean): Promise<boolean> {
     const status = await this.#send("GET", "");
+    if (status.status === 404) return false;
     await settled(status, "status");
     const { plain, listed } = (await status.json()) as FileSystemDiskStatus;
     if (listed === false && !relists) throw bucketUnlisted();
-    if (hidesPrivate(plain)) return;
+    if (hidesPrivate(plain)) return true;
     const changed = await this.#send("POST", "/exclude", {
       body: JSON.stringify({ add_patterns: [PRIVATE_FOLDERS] }),
       headers: JSON_HEADERS,
@@ -1201,6 +1199,8 @@ export class FileSystemDisk {
     await settled(changed, "hide private folders");
     if (!hidesPrivate((await changed.json()) as FileSystemDiskStatus["plain"]))
       throw fileSystemTooOldToHide();
+
+    return true;
   }
 
   /**

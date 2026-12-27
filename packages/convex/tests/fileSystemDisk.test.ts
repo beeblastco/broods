@@ -293,6 +293,17 @@ test("an own-bucket disk hides every private folder in its bucket from the momen
   });
 });
 
+test("an own-bucket disk in the trash takes keys, yet nobody gets it as ready", async () => {
+  const own = new FileSystemDisk(SERVER, BASE);
+  await own.attachPlain(STORE);
+  await own.destroy();
+
+  expect(await own.attachPlain(STORE, false)).toBe(false);
+  await expect(own.attachPlain(STORE)).rejects.toThrow(
+    "The workspace's files are in the trash: restore the workspace first",
+  );
+});
+
 test("a purge of a private folder's own-bucket disk gives it back to no other disk", async () => {
   put(`${FOLDER}chat.md`);
   const store = { ...STORE, prefix: `${STORE.prefix}${FOLDER}` };

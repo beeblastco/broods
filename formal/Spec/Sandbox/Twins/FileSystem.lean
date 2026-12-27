@@ -894,14 +894,15 @@ private def orderedPairs (value : Json) : List (String × Json) :=
 
 /-- `#hidePrivate`: a plain disk from before the pattern gets it before anyone reads it. One whose
 bucket is not listed, unless the caller `relists` it, that cannot take the pattern or is on an older
-server is refused. -/
-private def hidePrivate (self : Json) (relists : Bool) : Prog Unit := do
+server is refused. False when no disk is there. -/
+private def hidePrivate (self : Json) (relists : Bool) : Prog Bool := do
   let status ← send self "GET" "" [] none
+  if FileSystem.status status == 404 then return false
   settledEffect status "status"
   let answer ← Prog.effect "status.json"
   if same (field answer "listed") (.bool false) && !relists then
     let _ ← Prog.fail (α := Json) (← Prog.effect "bucketUnlisted")
-  if truthy (← Prog.effect "hidesPrivate" [field answer "plain"]) then return
+  if truthy (← Prog.effect "hidesPrivate" [field answer "plain"]) then return true
   let changed ← send self "POST" "/exclude" jsonHeaders
     (some (.str (stringifyIn [("add_patterns", .arr #[.str privateFolders])])))
   if FileSystem.status changed == 404 || FileSystem.status changed == 405 then
@@ -914,9 +915,11 @@ private def hidePrivate (self : Json) (relists : Bool) : Prog Unit := do
   settledEffect changed "hide private folders"
   if !truthy (← Prog.effect "hidesPrivate" [← Prog.effect "changed.json"]) then
     let _ ← Prog.fail (α := Json) (← Prog.effect "fileSystemTooOldToHide")
+  return true
 
 /-- `FileSystemDisk.attachPlain`: fresh keys for a plain disk, named with the store they are for; a
-missing disk is made with its store only when `create` is not false, and answers false otherwise.
+missing disk is made with its store only when `create` is not false, and answers false otherwise, as
+one in the trash does, which takes the keys all the same.
 Before it answers true, the disk leaves every private folder out by name. -/
 def attachPlain (call : Json) : Prog Json := do
   let self := Twin.self call
@@ -931,12 +934,11 @@ def attachPlain (call : Json) : Prog Json := do
       send self "PUT" "/credentials" jsonHeaders
         (some (.str (stringifyIn (orderedPairs location ++ orderedPairs keys))))
     else send self "GET" "" [] none
-  if status refreshed != 404 then
-    settledEffect refreshed "refresh keys"
-    let _ ← Prog.effect "refreshed.body?.cancel"
-    hidePrivate self (truthy (Twin.callArg call 3))
-    return .bool true
+  let known := status refreshed != 404
+  if known then settledEffect refreshed "refresh keys"
   let _ ← Prog.effect "refreshed.body?.cancel"
+  if known then
+    if ← hidePrivate self (truthy (Twin.callArg call 3)) then return .bool true
   if !create then return .bool false
   let access ← if truthy credentials then do
       let again ← Prog.effect "plainCredentials" [credentials]
