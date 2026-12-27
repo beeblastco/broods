@@ -10,11 +10,13 @@ import {
   deleteS3Prefix,
   ensureS3DirectoryMarkers,
   getS3ObjectUrl,
+  headS3Object,
   listS3Prefix,
   readS3Bytes,
   s3ObjectExists,
   s3ObjectSize,
   writeS3Object,
+  type S3ObjectInfo,
 } from "./s3";
 import {
   MAX_WORKSPACE_FILE_BYTES,
@@ -163,7 +165,7 @@ export async function renameWorkspacePath(
   const target = await resolveTarget(ref);
   const sourceKey = `${target.prefix}${path}`;
   const destinationKey = `${target.prefix}${newPath}`;
-  const exact = await s3ObjectExists(target.bucket, sourceKey, target.access);
+  const exact = await headS3Object(target.bucket, sourceKey, target.access);
   const descendants = await listS3Prefix(
     target.bucket,
     `${sourceKey}/`,
@@ -171,18 +173,39 @@ export async function renameWorkspacePath(
   );
   if (!exact && descendants.length === 0)
     throw new ClientError("Workspace path not found", "not_found");
-  // Moving up into a parent can land on a file of the same move, and S3 cannot swap the two.
-  const sources = new Set(descendants.map((object) => object.key));
-  if (exact) sources.add(sourceKey);
-  const overlap = descendants.find(
-    ({ key }) =>
-      !key.endsWith("/") &&
-      sources.has(`${destinationKey}${key.slice(sourceKey.length)}`),
+  const etags = (objects: S3ObjectInfo[]): Array<[string, string?]> =>
+    objects.map((object) => [object.key, object.etag]);
+  const sources = new Map(etags(descendants));
+  const taken = new Map(
+    descendants.length > 0
+      ? etags(
+          await listS3Prefix(
+            target.bucket,
+            `${destinationKey}/`,
+            target.access,
+          ),
+        )
+      : [],
   );
-  if (overlap)
-    throw new ClientError(
-      `${overlap.key.slice(target.prefix.length)} would overwrite another file in this move. Rename ${path} to an unused name first, then move it to ${newPath}`,
+  if (exact) {
+    sources.set(sourceKey, exact.ETag);
+    const file = await headS3Object(
+      target.bucket,
+      destinationKey,
+      target.access,
     );
+    if (file) taken.set(destinationKey, file.ETag);
+  }
+  // S3 overwrites without asking. Equal content is what an earlier, cut off try of this move left,
+  // unless that file is part of the move itself.
+  for (const [key, etag] of sources) {
+    const moved = `${destinationKey}${key.slice(sourceKey.length)}`;
+    if (key.endsWith("/") || !taken.has(moved)) continue;
+    if (sources.has(moved) || taken.get(moved) !== etag)
+      throw new ClientError(
+        `${moved.slice(target.prefix.length)} already exists, so nothing was moved. Rename or delete it first`,
+      );
+  }
 
   if (exact) {
     await ensureS3DirectoryMarkers(

@@ -18,10 +18,10 @@ vi.mock("../model/s3", () => ({
     [...objects.keys()]
       .filter((key) => key.startsWith(prefix))
       .sort()
-      .map((key) => ({ key: key })),
+      .map((key) => ({ key: key, etag: objects.get(key) })),
   ),
-  s3ObjectExists: vi.fn(async (_bucket: string, key: string) =>
-    objects.has(key),
+  headS3Object: vi.fn(async (_bucket: string, key: string) =>
+    objects.has(key) ? { ETag: objects.get(key) } : null,
   ),
 }));
 
@@ -33,30 +33,63 @@ beforeEach(() => {
   objects.clear();
 });
 
-// S3 lists `a.txt` before `b/` and `x.txt` after it, so each loses a different file.
-test.each(["a.txt", "x.txt"])(
-  "a move up that would overwrite its own %s is refused and changes nothing",
-  async (name) => {
-    fill({ [`a/b/${name}`]: "outer", [`a/b/b/${name}`]: "inner" });
-
-    await expect(renameWorkspacePath(REF, "a/b", "a")).rejects.toThrow(
-      `a/b/b/${name} would overwrite another file in this move`,
-    );
-
-    expect(files()).toEqual({
-      [`a/b/${name}`]: "outer",
-      [`a/b/b/${name}`]: "inner",
-    });
+test.each([
+  {
+    name: "a file onto a file",
+    files: { "x.txt": "new", "y.txt": "old" },
+    move: ["x.txt", "y.txt"],
+    lost: "y.txt",
   },
-);
+  {
+    name: "a folder into one that holds the same file",
+    files: { "a/x.txt": "new", "b/x.txt": "old", "b/z.txt": "other" },
+    move: ["a", "b"],
+    lost: "b/x.txt",
+  },
+  {
+    name: "a folder up onto its own file of equal content",
+    files: { "a/b/x.txt": "same", "a/b/b/x.txt": "same" },
+    move: ["a/b", "a"],
+    lost: "a/b/x.txt",
+  },
+  // S3 lists `a.txt` before `b/` and `x.txt` after it, so each loses a different file.
+  ...["a.txt", "x.txt"].map((file) => ({
+    name: `a folder up onto its own ${file}`,
+    files: { [`a/b/${file}`]: "outer", [`a/b/b/${file}`]: "inner" },
+    move: ["a/b", "a"],
+    lost: `a/b/${file}`,
+  })),
+])("moving $name is refused and changes nothing", async (row) => {
+  fill(row.files);
 
-test("the two renames the refusal asks for keep both files", async () => {
-  fill({ "a/b/x.txt": "outer", "a/b/b/x.txt": "inner" });
+  await expect(
+    renameWorkspacePath(REF, row.move[0], row.move[1]),
+  ).rejects.toThrow(`${row.lost} already exists, so nothing was moved`);
 
-  await renameWorkspacePath(REF, "a/b", "moving");
-  await renameWorkspacePath(REF, "moving", "a");
+  expect(files()).toEqual(row.files);
+});
 
-  expect(files()).toEqual({ "a/x.txt": "outer", "a/b/x.txt": "inner" });
+test("a move cut off halfway can be run again", async () => {
+  fill({ "a/x.txt": "x", "a/y.txt": "y", "b/x.txt": "x" });
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(files()).toEqual({ "b/x.txt": "x", "b/y.txt": "y" });
+});
+
+test("a folder joins one that holds other files", async () => {
+  fill({
+    "a/": "",
+    "a/x.txt": "x",
+    "b/": "",
+    "b/y.txt": "y",
+    "b-2/x.txt": "z",
+  });
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(files()).toMatchObject({ "b/x.txt": "x", "b/y.txt": "y" });
+  expect(files()).not.toHaveProperty("a/x.txt");
 });
 
 test("a move up with no shared name still works", async () => {
