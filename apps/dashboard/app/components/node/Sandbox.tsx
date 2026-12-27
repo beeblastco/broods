@@ -61,7 +61,7 @@ export function SandboxNode({
       subtitle={providerLabel(nodeData)}
       featureRows={featureRows}
       note={orderSubtitle(
-        `Internet ${isNetworkOn("sandbox", nodeData) ? "on" : "off"}`,
+        null,
         sandboxOrderNumbers.get(id),
         workspaceOnlySandboxIds.has(id),
       )}

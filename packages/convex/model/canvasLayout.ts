@@ -46,9 +46,9 @@ export const SERVICE_TOP = NODE_HEIGHT + STACK_GAP;
 // Cell space x is `column * COLUMN_UNIT` (plus a chip's inset) until columns get real widths.
 const COLUMN_UNIT = 1000;
 
-// Not rounded to the dot grid: a card (224) is no grid multiple, so rounding left it a
-// narrower gap than a frame (240). Rows stay on the grid.
-const COLUMN_GAP = 48;
+// Fits a side edge's word or lock between two arrow runs. Not rounded to the dot grid: a card
+// (224) is no grid multiple, so rounding left it a narrower gap than a frame (240).
+const COLUMN_GAP = 96;
 
 const NODE_MARGIN = 16;
 
