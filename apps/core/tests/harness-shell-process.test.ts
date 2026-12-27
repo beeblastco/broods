@@ -418,6 +418,56 @@ describe("harness shell process", () => {
     },
   );
 
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid")).each([undefined, new AbortController()])(
+    "removes the files of an ended command nobody waits for, output unread (signal %#)",
+    async (controller) => {
+      let root = "";
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+
+            return bash.exec(command);
+          },
+        },
+        command: "seq 1 100000",
+        workingDirectory: "/",
+        ...(controller ? { abortSignal: controller.signal } : {}),
+      });
+      while ((await bash.exec(`ls ${root}.*`)).stdout) await Bun.sleep(10);
+
+      expect(await readHarnessStream(process.stdout, "stdout")).toBe(
+        numbers(100_000),
+      );
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "sends a kill again when the first one does not get through",
+    async () => {
+      let kills = 0;
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            if (command.includes("kill -TERM") && ++kills === 1) {
+              throw new Error("503 Unavailable");
+            }
+
+            return bash.exec(command);
+          },
+        },
+        command: "sleep 60",
+        workingDirectory: "/",
+      });
+
+      await process.kill();
+      expect(await process.wait()).toEqual({ exitCode: 143 });
+      expect(kills).toBe(2);
+    },
+  );
+
   test.each([
     new SandboxGoneError("sandbox stopped"),
     new BudgetExhaustedError("budget used up"),

@@ -118,7 +118,7 @@ export class HarnessShellProcess {
     this.#root = root;
     this.#abortSignal = options.abortSignal;
     if (options.stdin) this.stdin = processInputStream(executor, root);
-    const reader = resendingReader(executor, options.abortSignal);
+    const reader = resending(executor, options.abortSignal);
     const stdout = processOutput(reader, `${root}.stdout`);
     const stderr = processOutput(reader, `${root}.stderr`);
     this.stdout = stdout.stream;
@@ -178,9 +178,11 @@ export class HarnessShellProcess {
     }
 
     const process = new HarnessShellProcess(options.executor, root, options);
-    // Not `wait()`, which kills a command it loses: a parked bridge must outlive its reader.
-    void raceWithAbort(process.#ended, options.abortSignal, () =>
-      process.wait(),
+    // Only once ended: `wait()` kills a command it loses, and a parked bridge outlives its reader.
+    void raceWithAbort(
+      process.#ended.then(() => process.wait()),
+      options.abortSignal,
+      () => process.wait(),
     ).catch(() => {});
     options.abortSignal?.throwIfAborted();
 
@@ -249,11 +251,13 @@ export class HarnessShellProcess {
 
   async #kill(): Promise<void> {
     const q = shellQuote;
-    const result = await this.#executor.exec(
+    // Sent again when it fails: it only ends what is still there.
+    const result = await resending(this.#executor, undefined).exec(
       [
-        `if [ -f ${q(`${this.#root}.pid`)} ]; then kill -TERM -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; sleep 0.05; kill -KILL -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; fi`,
-        // Without `.running` the command already ended, and its files may be gone.
+        // Before the kill, so no look finds a dead command without a code. Without `.running` the
+        // command already ended, and its files may be gone.
         `[ ! -f ${q(`${this.#root}.running`)} ] || [ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
+        `if [ -f ${q(`${this.#root}.pid`)} ]; then kill -TERM -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; sleep 0.05; kill -KILL -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; fi`,
         `rm -f ${q(`${this.#root}.running`)}`,
       ].join("; "),
     );
@@ -491,8 +495,8 @@ function raceWithAbort<T>(
   });
 }
 
-/** Sends a failed command again until the budget runs out; only for commands that just read. */
-function resendingReader(
+/** Sends a failed command again until the budget runs out; only for commands safe to repeat. */
+function resending(
   executor: HarnessShellExecutor,
   abortSignal: AbortSignal | undefined,
 ): HarnessShellExecutor {
