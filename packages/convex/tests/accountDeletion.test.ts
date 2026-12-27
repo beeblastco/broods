@@ -5,6 +5,7 @@ import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { api, components, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
+import { EMPTY_USAGE } from "../model/pricing";
 // The package exports no schema or test helper, so register its built schema from disk.
 import stripeSchema from "../node_modules/@convex-dev/stripe/dist/component/schema.js";
 import schema from "../schema";
@@ -53,6 +54,16 @@ test("a past-due account deletion removes the user and their org, a cancelled on
   const t = convexTest(schema, modules);
   const leaving = await seedSoleOwner(t, LEAVING);
   const staying = await seedSoleOwner(t, STAYING);
+  await t.run(async (ctx) => {
+    for (const ownerAuthId of [LEAVING, STAYING]) {
+      await ctx.db.insert("usagePools", {
+        ownerAuthId: ownerAuthId,
+        month: "2026-12",
+        ...EMPTY_USAGE,
+        updatedAt: Date.now(),
+      });
+    }
+  });
   await requestDeletion(t, [LEAVING, STAYING]);
   await t.mutation(internal.user.cancelAccountDeletion, { authId: STAYING });
 
@@ -65,6 +76,10 @@ test("a past-due account deletion removes the user and their org, a cancelled on
   expect(deleteUser.mock.calls).toEqual([[LEAVING]]);
   expect(await t.run(async (ctx) => ctx.db.get(leaving.userId))).toBe(null);
   expect(await t.run(async (ctx) => ctx.db.get(leaving.orgId))).toBe(null);
+  const pools = await t.run(async (ctx) =>
+    ctx.db.query("usagePools").collect(),
+  );
+  expect(pools.map(({ ownerAuthId }) => ownerAuthId)).toEqual([STAYING]);
   const kept = await t.run(async (ctx) => ctx.db.get(staying.userId));
   expect(kept?.deletionScheduledFor).toBe(undefined);
   expect(await t.run(async (ctx) => ctx.db.get(staying.orgId))).not.toBe(null);

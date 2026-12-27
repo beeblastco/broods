@@ -441,6 +441,16 @@ export async function purgeUser(
       purgedOrgIds.add(org._id);
     }
   }
+  // An org kept for its other members still counts against this owner's monthly totals.
+  if (purgedOrgIds.size === ownedOrgs.length) {
+    const pools = await ctx.db
+      .query("usagePools")
+      .withIndex("by_ownerAuthId_and_month", (q) =>
+        q.eq("ownerAuthId", user.authId),
+      )
+      .collect();
+    for (const pool of pools) await ctx.db.delete(pool._id);
+  }
 
   const memberships = await ctx.db
     .query("orgMembers")
