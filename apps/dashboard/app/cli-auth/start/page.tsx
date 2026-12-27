@@ -131,21 +131,12 @@ export default async function CliAuthStartPage({
         <StatusFacts
           facts={[
             ["Account", email ? <Private>{email}</Private> : null],
-            [
-              "Organization",
-              <>
-                {org.name}
-                <span className="block font-mono text-xs text-muted-foreground">
-                  {org.slug}
-                </span>
-              </>,
-            ],
+            ["Organization", org.name],
             ["Device", device && <span className="font-mono">{device}</span>],
           ]}
         />
-        <p className="text-sm font-medium text-balance text-foreground">
-          Approve only if you started this yourself. Whoever sent you this link
-          gets your access.
+        <p className="text-sm font-medium text-foreground">
+          Only approve a login you started.
         </p>
         <div className="flex justify-center gap-2">
           <SubmitButton>Approve</SubmitButton>
