@@ -4,6 +4,13 @@ import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 
 const objects = vi.hoisted(() => new Map<string, string>());
+const heads = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      { ContentType?: string; Metadata?: Record<string, string> }
+    >(),
+);
 const clock = vi.hoisted(() => ({ lastModified: "" }));
 let writesLeft = Infinity;
 // How S3 ends the ETag of a multipart upload, as every file a sandbox writes is; a copy has none.
@@ -47,6 +54,9 @@ vi.mock("../model/s3", () => ({
   findS3Object: vi.fn(async (_bucket: string, key: string) =>
     objects.has(key) ? info(key) : null,
   ),
+  headS3Object: vi.fn(async (_bucket: string, key: string) =>
+    objects.has(key) ? (heads.get(key) ?? {}) : null,
+  ),
   readS3Bytes: vi.fn(async (_bucket: string, key: string) =>
     new TextEncoder().encode(objects.get(key)?.replace("-1", "")),
   ),
@@ -58,6 +68,7 @@ const ROOT = `${await workspaceNamespace(REF.accountId, REF.workspaceId)}/`;
 beforeEach(() => {
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
   objects.clear();
+  heads.clear();
   clock.lastModified = "before";
   vi.mocked(readS3Bytes).mockClear();
 });
@@ -262,6 +273,36 @@ test("a file already copied is only deleted, and not read when its ETag says so"
 
   expect(files()).toEqual({ y: "same" });
   expect(readS3Bytes).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["mode", { Metadata: { "file-permissions": "0100777" } }],
+  ["content type", { ContentType: "text/html" }],
+])(
+  "a file is not dropped for an equal one with another %s",
+  async (_name, head) => {
+    fill({ "run.sh": "same", "backup.sh": "same" });
+    heads.set(`${ROOT}run.sh`, head);
+
+    await expect(
+      renameWorkspacePath(REF, "run.sh", "backup.sh"),
+    ).rejects.toMatchObject({
+      data: {
+        code: "conflict",
+        message: expect.stringContaining("backup.sh already exists"),
+      },
+    });
+
+    expect(files()).toEqual({ "run.sh": "same", "backup.sh": "same" });
+  },
+);
+
+test("a folder can move up onto a name that a file beside it also has", async () => {
+  fill({ a: "file", "a/": "", "a/b/": "", "a/b/x.txt": "x" });
+
+  await renameWorkspacePath(REF, "a/b", "a");
+
+  expect(files()).toEqual({ a: "file", "a/": "", "a/x.txt": "x" });
 });
 
 test("a file can take the name of the folder it leaves empty", async () => {
