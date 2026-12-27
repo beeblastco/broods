@@ -58,7 +58,8 @@ test("one client renews our role's credentials as they expire", async () => {
     (await client.config.credentials()).accessKeyId;
 
   expect([await keyId(), await keyId()]).toEqual(["key-1", "key-1"]);
-  vi.setSystemTime(Date.now() + 3590_000);
+  // Under 5 minutes left, so a download link signed now would outlive them.
+  vi.setSystemTime(Date.now() + 3310_000);
   expect(await keyId()).toBe("key-2");
 });
 

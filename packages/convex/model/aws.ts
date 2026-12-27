@@ -6,6 +6,9 @@ import { S3Client, type S3ClientConfig } from "@aws-sdk/client-s3";
 import { assertPublicHttpsUrl } from "./agentRules";
 import { publicHostLookup } from "./publicHost";
 
+// Over the 5 minutes a signed download link lasts: it ends early with the credentials behind it.
+const CREDENTIALS_MIN_LEFT_MS = 6 * 60_000;
+
 export interface AssumedCredentials {
   accessKeyId: string;
   secretAccessKey: string;
@@ -118,7 +121,10 @@ export async function s3Client(
 }
 
 async function assumeCredentials(): Promise<AssumedCredentials> {
-  if (cached && cached.expiration.getTime() - Date.now() > 60_000) {
+  if (
+    cached &&
+    cached.expiration.getTime() - Date.now() > CREDENTIALS_MIN_LEFT_MS
+  ) {
     return cached;
   }
 
