@@ -2,6 +2,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ClientError } from "@broods/convex/model/clientError";
 import {
   HARNESS_OUTPUT_MAX_BYTES,
   type HarnessShellExecutor,
@@ -9,6 +10,8 @@ import {
   readFileChunk,
   readHarnessStream,
 } from "../src/harness/sandbox/harness-shell-process.ts";
+import { BudgetExhaustedError } from "../src/harness/plan-limits.ts";
+import { SandboxGoneError } from "../src/harness/sandbox/utils.ts";
 import { SandboxOutputTooLargeError } from "../src/shared/errors.ts";
 import { harnessLookOutput, isHarnessLook } from "./helpers/harness-look.ts";
 
@@ -309,9 +312,9 @@ describe("harness shell process", () => {
   );
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
-  test.skipIf(!Bun.which("setsid"))(
-    "keeps the whole output when every read is lost once",
-    async () => {
+  test.skipIf(!Bun.which("setsid")).each(["error", "exit code"])(
+    "keeps the whole output when every read fails once with an %s",
+    async (failsWith) => {
       const lost = new Set<string>();
       const process = await HarnessShellProcess.start({
         executor: {
@@ -320,7 +323,9 @@ describe("harness shell process", () => {
             const reads = isHarnessLook(command) || command.includes("stat -L");
             if (reads && !lost.has(command)) {
               lost.add(command);
-              throw new Error("503 Service Unavailable");
+              if (failsWith === "error") throw new Error("503 Unavailable");
+
+              return { exitCode: 137, stdout: "", stderr: "" };
             }
 
             return result;
@@ -376,6 +381,76 @@ describe("harness shell process", () => {
       const gone = `for _ in $(seq 200); do ls ${root}.* 2>/dev/null || exit 0; sleep 0.01; done; exit 1`;
       expect((await bash.exec(gone)).exitCode).toBe(0);
       expect((await bash.exec(`kill -0 ${pid}`)).exitCode).not.toBe(0);
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "leaves a lost command running until a caller waits for it",
+    async () => {
+      const lost = new Error("sandbox out of reach");
+      let root = "";
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (command) {
+            root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+            if (!isHarnessLook(command)) return bash.exec(command);
+            setSystemTime(Date.now() + 31_000);
+            throw lost;
+          },
+        },
+        command: "sleep 60",
+        workingDirectory: "/",
+        abortSignal: new AbortController().signal,
+      });
+      const pid = (await bash.exec(`cat ${root}.pid`)).stdout.trim();
+      const alive = async (): Promise<boolean> =>
+        (await bash.exec(`kill -0 ${pid}`)).exitCode === 0;
+
+      await expect(readHarnessStream(process.stdout, "stdout")).rejects.toBe(
+        lost,
+      );
+      await Bun.sleep(300);
+      expect(await alive()).toBe(true);
+
+      await expect(process.wait()).rejects.toBe(lost);
+      while (await alive()) await Bun.sleep(10);
+    },
+  );
+
+  test.each([
+    new SandboxGoneError("sandbox stopped"),
+    new BudgetExhaustedError("budget used up"),
+    new ClientError("bad request"),
+  ])("does not send a look again after %p", async (error) => {
+    const sandbox = lostLookSandbox(() => {
+      throw error;
+    });
+    const process = await HarnessShellProcess.start(sandbox.options);
+
+    await expect(process.wait()).rejects.toBe(error);
+    expect(sandbox.looks).toBe(1);
+  });
+
+  test.each(["the run stops", "the time runs out"])(
+    "does not send a look again when %s before the next send",
+    async (ends) => {
+      const controller = new AbortController();
+      const sandbox = lostLookSandbox(() => {
+        setTimeout(() => {
+          if (ends === "the run stops") controller.abort();
+          else setSystemTime(Date.now() + 31_000);
+        }, 50);
+        throw new Error("503 Unavailable");
+      });
+      const process = await HarnessShellProcess.start({
+        ...sandbox.options,
+        abortSignal: controller.signal,
+      });
+
+      await expect(process.wait()).rejects.toThrow();
+      await Bun.sleep(400);
+      expect(sandbox.looks).toBe(1);
     },
   );
 
@@ -531,6 +606,33 @@ describe("harness shell process", () => {
     }
   });
 });
+
+function lostLookSandbox(fail: () => never): {
+  options: Parameters<typeof HarnessShellProcess.start>[0];
+  readonly looks: number;
+} {
+  let looks = 0;
+
+  return {
+    options: {
+      executor: {
+        exec: async function (command) {
+          if (isHarnessLook(command)) {
+            looks += 1;
+            fail();
+          }
+
+          return { exitCode: 0, stdout: "", stderr: "" };
+        },
+      },
+      command: "sleep 60",
+      workingDirectory: "/",
+    },
+    get looks() {
+      return looks;
+    },
+  };
+}
 
 function numbers(last: number): string {
   return Array.from({ length: last }, (_, index) => `${index + 1}\n`).join("");

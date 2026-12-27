@@ -1,7 +1,9 @@
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
+import { ClientError } from "@broods/convex/model/clientError";
 import { SandboxOutputTooLargeError } from "../../shared/errors.ts";
-import { shellQuote } from "./utils.ts";
+import { BudgetExhaustedError } from "../plan-limits.ts";
+import { isSandboxGoneError, shellQuote } from "./utils.ts";
 
 // Base64 grows a chunk to 240 KB, under the 256 KB of stdout one MicroVM exec returns.
 const FILE_CHUNK_BYTES = 180 * 1024;
@@ -13,6 +15,8 @@ const LOOK_WAIT_TICKS = 20;
 // Counts the time failed reads took, so one that ran into a long timeout is not sent again.
 const READ_RETRY_BUDGET_MS = 30_000;
 const READ_RETRY_DELAY_MS = 250;
+// 44 is a missing file and 45 not a regular one; any other code means the read itself failed.
+const READ_ANSWER_EXIT_CODES = new Set([0, 44, 45]);
 // Under the 64 KB a FIFO holds, so a write never waits on more than the reader's last chunk.
 const STDIN_CHUNK_BYTES = 48 * 1024;
 const PROCESS_FILES = [
@@ -120,10 +124,6 @@ export class HarnessShellProcess {
     this.stdout = stdout.stream;
     this.stderr = stderr.stream;
     this.#ended = followProcess(reader, root, stdout, stderr);
-    // In the background, so a sandbox out of reach does not hold up the error.
-    void this.#ended
-      .catch(() => this.kill().then(() => this.#removeFiles()))
-      .catch(() => {});
   }
 
   static async start(
@@ -178,10 +178,11 @@ export class HarnessShellProcess {
     }
 
     const process = new HarnessShellProcess(options.executor, root, options);
-    if (options.abortSignal) {
-      void process.wait().catch(() => {});
-      options.abortSignal.throwIfAborted();
-    }
+    // Not `wait()`, which kills a command it loses: a parked bridge must outlive its reader.
+    void raceWithAbort(process.#ended, options.abortSignal, () =>
+      process.wait(),
+    ).catch(() => {});
+    options.abortSignal?.throwIfAborted();
 
     return process;
   }
@@ -214,6 +215,7 @@ export class HarnessShellProcess {
     }
   }
 
+  /** The exit code; from here on, a command that can no longer be read is killed. */
   wait(): Promise<{ exitCode: number }> {
     this.#waitPromise ??= raceWithAbort(
       this.#waitForExit(),
@@ -231,7 +233,13 @@ export class HarnessShellProcess {
   }
 
   async #waitForExit(): Promise<{ exitCode: number }> {
-    const result = await this.#ended;
+    const result = await this.#ended.catch((error) => {
+      // In the background, so a sandbox out of reach does not hold up the error.
+      void this.kill()
+        .then(() => this.#removeFiles())
+        .catch(() => {});
+      throw error;
+    });
     // A kill still running would write its exit file again after the cleanup.
     await this.#killPromise?.catch(() => {});
     await this.#removeFiles().catch(() => {});
@@ -458,7 +466,7 @@ function processInputStream(
 function raceWithAbort<T>(
   promise: Promise<T>,
   abortSignal: AbortSignal | undefined,
-  onAbort: () => PromiseLike<void>,
+  onAbort: () => PromiseLike<unknown>,
 ): Promise<T> {
   if (!abortSignal) return promise;
   if (abortSignal.aborted) {
@@ -483,7 +491,7 @@ function raceWithAbort<T>(
   });
 }
 
-/** Sends a command that threw again until the budget runs out; only for commands that just read. */
+/** Sends a failed command again until the budget runs out; only for commands that just read. */
 function resendingReader(
   executor: HarnessShellExecutor,
   abortSignal: AbortSignal | undefined,
@@ -492,12 +500,24 @@ function resendingReader(
     ...executor,
     exec: async function (command, options) {
       const giveUpAt = Date.now() + READ_RETRY_BUDGET_MS;
+      const mayResend = (): boolean =>
+        !abortSignal?.aborted && Date.now() < giveUpAt;
+      const waitToResend = async (): Promise<boolean> => {
+        if (mayResend()) await delay(READ_RETRY_DELAY_MS);
+
+        return mayResend();
+      };
       for (;;) {
         try {
-          return await executor.exec(command, options);
+          const result = await executor.exec(command, options);
+          if (READ_ANSWER_EXIT_CODES.has(result.exitCode)) return result;
+          if (!(await waitToResend())) return result;
         } catch (error) {
-          if (abortSignal?.aborted || Date.now() >= giveUpAt) throw error;
-          await delay(READ_RETRY_DELAY_MS);
+          const final =
+            error instanceof BudgetExhaustedError ||
+            error instanceof ClientError ||
+            isSandboxGoneError(error);
+          if (final || !(await waitToResend())) throw error;
         }
       }
     },

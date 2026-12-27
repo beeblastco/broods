@@ -2123,10 +2123,6 @@
       "count": 34
     },
     {
-      "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#processFileStream",
-      "count": 34
-    },
-    {
       "source": "apps/core/src/accounts/handler.ts#handleSandboxLifecycle",
       "count": 33
     },
@@ -2704,10 +2700,6 @@
     },
     {
       "source": "apps/cloudflare-worker/src/runtime.ts#Runtime.exec",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#HarnessShellProcess.#probeStatus",
       "count": 16
     },
     {
