@@ -129,8 +129,12 @@ export function useVisibleRows<T>({
     }
   }
 
+  // Listens only while it has rows to add: React keeps an update that changes nothing queued, and
+  // then drops what a later render adds to `drawn`.
+  const newerHidden = drawn.from > 0;
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- DOM scroll listener
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!newerHidden) return;
     const box = scroller.current;
     const showNewer = (): void => {
       const top = box?.scrollTop ?? 0;
@@ -141,7 +145,7 @@ export function useVisibleRows<T>({
     box?.addEventListener("scroll", showNewer, { passive: true });
 
     return () => box?.removeEventListener("scroll", showNewer);
-  }, [scroller, pageSize]);
+  }, [newerHidden, scroller, pageSize]);
 
   const show = useCallback((index: number): void => {
     setDrawn(({ from, to }) => ({
