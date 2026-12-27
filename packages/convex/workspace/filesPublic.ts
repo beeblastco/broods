@@ -20,7 +20,7 @@ import {
 } from "../model/workspaceCheckpoints";
 import { auditCheckpoint, writeAudit } from "../config/routes/shared";
 import { auditDetailsJson, dashboardAuditActor } from "../model/auditEvents";
-import { diskLimits } from "../model/diskLimits";
+import { diskSettings } from "../model/diskSettings";
 import {
   deleteWorkspacePath,
   listWorkspaceFiles,
@@ -369,7 +369,10 @@ async function findWorkspace(
     );
   }
 
-  return { ...workspace, limits: diskLimits(ctx, workspace.accountId) };
+  return {
+    ...workspace,
+    settings: diskSettings(ctx, workspace, workspace.storage),
+  };
 }
 
 async function resolveWorkspace(

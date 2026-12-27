@@ -12,7 +12,7 @@ import {
   restoreCheckpoint,
 } from "../../model/workspaceCheckpoints";
 import { fileSystemDisk } from "../../model/fileSystem";
-import { diskLimits } from "../../model/diskLimits";
+import { diskSettings } from "../../model/diskSettings";
 import {
   normalizeWorkspaceConfig,
   workspaceNamespace,
@@ -49,11 +49,12 @@ export async function handleWorkspaceCheckpointsRoute(
   const folder = new URL(req.url).searchParams.get("folder");
   if (folder !== null && route.leaf === "fork")
     return jsonError(400, "Only the shared files fork; leave folder out");
+  const { storage } = normalizeWorkspaceConfig(workspace.config);
+  const owner = { accountId: accountId, workspaceId: workspace._id };
   const ref = {
-    accountId: accountId,
-    workspaceId: workspace._id,
-    storage: normalizeWorkspaceConfig(workspace.config).storage,
-    limits: diskLimits(ctx, accountId),
+    ...owner,
+    storage: storage,
+    settings: diskSettings(ctx, owner, storage),
     ...(folder === null ? {} : { folder: folder.replace(/\/$/, "") }),
   };
   const audit = async (

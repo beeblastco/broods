@@ -5841,6 +5841,7 @@ export declare const internal: {
         {
           accountId: Id<"accounts">;
           attempt?: number;
+          disk?: string;
           workspaceId: Id<"workspaceConfigs">;
         },
         null

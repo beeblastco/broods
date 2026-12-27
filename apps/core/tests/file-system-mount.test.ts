@@ -55,6 +55,8 @@ const realFetch = globalThis.fetch;
 
 let calls: { method: string; path: string; body: string }[] = [];
 let missing: Set<string> = new Set();
+// Paths a request makes, answered 201.
+let made: Set<string> = new Set();
 // `METHOD path` answered once with this status, as a restarted file server answers a plain disk.
 let failOnce: Map<string, number> = new Map();
 let failBody = "";
@@ -64,6 +66,7 @@ let tokensFrom: number | undefined;
 beforeEach(() => {
   calls = [];
   missing = new Set();
+  made = new Set();
   failOnce = new Map();
   failBody = '{"error":"bucket: credentials are missing"}';
   keysState = "valid";
@@ -95,7 +98,7 @@ beforeEach(() => {
         tokens_from: tokensFrom,
         plain: { credentials: keysState, exclude_patterns: [PRIVATE_FOLDERS] },
       },
-      { status: missing.has(path) ? 404 : 200 },
+      { status: missing.has(path) ? 404 : made.has(path) ? 201 : 200 },
     );
   }) as typeof fetch;
 });
@@ -168,16 +171,6 @@ describe("file-system mount", () => {
 
     expect(calls.map((call) => JSON.parse(call.body))).toEqual([
       { limits: { bytes: 1000000, inodes: 500 }, ack: "store" },
-      { ack: "store" },
-    ]);
-  });
-
-  test("tells the disk before each mount that saves may count early, once the workspace says fast", async () => {
-    await fileSystemMountTarget({ provider: "s3", saves: "fast" }, "fs-fast");
-    await fileSystemMountTarget({ provider: "s3" }, "fs-fast");
-
-    expect(calls.map((call) => JSON.parse(call.body))).toEqual([
-      { ack: "local" },
       { ack: "store" },
     ]);
   });
@@ -445,19 +438,11 @@ test("static own-bucket keys are read again every hour, by a use or by the sweep
 
 test("a revoke the file server does not answer is handed to Convex, which tries it again", async () => {
   const namespace = `fs-${"a".repeat(40)}`;
-  const answer = globalThis.fetch;
   const mutations: unknown[] = [];
   process.env.CONVEX_URL = "https://convex.test";
   process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
   resetConvexClientForTests();
-  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
-    if (!String(url).startsWith("https://convex.test"))
-      return await answer(String(url), init);
-    const { path, args } = JSON.parse(init?.body as string);
-    mutations.push([path, args[0]]);
-
-    return Response.json({ status: "success", value: null });
-  }) as typeof fetch;
+  answerConvex((path, args) => mutations.push([path, args]));
   try {
     await revokeSandboxTokens(namespace, "sbx-1");
     expect(mutations).toEqual([]);
@@ -470,6 +455,39 @@ test("a revoke the file server does not answer is handed to Convex, which tries 
         { sub: "sbx-1", namespace: namespace },
       ],
     ]);
+  } finally {
+    delete process.env.CONVEX_URL;
+    delete process.env.CONVEX_DEPLOY_KEY;
+    resetConvexClientForTests();
+  }
+});
+
+test("a run never lowers a disk itself: it asks the config plane, and only for one it just made", async () => {
+  const owner = { accountId: "acct_1", workspaceId: "ws_1" };
+  const fast = { provider: "s3" as const, saves: "fast" as const };
+  const actions: unknown[] = [];
+  const queried: string[] = [];
+  process.env.CONVEX_URL = "https://convex.test";
+  process.env.CONVEX_DEPLOY_KEY = "dev:test|key";
+  resetConvexClientForTests();
+  answerConvex((path, args) =>
+    path === "aws/workspaceFiles:applySaves"
+      ? actions.push(args)
+      : queried.push(path),
+  );
+  try {
+    await fileSystemMountTarget({ ...fast, owner: owner }, "fs-there");
+    expect(actions).toEqual([]);
+
+    made.add("/v1/disks/fs-made?mode=511");
+    await fileSystemMountTarget({ ...fast, owner: owner }, "fs-made");
+    await Bun.sleep(0);
+    expect(actions).toEqual([{ ...owner, disk: "fs-made" }]);
+    expect(
+      calls
+        .filter((call) => call.method === "PUT")
+        .map((call) => JSON.parse(call.body).ack),
+    ).toEqual(["store", "store"]);
   } finally {
     delete process.env.CONVEX_URL;
     delete process.env.CONVEX_DEPLOY_KEY;
@@ -602,3 +620,16 @@ describe("plain disk keys the file server lost", () => {
     );
   });
 });
+
+/** Answers Convex calls with null and hands them to `take`; the rest goes to the file server. */
+function answerConvex(take: (path: string, args: unknown) => void): void {
+  const answer = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    if (!String(url).startsWith("https://convex.test"))
+      return await answer(String(url), init);
+    const { path, args } = JSON.parse(init?.body as string);
+    take(path, args[0]);
+
+    return Response.json({ status: "success", value: null });
+  }) as typeof fetch;
+}

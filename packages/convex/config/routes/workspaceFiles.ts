@@ -2,6 +2,7 @@ import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { randomToken, sha256Hex } from "../../model/accountSecrets";
+import { diskSettings } from "../../model/diskSettings";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
 import {
   NoIsolatedDiskError,
@@ -413,7 +414,7 @@ async function attachedDisk(
   if (ref.storage.bucket) await attach();
   const namespace = await workspaceNamespace(ref.accountId, ref.workspaceId);
   const reattach = ref.storage.bucket ? attach : undefined;
-  const settings = { saves: ref.storage.saves };
+  const settings = diskSettings(ctx, ref, ref.storage);
   for (const folder of isolatedFolderCandidates(path)) {
     const disk = await fileSystemDisk(
       `${namespace}/${folder}`,

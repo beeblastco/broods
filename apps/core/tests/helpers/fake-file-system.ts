@@ -277,7 +277,7 @@ async function diskRoute(
       ...settingsOf(fake, id),
       label: body.label ?? disk.label,
       limits: body.limits ?? disk.limits,
-      ack: body.ack ?? disk.ack,
+      ack: there ? disk.ack : body.ack,
       patterns: disk.patterns ?? (body.plain && patterns),
       import: disk.import,
     });

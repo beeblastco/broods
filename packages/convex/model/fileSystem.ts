@@ -343,8 +343,11 @@ export type FileSystemLimits = () => Promise<FileSystemDiskLimits | undefined>;
 /** What a managed disk has in force from the next `create` on. */
 export interface FileSystemDiskSettings {
   limits?: FileSystemLimits;
-  /** When it answers a save; `safe` when unset. */
-  saves?: WorkspaceSaves;
+  /**
+   * Set where saves are fast: asks the config plane to say so to a disk just made. No one else may,
+   * as a run can hold a setting its workspace no longer has.
+   */
+  lower?: (disk: string) => Promise<unknown>;
 }
 
 /** One disk, reached over the admin API. Paths are relative to its root, no leading slash. */
@@ -611,18 +614,19 @@ export class FileSystemDisk {
   }
 
   /**
-   * Makes the disk, or answers the one there is, with its folder as label and its settings. Sent
-   * again, they replace what the disk had. Answers the lowest `iat_ms` a token of it may have.
+   * Makes the disk, or answers the one there is, with its folder as label and its limits, which
+   * replace what it had. A new one is safe: its saves count once they are in the bucket. Answers
+   * the lowest `iat_ms` a token of it may have.
    */
   async create(): Promise<number> {
     const label = this.#namespace && isolatedFolder(this.#namespace);
-    const { limits: askLimits, saves } = this.#settings;
+    const { limits: askLimits, lower } = this.#settings;
     const limits = askLimits ? await askLimits() : undefined;
     const legacy = await this.#legacyImport();
     const body = {
       ...(label ? { label: label } : {}),
       ...(limits ? { limits: limits } : {}),
-      ack: ackOf(saves),
+      ack: "store",
       ...(legacy ? { import: legacy } : {}),
     };
     const made = await this.#call("PUT", `?mode=${DISK_ROOT_MODE}`, {
@@ -635,6 +639,11 @@ export class FileSystemDisk {
       legacy ? "import" : undefined,
     );
     if (from) assertOpen(from);
+    // Saves on it are slower than asked for until this comes through, never early.
+    if (made.status === 201)
+      await lower?.(this.id).catch((error: unknown): void => {
+        console.warn(`fast saves of ${this.id} are not set yet`, error);
+      });
 
     return tokensFrom ?? 0;
   }

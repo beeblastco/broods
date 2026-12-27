@@ -5,7 +5,7 @@ import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import type { ActionCtx } from "../_generated/server";
 import { randomToken, sha256Hex } from "./accountSecrets";
-import { diskLimits } from "./diskLimits";
+import { diskSettings } from "./diskSettings";
 import { assumeScopedS3Credentials, platformBucketKeys } from "./aws";
 import { listS3Folders } from "./s3";
 import {
@@ -17,7 +17,7 @@ import {
   isolatedFolderCandidates,
   isolatedFolders,
   type FileSystemDisk,
-  type FileSystemLimits,
+  type FileSystemDiskSettings,
   type FileSystemFile,
   type FileSystemPlainStore,
 } from "./fileSystem";
@@ -56,8 +56,8 @@ export interface WorkspaceFsRef {
   storage?: WorkspaceStorageConfig;
   /** Set by withStorageAccess on an own-bucket workspace. */
   plain?: FileSystemPlainStore;
-  /** What a managed disk made for it may hold (`diskLimits`). */
-  limits?: FileSystemLimits;
+  /** What a managed disk made for it gets (`diskSettings`). */
+  settings?: FileSystemDiskSettings;
 }
 
 export interface ListOptions {
@@ -227,7 +227,7 @@ export async function withStorageAccess<Ref extends WorkspaceFsRef>(
 ): Promise<Ref> {
   const storage = ref.storage;
   if (!storage?.bucket)
-    return { ...ref, limits: diskLimits(ctx, ref.accountId) };
+    return { ...ref, settings: diskSettings(ctx, ref, storage) };
   const auth = workspaceStorageOwnAuth(storage);
   if (!auth) throw new Error("Workspace storage has no credentials of its own");
   const prefix = normalizeWorkspacePrefix(storage.prefix);
@@ -276,7 +276,7 @@ export async function workspaceDisk(
           await self.attachPlain(plain, true, undefined, relists);
         }
       : undefined,
-    { limits: ref.limits, saves: ref.storage?.saves },
+    ref.settings,
   );
   if (plain) await disk.attachPlain(plain, true, undefined, relists);
 
@@ -376,7 +376,7 @@ async function isolatedDisk(
           await self.attachPlain(plain, false);
         }
       : undefined,
-    { limits: ref.limits, saves: ref.storage?.saves },
+    ref.settings,
   );
   if (plain) return (await disk.attachPlain(plain, false)) ? disk : null;
 
