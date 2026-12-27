@@ -5123,14 +5123,15 @@ paths:
         call that fails halfway leaves the rest in place, and the same call again moves it, with two
         exceptions. If it failed between the copy and the delete of files over 16 MiB whose ETag the
         copy changed, or of any files in storage that sends no ETags, each next call is refused and
-        names one of them: check both copies, delete one and call again. If the path is both a file
-        and a folder, the next call can be refused because the new name is taken: rename what is
-        left to an unused name. The check runs before the move: a file another writer adds at the
-        destination meanwhile is overwritten. An edit to a file while it is being moved stops the
-        move with 409, and the file is at both names: check both. If they are equal, call again, or
-        delete one when that call is refused as above; if not, delete the one you do not want.
-        Deleting a name that is also a folder removes the whole folder: delete the single object in
-        the bucket itself. An edit in the moment right before the delete can still be lost.
+        names one of them: check both copies, delete one and call again. If the path, or a name
+        inside it, is both a file and a folder, the next call can be refused because the new name is
+        taken: rename what is left to an unused name. The check runs before the move: a file another
+        writer adds at the destination meanwhile is overwritten. An edit to a file while it is being
+        moved stops the move with 409, and the file is at both names: check both. If they are equal,
+        call again, or delete one when that call is refused as above; if not, delete the one you do
+        not want. Deleting a name that is also a folder removes the whole folder: delete the single
+        object in the bucket itself. An edit in the moment right before the delete can still be
+        lost.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
