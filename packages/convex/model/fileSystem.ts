@@ -459,7 +459,8 @@ export class FileSystemDisk {
       if (response.status === 404) return "missing";
       if (response.status === 409 && (await isOvertaken(response.clone())))
         return "overtaken";
-      if (response.status !== 409 || Date.now() >= deadline) {
+      // 503 is a purge that waits for the bucket, begun or not; the next call goes on with it.
+      if (![409, 503].includes(response.status) || Date.now() >= deadline) {
         await settled(response, "delete disk");
 
         return "deleted";
@@ -680,7 +681,7 @@ export class FileSystemDisk {
       body: JSON.stringify(body),
       headers: JSON_HEADERS,
     });
-    await settled(made, "create disk");
+    await this.#settledCreate(made, "create disk");
     const {
       ack,
       import: from,
@@ -856,7 +857,7 @@ export class FileSystemDisk {
       }),
       headers: JSON_HEADERS,
     });
-    await settled(made, "create plain disk");
+    await this.#settledCreate(made, "create plain disk");
     await this.#hidden(made, "plain");
 
     return true;
@@ -1242,6 +1243,16 @@ export class FileSystemDisk {
   async #ownImport(): Promise<void> {
     const source = (await this.#status())?.import;
     if (source) assertOpen(source);
+  }
+
+  // A create over a disk that a purge is still clearing: nobody can restore it, and it goes soon.
+  async #settledCreate(made: Response, action: string): Promise<void> {
+    if (made.status === 409 && (await this.inTrash()) === "purging")
+      throw new ClientError(
+        "This folder is being cleared, so it cannot be used yet: try again in a minute",
+        "service_unavailable",
+      );
+    await settled(made, action);
   }
 
   #send(

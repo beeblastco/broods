@@ -329,8 +329,9 @@ def destroy (call : Json) : Prog Json := do
   for _ in List.range (writerGraceMs / destroyRetryMs + 2) do
     let response ← callDisk (Twin.self call) "DELETE" (if query.isEmpty then "" else "?" ++ query)
     if status response == 404 then return .str "missing"
-    let expired ← if status response != 409 then pure true else do
+    if status response == 409 then
       if truthy (← Prog.effect "isOvertaken" [← Prog.effect "response.clone"]) then return .str "overtaken"
+    let expired ← if status response != 409 && status response != 503 then pure true else do
       pure (decide ((← clock) ≥ started + writerGraceMs))
     if expired then
       settledEffect response "delete disk"
@@ -352,6 +353,15 @@ def inTrash (call : Json) : Prog Json := do
   let held := field (field (← Prog.effect "listFileSystemDisks" [Twin.field self "#server", id]) "trash") (str id)
   return if !truthy held then .null
     else .str (if truthy (field held "purging") then "purging" else "trashed")
+
+/-- `#settledCreate`: a create over a disk that a purge is still clearing is told to come back. -/
+private def settledCreate (made : Json) (action : String) : Prog Unit := do
+  if status made == 409 then
+    if (← Prog.effect "this.inTrash") == .str "purging" then
+      let _ ← Prog.fail (α := Json) (← Prog.effect "new ClientError"
+        [.str "This folder is being cleared, so it cannot be used yet: try again in a minute",
+         .str "service_unavailable"])
+  settledEffect made action
 
 /-- `new Date(mtime_ns / 1e6).toISOString()`: the time value truncates to whole milliseconds. -/
 private def isoOfNanos (nanos : Json) : Option String :=
@@ -642,7 +652,7 @@ def create (call : Json) : Prog Json := do
     (if truthy legacy then [("import", legacy)] else [])
   let response ← callDisk (Twin.self call) "PUT" s!"?mode={diskRootMode}" jsonHeaders
     (some (.str (stringifyIn body)))
-  settledEffect response "create disk"
+  settledCreate response "create disk"
   let answer ← hidden (Twin.self call) response
     (if truthy legacy then some "import" else none)
   if truthy (field answer "import") then
@@ -936,7 +946,7 @@ def attachPlain (call : Json) : Prog Json := do
     stringifyIn (orderedPairs location ++ [("exclude_patterns", .arr #[.str privateFolders])] ++ access) ++
     (if truthy label then s!",\"label\":{label.compress}" else "") ++ "}"
   let made ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
-  settledEffect made "create plain disk"
+  settledCreate made "create plain disk"
   let _ ← hidden self made (some "plain")
   return .bool true
 
