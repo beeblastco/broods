@@ -32,6 +32,7 @@ import { ClientError } from "./clientError";
 const MAX_COMPARED_BYTES = 16 * 1024 * 1024;
 // S3 copies a larger object only in parts.
 const MAX_COPIED_BYTES = 5 * 1024 ** 3;
+const MAX_KEY_BYTES = 1024;
 
 export interface WorkspaceFileEntry {
   path: string;
@@ -175,14 +176,20 @@ export async function renameWorkspacePath(
   const target = await resolveTarget(ref);
   const sourceKey = `${target.prefix}${path}`;
   const destinationKey = `${target.prefix}${newPath}`;
-  const [sources, taken, filesAbove] = await Promise.all([
+  const above = foldersOf(destinationKey, target.prefix);
+  const sourceAbove = new Set(foldersOf(sourceKey, target.prefix));
+  const [sources, taken, filesAbove, markersAbove] = await Promise.all([
     objectsAt(target, sourceKey),
     objectsAt(target, destinationKey),
-    Promise.all(
-      foldersOf(destinationKey, target.prefix).map(async (key) =>
-        (await findS3Object(target.bucket, key, target.access)) ? key : null,
-      ),
+    // The source already sits below these, so a file of that name is no new clash.
+    existingKeys(
+      target,
+      above.filter((key) => !sourceAbove.has(key)),
     ),
+    existingKeys(target, [
+      ...(target.prefix ? [target.prefix] : []),
+      ...above.map((key) => `${key}/`),
+    ]),
   ]);
   if (sources.size === 0)
     throw new ClientError("Workspace path not found", "not_found");
@@ -208,9 +215,13 @@ export async function renameWorkspacePath(
     throw new ClientError(
       `${tooLarge.from.key.slice(target.prefix.length)} is over 5 GiB, too large to move, so this move changed nothing`,
     );
+  const tooLong = moves.find(({ to }) => Buffer.byteLength(to) > MAX_KEY_BYTES);
+  if (tooLong)
+    throw new ClientError(
+      `${tooLong.from.key.slice(target.prefix.length)} would get a path over ${MAX_KEY_BYTES} bytes, too long to store, so this move changed nothing`,
+    );
   const blocker =
-    filesAbove.find((key) => key !== null) ??
-    (await findBlocker(target, moves, taken, destinationKey));
+    filesAbove[0] ?? (await findBlocker(target, moves, taken, destinationKey));
   if (blocker !== undefined)
     throw new ClientError(
       `${blocker.slice(target.prefix.length)} already exists, so this move changed nothing`,
@@ -218,7 +229,7 @@ export async function renameWorkspacePath(
     );
 
   // Each source goes right after its own copy, so running a cut off move again finishes it.
-  const marked = new Set(taken.keys());
+  const marked = new Set([...taken.keys(), ...markersAbove]);
   for (const { from, to } of moves) {
     const copy = taken.get(to);
     if (!copy) {
@@ -333,6 +344,18 @@ export async function workspaceFileDownloadUrl(
     throw new ClientError("Workspace file not found", "not_found");
 
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
+}
+
+/** The ones of `keys` that hold an object. */
+async function existingKeys(
+  target: WorkspaceFsTarget,
+  keys: string[],
+): Promise<string[]> {
+  const found = await Promise.all(
+    keys.map((key) => findS3Object(target.bucket, key, target.access)),
+  );
+
+  return found.flatMap((object) => (object ? [object.key] : []));
 }
 
 /** The first taken path a move would overwrite, or need as a folder where a file is, or reverse. */

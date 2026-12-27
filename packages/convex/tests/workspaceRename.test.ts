@@ -160,6 +160,27 @@ test("a folder with a file over the copy limit is refused before anything moves"
   expect(files()).toEqual(before);
 });
 
+test("a folder is refused before anything moves when a new path is too long to store", async () => {
+  // Two bytes each in UTF-8, so the character count alone looks short enough.
+  const name = "é".repeat((1024 - ROOT.length - "a/".length) / 2);
+  const before = { "a/1.txt": "x", [`a/${name}`]: "y" };
+  fill(before);
+
+  await expect(renameWorkspacePath(REF, "a", "long")).rejects.toThrow(
+    `a/${name} would get a path over 1024 bytes`,
+  );
+
+  expect(files()).toEqual(before);
+});
+
+test("a file moves within a folder that shares its name with a file", async () => {
+  fill({ a: "file", "a/x.txt": "x" });
+
+  await renameWorkspacePath(REF, "a/x.txt", "a/y.txt");
+
+  expect(files()).toEqual({ a: "file", "a/y.txt": "x" });
+});
+
 test("a file too large to read twice is refused when its ETag differs", async () => {
   fill({ x: `${HUGE}${MULTIPART}`, y: HUGE });
 

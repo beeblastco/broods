@@ -138,3 +138,14 @@ test("a folder move writes no marker for a folder that has one or just got one",
     ),
   ).toEqual([root, `${root}b/x/`, `${root}b/z/`]);
 });
+
+test("a move into a folder leaves what is stored under its marker's name", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  const kept = [root, `${root}notes/`, `${root}notes/deep/`];
+  for (const key of kept) bucket.set(key, new TextEncoder().encode("content"));
+  bucket.set(`${root}x.txt`, new Uint8Array(1));
+
+  await renameWorkspacePath(REF, "x.txt", "notes/deep/y.txt");
+
+  expect(kept.map((key) => bucket.get(key)?.byteLength)).toEqual([7, 7, 7]);
+});
