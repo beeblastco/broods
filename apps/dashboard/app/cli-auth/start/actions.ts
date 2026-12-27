@@ -1,17 +1,33 @@
 "use server";
 
+import { isLoginCode } from "@/app/lib/loginCode";
 import { convexCaller, signedInAccessToken } from "@/app/lib/serverPage";
 import { api } from "@broods/convex/_generated/api";
 import { redirect } from "next/navigation";
 
 const FAILED = "/cli-auth/start?outcome=failed";
 
-/** The approve button's submit: records the approval the waiting CLI polls for. */
+/** The approve button's submit: checks the typed code, then records what the CLI polls for. */
 export async function approveCliLogin(form: FormData): Promise<void> {
   const codeChallenge = form.get("code_challenge");
   const slug = form.get("org");
-  if (typeof codeChallenge !== "string" || typeof slug !== "string") {
+  const code = form.get("code");
+  const device = form.get("device");
+  if (
+    typeof codeChallenge !== "string" ||
+    typeof slug !== "string" ||
+    typeof code !== "string"
+  ) {
     redirect(FAILED);
+  }
+  if (!isLoginCode(code, codeChallenge)) {
+    redirect(
+      `/cli-auth/start?${new URLSearchParams({
+        code_challenge: codeChallenge,
+        ...(typeof device === "string" ? { device: device } : {}),
+        wrong: "1",
+      })}`,
+    );
   }
   const client = convexCaller(await signedInAccessToken());
   try {
