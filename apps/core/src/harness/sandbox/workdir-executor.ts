@@ -675,7 +675,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         return { sandbox: sandbox, isFirstCreate: false };
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
-        if (!isSandboxGoneError(error)) throw error;
+        if (!(await this.#confirmedGone(externalId, error))) throw error;
         await this.release({
           reservationKey: ns,
           expectedExternalId: externalId,
@@ -731,6 +731,22 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       sandbox: await this.#reconnect(winner),
       isFirstCreate: false,
     };
+  }
+
+  /** Asks the host again, because the text of a failed call can read as gone by mistake. */
+  async #confirmedGone(externalId: string, cause: unknown): Promise<boolean> {
+    if (!isSandboxGoneError(cause)) return false;
+    try {
+      const sandbox = await this.#client.sandboxes.get(externalId);
+      const state = mapWorkdirState(sandbox.state);
+
+      return state === "error" || state === "terminating";
+    } catch (error) {
+      return (
+        error instanceof SandboxError &&
+        (error.status === 404 || error.status === 410)
+      );
+    }
   }
 
   async #reconnect(externalId: string): Promise<Sandbox> {

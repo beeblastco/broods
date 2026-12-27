@@ -238,6 +238,18 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
     Prog.throwError "Error" "failed to reserve workdir sandbox (lost create race)"
   return (← reconnect call winner, false)
 
+/-- `#confirmedGone`: only the host's own answer counts, a dead state or a 404 or 410. -/
+private def confirmedGone (externalId : Json) : Prog Bool := do
+  match ← Prog.attempt "this.#client.sandboxes.get" [externalId] with
+  | .ok sandbox =>
+    let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
+    return same state (toJson "error") || same state (toJson "terminating")
+  | .threw error _ =>
+    let status := asInt (field (field (errorInfo error) "fields") "status")
+    return same (field (errorInfo error) "$class") (toJson "SandboxError") &&
+      (status == some 404 || status == some 410)
+  | .pending => Prog.unsupported "the second look never settled"
+
 /-- Uses a stored sandbox, and falls through to a new one when it is gone for good. -/
 private def reuseReserved (call request key externalId : Json) : Prog (Option (Json × Bool)) := do
   let attempt : Prog (Option (Json × Bool)) := do
@@ -252,6 +264,7 @@ private def reuseReserved (call request key externalId : Json) : Prog (Option (J
   tryCatch attempt fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
     if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
+    if !(← confirmedGone externalId) then Prog.fail error
     let _ ← Prog.effect "this.release" [releaseRequest key externalId]
     return none
 

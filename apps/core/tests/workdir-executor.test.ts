@@ -1542,6 +1542,47 @@ describe("WorkdirSandboxExecutor.run", () => {
     expect(execCalls().every((c) => c.path.includes("/sbx_new/"))).toBe(true);
   });
 
+  it.each([
+    { name: "the host says it runs", looks: ["lookup fails"], kept: true },
+    {
+      name: "the host stays out of reach",
+      looks: ["lookup fails", "lookup fails"],
+      kept: true,
+    },
+    { name: "the host answers 404", looks: ["404", "404", "404"], kept: false },
+  ])(
+    "takes a stored sandbox as gone only on the host's word: $name",
+    async ({ looks, kept }): Promise<void> => {
+      storedSandboxExternalId = "sbx_stored";
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      for (const look of looks) {
+        fetchMock.mockImplementationOnce(async (): Promise<Response> => {
+          if (look === "404")
+            return jsonResponse(
+              { error: { code: "not_found", message: "sandbox" } },
+              404,
+            );
+          throw new TypeError("getaddrinfo ENOTFOUND workdir.test");
+        });
+      }
+      const run = executor.run({
+        code: "echo again",
+        reservationKey: "tool:acct_1",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      });
+
+      if (kept) await expect(run).rejects.toThrow("ENOTFOUND");
+      else await run;
+      expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
+      expect(storedSandboxExternalId).toBe(kept ? "sbx_stored" : "sbx_new");
+    },
+  );
+
   it("reports a failed sandbox as error with workdir's reason", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     reconnectState = "failed";
