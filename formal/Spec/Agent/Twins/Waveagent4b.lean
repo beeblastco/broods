@@ -396,8 +396,7 @@ def buildSystemPromptParts (call : Json) : Prog Json := do
     else pure []
   let agentMessages ← Prog.effect "agentSystemMessages" [agentSystem]
   let stored := items agentMessages ++ memorySystem ++ workspaceSystem ++ memoryHarnessSystem ++
-    schedulerSystem ++ skillsSystem ++ subagentSystem ++
-    items (thisField call "loadedSkillPrompts") ++ items (Twin.param call 0)
+    schedulerSystem ++ skillsSystem ++ subagentSystem ++ items (Twin.param call 0)
   return Json.mkObj
     [("system", arr (stored ++ items (Twin.param call 1))),
      ("storedSystemEnd", toJson ((stored.length : Int) - 1))]
