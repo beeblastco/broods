@@ -367,13 +367,13 @@ async function handleRequest(
     | CronInvocation,
   context?: RequestContext,
 ): Promise<Response> {
-  if (isAsyncWorkerInvocation(event)) {
+  if ("kind" in event && event.kind === "direct-api-async-worker") {
     await handleAsyncWorkerRequest(event.event, context);
 
     return new Response(null, { status: 204 });
   }
 
-  if (isNatsWorkerInvocation(event)) {
+  if ("kind" in event && event.kind === "nats-worker") {
     await handleNatsWorkerRequest(event.event, context);
 
     return new Response(null, { status: 204 });
@@ -3425,24 +3425,6 @@ function parseAccountAgentFromScopedKey(
   const match = value.match(/^acct:([^:]+):agent:([^:]+):/);
 
   return match ? { accountId: match[1]!, agentId: match[2]! } : null;
-}
-
-function isAsyncWorkerInvocation(
-  event: unknown,
-): event is AsyncWorkerInvocation {
-  return Boolean(
-    event &&
-    typeof event === "object" &&
-    (event as { kind?: unknown }).kind === "direct-api-async-worker",
-  );
-}
-
-function isNatsWorkerInvocation(event: unknown): event is NatsWorkerInvocation {
-  return Boolean(
-    event &&
-    typeof event === "object" &&
-    (event as { kind?: unknown }).kind === "nats-worker",
-  );
 }
 
 function isCronInvocation(event: unknown): event is CronInvocation {
