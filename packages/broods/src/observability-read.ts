@@ -4,6 +4,7 @@
 import type {
   ObservabilityLogEntry,
   ObservabilitySpanRow,
+  SandboxLogData,
 } from "./observability-contracts.ts";
 
 const PREVIEW_CHARS = 300;
@@ -35,6 +36,8 @@ export interface LogLine {
   event: string;
   traceId?: string | undefined;
   agentId?: string | undefined;
+  /** Where a sandbox line was printed. */
+  job?: SandboxLogData;
 }
 
 export interface RunSummary {
@@ -105,6 +108,9 @@ export function logLine(entry: ObservabilityLogEntry): LogLine {
     event: entry.eventType,
     traceId: entry.traceId,
     agentId: entry.agentId,
+    ...(entry.eventType === "sandbox"
+      ? { job: entry.data as SandboxLogData }
+      : {}),
   };
 }
 
