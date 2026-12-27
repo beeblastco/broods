@@ -468,7 +468,7 @@ function sandboxes(): () => string[] {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (!url.startsWith(core))
       return await fileSystem.handle(new Request(url, init));
-    const { reservationKey } = JSON.parse(String(init?.body)) as {
+    const { reservationKey } = JSON.parse(init?.body as string) as {
       reservationKey: string;
     };
     await t.run(async (ctx) => {

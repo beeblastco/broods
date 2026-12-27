@@ -55,6 +55,7 @@ const diskCalls = vi.hoisted(() => ({
   pruneAutomaticCheckpoints: vi.fn().mockResolvedValue(0),
   rename: vi.fn().mockResolvedValue(1),
   restoreCheckpoint: vi.fn().mockResolvedValue(undefined),
+  setSaves: vi.fn().mockResolvedValue(undefined),
   size: vi.fn().mockResolvedValue(2),
   write: vi.fn().mockResolvedValue(undefined),
 }));
