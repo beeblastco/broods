@@ -1490,6 +1490,32 @@ export const usagePoolsFields = {
   updatedAt: v.number(),
 };
 
+const resourceAmountsValidator = v.object({
+  sandboxHours: v.number(),
+  hostedMcpHours: v.number(),
+  storageGb: v.number(),
+  egressGb: v.number(),
+});
+
+// One Stripe invoice for part of an owner's month. Written before Stripe is called, and every
+// row counts as billed whatever became of its invoice, so nothing is charged twice.
+export const extraUsageChargesFields = {
+  ownerAuthId: v.string(),
+  month: v.string(),
+  sequence: v.number(),
+  cents: resourceAmountsValidator,
+  status: v.union(
+    v.literal("pending"),
+    v.literal("invoiced"),
+    v.literal("paid"),
+    v.literal("failed"),
+    v.literal("void"),
+  ),
+  stripeInvoiceId: v.optional(v.string()),
+  createdAt: v.number(),
+  updatedAt: v.number(),
+};
+
 export const usageDaysFields = {
   accountId: v.id("accounts"),
   day: v.string(),
@@ -1979,10 +2005,13 @@ export default defineSchema({
     "accountId",
     "month",
   ]),
-  usagePools: defineTable(usagePoolsFields).index("by_ownerAuthId_and_month", [
-    "ownerAuthId",
-    "month",
-  ]),
+  usagePools: defineTable(usagePoolsFields)
+    .index("by_ownerAuthId_and_month", ["ownerAuthId", "month"])
+    .index("by_month", ["month"]),
+  extraUsageCharges: defineTable(extraUsageChargesFields)
+    .index("by_ownerAuthId_and_month", ["ownerAuthId", "month"])
+    .index("by_ownerAuthId_and_status", ["ownerAuthId", "status"])
+    .index("by_status_and_updatedAt", ["status", "updatedAt"]),
   usageDays: defineTable(usageDaysFields).index("by_accountId_and_day", [
     "accountId",
     "day",

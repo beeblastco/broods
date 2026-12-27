@@ -789,7 +789,7 @@ export function registerObservability(
     "read-bill",
     {
       description:
-        "What this month costs: the Broods plan's flat price, the stage's model tokens so far and forecast to the month's end at public rates (the provider bills them), and each plan limit's use, forecast and the UTC day it runs out at this pace. Usage past a limit stops runs; it is never billed. Answer price and cost questions from this.",
+        "What this month costs: the Broods plan's flat price, the stage's model tokens so far and forecast to the month's end at public rates (the provider bills them), and each plan limit's use, forecast and the UTC day it runs out at this pace. Past a limit, Hobby stops runs and is never billed; Pro keeps running and extraUsage holds what the extra costs so far, at each limit's extraRateEur (null while extra usage is not charged). Answer price and cost questions from this.",
       annotations: READ_ONLY,
       inputSchema: SCOPE_FIELDS,
     },

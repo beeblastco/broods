@@ -2953,8 +2953,15 @@ export declare const internal: {
         { accountId: Id<"accounts">; project: string; stage: string },
         {
           enforced: boolean;
+          extraUsage: {
+            billedEur: number;
+            soFarEur: number;
+            state: "off" | "on" | "paused";
+          };
           limits: Array<{
             cap: number | null;
+            extraEur: number;
+            extraRateEur: number | null;
             forecast: number | null;
             resource:
               "sandboxHours" | "hostedMcpHours" | "storageGb" | "egressGb";
@@ -2985,6 +2992,7 @@ export declare const internal: {
         { accountId: string },
         {
           enforced: boolean;
+          extraUsage: "off" | "on" | "paused";
           month: string;
           plan: "free" | "pro";
           runsPerMinute: number;
@@ -7100,6 +7108,71 @@ export declare const internal: {
       { keyId: Id<"deployKeys">; usedAt: number },
       null
     >;
+  };
+  extraUsageBilling: {
+    applyInvoice: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        chargeId: string;
+        outcome: "paid" | "failed" | "void";
+        stripeInvoiceId: string;
+      },
+      null
+    >;
+    dueOwners: FunctionReference<
+      "query",
+      "internal",
+      { cursor: string | null; minimumCents: number; month: string },
+      { cursor: string; done: boolean; owners: Array<string> }
+    >;
+    markInvoiced: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges">; stripeInvoiceId: string },
+      null
+    >;
+    markVoid: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null
+    >;
+    open: FunctionReference<
+      "mutation",
+      "internal",
+      { minimumCents: number; month: string; ownerAuthId: string },
+      null | Id<"extraUsageCharges">
+    >;
+    pendingCharge: FunctionReference<
+      "query",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null | {
+        cents: {
+          egressGb: number;
+          hostedMcpHours: number;
+          sandboxHours: number;
+          storageGb: number;
+        };
+        createdAt: number;
+        month: string;
+        stripeCustomerId: string | null;
+      }
+    >;
+    send: FunctionReference<
+      "action",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null
+    >;
+    stalePending: FunctionReference<
+      "query",
+      "internal",
+      { before: number },
+      Array<Id<"extraUsageCharges">>
+    >;
+    sweep: FunctionReference<"action", "internal", {}, null>;
   };
   github: {
     beginFor: FunctionReference<

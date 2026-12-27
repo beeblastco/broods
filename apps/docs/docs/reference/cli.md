@@ -513,7 +513,7 @@ broods usage [--range <1h|3h|1d|7d|30d|1y>] [--json]
 broods usage bill [--json]
 ```
 
-- The Broods plan is a flat monthly price. Usage past a plan limit stops runs; it is never billed. Extra developer seats are billed on top and are not shown.
+- The Broods plan is a flat monthly price. Past a plan limit, Hobby stops runs and is never billed. Pro keeps running, and the bill shows what the extra usage costs so far and how much of it is already invoiced. Extra developer seats are billed on top and are not shown.
 - Model tokens are what your model provider bills. They are estimated at each model's public per-million USD rate; a model with no public rate is named and left out.
 - The forecast carries this month's daily pace so far to the month's last day. Each limit shows the UTC day it runs out at that pace, when that is within the month. Storage is a size, so it has no forecast.
 

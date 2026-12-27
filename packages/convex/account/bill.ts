@@ -1,8 +1,16 @@
 import { v } from "convex/values";
 import { internalQuery } from "../_generated/server";
 import { monthCostForEndpoints } from "../logs";
+import {
+  chargesExtraUsage,
+  EXTRA_USAGE_RATES_EUR,
+  extraUsageState,
+  sumCents,
+} from "../model/extraUsage";
+import { dueCharge } from "../model/extraUsageCharges";
 import { limitForecast, monthPace } from "../model/monthForecast";
 import { UNIT_PRICE_EUR } from "../model/orgBilling";
+import { accountOrg } from "../model/planLimits";
 import { resolveProjectStage } from "../model/projectScope";
 import { activeDeployment } from "../model/usageEndpoints";
 import { budgetUsage } from "../model/usageMeter";
@@ -18,6 +26,11 @@ const billValidator = v.object({
     forecastUsd: v.number(),
     unpricedModels: v.array(v.string()),
   }),
+  extraUsage: v.object({
+    state: v.union(v.literal("off"), v.literal("on"), v.literal("paused")),
+    soFarEur: v.number(),
+    billedEur: v.number(),
+  }),
   limits: v.array(
     v.object({
       resource: v.union(
@@ -30,6 +43,8 @@ const billValidator = v.object({
       cap: v.union(v.number(), v.null()),
       forecast: v.union(v.number(), v.null()),
       runsOut: v.union(v.string(), v.null()),
+      extraEur: v.number(),
+      extraRateEur: v.union(v.number(), v.null()),
     }),
   ),
 });
@@ -58,6 +73,10 @@ export const forStage = internalQuery({
       monthCostForEndpoints(ctx, [deployment], nowMs),
     ]);
     const used = budget.pool?.totals ?? budget.totals;
+    const org = await accountOrg(ctx, accountId);
+    const state = budget.enforced ? await extraUsageState(ctx, org) : "off";
+    const due = org ? await dueCharge(ctx, org.ownerAuthId, pace.month) : null;
+    const charged = state !== "off" && chargesExtraUsage(pace.month);
 
     return {
       month: pace.month,
@@ -69,6 +88,11 @@ export const forStage = internalQuery({
         forecastUsd: cost.forecastUsd,
         unpricedModels: cost.unpricedModels,
       },
+      extraUsage: {
+        state: state,
+        soFarEur: due ? sumCents(due.total) / 100 : 0,
+        billedEur: due ? sumCents(due.billed) / 100 : 0,
+      },
       limits: (
         ["sandboxHours", "hostedMcpHours", "storageGb", "egressGb"] as const
       ).map((resource) => {
@@ -79,6 +103,8 @@ export const forStage = internalQuery({
           used: used[resource],
           cap: cap,
           ...limitForecast(resource, used[resource], cap, pace),
+          extraEur: due ? due.total[resource] / 100 : 0,
+          extraRateEur: charged ? EXTRA_USAGE_RATES_EUR[resource] : null,
         };
       }),
     };

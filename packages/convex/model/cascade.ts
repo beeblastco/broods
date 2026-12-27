@@ -5,6 +5,7 @@ import type { MutationCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import { deleteStageContents } from "../stage";
 import { deleteRunWaits, unregisterSchedule } from "./cronSchedules";
+import { openLastCharges } from "./extraUsageCharges";
 import { takeHarnessEntryBatch } from "./harnessSessionEntries";
 import { dropInvitations } from "./orgBilling";
 import { isManagedService } from "./planLimits";
@@ -438,6 +439,7 @@ export async function purgeUser(
     .withIndex("by_ownerAuthId", (q) => q.eq("ownerAuthId", user.authId))
     .collect();
   if (isManagedService()) {
+    await openLastCharges(ctx, user.authId, Date.now());
     await ctx.scheduler.runAfter(
       0,
       internal.stripe.cancelUserSubscriptionsInternal,

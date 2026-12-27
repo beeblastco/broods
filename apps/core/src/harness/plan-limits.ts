@@ -66,13 +66,14 @@ let scheduledFlush: ScheduledFlush | null = null;
 // Each account's last queued write: its next one waits for it, other accounts do not.
 const accountWrites = new Map<string, Promise<void>>();
 
+// Extra usage is billed afterwards, so a Pro account with it on runs past its included amounts.
 export async function admitRun(
   accountId: string,
   options: { claimWarning?: boolean; count?: boolean } = {},
 ): Promise<Admission> {
   const status = await budgetFor(accountId);
   if (!status?.enforced) return { refusal: null, warning: null };
-  if (status.usedPercent >= 100) {
+  if (status.usedPercent >= 100 && status.extraUsage !== "on") {
     return { refusal: budgetRefusal(status), warning: null };
   }
   const now = Date.now();
@@ -111,7 +112,11 @@ export function refundRun(admission: Admission, accountId: string): void {
 
 export async function assertSandboxBudget(accountId: string): Promise<void> {
   const status = await budgetFor(accountId);
-  if (status?.enforced && status.usedPercent >= 100) {
+  if (
+    status?.enforced &&
+    status.usedPercent >= 100 &&
+    status.extraUsage !== "on"
+  ) {
     throw new BudgetExhaustedError(budgetRefusal(status).message);
   }
 }
@@ -255,6 +260,18 @@ function budgetRefusal(status: BudgetStatus): PlanRefusal {
   const reached = capsReached(status.shares);
   const storage = `its storage limit of ${storageLimit(status)}`;
   const monthly = `one of its monthly resource caps for ${status.month}`;
+  if (status.extraUsage === "paused") {
+    const reachedCaps = !reached.storage
+      ? monthly
+      : reached.monthly
+        ? `${storage} and ${monthly}`
+        : storage;
+
+    return {
+      kind: "budget",
+      message: `A payment for this account's extra usage failed, and it has reached ${reachedCaps} on the ${status.plan} plan. Update the card in Billing to keep running agents.`,
+    };
+  }
   const canUpgrade = status.plan === "free";
 
   return {
@@ -291,10 +308,14 @@ async function claimWarning(
   if (!claimed) return null;
 
   const percent = Math.floor(BUDGET_WARNING_RATIO * 100);
+  const runsOn =
+    status.extraUsage === "on"
+      ? "Agents keep running past it, and Billing shows what extra usage costs."
+      : null;
 
   return capsReached(status.shares, percent).storage
-    ? `This account has used ${percent}% of its storage limit of ${storageLimit(status)} on the ${status.plan} plan. Runs stop when it is full.`
-    : `This account has used ${percent}% of one of its monthly resource caps on the ${status.plan} plan. Runs stop when a cap is reached.`;
+    ? `This account has used ${percent}% of its storage limit of ${storageLimit(status)} on the ${status.plan} plan. ${runsOn ?? "Runs stop when it is full."}`
+    : `This account has used ${percent}% of one of its monthly resource caps on the ${status.plan} plan. ${runsOn ?? "Runs stop when a cap is reached."}`;
 }
 
 function currentWindow(

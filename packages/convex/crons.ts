@@ -134,5 +134,12 @@ crons.interval(
   internal.modelPrices.crawl.run,
   {},
 );
+// Hourly, so unbilled extra usage is collected soon after it reaches the early charge amount.
+crons.interval(
+  "bill extra usage",
+  { hours: 1 },
+  internal.extraUsageBilling.sweep,
+  {},
+);
 
 export default crons;

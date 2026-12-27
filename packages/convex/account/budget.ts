@@ -20,11 +20,11 @@ import {
   projectUsage,
   type BudgetStatus,
   type BudgetUsage,
-  meterDay,
   type UsageOrigin,
   recordContributions,
 } from "../model/usageMeter";
 import { getActiveCaller } from "../model/activeCaller";
+import { meterDay } from "../model/pricing";
 import { planValidator, usageQuantityFields } from "../schema";
 
 // Core's retries end within a minute; a day of ids is ample.
@@ -42,6 +42,7 @@ const resourceCapsValidator = v.object({
 
 const budgetStatusValidator = v.object({
   enforced: v.boolean(),
+  extraUsage: v.union(v.literal("off"), v.literal("on"), v.literal("paused")),
   plan: planValidator,
   month: v.string(),
   usedPercent: v.number(),

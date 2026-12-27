@@ -579,7 +579,8 @@ ${GLOBAL_OPTIONS}`,
 
 Prints the stage's tokens, invocations, model calls, run time and sandbox CPU.
 "bill" prints what this month costs: the plan, the stage's model tokens so far and
-forecast at public rates, and the day each plan limit runs out at this pace.
+forecast at public rates, the day each plan limit runs out at this pace, and what
+usage past the limits costs so far on Pro.
 "resources" prints the project's sandbox, hosted MCP, storage and transfer usage by agent
 and service instead. Its rows add up to what the project was billed.
 
@@ -3497,10 +3498,24 @@ async function bill(args: string[]): Promise<void> {
     const forecast =
       limit.forecast === null ? "" : `, ${limit.forecast.toFixed(2)} forecast`;
     const out = limit.runsOut ? `, runs out ${limit.runsOut}` : "";
+    const extra =
+      limit.extraEur > 0 ? `, €${limit.extraEur.toFixed(2)} extra` : "";
     console.log(
-      `  ${limit.resource.padEnd(16)}${limit.used.toFixed(2)}${cap}${forecast}${out}`,
+      `  ${limit.resource.padEnd(16)}${limit.used.toFixed(2)}${cap}${forecast}${out}${extra}`,
     );
   }
+  const { extraUsage } = result;
+  const charged = result.limits.some(
+    (limit): boolean => limit.extraRateEur !== null,
+  );
+  if (!charged && extraUsage.soFarEur === 0) return;
+  const paused =
+    extraUsage.state === "paused"
+      ? ", paused until the failed payment is paid"
+      : "";
+  console.log(
+    `  extra usage     €${extraUsage.soFarEur.toFixed(2)} so far, €${extraUsage.billedEur.toFixed(2)} already invoiced${paused}`,
+  );
 }
 
 async function resourceUsage(args: string[]): Promise<void> {

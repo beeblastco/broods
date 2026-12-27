@@ -3,6 +3,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { type ExtraUsageState, extraUsageState } from "./extraUsage";
 import {
   accountOrg,
   BUDGET_WARNING_RATIO,
@@ -16,22 +17,15 @@ import {
 import {
   DAYS_PER_MONTH,
   EMPTY_USAGE,
-  HOSTED_MCP_MEMORY_GB,
   meterCostByCategoryEur,
+  meterDay,
+  meterHours,
+  meterMonth,
   MICROVM_BASELINE,
-  UNIT_RATES_EUR,
   type UsageQuantities,
 } from "./pricing";
 import { sandboxIdleMs } from "./sandboxIdle";
 import { workspaceSandboxLimits } from "./sandboxRules";
-
-// Hours are cost over one default-size hour: a bigger sandbox, a resume or a snapshot use more.
-const SANDBOX_HOUR_EUR =
-  3600 *
-  (MICROVM_BASELINE.vcpu * UNIT_RATES_EUR.sandboxVcpuSeconds +
-    MICROVM_BASELINE.memoryGb * UNIT_RATES_EUR.sandboxGbSeconds);
-const HOSTED_MCP_HOUR_EUR =
-  3600 * HOSTED_MCP_MEMORY_GB * UNIT_RATES_EUR.hostedMcpGbSeconds;
 
 const MONTH_SECONDS = DAYS_PER_MONTH * 24 * 60 * 60;
 // core's MAX_MICROVM_DURATION_SECONDS: gone 8 h after last use, whatever its row says.
@@ -53,6 +47,7 @@ const BILLED_STATUSES: ReadonlySet<Doc<"sandboxInstances">["status"]> = new Set(
 
 export interface BudgetStatus {
   enforced: boolean;
+  extraUsage: ExtraUsageState;
   plan: Plan;
   month: string;
   usedPercent: number;
@@ -439,14 +434,6 @@ export async function claimBudgetWarning(
   return true;
 }
 
-export function meterDay(now: number): string {
-  return new Date(now).toISOString().slice(0, 10);
-}
-
-export function meterMonth(now: number): string {
-  return new Date(now).toISOString().slice(0, 7);
-}
-
 export function ephemeralSandboxMaxMs(
   provider: Doc<"sandboxInstances">["provider"],
 ): number {
@@ -659,6 +646,7 @@ async function readBudget(
   return {
     status: {
       enforced: isManagedService(),
+      extraUsage: await extraUsageState(ctx, org),
       plan: plan,
       month: month,
       usedPercent: closestShare(shares),
@@ -778,11 +766,8 @@ export function toAmounts(
   usage: UsageQuantities,
   storageGb: number | null,
 ): UsageAmounts {
-  const costs = meterCostByCategoryEur(usage);
-
   return {
-    sandboxHours: costs.sandboxes / SANDBOX_HOUR_EUR,
-    hostedMcpHours: costs.hostedMcp / HOSTED_MCP_HOUR_EUR,
+    ...meterHours(usage),
     storageGb: storageGb,
     egressGb: usage.egressGb,
     ingressGb: usage.ingressGb,
