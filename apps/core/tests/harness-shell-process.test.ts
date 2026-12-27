@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,6 +28,10 @@ const bash: HarnessShellExecutor = {
     return { exitCode: exitCode, stdout: stdout, stderr: stderr };
   },
 };
+
+afterEach(() => {
+  setSystemTime();
+});
 
 describe("harness shell process", () => {
   test("fails past the output cap holding at most the cap plus one chunk", async () => {
@@ -306,46 +310,45 @@ describe("harness shell process", () => {
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid"))(
-    "keeps the whole output when each look is lost once",
+    "keeps the whole output when every read is lost once",
     async () => {
       const lost = new Set<string>();
       const process = await HarnessShellProcess.start({
         executor: {
           exec: async function (command) {
             const result = await bash.exec(command);
-            if (isHarnessLook(command) && !lost.has(command)) {
+            const reads = isHarnessLook(command) || command.includes("stat -L");
+            if (reads && !lost.has(command)) {
               lost.add(command);
-              throw droppedConnection();
+              throw new Error("503 Service Unavailable");
             }
 
             return result;
           },
         },
-        command: "echo first; sleep 0.3; echo second; exit 7",
+        command: "seq 1 60000; sleep 0.3; echo second; exit 7",
         workingDirectory: "/",
       });
 
       expect(await process.collect()).toEqual({
         exitCode: 7,
-        stdout: "first\nsecond\n",
+        stdout: `${numbers(60_000)}second\n`,
         stderr: "",
       });
-      expect(lost.size).toBeGreaterThan(1);
+      expect([...lost].some(isHarnessLook)).toBe(true);
+      expect([...lost].every(isHarnessLook)).toBe(false);
     },
   );
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid")).each([
-    { broken: "look", error: droppedConnection(), sent: 2 },
-    {
-      broken: "look",
-      error: new DOMException("timed out", "TimeoutError"),
-      sent: 1,
-    },
-    { broken: "overflow read", error: droppedConnection(), sent: 1 },
+    { broken: "look", failsAfterMs: 10_000, sent: 3 },
+    { broken: "look", failsAfterMs: 135_000, sent: 1 },
+    { broken: "overflow read", failsAfterMs: 10_000, sent: 3 },
   ])(
-    "stops the command and removes its files when a $broken fails with $error.name",
-    async ({ broken, error, sent }) => {
+    "stops the command after $sent sends of a $broken that fails in $failsAfterMs ms",
+    async ({ broken, failsAfterMs, sent }) => {
+      const error = new DOMException("timed out", "TimeoutError");
       let root = "";
       let fails = 0;
       const process = await HarnessShellProcess.start({
@@ -359,6 +362,7 @@ describe("harness shell process", () => {
                 : command.includes("stat -L");
             if (!target) return result;
             fails += 1;
+            setSystemTime(Date.now() + failsAfterMs);
             throw error;
           },
         },
@@ -374,6 +378,25 @@ describe("harness shell process", () => {
       expect((await bash.exec(`kill -0 ${pid}`)).exitCode).not.toBe(0);
     },
   );
+
+  test("reports a lost command at once while its slow kill runs on", async () => {
+    const sandbox = slowKillSandbox(new Uint8Array());
+    const lost = new Error("sandbox out of reach");
+    const process = await HarnessShellProcess.start({
+      executor: {
+        exec: async function (command) {
+          if (!isHarnessLook(command)) return sandbox.executor.exec(command);
+          setSystemTime(Date.now() + 31_000);
+          throw lost;
+        },
+      },
+      command: "sleep 60",
+      workingDirectory: "/workspace",
+    });
+
+    await expect(process.collect()).rejects.toBe(lost);
+    expect(sandbox.killed).toBe(false);
+  });
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid"))(
@@ -404,10 +427,6 @@ describe("harness shell process", () => {
     }
   });
 });
-
-function droppedConnection(): Error {
-  return Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
-}
 
 function numbers(last: number): string {
   return Array.from({ length: last }, (_, index) => `${index + 1}\n`).join("");

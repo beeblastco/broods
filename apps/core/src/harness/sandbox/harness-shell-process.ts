@@ -10,6 +10,9 @@ const PROCESS_POLL_INTERVAL_MS = 25;
 const LOOK_STREAM_BYTES = FILE_CHUNK_BYTES / 2;
 // Half a second: longer saves little, and a dropped request leaves its shell waiting this long.
 const LOOK_WAIT_TICKS = 20;
+// Counts the time failed reads took, so one that ran into a long timeout is not sent again.
+const READ_RETRY_BUDGET_MS = 30_000;
+const READ_RETRY_DELAY_MS = 250;
 // Under the 64 KB a FIFO holds, so a write never waits on more than the reader's last chunk.
 const STDIN_CHUNK_BYTES = 48 * 1024;
 const PROCESS_FILES = [
@@ -92,6 +95,7 @@ interface ProcessOutput {
 
 export class HarnessShellProcess {
   readonly #executor: HarnessShellExecutor;
+  readonly #reader: HarnessShellExecutor;
   readonly #root: string;
   readonly #stdout: ProcessOutput;
   readonly #stderr: ProcessOutput;
@@ -110,11 +114,12 @@ export class HarnessShellProcess {
     options: HarnessShellProcessOptions,
   ) {
     this.#executor = executor;
+    this.#reader = resendingReader(executor, options.abortSignal);
     this.#root = root;
     this.#abortSignal = options.abortSignal;
     if (options.stdin) this.stdin = processInputStream(executor, root);
-    this.#stdout = processOutput(executor, `${root}.stdout`);
-    this.#stderr = processOutput(executor, `${root}.stderr`);
+    this.#stdout = processOutput(this.#reader, `${root}.stdout`);
+    this.#stderr = processOutput(this.#reader, `${root}.stderr`);
     this.stdout = this.#stdout.stream;
     this.stderr = this.#stderr.stream;
     this.#ended = this.#follow();
@@ -178,7 +183,7 @@ export class HarnessShellProcess {
     return process;
   }
 
-  /** Reads both streams whole; on a failure it kills, awaits the kill unless aborted, throws. */
+  /** Reads both streams whole; past the output cap it throws once the command is killed. */
   async collect(): Promise<{
     exitCode: number;
     stdout: string;
@@ -193,12 +198,15 @@ export class HarnessShellProcess {
 
       return { exitCode: result.exitCode, stdout: stdout, stderr: stderr };
     } catch (error) {
-      const cleanup = this.kill()
-        .then(() => this.wait())
-        .catch(() => {});
-      await raceWithAbort(cleanup, this.#abortSignal, () => this.kill()).catch(
-        () => {},
-      );
+      // An abort or a lost command is already being killed in the background.
+      if (error instanceof SandboxOutputTooLargeError) {
+        const cleanup = this.kill()
+          .then(() => this.wait())
+          .catch(() => {});
+        await raceWithAbort(cleanup, this.#abortSignal, () =>
+          this.kill(),
+        ).catch(() => {});
+      }
       throw error;
     }
   }
@@ -277,7 +285,7 @@ export class HarnessShellProcess {
     );
   }
 
-  /** One exec that waits for news where it may. It only reads, so a dropped one is sent again. */
+  /** One exec that waits for news where it may. */
   async #look(): Promise<ProcessLook> {
     const q = shellQuote;
     const exit = q(`${this.#root}.exit`);
@@ -316,14 +324,7 @@ export class HarnessShellProcess {
           `if has ${fd}; then tail -c +${offset + 1} ${path} | head -c ${LOOK_STREAM_BYTES} | base64 | tr -d '\\n'; fi; echo`,
       ),
     ].join("\n");
-    const command = `bash -c ${q(script)} 2>/dev/null`;
-    const result = await this.#executor.exec(command).catch((error) => {
-      if (this.#abortSignal?.aborted || !isDroppedConnection(error)) {
-        throw error;
-      }
-
-      return this.#executor.exec(command);
-    });
+    const result = await this.#reader.exec(`bash -c ${q(script)} 2>/dev/null`);
     if (result.exitCode !== 0) {
       throw shellProcessError("inspect command", result);
     }
@@ -369,12 +370,6 @@ export async function readHarnessStream(
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function isDroppedConnection(error: unknown): boolean {
-  return (
-    error instanceof Error && "code" in error && error.code === "ECONNRESET"
-  );
 }
 
 /** Hands one spooled output file on as a stream, from the bytes each look brings back. */
@@ -474,6 +469,26 @@ function raceWithAbort<T>(
       .then(resolve, reject)
       .finally(() => abortSignal.removeEventListener("abort", abort));
   });
+}
+
+/** Sends a command that threw again until the budget runs out; only for commands that just read. */
+function resendingReader(
+  executor: HarnessShellExecutor,
+  abortSignal: AbortSignal | undefined,
+): HarnessShellExecutor {
+  return {
+    exec: async function (command, options) {
+      const giveUpAt = Date.now() + READ_RETRY_BUDGET_MS;
+      for (;;) {
+        try {
+          return await executor.exec(command, options);
+        } catch (error) {
+          if (abortSignal?.aborted || Date.now() >= giveUpAt) throw error;
+          await delay(READ_RETRY_DELAY_MS);
+        }
+      }
+    },
+  };
 }
 
 function shellProcessError(
