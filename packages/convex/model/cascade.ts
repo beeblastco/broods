@@ -441,13 +441,16 @@ export async function purgeUser(
       purgedOrgIds.add(org._id);
     }
   }
-  const pools = await ctx.db
-    .query("usagePools")
-    .withIndex("by_ownerAuthId_and_month", (q) =>
-      q.eq("ownerAuthId", user.authId),
-    )
-    .collect();
-  for (const pool of pools) await ctx.db.delete(pool._id);
+  // A kept org still meters against these totals, and its next write would rebuild them.
+  if (purgedOrgIds.size === ownedOrgs.length) {
+    const pools = await ctx.db
+      .query("usagePools")
+      .withIndex("by_ownerAuthId_and_month", (q) =>
+        q.eq("ownerAuthId", user.authId),
+      )
+      .collect();
+    for (const pool of pools) await ctx.db.delete(pool._id);
+  }
 
   const memberships = await ctx.db
     .query("orgMembers")
