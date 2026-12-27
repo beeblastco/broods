@@ -29,6 +29,7 @@ const exporter = new InMemorySpanExporter();
 const objects = new Map<string, string>();
 const rows = new Map<string, { cursor: string; event: unknown }[]>();
 const prompts: string[] = [];
+const audited: string[] = [];
 const PAGE_ROWS = 2;
 let answer = (_prompt: string): string | Promise<string> => "{}";
 let finished: DreamOutcome | undefined;
@@ -169,6 +170,7 @@ beforeEach((): void => {
   objects.clear();
   rows.clear();
   prompts.length = 0;
+  audited.length = 0;
   finished = undefined;
   saved = [];
   failWrites = Infinity;
@@ -192,6 +194,11 @@ beforeEach((): void => {
       getById: async (): Promise<unknown> => ({
         document: { version: 1, mode: "enforce", rules: [] },
       }),
+    },
+    auditLedger: {
+      append: async ({ summary }: { summary: string }): Promise<void> => {
+        audited.push(summary);
+      },
     },
     sandboxConfigs: {
       getById: async (): Promise<unknown> => ({
@@ -372,6 +379,7 @@ describe("a dream", () => {
 
     expect(prompts[0]).toContain("Open fact.");
     expect(prompts[0]).not.toContain("Restricted fact.");
+    expect(audited).toEqual(["Policy denied read (workspace.read)"]);
   });
 
   it("reads the end of a long chat", async () => {
