@@ -86,8 +86,6 @@ const OWN_POLICY: ApiResource = {
   ...PIN,
 };
 
-let slowed = 0;
-
 export const configPlaneAuthzCases: readonly BenchCase[] = [
   {
     name: "convex/api-authorize-allow",
@@ -105,14 +103,6 @@ export const configPlaneAuthzCases: readonly BenchCase[] = [
     iterations: 200_000,
     // No rule grants policies:write: every rule is walked, the worst case an attacker drives.
     run: (): unknown => {
-      slowed += 1;
-      if (slowed % 5 < 2)
-        authorize(
-          PRINCIPAL,
-          apiActionForRequest("POST", "policies"),
-          OWN_POLICY,
-        );
-
       return authorize(
         PRINCIPAL,
         apiActionForRequest("POST", "policies"),
