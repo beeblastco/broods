@@ -545,6 +545,19 @@ test("a missing workspace file has no url, and renaming it says the path may be 
   ).rejects.toThrow("Workspace or path not found");
 });
 
+test("a write and an append name the version they expect, an empty one too", async (): Promise<void> => {
+  const { client, calls } = mockClient([]);
+
+  await client.writeWorkspaceFile("ws_1", "a.md", "x", { ifMatch: '"v1"' });
+  await client.appendWorkspaceFile("ws_1", "a.md", "x", { ifMatch: '"v1"' });
+  await client.appendWorkspaceFile("ws_1", "a.md", "x", { ifMatch: "" });
+  await client.appendWorkspaceFile("ws_1", "a.md", "x");
+
+  expect(
+    calls.map(({ headers }): string | undefined => headers["If-Match"]),
+  ).toEqual(['"v1"', '"v1"', "", undefined]);
+});
+
 test("resource usage asks the usage route for the resources view and skips unset filters", async (): Promise<void> => {
   const { client, calls } = mockClient([
     { status: 200, body: { rows: [] } },

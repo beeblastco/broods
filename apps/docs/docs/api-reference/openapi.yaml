@@ -5729,8 +5729,10 @@ paths:
     post:
       tags: [Workspaces]
       summary: Append to a workspace file
-      description: Appends the request body at the end, creating the file when missing. Concurrent appends land one after another and never overwrite each other.
+      description: Appends the request body at the end, creating the file when missing. Concurrent appends land one after another and never overwrite each other. With `If-Match` set to an `ETag`, the append is refused unless the file is still at that version.
       security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: If-Match, in: header, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -5752,7 +5754,7 @@ paths:
           }
         "409":
           {
-            description: "`The workspace is full`: past its storage limit, until files are deleted",
+            description: "`If-Match` no longer names the file's version, or `The workspace is full`: past its storage limit, until files are deleted",
           }
         "413": { description: The body is over 64 MiB }
         "502": { description: The file server failed or could not be reached }
@@ -6177,10 +6179,13 @@ paths:
       description: |
         Writes the request body as the link's file, up to 64 MiB. Unauthenticated
         by design: the token is the credential. Unknown and expired tokens answer 404.
+        With `If-Match` set to an `ETag`, the write is refused unless the file is
+        still at that version.
       # checkov:skip=CKV_OPENAPI_5:The upload token in the path is the credential, so the route has no auth header.
       security: []
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: If-Match, in: header, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -6197,7 +6202,7 @@ paths:
         "404": { description: "Unknown or expired token" }
         "409":
           {
-            description: "`The workspace is full`: past its storage limit, until files are deleted",
+            description: "`If-Match` no longer names the file's version, or `The workspace is full`: past its storage limit, until files are deleted",
           }
         "413": { description: The body is over 64 MiB }
         "502": { description: The file server failed or could not be reached }

@@ -6,6 +6,7 @@ import {
   it,
   mock,
   spyOn,
+  type Mock,
 } from "bun:test";
 import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
@@ -236,6 +237,29 @@ it("an upload link into a full workspace says so, and into a missing folder is a
   expect(missing.status).toBe(404);
   expect(await missing.text()).not.toContain("disk");
 });
+
+it.each([
+  ["PUT", "/v1/workspaces/ws_1/file?path=a.txt", '"v1"', "v1"],
+  ["POST", "/v1/workspaces/ws_1/file?path=a.txt", '"v1"', "v1"],
+  ["PUT", LINK, '"v1"', "v1"],
+  ["PUT", LINK, '""', ""],
+])(
+  "a %s to %s with If-Match %s is refused once the file changed",
+  async (method, path, etag, version): Promise<void> => {
+    fileAnswers = [
+      { status: 404, error: "no such file" },
+      { status: 412, error: "changed" },
+    ];
+    const response = await call(method, path, "bytes", { "if-match": etag });
+    const sent = (globalThis.fetch as unknown as Mock<typeof fetch>).mock.calls
+      .map(([input]) => new URL(String(input)))
+      .filter((url) => url.pathname.endsWith("/file"));
+
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("changed since it was read");
+    expect(sent.at(-1)?.searchParams.get("if_version")).toBe(version);
+  },
+);
 
 it.each(["/v1/workspaces/ws_1/file?path=a.txt", LINK])(
   "a PUT to %s with If-None-Match is refused before it writes",

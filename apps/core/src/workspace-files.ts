@@ -132,9 +132,6 @@ async function fileRequest(
     query.set("append", "1");
     query.set("create", "1");
   }
-  const ifMatch = request.headers.get("if-match")?.replace(/^"|"$/g, "");
-  if (ifMatch) query.set("if_version", ifMatch);
-
   const response = await fileSystemFile(request, target, query);
   if (response.ok && request.method !== "GET" && request.method !== "HEAD")
     waitUntil(
@@ -163,7 +160,8 @@ async function fileRequest(
   return response;
 }
 
-// The token is the only credential. Any bad token is a flat 404: the route is no oracle.
+// The token is the only credential. Any bad token is a flat 404: the route is no oracle. Only a
+// good one hears why a write was refused, as on the file route.
 async function linkRequest(
   request: Request,
   link: "download" | "upload",
@@ -252,6 +250,9 @@ async function fileSystemFile(
   )
     query.set("mode", String(FILE_MODE));
   query.set("path", target.path);
+  // An empty one is passed on too: it names no version, so the write is refused.
+  const ifMatch = request.headers.get("if-match");
+  if (ifMatch !== null) query.set("if_version", ifMatch.replace(/^"|"$/g, ""));
   const range = request.headers.get("range");
   const upstream = await target.disk.forward(
     request.method,

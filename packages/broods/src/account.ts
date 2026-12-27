@@ -1434,23 +1434,27 @@ export class BroodsAccountClient {
     const response = await this.send(
       "PUT",
       workspaceFilePath(workspaceId, path, query),
-      options.ifMatch ? { "If-Match": options.ifMatch } : {},
+      ifMatchHeader(options.ifMatch),
       body,
     );
 
     await fileWrite("PUT", path, response);
   }
 
-  /** Appends at the end, creating the file; concurrent appends never overwrite each other. */
+  /**
+   * Appends at the end, creating the file; concurrent appends never overwrite each other.
+   * `ifMatch` refuses the append if the file changed.
+   */
   async appendWorkspaceFile(
     workspaceId: string,
     path: string,
     body: FileBody,
+    options: { ifMatch?: string } = {},
   ): Promise<void> {
     const response = await this.send(
       "POST",
       workspaceFilePath(workspaceId, path),
-      {},
+      ifMatchHeader(options.ifMatch),
       body,
     );
 
@@ -2375,6 +2379,10 @@ function checkpointsPath(
 
 function envVar(name: string): string | undefined {
   return typeof process !== "undefined" ? process?.env?.[name] : undefined;
+}
+
+function ifMatchHeader(etag: string | undefined): Record<string, string> {
+  return etag === undefined ? {} : { "If-Match": etag };
 }
 
 function optionalQuery(params: Record<string, number | undefined>): string {

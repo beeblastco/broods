@@ -202,6 +202,16 @@ export async function workspaceFilesApi(context: VerifyContext): Promise<void> {
       method: "PUT",
       body: "sent with a link\n",
     });
+    const stale = await fetch(upload?.url ?? "", {
+      method: "PUT",
+      headers: { "If-Match": '"an-older-version"' },
+      body: "over an edit made in between\n",
+    });
+    assertStep(
+      "an upload link's PUT that names an older version is refused",
+      stale.status === 409,
+      `${stale.status} ${await stale.text()}`,
+    );
     const seenMs = await seenIn(
       async () =>
         readText(join(mountPath, "uploaded/by-link.txt")) ===

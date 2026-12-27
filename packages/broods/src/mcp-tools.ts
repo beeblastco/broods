@@ -735,7 +735,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
     "workspace-files",
     {
       description:
-        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default) answers once a token for `file-system mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too.",
+        "Files of one workspace. list (prefix, delimiter '/' for one level, limit, cursor from nextCursor), stat (size and etag), read (UTF-8 text, at most 256 KiB; pass start/end for a byte range), write (content as text; mode/uid/gid as a mount sees them; ifMatch an etag), append (content at the end, creating the file; ifMatch too), delete (paths, requires confirm:true), link (a download URL, inline to view in a browser), upload-link (a URL anyone may PUT the file's bytes to). Links expire after expiresInSeconds, default a day. mount-token-create (name, readOnly, expiresInSeconds up to 86400, the default) answers once a token for `file-system mount --server <server> [--tls] --token-file <file> --cache-dir <dir>.cache <dir>` on any machine, 409 unless the deployment lets mounts in from outside; mount-token-list shows each active, expired or revoked; mount-token-revoke (tokenId) ends its mounts within seconds. relist lists an own bucket now instead of at its next 5-minute listing and answers the workspace with its status (names that stay on one side, an import's progress); get-resource answers that status too.",
       inputSchema: {
         action: z.enum([
           "list",
@@ -833,7 +833,9 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
                 ...(input.mode === undefined ? {} : { mode: input.mode }),
                 ...(input.uid === undefined ? {} : { uid: input.uid }),
                 ...(input.gid === undefined ? {} : { gid: input.gid }),
-                ...(input.ifMatch ? { ifMatch: input.ifMatch } : {}),
+                ...(input.ifMatch === undefined
+                  ? {}
+                  : { ifMatch: input.ifMatch }),
               },
             );
 
@@ -843,6 +845,7 @@ function registerExtras(server: McpServer, client: BroodsAccountClient): void {
               workspaceId,
               path,
               input.content ?? "",
+              input.ifMatch === undefined ? {} : { ifMatch: input.ifMatch },
             );
 
             return { appended: path };
