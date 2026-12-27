@@ -22,6 +22,8 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/mcp/bundle": [
       `./node_modules/{${MCP_BUNDLE_PACKAGES.join(",")}}/**/*.{js,cjs,mjs,json}`,
+      "./node_modules/esbuild/{package.json,lib/main.js}",
+      "./esbuild-limited.sh",
       "../../node_modules/.bun/@modelcontextprotocol+{core,server}@*/**/*.{js,cjs,mjs,json}",
     ],
   },

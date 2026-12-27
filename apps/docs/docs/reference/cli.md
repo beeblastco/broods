@@ -118,7 +118,7 @@ Authenticates through the dashboard in your browser and stores the token in `~/.
 broods login [--region <region>]
 ```
 
-It prints a link and a short code, then waits. Open the link on any device, check the page shows the same code as your terminal, and approve: the terminal logs in by itself. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
+It prints a link and a short code, then waits. Open the link on any device, type the code from your terminal on the page, and approve: the terminal logs in by itself. Never type a code from a login you did not start. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
 
 The hand-off uses PKCE, so only the CLI that started the login can collect it. Any org member can log in; the token is re-checked against their membership and role on every request. Owners and admins get every command. Another member gets only what their role allows (see [Security](../guides/security.md)). Remove the user and it stops working.
 
@@ -619,7 +619,7 @@ broods stage delete staging [--yes]
 
 - Without `--from` the new stage is empty. Cloned secrets live in both stages, so removing one later means removing it twice.
 - `use` writes `BROODS_STAGE` and refreshes `BROODS_API_KEY`, since the runtime key is per stage. Run `broods dev` afterwards to sync your resources there.
-- `delete` removes the stage with its agent configs, canvas, environment variables, keys, MCP servers, sandboxes and workspace files. Skills and hooks the stage deployed stay in the account, and another stage can manage them again on its next deploy. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
+- `delete` removes the stage with its agent configs, canvas, environment variables, keys, MCP servers, sandboxes and workspace files. Skills and hooks the stage deployed stay in the account. Another stage takes them over on its next deploy with a `broods login` or the account key; a project key deploy is [refused](../guides/deploying.md#skills-and-hooks-shared-by-the-account) until then. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
 - `development` and `production` are reserved names. Other names must be lowercase letters, digits and dashes, such as `staging` or `qa-2`, because they appear in URLs and log labels.
 
 ## machine

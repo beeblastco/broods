@@ -286,8 +286,6 @@ export function DashboardPage(): React.JSX.Element {
             onRotate={rotateViewingKey}
             projectId={projectId}
             stageId={activeStageId ?? undefined}
-            projectSlug={projectSlug}
-            stageSlug={stageSlug}
           />
         ) : (stagesLoading || activeStageId) &&
           activeDeployment === undefined ? (
@@ -296,18 +294,6 @@ export function DashboardPage(): React.JSX.Element {
           <EmptyState
             title="No permission"
             detail="Only an organization admin can reveal the runtime key."
-          />
-        ) : (
-          observabilityFallback
-        );
-      default:
-        return observabilityApiKey ? (
-          <MonitoringPanel
-            projectSlug={projectSlug}
-            stageSlug={stageSlug}
-            apiKey={observabilityApiKey}
-            agents={stageAgents}
-            onAgentsWanted={wantAgents}
           />
         ) : (
           observabilityFallback

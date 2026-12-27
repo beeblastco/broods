@@ -1,38 +1,11 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Prelude
 import Spec.Sandbox.Twins.Tools.Js
-
-/-!
-Twins for the functions listed in `.lake/worklist/assign8/sandbox8a.tsv`.
--/
 
 namespace Spec.Sandbox.Wavesandbox8a
 
 open Lean Spec
-
-private def undef : Json := Twin.undefinedJson
-
-private def field (value : Json) (name : String) : Json :=
-  (value.getObjVal? name).toOption.getD undef
-
-private def same (a b : Json) : Bool := a.compress == b.compress
-
-private def isUndef (value : Json) : Bool := same value undef
-
-private def isNullish (value : Json) : Bool := isUndef value || same value Json.null
-
-private def truthy (value : Json) : Bool :=
-  match value with
-  | .null | .bool false => false
-  | .str "" => false
-  | .num n => n.mantissa != 0
-  | other => !isUndef other
-
-private def isTrue (value : Json) : Bool := same value (toJson true)
-
-private def orElse (value fallback : Json) : Json :=
-  if isNullish value then fallback else value
-
-private def str (value : Json) : String := value.getStr?.toOption.getD ""
+open Spec.Sandbox.Prelude (field isNullish isTrue isUndef orElse same str truthy undef)
 
 private def asInt (value : Json) : Option Int := value.getInt?.toOption
 
@@ -43,10 +16,6 @@ private def promiseRef : Json := Json.mkObj [("$opaque", toJson "Promise")]
 /-- Keeps the entries whose value is set, as a spread of `cond ? {k: v} : {}` does. -/
 private def objWhen (entries : List (String × Json × Bool)) : Json :=
   Json.mkObj (entries.filterMap fun (key, value, keep) => if keep then some (key, value) else none)
-
-/-- JSON drops a key whose value is `undefined`. -/
-private def present (entries : List (String × Json)) : Json :=
-  Json.mkObj (entries.filter fun entry => !isUndef entry.2)
 
 private def config (call : Json) : Json := Twin.field (Twin.self call) "#config"
 
@@ -554,7 +523,7 @@ def workdirAcquireHarness (call : Json) : Prog Json := do
     Prog.fail error
   return Json.mkObj [("sandbox", sandbox), ("isFirstCreate", toJson isFirstCreate)]
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.run" workdirRun,
    Twin.traced "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.runBackground" workdirRunBackground,

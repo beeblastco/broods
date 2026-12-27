@@ -1,8 +1,7 @@
-/**
- * `/mcp`: `list_agents` names the agents a caller can run and `ask_agent` runs one. A client
- * with the tasks extension gets a task whose id is the run id; any other client gets the answer
- * directly. Holds no state: every read and write goes through core's own `/v1/runs` routes.
- */
+// `/mcp`: lists and runs agents. A client with the tasks extension gets a task whose id is the run
+// id; any other client gets the answer directly. Holds no state: every read and write goes through
+// core's own `/v1/runs` routes.
+
 import {
   CallToolResultV2Schema,
   CreateTaskResultV2Schema,
@@ -805,13 +804,13 @@ function promptAnswers(
   );
 }
 
-/** One form per open prompt, each of its questions an enum of the option labels. */
 /** A run call that missed, as a tool error the model can read; anything else is rethrown. */
 function protocolErrorResult(error: unknown): CallToolResultV2 {
   if (error instanceof ProtocolError) return toolResult(error.message, true);
   throw error;
 }
 
+/** One form per open prompt, each of its questions an enum of the option labels. */
 function questionRequest(prompt: PendingQuestion): ElicitRequestV2 {
   return {
     method: "elicitation/create",

@@ -12,13 +12,11 @@ import { authKit } from "./auth";
 import { getOwnedStage } from "./model/ownership/stage";
 import { STAGE_SOURCE_LIMITS, STAGE_SOURCE_ORIGINS } from "./model/stageSource";
 
-// Revert needs the one before; the rest is history nobody reads.
-
 const originValidator = v.union(
   ...STAGE_SOURCE_ORIGINS.map((origin) => v.literal(origin)),
 );
 
-export const verificationValidator = v.object({
+const verificationValidator = v.object({
   phase: v.union(
     v.literal("verifying"),
     v.literal("deployed"),

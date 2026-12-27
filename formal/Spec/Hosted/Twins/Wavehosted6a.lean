@@ -483,7 +483,9 @@ def tenantOutboundFetch (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let (scheme, host) := urlParts (str (field request "url"))
   let props := field (Twin.field (Twin.self call) "ctx") "props"
-  let blocked := (items (field props "blockedHosts")).any (· == toJson host)
+  let name := host.toList.takeWhile (· != ':')
+  let hostname := String.ofList (if name.getLast? == some '.' then name.dropLast else name)
+  let blocked := (items (field props "blockedHosts")).any (· == toJson hostname)
   if (scheme != "https:" && scheme != "http:") || blocked then
     return obj [("$response", obj [("status", toJson (403 : Nat)), ("headers", .arr #[]),
       ("body", toJson "blocked by the Broods MCP egress policy")])]

@@ -1,10 +1,6 @@
 import Spec.Twin
 import Spec.Access.Twins.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/runs5a.tsv`.
--/
-
 namespace Spec.Runs.Waveruns5a
 
 open Lean Spec
@@ -435,7 +431,7 @@ def admitChannelMessage (call : Json) : Prog Json := do
           ("principal", principal)]]
   startChannelWorker event scope session (field ingested "turnEvents") generation
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/handler.ts#handleRequest" handleRequest,
    Twin.traced "apps/core/src/harness/handler.ts#routeCoreRequest" routeCoreRequest,
