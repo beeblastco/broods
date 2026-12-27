@@ -14,13 +14,6 @@ let runDeadlineAt = 0;
 // A timer firing into a disposed isolate rejects; every outcome is already a frame by then.
 process.on("unhandledRejection", () => {});
 
-let activeAbort = null;
-process.on("SIGUSR2", () => {
-  try {
-    activeAbort?.();
-  } catch {}
-});
-
 function memoryLimitMb() {
   const value = Number(process.env.ISOLATE_MEMORY_LIMIT_MB);
 
@@ -57,16 +50,12 @@ async function runToolRequest() {
       timeoutMs: timeoutMs,
       emitChunk: (output) => writeFrame({ t: "chunk", output: output }),
       emitLog: makeLogEmitter(undefined),
-      registerAbort: (fire) => {
-        activeAbort = fire;
-      },
     });
     if (!timedOut) writeFrame({ t: "final", result: result });
   } catch (error) {
     if (!timedOut) writeFrame({ t: "error", error: errorMessage(error) });
     process.exitCode = 1;
   } finally {
-    activeAbort = null;
     clearTimeout(timeout);
     try {
       isolate?.dispose();
@@ -137,9 +126,6 @@ async function handlePoolRun(request, cache, cacheCap) {
       emitChunk: (output) =>
         writeFrame({ t: "chunk", callId: callId, output: output }),
       emitLog: makeLogEmitter(callId),
-      registerAbort: (fire) => {
-        activeAbort = fire;
-      },
     });
     clearTimeout(watchdog);
     watchdog = undefined;
@@ -159,7 +145,6 @@ async function handlePoolRun(request, cache, cacheCap) {
     poisoned = true;
     writeFrame({ t: "error", callId: callId, error: errorMessage(error) });
   } finally {
-    activeAbort = null;
     if (watchdog) clearTimeout(watchdog);
     if (poisoned) {
       try {
@@ -173,7 +158,7 @@ async function handlePoolRun(request, cache, cacheCap) {
 async function runIsolateJob(
   isolate,
   payload,
-  { timeoutMs, emitChunk, emitLog, registerAbort },
+  { timeoutMs, emitChunk, emitLog },
 ) {
   const bundleSource = decodeBundle(payload);
   const actualSha = createHash("sha256").update(bundleSource).digest("hex");
@@ -301,10 +286,7 @@ async function runIsolateJob(
       }
       const __makeAbortError = () => { const error = new Error("The operation was aborted"); error.name = "AbortError"; return error; };
       globalThis.AbortSignal = AbortSignalPoly;
-      globalThis.AbortController = class { constructor() { this.signal = new AbortSignalPoly(); } abort(reason) { this.signal.__abortWith(reason ?? __makeAbortError()); } };
-      const __abortController = new globalThis.AbortController();
-      globalThis.__abortSignal = __abortController.signal;
-      globalThis.__abort = (reason) => __abortController.abort(reason);`,
+      globalThis.AbortController = class { constructor() { this.signal = new AbortSignalPoly(); } abort(reason) { this.signal.__abortWith(reason ?? __makeAbortError()); } };`,
       [
         new ivm.ExternalCopy(
           asPlainRecord(payload.config, "config"),
@@ -358,10 +340,6 @@ async function runIsolateJob(
       { timeout: 1_000 },
     );
     fireTimer = await context.global.get("__fireTimer", { reference: true });
-    const abortRun = await context.global.get("__abort", { reference: true });
-    registerAbort?.(() => {
-      void abortRun.apply(undefined, [], { timeout: 1_000 }).catch(() => {});
-    });
 
     const module = await isolate.compileModule(bundleSource.toString("utf8"), {
       filename: "tool.mjs",
@@ -423,7 +401,6 @@ async function runIsolateJob(
         const options = {
           toolCallId: globalThis.__toolCallId,
           context: globalThis.__ctx,
-          abortSignal: globalThis.__abortSignal,
           messages: globalThis.__messages ?? [],
           experimental_context: globalThis.__experimentalContext ?? undefined,
         };

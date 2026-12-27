@@ -461,6 +461,80 @@ describe("stage-pinned role sessions", () => {
     expect(record?.config.agentBindings).toEqual([{ agentId: devAgent }]);
   });
 
+  test("a dev-pinned role reaches only its own stage's hooks", async (): Promise<void> => {
+    const t = roleTest();
+    const seeded = await seed(t);
+    const devAgent = await insertAgent(t, seeded, seeded.stageId, "dev-agent");
+    const insertHook = (scope: {
+      projectId?: Id<"projects">;
+      stageId?: Id<"stages">;
+    }): Promise<Id<"accountHooks">> =>
+      t.run(
+        async (ctx) =>
+          await ctx.db.insert("accountHooks", {
+            ...scope,
+            accountId: seeded.accountId,
+            name: "guard",
+            events: ["agent.finished"],
+            bundleStorageKey: "guard.mjs",
+            sha256: "guard",
+            status: "active" as const,
+            createdAt: 1,
+            updatedAt: 1,
+          }),
+      );
+    const { projectId } = seeded;
+    const own = await insertHook({
+      projectId: projectId,
+      stageId: seeded.stageId,
+    });
+    const others = [
+      await insertHook({ projectId: projectId, stageId: seeded.otherStageId }),
+      await insertHook({}),
+    ];
+    const roleId = await createRole(t, seeded, {
+      scoped: true,
+      policy: {
+        version: 1,
+        rules: [
+          {
+            id: "write",
+            effect: "allow",
+            actions: ["agents:write", "hooks:read", "hooks:write"],
+          },
+        ],
+      },
+    });
+    const minted = await assumeRole(t, ACCOUNT_SECRET, { roleId: roleId });
+    const { token } = (await minted.json()) as { token: string };
+    const request = (
+      method: string,
+      path: string,
+      body?: unknown,
+    ): Promise<Response> =>
+      t.fetch(path, {
+        method: method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+
+    for (const hookId of others)
+      for (const method of ["GET", "DELETE"])
+        expect((await request(method, `/v1/hooks/${hookId}`)).status).toBe(403);
+    expect((await request("GET", `/v1/hooks/${own}`)).status).toBe(200);
+    expect((await request("DELETE", `/v1/hooks/${own}`)).status).toBe(200);
+
+    const unknownHook = "k".repeat(32);
+    const listed = await request("PATCH", `/v1/agents/${devAgent}`, {
+      config: { hooks: { code: [{ hookId: unknownHook }] } },
+    });
+    expect(listed.status).toBe(400);
+    expect(await listed.text()).toContain(`hooks ${unknownHook}`);
+  });
+
   test("a dev-pinned role cannot name an account env var in its agent", async () => {
     const t = roleTest();
     const seeded = await seed(t);

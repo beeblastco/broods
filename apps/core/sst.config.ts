@@ -22,11 +22,24 @@ if (RUNTIME_EGRESS_IPS_RAW && RUNTIME_EGRESS_IPS.length === 0) {
   throw new Error("RUNTIME_EGRESS_IPS is set but lists no IP address");
 }
 
+// The file server's public IPv6 address. Unset = no way to it from closed MicroVM sandboxes.
+// Unsetting it later deletes that network, so first take its connector away from core.
+const FILE_SYSTEM_MOUNT_IPV6 = publicIpv6Env("FILE_SYSTEM_MOUNT_IPV6");
+const FILE_SYSTEM_MOUNT_PORT = 7070;
+
 // A new role's trust policy is not assumable at once: the connector create failed 8s after it.
 const IAM_PROPAGATION_SECONDS = 45;
 
 interface NetworkConnectorProperties {
   Arn: string;
+}
+
+interface MicrovmConnectorArgs {
+  name: string;
+  networkProtocol: "IPv4" | "DualStack";
+  roleName: string;
+  securityGroupId: $util.Output<string>;
+  subnetIds: $util.Input<$util.Input<string>[]>;
 }
 
 interface BucketDenyStatement {
@@ -100,6 +113,30 @@ function parseBooleanEnv(name: string, defaultValue: boolean): boolean {
   }
 
   throw new Error(`${name} must be a boolean-like value`);
+}
+
+// In the one spelling AWS reads back, or every refresh would show the rules as changed.
+function publicIpv6Env(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  if (!value) {
+    return undefined;
+  }
+
+  const url = `http://[${value}]`;
+  const valid = /^[0-9a-f:]+$/i.test(value) && URL.canParse(url);
+  const address = valid ? new URL(url).hostname.slice(1, -1) : "";
+  if (!/^[23][0-9a-f]{3}:/.test(address)) {
+    throw new Error(`${name} must be one public IPv6 address`);
+  }
+
+  return address;
+}
+
+// The `index`th /64 of the /56 that AWS gives a VPC.
+function ipv6Subnet(vpcRange: string, index: number): string {
+  const [a, b, c = "0", d = "0"] = vpcRange.replace("::/56", "").split(":");
+
+  return `${a}:${b}:${c}:${(parseInt(d, 16) + index).toString(16)}::/64`;
 }
 
 // wrangler, since the Cloudflare provider declares no Worker Loader binding or Container image.
@@ -189,6 +226,232 @@ const CUSTOMER_STORAGE_ROLE_PERMISSIONS: PermissionStatement[] = [
     conditions: { Null: { "sts:ExternalId": "false" } },
   },
 ];
+
+// An egress connector for MicroVMs. `id` starts the name of each of its resources in the state.
+function createMicrovmConnector(
+  aws: typeof import("@pulumi/aws"),
+  command: typeof import("@pulumi/command"),
+  region: string,
+  id: string,
+  args: MicrovmConnectorArgs,
+): $util.Output<string> {
+  // No confused-deputy conditions: connector assume-role calls carry no SourceArn/SourceAccount.
+  // The policy below bounds it instead: ENIs only in these subnets, with this security group.
+  const role = new aws.iam.Role(`${id}ConnectorOperatorRole`, {
+    name: args.roleName,
+    assumeRolePolicy: JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Principal: { Service: "lambda.amazonaws.com" },
+          Action: "sts:AssumeRole",
+        },
+      ],
+    }),
+  });
+
+  const rolePolicy = new aws.iam.RolePolicy(
+    `${id}ConnectorOperatorRolePolicy`,
+    {
+      role: role.id,
+      policy: $jsonStringify({
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Sid: "CreateConnectorNetworkInterfaceInSubnets",
+            Effect: "Allow",
+            Action: "ec2:CreateNetworkInterface",
+            Resource: $resolve({ subnetIds: args.subnetIds }).apply(
+              ({ subnetIds }) =>
+                subnetIds.map(
+                  (subnetId) =>
+                    `arn:aws:ec2:${region}:${AWS_ACCOUNT_ID}:subnet/${subnetId}`,
+                ),
+            ),
+          },
+          {
+            Sid: "CreateConnectorNetworkInterfaceWithSecurityGroup",
+            Effect: "Allow",
+            Action: "ec2:CreateNetworkInterface",
+            Resource: [
+              $interpolate`arn:aws:ec2:${region}:${AWS_ACCOUNT_ID}:security-group/${args.securityGroupId}`,
+            ],
+          },
+          {
+            Sid: "CreateTaggedConnectorNetworkInterface",
+            Effect: "Allow",
+            Action: "ec2:CreateNetworkInterface",
+            Resource: [
+              `arn:aws:ec2:${region}:${AWS_ACCOUNT_ID}:network-interface/*`,
+            ],
+            Condition: {
+              "ForAllValues:StringEquals": {
+                "aws:TagKeys": [
+                  "aws:lambda:networkConnectorName",
+                  "aws:lambda:networkConnectorId",
+                ],
+              },
+            },
+          },
+          {
+            Sid: "TagConnectorNetworkInterfaces",
+            Effect: "Allow",
+            Action: ["ec2:CreateTags"],
+            Resource: [
+              `arn:aws:ec2:${region}:${AWS_ACCOUNT_ID}:network-interface/*`,
+            ],
+            Condition: {
+              StringEquals: {
+                "ec2:CreateAction": "CreateNetworkInterface",
+                "ec2:ManagedResourceOperator":
+                  "network-connectors.lambda.amazonaws.com",
+              },
+            },
+          },
+        ],
+      }),
+    },
+  );
+
+  const roleReady = new command.local.Command(
+    `${id}ConnectorRoleReady`,
+    {
+      create: `sleep ${IAM_PROPAGATION_SECONDS}`,
+      triggers: [role.arn, rolePolicy.id],
+    },
+    { dependsOn: [role, rolePolicy] },
+  );
+
+  const connector = new aws.cloudcontrol.Resource(
+    `${id}EgressConnector`,
+    {
+      typeName: "AWS::Lambda::NetworkConnector",
+      desiredState: $jsonStringify({
+        Name: args.name,
+        OperatorRole: role.arn,
+        Configuration: {
+          VpcEgressConfiguration: {
+            SubnetIds: args.subnetIds,
+            SecurityGroupIds: [args.securityGroupId],
+            NetworkProtocol: args.networkProtocol,
+            AssociatedComputeResourceTypes: ["MicroVm"],
+          },
+        },
+      }),
+    },
+    // desiredState never references the ENI policy, so without this the two race.
+    { dependsOn: [rolePolicy, roleReady] },
+  );
+
+  return connector.properties.apply((properties) => {
+    const arn = (JSON.parse(properties) as NetworkConnectorProperties).Arn;
+    if (typeof arn !== "string" || arn.trim() === "") {
+      throw new Error(
+        "AWS::Lambda::NetworkConnector returned no connector ARN",
+      );
+    }
+
+    return arn;
+  });
+}
+
+// The network of a closed MicroVM sandbox with a workspace. Two ways out: the file server's mount
+// port, and the snapshot folder. Not sst.aws.Vpc, which always adds an internet gateway.
+function createFileSystemNetwork(
+  aws: typeof import("@pulumi/aws"),
+  command: typeof import("@pulumi/command"),
+  stage: string,
+  region: string,
+  mountAddress: string,
+  snapshotObjectsArn: string,
+): $util.Output<string> {
+  const id = "SandboxFileSystem";
+  const mountCidr = `${mountAddress}/128`;
+  const vpc = new aws.ec2.Vpc(`${id}Vpc`, {
+    cidrBlock: "10.0.0.0/16",
+    assignGeneratedIpv6CidrBlock: true,
+    tags: { Name: `${PROJECT_NAME}-${stage}-${id} VPC` },
+  });
+  const ipv6Gateway = new aws.ec2.EgressOnlyInternetGateway(
+    `${id}Ipv6Gateway`,
+    { vpcId: vpc.id },
+  );
+  const routeTable = new aws.ec2.RouteTable(`${id}RouteTable`, {
+    vpcId: vpc.id,
+    routes: [{ ipv6CidrBlock: mountCidr, egressOnlyGatewayId: ipv6Gateway.id }],
+  });
+  const zones = aws.getAvailabilityZonesOutput({ state: "available" });
+  const subnets = [1, 2].map((index) => {
+    const subnet = new aws.ec2.Subnet(`${id}Subnet${index}`, {
+      vpcId: vpc.id,
+      availabilityZone: zones.names[index - 1],
+      cidrBlock: `10.0.${8 * index}.0/22`,
+      ipv6CidrBlock: vpc.ipv6CidrBlock.apply((range) =>
+        ipv6Subnet(range, index),
+      ),
+      assignIpv6AddressOnCreation: true,
+    });
+    new aws.ec2.RouteTableAssociation(`${id}RouteTableAssociation${index}`, {
+      subnetId: subnet.id,
+      routeTableId: routeTable.id,
+    });
+
+    return subnet;
+  });
+
+  // A sandbox moves its own snapshot through presigned URLs, so it needs these two calls only.
+  new aws.ec2.VpcEndpoint(`${id}S3Endpoint`, {
+    vpcId: vpc.id,
+    serviceName: `com.amazonaws.${region}.s3`,
+    vpcEndpointType: "Gateway",
+    policy: JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Principal: "*",
+          Action: ["s3:GetObject", "s3:PutObject"],
+          Resource: [snapshotObjectsArn],
+        },
+      ],
+    }),
+    routeTableIds: [routeTable.id],
+  });
+  const securityGroup = new aws.ec2.SecurityGroup(`${id}SecurityGroup`, {
+    name: resourceName("file-system-egress-sg", stage, region),
+    description: "MicroVM sandbox egress: file server and snapshots only",
+    vpcId: vpc.id,
+    egress: [
+      {
+        description: "File server mount port",
+        protocol: "tcp",
+        fromPort: FILE_SYSTEM_MOUNT_PORT,
+        toPort: FILE_SYSTEM_MOUNT_PORT,
+        ipv6CidrBlocks: [mountCidr],
+      },
+      {
+        description: "Snapshots over the S3 gateway endpoint",
+        protocol: "tcp",
+        fromPort: 443,
+        toPort: 443,
+        prefixListIds: [
+          aws.ec2.getManagedPrefixListOutput({
+            name: `com.amazonaws.${region}.s3`,
+          }).id,
+        ],
+      },
+    ],
+  });
+
+  return createMicrovmConnector(aws, command, region, id, {
+    name: resourceName("file-system-egress", stage, region),
+    networkProtocol: "DualStack",
+    roleName: resourceName("mount-connector", stage, region),
+    securityGroupId: securityGroup.id,
+    subnetIds: subnets.map((subnet) => subnet.id),
+  });
+}
 
 function denyUnlessProjectPrincipal(
   stage: string,
@@ -585,149 +848,28 @@ export default $config({
         })
       : null;
 
-    // No confused-deputy conditions: connector assume-role calls carry no SourceArn/SourceAccount.
-    // The policy below bounds it instead: ENIs only in these subnets, with this security group.
-    const sandboxConnectorRole = sandboxNetwork
-      ? new aws.iam.Role("SandboxConnectorOperatorRole", {
-          name: resourceName("microvm-connector", stage, region),
-          assumeRolePolicy: JSON.stringify({
-            Version: "2012-10-17",
-            Statement: [
-              {
-                Effect: "Allow",
-                Principal: { Service: "lambda.amazonaws.com" },
-                Action: "sts:AssumeRole",
-              },
-            ],
-          }),
-        })
-      : null;
-
-    const sandboxConnectorRolePolicy =
-      sandboxNetwork && sandboxEgressSecurityGroup && sandboxConnectorRole
-        ? new aws.iam.RolePolicy("SandboxConnectorOperatorRolePolicy", {
-            role: sandboxConnectorRole.id,
-            policy: $jsonStringify({
-              Version: "2012-10-17",
-              Statement: [
-                {
-                  Sid: "CreateConnectorNetworkInterfaceInSubnets",
-                  Effect: "Allow",
-                  Action: "ec2:CreateNetworkInterface",
-                  Resource: $resolve({
-                    subnetIds: sandboxNetwork.privateSubnets,
-                  }).apply(({ subnetIds }) =>
-                    subnetIds.map(
-                      (subnetId) =>
-                        `arn:aws:ec2:${region}:${AWS_ACCOUNT_ID}:subnet/${subnetId}`,
-                    ),
-                  ),
-                },
-                {
-                  Sid: "CreateConnectorNetworkInterfaceWithSecurityGroup",
-                  Effect: "Allow",
-                  Action: "ec2:CreateNetworkInterface",
-                  Resource: [
-                    $interpolate`arn:aws:ec2:${region}:${AWS_ACCOUNT_ID}:security-group/${sandboxEgressSecurityGroup.id}`,
-                  ],
-                },
-                {
-                  Sid: "CreateTaggedConnectorNetworkInterface",
-                  Effect: "Allow",
-                  Action: "ec2:CreateNetworkInterface",
-                  Resource: [
-                    `arn:aws:ec2:${region}:${AWS_ACCOUNT_ID}:network-interface/*`,
-                  ],
-                  Condition: {
-                    "ForAllValues:StringEquals": {
-                      "aws:TagKeys": [
-                        "aws:lambda:networkConnectorName",
-                        "aws:lambda:networkConnectorId",
-                      ],
-                    },
-                  },
-                },
-                {
-                  Sid: "TagConnectorNetworkInterfaces",
-                  Effect: "Allow",
-                  Action: ["ec2:CreateTags"],
-                  Resource: [
-                    `arn:aws:ec2:${region}:${AWS_ACCOUNT_ID}:network-interface/*`,
-                  ],
-                  Condition: {
-                    StringEquals: {
-                      "ec2:CreateAction": "CreateNetworkInterface",
-                      "ec2:ManagedResourceOperator":
-                        "network-connectors.lambda.amazonaws.com",
-                    },
-                  },
-                },
-              ],
-            }),
+    const microvmEgressConnectorArn =
+      sandboxNetwork && sandboxEgressSecurityGroup
+        ? createMicrovmConnector(aws, command, region, "Sandbox", {
+            name: names.microvmEgressConnector,
+            networkProtocol: "IPv4",
+            roleName: resourceName("microvm-connector", stage, region),
+            securityGroupId: sandboxEgressSecurityGroup.id,
+            subnetIds: sandboxNetwork.privateSubnets,
           })
-        : null;
+        : undefined;
 
-    const sandboxConnectorRoleReady =
-      sandboxConnectorRole && sandboxConnectorRolePolicy
-        ? new command.local.Command(
-            "SandboxConnectorRoleReady",
-            {
-              create: `sleep ${IAM_PROPAGATION_SECONDS}`,
-              triggers: [
-                sandboxConnectorRole.arn,
-                sandboxConnectorRolePolicy.id,
-              ],
-            },
-            { dependsOn: [sandboxConnectorRole, sandboxConnectorRolePolicy] },
+    const fileSystemConnectorArn =
+      enableMicrovmPrereqs && FILE_SYSTEM_MOUNT_IPV6
+        ? createFileSystemNetwork(
+            aws,
+            command,
+            stage,
+            region,
+            FILE_SYSTEM_MOUNT_IPV6,
+            `${filesystemBucketArn}/sandbox-snapshots/*`,
           )
-        : null;
-
-    const sandboxEgressConnector =
-      sandboxNetwork &&
-      sandboxEgressSecurityGroup &&
-      sandboxConnectorRole &&
-      sandboxConnectorRolePolicy &&
-      sandboxConnectorRoleReady
-        ? new aws.cloudcontrol.Resource(
-            "SandboxEgressConnector",
-            {
-              typeName: "AWS::Lambda::NetworkConnector",
-              desiredState: $jsonStringify({
-                Name: names.microvmEgressConnector,
-                OperatorRole: sandboxConnectorRole.arn,
-                Configuration: {
-                  VpcEgressConfiguration: {
-                    SubnetIds: sandboxNetwork.privateSubnets,
-                    SecurityGroupIds: [sandboxEgressSecurityGroup.id],
-                    NetworkProtocol: "IPv4",
-                    AssociatedComputeResourceTypes: ["MicroVm"],
-                  },
-                },
-              }),
-            },
-            // desiredState never references the ENI policy, so without this the two race.
-            {
-              dependsOn: [
-                sandboxConnectorRolePolicy,
-                sandboxConnectorRoleReady,
-              ],
-            },
-          )
-        : null;
-
-    const microvmEgressConnectorArn = sandboxEgressConnector
-      ? sandboxEgressConnector.properties.apply((properties) => {
-          const arn = (JSON.parse(properties) as NetworkConnectorProperties)
-            .Arn;
-          if (typeof arn !== "string" || arn.trim() === "") {
-            throw new Error(
-              "AWS::Lambda::NetworkConnector returned no connector ARN",
-            );
-          }
-
-          return arn;
-        })
-      : undefined;
+        : undefined;
 
     const coreRuntimeUser = new aws.iam.User("CoreRuntimeUser", {
       name: resourceName("core-runtime", stage, region),
@@ -1154,6 +1296,7 @@ export default $config({
       microvmBuildRoleArn: microvmBuildRole?.arn,
       microvmExecutionRoleArn: microvmExecutionRole?.arn,
       microvmEgressNetworkConnectorArn: microvmEgressConnectorArn,
+      microvmFileSystemNetworkConnectorArn: fileSystemConnectorArn,
       coreRuntimeUserName: coreRuntimeUser.name,
       convexAwsRoleArn: convexAwsRole.arn,
       convexBootstrapUserName: convexBootstrapUser.name,
