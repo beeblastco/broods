@@ -358,6 +358,8 @@ The entry point has no dependencies and uses plain `fetch`, so it runs in Convex
 | Channels      | `listChannels`, `createChannel`, `getChannel`, `updateChannel`, `deleteChannel`                                                                                                                                                                                                                                       |
 | Skills        | `listSkills`, `createSkill`, `getSkill`, `uploadSkill`, `deleteSkill`                                                                                                                                                                                                                                                 |
 
+Upgrading a deployment to workspaces on the file system: update the SDK with it. `GET /v1/workspaces/{id}/files?path=` answers `downloadPath` where it answered `url`, so an older `getWorkspaceFileUrl` returns null for every file.
+
 Behavior shared by every method:
 
 - On a 404, `get*` and `update*` return `null` and `delete*` returns `false`, so upserts need no try/catch. `getAccount` and `getStorageTrust` throw instead, `deleteAccount` returns `{ deleted: false }`, and `deleteWorkspaceFile` returns how many files it deleted.
