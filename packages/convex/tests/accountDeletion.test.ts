@@ -334,6 +334,14 @@ async function seedSoleOwner(
       plan: "free",
       createdAt: Date.now(),
     });
+    await ctx.db.insert("accounts", {
+      orgId: orgId,
+      username: authId,
+      secretHash: "hash",
+      status: "active",
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    });
     await ctx.db.insert("orgMembers", {
       orgId: orgId,
       userId: userId,

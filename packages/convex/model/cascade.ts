@@ -50,6 +50,11 @@ const accountScopedReads: ReadonlyArray<
       .take(ACCOUNT_DELETE_BATCH_SIZE),
   (ctx, accountId) =>
     ctx.db
+      .query("permissions")
+      .withIndex("by_accountId_and_name", (q) => q.eq("accountId", accountId))
+      .take(ACCOUNT_DELETE_BATCH_SIZE),
+  (ctx, accountId) =>
+    ctx.db
       .query("accountRoles")
       .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
       .take(ACCOUNT_DELETE_BATCH_SIZE),
@@ -366,32 +371,34 @@ export async function purgeProject(
   await ctx.db.delete(projectId);
 }
 
+// Nobody can reach the org once this commits; its accounts and projects follow in `orgCleanup`.
 export async function purgeOrg(
   ctx: MutationCtx,
   orgId: Id<"orgs">,
 ): Promise<void> {
-  const projects = await ctx.db
-    .query("projects")
-    .withIndex("by_orgId_and_slug", (q) => q.eq("orgId", orgId))
-    .collect();
-  for (const project of projects) await purgeProject(ctx, project._id);
-
   const accounts = await ctx.db
     .query("accounts")
     .withIndex("by_orgId", (q) => q.eq("orgId", orgId))
     .collect();
-  // Account contents can outgrow one transaction, so `accounts.remove` drains them in batches.
   for (const account of accounts) {
-    await ctx.scheduler.runAfter(0, internal.account.accounts.remove, {
-      accountId: account._id,
-    });
+    await ctx.db.patch(account._id, { status: "disabled" });
   }
+  await ctx.scheduler.runAfter(0, internal.org.orgCleanup.run, {
+    orgId: orgId,
+    accountIds: accounts.map((account) => account._id),
+  });
 
   const members = await ctx.db
     .query("orgMembers")
     .withIndex("by_orgId_and_userId", (q) => q.eq("orgId", orgId))
     .collect();
   for (const member of members) await ctx.db.delete(member._id);
+
+  const roles = await ctx.db
+    .query("orgRoles")
+    .withIndex("by_orgId", (q) => q.eq("orgId", orgId))
+    .collect();
+  for (const role of roles) await ctx.db.delete(role._id);
 
   const invitations = await ctx.db
     .query("orgInvitations")
