@@ -120,6 +120,23 @@ it("refuses a bundle url outside BUNDLE_ORIGIN", async (): Promise<void> => {
   expect(bundleFetches).toBe(0);
 });
 
+it("says why it refused a batch", async (): Promise<void> => {
+  const malformed = await send({ ...batch("acct-a"), tenantId: 5 });
+  const oversized = await send(batch("acct-a", ["x".repeat(6 * 1024 * 1024)]));
+  const cutShort = await fetch(runtimeUrl, {
+    method: "POST",
+    headers: { authorization: `Bearer ${API_KEY}` },
+    body: '{"authorization": tenant-token',
+  });
+
+  expect([malformed.status, oversized.status, cutShort.status]).toEqual([
+    400, 400, 400,
+  ]);
+  expect(await cutShort.text()).toBe("invalid MCP batch: not valid JSON");
+  expect(await malformed.text()).toContain("tenantId");
+  expect(await oversized.text()).toContain("size limit");
+});
+
 it("runs a verified bundle with no secrets in reach and no path to the bundle store", async (): Promise<void> => {
   const response = await send(batch("acct-a"));
   const frames = await framesOf(response);

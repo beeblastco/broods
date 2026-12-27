@@ -29,6 +29,9 @@ describe("channelScopeKeyFromConversation", () => {
     expect(
       channelScopeKeyFromConversation("pancake:page-1:conversation-1"),
     ).toBe("pancake:page-1");
+    expect(
+      channelScopeKeyFromConversation("gmail:agent@example.com:thread-1"),
+    ).toBe("gmail:agent@example.com");
     expect(channelScopeKeyFromConversation("gh:owner/repo:issue:123")).toBe(
       "gh:owner/repo",
     );
@@ -91,6 +94,23 @@ describe("channelScopeKeyFromConversation", () => {
         "conversation",
       ),
     ).toBe("linear:issue-1:c:comment-1");
+  });
+
+  it("collapses Notion discussion threads to their page", () => {
+    expect(channelScopeKeyFromConversation("notion:page-1:disc-1")).toBe(
+      "notion:page-1",
+    );
+    expect(
+      channelScopeKeyFromConversation(
+        "acct:acct_1:agent:agent_1:notion:page-1:disc-2",
+      ),
+    ).toBe("notion:page-1");
+    expect(channelScopeKeyFromConversation("notion:page-1")).toBe(
+      "notion:page-1",
+    );
+    expect(
+      channelScopeKeyFromConversation("notion:page-1:disc-1", "conversation"),
+    ).toBe("notion:page-1:disc-1");
   });
 
   it("falls back to the whole conversation key for direct/custom conversations", () => {

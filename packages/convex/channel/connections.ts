@@ -4,7 +4,7 @@
 import { v, type Infer } from "convex/values";
 import { internalQuery } from "../_generated/server";
 import { accountCipher, encryptionSecrets } from "../model/accountKeys";
-import { channelEndpointBotToken } from "../model/channelEndpoints";
+import { channelEndpointSecrets } from "../model/channelEndpoints";
 
 const channelConnectionValidator = v.object({
   agentId: v.string(),
@@ -30,7 +30,7 @@ export const listConnections = internalQuery({
       .collect();
     const connections: ChannelConnection[] = [];
     for (const row of rows) {
-      const botToken = await channelEndpointBotToken(
+      const { botToken } = await channelEndpointSecrets(
         row,
         await accountCipher(ctx, row.accountId),
       );

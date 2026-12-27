@@ -56,16 +56,21 @@ bun bench/bundles.ts --check dashboard|cli   # payload budgets, run where each i
   across every gated case: a slower host in the same runner pool moves every
   case by about the same factor, and that factor is subtracted before any case
   is graded. A code regression moves one path and still stands out. A case
-  counts as slower only when it is slower by both the raw and the adjusted
-  clock, since a host far from the baseline's does not move every path by the
-  same factor. Blocks only when the run's `platform/arch` match the
+  counts as slower only when the raw clock agrees with at least half the
+  allowance, since a host far from the baseline's does not move every path by
+  the same factor. Blocks only when the run's `platform/arch` match the
   baseline's, since a different arch shifts the paths unevenly and the ratio
   cannot cancel that.
 
-A case that would fail is measured once more in a fresh process, and the faster
-number is graded. One process can run a single case far slower than the next
-one does, with a low spread, so its samples alone do not show it. A real
-regression is slow both times.
+When a case fails, the whole suite runs once more in a fresh process and that run
+is graded by itself, with its own machine ratio. One process can run a single
+case far slower than the next one does, with a low spread, so its samples alone
+do not show it. The case clears only when the second run has it inside three
+quarters of its allowance and inside `noiseCeilingPct`; anything else, skipped or
+missing included, keeps it red. `--out` keeps the first run. A real
+regression can still pass, because an unchanged case has read from 36% under to
+47% over its baseline: a 40% slowdown against a 30% allowance passes about one
+time in three.
 
 A case whose own spread exceeds `noiseCeilingPct` reports as `NOISY` and never
 fails on drift; it still fails the ceiling when even its fastest sample is over
@@ -101,8 +106,9 @@ the suite the same way. Only the ceilings catch that; keep them honest.
 - When green runs show a machine ratio far from 1, the baselines come from another
   host class. Refresh every case at once from the plain median over many runs.
   Dividing by the ratio would keep the old host's scale, and since a case must
-  also be slower by the raw clock, a slow host's scale hides regressions. First
-  name the cases that got slower by the adjusted clock, as above.
+  also be slower by half its allowance on the raw clock, a slow host's scale
+  hides regressions. First name the cases that got slower by the adjusted clock,
+  as above.
 - `bundle-budgets.json` follows the same rules for payload sizes, with a 10%
   growth allowance and a 1.5x ceiling.
 

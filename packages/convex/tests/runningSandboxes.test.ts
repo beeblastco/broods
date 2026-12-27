@@ -5,7 +5,7 @@ import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { DEFAULT_SANDBOX_IDLE_MS } from "../model/usageMeter";
+import { DEFAULT_SANDBOX_IDLE_MS } from "../model/sandboxIdle";
 import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");

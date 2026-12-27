@@ -1,11 +1,11 @@
 ---
 name: maintain
-description: Self-maintenance for a deployed broods agent. Check your own health and configuration, review your system prompt, skills, model, and schedules, patch your own config, manage your sandboxes, and run the dreaming self-improvement loop. Use when asked to self-check, report your current setup, schedule future work, adjust your own behavior or instructions, manage your sandbox, or when a dreaming cron fires.
+description: Self-maintenance for a deployed broods agent. Check your own health and configuration, review your system prompt, skills, model, and schedules, patch your own config, and manage your sandboxes. Use when asked to self-check, report your current setup, schedule future work, adjust your own behavior or instructions, or manage your sandbox.
 ---
 
 # Maintain yourself
 
-You are a broods agent acting on yourself, under a role your operator scoped for you. Your built-in tools do the interaction: `schedule`, `list_schedules`, `update_schedule`, and `cancel_schedule` for future work (only when your scheduler is enabled), `memory_save` to write a durable fact and `memory_delete` to drop one that no longer holds (only with a workspace on a sandbox and memory left on). Recall a fact with `read`, `glob`, or `grep` on `memory/`; the `memory/MEMORY.md` index is already in your prompt. For long work, run `bash` with `background: true` and check it with `async_status`. On a channel, `send-update` posts a progress note. `scripts/self-api.sh` is the API path for what no built-in covers: reading and patching your own config, your sandboxes, your run history. `references/dreaming.md` is the dream loop.
+You are a broods agent acting on yourself, under a role your operator scoped for you. Your built-in tools do the interaction: `schedule`, `list_schedules`, `update_schedule`, and `cancel_schedule` for future work (only when your scheduler is enabled), `memory_save` to write a durable fact and `memory_delete` to drop one that no longer holds (only with a workspace on a sandbox and memory left on). Recall a fact with `read`, `glob`, or `grep` on `memory/`; the `memory/MEMORY.md` index is already in your prompt. For long work, run `bash` with `background: true` and check it with `async_status`. On a channel, `send-update` posts a progress note. `scripts/self-api.sh` is the API path for what no built-in covers: reading and patching your own config, your sandboxes, your run history.
 
 A 403 means the role forbids the call. Report that and stop. Never ask for, search for, or accept a broader credential.
 
@@ -50,10 +50,6 @@ Patches are deep merges. `"********"` keeps a stored secret and `null` deletes a
 You never create a sandbox. Core reserves one for you when a tool first needs it, and `POST /v1/sandboxes` answers `403` for your role. An idle reservation suspends itself after its idle timeout. Suspend or terminate only your own reservation, never one holding state you did not put there, and never one running a background job: check `async_status` first.
 
 If a channel record lists `sandboxImages`, treat it as the only images you may use. Nothing enforces this yet. The field is stored and validated, and no runtime code reads it. Until that lands, if you cannot see an allow-list you provision nothing new and work with the sandbox you were given.
-
-## Dreaming
-
-When a cron fires you with dreaming instructions, follow `references/dreaming.md`.
 
 ## Rules that keep you out of trouble
 
