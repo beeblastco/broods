@@ -28,13 +28,15 @@ def platformOptionKeys : List String := ["reservationKey", "workspaceRoot"]
 def bootHint : String := "set config.snapshot to pick what the sandbox boots from"
 
 /-- `MOUNT_HINT`. -/
-def mountHint : String := "workspaces mount through the deployment's file server"
+def mountHint : String :=
+  "leave it out, workspaces mount through the deployment's file server"
 
-/-- `RETIRED_MOUNT_OPTIONS` then `RETIRED_OPTIONS[provider]`, in `Object.entries` order. -/
+/-- `RETIRED_MOUNT_OPTIONS`, in `Object.entries` order. A read ignores these. -/
+def retiredMountOptions : List (String × String) :=
+  [("mountAwsS3Buckets", mountHint), ("s3Endpoint", mountHint)]
+
+/-- `RETIRED_OPTIONS[provider]`, in `Object.entries` order. -/
 def retiredOptions (provider : String) : List (String × String) :=
-  [("mountAwsS3Buckets", mountHint), ("s3Endpoint", mountHint)] ++ providerRetiredOptions provider
-
-where providerRetiredOptions (provider : String) : List (String × String) :=
   match provider with
   | "daytona" =>
     [("snapshot", bootHint),
@@ -312,10 +314,18 @@ def assertStorageEndpoint (value label : String) : R Unit := do
     if cluster then unsup "ALLOW_PRIVATE_STORAGE_ENDPOINTS decides a cluster endpoint"
     else fail s!"{label} {problem}"
 
-/-- `assertNoRetiredOptions`. -/
-def assertNoRetiredOptions (provider : String) (options : Json) : R Unit := do
-  for (key, hint) in retiredOptions provider do
+/-- `assertNoneOf`. -/
+def assertNoneOf (retired : List (String × String)) (options : Json) : R Unit := do
+  for (key, hint) in retired do
     if has options key then fail s!"config.options.{key} was removed; {hint}"
+
+/-- `assertNoRetiredMountOptions`. -/
+def assertNoRetiredMountOptions (options : Json) : R Unit :=
+  assertNoneOf retiredMountOptions options
+
+/-- `assertNoRetiredOptions`. -/
+def assertNoRetiredOptions (provider : String) (options : Json) : R Unit :=
+  assertNoneOf (retiredOptions provider) options
 
 /-- `validateProviderOptions`. `Object.keys` order is lost in Lean's JSON, so two refused keys are not
 decided here. -/
@@ -335,6 +345,7 @@ def validateProviderOptions (provider : String) (options snapshot : Json) : R Un
     if provider != "vercel" then fail "config.options.networkId is only supported by the vercel provider"
   if provider == "machine" && has options "cwd" then
     let _ ← requireString (get options "cwd") "config.options.cwd"
+  assertNoRetiredMountOptions options
   assertNoRetiredOptions provider options
   if provider == "daytona" then
     let image ← optionalString (opt options "image") "config.options.image"
@@ -584,6 +595,15 @@ def normalizeCreateInput (normalize : Json → R Json) (value : Json) : R Json :
   pure (objOf [("name", some (.str name)), ("description", trimmedField (get value "description")),
     ("config", some config)])
 
+/-- `withoutRetiredMountOptions`: the saved config, less the options a read ignores. -/
+def withoutRetiredMountOptions (config : Json) : Json :=
+  match opt config "options" with
+  | none => config
+  | some options =>
+    let kept := (entries options).filter fun (key, _) => (retiredMountOptions.lookup key).isNone
+    Json.mkObj ((entries config).map fun (key, item) =>
+      (key, if key == "options" then Json.mkObj kept else item))
+
 /-- `normalizeUpdateSandboxConfigInput`, over the config normalizer named. -/
 def normalizeUpdateInput (normalize : Json → R Json) (existing value : Json) : R Json := do
   checkUpdateInput value
@@ -593,7 +613,7 @@ def normalizeUpdateInput (normalize : Json → R Json) (existing value : Json) :
     | some patch =>
       if !isObj patch then fail "config must be an object"
       refuseProtoKey patch
-      normalize (← mergeConfigObjects existing patch)
+      normalize (← mergeConfigObjects (withoutRetiredMountOptions existing) patch)
   let name := (strAt value "name").map fun text => Json.str (jsTrim text)
   let description := match opt value "description" with
     | some .null => some Json.null
@@ -656,6 +676,11 @@ def sandboxRulesTwins : List Spec.Twin :=
     twin (sandboxRules "assertStatelessProviderFields") fun args => do
       assertStatelessProviderFields (Spec.Twin.arg args 0) (← providerArg (Spec.Twin.arg args 1))
       pure .null,
+    twin (sandboxRules "assertNoRetiredMountOptions") fun args => do
+      assertNoRetiredMountOptions (Spec.Twin.arg args 0)
+      pure .null,
+    twin (sandboxRules "withoutRetiredMountOptions") fun args =>
+      pure (withoutRetiredMountOptions (Spec.Twin.arg args 0)),
     twin (sandboxRules "assertNoRetiredOptions") fun args => do
       assertNoRetiredOptions (← providerArg (Spec.Twin.arg args 0)) (Spec.Twin.arg args 1)
       pure .null,

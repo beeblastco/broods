@@ -404,7 +404,7 @@ describe("sandbox config defaults & validation", () => {
           options: { mountAwsS3Buckets: true },
         }),
       ).toThrow(
-        "config.options.mountAwsS3Buckets was removed; workspaces mount through the deployment's file server",
+        "config.options.mountAwsS3Buckets was removed; leave it out, workspaces mount through the deployment's file server",
       );
   });
 
@@ -680,6 +680,32 @@ describe("sandbox config update merge", () => {
       network: { mode: "deny-all" },
       envVars: { A: "1", B: "2" },
     });
+  });
+
+  it("edits a config saved with the retired mount options, and refuses them sent back", () => {
+    const saved: SandboxConfig = {
+      ...existing,
+      provider: "daytona",
+      options: {
+        mountAwsS3Buckets: true,
+        region: "eu",
+        s3Endpoint: "https://s3.example.com",
+      },
+    };
+
+    expect(
+      normalizeUpdateSandboxConfigInput(saved, { config: { timeout: 60 } })
+        .config.options,
+    ).toEqual({ region: "eu" });
+    for (const [key, value] of Object.entries({
+      mountAwsS3Buckets: true,
+      s3Endpoint: "https://s3.example.com",
+    }))
+      expect(() =>
+        normalizeUpdateSandboxConfigInput(saved, {
+          config: { options: { [key]: value } },
+        }),
+      ).toThrow(`config.options.${key} was removed; leave it out`);
   });
 
   it("keeps the existing config when no config patch is given and clears description with null", () => {

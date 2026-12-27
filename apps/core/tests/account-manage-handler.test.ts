@@ -628,6 +628,43 @@ describe("account management HTTP handler", () => {
     expect(dev.status).toBe(400);
   });
 
+  it("lets a lifecycle verb through on a config saved with the removed mount options", async () => {
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    setStorageForTests(
+      createFakeStorage({
+        sandboxConfigs: {
+          getById: async function () {
+            return {
+              accountId: "acct_test",
+              sandboxId: "sbx_1",
+              config: {
+                provider: "daytona",
+                options: {
+                  mountAwsS3Buckets: true,
+                  s3Endpoint: "https://s3.example.com",
+                },
+              },
+            };
+          },
+        },
+      }),
+    );
+
+    const response = await handler(
+      createEvent(
+        "POST",
+        "/v1/sandboxes/sbx_1/suspend",
+        { authorization: "Bearer service-secret", "x-account-id": "acct_test" },
+        {},
+      ),
+    );
+
+    // The next check: the saved options did not stop it.
+    expect(await responseJson(response)).toMatchObject({
+      error: { message: "reservationKey is required" },
+    });
+  });
+
   it("refuses a lifecycle verb on a stored config with a removed image option", async () => {
     process.env.SERVICE_AUTH_SECRET = "service-secret";
     setStorageForTests(

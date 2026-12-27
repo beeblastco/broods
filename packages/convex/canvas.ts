@@ -40,6 +40,7 @@ import { applyChangedSaves, trashWorkspace } from "./workspace/configs";
 import { assertSnapshotInScope } from "./sandbox/snapshots";
 import { assertComputerNameFree } from "./model/registeredComputers";
 import { sandboxDisplayConfig } from "./model/sandboxDisplayConfig";
+import { assertNoRetiredMountOptions } from "./model/sandboxRules";
 import { getOwnedStage, getProjectStage } from "./model/ownership/stage";
 import {
   getProjectForRole,
@@ -735,6 +736,7 @@ async function materializeSandboxNode(
   const { resourceId, changed, now, previousData } = options;
   const sandboxConfig = parseOr(configObject, data.config, {});
   const hasConfig = Object.keys(sandboxConfig).length > 0;
+  const providerOptions = parseOr(configObject, sandboxConfig.options, {});
   const encrypted =
     changed && hasConfig
       ? await encryptSandboxConfigFields(ctx, account._id, sandboxConfig)
@@ -769,6 +771,7 @@ async function materializeSandboxNode(
     const codeManaged =
       existing.managedBy === "cli" || existing.managedBy === "api";
     if (!codeManaged && changed) {
+      assertNoRetiredMountOptions(providerOptions);
       // Even an unchanged snapshot: the canvas copy can be older than the row.
       await assertSnapshotInScope(
         ctx,
@@ -809,6 +812,7 @@ async function materializeSandboxNode(
     { projectId: projectId, stageId: stageId },
     sandboxConfig.snapshot,
   );
+  assertNoRetiredMountOptions(providerOptions);
   const createdId = await ctx.db.insert("sandboxConfigs", {
     accountId: account._id,
     projectId: projectId,

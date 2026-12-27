@@ -85,7 +85,9 @@ const RETIRED_OPTIONS: Partial<
   e2b: { template: BOOT_HINT, templateId: BOOT_HINT },
   vercel: { image: BOOT_HINT, runtime: BOOT_HINT },
 };
-const MOUNT_HINT = "workspaces mount through the deployment's file server";
+const MOUNT_HINT =
+  "leave it out, workspaces mount through the deployment's file server";
+// A saved config may still hold these: a read ignores them, and only a write is refused.
 const RETIRED_MOUNT_OPTIONS: Readonly<Record<string, string>> = {
   mountAwsS3Buckets: MOUNT_HINT,
   s3Endpoint: MOUNT_HINT,
@@ -296,18 +298,19 @@ export function normalizeCreateSandboxConfigInput(value: unknown): {
   };
 }
 
+/** For a write: a deploy, a canvas save or the config API. */
+export function assertNoRetiredMountOptions(
+  options: Record<string, unknown>,
+): void {
+  assertNoneOf(RETIRED_MOUNT_OPTIONS, options);
+}
+
+/** For a read and a write: ignoring one of these would start another machine than asked for. */
 export function assertNoRetiredOptions(
   provider: SandboxProvider,
   options: Record<string, unknown>,
 ): void {
-  for (const [key, hint] of Object.entries({
-    ...RETIRED_MOUNT_OPTIONS,
-    ...RETIRED_OPTIONS[provider],
-  })) {
-    if (key in options) {
-      throw new ClientError(`config.options.${key} was removed; ${hint}`);
-    }
-  }
+  assertNoneOf(RETIRED_OPTIONS[provider] ?? {}, options);
 }
 
 // Mirrors sandboxSnapshotScopeValidator.
@@ -369,7 +372,7 @@ export function normalizeUpdateSandboxConfigInput(
     "config" in input
       ? normalizeSandboxConfig(
           mergeConfigObjects(
-            existingConfig,
+            withoutRetiredMountOptions(existingConfig),
             parseInput(configObject, input.config, "config"),
           ),
           existingConfig,
@@ -475,6 +478,17 @@ function assertNetworkEnforceable(
     throw new ClientError(
       "lambda (MicroVM) cannot enforce per-sandbox allowlists: its egress connector is fixed at deploy time; use config.network.mode deny-all or allow-all",
     );
+  }
+}
+
+function assertNoneOf(
+  retired: Readonly<Record<string, string>>,
+  options: Record<string, unknown>,
+): void {
+  for (const [key, hint] of Object.entries(retired)) {
+    if (key in options) {
+      throw new ClientError(`config.options.${key} was removed; ${hint}`);
+    }
   }
 }
 
@@ -695,6 +709,7 @@ function validateProviderOptions(
   if (provider === "machine" && "cwd" in options) {
     requireString(options.cwd, "config.options.cwd");
   }
+  assertNoRetiredMountOptions(options);
   assertNoRetiredOptions(provider, options);
   if (
     provider === "daytona" &&
@@ -713,4 +728,18 @@ function boundedPositiveInteger(max: number): z.ZodMiniNumber {
       error: `must be an integer from 1 to ${max}`,
     }),
   );
+}
+
+// So an edit of another field saves instead of being refused for what the row already held.
+function withoutRetiredMountOptions(config: SandboxConfig): SandboxConfig {
+  if (!config.options) return config;
+
+  return {
+    ...config,
+    options: Object.fromEntries(
+      Object.entries(config.options).filter(
+        ([key]) => !Object.hasOwn(RETIRED_MOUNT_OPTIONS, key),
+      ),
+    ),
+  };
 }

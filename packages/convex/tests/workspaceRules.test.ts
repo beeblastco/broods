@@ -653,7 +653,7 @@ describe("workspace storage access", () => {
         options: { s3Endpoint: "https://s3.example.com" },
       }),
     ).toThrow(
-      "config.options.s3Endpoint was removed; workspaces mount through the deployment's file server",
+      "config.options.s3Endpoint was removed; leave it out, workspaces mount through the deployment's file server",
     );
   });
 });

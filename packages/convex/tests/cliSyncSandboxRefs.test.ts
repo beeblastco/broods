@@ -117,6 +117,31 @@ describe("cli sync sandbox refs", () => {
     expect(edges.filter((edge) => "animated" in edge)).toEqual([]);
   });
 
+  test("refuses a deploy that still sets a retired mount option, by name", async () => {
+    const tt = t();
+    await seedAccount(tt);
+
+    for (const key of ["mountAwsS3Buckets", "s3Endpoint"]) {
+      await expect(
+        tt.mutation(internal.cli.sync.syncManifestBySecretHash, {
+          secretHash: SECRET_HASH,
+          manifest: {
+            version: 1 as const,
+            project: "sandbox-refs",
+            stage: "development",
+            resources: [
+              {
+                kind: "sandbox",
+                name: "old-sandbox",
+                config: { provider: "daytona", options: { [key]: "x" } },
+              },
+            ],
+          },
+        }),
+      ).rejects.toThrow(`config.options.${key} was removed; leave it out`);
+    }
+  });
+
   // Core reads the stored blob verbatim and refuses a config with no provider.
   test("stores a sandbox declared without a provider on the default one", async () => {
     const tt = t();

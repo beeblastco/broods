@@ -4045,6 +4045,26 @@ describe("createSandboxExecutor", () => {
     expect(daytonaCreateMock).not.toHaveBeenCalled();
   });
 
+  it("sends none of a saved config's removed mount options to Daytona", async () => {
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+    const s3Endpoint = "https://s3-retired.example.com";
+    await createSandboxExecutor({
+      provider: "daytona",
+      options: { mountAwsS3Buckets: true, s3Endpoint: s3Endpoint },
+    }).run({ code: "echo ok", timeoutSeconds: 30, outputLimitBytes: 4096 });
+
+    const sent = JSON.stringify([
+      daytonaClientOptionsSeen,
+      daytonaCreateMock.mock.calls,
+      daytonaRunMock.mock.calls,
+    ]);
+    expect(daytonaCreateMock).toHaveBeenCalledTimes(1);
+    expect(sent).not.toContain(s3Endpoint);
+    expect(sent).not.toContain("mountAwsS3Buckets");
+  });
+
   it("restores Daytona's idle stop when a job's callback reports it finished", async () => {
     const {
       createSandboxExecutor,

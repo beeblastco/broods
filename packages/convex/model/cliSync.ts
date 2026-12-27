@@ -23,6 +23,7 @@ import {
   WORKSPACE_SANDBOX_HINT,
 } from "./sandboxProviders";
 import {
+  assertNoRetiredMountOptions,
   browserSandboxRefusal,
   DEFAULT_SANDBOX_PROVIDER,
 } from "./sandboxRules";
@@ -149,6 +150,10 @@ export function assertSupportedWorkspaceSandboxMounts(
       .filter((entry) => entry.kind === "sandbox")
       .map((entry) => [entry.name, entry]),
   );
+  for (const sandbox of sandboxes.values()) {
+    const config = parseOr(configObject, sandbox.config, {});
+    assertNoRetiredMountOptions(parseOr(configObject, config.options, {}));
+  }
   for (const agent of resources.filter((entry) => entry.kind === "agent")) {
     const config = parseOr(configObject, agent.config, {});
     const workspaces = config.workspaces;

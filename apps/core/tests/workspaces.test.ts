@@ -256,6 +256,36 @@ describe("resolveAgentRuntime", () => {
     );
   });
 
+  it("loads a config saved with the removed mount options, on any provider", async () => {
+    setStorageForTests({
+      sandboxConfigs: {
+        getById: async (_accountId: string, id: string) => ({
+          sandboxId: id,
+          name: id,
+          config: {
+            provider: id,
+            options: {
+              mountAwsS3Buckets: true,
+              s3Endpoint: "https://s3.example.com",
+            },
+          },
+        }),
+      },
+    } as never);
+
+    const { sandboxes } = await resolveAgentRuntime(
+      { sandboxes: ["daytona", "e2b", "sandbox", "vercel"] },
+      { accountId: "acct_1" },
+    );
+
+    expect(sandboxes.map(({ sandbox }) => sandbox.provider)).toEqual([
+      "daytona",
+      "e2b",
+      "sandbox",
+      "vercel",
+    ]);
+  });
+
   it("marks only sandboxes on the account's own credentials as unmetered", async () => {
     const configs: Record<string, Record<string, unknown>> = {
       own_daytona: { provider: "daytona", options: { apiKey: "dtn_own" } },
