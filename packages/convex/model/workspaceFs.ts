@@ -263,15 +263,20 @@ export async function renameWorkspacePath(
       );
       marked.add(to);
     } else {
-      const [source, there] = await Promise.all(
+      const now = await Promise.all(
         [from, copy].map((file) =>
           findS3Object(target.bucket, file.key, target.access),
         ),
       );
       if (
-        !source ||
-        !there ||
-        !(isFolderMarker(source) || (await isSameFile(target, source, there)))
+        [from, copy].some(
+          (file, at) =>
+            now[at]?.size !== file.size ||
+            // An upload rewrites the empty markers above it, which changes nothing in them.
+            (!isFolderMarker(file) && now[at]?.etag !== file.etag),
+        ) ||
+        // The ETag says nothing about these.
+        (!isFolderMarker(from) && !(await hasSameHeaders(target, from.key, to)))
       )
         throw new ClientError(
           `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
@@ -444,8 +449,17 @@ async function isSameFile(
     );
     if (Buffer.compare(left!, right!) !== 0) return false;
   }
+
+  return hasSameHeaders(target, a.key, b.key);
+}
+
+async function hasSameHeaders(
+  target: WorkspaceFsTarget,
+  a: string,
+  b: string,
+): Promise<boolean> {
   const [left, right] = await Promise.all(
-    [a, b].map(({ key }) => headS3Object(target.bucket, key, target.access)),
+    [a, b].map((key) => headS3Object(target.bucket, key, target.access)),
   );
 
   return (

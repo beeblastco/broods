@@ -329,6 +329,15 @@ test.each([
   },
 );
 
+test("an equal copy with another ETag is read once, before the move", async () => {
+  fill({ "a/x.txt": `same${MULTIPART}`, "b/x.txt": "same" });
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(files()).toEqual({ "b/x.txt": "same" });
+  expect(readS3Bytes).toHaveBeenCalledTimes(2);
+});
+
 test("a folder can move up onto a name that a file beside it also has", async () => {
   fill({ a: "file", "a/": "", "a/b/": "", "a/b/x.txt": "x" });
 
