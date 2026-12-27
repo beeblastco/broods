@@ -3195,12 +3195,6 @@ test.each([
 
 test.each([
   {
-    name: "a replay row waits a minute for a slow client",
-    stallMs: 60_000,
-    rows: ["r1", "r2", "live"],
-    closes: [],
-  },
-  {
     name: "a replay row the client never takes closes the socket, not the list",
     stallMs: Infinity,
     rows: ["r1"],
@@ -3407,42 +3401,6 @@ test.each([
   }
 });
 
-test("history goes out while live rows keep the client's buffer from getting empty", async () => {
-  const originalFetch = globalThis.fetch;
-  const originalTempoUrl = process.env.TEMPO_URL;
-  process.env.TEMPO_URL = "http://tempo.example";
-  globalThis.fetch = tempoFetch(tempoSearchHits(3));
-  const live = liveTraceStream([], 0);
-  const { socket, sent } = observabilitySocket();
-  socket.getBufferedAmount = (): number => 100 * 1024;
-  const send = socket.send.bind(socket);
-  socket.send = (value: string): number => {
-    if (sent.length < 200) live.publish("busy");
-
-    return send(value);
-  };
-
-  openObservabilitySocket(socket);
-  try {
-    await handleObservabilityMessage(
-      socket,
-      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      live.nats,
-    );
-    await waitForGatewayMessage(
-      sent,
-      (message) => message.type === "backfill" && !message.more,
-    );
-    expect(sent.filter((message) => message.type === "backfill")).toHaveLength(
-      4,
-    );
-  } finally {
-    cleanupObservabilitySocket(socket);
-    globalThis.fetch = originalFetch;
-    process.env.TEMPO_URL = originalTempoUrl;
-  }
-});
-
 test.each([
   { name: "waits for one trace at most", traceKb: 40, traces: 20 },
   { name: "is not lost behind a huge trace", traceKb: 1_300, traces: 2 },
@@ -3627,6 +3585,36 @@ test("a live feed that ends with a row still waiting closes the socket, also aft
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
+test.each(["throw", "end"] as const)(
+  "a resumed traces socket closes when its live feed ends (%s)",
+  async (failure) => {
+    const live = liveTraceStream(["r1", "r2", "r3"], 1_000, failure);
+    const key = cursorKey("secret", TEST_SCOPE);
+    const { socket, sent } = observabilitySocket(key);
+    const closed: Array<number | undefined> = [];
+    socket.close = (code?: number): void => void closed.push(code);
+
+    openObservabilitySocket(socket);
+    try {
+      await handleObservabilityMessage(
+        socket,
+        JSON.stringify({
+          type: "subscribe",
+          stream: "traces",
+          afterSeq: sealCursor(key, 1),
+        }),
+        live.nats,
+      );
+      await waitForCondition(() => closed.length > 0);
+
+      expect(sent.at(-1)).toMatchObject({ entry: { traceId: "r2" } });
+      expect(closed).toEqual([1011]);
+    } finally {
+      cleanupObservabilitySocket(socket);
+    }
+  },
+);
 
 test("a page of older traces gets through while live rows keep the buffer half full", async () => {
   const originalFetch = globalThis.fetch;

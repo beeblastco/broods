@@ -1188,7 +1188,9 @@ async function startLiveSubscription(
       stream,
       state,
       turns,
-    );
+    ).then((): void => {
+      if (stream === "traces" && isCurrent()) closeIncompleteTraces(socket);
+    });
 
     return {
       unsubscribe: (): void => {
@@ -1270,17 +1272,13 @@ async function* inTurn(
   }
   // Counted, because on a busy stage new rows keep the stream's own `pending` above zero.
   let left = pending;
-  try {
-    for await (const message of replay) {
-      if (!isCurrent()) return;
-      yield message;
-      turns.rowMoved(message.data.length);
-      left -= 1;
-      if (left > 0 && message.info.pending > 0) continue;
-      turns.replayed();
-    }
-  } finally {
-    if (isCurrent()) closeIncompleteTraces(socket);
+  for await (const message of replay) {
+    if (!isCurrent()) return;
+    yield message;
+    turns.rowMoved(message.data.length);
+    left -= 1;
+    if (left > 0 && message.info.pending > 0) continue;
+    turns.replayed();
   }
 }
 
