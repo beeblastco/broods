@@ -491,8 +491,8 @@ export interface ResourceUsageOptions {
 /**
  * What this month costs so far and at its daily pace to the month's end. Broods charges a
  * flat plan. Past a cap, Hobby stops runs and is never billed; Pro keeps running and pays for
- * the extra. Model tokens are billed by the provider and estimated here at public rates;
- * models with no public rate are left out.
+ * the extra while `extraUsage.state` is `on`. Model tokens are billed by the provider and
+ * estimated here at public rates; models with no public rate are left out.
  */
 export interface StageBill {
   /** The current UTC month, like 2026-12. */

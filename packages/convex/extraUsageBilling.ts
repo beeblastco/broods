@@ -195,7 +195,7 @@ export const open = internalMutation({
     ),
 });
 
-// Fixes the Stripe customer on the row before Stripe is first called.
+// Starts a try: fixes the Stripe customer on the row before Stripe is first called.
 export const claimCharge = internalMutation({
   args: { chargeId: v.id("extraUsageCharges") },
   returns: v.union(v.null(), pendingChargeValidator),
@@ -215,9 +215,11 @@ export const claimCharge = internalMutation({
       (currentOf(subs) ?? subs.at(0))?.stripeCustomerId ??
       filed?.stripeCustomerId ??
       null;
-    if (customer && !charge.stripeCustomerId) {
-      await ctx.db.patch(charge._id, { stripeCustomerId: customer });
-    }
+    // Each try moves the row back in the retry queue, so one that keeps failing starves none.
+    await ctx.db.patch(charge._id, {
+      updatedAt: Date.now(),
+      ...(customer ? { stripeCustomerId: customer } : {}),
+    });
     const plans = subs.filter((sub) => sub.stripeCustomerId === customer);
 
     return {

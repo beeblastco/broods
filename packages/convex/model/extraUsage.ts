@@ -98,17 +98,17 @@ export async function extraUsagePaused(
   return declined !== null;
 }
 
-/** What core and the bill are told about the owner of `org`. */
+/** What core and the bill are told about the owner of `org`. Off until a first month is set. */
 export async function extraUsageState(
   ctx: QueryCtx,
   org: Doc<"orgs"> | null,
 ): Promise<ExtraUsageState> {
-  if (org?.plan !== "pro") return "off";
+  if (org?.plan !== "pro" || firstChargedMonth() === null) return "off";
 
   return (await extraUsagePaused(ctx, org.ownerAuthId)) ? "paused" : "on";
 }
 
-// Unset until the owner names the first charged month, so a deploy alone charges nobody.
+// Unset until the owner names the first charged month, so a deploy alone changes nothing.
 export function firstChargedMonth(): string | null {
   const first = process.env.BROODS_EXTRA_USAGE_FIRST_MONTH ?? "";
 

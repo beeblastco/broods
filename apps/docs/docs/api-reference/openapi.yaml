@@ -288,7 +288,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "402":
-          description: The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`). Refused before any model call or sandbox start, as a JSON envelope. Retrying does not help. A monthly cap clears with an upgrade or at the next UTC month. Storage is a size measured once a day that a new month does not free, so the message names a full storage limit, and it clears once files are deleted (seen at the next daily measurement) or the plan is upgraded. A Pro account is not refused at its included amounts. It keeps running and the extra usage is billed afterwards. It gets this answer only while a payment for extra usage is unpaid, and that clears once the invoice is paid. Only the managed BeeBlast service enforces caps.
+          description: The account has reached one of its monthly resource caps or its storage limit (`budget_exhausted`). Refused before any model call or sandbox start, as a JSON envelope. Retrying does not help. A monthly cap clears with an upgrade or at the next UTC month. Storage is a size measured once a day that a new month does not free, so the message names a full storage limit, and it clears once files are deleted (seen at the next daily measurement) or the plan is upgraded. Where extra usage is switched on, a Pro account is not refused at its included amounts. It keeps running and the extra usage is billed afterwards. It then gets this answer only while a payment for extra usage is unpaid, and that clears once the invoice is paid. Only the managed BeeBlast service enforces caps.
           content:
             application/json:
               schema:
@@ -6304,8 +6304,9 @@ paths:
         included), the stage's model tokens so far and forecast to the month's
         end at public per-million USD rates, and each plan limit's use,
         forecast and the UTC day it runs out at this pace. Past a limit, Hobby
-        stops runs and is never billed. Pro keeps running, and `extraUsage`
-        holds what the extra costs so far. `range` is ignored.
+        stops runs and is never billed. Pro keeps running while
+        `extraUsage.state` is `on`, and `extraUsage` holds what the extra
+        costs so far. `range` is ignored.
       security: [{ BearerAuth: [] }]
       parameters:
         - name: project
@@ -8337,7 +8338,7 @@ components:
                 | `account_not_found` | 404 | The account being deleted no longer exists. |
                 | `agent_name_exists` | 409 | An agent with this name already exists in the account. |
                 | `bad_gateway` | 502 | Default for a 502: an upstream answered with an error. |
-                | `budget_exhausted` | 402 | A monthly plan cap or the storage limit is used up on Hobby: upgrade or wait for next month; for storage, delete files or upgrade. On Pro, a payment for extra usage is unpaid: update the card in Billing. |
+                | `budget_exhausted` | 402 | A monthly plan cap or the storage limit is used up. Upgrade or wait for next month; for storage, delete files or upgrade. On Pro with extra usage on, a payment for extra usage is unpaid: pay the open invoice in Billing. |
                 | `conflict` | 409 | Default for a 409: the request conflicts with current state. |
                 | `conversation_busy` | 409 | Another run holds this conversation. Retry when it finishes. |
                 | `conversation_not_found` | 404 | A `continue` request named a conversation key with no session behind it. |

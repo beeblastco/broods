@@ -441,6 +441,22 @@ test("a self-hosted install charges nobody who leaves Pro, even with a first mon
   expect(await charges(t)).toEqual([]);
 });
 
+test("a try that fails goes to the back of the retry queue, so it cannot starve later charges", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+  stripe.failNext = "finalize";
+  await sweepAt(t, MAR_2);
+  const later = MAR_2 + 60 * 60 * 1000;
+  stripe.failNext = "finalize";
+
+  await sweepAt(t, later);
+
+  expect(await charges(t)).toMatchObject([
+    { status: "pending", updatedAt: later },
+  ]);
+});
+
 test("a crash between two lines adds only the missing line on the retry", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
@@ -560,6 +576,20 @@ test("core is told extra usage is on for Pro, paused after a declined charge and
   expect(await extraUsageOf(t, pro.accountId)).toBe("on");
 });
 
+test("core is told extra usage is off for Pro until a first charged month is set", async () => {
+  const t = await billingTest();
+  const pro = await seedOrg(t, PAYER, "pro", "A");
+
+  vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "");
+  const unset = await extraUsageOf(t, pro.accountId);
+  vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "next month");
+  const malformed = await extraUsageOf(t, pro.accountId);
+  vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "2031-01");
+  const farAhead = await extraUsageOf(t, pro.accountId);
+
+  expect([unset, malformed, farAhead]).toEqual(["off", "off", "on"]);
+});
+
 test("the bill shows what this month's extra usage costs so far and what is already invoiced", async () => {
   const t = await billingTest();
   const org = await seedOrg(t, PAYER, "pro", "A");
@@ -664,7 +694,7 @@ test("before the first charged month the Billing page is told the start, the ext
     closesOn: "2027-02-02",
   });
   expect(unset).toMatchObject({
-    state: "on",
+    state: "off",
     charged: false,
     firstMonth: null,
   });
