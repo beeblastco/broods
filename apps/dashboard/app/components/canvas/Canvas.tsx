@@ -1773,7 +1773,7 @@ function CanvasInner({
       if (litIds.has(n.id)) return n;
       let dimmed = dimmedNodeCache.get(n);
       if (!dimmed) {
-        dimmed = { ...n, style: { ...n.style, opacity: 0.25 } };
+        dimmed = { ...n, style: { ...n.style, opacity: 0.5 } };
         dimmedNodeCache.set(n, dimmed);
       }
 

@@ -165,6 +165,7 @@ import {
   routesToProtectedResource,
 } from "./mcp/authkit.ts";
 import { handleMcpRequest } from "./mcp-tasks.ts";
+import type { JobSettlement } from "./job-watch.ts";
 import { LiveNatsPublisher } from "./nats-publisher.ts";
 import { createSandboxExecutor } from "./sandbox/index.ts";
 import { sandboxJobRef } from "./tools/async-status.tool.ts";
@@ -623,7 +624,7 @@ async function handleSandboxJobCompletionRequest(
 }
 
 // A job callback arrives outside any run, so rebuild the redaction set and workspaces it used.
-async function asyncToolRowRuntime(
+export async function asyncToolRowRuntime(
   row: AsyncToolResultRecord,
 ): Promise<{ secretValues: string[]; workspaces: ResolvedWorkspace[] }> {
   const scope = parseAccountAgentFromScopedKey(row.parentEventId);
@@ -633,7 +634,8 @@ async function asyncToolRowRuntime(
   if (!scope || !agent) {
     return { secretValues: [], workspaces: [] };
   }
-  const agentConfig = toRuntimeAgentConfig(agent.config);
+  const agentConfig =
+    (await channelRunConfig(row, scope)) ?? toRuntimeAgentConfig(agent.config);
   try {
     const { sandboxes, workspaces } = await resolveAgentRuntime(agentConfig, {
       accountId: scope.accountId,
@@ -652,6 +654,44 @@ async function asyncToolRowRuntime(
 
     return { secretValues: collectSecretValues(agentConfig), workspaces: [] };
   }
+}
+
+// A channel adds its credentials and its own workspaces to the config a run gets.
+async function channelRunConfig(
+  row: AsyncToolResultRecord,
+  scope: { accountId: string; agentId: string },
+): Promise<AgentConfig | null> {
+  if (row.delivery?.kind !== "channel") return null;
+  try {
+    const target = await getConversationDispatchTarget({
+      accountId: scope.accountId,
+      agentId: scope.agentId,
+      conversationKey: row.conversationKey,
+    });
+    if (!target) return null;
+    const { agentConfig } = await loadChannelSessionConfig({
+      accountId: scope.accountId,
+      agentId: scope.agentId,
+      target: target,
+    });
+
+    return agentConfig;
+  } catch (err) {
+    logWarn("Background job channel no longer resolves", {
+      resultId: row.resultId,
+      error: toErrorMessage(err),
+    });
+
+    return null;
+  }
+}
+
+/** Settles a job the watcher saw end; a job already reported by its callback is left alone. */
+export async function settleWatchedJob(
+  settlement: JobSettlement,
+): Promise<void> {
+  const settled = await settleAsyncToolResultFromCallback(settlement);
+  if (settled) await continueAfterAsyncToolSettlement(settled);
 }
 
 // The job's namespace is its workspace's, or a conversation folder under it.

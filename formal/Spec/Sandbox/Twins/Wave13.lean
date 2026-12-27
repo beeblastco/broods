@@ -1173,6 +1173,8 @@ private def jobContext (cfg request : Json) : M (Json × Json × String) := do
   let row ← effect "getSandboxReservationRecord" [provider, key]
   if !truthy row then return ← fail "no reserved MicroVM for this workspace"
   let (id, endpoint, mountRoot) ← reconnect cfg row key
+  rawSpawn "saveSandboxInstance"
+    [provider, key, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
   let root ← if nullish mountRoot then workspaceRoot cfg else pure (str mountRoot)
   return (id, endpoint, s!"{root}/.fp-jobs/{str (← effect "keyNamespace" [key])}")
 

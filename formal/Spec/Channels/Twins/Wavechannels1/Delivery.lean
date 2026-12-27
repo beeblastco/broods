@@ -185,11 +185,6 @@ private def pancakeChannel : Json :=
   Json.mkObj ([("name", .str "pancake")] ++ namedFns [("canHandle", "canHandle"),
     ("authenticate", "authenticate"), ("parse", "parse"), ("actions", "actions")])
 
-private def sendPancakeMessage (call : Json) : Prog Json := do
-  let sender := Twin.callArg call 3
-  let payload := Json.mkObj ([("message", Twin.callArg call 2)] ++ whenTruthy "sender_id" sender)
-  Prog.effect "postPancakeMessage" [Twin.callArg call 0, Twin.callArg call 1, payload]
-
 /-- `JSON.stringify` of the request body, in the order the object literals are written. -/
 private def pancakeBody (source payload : Json) : String :=
   let comment := get source "messageType" == .str "COMMENT"
@@ -218,7 +213,6 @@ private def postPancakeMessage (call : Json) : Prog Json := do
   let body ← Prog.effect "parseJsonBody" [bodyText]
   let status := (asNum (get (get response "$response") "status")).mantissa
   if status < 200 || status > 299 || get body "success" == .bool false then
-    let _ ← Prog.effect "formatPancakeError" [body, bodyText]
     let detail ← Prog.effect "formatPancakeError" [body, bodyText]
     return ← Prog.throwError "Error" s!"Pancake send message failed ({status}): {text detail}"
   return undef
@@ -293,7 +287,6 @@ def twins : List Twin :=
    Twin.traced (media "handleMediaRequest") handleMediaRequest,
    Twin.traced (pancake "createPancakeActions") (fun _ => pure pancakeActions),
    Twin.traced (pancake "createPancakeChannel") (fun _ => pure pancakeChannel),
-   Twin.traced (pancake "sendPancakeMessage") sendPancakeMessage,
    Twin.traced (pancake "postPancakeMessage") postPancakeMessage,
    Twin.traced (pancake "parsePancakeWebhook") parsePancakeWebhook]
 

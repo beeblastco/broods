@@ -329,7 +329,11 @@ if (import.meta.main) {
     await import("./workspace-files.ts");
   const { handleMountTokensRequest, routesToMountTokens } =
     await import("./workspace-mount-tokens.ts");
-  const { handler: harnessHandler } = await import("./harness/handler.ts");
+  const {
+    asyncToolRowRuntime,
+    handler: harnessHandler,
+    settleWatchedJob,
+  } = await import("./harness/handler.ts");
   const { mcpAuth } = await import("./harness/mcp-tasks.ts");
   const { MCP_PATH } = await import("./harness/mcp/authkit.ts");
   const { holdsCredential } = await import("./shared/auth.ts");
@@ -339,6 +343,8 @@ if (import.meta.main) {
   const { interruptLiveOwners } = await import("./harness/ingress.ts");
   const { shutdownIdleCompactions } =
     await import("./harness/idle-compaction.ts");
+  const { startJobWatcher, stopJobWatcher } =
+    await import("./harness/job-watch.ts");
   const { startIngressRecovery, stopIngressRecovery } =
     await import("./harness/ingress-recovery.ts");
   const { prewarmIsolatePool, shutdownIsolatePool } =
@@ -364,6 +370,10 @@ if (import.meta.main) {
   startSandboxSweeper();
   startSnapshotBuildWatcher();
   startIngressRecovery();
+  startJobWatcher({
+    loadRuntime: asyncToolRowRuntime,
+    settle: settleWatchedJob,
+  });
 
   const route = createRoute(
     {
@@ -415,12 +425,13 @@ if (import.meta.main) {
     });
     stopIngressRecovery();
     shutdownIdleCompactions();
+    const jobsHandedOver = stopJobWatcher();
     let drained = false;
     const deadline = new Promise<void>((resolve) =>
       setTimeout(resolve, SHUTDOWN_DEADLINE_MS),
     );
     const graceful = (async () => {
-      await server.stop();
+      await Promise.all([server.stop(), jobsHandedOver]);
       // An admission in flight can start a worker; a finished worker leaves a usage write.
       // Usage waiting for its 5 s timer is sent now, so a drain does not wait the timer out.
       await Promise.all([flushUsage(), flushTaskUsage()]);

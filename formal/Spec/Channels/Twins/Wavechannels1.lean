@@ -107,9 +107,7 @@ private def normalizePancakeTagIds (args : Json) : Json :=
 private def unwrapZaloUpdate (args : Json) : Json :=
   let raw := Twin.arg args 0
   let objectLike := fun (v : Json) => match v with | .obj _ | .arr _ => true | _ => false
-  if objectLike raw then
-    if get raw "ok" == .bool true && objectLike (get raw "result") then get raw "result" else raw
-  else Json.mkObj []
+  if get raw "ok" == .bool true && objectLike (get raw "result") then get raw "result" else raw
 
 private def channelReplySource (call : Json) : Prog Json := do
   let adapter := Twin.callArg call 0
@@ -229,15 +227,14 @@ private def buildStatusUrl (call : Json) : Prog Json := do
 
 private def withIngressClearLease (call : Json) : Prog Json := do
   let ctx := Twin.callArg call 0
-  let verb := text (Twin.callArg call 1)
   if ["accountId", "agentId", "eventId"].any (fun key => !jsTruthy (get ctx key)) then
-    return ← Prog.throwError "Error" (verb ++ " requires account, agent, and event scope")
+    return ← Prog.throwError "Error" "clear requires account, agent, and event scope"
   let generation ← Prog.effect "runtime.mutate" [.str "acquireIngressClear", Json.mkObj
     [("accountId", get ctx "accountId"), ("agentId", get ctx "agentId"),
       ("conversationKey", get ctx "conversationKey"), ("ownerEventId", get ctx "eventId"),
       ("leaseTtlMs", toJson (900000 : Nat))]]
   if generation == .null then
-    return .str ("Cannot " ++ verb ++ " while a turn or queued message is active. Try again after it finishes.")
+    return .str "Cannot clear while a turn or queued message is active. Try again after it finishes."
   let outcome ← Prog.attempt "run" [get ctx "eventId", generation]
   let _ ← Prog.effect "runtime.mutate" [.str "releaseIngressOwner", Json.mkObj
     [("conversationKey", get ctx "conversationKey"), ("ownerEventId", get ctx "eventId"),
@@ -247,57 +244,11 @@ private def withIngressClearLease (call : Json) : Prog Json := do
   | .threw error _ => .fail error
   | .pending => Prog.unsupported "unfinished run"
 
-private def jsType (value : Json) : String :=
-  if missing value then "undefined" else
-  match value with
-  | .null | .arr _ | .obj _ => "object"
-  | _ => zodType value
-
-private def objectKeys (value : Json) : List String :=
-  match value with
-  | .arr values => (List.range values.size).map toString
-  | .obj _ => if missing value then [] else keys value
-  | .str value => (List.range (utf16Size value)).map toString
-  | _ => []
-
-private def orderedJson (fields : List (String × Json)) : String :=
-  "{" ++ String.intercalate "," (fields.map fun (key, value) =>
-    (Json.str key).compress ++ ":" ++ value.compress) ++ "}"
-
 private def takeUtf16 (value : String) (count : Nat) : String :=
   String.ofList ((value.toList.foldl (fun (state : Nat × List Char) c =>
     let size := if c.toNat > 65535 then 2 else 1
     if state.1 + size ≤ count then (state.1 + size, state.2 ++ [c])
     else (count + 1, state.2)) (0, [])).2)
-
-private def describeZaloUpdate (args : Json) : Json :=
-  let update := Twin.arg args 0
-  let message := get update "message"
-  let fields := if jsType message == "object" && jsTruthy message then objectKeys message else []
-  let content := get message "text"
-  let event := get update "event_name"
-  let nullable := fun (value : Json) => if nullish value then Json.null else value
-  let fieldsJson := Json.mkObj (fields.map fun key =>
-    let value := get message key
-    (key, .str (match value with | .arr _ => "array" | .null => "null" | _ => jsType value)))
-  let nested := Json.mkObj (fields.filterMap fun key =>
-    let value := get message key
-    match value with
-    | .obj _ => if missing value then none else some (key, jstrs (objectKeys value))
-    | _ => none)
-  .str ("details=" ++ orderedJson
-    [("updateFields", jstrs (objectKeys update)),
-     ("eventName", if (str? event).isSome then .str (takeUtf16 (text event) 128) else .null),
-     ("eventNameType", .str (jsType event)), ("messageFields", jstrs fields),
-     ("messageFieldTypes", fieldsJson), ("nestedMessageFields", nested),
-     ("messageIdPresent", .bool (jsTruthy (get message "message_id"))),
-     ("chatIdPresent", .bool (jsTruthy (get (get message "chat") "id"))),
-     ("senderIdPresent", .bool (jsTruthy (get (get message "from") "id"))),
-     ("chatType", nullable (get (get message "chat") "chat_type")),
-     ("isBot", nullable (get (get message "from") "is_bot")),
-     ("textType", .str (match content with | .arr _ => "array" | _ => jsType content)),
-     ("textFields", jstrs (if jsType content == "object" && jsTruthy content then objectKeys content else [])),
-     ("textLength", if (str? content).isSome then toJson (utf16Size (text content)) else .null)])
 
 private def replaceInsensitive (needle replacement : String) (input : String) : String :=
   String.ofList (go (input.length + 1) input.toList)
@@ -400,10 +351,8 @@ private def pageId (_call : Json) : Prog Json := do
     [.str "me", .str "GET", Twin.undefinedJson, Json.mkObj [("fields", .str "id")]]
   return get page "id"
 
-private def ignoreZaloUpdate (call : Json) : Prog Json := do
-  let details ← Prog.effect "describeZaloUpdate" [Twin.callArg call 0]
-  return Json.mkObj [("kind", .str "ignore"), ("reason", .str
-    (text (Twin.callArg call 1) ++ " " ++ text details))]
+private def ignoreZaloUpdate (call : Json) : Prog Json :=
+  pure (Json.mkObj [("kind", .str "ignore"), ("reason", Twin.callArg call 0)])
 
 private def formatReviewCommentLabel (call : Json) : Prog Json := do
   let comment := Twin.callArg call 0
@@ -631,7 +580,6 @@ def twins : List Twin :=
      let code := get body "error_code"
      if !nullish description then description else if !nullish code then .str (stringValue code)
      else if jsTruthy (Twin.arg args 1) then Twin.arg args 1 else .str "unknown_error"),
-   pureTwin "shared/zalo-channel" "describeZaloUpdate" describeZaloUpdate,
    pureTwin "shared/zalo-channel" "zaloHttpUrl" zaloHttpUrl,
    pureTwin "shared/github-channel" "safeText" safeText,
    pureTwin "shared/github-channel" "truncateText" truncateText,

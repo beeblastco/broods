@@ -201,17 +201,6 @@ def mcpExecute (call : Json) : Prog Json := do
        ("toolDefinition", Twin.moduleValue call "remote"), ("onRetry", named "onRetry")] ++
        (if sandbox then [("onCpuUsec", named "onCpuUsec")] else []))]
 
-/-- `forwardAbortSignal`'s `onAbort`: signals the child, ignoring a failure. -/
-def forwardAbort (_call : Json) : Prog Json := do
-  let _ ← Prog.attempt "child.kill" [toJson "SIGUSR2"]
-  return Twin.undefinedJson
-
-/-- `forwardAbortSignal`'s returned detach: removes the abort listener. -/
-def detachAbort (call : Json) : Prog Json := do
-  let _ ← Prog.effect "abortSignal.removeEventListener"
-    [toJson "abort", Twin.moduleValue call "onAbort"]
-  return Twin.undefinedJson
-
 /-- `flushBatch`'s abort listener: aborts the batch once every live call has been aborted. -/
 def batchAbort (call : Json) : Prog Json := do
   let live := match Twin.moduleValue call "live" with | .arr items => items.size | _ => 0
@@ -304,8 +293,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#createTaskServer/arg2~3" tasksUpdate,
    Twin.traced "apps/core/src/harness/mcp-tasks.ts#createTaskServer/arg2~4" tasksCancel,
    Twin.traced "apps/core/src/harness/mcp/mcp.tool.ts#mcpTools/execute" mcpExecute,
-   Twin.traced "apps/core/src/harness/isolate/executor.ts#forwardAbortSignal/onAbort" forwardAbort,
-   Twin.traced "apps/core/src/harness/isolate/executor.ts#forwardAbortSignal/return" detachAbort,
    Twin.traced "apps/core/src/harness/mcp/hosted.ts#flushBatch/arg1" batchAbort,
    Twin.traced "apps/lambda/handler.mjs#spawnChild/arg1" childStderr,
    Twin.traced "apps/lambda/handler.mjs#spawnChild/arg1~2" childError,

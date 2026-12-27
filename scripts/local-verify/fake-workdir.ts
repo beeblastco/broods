@@ -7,6 +7,12 @@ import { join } from "node:path";
 
 import { sandboxFileSystemEnv, unmountWorkspace } from "./harness.ts";
 
+// What a job's callback goes through; a workspace's mount does not.
+const NO_WAY_OUT = {
+  http_proxy: "http://127.0.0.1:9",
+  https_proxy: "http://127.0.0.1:9",
+};
+
 export interface FakeWorkdir {
   /** Each sandbox by id. A deleted one stays. */
   sandboxes: Map<string, { dir: string; state: string }>;
@@ -16,6 +22,12 @@ export interface FakeWorkdir {
   root: string;
   /** Set while the image of every sandbox has no file-system. */
   withoutFileSystem: boolean;
+  /** Set while nothing in a sandbox reaches core, so a job cannot call back. */
+  offline: boolean;
+  /** Times core asked for the state of a paused sandbox. */
+  pausedChecks: number;
+  /** Times core resumed one. */
+  resumes: number;
   stop: () => void;
 }
 
@@ -30,6 +42,9 @@ export function startFakeWorkdir(
     ran: [],
     root: root,
     withoutFileSystem: false,
+    offline: false,
+    pausedChecks: 0,
+    resumes: 0,
     stop: (): void => {
       void server.stop(true);
       for (const mount of mounts().filter((path) => path.startsWith(root)))
@@ -52,9 +67,12 @@ export function startFakeWorkdir(
         const body = (await request.json()) as ExecBody;
         const result = await exec(
           sandbox.dir,
-          fake.withoutFileSystem
-            ? { PATH: "/usr/bin:/bin" }
-            : sandboxFileSystemEnv(fileSystemBin),
+          {
+            ...(fake.withoutFileSystem
+              ? { PATH: "/usr/bin:/bin" }
+              : sandboxFileSystemEnv(fileSystemBin)),
+            ...(fake.offline ? NO_WAY_OUT : {}),
+          },
           body,
         );
         fake.ran.push({ cmd: body.cmd, ...result });
@@ -62,7 +80,12 @@ export function startFakeWorkdir(
         return Response.json(result);
       }
       if (verb === "pause") sandbox.state = "stopped";
-      if (verb === "resume") sandbox.state = "running";
+      if (verb === "resume") {
+        fake.resumes += 1;
+        sandbox.state = "running";
+      }
+      if (request.method === "GET" && sandbox.state === "stopped")
+        fake.pausedChecks += 1;
       if (request.method === "DELETE") sandbox.state = "deleted";
 
       return Response.json({ id: id, state: sandbox.state });
