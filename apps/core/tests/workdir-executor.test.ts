@@ -1573,10 +1573,56 @@ describe("WorkdirSandboxExecutor.run", () => {
         outputLimitBytes: 4096,
       });
 
-      if (kept) await expect(run).rejects.toThrow("no such file");
+      if (kept) await expect(run).rejects.toThrow("so it is kept");
       else await run;
       expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
       expect(storedSandboxExternalId).toBe(kept ? "sbx_stored" : "sbx_new");
+    },
+  );
+
+  it.each([
+    { name: "the host says it runs", looks: [500], kept: true },
+    { name: "the host answers 404", looks: [404, 404], kept: false },
+  ])(
+    "tells a harness its machine is gone only on the host's word: $name",
+    async ({ looks, kept }): Promise<void> => {
+      const { isSandboxGoneError } =
+        await import("../src/harness/sandbox/utils.ts");
+      storedSandboxExternalId = "sbx_stored";
+      failedLooks = [...looks];
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      const failure = await executor
+        .resumeHarnessReservation({ reservationKey: "harness:session-1" })
+        .catch((error: unknown): unknown => error);
+
+      expect(failure).toBeInstanceOf(Error);
+      expect(isSandboxGoneError(failure)).toBe(!kept);
+      expect(storedSandboxExternalId === "sbx_stored").toBe(kept);
+    },
+  );
+
+  it.each([
+    { status: 500, kept: true },
+    { status: 404, kept: false },
+  ])(
+    "releases a sandbox whose host answers $status only if that means gone",
+    async ({ status, kept }): Promise<void> => {
+      storedSandboxExternalId = "sbx_stored";
+      failedLooks = [status];
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+      const release = executor.release({ namespace: NS });
+
+      if (kept) await expect(release).rejects.toThrow("no such file");
+      else await release;
+      expect(storedSandboxExternalId === "sbx_stored").toBe(kept);
     },
   );
 

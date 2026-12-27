@@ -247,22 +247,26 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
   return (← reconnect call winner, false)
 
 /-- `#retireGone`: only the host's own answer drops the record, a dead state or a 404 or 410. -/
-private def retireGone (call key externalId cause : Json) : Prog Unit := do
+def retireGone (call key externalId cause : Json) : Prog Unit := do
   if !truthy (← Prog.effect "isSandboxGoneError" [cause]) then Prog.fail cause
+  let unconfirmed := Json.mkObj [("$error", Json.mkObj
+    [("name", toJson "Error"),
+     ("message", toJson (s!"workdir did not confirm that sandbox {str externalId} is gone, " ++
+       "so it is kept; try again")),
+     ("fields", Json.mkObj []), ("$class", toJson "Error")])]
   let look ← tryCatch
     (some <$> withinReconnectBudget externalId
       (awaitEffect "this.#client.sandboxes.get" [externalId]))
     fun error => do
       if isUnsupported error then Prog.fail error
-      let status := asInt (field (field (errorInfo error) "fields") "status")
-      if same (field (errorInfo error) "$class") (toJson "SandboxError") &&
-          (status == some 404 || status == some 410) then return none
-      Prog.fail cause
+      if truthy (← Prog.effect "hostAnswersGone" [error]) then return none
+      Prog.fail unconfirmed
   if let some sandbox := look then
     let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
-    if !same state (toJson "error") && !same state (toJson "terminating") then Prog.fail cause
+    if !same state (toJson "error") && !same state (toJson "terminating") then
+      Prog.fail unconfirmed
     if same state (toJson "error") then
-      let _ ← Prog.effect "sandbox.delete"
+      let _ ← withinReconnectBudget externalId (awaitEffect "failed.delete" [])
   let _ ← Prog.attempt "deleteSandboxInstance"
     [toJson "sandbox", key, controlPlaneField call "accountId", externalId]
 

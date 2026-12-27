@@ -187,6 +187,12 @@ private def mapWorkdirState (args : Json) : Json :=
     | "failed" => "error"
     | _ => "unknown")
 
+private def hostAnswersGone (args : Json) : Json :=
+  let error := get (Twin.arg args 0) "$error"
+  let status := get (get error "fields") "status"
+  toJson (get error "$class" == toJson "SandboxError" &&
+    (status == toJson (404 : Nat) || status == toJson (410 : Nat)))
+
 private def assertDistinctSandboxNames (args : Json) : Json := Id.run do
   let mut seen : List Json := []
   for entry in items (Twin.arg args 0) do
@@ -1833,6 +1839,7 @@ Twin.traced "apps/cloudflare-sandbox/src/terminal-token.ts#mac" terminalMac,
    plain "apps/core/src/harness/tools/grep.tool.ts#grepGlobFlag" grepGlobFlag,
    plain "apps/core/src/harness/tools/ask-questions.tool.ts#validateQuestions" validateQuestions,
    plain (sandbox "microvm-executor" "microvmImageScope") microvmImageScope,
+   plain (sandbox "workdir-executor" "hostAnswersGone") hostAnswersGone,
    plain (sandbox "workdir-executor" "mapWorkdirState") mapWorkdirState,
    plain "apps/core/src/shared/workspaces.ts#assertDistinctSandboxNames" assertDistinctSandboxNames,
    plain "apps/core/src/harness/tools/run-subagent.tool.ts#normalizeOptionalString" normalizeOptionalString,

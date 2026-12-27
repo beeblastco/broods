@@ -175,7 +175,14 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         "no reserved workdir sandbox for this Harness session",
       );
     }
-    const sandbox = await this.#reconnect(externalId);
+    let sandbox: Sandbox;
+    try {
+      sandbox = await this.#reconnect(externalId);
+    } catch (error) {
+      // The caller starts a new conversation when this reads as gone, so the host must confirm it.
+      await this.#retireGone(request.reservationKey, externalId, error);
+      throw error;
+    }
     await this.#runLifecycle(sandbox, this.#workDir(request.reservationKey));
     await saveSandboxInstance(
       "sandbox",
@@ -458,7 +465,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       if (mapWorkdirState(sandbox.state) !== "terminating")
         await sandbox.delete();
     } catch (err) {
-      if (!isSandboxGoneError(err)) throw err;
+      if (!hostAnswersGone(err)) throw err;
     }
     await deleteSandboxInstance(
       "sandbox",
@@ -729,26 +736,32 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  /** Drops a stored sandbox the host itself calls gone; otherwise throws `cause` and keeps it. */
+  /** Drops a stored sandbox the host itself calls gone; otherwise throws and keeps it. */
   async #retireGone(
     key: string,
     externalId: string,
     cause: unknown,
   ): Promise<void> {
     if (!isSandboxGoneError(cause)) throw cause;
+    // The text of `cause` reads as gone to callers too, so it must not reach them.
+    const unconfirmed = new Error(
+      `workdir did not confirm that sandbox ${externalId} is gone, so it is kept; try again`,
+      { cause: cause },
+    );
     let sandbox: Sandbox | undefined;
     try {
       sandbox = await this.#withinReconnectBudget(externalId, () =>
         this.#client.sandboxes.get(externalId),
       );
     } catch (error) {
-      if (!(error instanceof SandboxError)) throw cause;
-      if (error.status !== 404 && error.status !== 410) throw cause;
+      if (!hostAnswersGone(error)) throw unconfirmed;
     }
     if (sandbox) {
-      const state = mapWorkdirState(sandbox.state);
-      if (state !== "error" && state !== "terminating") throw cause;
-      if (state === "error") await sandbox.delete();
+      const failed = sandbox;
+      const state = mapWorkdirState(failed.state);
+      if (state !== "error" && state !== "terminating") throw unconfirmed;
+      if (state === "error")
+        await this.#withinReconnectBudget(externalId, () => failed.delete());
     }
     await deleteSandboxInstance(
       "sandbox",
@@ -764,10 +777,10 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     );
   }
 
-  async #withinReconnectBudget(
+  async #withinReconnectBudget<Result>(
     externalId: string,
-    call: () => Promise<Sandbox>,
-  ): Promise<Sandbox> {
+    call: () => Promise<Result>,
+  ): Promise<Result> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<never>((_resolve, reject): void => {
       timer = setTimeout((): void => {
@@ -928,6 +941,14 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       );
     }
   }
+}
+
+// The error text will not do: a host that fails can answer 500 with "no such file".
+function hostAnswersGone(error: unknown): boolean {
+  return (
+    error instanceof SandboxError &&
+    (error.status === 404 || error.status === 410)
+  );
 }
 
 function workdirConnection(config: SandboxExecutorConfig): {

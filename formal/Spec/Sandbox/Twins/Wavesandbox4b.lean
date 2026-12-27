@@ -55,10 +55,10 @@ private def ignoring (fn : String) (args : List Json) : Prog Unit := do
   let _ ← Prog.attempt fn args
   pure ()
 
-/-- The `try`/`catch` of a provider's release: only a gone sandbox is forgotten. -/
-private def goneOr (body : Prog Unit) : Prog Unit :=
+/-- The `try`/`catch` of a provider's release: only a sandbox `check` calls gone is forgotten. -/
+private def goneOr (body : Prog Unit) (check : String := "isSandboxGoneError") : Prog Unit :=
   Prog.catchFail body fun error => do
-    let gone ← Prog.effect "isSandboxGoneError" [error]
+    let gone ← Prog.effect check [error]
     if truthy gone then pure () else Prog.fail error
 
 /-- `request.expectedExternalId ?? await getSandboxExternalId(provider, key)`. -/
@@ -67,13 +67,13 @@ private def releaseTarget (provider : String) (request key : Json) : Prog Json :
   if nullish expected then Prog.effect "getSandboxExternalId" [jsStr provider, key]
   else pure expected
 
-private def releaseWith (provider : String) (cfg request : Json) (kill : Json → Prog Unit) :
-    Prog Json := do
+private def releaseWith (provider : String) (cfg request : Json) (kill : Json → Prog Unit)
+    (check : String := "isSandboxGoneError") : Prog Json := do
   let key ← Prog.effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return nothing
   let externalId ← releaseTarget provider request key
   if !truthy externalId then return nothing
-  goneOr (kill externalId)
+  goneOr (kill externalId) check
   ignoring "deleteSandboxInstance" [jsStr provider, key, accountOf cfg, externalId]
   return nothing
 
@@ -149,7 +149,10 @@ private def workdirResume (call : Json) : Prog Json := do
     let error ← Prog.effect "new SandboxGoneError"
       [jsStr "no reserved workdir sandbox for this Harness session"]
     return ← Prog.fail error
-  let sandbox ← Wavesandbox8a.reconnect call externalId
+  let sandbox ← Prog.catchFail (Wavesandbox8a.reconnect call externalId) fun error => do
+    if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
+    Wavesandbox8a.retireGone call key externalId error
+    Prog.fail error
   runLifecycle cfg (← workDir cfg key)
   let plane := field cfg "controlPlane"
   ignoring "saveSandboxInstance"
@@ -161,7 +164,7 @@ private def workdirResume (call : Json) : Prog Json := do
 
 private def workdirRelease (call : Json) : Prog Json :=
   let cfg := config call
-  releaseWith "sandbox" cfg (Twin.callArg call 0) fun externalId => do
+  releaseWith "sandbox" cfg (Twin.callArg call 0) (check := "hostAnswersGone") fun externalId => do
     let sandbox ← Prog.effect "this.#client.sandboxes.get" [externalId]
     let mapped ← Prog.effect "mapWorkdirState" [workdirState sandbox]
     if mapped != jsStr "terminating" then
