@@ -238,6 +238,8 @@ export async function relayNatsMessages(
   stream: "logs" | "traces",
   state: Pick<ObservabilitySocketState, "logsMinLevel">,
 ): Promise<void> {
+  // A cursor past a shed row would resume after it, so none goes out once one is shed.
+  let whole = true;
   try {
     for await (const msg of sub) {
       try {
@@ -247,19 +249,21 @@ export async function relayNatsMessages(
         if (stream === "logs") {
           const entry = parsed as ObservabilityLogEntry;
           if (!meetsMinLevel(entry, state.logsMinLevel)) continue;
-          sendObs(socket, {
+          const sent = sendObs(socket, {
             type: "log",
             entry: entry,
-            ...sealedSeq(socket, msg.seq),
+            ...(whole ? sealedSeq(socket, msg.seq) : {}),
           });
+          whole &&= sent;
         } else {
           // Shedding drops the newest rows, the spans that finish tasks. A full load restores logs.
           await waitForObsDrain(socket);
-          sendObs(socket, {
+          const sent = sendObs(socket, {
             type: "span",
             entry: parsed as ObservabilitySpanRow,
-            ...sealedSeq(socket, msg.seq),
+            ...(whole ? sealedSeq(socket, msg.seq) : {}),
           });
+          whole &&= sent;
         }
       } catch {
         continue;

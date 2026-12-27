@@ -3851,6 +3851,94 @@ test("client ip takes the rightmost forwarded hop, then the socket address", () 
   );
 });
 
+test.each([
+  ["logs", "traces"],
+  ["traces", "logs"],
+])(
+  "a shed row in %s stops the cursors of that subscription alone, so a resume brings it back",
+  async (shedding, other) => {
+    const { socket, sent } = observabilitySocket();
+    const key = cursorKey("shed-secret", TEST_SCOPE);
+    socket.data.cursorKey = key;
+    let behind = false;
+    let shedRow = 2;
+    let start = 1;
+    socket.getBufferedAmount = (): number => {
+      if (!behind) return 0;
+      // A span waits for the socket to drain before it is shed: let that wait run out at once.
+      setSystemTime(new Date(Date.now() + 60_000));
+
+      return 10 * 1024 * 1024;
+    };
+    const nats = async (): Promise<NatsConnection> =>
+      zeroBufferConnection(
+        async () => ({
+          [Symbol.asyncIterator]: async function* () {
+            for (let seq = start; seq <= 4; seq++) {
+              behind = seq === shedRow;
+              const row = { level: "INFO", message: `row ${seq}` };
+              yield {
+                seq: seq,
+                data: new TextEncoder().encode(JSON.stringify(row)),
+              };
+            }
+          },
+          close: async () => {},
+          stop: () => {},
+        }),
+        (options) => {
+          start = options.opt_start_seq ?? 1;
+        },
+      ) as unknown as NatsConnection;
+    // Each row that arrives, with the position its cursor opens to.
+    const read = async (subscribe: object): Promise<unknown[]> => {
+      sent.length = 0;
+      await handleObservabilityMessage(
+        socket,
+        JSON.stringify({ type: "subscribe", ...subscribe }),
+        nats,
+      );
+      const rows = (): typeof sent => sent.filter((frame) => "entry" in frame);
+      await waitForCondition(
+        () =>
+          (rows().at(-1)?.entry as { message: string })?.message === "row 4",
+      );
+
+      return rows().map(({ entry, seq }) => [
+        (entry as { message: string }).message,
+        typeof seq === "string" ? openCursor(key, seq) : undefined,
+      ]);
+    };
+
+    openObservabilitySocket(socket);
+    try {
+      expect(await read({ stream: shedding })).toEqual([
+        ["row 1", 1],
+        ["row 3", undefined],
+        ["row 4", undefined],
+      ]);
+      shedRow = 0;
+      expect(await read({ stream: other })).toEqual([
+        ["row 1", 1],
+        ["row 2", 2],
+        ["row 3", 3],
+        ["row 4", 4],
+      ]);
+      // A new subscribe starts clean.
+      expect(
+        await read({ stream: shedding, afterSeq: sealCursor(key, 1) }),
+      ).toEqual([
+        ["row 2", 2],
+        ["row 3", 3],
+        ["row 4", 4],
+      ]);
+    } finally {
+      cleanupObservabilitySocket(socket);
+      setSystemTime();
+    }
+  },
+);
+
 test("observability relay sheds droppable frames when the socket buffer is backed up", async () => {
   const encoder = new TextEncoder();
   const sent: unknown[] = [];
