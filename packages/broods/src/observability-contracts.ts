@@ -131,7 +131,8 @@ export type ObservabilityReadyMessage = {
 
 // Always sent for a requested backfill, failure included, or the socket closes with 1011. A traces
 // backfill comes in pieces: all but the last carry `more`; the last carries `error` when a query
-// failed, and comes after the live replay.
+// failed, and comes after the live replay when the subscribe has a live feed. A subscribe that was
+// replaced or ended gets none.
 export type ObservabilityBackfillMessage = {
   type: "backfill";
   stream: "logs" | "traces";

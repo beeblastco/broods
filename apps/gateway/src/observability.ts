@@ -806,6 +806,9 @@ async function sendBackfill(
         }
         // One trace per message, each after a wait: a send past the backpressure limit closes it.
         for (const rows of traces.values()) {
+          // A proxy hands on what it buffered in order: a trace sent now delays a running task.
+          if (list)
+            await Promise.race([list.announced.promise, list.replayed.promise]);
           const idleUntil = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
           const sent = await sendWithRoom(
             socket,
@@ -1224,6 +1227,8 @@ async function startLiveSubscription(
 class TraceList {
   /** Until the closing message went: a row lost before it closes the socket. */
   open = true;
+  /** The tasks still running went out ahead. */
+  readonly announced = Promise.withResolvers<void>();
   readonly replayed = Promise.withResolvers<void>();
 }
 
@@ -1241,7 +1246,7 @@ async function* countReplay(
   // Counted, because on a busy stage new rows keep the stream's own `pending` above zero.
   let left = pending;
   try {
-    for await (const message of runningTasksFirst(messages, pending)) {
+    for await (const message of runningTasksFirst(messages, list, pending)) {
       yield message;
       stall.refresh();
       if (!message.info) continue;
@@ -1260,6 +1265,7 @@ async function* countReplay(
 // info, because the replay sends them again.
 async function* runningTasksFirst(
   messages: ConsumerMessages,
+  list: TraceList,
   pending: number,
 ): AsyncGenerator<Pick<JsMsg, "data"> & Partial<JsMsg>> {
   const source = messages[Symbol.asyncIterator]();
@@ -1281,6 +1287,7 @@ async function* runningTasksFirst(
   // Awaited only after the held rows: a feed that fails before then would end the process.
   next.catch((): void => {});
   yield* running.values();
+  list.announced.resolve();
   yield* held.splice(0);
   for (let read = await next; !read.done; read = await source.next())
     yield read.value;

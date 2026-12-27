@@ -3178,12 +3178,14 @@ test.each([
 );
 
 test("a new subscribe gets its list while the replay of the one it replaces hangs", async () => {
+  jest.useFakeTimers();
   const live = liveTraceStream(["r1", "r2", "r3"], 1_000, "hang");
   const client = tracesClient({});
   await client.subscribe(live.nats);
-  // Its history is out, and its closer waits for the replay.
+  // Its history is out after the 2 s hold, and its closer waits for the replay.
   await waitForCondition(
     () => client.seen.filter((what) => what === "trace").length === 3,
+    600,
   );
   await client.subscribe(live.nats);
   await waitForCondition(() => client.seen.includes("closer"));
@@ -3242,6 +3244,25 @@ test("while Tempo hangs, a task still running goes first, without a cursor, then
       .filter((message) => message.type === "span")
       .map((message) => message.seq !== undefined),
   ).toEqual([false, true, true, true, true, true]);
+});
+
+test("the history waits for the running tasks of a replay that is slower than Tempo", async () => {
+  const live = liveTraceStream([], 2);
+  const client = tracesClient({});
+  await client.subscribe(live.nats);
+  await Bun.sleep(50);
+  expect(client.seen).toEqual([]);
+
+  live.publish({
+    traceId: "open",
+    kind: "task",
+    spanId: "open",
+    status: "running",
+  });
+  live.publish("r2");
+  await waitForCondition(() => client.seen.includes("closer"));
+  expect(client.seen[0]).toBe("open");
+  expect(client.seen.filter((what) => what === "trace")).toHaveLength(3);
 });
 
 test("a feed that breaks while the held replay goes out closes the socket and nothing else", async () => {
@@ -4431,7 +4452,11 @@ test("a replaced subscribe lets go of its replay while the socket is still full"
       messages(),
       "traces",
       { logsMinLevel: "INFO" },
-      { open: true, replayed: Promise.withResolvers<void>() },
+      {
+        open: true,
+        announced: Promise.withResolvers<void>(),
+        replayed: Promise.withResolvers<void>(),
+      },
     );
     await settleMicrotasks();
     jest.advanceTimersByTime(20);
