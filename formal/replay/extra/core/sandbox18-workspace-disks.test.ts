@@ -101,3 +101,22 @@ test("a folder whose purge began opens once that is through, and one in the tras
     "restore the workspace first",
   );
 });
+
+test("only a write that names no version makes a missing disk", async () => {
+  const namespace = `fs-${"4".repeat(40)}`;
+  const disk = await fileSystemDisk(namespace);
+
+  await expect(disk.append("log.txt", "a", true)).rejects.toThrow("404");
+  await expect(disk.write("log.txt", "a", { ifVersion: "1" })).rejects.toThrow(
+    "changed since it was read",
+  );
+  expect(fileSystem.disks.has(disk.id)).toBe(false);
+
+  await disk.write("log.txt", "a");
+  expect(fileSystem.disks.has(disk.id)).toBe(true);
+  expect(await disk.append("log.txt", "b", true)).toBe(2);
+  await expect(disk.unlink("log.txt", "0")).rejects.toThrow(
+    "changed since it was read",
+  );
+  expect(await disk.unlink("log.txt")).toBe(true);
+});

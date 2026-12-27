@@ -486,10 +486,13 @@ def read (call : Json) : Prog Json := do
   return if isUndef bytes || bytes == .null then .null else bytes
 
 /-- `FileSystemDisk.unlink`: one file or empty folder in one call; false when it was not there, and a
-folder with entries refused in Broods' words. -/
+folder with entries refused in Broods' words. A named version is the only one it deletes. -/
 def unlink (call : Json) : Prog Json := do
   let encoded ← encode (Twin.callArg call 0)
-  let response ← callDisk (Twin.self call) "DELETE" s!"/file?path={encoded}"
+  let ifVersion := Twin.callArg call 1
+  let versionPart ← if isUndef ifVersion then pure "" else do
+    pure s!"&if_version={← encode ifVersion}"
+  let response ← callDisk (Twin.self call) "DELETE" s!"/file?path={encoded}{versionPart}"
   if status response == 404 then return .bool false
   if status response == 409 then
     let _ ← Prog.effect "response.body?.cancel"
@@ -562,8 +565,8 @@ def size (call : Json) : Prog Json := do
   return numberOf (header response "content-length")
 
 /-- `FileSystemDisk.write`: a whole file, with the plain or executable mode or none (`keep`), and only
-while the file is at `ifVersion` when one is named; the disk is made on the first 404. Bytes go as
-a `Blob`, which the recorder carries without its content. -/
+while the file is at `ifVersion` when one is named. The first 404 makes the disk, or is a changed file when a
+version was named. Bytes go as a `Blob`, which the recorder carries without its content. -/
 def write (call : Json) : Prog Json := do
   let path := Twin.callArg call 0
   let content := Twin.callArg call 1
@@ -586,12 +589,11 @@ def write (call : Json) : Prog Json := do
   let query := "&".intercalate ([s!"path={encodedPath}"] ++ modePart ++ versionPart)
   let put : Prog Json := callDisk (Twin.self call) "PUT" s!"/file?{query}" [] (some body)
   let first ← put
-  -- A plain disk is handed its keys again instead, which the recorder does not see as one effect.
   let response ← if status first == 404 then do
       let _ ← Prog.effect "response.body?.cancel"
-      if !noReattach (Twin.self call) then
-        return ← Prog.unsupported "a plain disk the file server lost, handed its keys again"
-      let _ ← Prog.effect "this.create"
+      if !isUndef ifVersion then
+        return ← Prog.fail (← Prog.effect "new FileSystemChangedError" [])
+      let _ ← Prog.effect "this.make"
       put
     else pure first
   settledEffect response "write"
@@ -685,6 +687,14 @@ def create (call : Json) : Prog Json := do
              .str "service_unavailable"])
   let first := field answer "tokens_from"
   return if isUndef first || first == .null then toJson (0 : Nat) else first
+
+/-- `FileSystemDisk.make`: a managed disk is created. A plain one is handed its keys again instead, which the
+recorder does not see as one effect. -/
+def makeDisk (call : Json) : Prog Json := do
+  if !noReattach (Twin.self call) then
+    return ← Prog.unsupported "a plain disk the file server lost, handed its keys again"
+  let _ ← Prog.effect "this.create"
+  return undef
 
 /-- `FileSystemDisk.tokensFrom`: the first token time the disk takes; 0 for one that was never made. -/
 def tokensFrom (call : Json) : Prog Json := do
@@ -1251,6 +1261,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "FileSystemDisk.size") size,
    Twin.traced (model "FileSystemDisk.write") write,
    Twin.traced (model "FileSystemDisk.create") create,
+   Twin.traced (model "FileSystemDisk.make") makeDisk,
    Twin.traced (model "FileSystemDisk.refuseUnreadImport") refuseUnreadImport,
    Twin.traced (model "listFileSystemDisks") listFileSystemDisks,
    Twin.traced (model "destroyFileSystemWorkspace") destroyFileSystemWorkspace,
