@@ -126,6 +126,7 @@ const TEMPO_BACKFILL_CHUNK = 12;
 const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
 // History traces are large: with this room left, the small early task rows still go between them.
 const OBS_HISTORY_BUFFERED_BYTES = 256 * 1024;
+const OBS_ANY_BUFFERED_BYTES = Number.MAX_SAFE_INTEGER;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
 // NATS or the client can stall halfway through a replay. A row of the trace list waits this long
@@ -292,25 +293,22 @@ export async function relayNatsMessages(
         )
           continue;
 
-        // A history trace can take the room that woke this row, so it looks again.
-        while (
-          (await waitForObsDrain(
-            socket,
-            (): number => turns?.rowRoom() ?? OBS_SHED_BUFFERED_BYTES,
-            (): boolean => isReplaced() || isQueueFull(),
-            turns?.listing ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
-          )) &&
-          socket.getBufferedAmount() > OBS_SHED_BUFFERED_BYTES
+        const sent = await sendWithRoom(
+          socket,
+          {
+            ...(stream === "logs"
+              ? { type: "log", entry: parsed as ObservabilityLogEntry }
+              : { type: "span", entry: parsed as ObservabilitySpanRow }),
+            ...(whole ? sealedSeq(socket, msg.seq) : {}),
+          },
+          (): number =>
+            isQueueFull()
+              ? OBS_ANY_BUFFERED_BYTES
+              : (turns?.rowRoom() ?? OBS_SHED_BUFFERED_BYTES),
+          isReplaced,
+          turns?.listing ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
         );
-        // A new subscribe or a close may have ended this one during the wait.
         if (isReplaced()) return;
-
-        const sent = sendObs(socket, {
-          ...(stream === "logs"
-            ? { type: "log", entry: parsed as ObservabilityLogEntry }
-            : { type: "span", entry: parsed as ObservabilitySpanRow }),
-          ...(whole ? sealedSeq(socket, msg.seq) : {}),
-        });
         whole &&= sent;
         if (!sent && turns?.listing) return closeIncompleteList(socket);
       } catch {
@@ -737,6 +735,7 @@ async function sendBackfill(
 ): Promise<void> {
   const state = obsState.get(socket);
   if (!state) return;
+  const isReplaced = (): boolean => state.runs[stream] !== run;
 
   let closer: ObservabilityServerMessage;
   try {
@@ -762,7 +761,7 @@ async function sendBackfill(
             sandboxId !== undefined,
           )
         : await fetchLokiBackfill(lokiUrl, scope, query, limit);
-      if (state.runs.logs !== run) return;
+      if (isReplaced()) return;
       const page = range
         ? historyPage(rows, limit, (row): number => Number(row.ns / NS_PER_MS))
         : { rows: rows };
@@ -792,7 +791,7 @@ async function sendBackfill(
         range,
       )) {
         // Here too, as a chunk without rows never gets to the checks below.
-        if (state.runs.traces !== run) return;
+        if (isReplaced()) return;
         failures += chunk.failures;
         nextTo = chunk.nextTo ?? nextTo;
         const traces = new Map<string, ObservabilitySpanRow[]>();
@@ -803,22 +802,22 @@ async function sendBackfill(
         }
         // One trace per message, each after a wait: a send past the backpressure limit closes it.
         for (const rows of traces.values()) {
-          await waitForObsDrain(
+          const sent = await sendWithRoom(
             socket,
+            {
+              type: "backfill",
+              stream: "traces",
+              ...(range ? { range: range } : {}),
+              entries: rows,
+              more: true,
+            },
             (): number => turns?.historyRoom() ?? OBS_HISTORY_BUFFERED_BYTES,
-            (): boolean => state.runs.traces !== run,
+            isReplaced,
             OBS_LIST_MAX_WAIT_MS,
           );
-          if (state.runs.traces !== run) return;
-          const sent = sendObs(socket, {
-            type: "backfill",
-            stream: "traces",
-            ...(range ? { range: range } : {}),
-            entries: rows,
-            more: true,
-          });
+          if (isReplaced()) return;
           if (!sent) return closeIncompleteList(socket);
-          turns?.historySent(JSON.stringify(rows).length);
+          turns?.historySent(Buffer.byteLength(JSON.stringify(rows)));
         }
       }
       closer = {
@@ -844,17 +843,17 @@ async function sendBackfill(
     };
   }
   await turns?.finishReplay(socket);
-  if (stream === "traces")
-    await waitForObsDrain(
-      socket,
-      (): number => OBS_SHED_BUFFERED_BYTES,
-      (): boolean => state.runs.traces !== run,
-      OBS_LIST_MAX_WAIT_MS,
-    );
   // A later good closer does not clear an error, so a superseded run must not send one.
-  if (state.runs[stream] !== run) return;
-  if (!sendObs(socket, closer) && stream === "traces")
-    closeIncompleteList(socket);
+  const sent = await sendWithRoom(
+    socket,
+    closer,
+    (): number =>
+      stream === "traces" ? OBS_SHED_BUFFERED_BYTES : OBS_ANY_BUFFERED_BYTES,
+    isReplaced,
+    OBS_LIST_MAX_WAIT_MS,
+  );
+  if (isReplaced()) return;
+  if (!sent && stream === "traces") closeIncompleteList(socket);
   if (turns) turns.listing = false;
 }
 
@@ -1269,7 +1268,11 @@ async function* inTurn(
     replay = held;
     void relayNatsMessages(
       socket,
-      runningTasks(ahead, (): boolean => turns.replaying && isCurrent()),
+      runningTasks(
+        ahead,
+        pending,
+        (): boolean => turns.replaying && isCurrent(),
+      ),
       "traces",
       { logsMinLevel: "INFO" },
     );
@@ -1286,7 +1289,7 @@ async function* inTurn(
       turns.replayed();
     }
   } finally {
-    if (turns.replaying && isCurrent()) closeIncompleteList(socket);
+    if (turns.listing && isCurrent()) closeIncompleteList(socket);
   }
 }
 
@@ -1299,8 +1302,10 @@ function closeIncompleteList(
 // The rows that show a task in progress, without their cursor: the replay sends them again.
 async function* runningTasks(
   messages: AsyncIterable<JsMsg>,
+  pending: number,
   isReplaying: () => boolean,
 ): AsyncGenerator<{ data: Uint8Array }> {
+  let left = pending;
   for await (const message of messages) {
     if (!isReplaying()) return;
     const row = parseJson(
@@ -1308,7 +1313,8 @@ async function* runningTasks(
     ) as ObservabilitySpanRow | null;
     if (row && isRootSpanKind(row.kind) && row.status === "running")
       yield { data: message.data };
-    if (message.info.pending === 0) return;
+    left -= 1;
+    if (left === 0 || message.info.pending === 0) return;
   }
 }
 
@@ -1429,17 +1435,19 @@ function cleanupObservabilityStream(
   if (stream === "logs") state.logsSandboxId = null;
 }
 
+// Sends as soon as there is room, in one step, so no other sender takes that room in between.
 // Bounded so a dead tab cannot pin the relay loop; past the deadline sendObs sheds.
-async function waitForObsDrain(
+async function sendWithRoom(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
+  payload: ObservabilityServerMessage,
   maxBufferedBytes: () => number,
-  shouldStop: () => boolean,
+  isReplaced: () => boolean,
   maxWaitMs: number,
 ): Promise<boolean> {
   const deadline = Date.now() + maxWaitMs;
   while (
     socket.getBufferedAmount() > maxBufferedBytes() &&
-    !shouldStop() &&
+    !isReplaced() &&
     Date.now() < deadline &&
     socket.readyState === WebSocket.OPEN
   ) {
@@ -1462,7 +1470,7 @@ async function waitForObsDrain(
     });
   }
 
-  return socket.getBufferedAmount() <= maxBufferedBytes();
+  return !isReplaced() && sendObs(socket, payload);
 }
 
 function sealedSeq(

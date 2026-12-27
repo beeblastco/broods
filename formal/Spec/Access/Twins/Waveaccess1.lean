@@ -649,8 +649,8 @@ private def drainPolls (socket : Json) (deadline : Float) : Nat → Prog Json
   | 0 => Prog.unsupported "more drain polls than the model allows"
   | fuel + 1 => do
     if (← hasRoom) then return undef
-    let stop ← Prog.effect "shouldStop"
-    if truth stop then return undef
+    let replaced ← Prog.effect "isReplaced"
+    if truth replaced then return undef
     let now ← Prog.effect "Date.now"
     if n now >= deadline then return undef
     if socketReady socket != num 1 then return undef
@@ -670,11 +670,13 @@ private def drainPolls (socket : Json) (deadline : Float) : Nat → Prog Json
             drainPolls socket deadline fuel
           | _ => Prog.unsupported "drain timer did not wake"
 
-private def waitDrain (call : Json) : Prog Json := do
+/-- The send follows the last look at the room with nothing between them. -/
+private def sendWithRoom (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
   let now ← Prog.effect "Date.now"
-  let _ ← drainPolls socket (n now + n (Twin.callArg call 3)) 1024
-  return toJson (← hasRoom)
+  let _ ← drainPolls socket (n now + n (Twin.callArg call 4)) 1024
+  if truth (← Prog.effect "isReplaced") then return toJson false
+  Prog.effect "sendObs" [socket, Twin.callArg call 1]
 
 private def openObsSocket (call : Json) : Prog Json := do
   let promise := Json.mkObj [("$opaque", j "Promise"), ("$fields", Json.mkObj [])]
@@ -991,7 +993,7 @@ private def waveTwins : List Twin :=
   [Twin.traced "apps/gateway/src/utils.ts#mapWithConcurrency" mapConcurrent,
    Twin.traced "apps/gateway/src/observability.ts#sendObs" sendObservability,
    Twin.traced "apps/gateway/src/observability.ts#closeIfExpired" closeExpired,
-   Twin.traced "apps/gateway/src/observability.ts#waitForObsDrain" waitDrain,
+   Twin.traced "apps/gateway/src/observability.ts#sendWithRoom" sendWithRoom,
    Twin.traced "apps/gateway/src/observability.ts#openObservabilitySocket" openObsSocket,
    Twin.traced "apps/gateway/src/observability.ts#requestTempoTrace" requestTempo,
    Twin.traced "apps/gateway/src/observability.ts#fetchLokiBackfill" lokiBackfill,

@@ -3562,6 +3562,35 @@ test("a replaced page stops loading, also while none of its traces has a row", a
   }
 });
 
+test("a consumer that ends after an empty replay closes the socket while Tempo is slow", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const search = Promise.withResolvers<Response>();
+  globalThis.fetch = (() => search.promise) as unknown as typeof fetch;
+  const { socket } = observabilitySocket();
+  const closed: Array<number | undefined> = [];
+  socket.close = (code?: number): void => {
+    closed.push(code);
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      countingNats().nats,
+    );
+    await settleMicrotasks();
+
+    expect(closed).toEqual([1011]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("a list whose replay is empty closes once the client has read its history", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
@@ -3688,7 +3717,7 @@ test("a running task passes the history traces a slow client has not read yet", 
   }
 });
 
-test("a history trace that takes the room a replay row waited for does not close the socket", async () => {
+test("no two senders use the same room when large traces and rows wake together", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
@@ -3696,11 +3725,15 @@ test("a history trace that takes the room a replay row waited for does not close
   const { socket, sent } = observabilitySocket();
   const closes: Array<number | undefined> = [];
   let buffered = 1024 * 1024;
+  const bufferedAtSend: number[] = [];
   socket.getBufferedAmount = (): number => buffered;
   socket.close = (code?: number): void => void closes.push(code);
   const send = socket.send.bind(socket);
   socket.send = (value: string): number => {
-    if (JSON.parse(value).more === true) buffered = 1024 * 1024;
+    if (JSON.parse(value).type !== "ready") {
+      bufferedAtSend.push(buffered);
+      buffered = 1024 * 1024;
+    }
 
     return send(value);
   };
@@ -3714,7 +3747,7 @@ test("a history trace that takes the room a replay row waited for does not close
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      liveTraceStream(["r1", "r2"]).nats,
+      liveTraceStream(["r1", "r2", "r3", "r4"]).nats,
     );
     await waitForCondition(
       () =>
@@ -3723,7 +3756,8 @@ test("a history trace that takes the room a replay row waited for does not close
       200,
     );
     expect(closes).toEqual([]);
-    expect(sent.filter((message) => message.type === "span")).toHaveLength(2);
+    expect(Math.max(...bufferedAtSend)).toBe(0);
+    expect(sent.filter((message) => message.type === "span")).toHaveLength(4);
   } finally {
     clearInterval(drained);
     cleanupObservabilitySocket(socket);
@@ -5391,7 +5425,9 @@ function tempoBatch({
 
 const idleNats = async (): Promise<NatsConnection> =>
   zeroBufferConnection(async () => ({
-    [Symbol.asyncIterator]: async function* () {},
+    [Symbol.asyncIterator]: async function* () {
+      await new Promise<never>(() => {});
+    },
     close: async () => {},
     stop: () => {},
   })) as unknown as NatsConnection;
