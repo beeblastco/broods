@@ -32,10 +32,8 @@ export interface ForwarderConfig {
 function configPlanesEnv(): ConfigPlane[] {
   return parseConfigPlanes(requireEnv(PLANES_ENV)).map(
     (plane): ConfigPlane => ({
-      convexUrl: plane.convexUrl,
+      ...plane,
       deployKey: requireEnv(deployKeyEnvName(plane.name)),
-      name: plane.name,
-      webhookBaseUrl: plane.webhookBaseUrl,
     }),
   );
 }
@@ -81,9 +79,10 @@ export function parseConfigPlanes(raw: string): ConfigPlaneEntry[] {
     };
   });
 
-  // One name = one deploy key: every row of that deployment would be forwarded twice.
+  // One deploy key, one plane: every row of that deployment would be forwarded twice.
   if (
-    new Set(planes.map((plane): string => plane.name)).size !== planes.length
+    new Set(planes.map((plane): string => deployKeyEnvName(plane.name)))
+      .size !== planes.length
   ) {
     throw new Error(`${PLANES_ENV} has duplicate plane names`);
   }

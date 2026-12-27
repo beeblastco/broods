@@ -283,7 +283,8 @@ async function* queuedAnswer(
       (value): value is string => typeof value === "string",
     );
     if (status.status !== "completed" || answer === undefined) {
-      throw new Error(`The queued turn ended ${status.status}.`);
+      const reason = status.error ? `: ${status.error}` : ".";
+      throw new Error(`The queued turn ended ${status.status}${reason}`);
     }
     yield { type: "text-start", id: "queued" };
     yield { type: "text-delta", id: "queued", text: answer };
@@ -309,19 +310,20 @@ function toReadableStream(
   onClosed: () => void = (): void => {},
 ): ReadableStream<TextStreamPart<ToolSet>> {
   let answered = false;
+  // One for the whole stream: a listener per part makes a long answer quadratic.
+  const aborted = abortedRead(signal);
   // Never awaited: `return()` queues behind a read that may never complete, so awaiting it
   // would hang the abort itself.
   const release = (): undefined => void stream.return(undefined);
 
   return new ReadableStream({
     pull: async function (controller): Promise<void> {
-      const next = await Promise.race([
-        stream.next(),
-        abortedRead(signal),
-      ]).catch((error: unknown): never => {
-        onClosed();
-        throw error;
-      });
+      const next = await Promise.race([stream.next(), aborted]).catch(
+        (error: unknown): never => {
+          onClosed();
+          throw error;
+        },
+      );
       if (signal?.aborted) {
         release();
         controller.close();

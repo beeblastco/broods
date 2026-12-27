@@ -116,6 +116,25 @@ private def relayTerminalInput (call : Json) : Prog Json := do
   return undef
 
 /-- Only the socket's construction: the handlers it installs run later, outside this call. -/
+private def connectUpstream (call : Json) : Prog Json := do
+  let ticket := Twin.callArg call 2
+  let proxy := Twin.callArg call 3
+  let headerName := match field ticket "authorizationHeader" with
+    | .str name => name
+    | _ => "authorization"
+  let headers := [(headerName, field ticket "authorization")] ++
+    (if field (member (Twin.callArg call 0) "data") "kind" == str "machine" then
+      [("x-broods-via-gateway", str "1")] else [])
+  match ← Prog.attempt "new WebSocket"
+      [field ticket "url", Json.mkObj ([("headers", Json.mkObj headers)] ++
+        (if truth proxy then [("proxy", proxy)] else []))] with
+  | .ok _ => return undef
+  | _ =>
+    let _ ← Prog.effect "socket.close"
+      [toJson (1011 : Nat), str "failed to reach the sandbox terminal"]
+    return undef
+
+/-- A `customHost` ticket connects after its proxy listens, which runs later, outside this call. -/
 private def openTerminalUpstream (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
   let data := member socket "data"
@@ -124,21 +143,14 @@ private def openTerminalUpstream (call : Json) : Prog Json := do
     let _ ← Prog.effect "socket.close"
       [toJson (4401 : Nat), str "Invalid, expired or already used terminal ticket"]
     return undef
-  let _ ← Prog.effect "terminalState.set"
-    [socket, Json.mkObj
-      [("upstream", Json.null), ("pending", .arr #[]), ("pendingBytes", toJson (0 : Nat))]]
-  let headerName := match field ticket "authorizationHeader" with
-    | .str name => name
-    | _ => "authorization"
-  let headers := [(headerName, field ticket "authorization")] ++
-    (if field data "kind" == str "machine" then [("x-broods-via-gateway", str "1")] else [])
-  match ← Prog.attempt "new WebSocket"
-      [field ticket "url", Json.mkObj [("headers", Json.mkObj headers)]] with
-  | .ok _ => return undef
-  | _ =>
-    let _ ← Prog.effect "socket.close"
-      [toJson (1011 : Nat), str "failed to reach the sandbox terminal"]
+  let state := Json.mkObj
+    [("upstream", Json.null), ("pending", .arr #[]), ("pendingBytes", toJson (0 : Nat))]
+  let _ ← Prog.effect "terminalState.set" [socket, state]
+  if truth (field ticket "customHost") then
+    Prog.spawn "pinnedProxy" [Json.mkObj [("$url", field ticket "url")]]
     return undef
+  let _ ← Prog.effect "connectUpstream" [socket, state, ticket]
+  return undef
 
 /-- Up to the backfill's start; `start()` runs unawaited, and later polls fall outside the call. -/
 private def startSandboxLogPoll (call : Json) : Prog Json := do
@@ -266,6 +278,7 @@ def twins : List Spec.Twin :=
    Twin.traced (observability ++ "watchObservabilityLifetime") watchObservabilityLifetime,
    Twin.traced (observability ++ "startSandboxLogPoll") startSandboxLogPoll,
    Twin.traced (terminal ++ "relayTerminalInput") relayTerminalInput,
+   Twin.traced (terminal ++ "connectUpstream") connectUpstream,
    Twin.traced (terminal ++ "openTerminalUpstream") openTerminalUpstream,
    Twin.traced "apps/core/src/accounts/handler.ts#handleSandboxLifecycle" handleSandboxLifecycle]
 

@@ -39,6 +39,7 @@ import { createZai } from "@ai-sdk/zai";
 import { createLLMGateway } from "@llmgateway/ai-sdk-provider";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import {
+  createDownload,
   jsonSchema,
   Output,
   wrapLanguageModel,
@@ -48,6 +49,7 @@ import {
 } from "ai";
 import { createOllama, type OllamaProviderSettings } from "ai-sdk-ollama";
 import { createWorkersAI } from "workers-ai-provider";
+import { getHarnessPublicUrl } from "../shared/env.ts";
 import { isContextLengthError, toErrorMessage } from "../shared/errors.ts";
 import { publicHostFetch } from "../shared/http.ts";
 import {
@@ -65,13 +67,28 @@ import type {
   AgentProviderSettings,
 } from "../shared/domain/agent-config.ts";
 import { logInfo, logWarn } from "../shared/log.ts";
-import { unreadableMediaNote } from "../shared/media-types.ts";
+import { MEDIA_PATH_PREFIX } from "../shared/media-ticket.ts";
+import {
+  MAX_ATTACHMENT_BYTES,
+  unreadableMediaNote,
+} from "../shared/media-types.ts";
 import { chatgptFetch, chatgptMiddleware } from "./chatgpt.ts";
 
 // Responses API: a replayed assistant message references the item the provider holds, valid
 // only while it resolves with its reasoning item, so these keep reasoning in context.
 export const STORED_ITEM_PROVIDERS: ReadonlySet<AccountModelProviderName> =
   new Set(["azure", "openai"]);
+
+/** `experimental_download` for a message's file URL that the model cannot take itself. */
+export const downloadPromptMedia = createDownload({
+  fetch: Object.assign(
+    (input: string | URL | Request, init?: RequestInit): Promise<Response> =>
+      // Our own media links may sit on a self-hoster's private network.
+      isOwnMediaLink(input) ? fetch(input, init) : publicHostFetch(input, init),
+    { preconnect: fetch.preconnect },
+  ),
+  maxBytes: MAX_ATTACHMENT_BYTES,
+});
 
 // The AI SDK's default 2 retries span ~6s, shorter than a tokens-per-minute window.
 const DEFAULT_MODEL_MAX_RETRIES = 5;
@@ -84,6 +101,18 @@ const OLLAMA_CLOUD_BASE_URL = "https://ollama.com";
 const GPT_VERSION_PATTERN = /^(?:ft:)?gpt-(\d+)(?:\.(\d+))?(?:[-:]|$)/i;
 
 const CLAUDE_MODEL_PATTERN = /(?:^|\.)claude-/i;
+
+// Bedrock refuses a cachePoint on a Claude it does not cache: Claude 1, 2, Instant and 3.
+const BEDROCK_UNCACHED_CLAUDE_PATTERN =
+  /(?:^|\.)claude-(?:v\d|instant|3-(?!5-haiku|7-))/i;
+
+// The OpenRouter provider reads a cache mark under any of these, the first one found winning.
+const OPENROUTER_CACHE_FIELDS = [
+  ["openrouter", "cacheControl"],
+  ["openrouter", "cache_control"],
+  ["anthropic", "cacheControl"],
+  ["anthropic", "cache_control"],
+] as const;
 
 // These options ride the message or part, never the body: where Claude proxies read them.
 const CUSTOM_CACHE_PROVIDER = "openaiCompatible";
@@ -202,7 +231,7 @@ export function resolveConfiguredModel(
   }
   const providerConfig = requireProviderSettings(agentConfig, providerName);
   if (providerName === "custom") {
-    return resolveOpenAICompatibleModel(providerName, providerConfig, modelId);
+    return resolveOpenAICompatibleModel(providerConfig, modelId);
   }
 
   const createProvider = modelProviderFactories()[providerName] as (
@@ -221,6 +250,7 @@ export function resolveConfiguredModel(
         ...(STORED_ITEM_PROVIDERS.has(providerName)
           ? [retryWithoutStoredItemsMiddleware]
           : []),
+        ...(providerName === "bedrock" ? [cacheLatestMessageMiddleware] : []),
       ],
     }),
   };
@@ -287,6 +317,23 @@ export function providerOptionsFromModelConfig(
   if (providerName === "custom") {
     return customCacheOptions(agentConfig, conversationKey);
   }
+  if (providerName === "bedrock") {
+    const modelId = agentConfig.model?.modelId ?? "";
+    return CLAUDE_MODEL_PATTERN.test(modelId) &&
+      !BEDROCK_UNCACHED_CLAUDE_PATTERN.test(modelId)
+      ? withDefaultOption(configured, "bedrock", "cachePoint", {
+          type: "default",
+        })
+      : configured;
+  }
+  if (providerName === "openrouter") {
+    return agentConfig.model?.modelId?.startsWith("anthropic/") &&
+      openRouterCacheControl(configured) === undefined
+      ? withDefaultOption(configured, "openrouter", "cacheControl", {
+          type: "ephemeral",
+        })
+      : configured;
+  }
   if (!STORED_ITEM_PROVIDERS.has(providerName) && providerName !== "chatgpt") {
     return configured;
   }
@@ -319,6 +366,17 @@ export function cacheBreakpointFromProviderOptions(
     takesPromptCacheBreakpoints(agentConfig.model.modelId)
   ) {
     return { openai: { promptCacheBreakpoint: { mode: "explicit" } } };
+  }
+  const cachePoint = providerOptions?.bedrock?.cachePoint;
+  if (agentConfig.model?.provider === "bedrock" && cachePoint !== undefined) {
+    return { bedrock: { cachePoint: cachePoint } };
+  }
+  const openRouterMark = openRouterCacheControl(providerOptions);
+  if (
+    agentConfig.model?.provider === "openrouter" &&
+    openRouterMark !== undefined
+  ) {
+    return { openrouter: { cacheControl: openRouterMark } };
   }
   const cacheControl = providerOptions?.anthropic?.cacheControl;
 
@@ -422,22 +480,30 @@ export const mergeSystemMessagesMiddleware: LanguageModelMiddleware = {
   },
 };
 
-// Claude behind a proxy caches only marked blocks, and nothing marks the latest one for it.
+// Claude behind a proxy or on Bedrock caches only marked blocks, and nothing marks the latest.
+// Bedrock copies unknown call options into the Converse body, so its cachePoint comes off.
 export const cacheLatestMessageMiddleware: LanguageModelMiddleware = {
   transformParams: async ({ params }): Promise<LanguageModelV4CallOptions> => {
     const cacheControl =
       params.providerOptions?.[CUSTOM_CACHE_PROVIDER]?.[CUSTOM_CACHE_FIELD];
+    const { cachePoint, ...bedrock } = params.providerOptions?.bedrock ?? {};
+    const breakpoint =
+      cacheControl !== undefined
+        ? customCacheBreakpoint(cacheControl)
+        : cachePoint !== undefined
+          ? { bedrock: { cachePoint: cachePoint } }
+          : undefined;
     const latest = params.prompt.at(-1);
-    if (cacheControl === undefined || latest === undefined) {
+    if (breakpoint === undefined || latest === undefined) {
       return params;
     }
 
     return {
       ...params,
-      prompt: params.prompt.with(
-        -1,
-        withLatestPartMarked(latest, customCacheBreakpoint(cacheControl)),
-      ),
+      ...(cachePoint !== undefined
+        ? { providerOptions: { ...params.providerOptions, bedrock: bedrock } }
+        : {}),
+      prompt: params.prompt.with(-1, withLatestPartMarked(latest, breakpoint)),
     };
   },
 };
@@ -879,7 +945,6 @@ function resolveChatGPTModel(
 }
 
 function resolveOpenAICompatibleModel(
-  providerName: "custom",
   providerConfig: AgentProviderSettings,
   modelId: string,
 ): ResolvedModelProvider {
@@ -896,7 +961,7 @@ function resolveOpenAICompatibleModel(
   });
 
   return {
-    providerName: providerName,
+    providerName: "custom",
     provider: provider,
     model: wrapLanguageModel({
       model: provider(modelId),
@@ -993,7 +1058,10 @@ function withModelFetch<T extends AgentProviderSettings>(
     init?: BunFetchRequestInit,
   ): Promise<Response> => {
     const unbounded = { ...init, timeout: false };
-    const response = guarded
+    // Only an SDK's download of a file URL walks redirects by hand.
+    const checked =
+      init?.redirect === "manual" ? !isOwnMediaLink(input) : guarded;
+    const response = checked
       ? publicHostFetch(input, unbounded)
       : fetch(input, unbounded);
 
@@ -1001,6 +1069,16 @@ function withModelFetch<T extends AgentProviderSettings>(
   };
 
   return { ...settings, fetch: modelFetch as typeof fetch };
+}
+
+function isOwnMediaLink(input: string | URL | Request): boolean {
+  const baseUrl = getHarnessPublicUrl();
+  const url = new URL(input instanceof Request ? input.url : input);
+
+  return (
+    baseUrl !== undefined &&
+    url.href.startsWith(`${baseUrl}${MEDIA_PATH_PREFIX}`)
+  );
 }
 
 function requireModelProvider(
@@ -1031,7 +1109,8 @@ function requireProviderSettings(
   if (!providerConfig) {
     throw new Error(`config.provider.${providerName} is required`);
   }
-  if (!providerConfig.apiKey) {
+  // An SDK may trim the key, so a blank one counts as missing.
+  if (!providerConfig.apiKey?.trim()) {
     throw new Error(`config.provider.${providerName}.apiKey is required`);
   }
   if (providerName === "custom" && !customProviderBaseURL(providerConfig)) {
@@ -1113,6 +1192,17 @@ function mergedSystemMessage(
   };
 }
 
+function openRouterCacheControl(
+  providerOptions: AgentModelProviderOptions | undefined,
+): JSONValue | undefined {
+  for (const [provider, field] of OPENROUTER_CACHE_FIELDS) {
+    const value = providerOptions?.[provider]?.[field];
+    if (value !== undefined) return value;
+  }
+
+  return undefined;
+}
+
 function promptCacheKey(conversationKey: string): string {
   return createHash("sha256")
     .update(conversationKey)
@@ -1169,11 +1259,14 @@ function createModelOutput(
 ): ModelOutputSpec {
   switch (output.type) {
     case "object":
-      return Output.object({
-        schema: jsonSchema(output.schema as never),
-        ...(output.name ? { name: output.name } : {}),
-        ...(output.description ? { description: output.description } : {}),
-      });
+      return {
+        ...Output.object({
+          schema: jsonSchema(output.schema as never),
+          ...(output.name ? { name: output.name } : {}),
+          ...(output.description ? { description: output.description } : {}),
+        }),
+        parsePartialOutput: parsePartialOutput,
+      };
     case "array":
       return Output.array({
         element: jsonSchema(output.element as never),
@@ -1187,11 +1280,24 @@ function createModelOutput(
         ...(output.description ? { description: output.description } : {}),
       });
     case "json":
-      return Output.json({
-        ...(output.name ? { name: output.name } : {}),
-        ...(output.description ? { description: output.description } : {}),
-      });
+      return {
+        ...Output.json({
+          ...(output.name ? { name: output.name } : {}),
+          ...(output.description ? { description: output.description } : {}),
+        }),
+        parsePartialOutput: parsePartialOutput,
+      };
   }
+}
+
+// Core reads only the complete output, but the SDK holds text back until the partial changes: at
+// 16 characters a frame, about 32 KB of answer fits the 2,000 frames kept for a reconnect.
+async function parsePartialOutput({
+  text,
+}: {
+  text: string;
+}): Promise<{ partial: number }> {
+  return { partial: Math.floor(text.length / 16) };
 }
 
 // A surviving `previousResponseId` would skip the very history this retry sends in full.

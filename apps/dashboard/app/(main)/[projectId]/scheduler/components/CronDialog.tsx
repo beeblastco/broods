@@ -45,7 +45,7 @@ const NEXT_RUN: Intl.DateTimeFormatOptions = {
 
 const PRESETS: Array<{ label: string; value: string }> = [
   { label: "Every hour", value: "rate(1 hour)" },
-  { label: "Every day at 9 AM UTC", value: "cron(0 9 * * ? *)" },
+  { label: "Every day 09:00", value: "cron(0 9 * * ? *)" },
   { label: "Every Monday 09:00", value: "cron(0 9 ? * MON *)" },
   { label: "Every 15 minutes", value: "rate(15 minutes)" },
 ];

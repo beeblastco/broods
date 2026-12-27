@@ -55,7 +55,15 @@ export async function cliWorkspaceSandbox(
     `${listed.stdout} ${sandboxes.stdout}`,
   );
 
+  const dryRun = broods(["workspace", "delete", name, "--yes", "--dry-run"]);
   const read = broods(["workspace", "get", name]);
+  assertStep(
+    "a delete with an unknown option is refused and deletes nothing",
+    dryRun.status === 1 &&
+      dryRun.stderr.includes("Unknown option --dry-run") &&
+      read.status === 0,
+    `${dryRun.stderr} ${read.stderr}`,
+  );
   assertStep(
     "get finds a workspace by its name",
     read.status === 0 && read.stdout.includes(workspaceId),

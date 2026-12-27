@@ -1,33 +1,13 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Prelude
 import Spec.Sandbox.Twins.Tools.Js
-
-/-!
-Twins for the functions listed in `.lake/worklist/assign6/sandbox6b.tsv`.
--/
 
 namespace Spec.Sandbox.Wavesandbox6b
 
 open Lean Spec
+open Spec.Sandbox.Prelude (field isTrue isUndef same truthy undef)
 
 private def machine : String := "apps/core/src/harness/sandbox/machine-executor.ts#"
-private def undef : Json := Twin.undefinedJson
-
-private def field (value : Json) (name : String) : Json :=
-  (value.getObjVal? name).toOption.getD undef
-
-private def same (a b : Json) : Bool := a.compress == b.compress
-
-private def isUndef (value : Json) : Bool := same value undef
-
-private def truthy (value : Json) : Bool :=
-  match value with
-  | .null | .bool false => false
-  | .str "" => false
-  | .num n => n.mantissa != 0
-  | other => !isUndef other
-
-private def isTrue (value : Json) : Bool := same value (toJson true)
-
 private def fnRef (name : String := "") : Json := Json.mkObj [("$fn", toJson name)]
 
 private def asInt (value : Json) : Option Int := value.getInt?.toOption
@@ -405,7 +385,7 @@ def cloudflareRun (call : Json) : Prog Json := do
   let config := Twin.field (Twin.self call) "#config"
   let plane := field config "controlPlane"
   let startedAt ← Prog.effect "Date.now"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   let reserved ←
     if isTrue (field config "persistent") && !isUndef key then
       Prog.effect "reservePlatformSandbox" [toJson "cloudflare", field plane "accountId", key]
@@ -448,7 +428,7 @@ def cloudflareRun (call : Json) : Prog Json := do
   | .ok result => return result
   | .error error => Prog.fail error
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (machine ++ "sendReady") sendReady,
    Twin.traced (machine ++ "armExpiry") armExpiry,

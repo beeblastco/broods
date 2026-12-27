@@ -1,11 +1,13 @@
 import { type Infer, v } from "convex/values";
+import { heldMcpBundle } from "../model/bundles";
 import { getStageForWrite } from "../model/ownership/stage";
-import type { GeneratedIds } from "./types";
+import type { CliManifestResource, GeneratedIds } from "./types";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
   internalMutation,
   internalQuery,
   type MutationCtx,
+  type QueryCtx,
 } from "../_generated/server";
 import {
   ensureStageDeployment,
@@ -16,6 +18,8 @@ import { hasDashboardPermission } from "../model/access";
 import { userByAuthId } from "../model/ownership/org";
 import { accountCipher } from "../model/accountKeys";
 import { hexFromBytes, sha256Hex } from "../model/accountSecrets";
+import { hookRefIds } from "../model/hookRefs";
+import { configObject, parseOr } from "../model/storedJson";
 import { deploymentRegionValidator } from "../schema";
 import { refreshAgentConfigsForEnvironmentVariable } from "../model/agentSync";
 import {
@@ -316,12 +320,8 @@ export const ensureRuntimeKeyBySecretHash = internalMutation({
     );
     if (!resolved) return null;
     const { projectDoc, stageDoc } = resolved;
-    const createdByAuthId = args.createdByAuthId;
-    const creator = createdByAuthId
-      ? await ctx.db
-          .query("users")
-          .withIndex("by_authId", (q) => q.eq("authId", createdByAuthId))
-          .unique()
+    const creator = args.createdByAuthId
+      ? await userByAuthId(ctx, args.createdByAuthId)
       : null;
     const result = await ensureStageDeployment(ctx, {
       authId: projectDoc.authId,
@@ -538,7 +538,12 @@ export const getManifestBySecretHash = internalQuery({
   },
   returns: v.union(
     v.null(),
-    v.object({ manifest: v.any(), ids: idsValidator, revision: v.number() }),
+    v.object({
+      manifest: v.any(),
+      ids: idsValidator,
+      revision: v.number(),
+      heldMcpBundles: v.record(v.string(), v.string()),
+    }),
   ),
   handler: async (ctx, args) => {
     const { secretHash, project, stage } = args;
@@ -569,6 +574,7 @@ export const getManifestBySecretHash = internalQuery({
       },
       ids: ids,
       revision: await manifestRevision(ctx, stageDoc._id),
+      heldMcpBundles: await heldMcpHashes(ctx, stageDoc._id),
     };
   },
 });
@@ -595,6 +601,27 @@ export const deploysBySecretHash = internalQuery({
   },
 });
 
+/**
+ * Call when a skill is deleted on the account. Its records hold only its name, so a skill made
+ * again under that name would pass for the one a stage deployed.
+ */
+export const forgetSkill = internalMutation({
+  args: { accountId: v.id("accounts"), name: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { accountId, name }): Promise<null> => {
+    const rows = await ctx.db
+      .query("cliExternalResources")
+      .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .collect();
+    for (const row of rows) {
+      if (row.kind === "skill" && row.name === name)
+        await ctx.db.delete(row._id);
+    }
+
+    return null;
+  },
+});
+
 /** What changed in a stage outside a sync since its last one; `null` when it never synced. */
 export const handChangesBySecretHash = internalQuery({
   args: {
@@ -602,8 +629,20 @@ export const handChangesBySecretHash = internalQuery({
     project: v.string(),
     stage: v.string(),
   },
-  returns: v.union(v.null(), handChangesValidator),
-  handler: async (ctx, args): Promise<HandChanges | null> => {
+  returns: v.union(
+    v.null(),
+    v.object({
+      handChanges: v.union(v.null(), handChangesValidator),
+      heldMcpBundles: v.record(v.string(), v.string()),
+    }),
+  ),
+  handler: async (
+    ctx,
+    args,
+  ): Promise<{
+    handChanges: HandChanges | null;
+    heldMcpBundles: Record<string, string>;
+  } | null> => {
     const account = await accountFromSecretHash(ctx, args.secretHash);
     if (!account) return null;
     const resolved = await resolveProjectStage(
@@ -615,11 +654,14 @@ export const handChangesBySecretHash = internalQuery({
     if (!resolved) return null;
     const { projectDoc, stageDoc } = resolved;
 
-    return await handChangesForStage(ctx, {
-      accountId: account._id,
-      projectId: projectDoc._id,
-      stageId: stageDoc._id,
-    });
+    return {
+      handChanges: await handChangesForStage(ctx, {
+        accountId: account._id,
+        projectId: projectDoc._id,
+        stageId: stageDoc._id,
+      }),
+      heldMcpBundles: await heldMcpHashes(ctx, stageDoc._id),
+    };
   },
 });
 
@@ -1194,6 +1236,7 @@ export const validateManifestForStage = internalQuery({
       externalIds.mcp,
       args.manifest.stage,
     );
+    await assertHooksInStage(ctx, args.stageId, args.manifest.resources);
 
     return null;
   },
@@ -1353,6 +1396,46 @@ export const syncManifestBySecretHash = internalMutation({
     };
   },
 });
+
+// A listed hook runs with the agent, so its id must be this stage's or an account-wide one.
+async function assertHooksInStage(
+  ctx: QueryCtx,
+  stageId: Id<"stages">,
+  resources: CliManifestResource[],
+): Promise<void> {
+  for (const resource of resources) {
+    if (resource.kind !== "agent") continue;
+    for (const ref of hookRefIds(parseOr(configObject, resource.config, {}))) {
+      const hookId = ctx.db.normalizeId("accountHooks", ref);
+      const hook = hookId ? await ctx.db.get(hookId) : null;
+      if (hook?.stageId && hook.stageId !== stageId)
+        throw new ClientError(
+          `agent:${resource.name} lists hook ${ref}, which belongs to another stage`,
+        );
+    }
+  }
+}
+
+// Server name to the sha256 of the bundle its row holds: what a sync may name instead of sending.
+async function heldMcpHashes(
+  ctx: QueryCtx,
+  stageId: Id<"stages">,
+): Promise<Record<string, string>> {
+  const rows = await ctx.db
+    .query("mcp")
+    .withIndex("by_stageId_and_status_and_name", (q) =>
+      q.eq("stageId", stageId).eq("status", "active"),
+    )
+    .collect();
+
+  return Object.fromEntries(
+    rows.flatMap((row) => {
+      const held = heldMcpBundle(row);
+
+      return held ? [[row.name, held.sha256]] : [];
+    }),
+  );
+}
 
 // Throttled: nearly every dashboard subscription reads the project doc, and `broods dev`
 // syncs on every save.

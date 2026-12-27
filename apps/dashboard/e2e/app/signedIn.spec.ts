@@ -130,7 +130,8 @@ test("a page off the canvas subscribes to no palette data until the palette is w
     "the crons wait for the palette",
   ).toBe(false);
 
-  await page.locator("[data-palette-trigger]").click();
+  // React can still hold the streamed copy of the header in a hidden div.
+  await page.locator("[data-palette-trigger] >> visible=true").click();
   await expect(page.getByRole("dialog")).toContainText("Go to");
   await expect
     .poll(() => subscribed("canvas:getByProject"), {

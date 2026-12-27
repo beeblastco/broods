@@ -259,6 +259,53 @@ test("a service daemon keeps its instance, audits each command and can refuse ba
   expect(audit[1]).toMatchObject({ detail: "echo never-runs", exitCode: null });
 });
 
+test("broods machine --no-bash refuses bash without a service too", async (): Promise<void> => {
+  const core = startFakeCore((frame): MachineCoreFrame | null =>
+    frame.type === "hello"
+      ? {
+          type: "exec",
+          id: "exec_1",
+          code: "echo never-runs",
+          timeoutSeconds: 5,
+          outputLimitBytes: 1024,
+        }
+      : null,
+  );
+  servers.push(core.server);
+  const home = mkdtempSync(join(tmpdir(), "broods-machine-"));
+  workdirs.push(home);
+  const daemon = Bun.spawn({
+    cmd: [
+      process.execPath,
+      new URL("../src/cli/index.ts", import.meta.url).pathname,
+      "machine",
+      "my-mac",
+      "--no-bash",
+      "--stage",
+      "development",
+      "--project",
+      "demo",
+    ],
+    cwd: home,
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      BROODS_BASE_URL: core.url,
+      BROODS_TOKEN: "token",
+    },
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+
+  await daemon.exited;
+
+  expect(core.received[1]).toMatchObject({
+    type: "result",
+    exitCode: null,
+    stderr: "bash is turned off on this computer\n",
+  });
+});
+
 test("a command that cannot start still answers the agent and ends in the audit", async (): Promise<void> => {
   const core = startFakeCore((frame): MachineCoreFrame | null =>
     frame.type === "hello"

@@ -23,8 +23,8 @@ const SIDE_FAN_INSET = 8;
 
 const SIDE_FAN_SPACING = 24;
 
-// Card side handles sit at `top-12` in `BaseNode.tsx`; a shorter box has them at its middle.
-const SIDE_HANDLE_TOP = 48;
+// Card side handles sit at `top-15` in `BaseNode.tsx`; a shorter box has them at its middle.
+const SIDE_HANDLE_TOP = 60;
 
 const STEP_TRIES = 5;
 
@@ -340,14 +340,13 @@ function findLane(
   runs: Runs,
   owner: string,
   base: number,
-  direction: -1 | 0 | 1,
+  direction: -1 | 1,
   from: number,
   to: number,
   spacing: number,
 ): number {
   for (let step = 0; ; step++) {
-    const offset = direction === 0 ? alternatingOffset(step) : direction * step;
-    const at = base + offset * spacing;
+    const at = base + direction * step * spacing;
     if (runClear(runs, { at: at, from: from, owner: owner, to: to }, spacing)) {
       return at;
     }
@@ -688,7 +687,7 @@ function takeLane(
   runs: Runs,
   owner: string,
   base: number,
-  direction: -1 | 0 | 1,
+  direction: -1 | 1,
   from: number,
   to: number,
   spacing: number,

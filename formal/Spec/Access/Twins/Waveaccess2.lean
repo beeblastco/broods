@@ -166,15 +166,19 @@ private def delegatedChain (args : Json) : Json :=
   let principal := Twin.arg args 0
   let chain := field principal "chain"
   if !truth chain then .null else .arr ((items chain ++ [obj [("kind", .str "agent"), ("agentId", field principal "agentId")]]).toArray)
-private def deleteAccountAttachments (call : Json) : Prog Json := do
-  let bucket ← Prog.effect "optionalEnv" [.str "FILESYSTEM_BUCKET_NAME"]
+private def deletePlatformPrefix (call : Json) : Prog Json := do
+  let bucket ← Prog.effect "optionalEnv" [Twin.callArg call 0]
   if !truth bucket then return toJson (0 : Nat)
+  Prog.effect "deleteS3Prefix" [bucket, Twin.callArg call 1]
+private def deleteAccountAttachments (call : Json) : Prog Json := do
   let pre ← Prog.effect "attachmentStorePrefix" [Twin.callArg call 0]
-  Prog.effect "deleteS3Prefix" [bucket, pre]
+  Prog.effect "deletePlatformPrefix" [.str "FILESYSTEM_BUCKET_NAME", pre]
+/-- Only the platform bucket is cleared, so a workspace in the customer's own bucket keeps its files. -/
 private def deleteWorkspaceFilesystems (call : Json) : Prog Json := do
   let mut total : JsonNumber := natNum 0
   for workspace in items (Twin.callArg call 1) do
-    let deleted ← Prog.effect "deleteWorkspaceFilesystem" [Twin.callArg call 0, field workspace "workspaceId", field (field workspace "config") "storage"]
+    let base ← Prog.effect "workspaceNamespace" [Twin.callArg call 0, field workspace "workspaceId"]
+    let deleted ← Prog.effect "deletePlatformPrefix" [.str "FILESYSTEM_BUCKET_NAME", .str (text base ++ "/")]
     match deleted with | .num n => total := numAdd total n | _ => return ← Prog.unsupported "non-numeric deletion count"
   return .num total
 private def handleMcpServiceRoute (call : Json) : Prog Json := do
@@ -541,19 +545,19 @@ private def retiredOptionsRefusal (call : Json) : Prog Json := do
       if truth refusal then field refusal "message" else .str "Invalid sandbox configuration"]
 
 private def deleteAccountBundles (call : Json) : Prog Json := do
-  let bucket ← Prog.effect "requireEnv" [.str "TOOL_BUNDLES_BUCKET_NAME"]
+  let bucket := Json.str "TOOL_BUNDLES_BUCKET_NAME"
   let encoded := encodeURIComponent (text (Twin.callArg call 0))
   let outcomes ← Prog.all
-    [("deleteS3Prefix", [bucket, .str ("account-hooks/" ++ encoded ++ "/")]),
-     ("deleteS3Prefix", [bucket, .str ("account-mcp/" ++ encoded ++ "/")])]
+    [("deletePlatformPrefix", [bucket, .str ("account-hooks/" ++ encoded ++ "/")]),
+     ("deletePlatformPrefix", [bucket, .str ("account-mcp/" ++ encoded ++ "/")])]
   match outcomes with
   | [.ok (.num hooks), .ok (.num mcp)] => return .num (numAdd hooks mcp)
   | [.threw err _, _] | [_, .threw err _] => Prog.fail err
   | _ => Prog.unsupported "non-numeric deletion count"
 
 private def deleteAccountSkills (call : Json) : Prog Json := do
-  let bucket ← Prog.effect "skillsBucketName"
-  Prog.effect "deleteS3Prefix" [bucket, .str (text (Twin.callArg call 0) ++ "/")]
+  Prog.effect "deletePlatformPrefix"
+    [.str "SKILLS_BUCKET_NAME", .str (text (Twin.callArg call 0) ++ "/")]
 
 private def isDottedQuad (host : String) : Bool :=
   match host.splitOn "." with
@@ -580,25 +584,12 @@ private def settled (outcomes : List Outcome) : Prog (List Json) := do
   | _ :: _ :: _ => Prog.unsupported "several rejections race"
   | [] => pure (outcomes.filterMap fun | .ok v => some v | _ => none)
 
-private def dedupe (values : List Json) : List Json :=
-  values.foldl (fun seen v => if seen.contains v then seen else seen ++ [v]) []
-
-private def reservationKeys (account : Json) : Nat → Json → List Json → Prog (List Json)
-  | 0, _, _ => Prog.unsupported "more reservation pages than the model allows"
-  | fuel + 1, cursor, keys => do
-    let page ← Prog.effect "runtime.query"
-      [.str "listAccountSandboxReservations", obj [("accountId", account), ("cursor", cursor)]]
-    let keys := keys ++ (items (field page "page")).map (field · "reservationKey")
-    let next := if truth (field page "isDone") then Json.null else field page "cursor"
-    if next == .null then return keys
-    reservationKeys account fuel next keys
-
 private def deleteAccountRuntimeData (call : Json) : Prog Json := do
   let account := field (Twin.callArg call 0) "accountId"
   let _ ← Prog.effect "getStorage"
   let workspaces ← Prog.effect "getStorage().workspaceConfigs.list" [account]
-  let keys ← reservationKeys account 256 .null []
-  let released ← Prog.effect "releaseReservedSandboxes" [account, .arr (dedupe keys).toArray]
+  let keys ← Prog.effect "accountReservationKeys" [account]
+  let released ← Prog.effect "releaseReservedSandboxes" [account, keys]
   let results ← settled (← Prog.all
     [("deleteConvexRuntimeRows", [account]), ("deleteWorkspaceFilesystems", [account, workspaces])])
   let _ ← Prog.effect "getStorage"
@@ -650,6 +641,13 @@ private def compressMappedIpv4 (host : String) : Option String :=
 private def urlSafe (c : Char) : Bool :=
   c.isAlphanum || "-._~/:%".toList.contains c
 
+/-- A host the parser reads as an IPv4 number and may respell, such as `0x7f.1` or `127.0.0.1.`. -/
+private def respelledIpv4 (host : String) : Bool :=
+  let labels := host.splitOn "."
+  let quad := labels.length == 4 && labels.all fun label => label.toNat?.isSome
+  let last := ((labels.reverse.dropWhile String.isEmpty).headD "").toList
+  !quad && last.head?.any Char.isDigit
+
 /-- `new URL(value)` over the shapes the model covers: `scheme://host[:port][/path]`. -/
 private inductive ParsedUrl where
   | invalid
@@ -675,6 +673,7 @@ private def parseUrl (value : String) : ParsedUrl :=
         | [h, p] => (h, ":" ++ p)
         | _ => (lower, "")
     if port == ":443" || port == ":80" || port == ":21" then .other "default port" else
+    if respelledIpv4 hostRaw then .other "an IPv4 number in another spelling" else
     let hostname :=
       if startsWith hostRaw "[" then
         match compressMappedIpv4 (String.ofList (hostRaw.toList.drop 1).dropLast) with
@@ -943,7 +942,8 @@ private def accountRoutes (request auth : Json) (method rawPath : String) : Prog
       let _ ← Prog.effect "getStorage"
       let account ← Prog.effect "getStorage().accounts.getById" [accountId]
       if !truth account then
-        return ← Prog.effect "errorResponse" [toJson (404 : Nat), .str "Account not found"]
+        return ← Prog.effect "errorResponse"
+          [toJson (404 : Nat), .str "Account not found", obj [("code", .str "account_not_found")]]
       return ← Prog.effect "deleteAccountResponse" [account]
   | _ => pure ()
   Prog.effect "errorResponse" [toJson (404 : Nat), .str "Not found"]
@@ -1200,7 +1200,7 @@ private def followAttachedExecution (call : Json) : Prog Json := do
   let _ ← Prog.drain (fun _ _ => pure ()) 4096
   let outcome ← Prog.attempt "followExecution"
     [socket, obj [("$signal", .bool false)], obj
-      ([("connection", Twin.callArg call 5),
+      ([("backpressureBytes", Twin.callArg call 9), ("connection", Twin.callArg call 5),
         ("scope", obj [("accountId", field (sockData socket) "accountId"), ("agentId", field message "agentId"),
           ("conversationKey", field active "publicConversationKey")]),
         ("eventId", field active "publicEventId"), ("eventKey", Twin.callArg call 8), ("snapshot", snapshot)] ++
@@ -1276,7 +1276,8 @@ private def attachBody (call socket message active timer statusUrl : Json) : Pro
       ("status", state), ("statusUrl", statusUrl)] ++ from_ ++ through)]
   let _ ← Prog.effect "clearTimeout" [timer]
   let _ ← Prog.effect "followAttachedExecution"
-    [socket, active, message, statusUrl, status, connection, snapshot, replayFrom, eventKey]
+    [socket, active, message, statusUrl, status, connection, snapshot, replayFrom, eventKey,
+     field (Twin.callArg call 2) "backpressureBytes"]
   return ()
 
 /-- The catch's read of `abort.signal.aborted`, the last one the call made. -/
@@ -1380,6 +1381,7 @@ def twins : List Spec.Twin :=
    Twin.traced (gateway ++ "responseJson") responseJson,
    plain (http ++ "parseJsonBody") parseJsonBody,
    Twin.traced (cleanup ++ "deleteAccountAttachments") deleteAccountAttachments,
+   Twin.traced (cleanup ++ "deletePlatformPrefix") deletePlatformPrefix,
    Twin.traced (cleanup ++ "deleteWorkspaceFilesystems") deleteWorkspaceFilesystems,
    plain (principal ++ "channelPrincipalChain") channelPrincipalChain,
    plain (principal ++ "runPrincipal") runPrincipal,

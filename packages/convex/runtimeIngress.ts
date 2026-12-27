@@ -25,6 +25,7 @@ import {
   ingressModeValidator,
   ingressStatusValidator,
   publicDeploymentIngressValidator,
+  runtimeAsyncAgentResultsFields,
   runtimeHarnessSessionsFields,
   systemModelMessageValidator,
 } from "./schema";
@@ -539,6 +540,7 @@ export const saveHarnessSession = internalMutation({
     resumeState: v.optional(v.any()),
     checkpointId: v.optional(v.id("_storage")),
     reservationKey: v.optional(v.string()),
+    machine: v.optional(v.string()),
     // Ignored. The core before harness-v2 still sends both while a deploy rolls out.
     entries: v.optional(v.any()),
     afterSequence: v.optional(v.number()),
@@ -570,6 +572,7 @@ export const saveHarnessSession = internalMutation({
       resumeState: args.resumeState,
       checkpointId: args.checkpointId,
       reservationKey: args.reservationKey,
+      machine: args.machine,
       updatedAt: Date.now(),
     };
     if (existing) {
@@ -654,13 +657,7 @@ export const getStatusWithResult = internalQuery({
         v.object({
           eventId: v.string(),
           conversationKey: v.string(),
-          status: v.union(
-            v.literal("processing"),
-            v.literal("awaiting_approval"),
-            v.literal("awaiting_input"),
-            v.literal("completed"),
-            v.literal("failed"),
-          ),
+          status: runtimeAsyncAgentResultsFields.status,
           response: v.optional(v.any()),
           approvals: v.optional(v.array(v.any())),
           questions: v.optional(v.array(v.any())),
@@ -1845,7 +1842,6 @@ async function getCoordinator(
     .unique();
 }
 
-// A lease ending this millisecond is still live; the fence and every expiry agree on it.
 async function harnessSessionRow(
   ctx: MutationCtx,
   conversationKey: string,
@@ -1858,6 +1854,7 @@ async function harnessSessionRow(
     .unique();
 }
 
+// A lease ending this millisecond is still live; the fence and every expiry agree on it.
 function hasActiveOwner(
   coordinator: Doc<"runtimeConversationCoordinators">,
   now: number,
@@ -1915,16 +1912,14 @@ async function prepareAdmissionCoordinator(
     channelTarget?: Infer<typeof channelTargetValidator>;
   },
   now: number,
-  existingCoordinator?: Doc<"runtimeConversationCoordinators"> | null,
+  existingCoordinator: Doc<"runtimeConversationCoordinators"> | null,
 ): Promise<{
   coordinator: Doc<"runtimeConversationCoordinators">;
   queue: { queuedCount: number; queuedBytes: number };
   rows: Doc<"runtimeIngressEnvelopes">[];
 }> {
   let coordinator =
-    (existingCoordinator !== undefined
-      ? existingCoordinator
-      : await getCoordinator(ctx, args.conversationKey)) ??
+    existingCoordinator ??
     (await createCoordinator(ctx, {
       accountId: args.accountId,
       agentId: args.agentId,

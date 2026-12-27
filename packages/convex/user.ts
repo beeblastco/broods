@@ -4,6 +4,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import { components, internal } from "./_generated/api";
 import { action, internalMutation, mutation, query } from "./_generated/server";
 import { authKit } from "./auth";
+import { requireAuthUser } from "./model/authUser";
 import { hexFromBytes } from "./model/accountSecrets";
 import { ClientError } from "./model/clientError";
 import { sharedOwnedOrgs } from "./model/ownership/org";
@@ -92,10 +93,7 @@ export const updateProfile = mutation({
   },
   returns: v.id("users"),
   handler: async (ctx, args): Promise<Id<"users">> => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     const user = await ctx.db
       .query("users")
@@ -157,10 +155,7 @@ export const requestAccountDeletion = mutation({
   args: {},
   returns: v.object({ scheduledFor: v.number() }),
   handler: async (ctx): Promise<{ scheduledFor: number }> => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     const user = await ctx.db
       .query("users")

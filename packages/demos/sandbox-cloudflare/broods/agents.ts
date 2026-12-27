@@ -11,7 +11,7 @@ export const cloudflareSandbox = defineSandbox({
   outputLimitBytes: 65536,
   lifecycle: { idleTimeoutSeconds: 600 },
   envVars: {
-    SANDBOX_SMOKE_VAR: env("SANDBOX_SMOKE_VAR"),
+    SANDBOX_SMOKE_VAR: "sandbox-env-ok",
   },
 });
 

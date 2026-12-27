@@ -1,7 +1,7 @@
 # Build from the monorepo root: docker build -f apps/discord-forwarder/Dockerfile .
 # Pin the digest: the version tag is republished when the base image rebuilds.
 # checkov:skip=CKV_DOCKER_7:BUN_IMAGE defaults to a version and immutable digest; the scanner does not resolve ARG in FROM.
-ARG BUN_IMAGE=oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f
+ARG BUN_IMAGE=oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a
 FROM ${BUN_IMAGE} AS deps
 WORKDIR /app
 COPY package.json bun.lock ./
@@ -17,11 +17,7 @@ COPY packages/convex/package.json ./packages/convex/
 COPY packages/broods/package.json ./packages/broods/
 RUN bun install --frozen-lockfile --ignore-scripts
 
-FROM ${BUN_IMAGE} AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/discord-forwarder/node_modules ./apps/discord-forwarder/node_modules
-COPY package.json bun.lock ./
+FROM deps AS builder
 # The core modules the forwarder imports by relative path. Neither imports
 # another workspace file. Rename one and this build breaks. `packages/convex`
 # is only ever a type import here, so the bundle needs none of it.

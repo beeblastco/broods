@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign6/sandbox6a.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox6a
 
 open Lean Spec
@@ -31,7 +27,7 @@ private def runSweep (call : Json) : Prog Json := do
   Prog.spawn "sweepExpiredSandboxes"
   return Twin.undefinedJson
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/sandbox/harness-shell-process.ts#processFileStream"
      processFileStream,

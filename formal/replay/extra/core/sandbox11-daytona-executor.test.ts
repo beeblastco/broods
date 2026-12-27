@@ -439,14 +439,14 @@ describe("daytona run", () => {
     expect(commands).toHaveLength(2);
   });
 
-  test("keeps the CIDRs of a restricted allowlist", async (): Promise<void> => {
+  test("keeps the domains and CIDRs of a restricted allowlist", async (): Promise<void> => {
     const result = await new DaytonaSandboxExecutor(
       config({
         persistent: false,
         network: {
           mode: "restricted",
           allowDomains: ["a.example.com"],
-          allowCidrs: ["10.0.0.0/8"],
+          allowCidrs: ["1.1.1.1/32"],
         },
       }),
     ).run({
@@ -458,7 +458,11 @@ describe("daytona run", () => {
     expect(result.ok).toBe(true);
     expect(deletes).toHaveLength(1);
     expect(creates[0]).toMatchObject({
-      networkPolicy: { blockAll: true, allowCidrs: ["10.0.0.0/8"] },
+      networkPolicy: {
+        blockAll: true,
+        allowCidrs: ["1.1.1.1/32"],
+        allowDomains: ["a.example.com"],
+      },
     });
   });
 

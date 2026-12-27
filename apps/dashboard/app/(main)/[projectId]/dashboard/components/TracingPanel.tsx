@@ -3343,7 +3343,7 @@ const TaskListRow = memo(function TaskListRow({
                 {waiting ?? cause}
               </span>
             )}
-            <span className="w-8 shrink-0 text-right text-muted-foreground tabular-nums">
+            <span className="min-w-8 shrink-0 text-right whitespace-nowrap text-muted-foreground tabular-nums">
               {age}
             </span>
             <span className="w-13 shrink-0 text-right text-muted-foreground tabular-nums">

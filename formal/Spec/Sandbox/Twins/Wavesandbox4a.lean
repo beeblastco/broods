@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Prelude
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign4/sandbox4a.tsv`.
@@ -7,26 +8,7 @@ Twins for the functions listed in `.lake/worklist/assign4/sandbox4a.tsv`.
 namespace Spec.Sandbox.Wavesandbox4a
 
 open Lean Spec
-
-private def undef : Json := Twin.undefinedJson
-
-private def isUndef (j : Json) : Bool := j.compress == undef.compress
-
-private def isNullish (j : Json) : Bool := isUndef j || j == .null
-
-private def field (j : Json) (k : String) : Json := (j.getObjVal? k).toOption.getD undef
-
-private def str (j : Json) : String := j.getStr?.toOption.getD ""
-
-private def items (j : Json) : List Json := (j.getArr?.toOption.getD #[]).toList
-
-private def truthy (j : Json) : Bool :=
-  match j with
-  | .null | .bool false | .str "" => false
-  | .num n => n.mantissa != 0
-  | other => !isUndef other
-
-private def orElse (j fallback : Json) : Json := if isNullish j then fallback else j
+open Spec.Sandbox.Prelude (field isNullish isUndef items orElse str truthy undef)
 
 private def num? (j : Json) : Option Nat :=
   match j with
@@ -249,6 +231,16 @@ def isMicrovmGone (call : Json) : Prog Json := do
   return toJson (field error "name" == toJson "ResourceNotFoundException" ||
     contains message "not found" || contains message "not exist")
 
+/-- What `isSandboxGoneError` reads from a message; `ENOTFOUND` is a failed host name lookup. -/
+private def saysGone (message : Json) : Bool :=
+  match message with
+  | .str text =>
+    let lower := text.toLower
+    !contains text "ENOTFOUND" && (contains lower "not found" || contains lower "notfound" ||
+      contains lower "does not exist" || contains lower "no such" ||
+      contains lower "already deleted" || contains lower "already destroyed")
+  | _ => false
+
 /-- `isSandboxGoneError`. -/
 def isSandboxGoneError (call : Json) : Prog Json := do
   let error := Twin.callArg call 0
@@ -257,29 +249,30 @@ def isSandboxGoneError (call : Json) : Prog Json := do
     return toJson true
   let fields ← Prog.effect "parseOr"
     [Json.mkObj [("$opaque", toJson "ZodMiniObject")], error]
-  if !truthy fields then
-    return match error with
-      | .str text =>
-        let lower := text.toLower
-        toJson (contains lower "not found" || contains lower "notfound" ||
-          contains lower "does not exist" || contains lower "no such")
-      | _ => toJson false
+  if !truthy fields then return toJson (saysGone error)
   let status := orElse (orElse (field fields "statusCode") (field fields "status")) (field fields "code")
   if status == toJson (404 : Nat) || status == toJson (410 : Nat) then return toJson true
-  let lower := (match field fields "message" with | .str text => text | _ => "").toLower
-  return toJson (contains lower "not found" || contains lower "notfound" ||
-    contains lower "does not exist" || contains lower "no such" ||
-    contains lower "already deleted" || contains lower "already destroyed")
+  return toJson (saysGone (field fields "message"))
 
 private def vercelAuth (config : Json) : Prog (List (String × Json)) := do
   let auth ← Prog.effect "vercelAuthOptions" [config]
   return spread auth
 
+/-- `keyNamespace` (`utils.ts`): what a `fs-` key names before its last `@`, the sandbox config after it. -/
+def namespaceOfKey (key : String) : String :=
+  match (key.splitOn "@").reverse with
+  | config :: before@(_ :: _) =>
+    let name := "@".intercalate before.reverse
+    if key.startsWith "fs-" && name.length > 3 && !config.isEmpty && !config.contains '/'
+        && !name.any (['\n', '\r', '\u2028', '\u2029'].contains ·)
+      then name else key
+  | _ => key
+
 /-- `VercelSandboxExecutor.release`. -/
 def vercelRelease (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then return undef
   let expected := field request "expectedExternalId"
   let name ←
@@ -306,7 +299,7 @@ def vercelSnapshot (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
   let body : Prog Json := do
-    let key ← Prog.effect "sandboxReservationKey" [request]
+    let key ← Prog.effect "sandboxReservationKey" [request, config]
     if !truthy key then
       return ← Prog.fail (← Prog.effect "new ClientError" [toJson "a persistent sandbox reservation key is required"])
     let name ← Prog.effect "getSandboxExternalId" [toJson "vercel", key]
@@ -320,6 +313,7 @@ def vercelSnapshot (call : Json) : Prog Json := do
     if !isUndef (field sandbox "expiresAt") then
       return ← Prog.unsupported "keep-alive path has no recording"
     let _ ← Prog.effect "configString" [field (field config "options") "workspaceRoot"]
+    let _ ← Prog.effect "keyNamespace" [key]
     let snapshot ← Prog.effect "sandbox.snapshot" [Json.mkObj [("expiration", toJson (0 : Nat))]]
     if field snapshot "status" != toJson "created" then
       return ← Prog.throwError "Error"
@@ -328,6 +322,13 @@ def vercelSnapshot (call : Json) : Prog Json := do
   Prog.catchFail body (rethrowingUnsupported fun error => do
     let classified ← Prog.effect "classifyVercelError" [error]
     Prog.fail classified)
+
+/-- `publicEndpointOnly`: the client dials only checked public addresses, or as it likes. -/
+def publicEndpointOnly (call : Json) : Prog Json := do
+  if Twin.env call "ALLOW_PRIVATE_STORAGE_ENDPOINTS" == toJson "true" then return Json.mkObj []
+  let _ ← Prog.effect "assertPublicHttpsUrl" [Twin.callArg call 0, toJson "storage endpoint"]
+  return Json.mkObj [("requestHandler", Json.mkObj [("httpsAgent",
+    Json.mkObj [("lookup", Json.mkObj [("$fn", toJson "publicHostLookup")])])])]
 
 /-- `awsClient`: a client per access object, or the module's default one. -/
 def awsClient (call : Json) : Prog Json := do
@@ -339,10 +340,14 @@ def awsClient (call : Json) : Prog Json := do
     let existing ← Prog.effect "accessClients.get" [access]
     if truthy existing then return existing
     let region := if isNullish (field access "region") then envRegion else field access "region"
+    let endpoint := field access "endpoint"
+    let guard ← if truthy endpoint then Prog.effect "publicEndpointOnly" [endpoint]
+      else pure (Json.mkObj [])
+    let handler := field guard "requestHandler"
     let client ← Prog.effect "new AwsS3Client"
       [options region
-        ((if truthy (field access "endpoint") then
-            [("endpoint", field access "endpoint"), ("forcePathStyle", toJson true)] else []) ++
+        ((if truthy endpoint then [("endpoint", endpoint), ("forcePathStyle", toJson true)] else []) ++
+          (if isUndef handler then [] else [("requestHandler", handler)]) ++
           (if truthy (field access "credentials") then
             [("credentials", field access "credentials")] else []))]
     let _ ← Prog.effect "accessClients.set" [access, client]
@@ -366,13 +371,14 @@ def harnessKill (call : Json) : Prog Json := do
   let pid1 ← q ".pid"
   let pid2 ← q ".pid"
   let pid3 ← q ".pid"
+  let running1 ← q ".running"
   let exit1 ← q ".exit"
   let exit2 ← q ".exit"
-  let running ← q ".running"
+  let running2 ← q ".running"
   let command := "; ".intercalate
     [s!"if [ -f {pid1} ]; then kill -TERM -\"$(cat {pid2})\" 2>/dev/null || true; sleep 0.05; kill -KILL -\"$(cat {pid3})\" 2>/dev/null || true; fi",
-     s!"[ -f {exit1} ] || echo 143 > {exit2}",
-     s!"rm -f {running}"]
+     s!"[ ! -f {running1} ] || [ -f {exit1} ] || echo 143 > {exit2}",
+     s!"rm -f {running2}"]
   let result ← Prog.effect "this.#executor.exec" [toJson command]
   if field result "exitCode" != toJson (0 : Nat) then
     let error ← Prog.effect "shellProcessError" [toJson "kill command", result]
@@ -435,7 +441,7 @@ private def stateDropped (call : Json) (name : String) (drop : String → Bool) 
 def microvmRelease (call : Json) : Prog Json := do
   let request := Twin.callArg call 0
   let config := Twin.field (Twin.self call) "#config"
-  let key ← Prog.effect "sandboxReservationKey" [request]
+  let key ← Prog.effect "sandboxReservationKey" [request, config]
   if !truthy key then return undef
   let expected := field request "expectedExternalId"
   let microvmId ←
@@ -463,7 +469,8 @@ def microvmRelease (call : Json) : Prog Json := do
 
 /-- `MicrovmSandboxExecutor.getInstanceInfo`. -/
 def microvmInstanceInfo (call : Json) : Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [Twin.callArg call 0]
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   let microvmId ←
     if truthy key then Prog.effect "getSandboxExternalId" [toJson "lambda", key]
     else pure Json.null
@@ -483,7 +490,8 @@ def microvmInstanceInfo (call : Json) : Prog Json := do
 
 /-- `CloudflareSandboxExecutor.getInstanceInfo`. -/
 def cloudflareInstanceInfo (call : Json) : Prog Json := do
-  let key ← Prog.effect "sandboxReservationKey" [Twin.callArg call 0]
+  let key ← Prog.effect "sandboxReservationKey"
+    [Twin.callArg call 0, Twin.field (Twin.self call) "#config"]
   let id ←
     if truthy key then Prog.effect "getSandboxExternalId" [toJson "cloudflare", key]
     else pure Json.null
@@ -1092,6 +1100,7 @@ def twins : List Spec.Twin :=
    Twin.traced (sandboxDir ++ "utils.ts#isSandboxGoneError") isSandboxGoneError,
    Twin.traced (vercel ++ "release") vercelRelease,
    Twin.traced (vercel ++ "snapshot") vercelSnapshot,
+   Twin.traced "apps/core/src/shared/s3.ts#publicEndpointOnly" publicEndpointOnly,
    Twin.traced "apps/core/src/shared/s3.ts#awsClient" awsClient,
    Twin.traced (sandboxDir ++ "harness-shell-process.ts#HarnessShellProcess.kill") harnessKill,
    Twin.traced (session ++ "spawnCommand") spawnCommand,

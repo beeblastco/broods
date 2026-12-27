@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 // `broods run` sends the stage ticket, not the runtime key, re-minted with under a minute left.
 // Without a login it keeps the runtime key.
 
-const CLI = new URL("../src/cli/index.ts", import.meta.url).pathname;
+import { runCliProcess } from "./fixtures/run-cli.ts";
 const RESOURCES_MODULE = join(import.meta.dir, "..", "src", "resources.ts");
 
 const servers: Array<{ stop: () => void }> = [];
@@ -98,6 +98,7 @@ function serveBackend(
 
 async function runAgent(
   baseUrl: string,
+  agentName = "support",
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const cwd = await mkdtemp(join(tmpdir(), "broods-run-ticket-"));
   workdirs.push(cwd);
@@ -118,11 +119,8 @@ export const support = defineAgent({
     join(cwd, ".env.local"),
     'BROODS_PROJECT="demo-app"\nBROODS_STAGE="x"\n',
   );
-  const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, "run", "support", "ping"],
+  return await runCliProcess(["run", agentName, "ping"], {
     cwd: cwd,
-    stdout: "pipe",
-    stderr: "pipe",
     // Minimal env, so the runner's own BROODS_* vars cannot shadow .env.local.
     env: {
       PATH: process.env.PATH ?? "",
@@ -131,13 +129,6 @@ export const support = defineAgent({
       BROODS_BASE_URL: baseUrl,
     },
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-
-  return { exitCode: exitCode, stdout: stdout, stderr: stderr };
 }
 
 test("run sends the stage ticket, not the runtime key", async (): Promise<void> => {
@@ -167,4 +158,16 @@ test("run without a login keeps the runtime key and says what it reaches", async
   expect(result.exitCode).toBe(0);
   expect(backend.authorizations).toEqual(["Bearer bsk_runtime-key-test"]);
   expect(result.stdout + result.stderr).toContain("No broods login");
+});
+
+test("run names the declared agents when the name is unknown", async (): Promise<void> => {
+  const backend = serveBackend(15 * 60_000);
+
+  const result = await runAgent(backend.baseUrl, "suport");
+
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain(
+    'No agent named "suport" in broods/. Found: support.',
+  );
+  expect(backend.authorizations).toEqual([]);
 });

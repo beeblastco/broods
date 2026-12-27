@@ -40,7 +40,7 @@ const DESCRIPTION = "Runs and observes this stage. Rotate it when it leaks.";
 
 const DOCS_URL = "https://docs.broods.app/reference/sdk";
 
-const CARD_CLASS = "overflow-x-auto rounded-lg border border-border bg-card";
+const CARD_CLASS = "overflow-x-auto rounded-lg border border-border";
 
 type RevealedKey = NonNullable<
   FunctionReturnType<typeof api.agent.deployments.revealKeyForStage>
@@ -64,8 +64,6 @@ interface ViewProps {
   onRotate?: () => Promise<void>;
   projectId?: Id<"projects">;
   stageId?: Id<"stages">;
-  projectSlug?: string;
-  stageSlug?: string;
 }
 
 export function RuntimeKeyDialog({
@@ -472,7 +470,7 @@ function SigningSecretRow({
         </DataTableSub>
       </DataTableCell>
       <DataTableCell muted className={current ? "font-mono" : undefined}>
-        {current ? current.hint : "Not generated"}
+        {current === undefined ? "—" : (current?.hint ?? "Not generated")}
       </DataTableCell>
       <DataTableCell muted>—</DataTableCell>
       <DataTableCell muted className="tabular-nums">
@@ -481,6 +479,7 @@ function SigningSecretRow({
       <DataTableCell muted>—</DataTableCell>
       <DataTableCell align="right">
         {writable &&
+          current !== undefined &&
           (current ? (
             <RotateAction onClick={() => setConfirming(true)} />
           ) : (

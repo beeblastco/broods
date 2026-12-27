@@ -34,8 +34,10 @@ import {
   cleanupObservabilitySocket,
   fetchTempoBackfill,
   handleObservabilityMessage,
+  ALL_SANDBOXES,
   lokiBackfillQuery,
   lokiLogEntry,
+  sandboxLogEntry,
   type ObservabilityGatewayData,
   type ObservabilityScope,
   openObservabilitySocket,
@@ -76,7 +78,10 @@ import {
   createSubagentTaskId,
   scopedDirectEventId,
 } from "../../core/src/shared/runtime-keys.ts";
-import { streamResponseSubject } from "../../core/src/shared/nats.ts";
+import {
+  RESPONSE_STREAM_MAX_AGE_MS,
+  streamResponseSubject,
+} from "../../core/src/shared/nats.ts";
 import {
   isObservabilityClientMessage,
   MAX_OBSERVABILITY_BACKFILL,
@@ -925,6 +930,222 @@ test("backs off status polls while an attached run stays quiet", async () => {
   }
 }, 10_000);
 
+test("a slow client gets every frame, and nothing queues for it while it is behind", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind, closed } = await followOver({
+    bytesPerSecond: 50_000,
+  });
+
+  expect(sequences).toEqual(Array.from({ length: 21 }, (_, i) => i + 1));
+  expect(queuedWhileBehind).toBe(0);
+  expect(closed).toBe(false);
+});
+
+test("the wait follows a backpressure limit smaller than one frame", async (): Promise<void> => {
+  const { sequences, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    backpressureBytes: 64 * 1024,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(closed).toBe(false);
+});
+
+test("a client that takes nothing is cut off", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind, closed } = await followOver({
+    bytesPerSecond: 0,
+  });
+
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+  expect(queuedWhileBehind).toBe(0);
+});
+
+test("a client that takes a few bytes now and then is cut off after the stream's maximum age", async (): Promise<void> => {
+  const { sequences, closed, elapsedMs } = await followOver({
+    bytesPerSecond: 200,
+  });
+
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+  expect(elapsedMs).toBeGreaterThan(RESPONSE_STREAM_MAX_AGE_MS);
+  expect(elapsedMs).toBeLessThan(RESPONSE_STREAM_MAX_AGE_MS + 5_000);
+});
+
+test("no reader is open while the next frame is looked up", async (): Promise<void> => {
+  const { sequences, queuedWhileBehind } = await followOver({
+    bytesPerSecond: 50_000,
+    lookupMs: 100,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(queuedWhileBehind).toBe(0);
+});
+
+test.each(["before the lookup", "after the lookup"] as const)(
+  "a client is cut off, not skipped ahead, when its next frame ages out %s",
+  async (agesOut): Promise<void> => {
+    const { sequences, closed } = await followOver({
+      bytesPerSecond: 50_000,
+      agesOut: agesOut,
+    });
+
+    expect(closed).toBe(true);
+    expect(sequences).toEqual(sequences.map((_, i) => i + 1));
+    expect(sequences.length).toBeLessThan(21);
+  },
+);
+
+test("a client is cut off, not told done, when the run ended and its next frame takes too long to look up", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    lookupMs: 25_000,
+  });
+
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+});
+
+test.each([false, true])(
+  "a client is cut off, not told done, when a reopened reader delivers nothing, live %p",
+  async (live): Promise<void> => {
+    const { sequences, types, closed } = await followOver({
+      bytesPerSecond: 50_000,
+      agesOut: "inside the reader",
+      live: live,
+    });
+
+    expect(types).not.toContain("done");
+    expect(closed).toBe(true);
+    expect(sequences.length).toBeLessThan(21);
+  },
+);
+
+test("a client is cut off, not told done, when the run ends in the last moment of its wait", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    // The status read answers after 3,010 ms, and the wait wakes at 3,020 ms.
+    bytesPerSecond: (_sent, sinceSendMs): number =>
+      sinceSendMs > 3_012 ? 1_000_000_000 : 0,
+    backpressureBytes: 256 * 1024,
+    agesOut: "inside the reader",
+    laterStatus: "completed",
+    live: true,
+  });
+
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  expect(sequences.length).toBeLessThan(21);
+});
+
+test("a client is cut off, not told done, when the reader never delivers what the run retained", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    reader: "delivers nothing",
+  });
+
+  expect(types).toEqual(["attached"]);
+  expect(closed).toBe(true);
+});
+
+test("a client is cut off, not told done, when a frame finds no room as its reader closes", async (): Promise<void> => {
+  const { sequences, types, closed, elapsedMs } = await followOver({
+    bytesPerSecond: 20_000,
+    backpressureBytes: 256 * 1024,
+    onlyFrame: "then a late one",
+  });
+
+  expect(sequences).toEqual([1]);
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+  // At once: the client needs 5 seconds to make room.
+  expect(elapsedMs).toBeLessThan(4_000);
+});
+
+test("a client gets the rest of a run that ended while its next frame was looked up", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    live: true,
+    lookupMs: 4_000,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+test("a client gets the rest of a run that ended while the snapshots failed", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    live: true,
+    lookupMs: 4_000,
+    snapshotsFail: true,
+  });
+
+  expect(sequences).toHaveLength(21);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+test("a client that got an error frame is still cut off when output after it is lost", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    agesOut: "inside the reader",
+    errorFirst: true,
+  });
+
+  expect(types).toContain("error");
+  expect(types).not.toContain("done");
+  expect(closed).toBe(true);
+});
+
+test("a run whose reader never opens ends with done", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    reader: "never opens",
+  });
+
+  expect(types).toEqual(["attached", "done"]);
+  expect(closed).toBe(false);
+});
+
+test("a client that has all of its run stays connected while another event of the conversation streams", async (): Promise<void> => {
+  const { sequences, types, closed } = await followOver({
+    bytesPerSecond: 10_000_000,
+    onlyFrame: "then other events",
+  });
+
+  expect(sequences).toEqual([1]);
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+// With no frames left, the snapshot answers the last sequence of the whole stream.
+test("a run with no frames left ends with done while other conversations publish", async (): Promise<void> => {
+  const { types, closed } = await followOver({
+    bytesPerSecond: 50_000,
+    othersPublish: true,
+  });
+
+  expect(types.at(-1)).toBe("done");
+  expect(closed).toBe(false);
+});
+
+// Both halves of the 20 ms wait, because either of the two waits may wake first.
+test.each([0, 10])(
+  "no status frame follows done when both waited for the client, phase %i ms",
+  async (phaseMs): Promise<void> => {
+    const { types } = await followOver({
+      // One frame per wait, so only `done` is left when the client stops reading for 8 seconds.
+      backpressureBytes: 64 * 1024,
+      bytesPerSecond: (sent, sinceSendMs): number =>
+        sent < 20 || sinceSendMs > 8_000 + phaseMs ? 10_000_000 : 0,
+      laterStatus: "completed",
+    });
+
+    expect(types.at(-1)).toBe("done");
+  },
+);
+
 test("does not duplicate a streamed error when durable failure arrives without done", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
@@ -999,6 +1220,9 @@ test("does not duplicate a streamed error when durable failure arrives without d
       1600,
       () => "consumer close",
     );
+    const closedAt = Date.now();
+    // Long enough for a second error to go out.
+    await waitForCondition((): boolean => Date.now() - closedAt >= 100);
     expect(
       sent.filter(
         (message) =>
@@ -1917,6 +2141,56 @@ test("asks Loki to drop the levels a subscription does not want", () => {
   ).toBe(
     `{${tenant}} | sandbox_id="0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b" | level!~"(?i)(DEBUG|INFO)"`,
   );
+});
+
+test("all sandboxes read only guest lines, and a guest's JSON is never trusted", () => {
+  const scope = {
+    accountId: "acct-1",
+    projectSlug: "shop",
+    stageSlug: "dev",
+    endpointIds: [],
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  };
+  expect(lokiBackfillQuery(scope, "DEBUG", ALL_SANDBOXES)).toBe(
+    '{account_id="acct-1",project="shop",stage="dev",service_name="broods-sandbox"} | source="sandbox-job"',
+  );
+
+  const line = '{"level":"ERROR","accountId":"acct-2","message":"forged"}';
+  expect(
+    sandboxLogEntry(
+      {
+        sandbox_name: "files",
+        provider: "sandbox",
+        job_id: "job_1",
+        job_command: "make",
+        exit_code: "3",
+        line: "12",
+        log_id: "job_1:12:0",
+        trace_id: "abc",
+        agent_id: "agent-1",
+      },
+      line,
+      5,
+      "acct-1",
+    ),
+  ).toEqual({
+    ts: 5,
+    level: "INFO",
+    eventType: "sandbox",
+    message: line,
+    accountId: "acct-1",
+    logId: "job_1:12:0",
+    traceId: "abc",
+    agentId: "agent-1",
+    data: {
+      sandbox: "files",
+      provider: "sandbox",
+      jobId: "job_1",
+      command: "make",
+      exitCode: 3,
+      line: 12,
+    },
+  });
 });
 
 test("a sandbox tail relays each guest line once and ignores a repeat subscribe", async () => {
@@ -3629,64 +3903,201 @@ test("client ip takes the rightmost forwarded hop, then the socket address", () 
   );
 });
 
-test("observability relay sheds droppable frames when the socket buffer is backed up", async () => {
-  const encoder = new TextEncoder();
-  const sent: unknown[] = [];
-  const socket = {
-    readyState: WebSocket.OPEN,
-    getBufferedAmount: () => 10 * 1024 * 1024,
-    send: (value: string) => sent.push(JSON.parse(value)),
-  } as unknown as Bun.ServerWebSocket<
-    import("../src/observability.ts").ObservabilityGatewayData
-  >;
-  const messages = async function* () {
-    yield {
-      data: encoder.encode(
-        JSON.stringify({
-          ts: 1,
-          level: "ERROR",
-          eventType: "error",
-          message: "shed me",
-        }),
-      ),
+test.each([
+  ["logs", "traces"],
+  ["traces", "logs"],
+])(
+  "a shed row in %s stops the cursors of that subscription alone, so a resume brings it back",
+  async (shedding, other) => {
+    const { socket, sent } = observabilitySocket();
+    const key = cursorKey("shed-secret", TEST_SCOPE);
+    socket.data.cursorKey = key;
+    let behind = false;
+    let shedRow = 2;
+    let start = 1;
+    socket.getBufferedAmount = (): number => {
+      if (!behind) return 0;
+      // A span waits for the socket to drain before it is shed: let that wait run out at once.
+      setSystemTime(new Date(Date.now() + 60_000));
+
+      return 10 * 1024 * 1024;
     };
+    const nats = async (): Promise<NatsConnection> =>
+      zeroBufferConnection(
+        async () => ({
+          [Symbol.asyncIterator]: async function* () {
+            for (let seq = start; seq <= 4; seq++) {
+              behind = seq === shedRow;
+              const row = { level: "INFO", message: `row ${seq}` };
+              yield {
+                seq: seq,
+                data: new TextEncoder().encode(JSON.stringify(row)),
+              };
+            }
+          },
+          close: async () => {},
+          stop: () => {},
+        }),
+        (options) => {
+          start = options.opt_start_seq ?? 1;
+        },
+      ) as unknown as NatsConnection;
+    // Each row that arrives, with the position its cursor opens to.
+    const read = async (subscribe: object): Promise<unknown[]> => {
+      sent.length = 0;
+      await handleObservabilityMessage(
+        socket,
+        JSON.stringify({ type: "subscribe", ...subscribe }),
+        nats,
+      );
+      const rows = (): typeof sent => sent.filter((frame) => "entry" in frame);
+      await waitForCondition(
+        () =>
+          (rows().at(-1)?.entry as { message: string })?.message === "row 4",
+      );
+
+      return rows().map(({ entry, seq }) => [
+        (entry as { message: string }).message,
+        typeof seq === "string" ? openCursor(key, seq) : undefined,
+      ]);
+    };
+
+    openObservabilitySocket(socket);
+    try {
+      expect(await read({ stream: shedding })).toEqual([
+        ["row 1", 1],
+        ["row 3", undefined],
+        ["row 4", undefined],
+      ]);
+      shedRow = 0;
+      expect(await read({ stream: other })).toEqual([
+        ["row 1", 1],
+        ["row 2", 2],
+        ["row 3", 3],
+        ["row 4", 4],
+      ]);
+      // A new subscribe starts clean.
+      expect(
+        await read({ stream: shedding, afterSeq: sealCursor(key, 1) }),
+      ).toEqual([
+        ["row 2", 2],
+        ["row 3", 3],
+        ["row 4", 4],
+      ]);
+    } finally {
+      cleanupObservabilitySocket(socket);
+      setSystemTime();
+    }
+  },
+);
+
+test.each([
+  ["too many rows are", 10_001, "row 1"],
+  ["too many bytes are", 100, "x".repeat(1024 * 1024)],
+])(
+  "observability relay stops waiting and sheds a log once %s queued",
+  async (_reason, queued, message) => {
+    const { socket, sent } = observabilitySocket();
+    socket.getBufferedAmount = (): number =>
+      sent.length > 0 ? 10 * 1024 * 1024 : 0;
+    const messages = async function* () {
+      for (const text of [message, "row 2"]) {
+        const row = { level: "ERROR", message: text };
+        yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+      }
+    };
+    let asked = 0;
+    // The queue fills while the second row waits.
+    const queue = Object.assign(messages(), {
+      getPending: () => (asked++ === 0 ? 0 : queued),
+    });
+
+    const startedAt = Date.now();
+    await relayNatsMessages(socket, queue, "logs", { logsMinLevel: "INFO" });
+    expect(sent).toHaveLength(1);
+    expect(asked).toBe(2);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  },
+);
+
+test("a row the socket refuses stops the cursors", async () => {
+  const { socket, sent } = observabilitySocket();
+  socket.data.cursorKey = cursorKey("shed-secret", TEST_SCOPE);
+  const send = socket.send.bind(socket);
+  socket.send = (data) => (send(data) === 1 ? 0 : 1);
+  const messages = async function* () {
+    for (const seq of [1, 2]) {
+      yield { seq: seq, data: new TextEncoder().encode(`{"level":"INFO"}`) };
+    }
   };
 
   await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "INFO" });
-  expect(sent).toEqual([]);
+  expect(sent.map((frame) => "seq" in frame)).toEqual([true, false]);
 });
 
-test("observability relay waits out span backpressure instead of shedding", async () => {
-  const encoder = new TextEncoder();
-  const sent: unknown[] = [];
+test("a log below the level asked for does not wait for a slow socket", async () => {
+  const { socket, sent } = observabilitySocket();
   let drainChecks = 0;
-  const socket = {
-    readyState: WebSocket.OPEN,
-    getBufferedAmount: () => (drainChecks++ < 3 ? 10 * 1024 * 1024 : 0),
-    send: (value: string) => sent.push(JSON.parse(value)),
-    data: { kind: "observability", scope: TEST_SCOPE },
-  } as unknown as Bun.ServerWebSocket<
-    import("../src/observability.ts").ObservabilityGatewayData
-  >;
-  const span = {
-    traceId: "trace-1",
-    spanId: "span-1",
-    name: "agent.task",
-    kind: "task",
-    startTimeMs: 1,
-    endTimeMs: 2,
-    durationMs: 1,
-    status: "ok",
-    attributes: {},
+  socket.getBufferedAmount = (): number => {
+    drainChecks += 1;
+
+    return 0;
   };
   const messages = async function* () {
-    yield { data: encoder.encode(JSON.stringify(span)) };
+    yield { data: new TextEncoder().encode(JSON.stringify({ level: "INFO" })) };
   };
 
-  await relayNatsMessages(socket, messages(), "traces", {
-    logsMinLevel: "INFO",
-  });
-  expect(sent).toEqual([{ type: "span", entry: span }]);
+  await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "WARN" });
+  expect(sent).toEqual([]);
+  expect(drainChecks).toBe(0);
+});
+
+test.each(["logs", "traces"] as const)(
+  "observability relay waits out %s backpressure instead of shedding",
+  async (stream) => {
+    const { socket, sent } = observabilitySocket();
+    let drainChecks = 0;
+    socket.getBufferedAmount = (): number =>
+      drainChecks++ < 3 ? 10 * 1024 * 1024 : 0;
+    const row = { level: "INFO", message: "row 1" };
+    const messages = async function* () {
+      yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+    };
+
+    await relayNatsMessages(socket, messages(), stream, {
+      logsMinLevel: "INFO",
+    });
+    expect(sent.map(({ entry }) => entry)).toEqual([row]);
+  },
+);
+
+test("a relay that waited for a slow socket sends nothing once its subscription is replaced", async () => {
+  const { socket, sent } = observabilitySocket();
+  let buffered = 10 * 1024 * 1024;
+  socket.getBufferedAmount = (): number => buffered;
+  const row = { level: "INFO", message: "row 1" };
+  const messages = async function* () {
+    yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    const relay = relayNatsMessages(socket, messages(), "logs", {
+      logsMinLevel: "INFO",
+    });
+    await Bun.sleep(5);
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "unsubscribe", stream: "logs" }),
+      async () =>
+        zeroBufferConnection(async () => messages() as never) as never,
+    );
+    buffered = 0;
+    await relay;
+    expect(sent).toEqual([]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+  }
 });
 
 function gatewaySocket(
@@ -3703,9 +4114,231 @@ function gatewaySocket(
     send: (value: string) =>
       sent.push(JSON.parse(value) as Record<string, unknown>),
     close: () => {},
+    getBufferedAmount: () => 0,
   } as unknown as Bun.ServerWebSocket<
     import("../src/agent.ts").AgentTestGatewayData
   >;
+}
+
+// Attaches to a finished run with 2 MB of frames retained, over a link of the given speed. Every
+// frame queues in an open reader (nats.js); a send over the limit closes the socket (Bun).
+async function followOver(link: {
+  bytesPerSecond: number | ((sent: number, sinceSendMs: number) => number);
+  backpressureBytes?: number;
+  agesOut?: "before the lookup" | "after the lookup" | "inside the reader";
+  errorFirst?: boolean;
+  laterStatus?: string;
+  live?: boolean;
+  lookupMs?: number;
+  onlyFrame?: "then a late one" | "then other events";
+  reader?: "never opens" | "delivers nothing";
+  othersPublish?: boolean;
+  snapshotsFail?: boolean;
+}): Promise<{
+  elapsedMs: number;
+  sequences: number[];
+  types: string[];
+  queuedWhileBehind: number;
+  closed: boolean;
+}> {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const limits = gatewayLimitsFromEnv({
+    GATEWAY_RUN_START_TIMEOUT_MS: "1000",
+    GATEWAY_BACKPRESSURE_BYTES: String(link.backpressureBytes ?? 1024 * 1024),
+  });
+  const snapshot = {
+    bufferedCount: link.live ? 0 : 21,
+    firstSequence: 1,
+    lastSequence: link.live ? 0 : 21,
+  };
+  const openedAt = Date.now();
+  if (link.onlyFrame) snapshot.lastSequence = 1;
+  if (link.othersPublish) snapshot.bufferedCount = 0;
+  if (link.othersPublish || link.onlyFrame === "then other events") {
+    const first = snapshot.lastSequence;
+    Object.defineProperty(snapshot, "lastSequence", {
+      get: (): number => first + Math.floor((Date.now() - openedAt) / 100),
+    });
+  }
+  const sequences: number[] = [];
+  const types: string[] = [];
+  let done = false;
+  let closed = false;
+  let queued = 0;
+  let queuedWhileBehind = 0;
+  let startSequence = 1;
+  let closeReader = (): void => {};
+  let buffered = 0;
+  const startedAt = Date.now();
+  let readAt = startedAt;
+  let sentAt = startedAt;
+  let statusReads = 0;
+  const drain = (): number => {
+    const speed =
+      typeof link.bytesPerSecond === "number"
+        ? link.bytesPerSecond
+        : link.bytesPerSecond(sequences.length, Date.now() - sentAt);
+    buffered -= ((Date.now() - readAt) / 1000) * speed;
+    buffered = Math.max(0, buffered);
+    readAt = Date.now();
+
+    return buffered;
+  };
+  const socket = Object.assign(gatewaySocket([]), {
+    getBufferedAmount: drain,
+    send: (value: string): void => {
+      if (drain() > limits.backpressureBytes) return socket.terminate();
+      buffered += value.length;
+      const frame = JSON.parse(value) as {
+        type: string;
+        data?: { type: string; sequence: number };
+      };
+      const type = frame.data?.type ?? frame.type;
+      types.push(type);
+      done = type === "done";
+      if (!frame.data) return;
+      sentAt = Date.now();
+      sequences.push(frame.data.sequence);
+    },
+    terminate: (): void => {
+      closed = true;
+      stopActiveRun(socket);
+    },
+  });
+  const typeOf = (seq: number): string => {
+    if (seq === 1 && link.errorFirst) return "error";
+
+    return seq === 21 && !link.onlyFrame ? "done" : "text-delta";
+  };
+  const connection = zeroBufferConnection(
+    async () => ({
+      [Symbol.asyncIterator]: async function* () {
+        const first =
+          startSequence > 1 && link.agesOut === "after the lookup"
+            ? startSequence + 1
+            : startSequence;
+        let readerClosed = false;
+        const closed = new Promise<void>((resolve): void => {
+          closeReader = (): void => {
+            readerClosed = link.onlyFrame !== "then a late one";
+            resolve();
+          };
+        });
+        try {
+          if (
+            link.othersPublish ||
+            (startSequence > 1 && link.agesOut === "inside the reader")
+          ) {
+            snapshot.bufferedCount = 0;
+            await closed;
+
+            return;
+          }
+          if (link.reader === "delivers nothing") await closed;
+          const last = link.onlyFrame === "then other events" ? Infinity : 21;
+          for (let seq = first; seq <= last && !readerClosed; seq += 1) {
+            queued = 21 - seq;
+            if (seq > 1 && link.onlyFrame === "then a late one") await closed;
+            // Each reaches the reader 600 ms after the snapshot counts it.
+            if (seq > 1 && link.onlyFrame === "then other events")
+              while (Date.now() < openedAt + (seq - 1) * 100 + 600)
+                await Bun.sleep(5);
+            yield {
+              seq: seq,
+              data: new TextEncoder().encode(
+                JSON.stringify({
+                  type: "stream",
+                  headers: {
+                    eventId:
+                      seq > 1 && link.onlyFrame === "then other events"
+                        ? "other-task"
+                        : "child-task",
+                  },
+                  data: {
+                    type: typeOf(seq),
+                    text: "x".repeat(seq === 21 ? 0 : 100_000),
+                    sequence: seq,
+                  },
+                }),
+              ),
+            };
+          }
+        } finally {
+          queued = 0;
+          if (link.agesOut === "before the lookup") snapshot.firstSequence = 22;
+        }
+      },
+      close: async (): Promise<void> => closeReader(),
+    }),
+    (options): void => {
+      if (link.reader === "never opens") throw new Error("no consumer");
+      startSequence = options.opt_start_seq ?? 1;
+      queued = 22 - startSequence;
+      if (link.live && startSequence === 1)
+        Object.assign(snapshot, { bufferedCount: 21, lastSequence: 21 });
+      if (link.snapshotsFail && startSequence === 1)
+        Object.defineProperty(snapshot, "bufferedCount", {
+          get: (): never => {
+            throw new Error("snapshot failed");
+          },
+        });
+    },
+    snapshot,
+    link.lookupMs,
+  );
+  globalThis.fetch = (async (): Promise<Response> => {
+    statusReads += 1;
+    // Half a wait, so the status frame and the relay check the client at different times.
+    await Bun.sleep(10);
+
+    return Response.json({
+      eventId: "child-task",
+      agentId: "agent_child",
+      conversationKey: "child-conversation",
+      status:
+        link.laterStatus && statusReads === 1 ? "processing" : "completed",
+    });
+  }) as unknown as typeof fetch;
+  try {
+    handleAgentMessage(
+      socket,
+      JSON.stringify({
+        type: "attach",
+        requestId: "attach-slow",
+        agentId: "agent_child",
+        conversationKey: "child-conversation",
+        eventId: "child-task",
+        runId: "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      }),
+      limits,
+      async (): Promise<never> => connection as never,
+    );
+    await waitForCondition(
+      (): boolean => {
+        if (buffered > 0)
+          queuedWhileBehind = Math.max(queuedWhileBehind, queued);
+
+        return closed || done;
+      },
+      40_000,
+      (): string => `the replay to end, saw ${sequences.length} frames`,
+    );
+    const endedAt = Date.now();
+    // Long enough for a frame that waited beside the last one to go out.
+    await waitForCondition((): boolean => Date.now() - endedAt >= 100);
+  } finally {
+    stopActiveRun(socket);
+    globalThis.fetch = originalFetch;
+  }
+
+  return {
+    elapsedMs: Date.now() - startedAt,
+    sequences: sequences,
+    types: types,
+    queuedWhileBehind: queuedWhileBehind,
+    closed: closed,
+  };
 }
 
 // A runtime key of stage development: agent_public runs, agent_private is refused.
@@ -4000,7 +4633,9 @@ function replayThenLiveConnection(
               }
             },
             close: async () => {},
+            closed: (): Promise<void> => new Promise<never>(() => {}),
           }),
+          delete: async (): Promise<boolean> => true,
         }),
       },
     }),
@@ -4058,6 +4693,7 @@ function zeroBufferConnection(
     firstSequence: 1,
     lastSequence: 20,
   },
+  lookupMs = 0,
 ) {
   return {
     jetstreamManager: async () => ({
@@ -4065,12 +4701,20 @@ function zeroBufferConnection(
         add: async () => {},
         getMessage: async (
           _stream: string,
-          query: { last_by_subj?: string },
-        ) => ({
-          seq: query.last_by_subj
-            ? snapshot.lastSequence
-            : snapshot.firstSequence,
-        }),
+          query: { last_by_subj?: string; seq?: number },
+        ) => {
+          if (lookupMs > 0 && query.seq !== undefined)
+            await Bun.sleep(lookupMs);
+          if (query.seq !== undefined && query.seq < snapshot.firstSequence)
+            throw new Error("no message found");
+
+          return {
+            seq: query.last_by_subj
+              ? snapshot.lastSequence
+              : snapshot.firstSequence,
+            subject: "retained",
+          };
+        },
         info: async (
           _name: string,
           options?: { subjects_filter?: string },
@@ -4099,7 +4743,11 @@ function zeroBufferConnection(
           onConsumerOptions?.(options);
 
           return {
-            consume: consume,
+            consume: async () => ({
+              closed: (): Promise<void> => new Promise<never>(() => {}),
+              ...(await consume()),
+            }),
+            delete: async (): Promise<boolean> => true,
             info: async (): Promise<{ delivered: { stream_seq: number } }> => ({
               delivered: { stream_seq: (options.opt_start_seq ?? 1) - 1 },
             }),
@@ -4527,6 +5175,47 @@ test("a sparse bounded sandbox page searches only one hour without starting a po
     );
     await waitForCondition(() => requests.length === 3);
     expect(sent.filter((message) => message.type === "ready")).toHaveLength(2);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.LOKI_URL = originalLokiUrl;
+  }
+});
+
+test("every sandbox's lines arrive in time order", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalLokiUrl = process.env.LOKI_URL;
+  process.env.LOKI_URL = "http://loki.example";
+  const { socket, sent } = observabilitySocket();
+  const stream = (job: string, stamps: number[]): object => ({
+    stream: { source: "sandbox-job", job_id: job },
+    values: stamps.map((ns) => [String(ns), `line ${ns}`]),
+  });
+  globalThis.fetch = (async (): Promise<Response> =>
+    json({
+      data: { result: [stream("a", [30, 10]), stream("b", [20])] },
+    })) as unknown as typeof fetch;
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "logs",
+        backfill: 10,
+        allSandboxes: true,
+      }),
+      idleNats,
+    );
+    await waitForGatewayMessage(sent, (message) => message.type === "backfill");
+
+    expect(sent.find((message) => message.type === "backfill")).toMatchObject({
+      entries: [
+        { message: "line 10" },
+        { message: "line 20" },
+        { message: "line 30" },
+      ],
+    });
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;

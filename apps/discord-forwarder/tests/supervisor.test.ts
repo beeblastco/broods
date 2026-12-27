@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import type { ForwarderConfig } from "../src/config.ts";
 import type { ForwarderConnection } from "../src/connections.ts";
 import type { MessageCreate } from "../src/discord.ts";
@@ -229,6 +229,34 @@ describe("reconcile", () => {
 
       expect(posted).toEqual(["https://gateway.example.com/v1/webhooks/new"]);
     } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("logs a message it drops because the forwarder stopped", async (): Promise<void> => {
+    const lookup = Promise.withResolvers<Response>();
+    globalThis.fetch = (async (): Promise<Response> =>
+      await lookup.promise) as unknown as typeof fetch;
+    const log = spyOn(console, "log").mockImplementation((): void => {});
+    let deliver: ((data: MessageCreate) => void) | undefined;
+    const forwarder = new Forwarder(CONFIG, (options): StubSocket => {
+      deliver = options.onMessageCreate;
+
+      return new StubSocket();
+    });
+    forwarder.reconcile([connection()]);
+    deliver?.({ channel_id: "channel-1", guild_id: "guild-1", id: "dropped" });
+
+    try {
+      forwarder.stop();
+      lookup.resolve(Response.json({ id: "channel-1", type: 0 }));
+      await until((): boolean =>
+        log.mock.calls.some((call): boolean =>
+          String(call[0]).includes('"messageId":"dropped"'),
+        ),
+      );
+    } finally {
+      log.mockRestore();
       globalThis.fetch = realFetch;
     }
   });

@@ -1,6 +1,10 @@
+import type { OrgRoleState } from "@/app/hooks/useOrgRole";
+
 const CANVAS_ACTION_EVENT = "broods:canvas-action";
 
+/** `checkWrite` changes nothing: it answers whether the canvas takes a change now. */
 export type CanvasAction =
+  | { kind: "checkWrite" }
   | { kind: "connect"; source: string; target: string }
   | { agent?: string; kind: "addMcp"; name: string; url: string }
   | {
@@ -13,6 +17,18 @@ interface CanvasActionDetail {
   action: CanvasAction;
   done: (error?: string) => void;
   received: boolean;
+}
+
+/** Why the canvas takes no change now, or null when it does. `role` is null while it loads. */
+export function canvasRefusal(
+  role: OrgRoleState["role"],
+  pastShown: boolean,
+): string | null {
+  if (role === null) return "Your role is still loading. Try again.";
+  if (role === "member") return "Members read the canvas but cannot change it.";
+  if (pastShown) return "A past deploy is read only. Press Back to live first.";
+
+  return null;
 }
 
 // The dock asks the mounted canvas to edit its graph; it rejects with the canvas's reason.

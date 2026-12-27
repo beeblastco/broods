@@ -332,7 +332,7 @@ private def commandInput (id : Json) : Json := Json.mkObj [("microvmIdentifier",
 /-- `#persistent`: the key is only computed for a persistent config. -/
 private def isPersistent (cfg request : Json) : M Bool := do
   if field cfg "persistent" != toJson true then return false
-  return truthy (← effect "sandboxReservationKey" [request])
+  return truthy (← effect "sandboxReservationKey" [request, cfg])
 
 /-- `#workspaceRoot`. -/
 private def workspaceRoot (cfg : Json) : M String := do
@@ -343,13 +343,13 @@ private def workspaceRoot (cfg : Json) : M String := do
 
 /-- `#workDir`. -/
 private def workDirOf (cfg : Json) (key : String) : M String := do
-  return s!"{← workspaceRoot cfg}/{key}"
+  return s!"{← workspaceRoot cfg}/{str (← effect "keyNamespace" [toJson key])}"
 
 /-- `#workspaceKey`. -/
-private def workspaceKey (_cfg request : Json) : M String := do
+private def workspaceKey (cfg request : Json) : M String := do
   let key ←
     if truthy (field request "namespace") then effect "microvmLocalNamespace" [field request "namespace"]
-    else effect "sandboxReservationKey" [request]
+    else effect "sandboxReservationKey" [request, cfg]
   if !truthy key then
     return ← fail "persistent MicroVM lifecycle requires a workspace namespace or reservation key"
   return str key
@@ -387,7 +387,7 @@ private def imageName (cfg : Json) : M Json := do
 
 /-- `#cachedTarget`. -/
 private def cachedTarget (cfg request : Json) : M (Option (Json × Json)) := do
-  let key ← effect "sandboxReservationKey" [request]
+  let key ← effect "sandboxReservationKey" [request, cfg]
   let cached ← if truthy key then cacheGet .reserved (str key) else pure none
   let some entry := cached | return none
   let now ← nowMs
@@ -616,7 +616,7 @@ private def s3Context (cfg request : Json) : M Json := do
 /-- `#refreshMountCredentials`: best effort, a failed push never fails the caller. -/
 private def refreshMountCredentials (cfg request id endpoint : Json) : M Unit := do
   if !truthy (field request "namespace") then return
-  let key ← effect "sandboxReservationKey" [request]
+  let key ← effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return
   let refreshed ← cacheGet .refresh (str key)
   match refreshed with
@@ -668,11 +668,10 @@ structure Acquired where
   endpoint : Json
   first : Bool
 
-/-- `release(request)` on the VM this call created, which the store names: it drops the key's
-cached entries and the VM's auth tokens. -/
-private def releaseCreated (request id : Json) : M Unit := do
+/-- `release(request)` on the VM this call created, which the store names: it drops the cached
+entries of the reservation `key` and the VM's auth tokens. -/
+private def releaseCreated (request id : Json) (key : String) : M Unit := do
   let _ ← outcomeOf "this.release" [request]
-  let key := str (orElse (field request "reservationKey") (field request "namespace"))
   calleeWrites do
     cacheDelete .reserved (· != key)
     cacheDelete .refresh (· != key)
@@ -684,14 +683,14 @@ private def prepareWorkspaceMount (cfg request : Json) (acquired : Acquired) (wo
   if !acquired.first || !truthy (field request "namespace") then
     refreshMountCredentials cfg request acquired.id acquired.endpoint
     return
-  let key ← effect "sandboxReservationKey" [request]
+  let key ← effect "sandboxReservationKey" [request, cfg]
   if truthy key then
     let _ ← effect "markMountCredentialsFresh" [key]
   match ← attemptM (assertWorkspaceMounted cfg acquired.id acquired.endpoint workDir) with
   | .ok _ => pure ()
   | .error error =>
     if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
-    releaseCreated request acquired.id
+    releaseCreated request acquired.id (str key)
     raise error
 
 /-! ## Creating VMs -/
@@ -808,20 +807,16 @@ private def acquire (call cfg request : Json) : M Acquired := do
     let (id, endpoint, stream) ← runMicrovm call cfg request
     queueUpsert cfg id id (field request "metadata") [("ephemeral", toJson true), ("logStream", stream)]
     return { id := id, endpoint := endpoint, first := true }
-  let keyJson ← effect "sandboxReservationKey" [request]
+  let keyJson ← effect "sandboxReservationKey" [request, cfg]
   let key := str keyJson
   let existing ← effect "getSandboxExternalId" [provider, keyJson]
   if truthy existing then
     let reconnected ← attemptM (do
       let target ← reconnect cfg existing
-      -- The save is not awaited, so the sizes are read while it is still running.
-      match ← liftP (Prog.all
-          [("saveSandboxInstance",
-            [provider, keyJson, existing, accountOf cfg,
-             field (field cfg "controlPlane") "releaseAfterIdleSeconds"]),
-           ("configuredSandboxSpecs", [cfg])]) with
-      | [_, .ok specs] => queueUpsertWith cfg keyJson existing (field request "metadata") specs []
-      | _ => unsupported "the sizes could not be read"
+      rawSpawn "saveSandboxInstance"
+        [provider, keyJson, existing, accountOf cfg,
+         field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
+      queueUpsert cfg keyJson existing (field request "metadata") []
       cacheTarget cfg key target.1 target.2
       return target)
     match reconnected with
@@ -879,7 +874,7 @@ private def execPayload (cfg request : Json) : M Json := do
 /-- `#execReserved`: a run on a cached VM, or nothing when the cache was stale. -/
 private def execReserved (cfg request : Json) (target : Json × Json) (payload : Json) :
     M (Option Json) := do
-  let reserved ← rawEffect "sandboxReservationKey" [request]
+  let reserved ← rawEffect "sandboxReservationKey" [request, cfg]
   queueUpsert cfg (orElse reserved target.1) target.1 (field request "metadata") []
   let attempted ← attemptM (do
     let workDir ← workDirOf cfg (← workspaceKey cfg request)
@@ -889,7 +884,7 @@ private def execReserved (cfg request : Json) (target : Json × Json) (payload :
   | .ok response => return some response
   | .error error =>
     if errorClass error != "MicrovmNotReadyError" then return ← raise error
-    let key ← effect "sandboxReservationKey" [request]
+    let key ← effect "sandboxReservationKey" [request, cfg]
     if truthy key then cacheDelete .reserved (· != str key)
     return none
 
@@ -966,7 +961,7 @@ def acquireHarnessReservation (call : Json) : Prog Json :=
     | .ok value => pure value
     | .error error =>
       if reservation.first && field request "shared" != toJson true then
-        releaseCreated request reservation.id
+        releaseCreated request reservation.id (str (field request "reservationKey"))
       raise error)
 
 /-- `resumeHarnessReservation`. -/
@@ -1061,7 +1056,7 @@ def postReserved (call : Json) : Prog Json :=
     let request := Twin.callArg call 0
     if !(← isPersistent cfg request) then
       return ← fail "a guest route needs a persistent lambda (MicroVM) sandbox reservation"
-    let key ← effect "sandboxReservationKey" [request]
+    let key ← effect "sandboxReservationKey" [request, cfg]
     let base := entriesOf (harnessRequest cfg (orElse key (toJson "")) undef)
     let overridden := ["reservationKey", "namespace", "workspaceRoot"].foldl
       (fun acc name =>
@@ -1082,7 +1077,7 @@ def postReserved (call : Json) : Prog Json :=
       | .ok value => return value
       | .error error =>
         if errorClass error != "MicrovmNotReadyError" then return ← raise error
-        let dropped ← effect "sandboxReservationKey" [request]
+        let dropped ← effect "sandboxReservationKey" [request, cfg]
         cacheDelete .reserved (· != str (orElse dropped (toJson "")))
     | none => pure ()
     let acquired ← acquire call cfg reach
@@ -1094,129 +1089,14 @@ def postReserved (call : Json) : Prog Json :=
 
 /-! ## Snapshots -/
 
-/-- `CAPTURE_PY` in `microvm-snapshot.ts`, with its two limits filled in. -/
-private def capturePython : String :=
-  r###"
-import json, os, shutil, sys, tarfile, tempfile, time, urllib.request, zipfile
-
-started = float(os.environ["BROODS_STARTED_AT"]) - float(os.environ["BROODS_START_SLACK"])
-skew = abs(time.time() - float(os.environ["BROODS_NOW"]))
-if skew > 300:
-    sys.exit("the VM clock is %ds off, so a snapshot could miss changed files" % skew)
-skipped = json.loads(os.environ["BROODS_SKIPPED"])
-top = os.environ["BROODS_ROOT"]
-limit = int(os.environ["BROODS_MAX_BYTES"])
-name = os.environ["BROODS_TAR_NAME"]
-
-
-def inside(path):
-    """Return the path as the VM sees it, from the capture root."""
-    rel = os.path.relpath(path, top)
-    return "/" if rel == "." else "/" + rel
-
-
-def is_skipped(path):
-    """Return whether the path sits under a root a snapshot never carries."""
-    rel = inside(path)
-    return any(rel == root or rel.startswith(root + "/") for root in skipped)
-
-
-def capture(work):
-    """Tar the changes, rebuild the image zip around them and upload it."""
-    tar_path = os.path.join(work, name)
-    root_dev = os.lstat(top).st_dev
-    files = 0
-    size = 0
-    with tarfile.open(tar_path, "w") as tar:
-        for here, dirs, names in os.walk(top, topdown=True):
-            dirs[:] = [d for d in dirs if not is_skipped(os.path.join(here, d))]
-            for entry in dirs + names:
-                path = os.path.join(here, entry)
-                try:
-                    st = os.lstat(path)
-                except FileNotFoundError:
-                    continue
-                if st.st_dev != root_dev:
-                    continue
-                if max(st.st_mtime, st.st_ctime) <= started:
-                    continue
-                tar.add(path, arcname=inside(path).lstrip("/"), recursive=False)
-                files += 1
-                size += st.st_size
-                if size > limit:
-                    sys.exit("the changes pass %d bytes, too large to snapshot" % limit)
-    source = os.path.join(work, "source.zip")
-    urllib.request.urlretrieve(os.environ["BROODS_SOURCE_URL"], source)
-    out = os.path.join(work, "out.zip")
-    with zipfile.ZipFile(source) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            data = zin.read(item.filename)
-            if item.filename == "Dockerfile":
-                data += ("\nADD %s /\n" % name).encode()
-            zout.writestr(item, data)
-        zout.write(tar_path, name, compress_type=zipfile.ZIP_STORED)
-    length = os.path.getsize(out)
-    if length > 5368709120:
-        sys.exit("the image zip is %d bytes, past the 5 GiB upload limit" % length)
-    with open(out, "rb") as body:
-        request = urllib.request.Request(
-            os.environ["BROODS_UPLOAD_URL"],
-            data=body,
-            method="PUT",
-            headers={"Content-Length": str(length)},
-        )
-        urllib.request.urlopen(request).close()
-    return {"files": files, "bytes": length}
-
-
-# Each capture works in its own directory, removed however the capture ends.
-work = tempfile.mkdtemp(prefix="broods-snapshot-")
-try:
-    print(json.dumps(capture(work)))
-finally:
-    shutil.rmtree(work, ignore_errors=True)
-"###
-
-/-- `String(ms / 1000)`: whole seconds, or the milliseconds as a decimal fraction. -/
-private def jsSeconds (ms : Int) : String :=
-  let whole := ms / 1000
-  let frac := (ms % 1000).toNat
-  if frac == 0 then toString whole
-  else
-    let digits := (toString frac).toList
-    let padded := List.replicate (3 - digits.length) '0' ++ digits
-    toString whole ++ "." ++ String.ofList (padded.reverse.dropWhile (· == '0')).reverse
-
-/-- `SKIPPED_ROOTS` in `microvm-snapshot.ts`. -/
-private def skippedRoots : List String :=
-  ["/proc", "/sys", "/dev", "/run", "/tmp", "/var/tmp", "/var/run", "/mnt", "/lost+found"]
-
-/-- `snapshotCapture`: the script a VM runs to capture its changes, and its environment. -/
-def snapshotCapture (call : Json) : Prog Json := do
-  let input := Twin.callArg call 0
-  let quoted ← Prog.effect "shellQuote" [toJson capturePython]
-  let now ← Prog.effect "Date.now"
-  let startedMs := intOf (field (field input "startedAt") "$date")
-  let id := field input "snapshotId"
-  let roots := skippedRoots.map toJson ++ [field input "workspaceRoot"]
-  return Json.mkObj
-    [("script", toJson s!"python3 -c {str quoted}"),
-     ("env", ordered
-       [("BROODS_ROOT", toJson "/"), ("BROODS_STARTED_AT", toJson (jsSeconds startedMs)),
-        ("BROODS_START_SLACK", toJson "60"), ("BROODS_NOW", toJson (jsSeconds (intOf now))),
-        ("BROODS_SKIPPED", toJson (Json.arr roots.toArray).compress),
-        ("BROODS_MAX_BYTES", toJson "4294967296"),
-        ("BROODS_TAR_NAME", toJson s!"broods-snapshot-{jsText id}.tar"),
-        ("BROODS_SOURCE_URL", field input "sourceUrl"), ("BROODS_UPLOAD_URL", field input "uploadUrl")])]
-
 private def snapshotStagingPrefix : String := "sandbox-snapshots/"
 private def snapshotArtifactPrefix : String := "microvm-images/broods-snapshots/"
 private def snapshotImagePrefix : String := "broods-snapshot-"
 private def captureTimeoutSeconds : Int := 600
 
 /-- `#reservedId`. -/
-private def reservedId (request : Json) : M Json := do
-  let key ← effect "sandboxReservationKey" [request]
+private def reservedId (cfg request : Json) : M Json := do
+  let key ← effect "sandboxReservationKey" [request, cfg]
   if truthy key then effect "getSandboxExternalId" [provider, key] else pure Json.null
 
 /-- `snapshot`. -/
@@ -1224,7 +1104,7 @@ def snapshot (call : Json) : Prog Json :=
   execute call (do
     let cfg := cfgOf call
     let request := Twin.callArg call 0
-    let id ← reservedId request
+    let id ← reservedId cfg request
     if !truthy id then return ← clientFail "no reserved MicroVM to snapshot for this sandbox" [toJson "not_found"]
     let (_, endpoint) ← reconnect cfg id
     let vmCommand ← effect "new GetMicrovmCommand" [commandInput id]
@@ -1301,15 +1181,17 @@ def snapshot (call : Json) : Prog Json :=
 
 /-- `#jobsDir`. -/
 private def jobsDirOf (cfg : Json) (key : String) : M String := do
-  return s!"{← workspaceRoot cfg}/.fp-jobs/{key}"
+  return s!"{← workspaceRoot cfg}/.fp-jobs/{str (← effect "keyNamespace" [toJson key])}"
 
 /-- `#jobContext`: the VM, its endpoint and the jobs directory of a job request. -/
 private def jobContext (cfg request : Json) : M (Json × Json × String) := do
-  let key ← effect "sandboxReservationKey" [request]
+  let key ← effect "sandboxReservationKey" [request, cfg]
   if !truthy key then return ← fail "job operations require a persistent sandbox reservation key"
   let id ← effect "getSandboxExternalId" [provider, key]
   if !truthy id then return ← fail "no reserved MicroVM for this workspace"
   let (_, endpoint) ← reconnect cfg id
+  rawSpawn "saveSandboxInstance"
+    [provider, key, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
   return (id, endpoint, ← jobsDirOf cfg (str key))
 
 /-- A job script run on the VM, read as its stdout. -/
@@ -1322,7 +1204,7 @@ def runBackground (call : Json) : Prog Json :=
   execute call (do
     let cfg := cfgOf call
     let request := Twin.callArg call 0
-    let key ← effect "sandboxReservationKey" [request]
+    let key ← effect "sandboxReservationKey" [request, cfg]
     if field cfg "persistent" != toJson true || !truthy key then
       return ← fail "background jobs require a persistent lambda (MicroVM) sandbox reservation key"
     let acquired ← acquire call cfg request
@@ -1393,7 +1275,6 @@ def twins : List Spec.Twin :=
    Twin.traced (microvm "jobLogs") jobLogs,
    Twin.traced (microvm "stopJob") stopJob,
    Twin.traced (microvm "postReserved") postReserved,
-   Twin.traced (microvm "snapshot") snapshot,
-   Twin.traced "apps/core/src/harness/sandbox/microvm-snapshot.ts#snapshotCapture" snapshotCapture]
+   Twin.traced (microvm "snapshot") snapshot]
 
 end Spec.Sandbox.Wave13

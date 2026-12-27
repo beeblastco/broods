@@ -53,7 +53,9 @@ private def markReady (call : Json) : Prog Json := do
   let self := Twin.self call
   if timerSet self "connectTimer" then let _ ← Prog.effect "clearTimeout" [timer]
   stateChange "self.connectTimer" (Twin.field self "connectTimer") .null
-  stateChange "self.attempt" (Twin.field self "attempt") (num 0)
+  let now ← Prog.effect "Date.now"
+  stateChange "self.failedResumes" (Twin.field self "failedResumes") (num 0)
+  stateChange "self.readyAt" (Twin.field self "readyAt") now
   stateChange "self.state" (Twin.field self "state") (.str "ready")
   return undef
 
@@ -192,7 +194,6 @@ private def handlePayload (call : Json) : Prog Json := do
       helloPath self socket payload (Twin.callArg call 1 == .bool true)
     else if op == num 1 then
       let _ ← Prog.effect "this.send" [socket, Json.mkObj [("op", num 1), ("d", sequence)]]
-      stateChange "self.awaitingAck" (Twin.field self "awaitingAck") (.bool true)
       return undef
     else if op == num 11 then
       stateChange "self.awaitingAck" (Twin.field self "awaitingAck") (.bool false)

@@ -1,8 +1,6 @@
 kind	name	reason
 external	^new ClientError$	The shared ConvexError constructor preserves the supplied message and invalid_request data; callers determine when and what to throw.
 external	^request\.end$	Node HTTP accepts the supplied body and ends the request; the twin verifies body selection and arguments.
-external	^abortSignal\.addEventListener$	The platform EventTarget records registration; the twin checks the abort listener and once option.
-external	^child\.kill$	Node forwards the selected signal; the twin verifies SIGUSR2 and preserves the catch behavior.
 opaque	ChildProcess	Node process identity is only used as a receiver for verified signal calls.
 opaque	ClientRequest	Node HTTP request identity is only used as a receiver for verified end calls.
 opaque	ZodMiniArray	Zod issue metadata is not inspected by the message formatter; issue code and expected type determine its answer.

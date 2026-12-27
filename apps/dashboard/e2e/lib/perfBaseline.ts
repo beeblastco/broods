@@ -90,6 +90,22 @@ export function checkPerfBaseline(
   }
 }
 
+/** Whether one reading already passes, so a spec can stop sampling. Never while recording. */
+export function withinBaseline(name: string, reading: PerfReading): boolean {
+  if (RECORD) return false;
+  const row = grade(
+    name,
+    reading,
+    readNumbers(BASELINE_FILE)[name],
+    Boolean(probeAccount.adminKey),
+  );
+
+  return (
+    row.status !== "regressed" &&
+    (reading.ceiling === undefined || reading.value <= reading.ceiling)
+  );
+}
+
 function grade(
   name: string,
   reading: PerfReading,

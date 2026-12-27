@@ -1,10 +1,6 @@
 import Spec.Channels.Twins.Support
 import Spec.Sandbox.Twins.Tools.Js
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign4/channels4a.tsv`.
--/
-
 namespace Spec.Channels.Wavechannels4a
 
 open Lean Spec Spec.Channels Spec.Sandbox.Tools.Re
@@ -201,8 +197,10 @@ private def forwardMessageCreate (c : Json) : Prog Json := do
   let body := Twin.jsonStringify 64 (obj
     [("type", .str "GATEWAY_MESSAGE_CREATE"), ("data", merged),
      ("$keys", .arr #[.str "type", .str "data"])])
-  let token ← Prog.effect "discordForwarderToken" [a c 2]
-  let _ ← Prog.all ((items (a c 3)).map fun target => ("post", [target, .str body, token]))
+  let unique := (items (a c 3)).foldl (init := []) fun kept target =>
+    if kept.any fun other => get other "webhookUrl" == get target "webhookUrl" then kept
+    else kept ++ [target]
+  let _ ← Prog.all (unique.map fun target => ("post", [target, .str body, a c 2]))
   return undef
 
 /-! ## `handleHttpRequest` -/
@@ -695,7 +693,7 @@ private def processChannelMessage (c : Json) : Prog Json := do
       return undef)
     (if hasScope then restoreContext c else pure ())
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (source "shared/channels" "simplifyErrorText") simplifyErrorText,
    Twin.traced (source "harness/integrations" "badRequestResponse") badRequestResponse,

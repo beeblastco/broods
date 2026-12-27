@@ -6,8 +6,10 @@ import { CONNECTION_TONE, StatusDot } from "@/app/components/StatusDot";
 import {
   entryKey,
   useObservabilityStream,
+  type ObservabilityLogEntry,
 } from "@/app/hooks/useObservabilityStream";
 import { formatTime } from "@/app/lib/formatTime";
+import { cn } from "@/app/lib/utils";
 import Link from "next/link";
 
 const BACKFILL = 200;
@@ -83,29 +85,41 @@ export function SandboxLogTail({
           <StatusDot tone={CONNECTION_TONE[status]} label={status} />
         </span>
       </div>
-      <div className="max-h-[70vh] overflow-auto rounded-lg border border-border bg-terminal-background p-3 font-mono text-mono text-terminal-foreground scheme-dark">
-        {entries.length === 0 ? (
-          <p className="text-terminal-muted">
-            No output yet. Guest stdout and stderr appear here a few seconds
-            after the sandbox writes them.
-          </p>
-        ) : (
-          entries
-            .slice()
-            .reverse()
-            .map((entry) => (
-              <div
-                key={entryKey(entry)}
-                className="flex gap-3 whitespace-pre-wrap wrap-break-word render-lazy"
-              >
-                <span className="shrink-0 text-terminal-subtle tabular-nums">
-                  {formatTime(entry.ts)}
-                </span>
-                <span>{entry.message}</span>
-              </div>
-            ))
-        )}
-      </div>
+      <TerminalLines
+        entries={entries.toReversed()}
+        empty="No output yet. Guest stdout and stderr appear here a few seconds after the sandbox writes them."
+      />
+    </div>
+  );
+}
+
+/** Sandbox output as a terminal, in the order given; `selected` stands out. */
+export function TerminalLines({
+  empty,
+  entries,
+  selected,
+}: {
+  empty?: string;
+  entries: readonly ObservabilityLogEntry[];
+  selected?: ObservabilityLogEntry;
+}): React.JSX.Element {
+  return (
+    <div className="max-h-[70vh] overflow-auto rounded-lg border border-border bg-terminal-background p-3 font-mono text-mono text-terminal-foreground scheme-dark">
+      {entries.length === 0 && <p className="text-terminal-muted">{empty}</p>}
+      {entries.map((entry) => (
+        <div
+          key={entryKey(entry)}
+          className={cn(
+            "flex gap-3 whitespace-pre-wrap wrap-anywhere render-lazy",
+            entry === selected && "font-semibold",
+          )}
+        >
+          <span className="shrink-0 text-terminal-subtle tabular-nums">
+            {formatTime(entry.ts)}
+          </span>
+          <span>{entry.message}</span>
+        </div>
+      ))}
     </div>
   );
 }

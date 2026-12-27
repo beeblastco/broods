@@ -8,7 +8,7 @@ export const sandbox = defineSandbox({
   persistent: true,
   timeout: 60,
   envVars: {
-    SANDBOX_SMOKE_VAR: env("SANDBOX_SMOKE_VAR"),
+    SANDBOX_SMOKE_VAR: "sandbox-env-ok",
   },
 });
 

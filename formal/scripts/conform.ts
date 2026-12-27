@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,9 +11,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { analyzeFile, listFunctions, ROOT } from "./functions.ts";
+import { analyzeFile, type ArmSite, listFunctions, ROOT } from "./functions.ts";
 import { inputsHash, manifestSources, sourcesHash } from "./inputs.ts";
-import { JOBS, launch, pooled } from "./pool.ts";
+import { alone, JOBS, launch, pooled } from "./pool.ts";
 
 const FORMAL = join(ROOT, "formal");
 const subsystem = option("sub");
@@ -25,8 +26,18 @@ const OUT = join(FORMAL, ".lake/conform");
 const CORPUS = option("corpus") ?? join(OUT, "corpus");
 const TRACES = option("traces") ?? join(OUT, "traces");
 const ONLY = option("only");
+// Records every test itself, which fills the machine; the other modes do one part or no recording.
+const FULL =
+  process.argv.includes("--all") ||
+  !(
+    process.argv.includes("--reuse") ||
+    option("merge") ||
+    option("record-shard") ||
+    option("record-extra")
+  );
 const PRELOAD = join(FORMAL, "replay/record-preload.ts");
 const BASELINE = join(FORMAL, ".lake/conform-baseline");
+const INSTRUMENTED = join(FORMAL, ".lake/conform-instrumented");
 const RUN_LIMIT_MS = 1_500_000;
 const FILES_PER_RUN = 8;
 const TEST_FILES = new Bun.Glob(
@@ -43,6 +54,14 @@ const TEST_DIRS = [
   "packages/convex",
   "apps/cloudflare-sandbox",
 ];
+
+const armsByFile = new Map<string, ArmSite[]>();
+
+// What `captured.json` says about the recording beside it. `shard` is set when it is only a part.
+interface Captured {
+  sources: string;
+  shard?: string;
+}
 
 interface TwinRow {
   source: string;
@@ -126,9 +145,9 @@ interface TwinResult {
   firstMismatch?: { args: unknown; expected: unknown; actual: unknown };
 }
 
-// Records real calls under the repository's own tests, then checks each against its Lean twin.
-// `--reuse` skips recording, which makes editing a twin fast. A mismatch outside a twin's declared
-// gaps fails the command. Writes `.lake/conform/results.json`, bound to a hash of its inputs.
+// Records real calls under the repository's own tests, then checks each against its Lean twin; a
+// mismatch outside a twin's declared gaps fails. `--reuse` skips recording. `--record-shard=1/4`
+// records one part and needs no Lean, and `--merge=<folder>` joins the parts and compares them.
 async function main(): Promise<void> {
   const extra = option("record-extra");
   if (extra) {
@@ -136,6 +155,14 @@ async function main(): Promise<void> {
 
     return;
   }
+  const shard = option("record-shard");
+  if (shard) {
+    if (await record(allFunctions(), shard)) process.exit(1);
+
+    return;
+  }
+  const parts = option("merge");
+  if (parts) mergeShards(parts);
   const control = Boolean(option("traces") || option("corpus") || ONLY);
   if (!option("traces") && !option("corpus")) buildTwins();
   const twins = readTwins().filter((twin) => !ONLY || twin.source === ONLY);
@@ -144,7 +171,7 @@ async function main(): Promise<void> {
   const started = Date.now();
   if (process.argv.includes("--all"))
     brokenRecording = await record(allFunctions());
-  else if (!process.argv.includes("--reuse"))
+  else if (!parts && !process.argv.includes("--reuse"))
     brokenRecording = await record(twins.map((t) => t.source));
   const recorded = Date.now();
   if (!option("traces") && !option("corpus") && !recordingIsCurrent()) {
@@ -169,7 +196,7 @@ async function main(): Promise<void> {
   if (control || !brokenRecording)
     writeFileSync(
       resultsPath(),
-      `${JSON.stringify({ inputs: inputsHash(), twins: results }, null, 1)}\n`,
+      `${JSON.stringify({ inputs: control ? undefined : inputsHash(), twins: results }, null, 1)}\n`,
     );
   let failed = 0;
   for (const result of results) {
@@ -248,13 +275,17 @@ function readTwins(): TwinRow[] {
 }
 
 function recordingIsCurrent(): boolean {
-  const path = join(OUT, "captured.json");
-  if (!existsSync(path)) return false;
-  const captured = JSON.parse(readFileSync(path, "utf8")) as {
-    sources: string;
-  };
+  const captured = readCaptured(OUT);
 
-  return captured.sources === sourcesHash();
+  return captured?.shard === undefined && captured?.sources === sourcesHash();
+}
+
+function readCaptured(folder: string): Captured | undefined {
+  const path = join(folder, "captured.json");
+
+  return existsSync(path)
+    ? (JSON.parse(readFileSync(path, "utf8")) as Captured)
+    : undefined;
 }
 
 function allFunctions(): string[] {
@@ -279,45 +310,61 @@ function declaredOpaque(): Set<string> {
 }
 
 // Returns true when instrumentation changed a test's result or a run did not finish, either of
-// which makes the recording untrustworthy.
-async function record(wanted: string[]): Promise<boolean> {
+// which makes the recording untrustworthy. With a shard it records every nth group of test files.
+async function record(wanted: string[], shard?: string): Promise<boolean> {
+  const [part = 1, total = 1] = (shard ?? "1/1").split("/").map(Number);
+  if (
+    !(Number.isInteger(part) && Number.isInteger(total)) ||
+    part < 1 ||
+    part > total
+  )
+    throw new Error(`no shard ${shard}: use 1/4 to 4/4`);
   rmSync(OUT, { recursive: true, force: true });
   mkdirSync(CORPUS, { recursive: true });
   mkdirSync(TRACES, { recursive: true });
   rmSync(BASELINE, { recursive: true, force: true });
   mkdirSync(BASELINE, { recursive: true });
+  rmSync(INSTRUMENTED, { recursive: true, force: true });
+  mkdirSync(INSTRUMENTED, { recursive: true });
   const sources = join(OUT, "sources.txt");
   writeFileSync(sources, wanted.join("\n"));
-  const directories = TEST_DIRS.filter((directory) =>
-    existsSync(join(ROOT, directory)),
-  );
   const recorder = {
     ...process.env,
     SPEC_CORPUS: CORPUS,
     SPEC_TRACES: TRACES,
     SPEC_RECORD_SOURCES: sources,
+    SPEC_INSTRUMENTED: INSTRUMENTED,
   };
   // Every run goes once with the recorder and once without, and the two are compared file by file.
-  const runs = directories.flatMap((directory) =>
-    inRuns(testFiles(directory)).flatMap((files, index) => {
-      const name = `${directory.replaceAll("/", "-")}.${index}.junit.xml`;
+  const runs = TEST_DIRS.filter((directory) =>
+    existsSync(join(ROOT, directory)),
+  )
+    .flatMap((directory) => {
+      const found = testFiles(directory);
+      if (found.length === 0) throw new Error(`no test files in ${directory}`);
 
-      return [
-        {
-          directory: directory,
-          files: files,
-          report: join(OUT, name),
-          env: recorder,
-        },
-        {
-          directory: directory,
-          files: files,
-          report: join(BASELINE, name),
-          env: process.env,
-        },
-      ];
-    }),
-  );
+      return inRuns(found).map((files, index) => ({
+        directory: directory,
+        files: files,
+        name: `${directory.replaceAll("/", "-")}.${index}.junit.xml`,
+      }));
+    })
+    .filter((_, position) => position % total === part - 1)
+    .flatMap(({ directory, files, name }) => [
+      {
+        directory: directory,
+        files: files,
+        report: join(OUT, name),
+        env: recorder,
+      },
+      {
+        directory: directory,
+        files: files,
+        report: join(BASELINE, name),
+        env: process.env,
+      },
+    ]);
+  const directories = new Set(runs.map((run) => run.directory));
   const finished = await pooled(runs, JOBS, (run) =>
     testRun(run.directory, run.files, run.report, run.env),
   );
@@ -384,7 +431,7 @@ async function record(wanted: string[]): Promise<boolean> {
   if (!broken)
     writeFileSync(
       join(OUT, "captured.json"),
-      `${JSON.stringify({ sources: sourcesHash() })}\n`,
+      `${JSON.stringify({ sources: sourcesHash(), shard: shard })}\n`,
     );
 
   return broken;
@@ -485,7 +532,7 @@ function testFiles(directory: string): string[] {
         (file) => !file.includes("/node_modules/"),
       ),
     )
-    .map((file) => relative(root, file))
+    .map((file): string => relative(root, file))
     .map((file) => (file.startsWith(".") ? file : `./${file}`))
     .sort();
 }
@@ -523,6 +570,40 @@ function recordExtra(path: string): void {
   }
   rmSync(scratch, { recursive: true, force: true });
   if (run.status !== 0) process.exit(1);
+}
+
+// Joins the parts that `--record-shard` wrote. Each subfolder holds one part's `conform` and
+// `conform-baseline`. A missing part, or one of other sources, would hide calls, so it throws.
+function mergeShards(folder: string): void {
+  const parts = readdirSync(folder).map((name) => join(folder, name));
+  const sources = sourcesHash();
+  const sound = new Set(
+    parts
+      .map((part) => readCaptured(join(part, "conform")))
+      .filter((captured) => captured?.sources === sources)
+      .map((captured) => captured?.shard),
+  );
+  const missing = parts
+    .map((_, index) => `${index + 1}/${parts.length}`)
+    .filter((shard) => !sound.has(shard));
+  if (parts.length === 0 || missing.length > 0)
+    throw new Error(
+      `incomplete recording in ${folder}: missing ${missing.join(", ")}`,
+    );
+  rmSync(OUT, { recursive: true, force: true });
+  mkdirSync(CORPUS, { recursive: true });
+  mkdirSync(TRACES, { recursive: true });
+  rmSync(BASELINE, { recursive: true, force: true });
+  for (const part of parts) {
+    mergeRecordings(join(part, "conform/corpus"), CORPUS);
+    mergeRecordings(join(part, "conform/traces"), TRACES);
+    cpSync(join(part, "conform-baseline"), BASELINE, { recursive: true });
+    cpSync(join(part, "conform/sources.txt"), join(OUT, "sources.txt"));
+  }
+  writeFileSync(
+    join(OUT, "captured.json"),
+    `${JSON.stringify({ sources: sources })}\n`,
+  );
 }
 
 function mergeRecordings(from: string, to: string): void {
@@ -1066,16 +1147,21 @@ function callbacksFirst(effects: RecordedEffect[]): RecordedEffect[] {
 
 // Effects made directly by the function that overlapped in time form one group, which a twin must
 // start together with `par`. A callback's effects happen inside something else's run, so they
-// overlap that run by construction and only their order counts.
+// overlap that run by construction and only their order counts. A discarded call still running when
+// the next one starts joins no group, and its size of 0 lets only `spawn` take it.
 function withBlocks(
   recorded: RecordedEffect[],
 ): (RecordedEffect & { block: number; blockSize: number })[] {
   const effects = callbacksFirst(recorded);
-  const blocks: number[] = [];
+  const blocks: (number | undefined)[] = [];
   let block = -1;
   let end = -1;
   let pendingSibling = false;
-  for (const effect of effects) {
+  for (const [index, effect] of effects.entries()) {
+    if (outlivesNext(effect, effects[index + 1])) {
+      blocks.push(undefined);
+      continue;
+    }
     if (effect.nested) {
       block += 1;
       blocks.push(block);
@@ -1093,18 +1179,30 @@ function withBlocks(
   return effects.map((effect, index) => ({
     ...effect,
     block: blocks[index] ?? 0,
-    blockSize: blocks.filter((item) => item === blocks[index]).length,
+    blockSize:
+      blocks[index] === undefined
+        ? 0
+        : blocks.filter((item) => item === blocks[index]).length,
   }));
+}
+
+function outlivesNext(
+  effect: RecordedEffect,
+  next: RecordedEffect | undefined,
+): boolean {
+  return (
+    effect.nested === "detached" &&
+    next !== undefined &&
+    next.nested !== true &&
+    next.start < (effect.settle ?? Number.POSITIVE_INFINITY)
+  );
 }
 
 // An `if` with no `else` has no statement for its false path, so that path is known to have run
 // when the `if` ran and its consequent did not, in one call.
 function impliedElse(source: string, sets: number[][]): number[] {
-  const file = source.split("#")[0] ?? "";
-  if (!existsSync(join(ROOT, file))) return [];
-  const arms = analyzeFile(file, readFileSync(join(ROOT, file), "utf8")).arms;
   const credited = new Set<number>();
-  for (const arm of arms) {
+  for (const arm of armsOf(source.split("#")[0] ?? "")) {
     if (!arm.implicit || arm.owner !== source) continue;
     for (const set of sets) {
       if (
@@ -1118,6 +1216,19 @@ function impliedElse(source: string, sets: number[][]): number[] {
   }
 
   return [...credited];
+}
+
+// Kept per file, because many twins share one.
+function armsOf(file: string): ArmSite[] {
+  const known = armsByFile.get(file);
+  if (known) return known;
+  const path = join(ROOT, file);
+  const arms = existsSync(path)
+    ? analyzeFile(file, readFileSync(path, "utf8")).arms
+    : [];
+  armsByFile.set(file, arms);
+
+  return arms;
 }
 
 function canonical(value: unknown): string {
@@ -1139,4 +1250,4 @@ function canonical(value: unknown): string {
   });
 }
 
-await main();
+await (FULL ? alone(main) : main());

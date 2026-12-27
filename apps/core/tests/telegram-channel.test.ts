@@ -78,13 +78,7 @@ describe("telegram draft steps", () => {
 
 describe("telegram channel adapter", () => {
   it("authenticates matching webhook secrets and rejects mismatches", () => {
-    const adapter = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    );
+    const adapter = telegramAdapter();
 
     expect(
       adapter.authenticate(
@@ -116,13 +110,7 @@ describe("telegram channel adapter", () => {
   });
 
   it("ties the turn to the bot that received it, so a record for another bot skips it", async (): Promise<void> => {
-    const adapter = createTelegramChannel(
-      "5550001:bot-secret",
-      "secret",
-      null,
-      null,
-      "👀",
-    );
+    const adapter = telegramAdapter(null, null, "5550001:bot-secret");
     const parsed = await adapter.parse(
       createRequest({ update_id: 1, message: createMessage({ text: "hi" }) }),
     );
@@ -132,13 +120,7 @@ describe("telegram channel adapter", () => {
   });
 
   it("takes no tie from a token whose part before ':' is not a bot id", async (): Promise<void> => {
-    const adapter = createTelegramChannel(
-      "sk_live_SECRETPART:rest",
-      "secret",
-      null,
-      null,
-      "👀",
-    );
+    const adapter = telegramAdapter(null, null, "sk_live_SECRETPART:rest");
     const parsed = await adapter.parse(
       createRequest({ update_id: 1, message: createMessage({ text: "hi" }) }),
     );
@@ -148,13 +130,7 @@ describe("telegram channel adapter", () => {
   });
 
   it("ignores updates without text content", async () => {
-    const adapter = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    );
+    const adapter = telegramAdapter();
 
     expect(
       await adapter.parse(
@@ -167,13 +143,7 @@ describe("telegram channel adapter", () => {
   });
 
   it("ignores chats outside the allow list", async () => {
-    const adapter = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["999"]),
-      null,
-      "👀",
-    );
+    const adapter = telegramAdapter(new Set(["999"]));
 
     expect(
       await adapter.parse(
@@ -186,13 +156,7 @@ describe("telegram channel adapter", () => {
   });
 
   it("answers an undeclared chat under the wildcard, still gated by sender", async () => {
-    const open = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["*"]),
-      null,
-      "👀",
-    );
+    const open = telegramAdapter(new Set(["*"]));
 
     expect(
       (
@@ -205,13 +169,7 @@ describe("telegram channel adapter", () => {
       ).kind,
     ).toBe("message");
 
-    const strangers = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["*"]),
-      new Set(["8"]),
-      "👀",
-    );
+    const strangers = telegramAdapter(new Set(["*"]), new Set(["8"]));
 
     expect(
       await strangers.parse(
@@ -224,13 +182,7 @@ describe("telegram channel adapter", () => {
   });
 
   it("normalizes inbound messages from the main message payload", async () => {
-    const adapter = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    );
+    const adapter = telegramAdapter();
 
     const parsed = await adapter.parse(
       createRequest({
@@ -258,13 +210,7 @@ describe("telegram channel adapter", () => {
   });
 
   it("ignores an edited message, so a correction never starts a second run", async () => {
-    const adapter = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    );
+    const adapter = telegramAdapter();
 
     const parsed = await adapter.parse(
       createRequest({
@@ -293,13 +239,7 @@ describe("telegram channel adapter", () => {
   });
 
   it("keeps answering every group message when botUsername is unset", async () => {
-    const adapter = createTelegramChannel(
-      "bot-token",
-      "secret",
-      new Set(["123"]),
-      null,
-      "👀",
-    );
+    const adapter = telegramAdapter();
 
     const parsed = await adapter.parse(
       createRequest({
@@ -731,6 +671,26 @@ describe("telegram channel adapter", () => {
     expect(parsed.attachments).toBeUndefined();
   });
 
+  it("names the status of an answer that is not JSON", async (): Promise<void> => {
+    globalThis.fetch = Object.assign(
+      async (): Promise<Response> =>
+        new Response("<html>Bad Gateway</html>", { status: 502 }),
+      { preconnect: ORIGINAL_FETCH.preconnect },
+    );
+    const adapter = telegramAdapter(null);
+    const parsed = await adapter.parse(
+      createRequest({ update_id: 41, message: createMessage({ text: "hi" }) }),
+    );
+    if (parsed.kind !== "message") throw new Error(parsed.kind);
+    try {
+      await expect(
+        adapter.actions(parsed.message).sendSticker!("st-1"),
+      ).rejects.toThrow("Telegram sendSticker failed (502): unknown error");
+    } finally {
+      globalThis.fetch = ORIGINAL_FETCH;
+    }
+  });
+
   describe("a file from a tenant apiUrl", () => {
     afterEach((): void => {
       globalThis.fetch = ORIGINAL_FETCH;
@@ -830,13 +790,7 @@ describe("telegram channel adapter", () => {
 async function parseTelegram(
   payload: Record<string, unknown>,
 ): Promise<InboundMessage> {
-  const adapter = createTelegramChannel(
-    "bot-token",
-    "secret",
-    null,
-    null,
-    "👀",
-  );
+  const adapter = telegramAdapter(null);
   const parsed = await adapter.parse(createRequest(payload));
   if (parsed.kind !== "message") {
     throw new Error(
@@ -845,6 +799,14 @@ async function parseTelegram(
   }
 
   return parsed.message;
+}
+
+function telegramAdapter(
+  chats: Set<string> | null = new Set(["123"]),
+  users: Set<string> | null = null,
+  botToken: string = "bot-token",
+): ChannelAdapter {
+  return createTelegramChannel(botToken, "secret", chats, users, "👀");
 }
 
 function createGatedAdapter(

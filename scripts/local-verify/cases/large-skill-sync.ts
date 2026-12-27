@@ -6,7 +6,8 @@ import { assertStep, type VerifyContext } from "../harness.ts";
 
 const MIB = 1024 * 1024;
 // The stack has no skills bucket, so a skill past validation fails at the S3 write with a 500.
-const BUCKET_WRITE = "Sync manifest failed: 500 CLI request failed";
+const BUCKET_WRITE =
+  "Sync manifest failed: 500 The server hit an unexpected error.";
 
 export async function largeSkillSync(context: VerifyContext): Promise<void> {
   let uploads = 0;
@@ -80,7 +81,8 @@ export async function largeSkillSync(context: VerifyContext): Promise<void> {
   );
 }
 
-function skillResource(
+/** A skill of `totalBytes` as the CLI declares it, with each file's size and hash. */
+export function skillResource(
   name: string,
   totalBytes: number,
 ): CliManifest["resources"][number] {

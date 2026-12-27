@@ -35,6 +35,18 @@ export type ObservabilityLogEntry = {
   data?: unknown;
 };
 
+/** `data` of a sandbox log line: where it was printed. */
+export type SandboxLogData = {
+  sandbox?: string;
+  provider?: string;
+  jobId?: string;
+  command?: string;
+  /** Only on the job's last line. */
+  exitCode?: number;
+  /** Rises within one job, so lines of one millisecond keep their order. */
+  line?: number;
+};
+
 // A subtask root owns its traceId and links its parent via parent.trace_id/parent.task_id.
 // A root that ends with work open closes "needs_input" or "waiting"; `task.waiting_on` says why.
 // Every run of one request carries its event id as `task.id`, or `task.root_id` if its own differs.
@@ -80,6 +92,9 @@ export type ObservabilitySubscribeMessage = {
   range?: ObservabilityHistoryRange;
   // "logs" only: the UUID ending the instance's `logStream`; these lines never reach NATS.
   sandboxId?: string;
+  // "logs" only, instead of `sandboxId`: every sandbox in the stage. Each entry's `data` is a
+  // `SandboxLogData`.
+  allSandboxes?: boolean;
   // "traces" only: the backfill searches Tempo for this agent's traces alone.
   agentId?: string;
   // A reconnect's cursor, the last `seq` it saw: the live stream starts after it, not at the
@@ -230,12 +245,23 @@ function isSubscribeMessage(msg: Record<string, unknown>): boolean {
     !(stream === "logs" && isSandboxLogId(sandboxId))
   )
     return false;
+  const allSandboxes = msg["allSandboxes"];
+  if (
+    allSandboxes !== undefined &&
+    !(
+      typeof allSandboxes === "boolean" &&
+      stream === "logs" &&
+      sandboxId === undefined
+    )
+  )
+    return false;
   const afterSeq = msg["afterSeq"];
   if (
     afterSeq !== undefined &&
     (typeof afterSeq !== "string" ||
       !CURSOR_PATTERN.test(afterSeq) ||
-      sandboxId !== undefined)
+      sandboxId !== undefined ||
+      allSandboxes === true)
   )
     return false;
   const agentId = msg["agentId"];

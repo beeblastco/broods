@@ -20,6 +20,8 @@ Then use the changed part the way a user would, from a fresh clone (`bun install
 | `verification/` or mirrored code                         | the Lean commands below                                                                                     |
 | `formal/`                                                | `bun formal/scripts/conform.ts --all`, `bun formal/scripts/check.ts`, `bun formal/scripts/twin-controls.ts` |
 
+If the open PR changes `formal/`, read its Formal spec check instead of running that row: CI runs all three, and locally they take the machine for about 10 minutes. If it does not, that check never runs, so run the row.
+
 ## Local stack (no cloud)
 
 ```bash
@@ -28,7 +30,7 @@ Then use the changed part the way a user would, from a fresh clone (`bun install
 
 The subshell stops the stack on any exit and keeps the failing command's exit code.
 
-Self-hosted Convex in Docker plus core and gateway, one stack per worktree (ports in its own block, state in `~/.broods-local/`), so parallel worktrees do not collide. It needs no WorkOS login and no internet except for the model call. `local:up -- --dashboard` also serves the dashboard; `bun run local:status -- --key` prints the admin key for signing in. CI's `local-stack` job runs the same on every PR without a model key.
+Self-hosted Convex in Docker plus core and gateway, one stack per worktree (ports in its own block, state in `~/.broods-local/`), so parallel worktrees do not collide. It needs no WorkOS login and no internet except for the model call. `local:up -- --dashboard` also serves the dashboard; `bun run local:status -- --key` prints the admin key for signing in. CI's `local-stack` job runs the same, without a model key, on every PR that touches what it runs.
 
 Real model: set `ANTHROPIC_API_KEY` (in a cloud session, `ANTHROPIC_API_KEY="$CLOUD_ANTHROPIC_API_KEY"`) and runs hit `claude-haiku-5-5` at medium effort. Without a key, runs stop at the provider call. It costs money per call; on a PR, the `real-model` label runs it.
 

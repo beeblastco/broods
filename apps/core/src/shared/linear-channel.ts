@@ -1,4 +1,8 @@
-import { LinearAdapter } from "@chat-adapter/linear";
+import {
+  LinearAdapter,
+  type LinearAdapterAPIKeyConfig,
+} from "@chat-adapter/linear";
+import { LinearGraphQLClient } from "@linear/sdk";
 import {
   type EntityWebhookPayloadWithCommentData,
   LINEAR_WEBHOOK_SIGNATURE_HEADER,
@@ -12,6 +16,7 @@ import type {
   ChannelRequest,
 } from "./channels.ts";
 import { isAllowedId, parseChannelWebhookBody } from "./channels.ts";
+import { channelApiFetch } from "./http.ts";
 import { logWarn } from "./log.ts";
 import { LINEAR_INTEGRATION_PREFIX } from "./runtime-keys.ts";
 
@@ -40,6 +45,20 @@ export interface LinearSource {
 
 // Chat sets the bot id on `initialize()`, which core never calls; parse and postMessage need it.
 class BroodsLinearAdapter extends LinearAdapter {
+  constructor(config: LinearAdapterAPIKeyConfig) {
+    super(config);
+    if (config.apiUrl) {
+      // The adapter's own SDK version takes no fetch; ours does and sends the same request.
+      const client = new LinearGraphQLClient(config.apiUrl, {
+        headers: { Authorization: config.apiKey },
+        fetch: channelApiFetch(config.apiUrl),
+      });
+      const adapterClient = this.getClient().client;
+      adapterClient.rawRequest = client.rawRequest.bind(client);
+      adapterClient.request = client.request.bind(client);
+    }
+  }
+
   async loadIdentity(): Promise<string> {
     if (!this.defaultBotUserId) {
       const identity = await this.fetchClientIdentity(this.getClient());

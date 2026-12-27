@@ -33,6 +33,7 @@ interface AsyncStatusInput {
 interface SandboxJobRef {
   namespace: string;
   jobId: string;
+  command: string;
 }
 
 export default function asyncStatusTool(context: AsyncStatusContext): ToolSet {
@@ -201,7 +202,11 @@ export function sandboxJobRef(input: unknown): SandboxJobRef | undefined {
     return undefined;
   }
 
-  return { namespace: record.namespace, jobId: record.jobId };
+  return {
+    namespace: record.namespace,
+    jobId: record.jobId,
+    command: typeof record.command === "string" ? record.command : "",
+  };
 }
 
 function settledResult(
