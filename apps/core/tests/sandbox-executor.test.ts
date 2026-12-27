@@ -4433,6 +4433,8 @@ describe("isSandboxGoneError", () => {
     expect(isSandboxGoneError({ status: 410 })).toBe(true);
     expect(isSandboxGoneError(new Error("Sandbox not found"))).toBe(true);
     expect(isSandboxGoneError(new Error("sandbox already deleted"))).toBe(true);
+    expect(isSandboxGoneError(new Error("SandboxNotFound"))).toBe(true);
+    expect(isSandboxGoneError("sandbox not found")).toBe(true);
   });
 
   it("treats auth / transient errors as non-terminal (keep the row, try next config)", async () => {
@@ -4441,6 +4443,13 @@ describe("isSandboxGoneError", () => {
     expect(isSandboxGoneError({ statusCode: 401 })).toBe(false);
     expect(isSandboxGoneError({ statusCode: 403 })).toBe(false);
     expect(isSandboxGoneError(new Error("connection reset"))).toBe(false);
+    for (const lookup of [
+      "getaddrinfo ENOTFOUND api.e2b.app",
+      "getaddrinfo ENOTFOUND notfound.internal",
+    ]) {
+      expect(isSandboxGoneError(new TypeError(lookup))).toBe(false);
+      expect(isSandboxGoneError(lookup)).toBe(false);
+    }
     expect(isSandboxGoneError(undefined)).toBe(false);
   });
 });
