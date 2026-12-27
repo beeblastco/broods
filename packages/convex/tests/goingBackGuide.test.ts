@@ -33,9 +33,13 @@ test.each(Object.entries(FIELDS_BEFORE))(
     ].map((field) => field.trim().slice(1));
     const known = new Set([...before.split(" "), ...handled]);
     const { validator } = schema.tables[table as keyof typeof FIELDS_BEFORE];
+    // `empty` leaves no row.
+    const refused = Object.keys(validator.fields).filter(
+      (field) => filter !== "empty" && !known.has(field),
+    );
 
     expect(
-      Object.keys(validator.fields).filter((field) => !known.has(field)),
+      refused,
       `add these to the filter for ${table} under "Going back" in storage.md`,
     ).toEqual([]);
   },

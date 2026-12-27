@@ -298,7 +298,7 @@ Going back deletes nothing, but hides files both ways: the old version shows the
 1. Copy out what is needed from the new version: `api "$account" -f -o <file> "$CORE/v1/workspaces/$workspace/file?path=<path>" && echo saved`. Without `saved` the file is missing or cut short.
 2. Release every sandbox but the `worker` ones, which hold no mount and may hold a retired `disk` workspace's only files: `release "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "cloudflare daytona e2b lambda sandbox vercel"`.
 3. Bring back the workspaces in the trash, as in step 11 above: the old version has no trash and would show them. One whose purge stopped half way is refused, as disks of it are gone. The first command of step 11 now lists only those: finish each purge with the last one.
-4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, all but the upload and preview links, which the old version would answer as downloads. The `.all` files are what the tables held; a dashboard change made in those seconds is lost. The first `rewrite` stops them all, before any change, while a workspace is in the trash. After any other stop, put the `.all` files aside, as the next run writes them anew, and run all five again:
+4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, with two exceptions. All file links end, as the old version would answer an upload or preview link as a download, and a link from before a restore would work again. And the last night's memory changes can no longer be undone, as their undo copies are of files the old version does not show. The `.all` files are what the tables held; a dashboard change made in those seconds is lost. The first `rewrite` stops them all, before any change, while a workspace is in the trash. After any other stop, put the `.all` files aside, as the next run writes them anew, and run all five again:
 
    ```bash
    rewrite() { # rewrite <table> <jq filter>; an empty table is left alone
@@ -307,9 +307,9 @@ Going back deletes nothing, but hides files both ways: the old version shows the
    }
    rewrite workspaceConfigs 'if .deletedAt then error("in the trash: " + ._id) else del(.deletedAt, .fence, .forkedFrom, .pending, .trashedDisks) end' &&
      rewrite sandboxReservations 'del(.mountRoot, .mountSub, .unsavedSince)' &&
-     rewrite workspaceDownloadTokens 'select(.kind == null)' &&
+     rewrite workspaceDownloadTokens 'empty' &&
      rewrite runtimeAsyncToolResults 'del(.jobWatch)' &&
-     rewrite dreamFiles 'del(.diskIdentity)' && echo "all five are rewritten"
+     rewrite dreamFiles 'select(.diskIdentity == null)' && echo "all five are rewritten"
    ```
 
 5. Point core back at the old sandbox images, `MICROVM_IMAGE_IDENTIFIER` and `MICROVM_IMAGE_VERSION` first: the new ones refuse the old mount. Keep `$first` from the first cutover for the next step 8. Only after `all five are rewritten`, deploy the old Convex, then the old core.
