@@ -10,6 +10,7 @@ import {
   lastUsedLabel,
   mcpMemberStatus,
   nodeStatus,
+  type SandboxMachine,
   sandboxLiveStatus,
   sandboxMemberStatus,
   summarizeMembers,
@@ -113,30 +114,57 @@ describe("agentReadiness", () => {
 });
 
 describe("sandboxLiveStatus", () => {
+  const now = Date.UTC(2026, 11, 27, 12);
+  const machines = (
+    ...statuses: SandboxMachine["status"][]
+  ): SandboxMachine[] =>
+    statuses.map((status) => ({ lastUsedAt: now - 60_000, status: status }));
+
   test("running machines speak first, then failed, then suspended ones", () => {
     expect(
-      sandboxLiveStatus(["suspended", "running", "error", "running"]),
+      sandboxLiveStatus(
+        machines("suspended", "running", "error", "running"),
+        now,
+      ),
     ).toEqual({ color: "bg-success", label: "2 running", level: "ok" });
-    expect(sandboxLiveStatus(["suspended", "error"])).toEqual({
+    expect(sandboxLiveStatus(machines("suspended", "error"), now)).toEqual({
       color: "bg-destructive",
       label: "1 failed",
       level: "error",
     });
-    expect(sandboxLiveStatus(["suspended", "suspended"])).toMatchObject({
-      label: "2 suspended",
+    expect(
+      sandboxLiveStatus(machines("suspended", "suspended"), now),
+    ).toMatchObject({ label: "2 suspended", level: "idle" });
+    expect(
+      sandboxLiveStatus(machines("suspending", "suspended"), now),
+    ).toMatchObject({ label: "1 running" });
+  });
+
+  test("a machine past its idle timeout counts as suspended, whatever its row says", () => {
+    const minute = 60_000;
+    const idle = { lastUsedAt: now - 16 * minute, status: "running" as const };
+
+    expect(sandboxLiveStatus([idle], now)).toMatchObject({
+      label: "1 suspended",
       level: "idle",
     });
-    expect(sandboxLiveStatus(["suspending", "suspended"])).toMatchObject({
-      label: "1 running",
-    });
+    expect(
+      sandboxLiveStatus([{ ...idle, idleTimeoutSeconds: 3600 }], now),
+    ).toMatchObject({ label: "1 running" });
+    expect(
+      sandboxLiveStatus(
+        [{ ...idle, idleTimeoutSeconds: 300, lastUsedAt: now - 6 * minute }],
+        now,
+      ),
+    ).toMatchObject({ label: "1 suspended" });
   });
 
   test("a sandbox with no machine has not started, and a last one going says so", () => {
-    expect(sandboxLiveStatus([])).toMatchObject({
+    expect(sandboxLiveStatus([], now)).toMatchObject({
       label: "Not started",
       level: "idle",
     });
-    expect(sandboxLiveStatus(["terminating"])).toMatchObject({
+    expect(sandboxLiveStatus(machines("terminating"), now)).toMatchObject({
       label: "Stopping",
     });
   });
@@ -146,6 +174,9 @@ describe("sandboxLiveStatus", () => {
 
     expect(lastUsedLabel(now - 2 * 60_000, now)).toBe("used 2m ago");
     expect(lastUsedLabel(now - 20_000, now)).toBe("used just now");
+    expect(lastUsedLabel(now - 240 * 60 * 60_000, now)).toMatch(
+      /^used (\D+ 17|17 \D+)$/,
+    );
   });
 });
 

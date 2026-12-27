@@ -17,6 +17,7 @@ import { SANDBOX_PROVIDER_OPTIONS } from "@/app/lib/sandboxProviderOptions";
 import { formatDateTime } from "@/app/lib/formatTime";
 import {
   lastUsedLabel,
+  LIVE_SANDBOX_STATUSES,
   sandboxLiveStatus,
   sandboxMemberStatus,
   type MemberStatus,
@@ -35,6 +36,13 @@ export function SandboxNode({
   const nodeData = data as BaseNodeData;
   const { sandboxOrderNumbers, workspaceOnlySandboxIds } = useCanvasFrames();
   const instancesBySandbox = useSandboxInstances();
+  const instances = instancesBySandbox?.get(nodeData.resourceId ?? "") ?? [];
+  // Only a card with a machine that can idle out runs the clock.
+  const now = useNow(
+    instances.some((instance) => LIVE_SANDBOX_STATUSES.has(instance.status))
+      ? undefined
+      : null,
+  );
   const featureRows = useMemo(() => {
     if (nodeData.config?.persistent !== true) {
       return undefined;
@@ -52,9 +60,8 @@ export function SandboxNode({
       />
     );
   }
-  const instances = instancesBySandbox?.get(nodeData.resourceId ?? "") ?? [];
   const liveStatus = instancesBySandbox
-    ? sandboxLiveStatus(instances.map((instance) => instance.status))
+    ? sandboxLiveStatus(instances, now)
     : undefined;
   if (parentId !== undefined) {
     return (

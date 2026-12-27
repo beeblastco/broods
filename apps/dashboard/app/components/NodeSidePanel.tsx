@@ -1001,6 +1001,7 @@ function SandboxStatus({
   data: BaseNodeData;
 }): React.JSX.Element | null {
   const { stageArgs, stageId } = useStage();
+  const now = useNow();
   const instances = useQuery(
     api.sandbox.instances.listForActiveOrg,
     stageArgs !== "skip" && stageId
@@ -1011,9 +1012,10 @@ function SandboxStatus({
     connectedToAgent: connectedToAgent,
     live: instances
       ? sandboxLiveStatus(
-          instances
-            .filter((instance) => instance.sandboxConfigId === data.resourceId)
-            .map((instance) => instance.status),
+          instances.filter(
+            (instance) => instance.sandboxConfigId === data.resourceId,
+          ),
+          now,
         )
       : undefined,
     nodeType: "sandbox",

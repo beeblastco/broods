@@ -312,7 +312,6 @@ export function Canvas({
   );
 }
 
-/** Whether the document was opened on the canvas, or on `/`, which forwards to it. */
 function instancesBySandbox(
   instances: readonly Doc<"sandboxInstances">[],
 ): SandboxInstancesValue {
@@ -327,6 +326,7 @@ function instancesBySandbox(
   return bySandbox;
 }
 
+/** Whether the document was opened on the canvas, or on `/`, which forwards to it. */
 function isLandingPage(): boolean {
   const landing = performance.getEntriesByType("navigation")[0]?.name;
 

@@ -8,11 +8,17 @@ import {
 } from "@/app/lib/machineConnection";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import { sandboxIdleMs } from "@broods/convex/model/sandboxIdle";
 
 // A card's status and its failed counts share one line: "Config missing" beside "3 of 41" fits.
 const STATUS_LINE_MAX_CHARS = 21;
 
 const IDLE_COLOR = "bg-muted-foreground";
+
+// A machine being suspended still runs until its provider answers.
+export const LIVE_SANDBOX_STATUSES: ReadonlySet<SandboxMachine["status"]> =
+  new Set(["running", "suspending"]);
+
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 
 const LEVEL_RANK: Record<MemberLevel, number> = {
@@ -65,6 +71,11 @@ export type MemberStatus = {
   level: MemberLevel;
   summary?: string;
 };
+
+export type SandboxMachine = Pick<
+  Doc<"sandboxInstances">,
+  "idleTimeoutSeconds" | "lastUsedAt" | "status"
+>;
 
 export type StatusLabel = Pick<MemberStatus, "color" | "label">;
 
@@ -159,11 +170,18 @@ export function nodeStatus({
 
 /** A cloud sandbox's live state, from its machines on this stage: the running ones speak first. */
 export function sandboxLiveStatus(
-  statuses: readonly Doc<"sandboxInstances">["status"][],
+  instances: readonly SandboxMachine[],
+  now: number,
 ): MemberStatus {
-  // A machine being suspended still runs until its provider answers.
-  const running = statuses.filter(
-    (status) => status === "running" || status === "suspending",
+  // The provider suspends a machine past its idle timeout; its row says running until refreshed.
+  const statuses = instances.map((instance) =>
+    LIVE_SANDBOX_STATUSES.has(instance.status) &&
+    now > instance.lastUsedAt + sandboxIdleMs(instance)
+      ? "suspended"
+      : instance.status,
+  );
+  const running = statuses.filter((status) =>
+    LIVE_SANDBOX_STATUSES.has(status),
   ).length;
   if (running > 0) {
     return { color: "bg-success", label: `${running} running`, level: "ok" };
