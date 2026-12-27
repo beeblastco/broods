@@ -7156,6 +7156,23 @@ export declare const internal: {
       },
       null
     >;
+    claimCharge: FunctionReference<
+      "mutation",
+      "internal",
+      { chargeId: Id<"extraUsageCharges"> },
+      null | {
+        cents: {
+          egressGb: number;
+          hostedMcpHours: number;
+          sandboxHours: number;
+          storageGb: number;
+        };
+        createdAt: number;
+        month: string;
+        stripeCustomerId: string | null;
+        stripeSubscriptionId: string | null;
+      }
+    >;
     dueOwners: FunctionReference<
       "query",
       "internal",
@@ -7179,23 +7196,6 @@ export declare const internal: {
       "internal",
       { minimumCents: number; month: string; ownerAuthId: string },
       null | Id<"extraUsageCharges">
-    >;
-    pendingCharge: FunctionReference<
-      "query",
-      "internal",
-      { chargeId: Id<"extraUsageCharges"> },
-      null | {
-        cents: {
-          egressGb: number;
-          hostedMcpHours: number;
-          sandboxHours: number;
-          storageGb: number;
-        };
-        createdAt: number;
-        month: string;
-        stripeCustomerId: string | null;
-        stripeSubscriptionId: string | null;
-      }
     >;
     send: FunctionReference<
       "action",

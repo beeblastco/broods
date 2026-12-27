@@ -269,7 +269,7 @@ function budgetRefusal(status: BudgetStatus): PlanRefusal {
 
     return {
       kind: "budget",
-      message: `A payment for this account's extra usage failed, and it has reached ${reachedCaps} on the ${status.plan} plan. Update the card in Billing to keep running agents.`,
+      message: `A payment for this account's extra usage failed, and it has reached ${reachedCaps} on the ${status.plan} plan. Pay the open invoice in Billing to keep running agents.`,
     };
   }
   const canUpgrade = status.plan === "free";

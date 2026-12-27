@@ -199,7 +199,7 @@ describe("admitRun", () => {
 
     expect(refusal?.kind).toBe("budget");
     expect(refusal?.message).toBe(
-      "A payment for this account's extra usage failed, and it has reached one of its monthly resource caps for 2026-09 on the pro plan. Update the card in Billing to keep running agents.",
+      "A payment for this account's extra usage failed, and it has reached one of its monthly resource caps for 2026-09 on the pro plan. Pay the open invoice in Billing to keep running agents.",
     );
   });
 
@@ -212,7 +212,7 @@ describe("admitRun", () => {
     const { refusal } = await admitRun(ACCOUNT_ID);
 
     expect(refusal?.message).toBe(
-      "A payment for this account's extra usage failed, and it has reached its storage limit of 50 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Update the card in Billing to keep running agents.",
+      "A payment for this account's extra usage failed, and it has reached its storage limit of 50 GB of workspaces and files and one of its monthly resource caps for 2026-09 on the pro plan. Pay the open invoice in Billing to keep running agents.",
     );
   });
 

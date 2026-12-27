@@ -16,7 +16,7 @@ import {
   sumCents,
   unbilledCents,
 } from "./extraUsage";
-import { PLAN_LIMITS, type ResourceCaps } from "./planLimits";
+import { isManagedService, PLAN_LIMITS, type ResourceCaps } from "./planLimits";
 import { meterHours, meterMonth } from "./pricing";
 
 export interface DueCharge {
@@ -134,6 +134,7 @@ export async function openLastCharges(
   ownerAuthId: string,
   now: number,
 ): Promise<void> {
+  if (!isManagedService()) return;
   const month = meterMonth(now);
   for (const open of [previousMonth(month), month]) {
     const chargeId = await openCharge(

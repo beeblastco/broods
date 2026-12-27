@@ -395,6 +395,46 @@ test("a crash after Stripe took the invoice and before our row was written does 
   expect(stripe.invoices.map((invoice) => invoice.status)).toEqual(["open"]);
 });
 
+test("a retry bills the customer of the first try, even when the plan has ended since", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await filePlan(t, "sub_old", "cus_old", "canceled");
+  await filePlan(t, "sub_live", "cus_live", "active");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+  stripe.failNext = "finalize";
+  await sweepAt(t, MAR_2);
+  expect(stripe.created.map((invoice) => invoice.customer)).toEqual([
+    "cus_live",
+  ]);
+
+  await filePlan(t, "sub_live", "cus_live", "canceled");
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+  await sweepAt(t, MAR_2 + 3 * 24 * 60 * 60 * 1000);
+
+  expect(stripe.created).toHaveLength(1);
+  expect(await charges(t)).toMatchObject([
+    {
+      status: "invoiced",
+      stripeInvoiceId: "in_1",
+      stripeCustomerId: "cus_live",
+    },
+  ]);
+});
+
+test("a self-hosted install charges nobody who leaves Pro, even with a first month set", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "false");
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+
+  vi.useFakeTimers({ now: FEB_20 });
+  await t.run(async (ctx) => await syncUserPlan(ctx, PAYER));
+  await t.finishAllScheduledFunctions(vi.runAllTimers);
+  vi.useRealTimers();
+
+  expect(await charges(t)).toEqual([]);
+});
+
 test("a crash between two lines adds only the missing line on the retry", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
@@ -780,6 +820,34 @@ async function extraUsageOf(
 ): Promise<string | undefined> {
   return (await t.query(internal.account.budget.get, { accountId: accountId }))
     ?.extraUsage;
+}
+
+async function filePlan(
+  t: T,
+  subscriptionId: string,
+  customerId: string,
+  status: "active" | "canceled",
+): Promise<void> {
+  await t.run(async (ctx) => {
+    const plan = {
+      stripeSubscriptionId: subscriptionId,
+      stripeCustomerId: customerId,
+      status: status,
+      currentPeriodEnd: MAR_2,
+      cancelAtPeriodEnd: false,
+      quantity: 1,
+      priceId: "price_pro",
+      metadata: { userId: PAYER },
+    };
+    await ctx.runMutation(
+      components.stripe.private.handleSubscriptionCreated,
+      plan,
+    );
+    await ctx.runMutation(
+      components.stripe.private.handleSubscriptionUpdated,
+      plan,
+    );
+  });
 }
 
 async function ownerRow(

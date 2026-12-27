@@ -172,7 +172,7 @@ def budgetRefusal (status : Json) : Option Json := do
       else if reached.snd then storage ++ " and " ++ monthly
       else storage
     return Json.mkObj [("kind", "budget"), ("message", toJson
-      s!"A payment for this account's extra usage failed, and it has reached {reachedCaps} on the {plan} plan. Update the card in Billing to keep running agents.")]
+      s!"A payment for this account's extra usage failed, and it has reached {reachedCaps} on the {plan} plan. Pay the open invoice in Billing to keep running agents.")]
   let canUpgrade := plan == "free"
   let message :=
     if !reached.fst then

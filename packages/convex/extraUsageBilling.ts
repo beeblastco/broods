@@ -195,7 +195,8 @@ export const open = internalMutation({
     ),
 });
 
-export const pendingCharge = internalQuery({
+// Fixes the Stripe customer on the row before Stripe is first called.
+export const claimCharge = internalMutation({
   args: { chargeId: v.id("extraUsageCharges") },
   returns: v.union(v.null(), pendingChargeValidator),
   handler: async (ctx, args): Promise<PendingCharge | null> => {
@@ -209,16 +210,23 @@ export const pendingCharge = internalQuery({
       components.stripe.public.getCustomerByUserId,
       { userId: charge.ownerAuthId },
     );
-
-    const plan = currentOf(subs) ?? subs.at(0);
+    const customer =
+      charge.stripeCustomerId ??
+      (currentOf(subs) ?? subs.at(0))?.stripeCustomerId ??
+      filed?.stripeCustomerId ??
+      null;
+    if (customer && !charge.stripeCustomerId) {
+      await ctx.db.patch(charge._id, { stripeCustomerId: customer });
+    }
+    const plans = subs.filter((sub) => sub.stripeCustomerId === customer);
 
     return {
       month: charge.month,
       cents: charge.cents,
       createdAt: charge.createdAt,
-      stripeCustomerId:
-        plan?.stripeCustomerId ?? filed?.stripeCustomerId ?? null,
-      stripeSubscriptionId: plan?.stripeSubscriptionId ?? null,
+      stripeCustomerId: customer,
+      stripeSubscriptionId:
+        (currentOf(plans) ?? plans.at(0))?.stripeSubscriptionId ?? null,
     };
   },
 });
@@ -350,8 +358,8 @@ async function sendCharge(
   ctx: ActionCtx,
   chargeId: Id<"extraUsageCharges">,
 ): Promise<void> {
-  const charge: PendingCharge | null = await ctx.runQuery(
-    internal.extraUsageBilling.pendingCharge,
+  const charge: PendingCharge | null = await ctx.runMutation(
+    internal.extraUsageBilling.claimCharge,
     { chargeId: chargeId },
   );
   if (!charge) return;

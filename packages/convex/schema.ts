@@ -1511,6 +1511,8 @@ export const extraUsageChargesFields = {
     v.literal("failed"),
     v.literal("void"),
   ),
+  // Fixed before Stripe is first called, so every retry bills the same customer.
+  stripeCustomerId: v.optional(v.string()),
   stripeInvoiceId: v.optional(v.string()),
   createdAt: v.number(),
   updatedAt: v.number(),
