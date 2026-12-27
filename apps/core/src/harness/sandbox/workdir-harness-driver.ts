@@ -53,8 +53,8 @@ interface WorkdirHarnessExecutor {
     abortSignal?: AbortSignal;
     metadata?: SandboxRunMetadata;
   }): Promise<Sandbox>;
-  suspend?(request: SandboxReservationRef): Promise<void>;
-  release?(request: SandboxReservationRef): Promise<void>;
+  suspend(request: SandboxReservationRef): Promise<void>;
+  release(request: SandboxReservationRef): Promise<void>;
 }
 
 export function createWorkdirHarnessDriver(
@@ -123,7 +123,7 @@ export class WorkdirHarnessDriver implements BroodsSandboxDriver {
     } catch (error) {
       if (reservation?.isFirstCreate && this.#options.shared !== true) {
         await this.#executor
-          .release?.({ reservationKey: this.#options.reservationKey })
+          .release({ reservationKey: this.#options.reservationKey })
           .catch(() => {});
       }
       throw error;
@@ -338,17 +338,11 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
   // A shared machine idles down on its own; other conversations may still be running on it.
   async stop(): Promise<void> {
     if (this.#shared) return;
-    if (!this.#executor.suspend) {
-      throw new Error("Workdir Harness reservation cannot be suspended");
-    }
     await this.#executor.suspend({ reservationKey: this.#reservationKey });
   }
 
   async destroy(): Promise<void> {
     if (this.#shared) return;
-    if (!this.#executor.release) {
-      throw new Error("Workdir Harness reservation cannot be released");
-    }
     await this.#executor.release({ reservationKey: this.#reservationKey });
   }
 }

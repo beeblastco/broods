@@ -39,7 +39,6 @@ function fakeSandbox(exec: (command: string) => FakeExec): Sandbox {
 async function sessionOf(
   driverOptions: WorkdirHarnessDriverOptions,
   sandbox: Sandbox,
-  lifecycle: object = {},
 ): Promise<
   Awaited<ReturnType<WorkdirHarnessDriver["createSession"]>>["session"]
 > {
@@ -49,7 +48,6 @@ async function sessionOf(
       isFirstCreate: false,
     }),
     resumeHarnessReservation: async (): Promise<Sandbox> => sandbox,
-    ...lifecycle,
   } as never);
 
   return (await driver.createSession({ sessionId: "session-1" })).session;
@@ -111,21 +109,5 @@ describe("WorkdirHarnessSession.getPortUrl", (): void => {
 
     expect(url.protocol).toBe("http:");
     expect(url.searchParams.get("key")).toBe("k");
-  });
-});
-
-describe("WorkdirHarnessSession lifecycle", (): void => {
-  test("an executor that cannot suspend or release says so", async (): Promise<void> => {
-    const session = await sessionOf(
-      options("k"),
-      fakeSandbox((): FakeExec => ({
-        exit_code: 0,
-        stdout: "",
-        stderr: "",
-      })),
-    );
-
-    await expect(session.stop()).rejects.toThrow("cannot be suspended");
-    await expect(session.destroy?.()).rejects.toThrow("cannot be released");
   });
 });

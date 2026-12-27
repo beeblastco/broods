@@ -163,10 +163,9 @@ private def workdirRelease (call : Json) : Prog Json := do
 private def sessionField (call : Json) (name : String) : Json :=
   Twin.field (Twin.self call) ("#" ++ name)
 
-/-- `stop` and `destroy` differ only in the executor method and its message. -/
-private def endSession (method message : String) (call : Json) : Prog Json := do
+/-- `stop` and `destroy` differ only in the executor method. -/
+private def endSession (method : String) (call : Json) : Prog Json := do
   if sessionField call "shared" == toJson true then return nothing
-  if undef (field (sessionField call "executor") method) then return ← fail message
   let _ ← Prog.effect s!"this.#executor.{method}"
     [Json.mkObj [("reservationKey", sessionField call "reservationKey")]]
   return nothing
@@ -253,10 +252,8 @@ private def driverCreate (call : Json) : Prog Json := do
         [("session", session), ("isFirstCreate", field reservation "isFirstCreate")])
     fun error => do
       if truthy (field reservation "isFirstCreate") && field opts "shared" != toJson true then
-        let executor := Twin.field (Twin.self call) "#executor"
-        if !undef (field executor "release") then
-          ignoring "this.#executor .release"
-            [Json.mkObj [("reservationKey", field opts "reservationKey")]]
+        ignoring "this.#executor .release"
+          [Json.mkObj [("reservationKey", field opts "reservationKey")]]
       Prog.fail error
 
 private def driverResume (call : Json) : Prog Json := do
@@ -720,9 +717,9 @@ def twins : List Spec.Twin :=
      (fun call => pure (jsStr (Tools.withFullNote (str (Twin.callArg call 0))))),
    Twin.traced (sandboxSource "workdir-harness-driver" "workdirError") workdirError,
    Twin.traced (sandboxSource "workdir-harness-driver" "WorkdirHarnessSession.stop")
-     (endSession "suspend" "Workdir Harness reservation cannot be suspended"),
+     (endSession "suspend"),
    Twin.traced (sandboxSource "workdir-harness-driver" "WorkdirHarnessSession.destroy")
-     (endSession "release" "Workdir Harness reservation cannot be released"),
+     (endSession "release"),
    Twin.traced (sandboxSource "workdir-harness-driver" "WorkdirHarnessSession.getPortUrl") sessionGetPortUrl,
    Twin.traced (sandboxSource "workdir-harness-driver" "WorkdirHarnessSession.spawnCommand") sessionSpawn,
    Twin.traced (sandboxSource "workdir-harness-driver" "WorkdirHarnessDriver.createSession") driverCreate,
