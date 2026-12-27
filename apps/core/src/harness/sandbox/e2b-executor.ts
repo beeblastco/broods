@@ -305,7 +305,9 @@ export class E2BSandboxExecutor implements SandboxExecutor {
   }
 }
 
-function e2bApiOptions(config: SandboxExecutorConfig): Record<string, unknown> {
+function e2bApiOptions(
+  config: SandboxExecutorConfig,
+): import("e2b").SandboxConnectOpts {
   const options = config.options ?? {};
   const apiKey = configString(options.apiKey) ?? optionalEnv("E2B_API_KEY");
 
@@ -341,7 +343,7 @@ function e2bBackgroundCommand(
 function e2bCreateOptions(
   config: SandboxExecutorConfig,
   persistent: boolean,
-): Record<string, unknown> {
+): import("e2b").SandboxOpts {
   const options = config.options ?? {};
   const apiKey = configString(options.apiKey) ?? optionalEnv("E2B_API_KEY");
 
