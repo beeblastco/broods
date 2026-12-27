@@ -30,12 +30,12 @@ export interface S3ObjectInfo {
   etag?: string;
 }
 
+/** The copy keeps the source's content type and POSIX metadata, as S3 does by default. */
 export async function copyS3Object(
   sourceBucket: string,
   sourceKey: string,
   destinationBucket: string,
   destinationKey: string,
-  options: { contentType?: string; executable?: boolean } = {},
   access?: S3Access,
 ): Promise<void> {
   const client = await s3Client(access);
@@ -44,12 +44,6 @@ export async function copyS3Object(
       Bucket: destinationBucket,
       Key: destinationKey,
       CopySource: `${sourceBucket}/${encodeURIComponent(sourceKey).replace(/%2F/g, "/")}`,
-      MetadataDirective: "REPLACE",
-      Metadata: posixMetadata(
-        destinationKey.endsWith("/") ? "directory" : "file",
-        options.executable === true,
-      ),
-      ...(options.contentType ? { ContentType: options.contentType } : {}),
     }),
   );
 }
@@ -116,9 +110,11 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
+// `root` ends in "/" or is empty. Keys scoped to a customer's prefix cannot write above it.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
   key: string,
+  root: string,
   access?: S3Access,
 ): Promise<void> {
   const parts = key.split("/").filter(Boolean);
@@ -127,6 +123,7 @@ export async function ensureS3DirectoryMarkers(
   let prefix = "";
   for (const part of parts) {
     prefix = prefix ? `${prefix}/${part}` : part;
+    if (!`${prefix}/`.startsWith(root)) continue;
     await writeS3Object(
       bucket,
       `${prefix}/`,

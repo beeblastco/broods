@@ -76,6 +76,16 @@ private def createLinear (c : Json) : Prog Json := do
       ("apiUrl", get ch "apiUrl"), ("userName", get ch "userName"),
       ("webhookSecret", get ch "webhookSecret")]]
 
+private def createNotion (c : Json) : Prog Json := do
+  let ch := channelOf c "notion"
+  if !allLive ch ["token"] then return .null
+  let (channels, users) ← reach ch
+  Prog.effect "createNotionChannel"
+    [obj [("allowedChannelIds", channels), ("allowedUserIds", users),
+      ("keywords", get ch "keywords"), ("mentionMode", get ch "mentionMode"),
+      ("token", get ch "token"), ("userName", get ch "userName"),
+      ("verificationToken", get ch "verificationToken")]]
+
 private def createSlack (c : Json) : Prog Json := do
   let ch := channelOf c "slack"
   if !allLive ch ["botToken", "signingSecret"] then return .null
@@ -392,6 +402,7 @@ def twins : List Spec.Twin :=
    Twin.traced (integrations "createGoogleChatChannelFromConfig") createGoogleChat,
    Twin.traced (integrations "createGitHubChannelFromConfig") createGitHub,
    Twin.traced (integrations "createLinearChannelFromConfig") createLinear,
+   Twin.traced (integrations "createNotionChannelFromConfig") createNotion,
    Twin.traced (integrations "createSlackChannelFromConfig") createSlack,
    Twin.traced (integrations "createDiscordChannelFromConfig") createDiscord,
    Twin.traced (integrations "createPancakeChannelFromConfig") createPancake,

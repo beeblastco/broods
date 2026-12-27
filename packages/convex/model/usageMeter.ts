@@ -22,10 +22,8 @@ import {
   UNIT_RATES_EUR,
   type UsageQuantities,
 } from "./pricing";
+import { sandboxIdleMs } from "./sandboxIdle";
 import { workspaceSandboxLimits } from "./sandboxRules";
-
-// core's DEFAULT_IDLE_TIMEOUT_SECONDS: the provider bills an idle sandbox until then.
-export const DEFAULT_SANDBOX_IDLE_MS = 15 * 60 * 1000;
 
 // Hours are cost over one default-size hour: a bigger sandbox, a resume or a snapshot use more.
 const SANDBOX_HOUR_EUR =
@@ -365,7 +363,7 @@ export async function budgetUsage(
       ? await latestStorageGb(ctx, accountId, month, meter)
       : (meter?.storageGb ?? null),
   );
-  const enforced = isManagedService();
+  const enforced = limitsApply(org);
   const caps = PLAN_LIMITS[plan].caps;
   const orgShares = enforced ? capShares(totals, caps) : costShares(usage);
   // An account no org owns is its own pool.
@@ -540,14 +538,6 @@ export function burstUsage(
   };
 }
 
-export function sandboxIdleMs(
-  instance: Pick<Doc<"sandboxInstances">, "idleTimeoutSeconds">,
-): number {
-  return instance.idleTimeoutSeconds === undefined
-    ? DEFAULT_SANDBOX_IDLE_MS
-    : instance.idleTimeoutSeconds * 1000;
-}
-
 export function sandboxLaunchUsage(
   instance: Pick<Doc<"sandboxInstances">, "provider" | "specs">,
 ): Partial<UsageQuantities> {
@@ -652,6 +642,14 @@ async function addPoolUsage(
   });
 }
 
+// `BROODS_UNLIMITED_OWNERS` lists owner auth ids, comma separated: our own developers.
+function limitsApply(org: Doc<"orgs"> | null): boolean {
+  if (!isManagedService()) return false;
+  const unlimited = process.env.BROODS_UNLIMITED_OWNERS?.split(",") ?? [];
+
+  return !unlimited.some((owner) => owner.trim() === org?.ownerAuthId);
+}
+
 async function readBudget(
   ctx: QueryCtx,
   accountId: Id<"accounts">,
@@ -668,7 +666,7 @@ async function readBudget(
 
   return {
     status: {
-      enforced: isManagedService(),
+      enforced: limitsApply(org),
       plan: plan,
       month: month,
       usedPercent: closestShare(shares),

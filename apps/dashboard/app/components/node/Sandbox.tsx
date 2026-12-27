@@ -1,6 +1,9 @@
 "use client";
 
-import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  useCanvasFrames,
+  useSandboxInstances,
+} from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import {
   BaseNode,
@@ -11,7 +14,14 @@ import { ResourceChip } from "@/app/components/node/ResourceChip";
 import { useNow } from "@/app/hooks/useNow";
 import { MACHINE_LABEL, machineStateByName } from "@/app/lib/machineConnection";
 import { SANDBOX_PROVIDER_OPTIONS } from "@/app/lib/sandboxProviderOptions";
-import { sandboxMemberStatus, type MemberStatus } from "@/app/lib/memberStatus";
+import { formatDateTime } from "@/app/lib/formatTime";
+import {
+  lastUsedLabel,
+  LIVE_SANDBOX_STATUSES,
+  sandboxLiveStatus,
+  sandboxMemberStatus,
+  type MemberStatus,
+} from "@/app/lib/memberStatus";
 import type { NodeProps } from "@xyflow/react";
 import { Box, Monitor } from "lucide-react";
 import { useMemo } from "react";
@@ -25,6 +35,14 @@ export function SandboxNode({
 }: NodeProps): React.JSX.Element {
   const nodeData = data as BaseNodeData;
   const { sandboxOrderNumbers, workspaceOnlySandboxIds } = useCanvasFrames();
+  const instancesBySandbox = useSandboxInstances();
+  const instances = instancesBySandbox?.get(nodeData.resourceId ?? "") ?? [];
+  // A card whose machine row says running re-reads the clock, to see it pass its idle timeout.
+  const now = useNow(
+    instances.some((instance) => LIVE_SANDBOX_STATUSES.has(instance.status))
+      ? undefined
+      : null,
+  );
   const featureRows = useMemo(() => {
     if (nodeData.config?.persistent !== true) {
       return undefined;
@@ -42,15 +60,24 @@ export function SandboxNode({
       />
     );
   }
+  const liveStatus = instancesBySandbox
+    ? sandboxLiveStatus(instances, now)
+    : undefined;
   if (parentId !== undefined) {
     return (
       <SandboxChip
         id={id}
         data={nodeData}
         icon={<Box className="size-3.5" />}
+        // A chip has no empty line to fill: it speaks only once a machine exists.
+        status={(instances.length > 0 && liveStatus) || undefined}
       />
     );
   }
+  const lastUsedAt = Math.max(
+    0,
+    ...instances.map((instance) => instance.lastUsedAt),
+  );
 
   return (
     <BaseNode
@@ -60,6 +87,8 @@ export function SandboxNode({
       icon={<Box className="size-3.5" />}
       subtitle={providerLabel(nodeData)}
       featureRows={featureRows}
+      liveStatus={liveStatus ?? undefined}
+      statusEnd={lastUsedAt > 0 ? <LastUsed at={lastUsedAt} /> : undefined}
       note={orderSubtitle(
         null,
         sandboxOrderNumbers.get(id),
@@ -111,6 +140,18 @@ function MachineSandboxNode({
       liveStatus={status ?? undefined}
       showSideHandles={true}
     />
+  );
+}
+
+// Its own component, so a card with no running machine redraws only this line on a tick.
+function LastUsed({ at }: { at: number }): React.JSX.Element {
+  return (
+    <span
+      title={`Last used ${formatDateTime(at)}`}
+      className="shrink-0 cursor-help text-xs leading-4 text-muted-foreground tabular-nums"
+    >
+      {lastUsedLabel(at, useNow())}
+    </span>
   );
 }
 

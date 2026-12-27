@@ -227,7 +227,7 @@ export class HarnessShellProcess {
     try {
       let status = await this.#status();
       while (status.state === "running") {
-        await delay(PROCESS_POLL_INTERVAL_MS);
+        await Bun.sleep(PROCESS_POLL_INTERVAL_MS);
         status = await this.#status();
       }
       await Promise.all([this.#stdoutDone, this.#stderrDone]);
@@ -354,10 +354,6 @@ export async function readHarnessStream(
   return text + decoder.decode();
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function processFileStream(
   executor: HarnessShellExecutor,
   path: string,
@@ -401,7 +397,7 @@ function processFileStream(
 
               return;
             }
-            await delay(PROCESS_POLL_INTERVAL_MS);
+            await Bun.sleep(PROCESS_POLL_INTERVAL_MS);
           }
         } catch (error) {
           if (!cancelled) controller.error(error);
@@ -476,13 +472,14 @@ function raceWithAbort<T>(
   });
 }
 
-function shellProcessError(
+export function shellProcessError(
   operation: string,
   result: { stdout: string; stderr: string; exitCode: number },
+  subject = "Sandbox",
 ): Error {
   return new Error(
     result.stderr ||
       result.stdout ||
-      `Sandbox failed to ${operation} (exit ${result.exitCode})`,
+      `${subject} failed to ${operation} (exit ${result.exitCode})`,
   );
 }

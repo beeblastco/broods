@@ -7,12 +7,19 @@ import {
   type MachineState,
 } from "@/app/lib/machineConnection";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
-import type { Id } from "@broods/convex/_generated/dataModel";
+import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import { sandboxIdleMs } from "@broods/convex/model/sandboxIdle";
 
 // A card's status and its failed counts share one line: "Config missing" beside "3 of 41" fits.
 const STATUS_LINE_MAX_CHARS = 21;
 
 const IDLE_COLOR = "bg-muted-foreground";
+
+// A machine being suspended still runs until its provider answers.
+export const LIVE_SANDBOX_STATUSES: ReadonlySet<SandboxMachine["status"]> =
+  new Set(["running", "suspending"]);
+
+const WEEK_MS = 7 * 24 * 60 * 60_000;
 
 const LEVEL_RANK: Record<MemberLevel, number> = {
   idle: 0,
@@ -65,6 +72,11 @@ export type MemberStatus = {
   summary?: string;
 };
 
+export type SandboxMachine = Pick<
+  Doc<"sandboxInstances">,
+  "idleTimeoutSeconds" | "lastUsedAt" | "status"
+>;
+
 export type StatusLabel = Pick<MemberStatus, "color" | "label">;
 
 /** Undefined while the badges or the first gateway check are still on their way. */
@@ -109,10 +121,12 @@ export function failedRunsLabel(
 
 /** An agent card's second line; `at` is null when nothing finished in the last 24 hours. */
 export function lastRunLabel(at: number | null, now: number): string {
-  if (at === null) return "No runs in 24h";
-  const age = formatAge(at, now);
+  return at === null ? "No runs in 24h" : sinceLabel("Last run", at, now);
+}
 
-  return age === "now" ? "Last run just now" : `Last run ${age} ago`;
+/** A sandbox card's footer: when one of its machines last ran a command. */
+export function lastUsedLabel(at: number, now: number): string {
+  return sinceLabel("used", at, now);
 }
 
 /** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
@@ -154,7 +168,33 @@ export function nodeStatus({
   return live ?? null;
 }
 
-/** Only a computer has a live state: a cloud sandbox has none to show. */
+/** A cloud sandbox's live state, from its machines on this stage; null when none runs or failed. */
+export function sandboxLiveStatus(
+  instances: readonly SandboxMachine[],
+  now: number,
+): MemberStatus | null {
+  if (instances.length === 0) {
+    return { color: IDLE_COLOR, label: "Not started", level: "idle" };
+  }
+  // The provider suspends a machine past its idle timeout; its row says running until refreshed.
+  const running = instances.filter(
+    (instance) =>
+      LIVE_SANDBOX_STATUSES.has(instance.status) &&
+      now <= instance.lastUsedAt + sandboxIdleMs(instance),
+  ).length;
+  if (running > 0) {
+    return { color: "bg-success", label: `${running} running`, level: "ok" };
+  }
+  const failed = instances.filter(
+    (instance) => instance.status === "error",
+  ).length;
+
+  return failed > 0
+    ? { color: "bg-destructive", label: `${failed} failed`, level: "error" }
+    : null;
+}
+
+/** A computer's live state; a cloud sandbox reads `sandboxLiveStatus`. */
 export function sandboxMemberStatus(
   machine: MachineState | undefined,
 ): MemberStatus | null {
@@ -208,4 +248,12 @@ export function workspaceMemberStatus(
     label: WORKSPACE_STATE_LABEL[state.kind],
     level: "idle",
   };
+}
+
+function sinceLabel(what: string, at: number, now: number): string {
+  const age = formatAge(at, now);
+  if (age === "now") return `${what} just now`;
+
+  // `formatAge` names the day past a week, which takes no "ago".
+  return now - at < WEEK_MS ? `${what} ${age} ago` : `${what} ${age}`;
 }
