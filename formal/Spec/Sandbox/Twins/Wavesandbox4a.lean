@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Prelude
 
 /-!
 Twins for the functions listed in `.lake/worklist/assign4/sandbox4a.tsv`.
@@ -7,26 +8,7 @@ Twins for the functions listed in `.lake/worklist/assign4/sandbox4a.tsv`.
 namespace Spec.Sandbox.Wavesandbox4a
 
 open Lean Spec
-
-private def undef : Json := Twin.undefinedJson
-
-private def isUndef (j : Json) : Bool := j.compress == undef.compress
-
-private def isNullish (j : Json) : Bool := isUndef j || j == .null
-
-private def field (j : Json) (k : String) : Json := (j.getObjVal? k).toOption.getD undef
-
-private def str (j : Json) : String := j.getStr?.toOption.getD ""
-
-private def items (j : Json) : List Json := (j.getArr?.toOption.getD #[]).toList
-
-private def truthy (j : Json) : Bool :=
-  match j with
-  | .null | .bool false | .str "" => false
-  | .num n => n.mantissa != 0
-  | other => !isUndef other
-
-private def orElse (j fallback : Json) : Json := if isNullish j then fallback else j
+open Spec.Sandbox.Prelude (field isNullish isUndef items orElse str truthy undef)
 
 private def num? (j : Json) : Option Nat :=
   match j with

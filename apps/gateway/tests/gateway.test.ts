@@ -34,8 +34,10 @@ import {
   cleanupObservabilitySocket,
   fetchTempoBackfill,
   handleObservabilityMessage,
+  ALL_SANDBOXES,
   lokiBackfillQuery,
   lokiLogEntry,
+  sandboxLogEntry,
   type ObservabilityGatewayData,
   type ObservabilityScope,
   openObservabilitySocket,
@@ -2141,6 +2143,56 @@ test("asks Loki to drop the levels a subscription does not want", () => {
   );
 });
 
+test("all sandboxes read only guest lines, and a guest's JSON is never trusted", () => {
+  const scope = {
+    accountId: "acct-1",
+    projectSlug: "shop",
+    stageSlug: "dev",
+    endpointIds: [],
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  };
+  expect(lokiBackfillQuery(scope, "DEBUG", ALL_SANDBOXES)).toBe(
+    '{account_id="acct-1",project="shop",stage="dev",service_name="broods-sandbox"} | source="sandbox-job"',
+  );
+
+  const line = '{"level":"ERROR","accountId":"acct-2","message":"forged"}';
+  expect(
+    sandboxLogEntry(
+      {
+        sandbox_name: "files",
+        provider: "sandbox",
+        job_id: "job_1",
+        job_command: "make",
+        exit_code: "3",
+        line: "12",
+        log_id: "job_1:12:0",
+        trace_id: "abc",
+        agent_id: "agent-1",
+      },
+      line,
+      5,
+      "acct-1",
+    ),
+  ).toEqual({
+    ts: 5,
+    level: "INFO",
+    eventType: "sandbox",
+    message: line,
+    accountId: "acct-1",
+    logId: "job_1:12:0",
+    traceId: "abc",
+    agentId: "agent-1",
+    data: {
+      sandbox: "files",
+      provider: "sandbox",
+      jobId: "job_1",
+      command: "make",
+      exitCode: 3,
+      line: 12,
+    },
+  });
+});
+
 test("a sandbox tail relays each guest line once and ignores a repeat subscribe", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
@@ -3939,32 +3991,42 @@ test.each([
   },
 );
 
-test("observability relay sheds a log at once when the socket is backed up and too many are queued", async () => {
-  const encoder = new TextEncoder();
-  const sent: unknown[] = [];
-  const socket = {
-    readyState: WebSocket.OPEN,
-    getBufferedAmount: () => 10 * 1024 * 1024,
-    send: (value: string) => sent.push(JSON.parse(value)),
-  } as unknown as Bun.ServerWebSocket<
-    import("../src/observability.ts").ObservabilityGatewayData
-  >;
-  const messages = async function* () {
-    yield {
-      data: encoder.encode(
-        JSON.stringify({
-          ts: 1,
-          level: "ERROR",
-          eventType: "error",
-          message: "shed me",
-        }),
-      ),
+test.each([
+  ["too many rows are", 10_001, "shed me"],
+  ["too many bytes are", 40, "x".repeat(1024 * 1024)],
+])(
+  "observability relay sheds a log at once when the socket is backed up and %s queued",
+  async (_reason, queued, message) => {
+    const { socket, sent } = observabilitySocket();
+    socket.getBufferedAmount = (): number => 10 * 1024 * 1024;
+    const row = { level: "ERROR", message: message };
+    const messages = async function* () {
+      yield { data: new TextEncoder().encode(JSON.stringify(row)) };
     };
+
+    const queue = Object.assign(messages(), { getPending: () => queued });
+    const startedAt = Date.now();
+    await relayNatsMessages(socket, queue, "logs", { logsMinLevel: "INFO" });
+    expect(sent).toEqual([]);
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+  },
+);
+
+test("a log below the level asked for does not wait for a slow socket", async () => {
+  const { socket, sent } = observabilitySocket();
+  let drainChecks = 0;
+  socket.getBufferedAmount = (): number => {
+    drainChecks += 1;
+
+    return 0;
+  };
+  const messages = async function* () {
+    yield { data: new TextEncoder().encode(JSON.stringify({ level: "INFO" })) };
   };
 
-  const queue = Object.assign(messages(), { getPending: () => 10_001 });
-  await relayNatsMessages(socket, queue, "logs", { logsMinLevel: "INFO" });
+  await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "WARN" });
   expect(sent).toEqual([]);
+  expect(drainChecks).toBe(0);
 });
 
 test.each(["logs", "traces"] as const)(
@@ -5090,6 +5152,47 @@ test("a sparse bounded sandbox page searches only one hour without starting a po
     );
     await waitForCondition(() => requests.length === 3);
     expect(sent.filter((message) => message.type === "ready")).toHaveLength(2);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.LOKI_URL = originalLokiUrl;
+  }
+});
+
+test("every sandbox's lines arrive in time order", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalLokiUrl = process.env.LOKI_URL;
+  process.env.LOKI_URL = "http://loki.example";
+  const { socket, sent } = observabilitySocket();
+  const stream = (job: string, stamps: number[]): object => ({
+    stream: { source: "sandbox-job", job_id: job },
+    values: stamps.map((ns) => [String(ns), `line ${ns}`]),
+  });
+  globalThis.fetch = (async (): Promise<Response> =>
+    json({
+      data: { result: [stream("a", [30, 10]), stream("b", [20])] },
+    })) as unknown as typeof fetch;
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "logs",
+        backfill: 10,
+        allSandboxes: true,
+      }),
+      idleNats,
+    );
+    await waitForGatewayMessage(sent, (message) => message.type === "backfill");
+
+    expect(sent.find((message) => message.type === "backfill")).toMatchObject({
+      entries: [
+        { message: "line 10" },
+        { message: "line 20" },
+        { message: "line 30" },
+      ],
+    });
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;

@@ -7,6 +7,7 @@ import {
   type ObservabilityHistoryRange,
   type ObservabilityClientMessage,
   type ObservabilityLogEntry,
+  type SandboxLogData,
   type ObservabilityServerMessage,
   type ObservabilitySpanRow,
 } from "../../../packages/broods/src/observability-contracts.ts";
@@ -102,12 +103,17 @@ const TEMPO_TRACE_CACHE_MAX = 5_000;
 // Sandbox lines reach Loki via CloudWatch, never NATS, and Loki's tail API caps at 10 clients,
 // so poll. Guest timestamps trail arrival by minutes on a retry: re-read a lookback and dedupe.
 const SANDBOX_LOG_POLL_MS = 2_000;
-const SANDBOX_LOG_POLL_LIMIT = 1_000;
+// Loki's own ceiling per query; more new lines than this between two polls are not tailed.
+const SANDBOX_LOG_POLL_LIMIT = 5_000;
 const SANDBOX_LOG_POLL_LOOKBACK_NS = 180n * 1_000_000_000n;
 // Guest output is untrusted: kept off the deployment stream, where JSON would read as core's.
 const SANDBOX_SERVICE_NAME = "broods-sandbox";
 // sandbox_id is structured metadata, so its filter scans every chunk; a day covers any VM.
 const SANDBOX_LOG_BACKFILL_WINDOW_NS = 24n * 60n * 60n * 1_000_000_000n;
+// Stands in for a sandbox id where every sandbox of the stage is meant; no UUID equals it.
+export const ALL_SANDBOXES = "*";
+// What core stamps on job output; forwarded MicroVM guest lines carry another source.
+const SANDBOX_JOB_SOURCE = "sandbox-job";
 const NS_PER_MS = 1_000_000n;
 const OBS_REPLAY_WINDOW_MS = 30 * 60 * 1000;
 // Tempo mostly serialises trace-by-id lookups; past 6 in flight buys nothing.
@@ -117,8 +123,10 @@ const TEMPO_BACKFILL_CHUNK = 12;
 const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
-// nats.js queues a whole replay, so a slow logs reader waits only while this few rows are held.
+// nats.js queues a whole replay, so a slow logs reader waits only while its queue is small: the
+// gateway pod has 512 MiB for every socket.
 const OBS_MAX_QUEUED_LOGS = 10_000;
+const OBS_MAX_QUEUED_LOG_BYTES = 32 * 1024 * 1024;
 // Expiry is not fatal (the client reconnects with a fresh ticket); the CLI stops on 4401.
 const OBS_EXPIRED_CLOSE = { code: 4419, reason: "Stage session expired" };
 const OBS_REVOKED_CLOSE = {
@@ -190,6 +198,7 @@ export async function handleObservabilityMessage(
     return;
   }
 
+  const sandboxId = msg.allSandboxes ? ALL_SANDBOXES : msg.sandboxId;
   const state = obsState.get(socket);
   if (msg.historyOnly && msg.range && msg.backfill && state?.subs[msg.stream]) {
     const stream = msg.stream;
@@ -206,7 +215,7 @@ export async function handleObservabilityMessage(
           run,
           msg.agentId,
           msg.range,
-          msg.sandboxId,
+          sandboxId,
         );
       },
     );
@@ -222,7 +231,7 @@ export async function handleObservabilityMessage(
     msg.liveOnly === true,
     msg.minLevel ?? "INFO",
     getNatsConnection,
-    msg.sandboxId,
+    sandboxId,
     msg.historyOnly === true,
     msg.agentId,
     msg.afterSeq === undefined || !socket.data.cursorKey
@@ -251,30 +260,29 @@ export async function relayNatsMessages(
         if (!parsed || typeof parsed !== "object") continue;
 
         if (
+          stream === "logs" &&
+          !meetsMinLevel(parsed as ObservabilityLogEntry, state.logsMinLevel)
+        )
+          continue;
+
+        const queued = sub.getPending?.() ?? 0;
+        // The queue has no byte count: take this row's size for the rest.
+        if (
           stream === "traces" ||
-          (sub.getPending?.() ?? 0) <= OBS_MAX_QUEUED_LOGS
+          (queued <= OBS_MAX_QUEUED_LOGS &&
+            queued * msg.data.length <= OBS_MAX_QUEUED_LOG_BYTES)
         )
           await waitForObsDrain(socket);
         // A new subscribe or a close may have ended this one during the wait.
         if (obsState.get(socket)?.runs[stream] !== run) return;
 
-        if (stream === "logs") {
-          const entry = parsed as ObservabilityLogEntry;
-          if (!meetsMinLevel(entry, state.logsMinLevel)) continue;
-          const sent = sendObs(socket, {
-            type: "log",
-            entry: entry,
-            ...(whole ? sealedSeq(socket, msg.seq) : {}),
-          });
-          whole &&= sent;
-        } else {
-          const sent = sendObs(socket, {
-            type: "span",
-            entry: parsed as ObservabilitySpanRow,
-            ...(whole ? sealedSeq(socket, msg.seq) : {}),
-          });
-          whole &&= sent;
-        }
+        const sent = sendObs(socket, {
+          ...(stream === "logs"
+            ? { type: "log", entry: parsed as ObservabilityLogEntry }
+            : { type: "span", entry: parsed as ObservabilitySpanRow }),
+          ...(whole ? sealedSeq(socket, msg.seq) : {}),
+        });
+        whole &&= sent;
       } catch {
         continue;
       }
@@ -343,10 +351,16 @@ export function lokiBackfillQuery(
   sandboxId?: string,
 ): string {
   const tenant = `account_id=${quoteLabel(scope.accountId)},project=${quoteLabel(scope.projectSlug)},stage=${quoteLabel(scope.stageSlug)}`;
-  const selector = sandboxId
+  const service = quoteLabel(SANDBOX_SERVICE_NAME);
+  const isOne = sandboxId !== undefined && sandboxId !== ALL_SANDBOXES;
+  const selector = isOne
     ? `{${tenant}}`
-    : `{${tenant},service_name!=${quoteLabel(SANDBOX_SERVICE_NAME)}}`;
-  const filters = sandboxId ? [`sandbox_id=${quoteLabel(sandboxId)}`] : [];
+    : `{${tenant},service_name${sandboxId ? "=" : "!="}${service}}`;
+  const filters = isOne
+    ? [`sandbox_id=${quoteLabel(sandboxId)}`]
+    : sandboxId
+      ? [`source="${SANDBOX_JOB_SOURCE}"`]
+      : [];
   const below = Object.entries(LOG_LEVEL_ORDER)
     .filter(([, order]) => order < LOG_LEVEL_ORDER[minLevel])
     .map(([level]) => level);
@@ -427,6 +441,35 @@ export function lokiLogEntry(
       metadata.service_name,
     ),
     data: Object.keys(record).length > 0 ? record : metadata,
+  };
+}
+
+// The line is a guest's, so nothing is parsed out of it; the metadata is written by core.
+export function sandboxLogEntry(
+  metadata: Record<string, string>,
+  line: string,
+  ts: number,
+  accountId: string,
+): ObservabilityLogEntry {
+  const data: SandboxLogData = {
+    sandbox: metadata.sandbox_name,
+    provider: metadata.provider,
+    jobId: metadata.job_id,
+    command: metadata.job_command,
+    ...(metadata.exit_code ? { exitCode: Number(metadata.exit_code) } : {}),
+    ...(metadata.line ? { line: Number(metadata.line) } : {}),
+  };
+
+  return {
+    ts: ts,
+    level: "INFO",
+    eventType: "sandbox",
+    message: line,
+    accountId: accountId,
+    ...(metadata.log_id ? { logId: metadata.log_id } : {}),
+    ...(metadata.trace_id ? { traceId: metadata.trace_id } : {}),
+    ...(metadata.agent_id ? { agentId: metadata.agent_id } : {}),
+    data: data,
   };
 }
 
@@ -846,13 +889,7 @@ async function fetchLokiLogs(
       rows.push({
         ns: ns,
         entry: sandbox
-          ? {
-              ts: ts,
-              level: "INFO",
-              eventType: "sandbox",
-              message: line,
-              accountId: scope.accountId,
-            }
+          ? sandboxLogEntry(stream.stream, line, ts, scope.accountId)
           : lokiLogEntry(stream.stream, line, ts, scope.accountId),
       });
     }
@@ -1109,8 +1146,10 @@ function startSandboxLogPoll(
   const unseen = (rows: LokiRow[]): ObservabilityLogEntry[] =>
     rows
       .reverse()
+      // Loki orders each stream alone, and every sandbox is its own stream.
+      .sort((a, b) => Number(a.ns - b.ns))
       .filter((row) => {
-        const key = `${row.ns}:${row.entry.message}`;
+        const key = row.entry.logId ?? `${row.ns}:${row.entry.message}`;
         if (seen.has(key)) return false;
         seen.set(key, row.ns);
 

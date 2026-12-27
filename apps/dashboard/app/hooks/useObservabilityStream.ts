@@ -21,6 +21,7 @@ import type {
   ObservabilityLogEntry,
   ObservabilityServerMessage,
   ObservabilitySpanRow,
+  SandboxLogData,
   TaskWaitingOn,
 } from "../../../../packages/broods/src/observability-contracts";
 
@@ -29,6 +30,7 @@ export type {
   LogLevel,
   ObservabilityLogEntry,
   ObservabilitySpanRow,
+  SandboxLogData,
   TaskWaitingOn,
 };
 
@@ -54,6 +56,8 @@ interface UseObservabilityStreamOptions {
   window?: { from: number; to: number } | null;
   minLevel?: LogLevel;
   sandboxId?: string;
+  /** Logs of every sandbox in the stage, instead of one `sandboxId`. */
+  allSandboxes?: boolean;
   /** Trace history comes from this agent alone; live rows are still every agent's. */
   agentId?: string;
 }
@@ -85,6 +89,8 @@ export interface TraceLookup {
 export const TRACE_RETENTION_DAYS = 90;
 const RECONNECT_DELAY_MS = 3_000;
 const RECONNECT_MAX_DELAY_MS = 60_000;
+// A flapping network redials at most this often, under the gateway's 20 failed logins a minute.
+const ONLINE_REDIAL_GAP_MS = 15_000;
 // The gateway revoked the stage session: redialling with it only counts auth failures.
 const REVOKED_CLOSE_CODE = 4401;
 const MAX_ENTRIES = 2_000;
@@ -157,6 +163,7 @@ export function useObservabilityStream(
     backfill = 0,
     minLevel,
     sandboxId,
+    allSandboxes,
     agentId,
     rangeMs,
     window: timeWindow,
@@ -165,7 +172,7 @@ export function useObservabilityStream(
   // The project id, not its slug (unique per org), and no credential: a renewed ticket
   // reconnects the same stream and keeps its entries.
   const { projectId } = useParams<{ projectId: string }>();
-  const streamScopeKey = `${stream}|${projectId}|${stageSlug ?? ""}|${sandboxId ?? ""}|${minLevel ?? ""}|${agentId ?? ""}`;
+  const streamScopeKey = `${stream}|${projectId}|${stageSlug ?? ""}|${allSandboxes ? "*" : (sandboxId ?? "")}|${minLevel ?? ""}|${agentId ?? ""}`;
   const connKey = `${streamScopeKey}|${rangeMs ?? ""}|${timeWindow?.from ?? ""}|${timeWindow?.to ?? ""}`;
 
   const [entries, setEntries] = useState<
@@ -246,6 +253,7 @@ export function useObservabilityStream(
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptRef = useRef(0);
+  const onlineRedialAtRef = useRef(0);
   const destroyedRef = useRef(false);
   const connectRef = useRef<() => void>(() => {});
   const cursorRef = useRef<ResumeCursor | null>(null);
@@ -391,6 +399,7 @@ export function useObservabilityStream(
         ...(!keepsHistory && backfill > 0 ? { backfill: backfill } : {}),
         ...(minLevel ? { minLevel: minLevel } : {}),
         ...(sandboxId ? { sandboxId: sandboxId } : {}),
+        ...(allSandboxes ? { allSandboxes: true } : {}),
         ...(agentId ? { agentId: agentId } : {}),
       };
       socket.send(JSON.stringify(subscribeMsg));
@@ -547,6 +556,7 @@ export function useObservabilityStream(
     backfill,
     minLevel,
     sandboxId,
+    allSandboxes,
     agentId,
     rangeMs,
     timeWindow,
@@ -564,7 +574,22 @@ export function useObservabilityStream(
     // oxlint-disable-next-line react/set-state-in-effect -- connect marks the socket connecting
     if (projectSlug && stageSlug && apiKey) connect();
 
+    // Only a pending redial moves up: an open, connecting or revoked socket has none.
+    const redialOnline = (): void => {
+      const now = Date.now();
+      if (
+        reconnectTimerRef.current === null ||
+        now - onlineRedialAtRef.current < ONLINE_REDIAL_GAP_MS
+      )
+        return;
+      onlineRedialAtRef.current = now;
+      attemptRef.current = 0;
+      connect();
+    };
+    window.addEventListener("online", redialOnline);
+
     return () => {
+      window.removeEventListener("online", redialOnline);
       destroyedRef.current = true;
       clearReconnect();
       closeSocket();
@@ -617,12 +642,13 @@ export function useObservabilityStream(
       historyOnly: true,
       range: { from: range.from, to: nextTo },
       ...(minLevel ? { minLevel: minLevel } : {}),
+      ...(allSandboxes ? { allSandboxes: true } : {}),
       ...(agentId ? { agentId: agentId } : {}),
     };
     pendingRangeRef.current = message.range;
     historyErrorRef.current = undefined;
     socket.send(JSON.stringify(message));
-  }, [nextTo, stream, backfill, minLevel, agentId]);
+  }, [nextTo, stream, backfill, minLevel, allSandboxes, agentId]);
 
   const showNew = useCallback((): void => {
     const revealed = pendingRef.current;
