@@ -278,20 +278,28 @@ export const restore = internalAction({
   },
 });
 
-// Every pass looks again, as a run admitted before the delete may still make a disk; it ends early
-// once a later call has the workspace. A purge has no last pass while its row is there. The daily
-// sweep catches a disk that outlasts every pass.
+// Every pass looks again, as a run admitted before the delete may still make a disk; it ends early,
+// and ends no sandbox, once a later call has the workspace. A purge has no last pass while its row
+// is there. The daily sweep catches a disk that outlasts every pass.
 export const purgeDeleted = internalAction({
   args: { ...disksOfDelete, attempt: v.optional(v.number()) },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const { attempt = 1, ...of } = args;
+    const { purge: _purge, ...claim } = of;
     const isLast = attempt >= PURGE_PASSES;
     let goesOn = true;
     try {
       const namespace = await workspaceNamespace(of.accountId, of.workspaceId);
-      await terminateReservedInstances(ctx, of.accountId, (instance) =>
-        reservedBy(instance, { namespace: namespace }),
+      await terminateReservedInstances(
+        ctx,
+        of.accountId,
+        (instance) => reservedBy(instance, { namespace: namespace }),
+        () =>
+          ctx.runMutation(internal.workspace.configs.claimDelete, {
+            ...claim,
+            disks: 0,
+          }),
       ).catch((error: unknown): void => {
         // Writes that could not be saved are waited for, but not for good.
         if (!of.purge && !isLast) throw error;

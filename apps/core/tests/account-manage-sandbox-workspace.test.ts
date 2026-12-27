@@ -473,6 +473,44 @@ describe("account-manage sandbox endpoints", () => {
     ]);
   });
 
+  it("terminate that names a machine ends that one and leaves a later one of the key", async () => {
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    process.env.WORKDIR_URL = "https://workdir.example.com";
+    process.env.WORKDIR_API_KEY = "tenant-key";
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const reservationKey = "fs-0123456789abcdef0123456789abcdef01234567";
+    const created = await seedSandbox({
+      provider: "sandbox",
+      persistent: true,
+      options: { reservationKey: reservationKey },
+    });
+
+    const response = await handler(
+      createEvent(
+        "POST",
+        `/v1/sandboxes/${created.sandboxId}/terminate`,
+        { authorization: "Bearer service-secret", "x-account-id": ACCOUNT_ID },
+        { reservationKey: reservationKey, externalId: "sbx_old" },
+      ),
+    );
+
+    expect(response.status).toBe(200);
+    expect(
+      fetchCalls.some(
+        (c) => c.method === "DELETE" && c.path === "/v1/sandboxes/sbx_handler",
+      ),
+    ).toBe(false);
+    expect(deleteSandboxInstanceMock.mock.calls).toContainEqual([
+      "sandbox",
+      reservationKey,
+      ACCOUNT_ID,
+      "sbx_old",
+    ]);
+    expect(removeSandboxInstanceMock.mock.calls).toEqual([
+      [ACCOUNT_ID, reservationKey, "sbx_old"],
+    ]);
+  });
+
   // A replacement reserved under the same key since keeps its row.
   it("refresh removes only the machine the provider no longer has", async () => {
     process.env.SERVICE_AUTH_SECRET = "service-secret";

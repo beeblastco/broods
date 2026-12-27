@@ -732,15 +732,28 @@ async function terminateSandbox(
 
     return errorResponse(409, RETIRED_DISK_FILES);
   }
+  // Named, only that machine ends, and a later one of the key keeps its rows.
+  const externalId =
+    typeof context.body.externalId === "string"
+      ? context.body.externalId
+      : undefined;
   await auditedSandboxCall(context, async () => {
-    await context.executor.release?.(context.ref);
+    await context.executor.release?.({
+      ...context.ref,
+      ...(externalId ? { expectedExternalId: externalId } : {}),
+    });
   });
   await deleteSandboxInstance(
     context.provider,
     context.reservationKey,
     context.accountId,
+    externalId,
   );
-  await queueMirrorRemove(context.accountId, context.reservationKey);
+  await queueMirrorRemove(
+    context.accountId,
+    context.reservationKey,
+    externalId,
+  );
   await context.audit("ok", { status: "terminating" });
 
   return jsonResponse(200, { status: "terminated" });

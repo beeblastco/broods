@@ -4468,6 +4468,9 @@ paths:
               required: [reservationKey]
               properties:
                 reservationKey: { type: string }
+                externalId:
+                  type: string
+                  description: Ends only this machine of the reservation, never one that replaced it. Any machine when unset.
       responses:
         "200":
           description: Terminated

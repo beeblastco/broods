@@ -337,14 +337,15 @@ export function runTokenRefusal(req: Request): Response | null {
     : null;
 }
 
-// Through core, which holds the provider credentials. Best effort, but for a sandbox core kept
-// because its workspace's last writes are not saved: that throws, so its records stay too. One with
-// a retired `disk` workspace's only files throws before any is ended.
-// Ephemeral rows are removed by their own call; `error` rows are still tried.
+// Through core. Best effort, but a sandbox with writes that are not saved throws, so its records
+// stay, and one with a retired `disk` workspace's only files throws before any is ended. Ephemeral
+// rows are removed by their own call. `onlyIf` is asked once the rows are listed, and then no
+// machine reserved since is ended.
 export async function terminateReservedInstances(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
   matches: (instance: Doc<"sandboxInstances">) => boolean,
+  onlyIf?: () => Promise<boolean>,
 ): Promise<void> {
   const url = process.env.BROODS_ACCOUNT_MANAGE_URL;
   const secret = process.env.SERVICE_AUTH_SECRET;
@@ -363,6 +364,7 @@ export async function terminateReservedInstances(
       instance.ephemeral !== true &&
       matches(instance),
   );
+  if (onlyIf && !(await onlyIf())) return;
   await assertNoRetiredDisk(ctx, accountId, doomed);
   const baseUrl = url.replace(/\/+$/, "");
   const refusals = await Promise.all(
@@ -376,7 +378,11 @@ export async function terminateReservedInstances(
             "X-Account-Id": accountId,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ reservationKey: instance.reservationKey }),
+          body: JSON.stringify({
+            reservationKey: instance.reservationKey,
+            // The row may lag behind its key, so only a fenced call names the machine.
+            ...(onlyIf ? { externalId: instance.externalId } : {}),
+          }),
         },
       ).catch(() => undefined);
       if (response?.status !== CLIENT_ERROR_STATUS.workspace_unsaved) return;
