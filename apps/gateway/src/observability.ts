@@ -1131,6 +1131,8 @@ function startSandboxLogPoll(
   const unseen = (rows: LokiRow[]): ObservabilityLogEntry[] =>
     rows
       .reverse()
+      // Loki orders each stream alone, and every sandbox is its own stream.
+      .sort((a, b) => Number(a.ns - b.ns))
       .filter((row) => {
         const key = row.entry.logId ?? `${row.ns}:${row.entry.message}`;
         if (seen.has(key)) return false;

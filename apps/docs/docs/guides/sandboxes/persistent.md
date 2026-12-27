@@ -131,7 +131,7 @@ When the job exits it reports back, the conversation resumes with the result, an
 
 The model does not have to poll, though it can. `async_status` is added automatically when the agent has a workspace on a persistent sandbox. A persistent sandbox used with no workspace does not get it.
 
-- Auto-delivery needs the sandbox to reach the Broods gateway, so use `network.mode: "allow-all"` or allow that host. Without egress the job still runs and `async_status` polling still works.
+- On `sandbox` and `lambda`, auto-delivery works without egress. Other providers need the sandbox to reach the Broods gateway, so use `network.mode: "allow-all"` or allow that host. Without it the job still runs and `async_status` polling still works.
 - `logs` and `stop` exist only where the provider exposes live job control. E2B launches jobs natively and offers `status` only.
 - `sandbox`, `daytona` and `vercel` run at most 10 background jobs at once.
 - A job killed because its machine was recreated reports `failed`, never "running forever".

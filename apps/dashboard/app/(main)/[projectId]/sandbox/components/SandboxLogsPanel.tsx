@@ -163,8 +163,8 @@ export function SandboxLogsPanel({
   if (!scope.apiKey) {
     return (
       <EmptyState
-        title="No access to this stage's logs"
-        detail="Ask an organization admin for access to this stage."
+        title="Can't open this stage's logs"
+        detail="Trying again every 30 seconds. If this stays, ask an organization admin for access."
       />
     );
   }

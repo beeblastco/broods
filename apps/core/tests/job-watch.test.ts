@@ -60,7 +60,7 @@ let ids: string[] = [];
 let settled: JobSettlement[] = [];
 let checkpoints: {
   handOver?: boolean;
-  watches: { resultId: string; resting?: boolean }[];
+  watches: { resultId: string; resting?: boolean; sensitive?: boolean }[];
 }[] = [];
 let claimable: AsyncToolResultRecord[] = [];
 let pushStatuses: number[] = [];
@@ -150,10 +150,10 @@ test("a cut-off reply never settles a job", () => {
 });
 
 test("hides each line of a multi-line secret", () => {
-  expect(secretLines(["-----BEGIN KEY-----\nabcdefghij\n}\n"])).toEqual([
-    "-----BEGIN KEY-----\nabcdefghij\n}\n",
+  expect(secretLines(["-----BEGIN KEY-----\nmeadow7\n}\n"])).toEqual([
+    "-----BEGIN KEY-----\nmeadow7\n}\n",
     "-----BEGIN KEY-----",
-    "abcdefghij",
+    "meadow7",
   ]);
 });
 
@@ -176,7 +176,7 @@ test("a sensitive run ships nothing and is still settled", async () => {
 
       return await readJobLocally(files, request);
     },
-    { isSensitive: true },
+    { isSensitive: () => true },
   );
   await until(() => settled.length === 1);
 
@@ -184,6 +184,30 @@ test("a sensitive run ships nothing and is still settled", async () => {
   // No output for the logs; the second read is the result's own tail.
   expect(asked).toEqual([0, 32 * 1024]);
   expect(lines).toEqual([]);
+});
+
+test("ships nothing more once the run that launched the job turns sensitive", async () => {
+  let output = "before\n";
+  let isSensitive = false;
+  let reads = 0;
+  watch(
+    async (request) => {
+      reads += 1;
+
+      return runningRead(output, request, undefined);
+    },
+    { isSensitive: () => isSensitive },
+  );
+  await until(() => lines.includes("before"));
+  isSensitive = true;
+  output += "balance 42\n";
+  const before = reads;
+  await until(() => reads > before + 1);
+  await stopJobWatcher();
+
+  expect(lines).toEqual(["before"]);
+  // The next pod is told too.
+  expect(checkpoints.at(-1)?.watches[0]?.sensitive).toBe(true);
 });
 
 test("sends the same bytes again when Loki refuses them", async () => {
@@ -405,10 +429,31 @@ test("leaves a job launched while the pod stops to the next pod", async () => {
 });
 
 test.each([
-  ["continues where it stopped", [SECRET], ["second", "exit 0"]],
-  ["ships nothing once a secret changed", ["rotated-secret"], []],
-])("a job taken over %s", async (_name, secrets, expected) => {
+  ["continues where it stopped", [SECRET], {}, ["second", "exit 0"], "second"],
+  [
+    "ships nothing once a secret changed",
+    ["rotated-secret"],
+    {},
+    [],
+    "a secret changed",
+  ],
+  [
+    "ships nothing of a sensitive run",
+    [SECRET],
+    { sensitive: true },
+    [],
+    "second",
+  ],
+  [
+    "skips the rest of a line left out",
+    [SECRET],
+    { droppingLine: true },
+    ["exit 0"],
+    "second",
+  ],
+])("a job taken over %s", async (_name, secrets, flags, expected, result) => {
   claimable = [claimedRow(6)];
+  Object.assign(claimable[0]!.jobWatch!, flags);
   // A row that cannot be resumed must not hold back the ones after it.
   claimable.unshift({ ...claimable[0]!, resultId: "broken" });
   const files = jobFiles("first\nsecond\n", 0);
@@ -418,7 +463,8 @@ test.each([
 
   expect(lines).toEqual(expected);
   // The byte each line starts at, whichever pod read it.
-  expect(ids).toEqual(expected.length > 0 ? ["job_1:6", "job_1:14"] : []);
+  expect(ids).toEqual(["job_1:6", "job_1:14"].slice(2 - expected.length));
+  expect(settled[0]?.response?.logs).toContain(result);
 });
 
 function claimedRow(shippedBytes: number): AsyncToolResultRecord {
@@ -509,14 +555,14 @@ async function until(done: () => boolean): Promise<void> {
 
 function watch(
   readJob: (request: SandboxJobReadRequest) => Promise<SandboxJobRead>,
-  options: { isSensitive?: boolean } = {},
+  options: { isSensitive?: () => boolean } = {},
 ): void {
   start(readJob);
   launch(options)?.start();
 }
 
 function launch(
-  options: { isSensitive?: boolean; jobId?: string } = {},
+  options: { isSensitive?: () => boolean; jobId?: string } = {},
 ): ReturnType<typeof watchLaunchedJob> {
   return runWithObservabilityScope(() => {
     setObservabilityContext({
@@ -534,7 +580,7 @@ function launch(
       sandboxName: "files",
       config: config,
       sandbox: machine,
-      isSensitive: options.isSensitive ?? false,
+      isSensitive: options.isSensitive ?? ((): boolean => false),
     });
   });
 }

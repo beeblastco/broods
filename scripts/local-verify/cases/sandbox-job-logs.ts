@@ -112,7 +112,7 @@ async function jobLogs(
     "echo first line",
     "sleep 4",
     'echo "token $JOB_TOKEN"',
-    "sleep 4",
+    "sleep 25",
     "echo last line",
     "exit 3",
   ].join("; ");
@@ -158,9 +158,19 @@ async function jobLogs(
     JSON.stringify(live),
   );
 
+  // Longer than two reads are apart.
+  await workdir.pauseAll();
+  await Bun.sleep(15_000);
+  assertStep(
+    "watching never wakes a paused machine",
+    workdir.resumes() === 0,
+    String(workdir.resumes()),
+  );
+  await workdir.resumeAll();
+
   const settled = await context.measure("job settled with no network", () =>
     pollUntil(
-      { initialIntervalMs: 500, maxIntervalMs: 1_000, timeoutMs: 60_000 },
+      { initialIntervalMs: 500, maxIntervalMs: 1_000, timeoutMs: 90_000 },
       async (): Promise<JobRow | null> => {
         const row = convexResult(
           context,
@@ -193,10 +203,11 @@ async function jobLogs(
   const messages = texts(all ?? []);
   assertStep(
     "every line is kept once, in order, with the exit code last",
-    JSON.stringify(
-      messages.filter((text) => !text.startsWith("token")).sort(),
-    ) === JSON.stringify(["exit 3", "first line", "last line"]) &&
-      messages.length === 4,
+    messages.length === 4 &&
+      messages[0] === "first line" &&
+      messages[1]?.startsWith("token ") === true &&
+      messages[2] === "last line" &&
+      messages[3] === "exit 3",
     JSON.stringify(messages),
   );
   assertStep(
@@ -209,10 +220,5 @@ async function jobLogs(
     "another stage reads none of it",
     (await read("production")).length === 0,
     "production returned sandbox lines",
-  );
-  assertStep(
-    "watching never wakes a machine",
-    workdir.resumes() === 0,
-    String(workdir.resumes()),
   );
 }

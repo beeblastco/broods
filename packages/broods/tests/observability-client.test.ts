@@ -552,11 +552,12 @@ test.each([true, false])(
         project: "demo",
         stage: "dev",
       },
-      { limit: 10, range: range },
+      { limit: 10, range: range, allSandboxes: true },
     );
     await flushMicrotasks();
     const socket = FakeObservabilitySocket.instances[0]!;
     expect(JSON.parse(socket.sent[0]!)).toMatchObject({
+      allSandboxes: true,
       historyOnly: true,
       range: range,
     });

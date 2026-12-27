@@ -83,7 +83,7 @@ export interface SandboxToolContext {
     delivery?: AsyncToolDelivery;
     // Read at launch: a steer since the turn began may have ended the run's trust.
     startedBy: () => PrincipalLink[] | undefined;
-    // Read at launch too: a sensitive tool may have run since the turn began.
+    // Read as long as the job is followed: a sensitive tool may run after the launch.
     isSensitive: () => boolean;
     onDetachedResult?: (resultId: string) => void;
   };

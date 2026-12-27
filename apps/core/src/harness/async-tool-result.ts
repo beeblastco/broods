@@ -49,7 +49,7 @@ export interface AsyncToolResultRecord {
   // The settle fails once the reservation stops naming this machine. Vercel reuses one id
   // across replacements, so the fence never trips there.
   sandbox?: ReservedSandbox;
-  jobWatch?: JobWatchRecord & { shippedBytes: number };
+  jobWatch?: JobWatchRecord & { droppingLine?: boolean; shippedBytes: number };
   expiresAt: number;
 }
 export function bindAsyncToolResultSandbox(

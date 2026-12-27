@@ -41,6 +41,7 @@ import {
 } from "./filesystem-utils.ts";
 import { toolError } from "./utils.ts";
 
+const BIND_RETRY_DELAYS_MS = [0, 1_000, 5_000];
 const THROWAWAY_NOTE =
   "Nothing written there reaches durable storage, so use it for throwaway work";
 
@@ -275,10 +276,10 @@ async function dispatchBackground(
       sandboxName: ws.name,
       config: ws.sandbox,
       sandbox: machine,
-      isSensitive: context.background.isSensitive(),
+      isSensitive: context.background.isSensitive,
     });
     // Only the launch knows the machine; a job that reports before this settles unfenced.
-    void bindAsyncToolResultSandbox(resultId, machine, jobWatch?.record)
+    void bindJob(resultId, machine, jobWatch?.record)
       .then(() => jobWatch?.start())
       .catch((error: unknown) => {
         logWarn("Background job left unfenced: sandbox binding failed", {
@@ -312,6 +313,22 @@ async function dispatchBackground(
     `Started background job ${jobId} (statusId: ${resultId}). ${delivery} ` +
     controls
   );
+}
+
+// Unbound, a job whose network blocks the callback never reports, so a short outage is waited out.
+async function bindJob(
+  ...args: Parameters<typeof bindAsyncToolResultSandbox>
+): Promise<void> {
+  for (const [attempt, delayMs] of BIND_RETRY_DELAYS_MS.entries()) {
+    await Bun.sleep(delayMs);
+    try {
+      await bindAsyncToolResultSandbox(...args);
+
+      return;
+    } catch (error) {
+      if (attempt === BIND_RETRY_DELAYS_MS.length - 1) throw error;
+    }
+  }
 }
 
 function inputSchema(context: SandboxToolContext): JSONSchema7 {

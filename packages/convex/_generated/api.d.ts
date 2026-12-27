@@ -7362,7 +7362,8 @@ export declare const internal: {
           owner: string;
           project: string;
           sandboxName: string;
-          secretsHash?: string;
+          secretsHash: string;
+          sensitive?: boolean;
           stage: string;
           traceId?: string;
         };
@@ -7391,9 +7392,11 @@ export declare const internal: {
         handOver?: boolean;
         owner: string;
         watches: Array<{
+          droppingLine?: boolean;
           ended?: boolean;
           resting?: boolean;
           resultId: string;
+          sensitive?: boolean;
           shippedBytes: number;
         }>;
       },
@@ -7446,11 +7449,13 @@ export declare const internal: {
         handback?: "pending" | "detached" | "stored";
         input: any;
         jobWatch?: {
+          droppingLine?: boolean;
           leaseExpiresAt: number;
           owner: string;
           project: string;
           sandboxName: string;
-          secretsHash?: string;
+          secretsHash: string;
+          sensitive?: boolean;
           shippedBytes: number;
           stage: string;
           traceId?: string;
@@ -7774,11 +7779,13 @@ export declare const internal: {
         handback?: "pending" | "detached" | "stored";
         input: any;
         jobWatch?: {
+          droppingLine?: boolean;
           leaseExpiresAt: number;
           owner: string;
           project: string;
           sandboxName: string;
-          secretsHash?: string;
+          secretsHash: string;
+          sensitive?: boolean;
           shippedBytes: number;
           stage: string;
           traceId?: string;
@@ -8137,11 +8144,13 @@ export declare const internal: {
           handback?: "pending" | "detached" | "stored";
           input: any;
           jobWatch?: {
+            droppingLine?: boolean;
             leaseExpiresAt: number;
             owner: string;
             project: string;
             sandboxName: string;
-            secretsHash?: string;
+            secretsHash: string;
+            sensitive?: boolean;
             shippedBytes: number;
             stage: string;
             traceId?: string;
@@ -8214,11 +8223,13 @@ export declare const internal: {
         handback?: "pending" | "detached" | "stored";
         input: any;
         jobWatch?: {
+          droppingLine?: boolean;
           leaseExpiresAt: number;
           owner: string;
           project: string;
           sandboxName: string;
-          secretsHash?: string;
+          secretsHash: string;
+          sensitive?: boolean;
           shippedBytes: number;
           stage: string;
           traceId?: string;
@@ -8376,11 +8387,13 @@ export declare const internal: {
         handback?: "pending" | "detached" | "stored";
         input: any;
         jobWatch?: {
+          droppingLine?: boolean;
           leaseExpiresAt: number;
           owner: string;
           project: string;
           sandboxName: string;
-          secretsHash?: string;
+          secretsHash: string;
+          sensitive?: boolean;
           shippedBytes: number;
           stage: string;
           traceId?: string;

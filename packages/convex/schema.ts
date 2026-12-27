@@ -1291,8 +1291,12 @@ export const jobWatchValidator = v.object({
   owner: v.string(),
   leaseExpiresAt: v.number(),
   shippedBytes: v.number(),
-  // Keyed hash of the secrets redacted at launch. Absent: the run was sensitive, ship nothing.
-  secretsHash: v.optional(v.string()),
+  // `shippedBytes` is inside a line too long to keep.
+  droppingLine: v.optional(v.boolean()),
+  // Keyed hash of the secrets redacted at launch.
+  secretsHash: v.string(),
+  // The launching run holds sensitive content: ship nothing.
+  sensitive: v.optional(v.boolean()),
   project: v.string(),
   stage: v.string(),
   sandboxName: v.string(),

@@ -767,13 +767,13 @@ export const createAsyncToolResult = internalMutation({
   },
 });
 
-// A row that settled before its sandbox fence existed keeps that result.
+// A row that settled first keeps its result; a job watch still binds, to ship what it printed.
 export const bindAsyncToolResultSandbox = internalMutation({
   args: {
     resultId: v.string(),
     sandbox: reservedSandboxValidator,
     jobWatch: v.optional(
-      jobWatchValidator.omit("leaseExpiresAt", "shippedBytes"),
+      jobWatchValidator.omit("droppingLine", "leaseExpiresAt", "shippedBytes"),
     ),
   },
   returns: v.null(),
@@ -782,7 +782,7 @@ export const bindAsyncToolResultSandbox = internalMutation({
       .query("runtimeAsyncToolResults")
       .withIndex("by_resultId", (q) => q.eq("resultId", args.resultId))
       .unique();
-    if (!row || row.status !== "processing") return null;
+    if (!row || (row.status !== "processing" && !args.jobWatch)) return null;
     await requireActiveAccount(ctx, row.accountId);
     await ctx.db.patch(row._id, {
       sandbox: args.sandbox,
@@ -845,8 +845,10 @@ export const checkpointJobWatches = internalMutation({
       v.object({
         resultId: v.string(),
         shippedBytes: v.number(),
+        droppingLine: v.optional(v.boolean()),
         ended: v.optional(v.boolean()),
         resting: v.optional(v.boolean()),
+        sensitive: v.optional(v.boolean()),
       }),
     ),
     handOver: v.optional(v.boolean()),
@@ -870,6 +872,8 @@ export const checkpointJobWatches = internalMutation({
         jobWatch: {
           ...row.jobWatch,
           shippedBytes: watch.shippedBytes,
+          droppingLine: watch.droppingLine,
+          ...(watch.sensitive ? { sensitive: true } : {}),
           leaseExpiresAt: args.handOver ? 1 : Date.now() + JOB_WATCH_LEASE_MS,
         },
       });

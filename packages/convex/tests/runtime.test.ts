@@ -1187,6 +1187,7 @@ describe("runtime persistence", () => {
         project: "shop",
         stage: "development",
         sandboxName: "files",
+        secretsHash: "hash",
       },
     });
     const claim = async (owner: string): Promise<(number | undefined)[]> =>
@@ -1240,6 +1241,48 @@ describe("runtime persistence", () => {
     });
     expect(row?.jobWatch).toBeUndefined();
     expect(row?.status).toBe("processing");
+  });
+
+  test("a job that settled before its watch was bound is still followed", async () => {
+    const t = runtimeTest();
+    const accountId = await createActiveAccount(t);
+    await t.mutation(internal.runtime.createAsyncToolResult, {
+      resultId: "job-1",
+      parentEventId: `acct:${accountId}:parent:job-1`,
+      conversationKey: conversationKeyFor(accountId),
+      toolName: "bash",
+      toolCallId: "call-1",
+      input: { kind: "sandbox_job" },
+    });
+    await t.mutation(internal.runtime.updateAsyncToolResult, {
+      resultId: "job-1",
+      status: "completed",
+      response: { logs: "done" },
+      onlyWhenProcessing: true,
+    });
+    await t.mutation(internal.runtime.bindAsyncToolResultSandbox, {
+      resultId: "job-1",
+      sandbox: {
+        provider: "sandbox",
+        reservationKey: `acct:${accountId}:workspace:one`,
+        externalId: "sandbox-1",
+      },
+      jobWatch: {
+        owner: "pod-a",
+        project: "shop",
+        stage: "development",
+        sandboxName: "files",
+        secretsHash: "hash",
+      },
+    });
+
+    expect(
+      await t.query(internal.runtime.getAsyncToolResult, { resultId: "job-1" }),
+    ).toMatchObject({
+      status: "completed",
+      response: { logs: "done" },
+      jobWatch: { owner: "pod-a", shippedBytes: 0 },
+    });
   });
 
   test("refreshes a reservation only while it still names the same sandbox", async () => {

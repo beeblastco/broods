@@ -35,7 +35,8 @@ const CLAIM_LIMIT = 50;
 const COMMAND_CHARS = 200;
 const EXIT_DRAIN_MS = 5 * 60_000;
 const MAX_READS_IN_FLIGHT = 16;
-const MIN_SECRET_LINE_CHARS = 8;
+// The shared scrubber skips anything shorter.
+const MIN_SECRET_LINE_CHARS = 4;
 // An idle web server uses about 0.3 s of CPU in this time, light steady work over 30 s.
 const QUIET_CPU_SECONDS = 9;
 const QUIET_MS = 15 * 60_000;
@@ -85,6 +86,10 @@ interface JobWatch {
   secretValues: readonly string[];
   redactValues: readonly string[];
   ship: boolean;
+  /** Asked on every read: the run may turn sensitive after it launched the job. */
+  isSensitive: () => boolean;
+  /** False once the secrets differ from the launch's, so its output cannot be cleaned. */
+  canRedact: boolean;
   offset: number;
   droppingLine: boolean;
   lastReadAt: number;
@@ -152,7 +157,7 @@ export function watchLaunchedJob(job: {
   sandboxName: string;
   config: SandboxExecutorConfig;
   sandbox: ReservedSandbox;
-  isSensitive: boolean;
+  isSensitive: () => boolean;
 }): { record: JobWatchRecord; start: () => void } | undefined {
   const accountId = job.config.controlPlane?.accountId;
   const executor = createSandboxExecutor(job.config);
@@ -176,17 +181,18 @@ export function watchLaunchedJob(job: {
     executor: executor,
     labels: labels,
     secretValues: secretValues,
-    ship: !job.isSensitive,
+    isSensitive: job.isSensitive,
+    canRedact: true,
     offset: 0,
+    droppingLine: false,
   };
 
   return {
     record: {
       ...labels,
       owner: owner,
-      ...(job.isSensitive
-        ? {}
-        : { secretsHash: secretsHash(accountId, secretValues) }),
+      secretsHash: secretsHash(accountId, secretValues),
+      ...(job.isSensitive() ? { sensitive: true } : {}),
     },
     start: (): void => {
       if (timer) addWatch(watch);
@@ -233,8 +239,10 @@ function addWatch(
     | "executor"
     | "labels"
     | "secretValues"
-    | "ship"
+    | "isSensitive"
+    | "canRedact"
     | "offset"
+    | "droppingLine"
   >,
 ): void {
   const now = Date.now();
@@ -243,11 +251,10 @@ function addWatch(
     redactValues: secretLines(watch.secretValues),
     // A run outside a deployment has no stage, so nobody could open its lines.
     ship:
-      watch.ship &&
+      watch.canRedact &&
       optionalEnv("OTEL_EXPORTER_OTLP_ENDPOINT") !== undefined &&
       watch.labels.project !== "" &&
       watch.labels.stage !== "",
-    droppingLine: false,
     lastReadAt: now,
     nextAt: now,
     waitMs: READ_MIN_MS,
@@ -295,7 +302,7 @@ async function checkpoint(): Promise<void> {
 }
 
 async function follow(watch: JobWatch): Promise<void> {
-  const room = watch.ship
+  const room = ships(watch)
     ? Math.max(0, Math.min(JOB_READ_BYTES, JOB_LOG_CAP_BYTES - watch.offset))
     : 0;
   const isLeftAlone =
@@ -480,9 +487,10 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
   // Secrets changed since the launch: the old ones cannot be hidden, so nothing more ships.
   const canRedact =
     row.jobWatch.secretsHash === secretsHash(accountId, secretValues);
+  const isSensitive = row.jobWatch.sensitive === true;
   logInfo("Background job taken over", {
     resultId: row.resultId,
-    ships: canRedact,
+    ships: canRedact && !isSensitive,
   });
   addWatch({
     resultId: row.resultId,
@@ -495,8 +503,10 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
     executor: executor,
     labels: row.jobWatch,
     secretValues: secretValues,
-    ship: canRedact,
+    isSensitive: (): boolean => isSensitive,
+    canRedact: canRedact,
     offset: row.jobWatch.shippedBytes,
+    droppingLine: row.jobWatch.droppingLine === true,
   });
 }
 
@@ -512,8 +522,10 @@ function saveWatches(
     watches: saved.map((watch) => ({
       resultId: watch.resultId,
       shippedBytes: watch.offset,
+      ...(watch.droppingLine ? { droppingLine: true } : {}),
       ...(watch.ended ? { ended: true } : {}),
       ...(watch.resting ? { resting: true } : {}),
+      ...(watch.isSensitive() ? { sensitive: true } : {}),
     })),
   });
 }
@@ -534,12 +546,14 @@ async function settle(watch: JobWatch, read: SandboxJobRead): Promise<void> {
   const exitCode = read.exitCode ?? null;
   // Through `readJob`: `jobLogs` would resume a machine paused meanwhile. The exit code is known,
   // so a machine that can no longer be read does not change the result.
-  const tail = await readOutput(
-    watch,
-    -SETTLED_LOG_BYTES,
-    SETTLED_LOG_BYTES,
-  ).catch((): null => null);
-  const logs = tail?.chunk.toString("utf8") ?? "";
+  const tail = watch.canRedact
+    ? await readOutput(watch, -SETTLED_LOG_BYTES, SETTLED_LOG_BYTES).catch(
+        (): null => null,
+      )
+    : null;
+  const logs = watch.canRedact
+    ? (tail?.chunk.toString("utf8") ?? "")
+    : "[output left out: a secret changed while the job ran]";
   await hooks?.settle({
     resultId: watch.resultId,
     status: read.state === "completed" ? "completed" : "failed",
@@ -579,7 +593,7 @@ async function ship(
   isLast: boolean,
   room: number,
 ): Promise<number> {
-  if (!watch.ship) return 0;
+  if (!ships(watch)) return 0;
   const isWholeRoom = read.chunk.length > 0 && read.chunk.length === room;
   const whole = completeLines(read.chunk, isLast);
   const isLongLine = isWholeRoom && whole.bytes === 0;
@@ -686,6 +700,10 @@ function logLines(
         : {}),
     },
   }));
+}
+
+function ships(watch: JobWatch): boolean {
+  return watch.ship && !watch.isSensitive();
 }
 
 function tick(): void {

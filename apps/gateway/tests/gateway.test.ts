@@ -5045,6 +5045,47 @@ test("a sparse bounded sandbox page searches only one hour without starting a po
   }
 });
 
+test("every sandbox's lines arrive in time order", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalLokiUrl = process.env.LOKI_URL;
+  process.env.LOKI_URL = "http://loki.example";
+  const { socket, sent } = observabilitySocket();
+  const stream = (job: string, stamps: number[]): object => ({
+    stream: { source: "sandbox-job", job_id: job },
+    values: stamps.map((ns) => [String(ns), `line ${ns}`]),
+  });
+  globalThis.fetch = (async (): Promise<Response> =>
+    json({
+      data: { result: [stream("a", [30, 10]), stream("b", [20])] },
+    })) as unknown as typeof fetch;
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "logs",
+        backfill: 10,
+        allSandboxes: true,
+      }),
+      idleNats,
+    );
+    await waitForGatewayMessage(sent, (message) => message.type === "backfill");
+
+    expect(sent.find((message) => message.type === "backfill")).toMatchObject({
+      entries: [
+        { message: "line 10" },
+        { message: "line 20" },
+        { message: "line 30" },
+      ],
+    });
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.LOKI_URL = originalLokiUrl;
+  }
+});
+
 test("bounded trace chunks and their closer echo the requested range", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
