@@ -188,6 +188,8 @@ export function useObservabilityStream(
     () => STREAM_CACHE.get(connKey)?.cursor ?? null,
   );
   const entriesRef = useRef(entries);
+  // How long the list was when history last joined it: loaded rows are not cut for live ones.
+  const loadedRef = useRef(entries.length);
   const readingRef = useRef(reading);
   useLatestRef(readingRef, reading);
   const historyBusyRef = useRef(false);
@@ -226,6 +228,7 @@ export function useObservabilityStream(
     scopeRef.current = connKey;
     const cached = STREAM_CACHE.get(connKey);
     entriesRef.current = cached?.entries ?? [];
+    loadedRef.current = entriesRef.current.length;
     cursorRef.current = cached?.cursor ? { ...cached.cursor } : null;
 
     return () => {
@@ -310,16 +313,15 @@ export function useObservabilityStream(
       ? listed.length
       : Math.max(
           readingRef.current ? MAX_READING_ENTRIES : MAX_ENTRIES,
-          entriesRef.current.length,
+          loadedRef.current,
         );
-    if (listed.length > limit) {
-      listed.length = limit;
-      // The rows cut off are the oldest, so scrolling down to them loads them again.
-      if (historyRangeRef.current) setNextTo(entryTime(listed[limit - 1]!) + 1);
-    }
+    const kept = keepNewest(listed, limit);
+    // The rows cut off are the oldest, so scrolling down to them loads them again.
+    if (kept.length < listed.length && historyRangeRef.current)
+      setNextTo(entryTime(listed[limit - 1]!) + 1);
     // Live frames and pages before the next render must see these rows as listed.
-    entriesRef.current = listed;
-    setEntries(listed);
+    entriesRef.current = kept;
+    setEntries(kept);
     setHeldCursor(cursor && { ...cursor, historyLoaded: false });
   }, [timeWindow]);
 
@@ -468,6 +470,7 @@ export function useObservabilityStream(
         }
         flushLive();
         entriesRef.current = mergeBackfill(entriesRef.current, msg.entries);
+        loadedRef.current = entriesRef.current.length;
         setEntries(entriesRef.current);
 
         return;
@@ -670,6 +673,23 @@ export function mergeBackfill<
   );
 
   return combined;
+}
+
+/** The newest `limit` rows, and the rest of every run they belong to: its first row names it. */
+export function keepNewest<
+  T extends ObservabilityLogEntry | ObservabilitySpanRow,
+>(listed: T[], limit: number): T[] {
+  if (listed.length <= limit) return listed;
+  const newest = listed.slice(0, limit);
+  const runs = new Set(
+    newest.flatMap((entry) => ("spanId" in entry ? [entry.traceId] : [])),
+  );
+
+  return newest.concat(
+    listed
+      .slice(limit)
+      .filter((entry) => "spanId" in entry && runs.has(entry.traceId)),
+  );
 }
 
 // Same list as applying the batch one entry at a time in arrival order.

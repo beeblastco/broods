@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   entryKey,
+  keepNewest,
   mergeLive,
   type ObservabilityLogEntry,
   type ObservabilitySpanRow,
@@ -90,6 +91,19 @@ test("a frame of live entries lands exactly as one entry at a time did", () => {
 
     expect(mergeLive(prev, batch)).toEqual(batch.reduce(applyOne, prev));
   }
+});
+
+test("a full list drops whole runs, so a run still listed keeps the row that names it", () => {
+  const long = [span("step", 90), span("root", 10)];
+  const old = [span("old-step", 30), span("old-root", 20)].map((row) => ({
+    ...row,
+    traceId: "trace-2",
+  }));
+  const listed = [long[0], ...old, long[1]];
+
+  expect(keepNewest(listed, 1)).toEqual(long);
+  expect(keepNewest(listed, 4)).toBe(listed);
+  expect(keepNewest([log("b", 20), log("a", 10)], 1)).toEqual([log("b", 20)]);
 });
 
 test("a straggler older than the newest row sorts into place", () => {
