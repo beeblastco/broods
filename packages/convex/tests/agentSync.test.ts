@@ -655,6 +655,53 @@ describe("pushEncryptedConfigToAgentRow", () => {
     await expect(save(harnessAgent)).resolves.toBeNull();
   });
 
+  test("keeps dreaming off for the next API update, with its placeholders", async () => {
+    vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
+    const tt = t();
+    const { accountId } = await seedOrg(tt, {
+      orgName: "beeblast",
+      slug: "beeblast",
+      username: "beeblast",
+      email: "owner@example.com",
+    });
+    const agentId = await createAgent(tt, accountId, "support");
+    const configOf = (apiKey: string): NestedAgentConfig => ({
+      dreaming: true,
+      provider: { openai: { apiKey: apiKey } },
+    });
+    const source = configOf("${MODEL_KEY}");
+    await seedConfig(tt, {
+      agentId: agentId,
+      config: configOf("resolved-key"),
+      source: source,
+    });
+    const configId = (await configFor(tt, agentId))!._id;
+
+    const stored = await tt.run(async (ctx) => {
+      await ctx.db.patch(
+        configId,
+        fromNestedAgentConfig({ ...source, dreaming: false }),
+      );
+      await pushEncryptedConfigToAgentRow(ctx, configId, accountId);
+      const agent = (await ctx.db.get(agentId))!;
+      const cipher = await accountCipherForWrite(ctx, accountId);
+
+      return {
+        dreaming: agent.dreaming,
+        source: await cipher.decrypt("agents:encryptedSourceConfig", {
+          ciphertext: agent.encryptedSourceConfig!,
+          iv: agent.sourceEncryptionIv!,
+          tag: agent.sourceEncryptionTag!,
+        }),
+      };
+    });
+
+    expect(stored).toEqual({
+      dreaming: false,
+      source: { ...source, dreaming: false },
+    });
+  });
+
   test("rebuilds the channel projection only when the resolved channels change", async () => {
     const { clear, digests, push } = await seedDeployedAgent();
 

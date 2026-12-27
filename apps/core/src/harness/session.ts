@@ -288,7 +288,7 @@ interface StoredConversationEvent extends StoredEventBase {
   message: ModelMessage;
 }
 
-interface StoredConversationEntry {
+export interface StoredConversationEntry {
   createdAt: string;
   event: StoredConversationEvent;
 }
@@ -375,7 +375,7 @@ export class Session {
   readonly #userCredential: string | undefined;
   // Set for good once a steer from anyone but the run's requester joins it.
   #startedByUnknown: boolean;
-  private readonly agentConfig: AgentConfig;
+  readonly agentConfig: AgentConfig;
   private readonly persist: boolean;
   private messageSequence = 0;
   private lastSystemCursor: string | null = null;
@@ -1147,6 +1147,35 @@ export class Session {
   /** Records that tool call `toolCallId` handed the model the async tool result `resultId`. */
   recordToolResultRead(toolCallId: string, resultId: string): void {
     this.toolResultReads.set(toolCallId, resultId);
+  }
+
+  /** What a dream reads of this chat: its newest rows after `since`, and the folder it saves to. */
+  async dreamSource(since: string): Promise<{
+    entries: StoredConversationEntry[];
+    workspace: ResolvedWorkspace | undefined;
+  }> {
+    const { workspaces } = await this.ensureResolvedRuntime();
+    const workspace = workspaces.find(
+      ({ config, sandbox }) => sandbox && workspaceMemoryHarnessEnabled(config),
+    );
+
+    // Two pages hold more text than a dream reads of one chat; a long chat's rest is let go.
+    let pages: StoredConversationEntry[][] = [];
+    let cursor = workspace ? since : null;
+    while (cursor !== null) {
+      const result = await runtime.query("listConversationEvents", {
+        conversationKey: this.conversationKey,
+        afterCursor: cursor,
+      });
+      const page = result.page.map((row) => ({
+        createdAt: row.cursor,
+        event: loadedEvent(row.event),
+      }));
+      pages = [...pages.slice(-1), page];
+      cursor = result.isDone ? null : result.continueCursor;
+    }
+
+    return { entries: pages.flat(), workspace: workspace };
   }
 
   /** The agent's own secret values, which every log line and span of its runs drops. */

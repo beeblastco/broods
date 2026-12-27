@@ -81,6 +81,7 @@ import {
   createGoogleChatChannel,
   parseServiceAccountKey,
 } from "../shared/gchat-channel.ts";
+import { createGmailChannel } from "../shared/gmail-channel.ts";
 import { createGitHubChannel } from "../shared/github-channel.ts";
 import { createInstagramChannel } from "../shared/instagram-channel.ts";
 import type { QuestionAnswer } from "../../../../packages/broods/src/websocket-contracts.ts";
@@ -91,6 +92,7 @@ import {
   type CoreRequest,
 } from "../shared/http.ts";
 import { createLinearChannel } from "../shared/linear-channel.ts";
+import { createNotionChannel } from "../shared/notion-channel.ts";
 import {
   collectSecretValues,
   logDebug,
@@ -2057,7 +2059,9 @@ function createChannelRegistry(config: AgentConfig): ChannelRegistry {
   const telegramChannel = createTelegramChannelFromConfig(config);
   const googleChatChannel = createGoogleChatChannelFromConfig(config);
   const githubChannel = createGitHubChannelFromConfig(config);
+  const gmailChannel = createGmailChannelFromConfig(config);
   const linearChannel = createLinearChannelFromConfig(config);
+  const notionChannel = createNotionChannelFromConfig(config);
   const slackChannel = createSlackChannelFromConfig(config);
   const discordChannel = createDiscordChannelFromConfig(config);
   const pancakeChannel = createPancakeChannelFromConfig(config);
@@ -2073,7 +2077,9 @@ function createChannelRegistry(config: AgentConfig): ChannelRegistry {
       telegramChannel,
       googleChatChannel,
       githubChannel,
+      gmailChannel,
       linearChannel,
+      notionChannel,
       slackChannel,
       discordChannel,
       pancakeChannel,
@@ -3147,6 +3153,40 @@ function createGitHubChannelFromConfig(
   );
 }
 
+function createGmailChannelFromConfig(
+  config: AgentConfig,
+): ChannelAdapter | null {
+  const channel = config.channels?.gmail;
+  if (
+    !channel?.clientId ||
+    !channel.clientSecret ||
+    !channel.refreshToken ||
+    !channel.mailbox ||
+    !channel.serviceAccountEmail ||
+    !channel.subscription
+  ) {
+    return null;
+  }
+
+  return createGmailChannel({
+    allowedChannelIds: reachSet(
+      channel.allowedChannelIds?.map((id): string => id.toLowerCase()),
+    ),
+    allowedUserIds: reachSet(
+      channel.allowedUserIds?.map((id): string => id.toLowerCase()),
+    ),
+    audience: channel.audience,
+    autoSend: channel.autoSend === true,
+    clientId: channel.clientId,
+    clientSecret: channel.clientSecret,
+    mailbox: channel.mailbox,
+    publicBaseUrl: getHarnessPublicUrl(),
+    refreshToken: channel.refreshToken,
+    serviceAccountEmail: channel.serviceAccountEmail,
+    subscription: channel.subscription,
+  });
+}
+
 function createLinearChannelFromConfig(
   config: AgentConfig,
 ): ChannelAdapter | null {
@@ -3162,6 +3202,26 @@ function createLinearChannelFromConfig(
     apiUrl: channel.apiUrl,
     userName: channel.userName,
     webhookSecret: channel.webhookSecret,
+  });
+}
+
+// With no verificationToken yet, the connection takes only Notion's one-time handshake.
+function createNotionChannelFromConfig(
+  config: AgentConfig,
+): ChannelAdapter | null {
+  const channel = config.channels?.notion;
+  if (!channel?.token) {
+    return null;
+  }
+
+  return createNotionChannel({
+    allowedChannelIds: reachSet(channel.allowedChannelIds),
+    allowedUserIds: reachSet(channel.allowedUserIds),
+    keywords: channel.keywords,
+    mentionMode: channel.mentionMode,
+    token: channel.token,
+    userName: channel.userName,
+    verificationToken: channel.verificationToken,
   });
 }
 

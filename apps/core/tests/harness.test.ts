@@ -3607,6 +3607,7 @@ function usageStorage(writes: TaskUsageInput[]): Storage {
     agentDeployments: null as never,
     channelRecords: null as never,
     crons: null as never,
+    dreams: null as never,
     sandboxConfigs: null as never,
     workspaceConfigs: null as never,
     agentPolicies: null as never,

@@ -154,6 +154,51 @@ interface AgentDeploymentStore {
   ): Promise<AgentStageScope | null>;
 }
 
+/** One memory file a dream changed, before and after; an absent text means no file. */
+export interface DreamFile {
+  workspaceId: string;
+  namespace: string;
+  file: string;
+  before?: string;
+  after?: string;
+  beforeLine?: string;
+}
+
+export interface DreamOutcome {
+  dreamId: string;
+  status: "completed" | "failed";
+  chatsRead: number;
+  subject?: string;
+  traceId?: string;
+  changes: {
+    kind: "learned" | "fixed" | "merged" | "removed";
+    title: string;
+    note: string;
+  }[];
+  modelProvider?: string;
+  modelId?: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteTokens: number;
+  error?: string;
+}
+
+interface DreamStore {
+  // Null: no chat is new, or a dream of this agent is still running.
+  begin(
+    accountId: string,
+    agentId: string,
+  ): Promise<{
+    dreamId: string;
+    since: number;
+    conversationKeys: string[];
+  } | null>;
+  finish(outcome: DreamOutcome): Promise<void>;
+  // The copies undo needs, stored before the files are written.
+  saveFiles(dreamId: string, files: DreamFile[]): Promise<void>;
+}
+
 interface CronStore {
   create(accountId: string, input: CreateCronInput): Promise<CronRecord>;
   getById(accountId: string, cronId: string): Promise<CronRecord | null>;
@@ -453,6 +498,7 @@ export interface Storage {
   directLookups?: DirectLookupStore;
   channelRecords: ChannelRecordStore;
   crons: CronStore;
+  dreams: DreamStore;
   sandboxConfigs: SandboxConfigStore;
   workspaceConfigs: WorkspaceConfigStore;
   accountHooks: AccountHookStore;

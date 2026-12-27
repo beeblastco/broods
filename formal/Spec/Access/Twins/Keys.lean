@@ -13,8 +13,8 @@ open Lean Js Crypto
 
 /-- `CHANNEL_CONVERSATION_PREFIXES`, in the order `unscopedChannelConversationKey` tries them. -/
 def channelPrefixes : List String :=
-  ["gchat:", "gh:", "linear:", "slack:", "teams:", "tg:", "twilio:", "discord:", "pancake:", "zalo:",
-    "instagram:", "messenger:", "whatsapp:"]
+  ["gchat:", "gh:", "gmail:", "linear:", "notion:", "slack:", "teams:", "tg:", "twilio:", "discord:",
+    "pancake:", "zalo:", "instagram:", "messenger:", "whatsapp:"]
 
 /-- `hashScopedValue`: a 40-hex SHA-256 of the scope and value, split by a NUL. -/
 def hashScoped (scope value : String) : String :=
@@ -43,13 +43,15 @@ def keepParts (key separator : String) (least count : Nat) : String :=
 def channelScope (unscoped : String) : String :=
   if startsWith unscoped "slack:" then keepParts unscoped ":" 4 3
   else if startsWith unscoped "discord:" then keepParts unscoped ":" 3 3
-  else if startsWith unscoped "pancake:" then keepParts unscoped ":" 3 2
+  else if startsWith unscoped "pancake:" || startsWith unscoped "gmail:" then
+    keepParts unscoped ":" 3 2
   else if startsWith unscoped "gchat:" then keepParts unscoped "/" 3 2
   else if startsWith unscoped "teams:" then
     match indexOf unscoped ";" with
     | some boundary => String.ofList (unscoped.toList.take boundary)
     | none => unscoped
   else if startsWith unscoped "linear:" then keepParts unscoped ":" 4 2
+  else if startsWith unscoped "notion:" then keepParts unscoped ":" 3 2
   else if startsWith unscoped "gh:" then keepParts unscoped ":" 2 2
   else unscoped
 
