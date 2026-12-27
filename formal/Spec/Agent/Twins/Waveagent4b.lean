@@ -768,15 +768,12 @@ def runCompactionTask (call : Json) : Prog Json := do
 
 private def isolatedSandboxReleaseSeconds : Nat := 24 * 60 * 60
 
-/-- `compute` with what only a machine of its own gets, unless it is shared. -/
-private def turnCompute (compute type : Json) (shared : Bool) : Prog Json := do
+/-- `compute` with the isolated sandbox's release time, unless it is shared. -/
+private def turnCompute (compute : Json) (shared : Bool) : Json :=
   let plane := field compute "controlPlane"
-  if shared || !truthy plane then return compute
-  let released := plane.setObjVal! "releaseAfterIdleSeconds" (toJson isolatedSandboxReleaseSeconds)
-  let parking ← Prog.effect "harnessSessionParking" [type]
-  return compute.setObjVal! "controlPlane"
-    (if parking != toJson "checkpoint" then released.setObjVal! "keepsCommandsPastBudget" (toJson true)
-     else released)
+  if shared || !truthy plane then compute
+  else compute.setObjVal! "controlPlane"
+    (plane.setObjVal! "releaseAfterIdleSeconds" (toJson isolatedSandboxReleaseSeconds))
 
 private def toolApproval (approvals : Json) : Json :=
   match (field approvals "$map").getArr? with
@@ -823,12 +820,11 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let shared := reservationKey != conversationKey
   let sandbox ← Prog.effect "requireHarnessSandbox" [field options "sandbox"]
   let compute := field sandbox "sandbox"
-  let ownCompute ← turnCompute compute type shared
   let skills ← Prog.effect "session.loadHarnessSkills"
   let runtime ← Prog.effect "options.createAgent"
     [objDefined
       [("agentConfig", config), ("callbacks", field options "callbacks"),
-       ("compute", ownCompute),
+       ("compute", turnCompute compute shared),
        ("id", prop session "agentId"),
        ("instructions", toJson (instructionsOf (field (field options "turnContext") "system"))),
        ("metadata", field options "metadata"), ("onUsage", Json.mkObj [("$fn", toJson "onUsage")]),

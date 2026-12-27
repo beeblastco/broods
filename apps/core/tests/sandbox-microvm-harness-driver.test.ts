@@ -155,6 +155,30 @@ describe("MicrovmHarnessDriver", () => {
     expect(executor.commandCalls).toBe(commandCalls);
   });
 
+  test.each([
+    { shared: true, marked: 1 },
+    { shared: false, marked: 0 },
+  ])(
+    "lets a stop past the budget only on a shared machine: $shared",
+    async ({ shared, marked }) => {
+      const executor = fakeExecutor(true);
+      executor.runProcessesUntilKilled(new Uint8Array());
+      const driver = new MicrovmHarnessDriver(
+        { ...driverOptions(), shared: shared },
+        executor.value as never,
+      );
+      const { session } = await driver.createSession({
+        identity: "bootstrap-v1",
+      });
+      const process = await session.spawnCommand({ command: "sleep 60" });
+
+      await process.kill();
+      await process.wait();
+      expect(executor.killCalls).toBe(1);
+      expect(executor.markedStops).toBe(marked);
+    },
+  );
+
   test("refuses to stitch a file that changed between chunks", async () => {
     const executor = fakeExecutor(true);
     const driver = new MicrovmHarnessDriver(
@@ -253,6 +277,7 @@ function fakeExecutor(isFirstCreate: boolean, afterAcquire?: () => void) {
   let afterChunkRead: (() => void) | undefined;
   let longRunningStdout: Uint8Array | undefined;
   let killCalls = 0;
+  let markedStops = 0;
   let commandCalls = 0;
   const processes = new Map<
     string,
@@ -282,6 +307,9 @@ function fakeExecutor(isFirstCreate: boolean, afterAcquire?: () => void) {
     },
     get killCalls() {
       return killCalls;
+    },
+    get markedStops() {
+      return markedStops;
     },
     get commandCalls() {
       return commandCalls;
@@ -332,8 +360,8 @@ function fakeExecutor(isFirstCreate: boolean, afterAcquire?: () => void) {
           return result();
         }
         if (request.code.includes("kill -TERM") && processRoot) {
-          if (!request.stopsCommand) throw new Error("a stop was not marked");
           killCalls += 1;
+          if (request.stopsCommand) markedStops += 1;
           const process = processes.get(processRoot);
           if (process) {
             process.running = false;

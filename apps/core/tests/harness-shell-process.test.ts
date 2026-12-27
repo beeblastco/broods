@@ -103,37 +103,27 @@ describe("harness shell process", () => {
 
   // skip: core launches commands with setsid, which macOS does not have
   test.skipIf(!Bun.which("setsid"))(
-    "leaves a command time to save when the spent budget refuses its stop too",
+    "sends a stop again after one that failed",
     async () => {
-      const root = await mkdtemp(join(tmpdir(), "broods-save-"));
-      let spent = false;
-      const stopRefused = Promise.withResolvers<void>();
+      let refused = 0;
       const process = await HarnessShellProcess.start({
         executor: {
           exec: async (command, options) => {
-            if (spent && options?.stopsCommand) stopRefused.resolve();
-            if (spent)
-              throw new BudgetExhaustedError("sandbox budget exhausted");
+            if (options?.stopsCommand && refused === 0) {
+              refused += 1;
+              throw new Error("connection reset");
+            }
 
             return bash.exec(command);
           },
         },
-        command: "until [ -e stop ]; do sleep 0.02; done; sleep 1; : > saved",
-        workingDirectory: root,
+        command: "exec sleep 60",
+        workingDirectory: "/",
       });
-      spent = true;
-      await expect(process.wait()).rejects.toThrow("sandbox budget exhausted");
-      await stopRefused.promise;
 
-      await Bun.write(join(root, "stop"), "");
-      await expect(process.kill()).rejects.toThrow("sandbox budget exhausted");
-      // A new handle each time: Bun 1.4.2 remembers that a file was missing.
-      const isSaved = (): Promise<boolean> =>
-        Bun.file(join(root, "saved")).exists();
-      for (let look = 0; look < 250 && !(await isSaved()); look += 1)
-        await Bun.sleep(20);
-      expect(await isSaved()).toBe(true);
-      await rm(root, { recursive: true });
+      await expect(process.kill()).rejects.toThrow("connection reset");
+      await process.kill();
+      expect(await process.wait()).toEqual({ exitCode: 143 });
     },
   );
 

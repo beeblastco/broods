@@ -292,10 +292,6 @@ export async function prepareHarnessTurn(
             controlPlane: {
               ...compute.controlPlane,
               releaseAfterIdleSeconds: ISOLATED_SANDBOX_RELEASE_SECONDS,
-              // Without a checkpoint, only the bridge can hand over what resumes the conversation.
-              ...(harnessSessionParking(harnessType) !== "checkpoint"
-                ? { keepsCommandsPastBudget: true as const }
-                : {}),
             },
           },
     id: session.agentId,

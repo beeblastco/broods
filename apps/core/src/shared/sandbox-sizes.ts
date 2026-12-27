@@ -37,8 +37,6 @@ export interface SandboxControlPlane {
   ownCredentials?: true;
   releaseAfterIdleSeconds?: number;
   idleTimeoutSeconds?: number;
-  /** Set where a command must hand over its session before it ends, so core must not kill it. */
-  keepsCommandsPastBudget?: true;
 }
 
 // Every disk must stay in workdir's allowed set {8, 16, 32, 64}.

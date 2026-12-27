@@ -237,7 +237,10 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
           ...(shellOptions?.abortSignal
             ? { abortSignal: shellOptions.abortSignal }
             : {}),
-          ...(shellOptions?.stopsCommand ? { stopsCommand: true } : {}),
+          // The end of a turn suspends an unshared VM, and a stop past the budget would wake it.
+          ...(shellOptions?.stopsCommand && this.#shared
+            ? { stopsCommand: true }
+            : {}),
         }),
     };
   }
