@@ -15,6 +15,9 @@ import type { ReactNode } from "react";
 // A bare `padding` is a fraction of the viewport; `maxZoom` stops a one-node stage blowing up.
 export const FIT_VIEW_OPTIONS = { maxZoom: 1.5, padding: 0.1 } as const;
 
+// Below React Flow's 0.5 floor: a wide architecture still fits a narrow window whole.
+export const CANVAS_MIN_ZOOM = 0.2;
+
 const TIDY_ICON_CELLS = [
   { x: 1.5, y: 1.5 },
   { x: 8, y: 1.5 },

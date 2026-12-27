@@ -9,6 +9,7 @@ import { internalAction } from "../_generated/server";
 import { authKit } from "../auth";
 import { isManagedService } from "../model/planLimits";
 import { authProvider } from "../model/selfHostAuth";
+import { deleteAccountInCore } from "../model/serviceBridge";
 
 // Deletes a claimed user's sign-in before the teardown, so a failure leaves a retryable account.
 export const deleteIdentity = internalAction({
@@ -60,39 +61,9 @@ export const run = internalAction({
         authId: args.authId,
       },
     );
-    const url = process.env.BROODS_ACCOUNT_MANAGE_URL?.replace(/\/+$/, "");
-    const secret = process.env.ADMIN_ACCOUNT_SECRET;
-
-    let cleanupSucceeded = Boolean(url && secret);
-    if (!url || !secret) {
-      console.error(
-        "WorkOS user deletion skipped core runtime cleanup: BROODS_ACCOUNT_MANAGE_URL or ADMIN_ACCOUNT_SECRET is missing",
-      );
-    } else {
-      for (const accountId of accountIds) {
-        try {
-          const response = await fetch(
-            `${url}/v1/accounts/${encodeURIComponent(accountId)}`,
-            {
-              method: "DELETE",
-              headers: { Authorization: `Bearer ${secret}` },
-            },
-          );
-          // A repeated delivery can find the account already gone.
-          if (!response.ok && response.status !== 404) {
-            cleanupSucceeded = false;
-            console.error(
-              `WorkOS user deletion core cleanup failed for account ${accountId}: ${response.status} ${await response.text()}`,
-            );
-          }
-        } catch (error) {
-          cleanupSucceeded = false;
-          console.error(
-            `WorkOS user deletion core cleanup failed for account ${accountId}`,
-            error,
-          );
-        }
-      }
+    let cleanupSucceeded = true;
+    for (const accountId of accountIds) {
+      if (!(await deleteAccountInCore(accountId))) cleanupSucceeded = false;
     }
 
     if (!cleanupSucceeded) {

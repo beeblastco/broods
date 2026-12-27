@@ -1,14 +1,22 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allCases } from "./cases/index.ts";
 import {
   compareToBaselines,
+  confirmFailures,
   formatNs,
   measureCases,
   type BenchBaselineFile,
   type BenchComparison,
+  type BenchMeasurement,
   type BenchResultFile,
   type BenchStatus,
 } from "./runner.ts";
@@ -57,6 +65,13 @@ if (from !== null && mode !== "record") {
   process.exit(2);
 }
 
+if (mode === "check" && !existsSync(BASELINES_PATH)) {
+  console.error(
+    "bench/baselines.json is missing. Run `bun run bench:record` first.",
+  );
+  process.exit(2);
+}
+
 const result: BenchResultFile =
   from !== null
     ? (JSON.parse(readFileSync(from, "utf8")) as BenchResultFile)
@@ -74,6 +89,17 @@ const result: BenchResultFile =
           );
         }),
       };
+const baselines =
+  mode === "check"
+    ? (JSON.parse(readFileSync(BASELINES_PATH, "utf8")) as BenchBaselineFile)
+    : null;
+if (baselines)
+  result.measurements = await confirmFailures(
+    result.measurements,
+    baselines,
+    result,
+    measureInFreshProcess,
+  );
 const measurements = result.measurements;
 
 const outIndex = process.argv.indexOf("--out");
@@ -100,25 +126,15 @@ if (mode === "record") {
   process.exit(0);
 }
 
-if (mode === "run") {
+if (!baselines) {
   printMeasurements(result);
   process.exit(0);
 }
 
-if (!existsSync(BASELINES_PATH)) {
-  console.error(
-    "bench/baselines.json is missing. Run `bun run bench:record` first.",
-  );
-  process.exit(2);
-}
-
-const baselines = JSON.parse(
-  readFileSync(BASELINES_PATH, "utf8"),
-) as BenchBaselineFile;
 const { comparisons, machineRatio, orphaned } = compareToBaselines(
   measurements,
   baselines,
-  { platform: result.platform, arch: result.arch },
+  result,
 );
 printComparisons(result, comparisons, machineRatio);
 
@@ -148,6 +164,28 @@ if (failures.length > 0) {
 }
 
 console.log("\nNo blocking performance regressions.");
+
+// Bun can settle on slow machine code for one case and keep it for the whole process.
+async function measureInFreshProcess(name: string): Promise<BenchMeasurement> {
+  const dir = mkdtempSync(join(tmpdir(), "broods-bench-"));
+  const out = join(dir, "again.json");
+  try {
+    console.error(
+      `  ${name} looks slower, so a fresh process measures it again`,
+    );
+    await Bun.$`${process.execPath} ${import.meta.path} --only ${name} --out ${out}`.quiet();
+    const { measurements: again } = JSON.parse(
+      readFileSync(out, "utf8"),
+    ) as BenchResultFile;
+    const found = again.find((measurement) => measurement.name === name);
+    if (!found) throw new Error(`${name} was not measured again`);
+    console.error(`  measured ${name} again (${formatNs(found.nsPerOp)}/op)`);
+
+    return found;
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
 
 function printComparisons(
   resultFile: BenchResultFile,

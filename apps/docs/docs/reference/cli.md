@@ -204,6 +204,7 @@ On every sync `dev`:
 - asks about each remote resource you removed from code and deletes only the ones you confirm
 - sends the stage revision it read, so a sync from another session in between refuses the write instead of overwriting it; `dev` then reads the stage again, reprints the diff and tries again, three attempts in all, and asks again before any delete
 - uploads each skill too large to send inline when anything in its definition changed since this stage last synced it, its files or a moved skill folder alike, or when the account no longer holds exactly those files (another stage or the dashboard may have replaced them); when the server names skills it does not hold, `dev` uploads only those and sends the manifest once more
+- sends each hosted MCP server's bundle only when the stage does not hold it already, as `deploy` does; an older server that does not say what it holds gets every bundle on every sync
 - regenerates `broods/_generated/`
 - writes a new user token signing secret to `.env.local` as `BROODS_USER_TOKEN_SECRET` when the stage has none yet, and warns when the stage has one this checkout does not hold (see [Signing secret](#signing-secret))
 - prints each channel's webhook URL
@@ -611,15 +612,15 @@ broods stage use staging
 broods stage delete staging [--yes]
 ```
 
-| Flag             | Description                                                                    |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `--from <stage>` | Deep-copy agent configs, MCP servers, canvas and every env var from that stage |
-| `--use`          | Switch to the new stage right away                                             |
-| `--yes`          | Skip the `delete` confirmation prompt                                          |
+| Flag             | Description                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------- |
+| `--from <stage>` | Deep-copy agent configs, hooks, MCP servers, canvas and every env var from that stage |
+| `--use`          | Switch to the new stage right away                                                    |
+| `--yes`          | Skip the `delete` confirmation prompt                                                 |
 
 - Without `--from` the new stage is empty. Cloned secrets live in both stages, so removing one later means removing it twice.
 - `use` writes `BROODS_STAGE` and refreshes `BROODS_API_KEY`, since the runtime key is per stage. Run `broods dev` afterwards to sync your resources there.
-- `delete` removes the stage with its agent configs, canvas, environment variables, keys, MCP servers, sandboxes and workspace files. Skills and hooks the stage deployed stay in the account. Another stage takes them over on its next deploy with a `broods login` or the account key; a project key deploy is [refused](../guides/deploying.md#skills-and-hooks-shared-by-the-account) until then. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
+- `delete` removes the stage with its agent configs, canvas, environment variables, keys, hooks, MCP servers, sandboxes and workspace files. Skills the stage deployed stay in the account. Another stage takes them over on its next deploy with a `broods login` or the account key; a project key deploy is [refused](../guides/deploying.md#skills-shared-by-the-account) until then. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
 - `development` and `production` are reserved names. Other names must be lowercase letters, digits and dashes, such as `staging` or `qa-2`, because they appear in URLs and log labels.
 
 ## machine
