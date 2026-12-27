@@ -368,11 +368,11 @@ export function useSideHandlesConnectable(nodeType: string): boolean {
 
 function stateLine(state: WorkspaceSandboxState | undefined): string | null {
   if (!state) return null;
-  if (state.kind === "readonly") return workspaceStateText("readonly", []);
-  const { sandboxLabels } = state;
 
-  // The edge's own word says inherited or mounted.
-  return `on ${sandboxLabels.length === 1 ? sandboxLabels[0] : `${sandboxLabels.length} sandboxes`}`;
+  return workspaceStateText(
+    state.kind,
+    state.kind === "readonly" ? [] : state.sandboxLabels,
+  );
 }
 
 function FailedRuns({

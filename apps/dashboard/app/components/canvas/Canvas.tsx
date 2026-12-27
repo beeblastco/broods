@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CANVAS_MIN_ZOOM,
   CanvasControls,
   CanvasDeploysButton,
   FIT_VIEW_OPTIONS,
@@ -1877,6 +1878,7 @@ function CanvasInner({
       connectionRadius={CONNECTION_RADIUS}
       fitView
       fitViewOptions={FIT_VIEW_OPTIONS}
+      minZoom={CANVAS_MIN_ZOOM}
       maxZoom={1.5}
       deleteKeyCode={null}
       colorMode={resolvedTheme === "dark" ? "dark" : "light"}

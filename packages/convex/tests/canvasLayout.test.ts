@@ -174,8 +174,13 @@ describe("tidyCanvasLayout", () => {
     }
     const boxes = [...boardBoxes(nodes, edges, positions).values()];
     for (const box of boxes) expect(box.y % GRID).toBe(0);
+    // Several buses share a stretch here, so the first service row sits below SERVICE_TOP.
+    const serviceTop = Math.min(
+      ...boxes.filter((box) => box.y > 0).map((box) => box.y),
+    );
+    expect(serviceTop).toBeGreaterThanOrEqual(SERVICE_TOP);
     const row = boxes
-      .filter((box) => box.y === SERVICE_TOP)
+      .filter((box) => box.y === serviceTop)
       .sort((a, b) => a.x - b.x);
     const gaps = row
       .slice(1)
