@@ -3,10 +3,6 @@ import Spec.Access.Twins.Js
 import Spec.Access.Twins.Crypto
 import Spec.Access.Twins.Keys
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign4/access4a.tsv`.
--/
-
 namespace Spec.Access.Waveaccess4a
 
 open Lean Spec Js
@@ -141,7 +137,7 @@ private def createSubagentTaskId (call : Json) : Prog Json := do
     pure (.str ("subagent~" ++ Crypto.base64UrlEncode (Crypto.utf8 text) ++ "~" ++ nonce))
   | _, _ => Prog.unsupported "parent or nonce is not a string"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/gateway/src/rate-limiter.ts#RateLimiter.allow" rateAllow,
    Twin.traced "apps/gateway/src/rate-limiter.ts#RateLimiter.blocked" rateBlocked,

@@ -10,6 +10,7 @@ import {
   type BenchBaselineFile,
   type BenchComparison,
   type BenchResultFile,
+  type BenchStatus,
 } from "./runner.ts";
 
 const BASELINES_PATH = join(
@@ -17,7 +18,7 @@ const BASELINES_PATH = join(
   "baselines.json",
 );
 const DEFAULT_CEILING_MULTIPLIER = 3;
-const STATUS_MARKS: Readonly<Record<string, string>> = {
+const STATUS_MARKS: Readonly<Record<BenchStatus, string>> = {
   improved: "FASTER",
   new: "NEW",
   noisy: "NOISY",
@@ -171,7 +172,7 @@ function printComparisons(
           : `${deltaPct >= 0 ? "+" : ""}${deltaPct.toFixed(1)}%`
         ).padStart(10) +
         `${measured.rsdPct.toFixed(1)}%`.padStart(9) +
-        `  ${STATUS_MARKS[comparison.status] ?? comparison.status}` +
+        `  ${STATUS_MARKS[comparison.status]}` +
         (comparison.note ? ` (${comparison.note})` : ""),
     );
   }

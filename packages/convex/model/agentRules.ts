@@ -1122,9 +1122,9 @@ export function isPrivateHostname(hostname: string): boolean {
     host.endsWith(".internal")
   )
     return true;
-  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/);
   if (ipv4) {
-    return isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]));
+    return isPrivateIpv4(Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]));
   }
   if (host.includes(":")) return isPrivateIpv6(host);
 
@@ -1312,7 +1312,8 @@ function removeNullConfigValues(value: object): Record<string, unknown> {
   );
 }
 
-function isPrivateIpv4(a: number, b: number): boolean {
+// Core's `DENY_CIDRS` (apps/core/src/harness/isolate/runner/pinned-fetch.mjs).
+function isPrivateIpv4(a: number, b: number, c: number): boolean {
   return (
     a === 0 ||
     a === 10 ||
@@ -1320,17 +1321,19 @@ function isPrivateIpv4(a: number, b: number): boolean {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168)
+    (a === 192 && (b === 168 || (b === 0 && c === 0))) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
   );
 }
 
-// host is already lowercased and unbracketed.
+// Core's `isDeniedAddress`: host is lowercased and unbracketed, and a leading "::" parses to NaN.
 function isPrivateIpv6(host: string): boolean {
+  const firstGroup = Number.parseInt(host, 16);
+
   return (
-    host === "::" ||
-    host === "::1" ||
-    host.startsWith("::ffff:") ||
-    /^f[cd]/.test(host) ||
-    /^fe[89ab]/.test(host)
+    !(firstGroup > 0 && firstGroup < 0xfc00) ||
+    host.startsWith("64:ff9b:") ||
+    host.startsWith("2002:")
   );
 }

@@ -41,3 +41,19 @@ export async function projectEndpoints(
       endpointId: deployment.endpointId,
     }));
 }
+
+export async function activeDeployment(
+  ctx: QueryCtx,
+  projectId: Id<"projects">,
+  stageId: Id<"stages">,
+): Promise<Doc<"agentDeployments"> | null> {
+  return await ctx.db
+    .query("agentDeployments")
+    .withIndex("by_projectId_and_stageId_and_status", (q) =>
+      q
+        .eq("projectId", projectId)
+        .eq("stageId", stageId)
+        .eq("status", "active"),
+    )
+    .first();
+}

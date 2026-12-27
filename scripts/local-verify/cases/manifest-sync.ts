@@ -229,4 +229,50 @@ export async function manifestSync(context: VerifyContext): Promise<void> {
     ),
     harnessOptions,
   );
+  await channelRecordPolicies(context, client, project);
+}
+
+async function channelRecordPolicies(
+  context: VerifyContext,
+  client: BroodsSyncClient,
+  project: string,
+): Promise<void> {
+  const channelPolicies: CliManifest = {
+    version: 1,
+    project: `${project}-channel`,
+    stage: "development",
+    resources: [
+      { kind: "policy", name: "tools", config: { version: 1, rules: [] } },
+      {
+        kind: "agent",
+        name: "triage",
+        config: { model: context.model.model, agent: { system: "Triage." } },
+      },
+      {
+        kind: "channelRecord",
+        name: "room",
+        config: {
+          platform: "slack",
+          externalId: `C${context.runId}`,
+          agents: ["triage"],
+          policies: ["tools"],
+        },
+      },
+    ],
+  };
+  const channelDeploy = await client.putManifest(channelPolicies, true).then(
+    (): string => "accepted",
+    (error: unknown): string => String(error),
+  );
+  const channelRemote = await client.getManifest(
+    channelPolicies.project,
+    "development",
+  );
+  assertStep(
+    "a channel record with policies deploys and reads back by name",
+    channelDeploy === "accepted" &&
+      channelRemote !== null &&
+      diffManifests(channelPolicies, channelRemote.manifest).length === 0,
+    channelDeploy,
+  );
 }

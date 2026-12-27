@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
-import { authKit } from "./auth";
+import { requireAuthUser } from "./model/authUser";
 import { normalizeWebhookHookConfig } from "./model/agentRules";
 import { ClientError } from "./model/clientError";
 import {
@@ -45,7 +45,7 @@ export const addAgentWebhook = mutation({
     ctx,
     { agentConfigId, url, secret, events, enabled },
   ): Promise<null> => {
-    const user = await requireUser(ctx);
+    const user = await requireAuthUser(ctx);
     await mutateAgentWebhooks(
       ctx,
       user.id,
@@ -89,10 +89,7 @@ export const listAgentWebhooks = query({
     }),
   ),
   handler: async (ctx, { projectId, stageId }) => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const stage = await getOwnedStage(ctx, user.id, stageId);
     if (!stage || stage.projectId !== projectId) {
@@ -132,7 +129,7 @@ export const removeAgentWebhook = mutation({
   },
   returns: v.null(),
   handler: async (ctx, { agentConfigId, index }): Promise<null> => {
-    const user = await requireUser(ctx);
+    const user = await requireAuthUser(ctx);
     await mutateAgentWebhooks(ctx, user.id, agentConfigId, (webhooks) =>
       webhooks.filter((_, i) => i !== index),
     );
@@ -159,7 +156,7 @@ export const setAgentWebhookEnabled = mutation({
   },
   returns: v.null(),
   handler: async (ctx, { agentConfigId, index, enabled }): Promise<null> => {
-    const user = await requireUser(ctx);
+    const user = await requireAuthUser(ctx);
     await mutateAgentWebhooks(ctx, user.id, agentConfigId, (webhooks) =>
       webhooks.map((webhook, i): Record<string, unknown> => {
         if (i !== index) {
@@ -263,15 +260,4 @@ async function recordWebhookAudit(
       ...data,
     }),
   });
-}
-
-async function requireUser(
-  ctx: MutationCtx,
-): Promise<{ id: string; email?: string | null; name?: string | null }> {
-  const user = await authKit.getAuthUser(ctx);
-  if (!user) {
-    throw new Error("User not found or not authenticated");
-  }
-
-  return user;
 }

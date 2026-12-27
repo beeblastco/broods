@@ -1,9 +1,5 @@
-/**
- * Async tool results that settle outside the run that started them (background
- * `bash` jobs, open questions): the recovery sweep over results no live run
- * delivered, and the message that hands a settled result back to the parent
- * conversation. The rows themselves live in `async-tool-result.ts`.
- */
+// Async results that settle outside their run (background `bash` jobs, open questions): the
+// recovery sweep and the handback message. The rows live in `async-tool-result.ts`.
 
 import {
   asyncToolResultDedupeKey,
@@ -110,12 +106,9 @@ export function completionToParentMessage(
   };
 }
 
-/**
- * One row of the sweep. Its continuation is stored by its owner's save, or refused as a duplicate.
- * A full conversation, a throwing resume or a duplicate keeps the row for the next pass; a row no
- * resume can deliver is marked stored and logged once.
- * @returns whether the row is handled, rather than kept for the next pass
- */
+// True when handled. Its continuation is stored by its owner's save, or refused as a duplicate. A
+// full conversation, a throwing resume or a duplicate keeps the row for the next pass; a row no
+// resume can deliver is marked stored and logged once.
 async function resumeLostAsyncToolResult(
   row: AsyncToolResultRecord,
   resumeConversation: AsyncToolSettlementResumer,
