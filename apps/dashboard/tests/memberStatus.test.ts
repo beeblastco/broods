@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
+import { formatAge } from "../app/lib/formatTime";
 import {
   AGENT_READINESS_STATUS,
   agentReadiness,
@@ -172,8 +173,10 @@ describe("sandboxLiveStatus", () => {
 
     expect(lastUsedLabel(now - 2 * 60_000, now)).toBe("used 2m ago");
     expect(lastUsedLabel(now - 20_000, now)).toBe("used just now");
-    expect(lastUsedLabel(now - 240 * 60 * 60_000, now)).toMatch(
-      /^used (\D+ 17|17 \D+)$/,
+    const lastWeek = now - 240 * 60 * 60_000;
+
+    expect(lastUsedLabel(lastWeek, now)).toBe(
+      `used ${formatAge(lastWeek, now)}`,
     );
   });
 });

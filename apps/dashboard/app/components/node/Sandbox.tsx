@@ -37,7 +37,7 @@ export function SandboxNode({
   const { sandboxOrderNumbers, workspaceOnlySandboxIds } = useCanvasFrames();
   const instancesBySandbox = useSandboxInstances();
   const instances = instancesBySandbox?.get(nodeData.resourceId ?? "") ?? [];
-  // Only a card with a machine that can idle out runs the clock.
+  // A card whose machine row says running re-reads the clock, to see it pass its idle timeout.
   const now = useNow(
     instances.some((instance) => LIVE_SANDBOX_STATUSES.has(instance.status))
       ? undefined
@@ -143,7 +143,7 @@ function MachineSandboxNode({
   );
 }
 
-// Its own component, so the clock tick redraws this line and not the card.
+// Its own component, so a card with no running machine redraws only this line on a tick.
 function LastUsed({ at }: { at: number }): React.JSX.Element {
   return (
     <span
