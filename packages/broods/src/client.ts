@@ -99,6 +99,7 @@ export interface ChannelReference {
     | "gchat"
     | "github"
     | "linear"
+    | "notion"
     | "slack"
     | "discord"
     | "pancake"

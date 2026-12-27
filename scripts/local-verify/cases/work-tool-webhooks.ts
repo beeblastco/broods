@@ -10,20 +10,29 @@ export async function workToolWebhooks(context: VerifyContext): Promise<void> {
     userName: "verify-agent",
     allowedChannelIds: ["*"],
   };
+  const notion = {
+    id: "notion",
+    token: `ntn_${context.runId}`,
+    allowedChannelIds: ["*"],
+  };
   const { agentId } = await context.measure(
     "create agent",
     (): Promise<CreateAgentResult> =>
       context.account.createAgent({
         name: `work-tools-${context.runId}`,
-        config: { ...context.model, channels: { linear: linear } },
+        config: {
+          ...context.model,
+          channels: { linear: linear, notion: notion },
+        },
       }),
   );
   const stored = await context.account.getAgent(agentId);
   assertStep(
-    "Linear secrets come back redacted",
+    "Linear and Notion secrets come back redacted",
     stored?.config.channels?.linear?.apiKey === "********" &&
       stored.config.channels.linear.webhookSecret === "********" &&
-      stored.config.channels.linear.userName === "verify-agent",
+      stored.config.channels.linear.userName === "verify-agent" &&
+      stored.config.channels.notion?.token === "********",
     JSON.stringify(stored?.config.channels ?? null),
   );
 
@@ -48,20 +57,22 @@ export async function workToolWebhooks(context: VerifyContext): Promise<void> {
 
   // The scan skips an agent with no deployment, so core's channel tests cover the signatures.
   const account = await context.account.getAccount();
-  const response = await context.measure(
-    "linear webhook",
-    (): Promise<Response> =>
-      fetch(context.client.accountWebhookUrl(account.accountId, "linear"), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: "{}",
-        signal: AbortSignal.timeout(10_000),
-      }),
-  );
-  const body = await response.text();
-  assertStep(
-    "a linear delivery reaches the channel scan, which finds no deployed agent",
-    response.status === 503 && body.includes("linear"),
-    `${response.status} ${body.slice(0, 200)}`,
-  );
+  for (const channel of ["linear", "notion"] as const) {
+    const response = await context.measure(
+      `${channel} webhook`,
+      (): Promise<Response> =>
+        fetch(context.client.accountWebhookUrl(account.accountId, channel), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+          signal: AbortSignal.timeout(10_000),
+        }),
+    );
+    const body = await response.text();
+    assertStep(
+      `a ${channel} delivery reaches the channel scan, which finds no deployed agent`,
+      response.status === 503 && body.includes(channel),
+      `${response.status} ${body.slice(0, 200)}`,
+    );
+  }
 }
