@@ -62,9 +62,9 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
          else sandboxId)
     else cleaned
   let wantsHistory := (!isTruthy sandboxId || isTruthy range) && isPositiveNumber backfill
-  let turns ←
+  let list ←
     if stream == "traces" && wantsHistory && !historyOnly && !isTruthy sandboxId then
-      Prog.effect "new TraceTurns"
+      Prog.effect "new TraceList"
     else
       pure undefinedResult
   let live ←
@@ -77,7 +77,7 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     else
       Prog.effect "startLiveSubscription"
         [socket, scope, streamJson, current, run, Twin.callArg call 4, Twin.callArg call 6,
-         Twin.callArg call 10, turns]
+         Twin.callArg call 10, list]
   if !isTruthy live then
     return ← Prog.unsupported "a null subscription may mean superseded, which is not recorded"
   let sealed ← Prog.effect "sealedSeq" [socket, field live "cursor"]
@@ -89,7 +89,7 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     return ← Prog.unsupported "the backfill may wait for the replaced one, and a pending promise is not recorded"
   if wantsHistory then
     Prog.spawn "sendBackfill"
-      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId, turns]
+      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId, list]
   return undefinedResult
 
 /-- This file's twins. -/

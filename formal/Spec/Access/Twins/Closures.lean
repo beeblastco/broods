@@ -212,13 +212,8 @@ def stopLogPoll (call : Json) : Prog Json := do
 replay as ended. -/
 def stopLiveStream (call : Json) : Prog Json := do
   let _ ← Prog.effect "messages.stop" []
-  if Twin.moduleValue call "turns" != Twin.undefinedJson then
-    discard <| Prog.effect "turns?.replayed"
-  return Twin.undefinedJson
-
-/-- `TraceTurns.replayed`: lets the closing message go out. -/
-def replayed (_call : Json) : Prog Json := do
-  discard <| Prog.effect "this.replayEnd.resolve"
+  if Twin.moduleValue call "list" != Twin.undefinedJson then
+    discard <| Prog.effect "list?.replayed.resolve"
   return Twin.undefinedJson
 
 /-- `watchUserTokenLifetime`'s timer: closes the socket when the user token has expired. -/
@@ -238,7 +233,6 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/gateway/src/terminal.ts#natsSpentTickets/release" releaseTicket,
    Twin.traced "apps/gateway/src/observability.ts#startSandboxLogPoll/unsubscribe" stopLogPoll,
    Twin.traced "apps/gateway/src/observability.ts#startLiveSubscription/unsubscribe" stopLiveStream,
-   Twin.traced "apps/gateway/src/observability.ts#TraceTurns.replayed" replayed,
    Twin.traced "apps/gateway/src/agent.ts#watchUserTokenLifetime/arg0" userTokenExpired]
 
 end Spec.Access.Closures
