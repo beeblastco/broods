@@ -175,7 +175,7 @@ export function createZaloChannel(
           : "missing";
       const missingContentReason = ZALO_MESSAGE_EVENTS[eventName];
       if (!missingContentReason) {
-        return ignoreZaloUpdate(update, `unsupported_event:${eventName}`);
+        return ignoreZaloUpdate(`unsupported_event:${eventName}`);
       }
 
       const message = update.message;
@@ -185,35 +185,34 @@ export function createZaloChannel(
       const messageId = message?.message_id;
       const chatType = message?.chat?.chat_type;
       if (!messageId) {
-        return ignoreZaloUpdate(update, "missing_message_id");
+        return ignoreZaloUpdate("missing_message_id");
       }
       if (!chatId) {
-        return ignoreZaloUpdate(update, "missing_chat_id");
+        return ignoreZaloUpdate("missing_chat_id");
       }
       if (!senderId) {
-        return ignoreZaloUpdate(update, "missing_sender_id");
+        return ignoreZaloUpdate("missing_sender_id");
       }
       if (!media) {
-        return ignoreZaloUpdate(update, missingContentReason);
+        return ignoreZaloUpdate(missingContentReason);
       }
       if (!isZaloChatType(chatType)) {
         return ignoreZaloUpdate(
-          update,
           `unsupported_chat_type:${chatType ?? "missing"}`,
         );
       }
       if (message?.from?.is_bot) {
-        return ignoreZaloUpdate(update, "bot_message");
+        return ignoreZaloUpdate("bot_message");
       }
       if (!isAllowedId(allowedChannelIds, chatId)) {
         logWarn("Zalo chat not in allow list", { chatId: chatId });
 
-        return ignoreZaloUpdate(update, `chat_not_allowed:${chatId}`);
+        return ignoreZaloUpdate(`chat_not_allowed:${chatId}`);
       }
       if (!isAllowedId(allowedUserIds, senderId)) {
         logWarn("Zalo sender not in allow list", { userId: senderId });
 
-        return ignoreZaloUpdate(update, `user_not_allowed:${senderId}`);
+        return ignoreZaloUpdate(`user_not_allowed:${senderId}`);
       }
 
       const senderName = message.from?.display_name ?? message.from?.name;
@@ -288,60 +287,6 @@ async function callZaloApi(
   }
 }
 
-function describeZaloUpdate(update: ZaloUpdate): string {
-  const message = update.message;
-  const messageRecord =
-    message && typeof message === "object"
-      ? (message as unknown as Record<string, unknown>)
-      : null;
-  const messageFields = messageRecord ? Object.keys(messageRecord).sort() : [];
-  const text = message?.text;
-  const details = {
-    updateFields: Object.keys(update).sort(),
-    eventName:
-      typeof update.event_name === "string"
-        ? update.event_name.slice(0, 128)
-        : null,
-    eventNameType: typeof update.event_name,
-    messageFields: messageFields,
-    messageFieldTypes: Object.fromEntries(
-      messageFields.map((field) => {
-        const value = messageRecord?.[field];
-
-        return [
-          field,
-          Array.isArray(value)
-            ? "array"
-            : value === null
-              ? "null"
-              : typeof value,
-        ];
-      }),
-    ),
-    nestedMessageFields: Object.fromEntries(
-      messageFields.flatMap((field) => {
-        const value = messageRecord?.[field];
-        if (!value || typeof value !== "object" || Array.isArray(value)) {
-          return [];
-        }
-
-        return [[field, Object.keys(value).sort()]];
-      }),
-    ),
-    messageIdPresent: Boolean(message?.message_id),
-    chatIdPresent: Boolean(message?.chat?.id),
-    senderIdPresent: Boolean(message?.from?.id),
-    chatType: message?.chat?.chat_type ?? null,
-    isBot: message?.from?.is_bot ?? null,
-    textType: Array.isArray(text) ? "array" : typeof text,
-    textFields:
-      text && typeof text === "object" ? Object.keys(text).sort() : [],
-    textLength: typeof text === "string" ? text.length : null,
-  };
-
-  return `details=${JSON.stringify(details)}`;
-}
-
 function formatZaloError(
   body: ZaloApiResponse | null,
   bodyText: string,
@@ -353,14 +298,8 @@ function formatZaloError(
   );
 }
 
-function ignoreZaloUpdate(
-  update: ZaloUpdate,
-  reason: string,
-): ChannelParseResult {
-  return {
-    kind: "ignore",
-    reason: `${reason} ${describeZaloUpdate(update)}`,
-  };
+function ignoreZaloUpdate(reason: string): ChannelParseResult {
+  return { kind: "ignore", reason: reason };
 }
 
 function isZaloChatType(value: unknown): value is ZaloChatType {
@@ -406,19 +345,16 @@ function toZaloSource(source: Record<string, unknown>): ZaloSource {
   };
 }
 
-function unwrapZaloUpdate(raw: unknown): ZaloUpdate {
-  if (raw && typeof raw === "object") {
-    const envelope = raw as ZaloWebhookEnvelope;
-    if (
-      envelope.ok === true &&
-      envelope.result &&
-      typeof envelope.result === "object"
-    ) {
-      return envelope.result as ZaloUpdate;
-    }
+function unwrapZaloUpdate(envelope: ZaloWebhookEnvelope): ZaloUpdate {
+  if (
+    envelope.ok === true &&
+    envelope.result &&
+    typeof envelope.result === "object"
+  ) {
+    return envelope.result as ZaloUpdate;
   }
 
-  return (raw && typeof raw === "object" ? raw : {}) as ZaloUpdate;
+  return envelope as ZaloUpdate;
 }
 
 function zaloHttpUrl(raw: unknown): string | null {

@@ -161,10 +161,6 @@ def trimEnd (s : String) : String :=
 def trim (s : String) : String :=
   String.ofList (trimStartChars (trimStartChars s.toList).reverse).reverse
 
-/-- `String.prototype.startsWith` from character `start`. -/
-def startsWithAt (s : List Char) (prefixChars : List Char) : Bool :=
-  prefixChars.isPrefixOf s
-
 /-- `[...new Set(items)]`. -/
 def dedupe (items : List Json) : List Json :=
   (items.foldl (fun acc item => if acc.contains item then acc else item :: acc) []).reverse

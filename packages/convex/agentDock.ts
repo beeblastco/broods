@@ -1,7 +1,7 @@
 import { v, type Infer } from "convex/values";
 import { z } from "zod/mini";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import {
   action,
   internalAction,
@@ -470,20 +470,8 @@ export const stageRepo = internalQuery({
   handler: async (ctx, { stageId }): Promise<RepoTarget | null> => {
     const stage = await ctx.db.get(stageId);
     const repo = stage ? (await ctx.db.get(stage.projectId))?.repo : undefined;
-    if (!stage || !repo) return null;
-    const branch =
-      stage.kind === "production"
-        ? repo.productionBranch
-        : repo.developmentBranch;
 
-    return branch
-      ? {
-          branch: branch,
-          fullName: repo.fullName,
-          installationId: repo.installationId,
-          rootDirectory: repo.rootDirectory,
-        }
-      : null;
+    return stage && repo ? repoTargetFor(stage, repo) : null;
   },
 });
 
@@ -540,21 +528,29 @@ export const linkedBranch = internalQuery({
       : await getOwnedStage(ctx, authId, stageId);
     if (stage?.projectId !== projectId) return null;
     const repo = (await ctx.db.get(projectId))?.repo;
-    if (!repo) return null;
-    const branch =
-      stage.kind === "production"
-        ? repo.productionBranch
-        : repo.developmentBranch;
-    if (!branch) return null;
 
-    return {
-      branch: branch,
-      fullName: repo.fullName,
-      installationId: repo.installationId,
-      rootDirectory: repo.rootDirectory,
-    };
+    return repo ? repoTargetFor(stage, repo) : null;
   },
 });
+
+function repoTargetFor(
+  stage: Doc<"stages">,
+  repo: NonNullable<Doc<"projects">["repo"]>,
+): RepoTarget | null {
+  const branch =
+    stage.kind === "production"
+      ? repo.productionBranch
+      : repo.developmentBranch;
+
+  return branch
+    ? {
+        branch: branch,
+        fullName: repo.fullName,
+        installationId: repo.installationId,
+        rootDirectory: repo.rootDirectory,
+      }
+    : null;
+}
 
 async function repoTarget(
   ctx: ActionCtx,

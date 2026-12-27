@@ -17,6 +17,7 @@ const HOT_ENTRIES = [
 const DASHBOARD_ENTRIES = [
   "access.ts",
   "dashboardReads.ts",
+  "logs.ts",
   "org/members.ts",
   "sandbox/auditEvents.ts",
   "sandbox/machines.ts",

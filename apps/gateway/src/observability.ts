@@ -117,6 +117,8 @@ const TEMPO_BACKFILL_CHUNK = 12;
 const OBS_SHED_BUFFERED_BYTES = 512 * 1024;
 const OBS_DRAIN_POLL_MS = 20;
 const OBS_DRAIN_MAX_WAIT_MS = 5_000;
+// nats.js queues a whole replay, so a slow logs reader waits only while this few rows are held.
+const OBS_MAX_QUEUED_LOGS = 10_000;
 // Expiry is not fatal (the client reconnects with a fresh ticket); the CLI stops on 4401.
 const OBS_EXPIRED_CLOSE = { code: 4419, reason: "Stage session expired" };
 const OBS_REVOKED_CLOSE = {
@@ -234,10 +236,12 @@ export async function relayNatsMessages(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   sub: {
     [Symbol.asyncIterator](): AsyncIterator<{ data: Uint8Array; seq?: number }>;
+    getPending?(): number;
   },
   stream: "logs" | "traces",
   state: Pick<ObservabilitySocketState, "logsMinLevel">,
 ): Promise<void> {
+  const run = obsState.get(socket)?.runs[stream];
   // A cursor past a shed row would resume after it, so none goes out once one is shed.
   let whole = true;
   try {
@@ -245,6 +249,14 @@ export async function relayNatsMessages(
       try {
         const parsed = parseJson(decoder.decode(msg.data));
         if (!parsed || typeof parsed !== "object") continue;
+
+        if (
+          stream === "traces" ||
+          (sub.getPending?.() ?? 0) <= OBS_MAX_QUEUED_LOGS
+        )
+          await waitForObsDrain(socket);
+        // A new subscribe or a close may have ended this one during the wait.
+        if (obsState.get(socket)?.runs[stream] !== run) return;
 
         if (stream === "logs") {
           const entry = parsed as ObservabilityLogEntry;
@@ -256,8 +268,6 @@ export async function relayNatsMessages(
           });
           whole &&= sent;
         } else {
-          // Shedding drops the newest rows, the spans that finish tasks. A full load restores logs.
-          await waitForObsDrain(socket);
           const sent = sendObs(socket, {
             type: "span",
             entry: parsed as ObservabilitySpanRow,

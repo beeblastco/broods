@@ -109,14 +109,7 @@ const onboardingContextValidator = v.object({
   user: onboardingUserValidator,
 });
 
-type OnboardingOrg = {
-  id: Id<"orgs">;
-  name: string;
-  slug: string;
-  role: "owner" | "admin" | "member";
-  plan: Doc<"orgs">["plan"];
-  accountStatus: "active" | "disabled" | "missing";
-};
+type OnboardingOrg = Infer<typeof onboardingOrgValidator>;
 
 // The approve page's click. PKCE: only the CLI holding the verifier can collect it.
 export const approveLogin = mutation({
@@ -158,11 +151,8 @@ export const createOnboardingOrg = internalMutation({
     ctx,
     args,
   ): Promise<Infer<typeof onboardingContextValidator> | null> => {
-    const resolved = await resolveActiveCliToken(ctx, args.tokenHash, false);
+    const resolved = await adminCliToken(ctx, args.tokenHash);
     if (!resolved) return null;
-    if (resolved.memberPolicies) {
-      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
-    }
     const { token } = resolved;
     const user = await userByAuthId(ctx, token.authId);
     if (!user) throw new Error("CLI token user was not found");
@@ -302,11 +292,8 @@ export const getOnboardingContext = internalMutation({
     ctx,
     args,
   ): Promise<Infer<typeof onboardingContextValidator> | null> => {
-    const resolved = await resolveActiveCliToken(ctx, args.tokenHash, false);
+    const resolved = await adminCliToken(ctx, args.tokenHash);
     if (!resolved) return null;
-    if (resolved.memberPolicies) {
-      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
-    }
 
     return await onboardingContext(
       ctx,
@@ -507,11 +494,8 @@ export const resolveCliToken = internalMutation({
     }),
   ),
   handler: async (ctx, args) => {
-    const resolved = await resolveActiveCliToken(ctx, args.tokenHash, false);
+    const resolved = await adminCliToken(ctx, args.tokenHash);
     if (!resolved) return null;
-    if (resolved.memberPolicies) {
-      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
-    }
     const { token, account } = resolved;
 
     return {
@@ -566,11 +550,8 @@ export const selectOnboardingOrg = internalMutation({
     ctx,
     args,
   ): Promise<Infer<typeof onboardingContextValidator> | null> => {
-    const resolved = await resolveActiveCliToken(ctx, args.tokenHash, false);
+    const resolved = await adminCliToken(ctx, args.tokenHash);
     if (!resolved) return null;
-    if (resolved.memberPolicies) {
-      throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
-    }
     const { token } = resolved;
     const user = await userByAuthId(ctx, token.authId);
     if (!user) throw new Error("CLI token user was not found");
@@ -763,6 +744,18 @@ export const mcpSignInOrgs = query({
     );
   },
 });
+
+async function adminCliToken(
+  ctx: MutationCtx,
+  tokenHash: string,
+): ReturnType<typeof resolveActiveCliToken> {
+  const resolved = await resolveActiveCliToken(ctx, tokenHash, false);
+  if (resolved?.memberPolicies) {
+    throw new ClientError(ADMIN_ONLY_REFUSAL, "forbidden");
+  }
+
+  return resolved;
+}
 
 // A login lent to the agent is unknown to the CLI plane: it cannot mint keys or sessions there.
 // `memberPolicies` is set below admin, read live so a role change applies on the next request.

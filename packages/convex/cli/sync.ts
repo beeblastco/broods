@@ -316,12 +316,8 @@ export const ensureRuntimeKeyBySecretHash = internalMutation({
     );
     if (!resolved) return null;
     const { projectDoc, stageDoc } = resolved;
-    const createdByAuthId = args.createdByAuthId;
-    const creator = createdByAuthId
-      ? await ctx.db
-          .query("users")
-          .withIndex("by_authId", (q) => q.eq("authId", createdByAuthId))
-          .unique()
+    const creator = args.createdByAuthId
+      ? await userByAuthId(ctx, args.createdByAuthId)
       : null;
     const result = await ensureStageDeployment(ctx, {
       authId: projectDoc.authId,
@@ -592,6 +588,27 @@ export const deploysBySecretHash = internalQuery({
     );
 
     return resolved ? await listStageDeploys(ctx, resolved.stageDoc._id) : null;
+  },
+});
+
+/**
+ * Call when a skill is deleted on the account. Its records hold only its name, so a skill made
+ * again under that name would pass for the one a stage deployed.
+ */
+export const forgetSkill = internalMutation({
+  args: { accountId: v.id("accounts"), name: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { accountId, name }): Promise<null> => {
+    const rows = await ctx.db
+      .query("cliExternalResources")
+      .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+      .collect();
+    for (const row of rows) {
+      if (row.kind === "skill" && row.name === name)
+        await ctx.db.delete(row._id);
+    }
+
+    return null;
   },
 });
 
