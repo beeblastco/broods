@@ -97,14 +97,14 @@ export function extraUsageNotice(
   }
   const { charged, unbilled } = amounts(extra);
   const [first] = charged;
-  const rest = `${euros(unbilled)} extra · ${restNote(extra, unbilled)}`;
+  const rest = `${euros(unbilled)} extra`;
 
   return {
     tone: "info",
     text: text,
     detail:
       charged.length === 0 || !first
-        ? rest
+        ? `${rest} · ${restNote(extra, unbilled)}`
         : charged.length === 1
           ? `${rest} · ${euros(first.cents)} charged ${day(first.day)}`
           : `${rest} · ${euros(sum(charged))} charged so far`,
@@ -114,42 +114,35 @@ export function extraUsageNotice(
 /** Rows under the Total in "What you pay each month": unpaid months first, then this month. */
 export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
   if (extra.state === "off") return [];
-  const name = monthName(month);
-  const earlier = extra.unpaid
-    .filter((unpaid): boolean => unpaid.month !== month)
-    .map((unpaid) => ({
-      label: `Extra usage in ${monthName(unpaid.month)} · payment failed`,
-      amount: euros(unpaid.cents),
-    }));
-  const label = `Extra usage so far in ${name}`;
+  const failed = extra.unpaid.map((unpaid) => ({
+    label: `Extra usage in ${monthName(unpaid.month)} · payment failed`,
+    amount: euros(unpaid.cents),
+  }));
+  const label = `Extra usage so far in ${monthName(month)}`;
   if (!extra.charged) {
     return Object.values(extra.quantities).some((amount): boolean => amount > 0)
       ? [
-          ...earlier,
+          ...failed,
           {
             label: `${label} · free until ${firstDay(extra)}`,
             amount: "€0.00",
           },
         ]
-      : earlier;
+      : failed;
   }
   const { charged, total, unbilled } = amounts(extra);
-  if (total === 0 && extra.charges.length === 0) return earlier;
-  if (extra.unpaid.some((unpaid): boolean => unpaid.month === month)) {
-    return [
-      ...earlier,
-      { label: `${label} · payment failed`, amount: euros(total) },
-    ];
-  }
   const [first] = charged;
   if (charged.length === 0 || !first) {
-    return [
-      ...earlier,
-      {
-        label: `${label} · ${restNote(extra, unbilled)}`,
-        amount: euros(unbilled),
-      },
-    ];
+    // With every cent so far either failed or nothing, the failed rows say it all.
+    return unbilled === 0 && (total === 0 || extra.charges.length > 0)
+      ? failed
+      : [
+          ...failed,
+          {
+            label: `${label} · ${restNote(extra, unbilled)}`,
+            amount: euros(unbilled),
+          },
+        ];
   }
   const paid =
     charged.length === 1
@@ -157,7 +150,7 @@ export function extraUsageRows(extra: ExtraUsage, month: string): ExtraRow[] {
       : `${euros(sum(charged))} charged`;
 
   return [
-    ...earlier,
+    ...failed,
     {
       label: `${label} · ${paid}, the rest on ${day(extra.closesOn)}`,
       amount: euros(sum(charged) + unbilled),

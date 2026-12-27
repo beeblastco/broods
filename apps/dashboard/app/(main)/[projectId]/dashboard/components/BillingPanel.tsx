@@ -298,7 +298,11 @@ function PlanCard({
         ratesEur={extra?.firstMonth ? extra.ratesEur : null}
       />
       <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border px-3 py-2.5">
-        <ClosestCap budget={budget} usageHref={usageHref} />
+        <ClosestCap
+          budget={budget}
+          usageHref={usageHref}
+          keepsRunning={extra?.state === "on"}
+        />
         {actions}
       </div>
     </div>
@@ -629,12 +633,15 @@ function MonthlyBill({
   );
 }
 
+// `keepsRunning`: extra usage is on, so passing 100% stops nothing and is not shown as alarm.
 function ClosestCap({
   budget,
   usageHref,
+  keepsRunning,
 }: {
   budget: BudgetUsage | null;
   usageHref: string;
+  keepsRunning: boolean;
 }): React.JSX.Element {
   const used = budget?.usedPercent;
 
@@ -644,7 +651,9 @@ function ClosestCap({
         <span
           className={cn(
             "text-sm tabular-nums",
-            BUDGET_LEVEL_TEXT[budget.level],
+            keepsRunning
+              ? BUDGET_LEVEL_TEXT.ok
+              : BUDGET_LEVEL_TEXT[budget.level],
           )}
         >
           {formatPercent(used)} used
@@ -709,23 +718,21 @@ function NoticeBar({
       )}
     >
       <p className="text-sm text-foreground">{notice.text}</p>
-      <div className="flex items-center gap-3">
-        {notice.detail && (
-          <span className="text-sm tabular-nums text-muted-foreground">
-            {notice.detail}
-          </span>
-        )}
-        {notice.action && actionable && (
-          <Button
-            size="sm"
-            className="cursor-pointer"
-            onClick={onAction}
-            disabled={disabled}
-          >
-            {notice.actionLabel}
-          </Button>
-        )}
-      </div>
+      {notice.detail && (
+        <span className="text-sm tabular-nums text-muted-foreground">
+          {notice.detail}
+        </span>
+      )}
+      {notice.action && actionable && (
+        <Button
+          size="sm"
+          className="cursor-pointer"
+          onClick={onAction}
+          disabled={disabled}
+        >
+          {notice.actionLabel}
+        </Button>
+      )}
     </div>
   );
 }

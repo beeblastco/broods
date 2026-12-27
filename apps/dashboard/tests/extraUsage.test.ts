@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { BudgetUsage } from "../app/lib/allowance";
+import { type BudgetUsage, formatPercent } from "../app/lib/allowance";
 import {
   type ExtraUsage,
   extraPrice,
@@ -132,7 +132,7 @@ test("early charges are named with their own amount and day", () => {
   };
 
   expect(extraUsageNotice(one, over({ egressGb: 900 }), OWNER)?.detail).toBe(
-    "€3.20 extra · charged Feb 2 · €50.37 charged Jan 19",
+    "€3.20 extra · €50.37 charged Jan 19",
   );
   expect(extraUsageRows(one, "2027-01")).toEqual([
     {
@@ -142,7 +142,7 @@ test("early charges are named with their own amount and day", () => {
     },
   ]);
   expect(extraUsageNotice(two, over({ egressGb: 900 }), OWNER)?.detail).toBe(
-    "€8.63 extra · charged Feb 2 · €101.37 charged so far",
+    "€8.63 extra · €101.37 charged so far",
   );
   expect(extraUsageRows(two, "2027-01")[0]?.label).toBe(
     "Extra usage so far in January · €101.37 charged, the rest on Feb 2",
@@ -172,13 +172,26 @@ test("a failed payment names the oldest unpaid month, and only the owner can pay
     tone: "destructive",
     text: "Extra usage payment failed. Runs past the included amounts are stopped until Ada pays the open invoice.",
   });
+  // February's failed charge was 6.00 of the 7.00 so far: the rest is a row of its own.
   expect(extraUsageRows(paused, "2027-02")).toEqual([
     { label: "Extra usage in January · payment failed", amount: "€61.64" },
+    { label: "Extra usage in February · payment failed", amount: "€6.00" },
     {
-      label: "Extra usage so far in February · payment failed",
-      amount: "€7.00",
+      label: "Extra usage so far in February · charged Mar 2",
+      amount: "€1.00",
     },
   ]);
+  expect(
+    extraUsageRows(
+      { ...paused, cents: { ...NONE, egressGb: 600 } },
+      "2027-02",
+    ).map((row) => row.amount),
+  ).toEqual(["€61.64", "€6.00"]);
+});
+
+test("a percent far past 100 is written with a thousands separator", () => {
+  expect(formatPercent(2207)).toBe(`${(2207).toLocaleString()}%`);
+  expect(formatPercent(2207)).not.toBe("2207%");
 });
 
 test("the plan table's extra prices are short enough for their column", () => {
