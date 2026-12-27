@@ -188,10 +188,12 @@ A list below is whole only when it ends with `end of list`. Without that line a 
 
 8. Per workspace, list what was written to the old bucket after core first stopped and is missing. `$disk`, the shared one of step 7, is also the first folder of the old keys.
 
-   Nothing else may write to the workspace from this list to the last copy: core cannot refuse to replace a file that appeared in between. Agree a pause with its owner: no messages, API calls or dashboard edits, cron jobs off, outside mounts ended. Then end its sandboxes, as their background jobs write too. It is quiet when this prints the same number twice, a minute apart:
+   Nothing else may write to the workspace from this list to the last copy: core cannot refuse to replace a file that appeared in between. Agree a pause with its owner: no messages, API calls or dashboard edits, cron jobs off, outside mounts ended. Then end its sandboxes, as their background jobs write too. It is quiet when this prints the same numbers twice, a minute apart. Add the disk of every private folder that gets a copy, from step 7:
 
    ```bash
-   curl -sSf -H @<(printf 'Authorization: Bearer %s' "$FILE_SYSTEM_ADMIN_SECRET") "$FILE_SYSTEM_URL/v1/disks/${disk:?}" | jq -e .head_seq
+   for one in "${disk:?}"; do
+     curl -sSf -H @<(printf 'Authorization: Bearer %s' "$FILE_SYSTEM_ADMIN_SECRET") "$FILE_SYSTEM_URL/v1/disks/$one" | jq -e .head_seq
+   done
    ```
 
    The list:
@@ -231,17 +233,32 @@ A list below is whole only when it ends with `end of list`. Without that line a 
    )
    ```
 
-   A file over 64 MiB, or with white space at either end of its path, goes in through a mount in the same pause. That needs Linux with `fuse3` and the server's `file-system`, the mount address in `MOUNT` and a token: `export FILE_SYSTEM_TOKEN=$(file-system token "$disk" 3600)` with the server's `FILE_SYSTEM_TOKEN_SECRET`, or that command run in its pod. Leave out `--tls` when the server has none. It refuses a file that is there: to replace one, compare the two and delete it first. It also refuses a path no disk can hold, with an empty, `.` or `..` part: leave that one in the bucket. When it says that the mount did not save in time, the mount stays up: once the server answers, run `file-system session down` on that folder before the pause ends.
+   A file over 64 MiB, or with white space at either end of its path, goes in through a mount in the same pause. That needs Linux with `fuse3` and the server's `file-system`, and the mount address in `MOUNT`. `token` needs the server's `FILE_SYSTEM_TOKEN_SECRET`, or let it run that command in the server's pod. Leave out `--tls` when the server has none.
+
+   A file in a private folder belongs on that folder's own disk, never on the shared one, where everyone in the workspace can read it. So name the folder too, as step 7 prints it: `mount_in agent/fs-…/big.bin agent/fs-…`. One in `unowned` has no disk: its files stay in the bucket. So does a path no disk can hold, with an empty, `.` or `..` part. To replace a file that is there, compare the two and delete it first.
 
    ```bash
-   mount_in() ( # mount_in <path>
-     umask 0; root=$(realpath "$(mktemp -d)"); to="$root/$1"; ok=
-     file-system session up --server "${MOUNT:?}" --tls "$root" || exit 1
-     [ "$(realpath -m "$to")" = "$to" ] && [ ! -e "$to" ] && mkdir -p "$(dirname "$to")" &&
-       size=$(aws s3api head-object --bucket "$BUCKET" --key "${disk:?}/$1" --query ContentLength --output text) &&
-       aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$1" "$to" && [ "$(wc -c < "$to")" -eq "$size" ] && ok=1
-     file-system session down "$root" && [ "$ok" ] && echo "copied: '$1'" && exit
-     echo "NOT copied: '$1'" >&2; exit 1
+   token() { file-system token "$1" 3600; }
+   mount_in() ( # mount_in <path> [private folder]
+     no() { echo "NOT copied: '$path', $1" >&2; exit 1; }
+     path=$1 folder=$(sed -nE 's#^((.*/)?fs-[0-9a-f]{40})/.*#\1#p' <<< "$1") id=${disk:?} rest=$1
+     [ "$folder" = "$2" ] || no "its private folder is '$folder'"
+     if [ "$folder" ]; then
+       rest=${path#"$folder"/}
+       id=$(npx convex run workspace/legacyImport:status \
+         "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null |
+         jq -er --arg folder "$folder" '.disks[] | select(.folder == $folder) | .disk') || no "no disk found for '$folder'"
+     fi
+     umask 0; root=$(realpath "$(mktemp -d)"); to="$root/$rest"; part= ok=
+     FILE_SYSTEM_TOKEN=$(token "$id") file-system session up --server "${MOUNT:?}" --tls "$root" || { rmdir "$root"; no "no mount"; }
+     [ "$(realpath -m "$to")" = "$to" ] && [ ! -e "$to" ] && mkdir -p "$(dirname "$to")" && part=$(mktemp "$to.XXXXXX") &&
+       size=$(aws s3api head-object --bucket "$BUCKET" --key "$disk/$path" --query ContentLength --output text) &&
+       aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$path" "$part" && [ "$(wc -c < "$part")" -eq "$size" ] &&
+       file-system session flush "$root" && mv -n "$part" "$to" && [ ! -e "$part" ] && ok=1
+     [ "$ok" ] || rm -f "$part"
+     file-system session down --clear "$root" || no "not saved: run 'file-system session down --clear $root' once the server answers, before the pause ends"
+     [ "$ok" ] || no "see above, or it is there already"
+     echo "copied: '$path' to disk $id"
    )
    ```
 
