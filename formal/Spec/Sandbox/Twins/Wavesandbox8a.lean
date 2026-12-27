@@ -174,14 +174,18 @@ private def reconnectStored (call externalId : Json) : Prog (Option Json) := do
     let some _ ← awaitEffect "resumeWithClock" [sandbox] | return none
   return some sandbox
 
-/-- `#reconnect`: `#reconnectStored` raced against a timer that rejects after the budget. -/
-def reconnect (call externalId : Json) : Prog Json := do
+/-- `#withinReconnectBudget`: a call raced against a timer that rejects after the budget. -/
+private def withinReconnectBudget (externalId : Json) (body : Prog (Option Json)) : Prog Json := do
   let executor : Prog (Option (String × Json)) := .input .done
   match ← executor with
   | some ("arg0", _) => pure ()
   | _ => Prog.unsupported "the promise executor did not run first"
   let timer ← Prog.effect "setTimeout" [fnRef, toJson reconnectBudgetMs]
-  let raced ← tryCatch (reconnectStored call externalId) fun error => do
+  let entered : Prog (Option (String × Json)) := .input .done
+  match ← entered with
+  | some ("arg1", _) => pure ()
+  | _ => Prog.unsupported "the raced call did not start after the timer"
+  let raced ← tryCatch body fun error => do
     if isUnsupported error then Prog.fail error
     let _ ← Prog.effect "clearTimeout" [timer]
     Prog.fail error
@@ -202,6 +206,10 @@ def reconnect (call externalId : Json) : Prog Json := do
     let _ ← Prog.effect "reject" [expired]
     let _ ← Prog.effect "clearTimeout" [timer]
     Prog.fail expired
+
+/-- `#reconnect`. -/
+def reconnect (call externalId : Json) : Prog Json :=
+  withinReconnectBudget externalId (reconnectStored call externalId)
 
 private def metadataOf (request : Json) : Json := field request "metadata"
 
@@ -238,17 +246,25 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
     Prog.throwError "Error" "failed to reserve workdir sandbox (lost create race)"
   return (← reconnect call winner, false)
 
-/-- `#confirmedGone`: only the host's own answer counts, a dead state or a 404 or 410. -/
-private def confirmedGone (externalId : Json) : Prog Bool := do
-  match ← Prog.attempt "this.#client.sandboxes.get" [externalId] with
-  | .ok sandbox =>
+/-- `#retireGone`: only the host's own answer drops the record, a dead state or a 404 or 410. -/
+private def retireGone (call key externalId cause : Json) : Prog Unit := do
+  if !truthy (← Prog.effect "isSandboxGoneError" [cause]) then Prog.fail cause
+  let look ← tryCatch
+    (some <$> withinReconnectBudget externalId
+      (awaitEffect "this.#client.sandboxes.get" [externalId]))
+    fun error => do
+      if isUnsupported error then Prog.fail error
+      let status := asInt (field (field (errorInfo error) "fields") "status")
+      if same (field (errorInfo error) "$class") (toJson "SandboxError") &&
+          (status == some 404 || status == some 410) then return none
+      Prog.fail cause
+  if let some sandbox := look then
     let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
-    return same state (toJson "error") || same state (toJson "terminating")
-  | .threw error _ =>
-    let status := asInt (field (field (errorInfo error) "fields") "status")
-    return same (field (errorInfo error) "$class") (toJson "SandboxError") &&
-      (status == some 404 || status == some 410)
-  | .pending => Prog.unsupported "the second look never settled"
+    if !same state (toJson "error") && !same state (toJson "terminating") then Prog.fail cause
+    if same state (toJson "error") then
+      let _ ← Prog.effect "sandbox.delete"
+  let _ ← Prog.attempt "deleteSandboxInstance"
+    [toJson "sandbox", key, controlPlaneField call "accountId", externalId]
 
 /-- Uses a stored sandbox, and falls through to a new one when it is gone for good. -/
 private def reuseReserved (call request key externalId : Json) : Prog (Option (Json × Bool)) := do
@@ -263,9 +279,7 @@ private def reuseReserved (call request key externalId : Json) : Prog (Option (J
     return some (sandbox, false)
   tryCatch attempt fun error => do
     if (error.getObjVal? "$unsupported").toOption.isSome then Prog.fail error
-    if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
-    if !(← confirmedGone externalId) then Prog.fail error
-    let _ ← Prog.effect "this.release" [releaseRequest key externalId]
+    retireGone call key externalId error
     return none
 
 /-- `#acquireWithState`. -/

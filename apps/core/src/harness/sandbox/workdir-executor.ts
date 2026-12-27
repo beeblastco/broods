@@ -675,11 +675,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         return { sandbox: sandbox, isFirstCreate: false };
       } catch (error) {
         // Only a gone sandbox is recreated; on a transient error the live one would be orphaned.
-        if (!(await this.#confirmedGone(externalId, error))) throw error;
-        await this.release({
-          reservationKey: ns,
-          expectedExternalId: externalId,
-        });
+        await this.#retireGone(ns, externalId, error);
       }
     }
     const created = await this.#create(this.#createOptions(request, true));
@@ -733,23 +729,45 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  /** Asks the host again, because the text of a failed call can read as gone by mistake. */
-  async #confirmedGone(externalId: string, cause: unknown): Promise<boolean> {
-    if (!isSandboxGoneError(cause)) return false;
+  /** Drops a stored sandbox the host itself calls gone; otherwise throws `cause` and keeps it. */
+  async #retireGone(
+    key: string,
+    externalId: string,
+    cause: unknown,
+  ): Promise<void> {
+    if (!isSandboxGoneError(cause)) throw cause;
+    let sandbox: Sandbox | undefined;
     try {
-      const sandbox = await this.#client.sandboxes.get(externalId);
-      const state = mapWorkdirState(sandbox.state);
-
-      return state === "error" || state === "terminating";
-    } catch (error) {
-      return (
-        error instanceof SandboxError &&
-        (error.status === 404 || error.status === 410)
+      sandbox = await this.#withinReconnectBudget(externalId, () =>
+        this.#client.sandboxes.get(externalId),
       );
+    } catch (error) {
+      if (!(error instanceof SandboxError)) throw cause;
+      if (error.status !== 404 && error.status !== 410) throw cause;
     }
+    if (sandbox) {
+      const state = mapWorkdirState(sandbox.state);
+      if (state !== "error" && state !== "terminating") throw cause;
+      if (state === "error") await sandbox.delete();
+    }
+    await deleteSandboxInstance(
+      "sandbox",
+      key,
+      this.#config.controlPlane?.accountId,
+      externalId,
+    ).catch(() => {});
   }
 
-  async #reconnect(externalId: string): Promise<Sandbox> {
+  #reconnect(externalId: string): Promise<Sandbox> {
+    return this.#withinReconnectBudget(externalId, () =>
+      this.#reconnectStored(externalId),
+    );
+  }
+
+  async #withinReconnectBudget(
+    externalId: string,
+    call: () => Promise<Sandbox>,
+  ): Promise<Sandbox> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<never>((_resolve, reject): void => {
       timer = setTimeout((): void => {
@@ -761,7 +779,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
       }, RECONNECT_BUDGET_MS);
     });
     try {
-      return await Promise.race([this.#reconnectStored(externalId), expired]);
+      return await Promise.race([call(), expired]);
     } finally {
       clearTimeout(timer);
     }

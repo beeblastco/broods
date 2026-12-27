@@ -107,6 +107,8 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
+// The status of each coming GET of a sandbox that fails, before the host answers normally again.
+let failedLooks: number[] = [];
 const fetchMock = mock(
   async (url: string | URL, init?: RequestInit): Promise<Response> => {
     const full = String(url);
@@ -133,6 +135,13 @@ const fetchMock = mock(
       return jsonResponse(sandboxObject("sbx_new", "running"), 201);
     }
     if (method === "GET" && /^\/v1\/sandboxes\/[^/]+$/.test(path)) {
+      const failure = failedLooks.shift();
+      if (failure !== undefined)
+        return jsonResponse(
+          { error: { code: "failed", message: "no such file or directory" } },
+          failure,
+        );
+
       return jsonResponse(
         sandboxObject(path.split("/").pop()!, reconnectState),
       );
@@ -316,6 +325,7 @@ beforeEach(() => {
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   restoreDns = stubPublicDns();
   fetchCalls = [];
+  failedLooks = [];
   reconnectState = "running";
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
   createRefusal = null;
@@ -1543,32 +1553,19 @@ describe("WorkdirSandboxExecutor.run", () => {
   });
 
   it.each([
-    { name: "the host says it runs", looks: ["lookup fails"], kept: true },
-    {
-      name: "the host stays out of reach",
-      looks: ["lookup fails", "lookup fails"],
-      kept: true,
-    },
-    { name: "the host answers 404", looks: ["404", "404", "404"], kept: false },
+    { name: "the host says it runs", looks: [500], kept: true },
+    { name: "the host cannot say", looks: [500, 503], kept: true },
+    { name: "the host answers 404", looks: [404, 404], kept: false },
   ])(
     "takes a stored sandbox as gone only on the host's word: $name",
     async ({ looks, kept }): Promise<void> => {
       storedSandboxExternalId = "sbx_stored";
+      failedLooks = looks;
       const executor = await newExecutor({
         provider: "sandbox",
         persistent: true,
         options: { workdirUrl: BASE },
       });
-      for (const look of looks) {
-        fetchMock.mockImplementationOnce(async (): Promise<Response> => {
-          if (look === "404")
-            return jsonResponse(
-              { error: { code: "not_found", message: "sandbox" } },
-              404,
-            );
-          throw new TypeError("getaddrinfo ENOTFOUND workdir.test");
-        });
-      }
       const run = executor.run({
         code: "echo again",
         reservationKey: "tool:acct_1",
@@ -1576,7 +1573,7 @@ describe("WorkdirSandboxExecutor.run", () => {
         outputLimitBytes: 4096,
       });
 
-      if (kept) await expect(run).rejects.toThrow("ENOTFOUND");
+      if (kept) await expect(run).rejects.toThrow("no such file");
       else await run;
       expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
       expect(storedSandboxExternalId).toBe(kept ? "sbx_stored" : "sbx_new");
