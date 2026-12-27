@@ -811,7 +811,7 @@ async function sendBackfill(
             entries: rows,
             more: true,
           });
-          if (!sent) return;
+          if (!sent) return closeReplayFailed(socket);
         }
         if (traces.size > 0) turns?.awaitTempo();
       }
@@ -1223,7 +1223,7 @@ class TraceTurns {
   }
 
   async replayTurn(): Promise<void> {
-    while (this.gate) await this.gate.opened;
+    while (this.replaying && this.gate) await this.gate.opened;
   }
 
   // A replay that stalls closes the socket, whose cleanup then ends this wait.
@@ -1268,13 +1268,16 @@ async function* inTurn(
       { logsMinLevel: "INFO" },
     );
   }
+  // Counted, because on a busy stage new rows keep the stream's own `pending` above zero.
+  let left = pending;
   try {
     for await (const message of replay) {
       await turns.replayTurn();
       if (!isCurrent()) return;
       yield message;
       turns.rowMoved();
-      if (message.info.pending > 0) continue;
+      left -= 1;
+      if (left > 0 && message.info.pending > 0) continue;
       turns.replayed();
     }
   } finally {

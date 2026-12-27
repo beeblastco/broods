@@ -3462,30 +3462,70 @@ test("time spent opening NATS does not count as Tempo silence", async () => {
   }
 });
 
-test("history that Tempo answers late still goes ahead of the live rows left", async () => {
+test("a row published after the replay does not wait for the history still loading", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
-  const answer = tempoFetch(tempoSearchHits(3));
+  const answer = tempoFetch(tempoSearchHits(30));
+  let lookups = 0;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    if (requestUrl(input).endsWith("/t0"))
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+    // Every group of traces takes less than the silence that opens the gate.
+    if (!requestUrl(input).includes("/api/search"))
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    lookups += 1;
 
     return answer(input);
   }) as unknown as typeof fetch;
-  const live = liveTraceStream(["r1"]);
+  const live = liveTraceStream(["r1"], 1);
   const { socket, sent } = observabilitySocket();
-  // Each history row leaves the socket busy for a while, long enough for a live row to cut in.
+  const rows = (): unknown[] =>
+    sent
+      .filter((message) => message.type === "span")
+      .map((message) => (message.entry as ObservabilitySpanRow).traceId);
+
+  openObservabilitySocket(socket);
+  try {
+    void handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 30 }),
+      live.nats,
+    );
+    while (!sent.some((message) => message.more === true)) {
+      jest.advanceTimersByTime(20);
+      await settleMicrotasks();
+    }
+    live.publish("r2");
+    for (let ms = 0; ms < 40; ms += 20) {
+      jest.advanceTimersByTime(20);
+      await settleMicrotasks();
+    }
+
+    expect(rows()).toEqual(["r1", "r2"]);
+    expect(lookups).toBeLessThan(31);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
+test("the history closes while new rows keep arriving faster than the client takes them", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = tempoFetch(tempoSearchHits(1));
+  const live = liveTraceStream(["r1", "r2", "r3"], 3);
+  const { socket, sent } = observabilitySocket();
+  // Each live row fills the buffer until the next look, and by then another row is waiting.
   let busy = 0;
-  socket.getBufferedAmount = (): number => (busy-- > 0 ? 1 : 0);
+  socket.getBufferedAmount = (): number => (busy-- > 0 ? 1024 * 1024 : 0);
   const send = socket.send.bind(socket);
   socket.send = (value: string): number => {
     const count = send(value);
-    if (sent.at(-1)?.more === true) {
-      busy = 5;
-      if (sent.filter((message) => message.more === true).length === 1)
-        live.publish("r2");
+    if (sent.at(-1)?.type === "span") {
+      busy = 1;
+      live.publish(`new-${sent.length}`);
     }
 
     return count;
@@ -3500,17 +3540,43 @@ test("history that Tempo answers late still goes ahead of the live rows left", a
     );
     await waitForCondition(
       () => sent.some((m) => m.type === "backfill" && m.more !== true),
-      1_000,
-      () => JSON.stringify(sent),
+      200,
+      () => JSON.stringify(sent.map((message) => message.type)),
     );
 
-    expect(sent.map((message) => message.type).slice(0, 5)).toEqual([
-      "ready",
-      "span",
-      "backfill",
-      "backfill",
-      "backfill",
-    ]);
+    expect(
+      sent.filter((message) => message.type === "span").length,
+    ).toBeGreaterThanOrEqual(3);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
+test("a history row the socket drops closes it, so the client loads the list again", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const { socket, sent } = observabilitySocket();
+  const closed: unknown[] = [];
+  socket.close = (code?: number): void => void closed.push(code);
+  const send = socket.send.bind(socket);
+  socket.send = (value: string): number =>
+    value.includes('"more":true') ? 0 : send(value);
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      liveTraceStream(["r1"]).nats,
+    );
+    await waitForCondition(() => closed.length > 0, 1_000);
+
+    expect(closed).toEqual([1011]);
+    expect(sent.some((message) => message.type === "backfill")).toBe(false);
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;
@@ -5157,6 +5223,7 @@ function observabilitySocket(key?: Buffer): {
   const sent: Array<Record<string, unknown>> = [];
   const socket = {
     readyState: WebSocket.OPEN,
+    close: () => {},
     getBufferedAmount: () => 0,
     send: (value: string) =>
       sent.push(JSON.parse(value) as Record<string, unknown>),
