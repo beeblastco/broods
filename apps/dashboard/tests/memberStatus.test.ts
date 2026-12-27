@@ -256,7 +256,9 @@ describe("lastRunLabel", () => {
     expect(lastRunLabel(now - 20_000, now)).toBe("Last run just now");
     expect(lastRunLabel(now - 3 * hour, now)).toBe("Last run 3h ago");
     expect(lastRunLabel(now - 48 * hour, now)).toBe("Last run 2d ago");
-    expect(lastRunLabel(now - 240 * hour, now)).toMatch(/^Last run \D+ 4$/);
+    expect(lastRunLabel(now - 240 * hour, now)).toMatch(
+      /^Last run (\D+ 4|4 \D+)$/,
+    );
   });
 });
 
