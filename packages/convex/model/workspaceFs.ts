@@ -388,7 +388,9 @@ async function assertUnchanged(
     const head = await headS3Object(target.bucket, file.key, target.access);
     if (
       !head ||
-      head.ContentLength !== file.size ||
+      // Some stores leave the length out of a HEAD, and then only the ETag can tell.
+      (head.ContentLength === undefined && !file.etag) ||
+      (head.ContentLength ?? file.size) !== file.size ||
       // An upload rewrites the empty markers above it, which changes nothing in them.
       (!isFolderMarker(file) && bareETag(head.ETag) !== file.etag) ||
       // The ETag says nothing about the headers.

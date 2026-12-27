@@ -5123,11 +5123,13 @@ paths:
         that fails halfway leaves the rest in place, and the same call again moves it, with two
         exceptions. If it failed between the copy and the delete of a file over 16 MiB whose ETag
         the copy changed, or of any file in storage that sends no ETags, the next call is refused
-        and names it: delete one of the two. If the path is both a file and a folder, the next call
-        can be refused because the new name is taken: rename what is left to an unused name. The
-        check runs before the move: a file another writer adds at the destination meanwhile is
+        and names it: check both and delete one. If the path is both a file and a folder, the next
+        call can be refused because the new name is taken: rename what is left to an unused name.
+        The check runs before the move: a file another writer adds at the destination meanwhile is
         overwritten. An edit to a file while it is being moved stops the move with 409, and the file
-        is at both names: check both, then call again if they are equal or delete one. An edit in
+        is at both names: check both. If they are equal, call again, or delete one when that call is
+        refused as above; if not, delete the one you do not want. Deleting a name that is also a
+        folder removes the whole folder: delete the single object in the bucket itself. An edit in
         the moment right before the delete can still be lost.
       security: [{ BearerAuth: [] }]
       parameters:
@@ -5166,7 +5168,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Something already has that name at the destination, an item would land back inside the folder being moved, or a file with an equal copy changed during the move
+          description: Something already has that name at the destination, an item would land back inside the folder being moved, or a file changed during the move
           content:
             application/json:
               schema:

@@ -16,6 +16,7 @@ const heads = vi.hoisted(
       string,
       {
         ContentEncoding?: string;
+        ContentLength?: number | undefined;
         ContentType?: string;
         ETag?: string;
         Metadata?: Record<string, string>;
@@ -368,6 +369,30 @@ test("an edit between the check and the copy stops the move, and the next try en
 
   await renameWorkspacePath(REF, "x", "y");
   expect(files()).toEqual({ y: "new" });
+});
+
+test("a file moves in a store whose HEAD has a weak ETag and no length", async () => {
+  fill({ x: "same" });
+  heads.set(`${ROOT}x`, {
+    ContentLength: undefined,
+    ETag: 'W/"etag-same"',
+  });
+
+  await renameWorkspacePath(REF, "x", "y");
+
+  expect(files()).toEqual({ y: "same" });
+});
+
+test("a file stays when its last look has neither a length nor an ETag", async () => {
+  store.hasETags = false;
+  fill({ x: "same" });
+  heads.set(`${ROOT}x`, { ContentLength: undefined });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "x or its copy changed during the move",
+  );
+
+  expect(files()).toEqual({ x: "same", y: "same" });
 });
 
 test("a file moves in a store that sends no ETag", async () => {
