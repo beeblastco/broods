@@ -5115,7 +5115,8 @@ paths:
         Refused with 409, and nothing moves, when a file would land on another file, on a folder of
         the same name, below a path that is a file, or back inside the folder being moved. The
         message names the item. A file with the same content, content type, encoding and mode is not
-        a clash: it stays, and the original is deleted. Files over 16 MiB are compared by ETag only.
+        a clash: it stays, and the original is deleted. Files over 16 MiB are compared by ETag only,
+        and storage that sends no ETags treats every taken name as a clash.
         A file over 5 GiB, or one whose new path would pass 1024 bytes with the storage prefix,
         cannot move: the call is refused with 400, names it, and moves nothing. A folder can move
         into an existing folder when nothing clashes. A folder moves up to 16 files at a time, so a

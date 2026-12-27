@@ -144,6 +144,23 @@ export async function ensureS3DirectoryMarkers(
   }
 }
 
+/** One object without its body. A list, because a role that may list only under a prefix gets 403,
+ * not 404, for a HEAD on a key that does not exist. */
+export async function findS3Object(
+  bucket: string,
+  key: string,
+  access?: S3Access,
+): Promise<S3ObjectInfo | null> {
+  const client = await s3Client(access);
+  const result = await client.send(
+    new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 }),
+  );
+  // The key itself sorts before every longer one.
+  const [item] = result.Contents ?? [];
+
+  return item?.Key === key ? objectInfo(item, key) : null;
+}
+
 /**
  * Runs a few at a time. After a failure it starts no more, and rejects once none is running, with
  * the error that is meant for the caller if there is one.
@@ -166,23 +183,6 @@ export async function forEachS3<T>(
   await Promise.all(Array.from({ length: S3_CONCURRENCY }, work));
   if (errors.length > 0)
     throw errors.find((error) => error instanceof ClientError) ?? errors[0];
-}
-
-/** One object without its body. A list, because a role that may list only under a prefix gets 403,
- * not 404, for a HEAD on a key that does not exist. */
-export async function findS3Object(
-  bucket: string,
-  key: string,
-  access?: S3Access,
-): Promise<S3ObjectInfo | null> {
-  const client = await s3Client(access);
-  const result = await client.send(
-    new ListObjectsV2Command({ Bucket: bucket, Prefix: key, MaxKeys: 1 }),
-  );
-  // The key itself sorts before every longer one.
-  const [item] = result.Contents ?? [];
-
-  return item?.Key === key ? objectInfo(item, key) : null;
 }
 
 export async function getS3ObjectUrl(

@@ -2,6 +2,7 @@ import { beforeEach, expect, test, vi } from "vitest";
 import {
   copyS3Object,
   findS3Object,
+  headS3Object,
   readS3Bytes,
   type S3ObjectInfo,
 } from "../model/s3";
@@ -16,11 +17,12 @@ const heads = vi.hoisted(
       {
         ContentEncoding?: string;
         ContentType?: string;
+        ETag?: string;
         Metadata?: Record<string, string>;
       }
     >(),
 );
-const clock = vi.hoisted(() => ({ lastModified: "" }));
+const store = vi.hoisted(() => ({ lastModified: "", hasETags: true }));
 let writesLeft = Infinity;
 // How S3 ends the ETag of a multipart upload, as every file a sandbox writes is; a copy has none.
 const MULTIPART = "-1";
@@ -32,13 +34,13 @@ const SIZES = vi.hoisted((): Record<string, number> => ({
 }));
 
 const info = vi.hoisted(() => (key: string): S3ObjectInfo => {
-  const etag = objects.get(key) ?? "";
+  const body = objects.get(key) ?? "";
 
   return {
     key: key,
-    etag: etag,
-    lastModified: clock.lastModified,
-    size: SIZES[etag.slice(0, 4)] ?? etag.replace("-1", "").length,
+    ...(store.hasETags ? { etag: `etag-${body}` } : {}),
+    lastModified: store.lastModified,
+    size: SIZES[body.slice(0, 4)] ?? body.replace("-1", "").length,
   };
 });
 
@@ -64,22 +66,38 @@ vi.mock("../model/s3", async (importOriginal) => ({
   findS3Object: vi.fn(async (_bucket: string, key: string) =>
     objects.has(key) ? info(key) : null,
   ),
-  headS3Object: vi.fn(async (_bucket: string, key: string) =>
-    objects.has(key) ? (heads.get(key) ?? {}) : null,
-  ),
+  headS3Object: vi.fn(async (_bucket: string, key: string) => {
+    if (!objects.has(key)) return null;
+    const { etag, size } = info(key);
+
+    return {
+      $metadata: {},
+      ContentLength: size,
+      ...(etag ? { ETag: `"${etag}"` } : {}),
+      ...heads.get(key),
+    };
+  }),
   readS3Bytes: vi.fn(async (_bucket: string, key: string) =>
     new TextEncoder().encode(objects.get(key)?.replace("-1", "")),
   ),
 }));
 
+// 16 files move at a time, so a file after these is looked up once the first of them is copied.
+const FIRST_16 = Object.fromEntries(
+  Array.from({ length: 16 }, (_, index) => [`a/x${index}.txt`, "x"]),
+);
 const REF = { accountId: "account_a", workspaceId: "workspace_a" };
 const ROOT = `${await workspaceNamespace(REF.accountId, REF.workspaceId)}/`;
 
+const head = vi.mocked(headS3Object).getMockImplementation()!;
+
 beforeEach(() => {
+  vi.mocked(headS3Object).mockImplementation(head);
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
   objects.clear();
   heads.clear();
-  clock.lastModified = "before";
+  store.lastModified = "before";
+  store.hasETags = true;
   vi.mocked(readS3Bytes).mockClear();
 });
 
@@ -272,9 +290,7 @@ test.each([
   "an equal $file is kept when $edited is edited during the move",
   async ({ file, edited }) => {
     const body = file.endsWith("/") ? "" : "y";
-    // 16 files move at a time, so the one after them is looked up after the edit.
-    for (let index = 0; index < 16; index += 1)
-      fill({ [`a/x${index}.txt`]: "x" });
+    fill(FIRST_16);
     fill({ [`a/${file}`]: body, [`b/${file}`]: body });
     vi.mocked(copyS3Object).mockImplementationOnce(async () => {
       fill({ [edited]: "edited" });
@@ -292,7 +308,7 @@ test.each([
 test("a move names the file to look at, not another file's passing error", async () => {
   fill({ "a/1.txt": "1", "a/y.txt": "y", "b/y.txt": "y" });
   vi.mocked(copyS3Object).mockImplementationOnce(async () => {
-    fill({ "b/y.txt": "edited" });
+    fill({ "a/y.txt": "edited" });
     throw new Error("SlowDown");
   });
 
@@ -301,16 +317,79 @@ test("a move names the file to look at, not another file's passing error", async
   );
 });
 
+test("an edit of the same length right before the last look at the original is kept", async () => {
+  fill({ x: "old", y: "old" });
+  const looks: string[] = [];
+  vi.mocked(headS3Object).mockImplementation(async (bucket, key) => {
+    // The first two looks compare the files before the move starts.
+    if (looks.push(key) === 3) fill({ x: "new" });
+
+    return head(bucket, key);
+  });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "x or its copy changed during the move",
+  );
+
+  expect(looks.slice(2)).toEqual([`${ROOT}y`, `${ROOT}x`]);
+  expect(files()).toEqual({ x: "new", y: "old" });
+});
+
+test("a change that was seen is told, also when the next look would fail", async () => {
+  fill({ x: "old", y: "old" });
+  let looks = 0;
+  vi.mocked(headS3Object).mockImplementation(async (bucket, key) => {
+    looks += 1;
+    if (looks === 3) fill({ y: "new" });
+    if (looks > 3) throw new Error("SlowDown");
+
+    return head(bucket, key);
+  });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "x or its copy changed during the move",
+  );
+
+  expect(files()).toEqual({ x: "old", y: "new" });
+});
+
+test("a file stays when its equal copy is deleted during the move", async () => {
+  fill(FIRST_16);
+  fill({ "a/y.txt": "y", "b/y.txt": "y" });
+  vi.mocked(copyS3Object).mockImplementationOnce(async () => {
+    objects.delete(`${ROOT}b/y.txt`);
+  });
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
+    "a/y.txt or its copy changed during the move",
+  );
+
+  expect(files()).toMatchObject({ "a/y.txt": "y" });
+});
+
+test("a file is not dropped for an equal one in a store that sends no ETag", async () => {
+  store.hasETags = false;
+  fill({ x: "same", y: "same" });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "y already exists",
+  );
+
+  expect(files()).toEqual({ x: "same", y: "same" });
+});
+
 test("an upload that rewrites a folder marker during the move does not stop it", async () => {
-  fill({ "a/x.txt": "x", "a/z/": "", "b/z/": "" });
+  fill({ ...FIRST_16, "a/z/": "", "b/z/": "" });
   vi.mocked(copyS3Object).mockImplementationOnce(async () => {
     fill({ "b/x.txt": "x", "b/z/new.txt": "new" });
-    clock.lastModified = "after";
+    heads.set(`${ROOT}b/z/`, { ContentType: "text/plain", ETag: '"new"' });
+    store.lastModified = "after";
   });
 
   await renameWorkspacePath(REF, "a", "b");
 
-  expect(files()).toEqual({ "b/x.txt": "x", "b/z/": "", "b/z/new.txt": "new" });
+  expect(files()).toMatchObject({ "b/z/": "", "b/z/new.txt": "new" });
+  expect(files()).not.toHaveProperty(["a/z/"]);
 });
 
 test("a file already copied is only deleted, and not read when its ETag says so", async () => {

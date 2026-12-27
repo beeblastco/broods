@@ -26,6 +26,8 @@ const { bucket, mockSend } = vi.hoisted(() => {
       $metadata: { httpStatusCode: 403 },
     });
   };
+  const etag = (bytes: Uint8Array | undefined): string =>
+    `"etag-${Buffer.from(bytes ?? []).toString("hex")}"`;
   const mockSend = vi.fn(async (command: object): Promise<object> => {
     if (command instanceof ListObjectsV2Command) {
       const { Prefix = "", MaxKeys } = command.input;
@@ -35,7 +37,11 @@ const { bucket, mockSend } = vi.hoisted(() => {
         Contents: keys
           .sort()
           .slice(0, MaxKeys)
-          .map((key) => ({ Key: key, Size: bucket.get(key)?.byteLength })),
+          .map((key) => ({
+            Key: key,
+            Size: bucket.get(key)?.byteLength,
+            ETag: etag(bucket.get(key)),
+          })),
       };
     }
     if (command instanceof CopyObjectCommand) {
@@ -57,6 +63,7 @@ const { bucket, mockSend } = vi.hoisted(() => {
 
       return {
         ContentLength: bytes.byteLength,
+        ETag: etag(bytes),
         Body: { transformToByteArray: async () => bytes },
       };
     }
@@ -173,6 +180,63 @@ test("a moved folder marker keeps its content while files move into that folder"
   expect(bucket.get(`${root}lib/d1/`)).toEqual(new Uint8Array([99]));
 });
 
+test("a file stays when its equal copy is gone and a missing key answers 403", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  // 16 files move at a time, so the one after them is looked up after the first copies.
+  for (let index = 0; index < 16; index += 1)
+    bucket.set(`${root}a/x${index}`, new Uint8Array(1));
+  for (const path of ["a/y", "b/y"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+  mockSend.mockImplementation(async (command) => {
+    if (command instanceof CopyObjectCommand) bucket.delete(`${root}b/y`);
+
+    return send(command);
+  });
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow("Forbidden");
+
+  expect(bucket.has(`${root}a/y`)).toBe(true);
+});
+
+test("a move to a path of 400 folders looks them up a few at a time", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  bucket.set(`${root}x.txt`, new Uint8Array(1));
+  const link = slowLink();
+
+  await renameWorkspacePath(REF, "x.txt", `${"d/".repeat(400)}x.txt`);
+
+  // 16 for the folders, and two each for the file to move and its new name.
+  expect(link.peak()).toBe(20);
+  expect(bucket.has(`${root}${"d/".repeat(400)}x.txt`)).toBe(true);
+});
+
+test("a refused last look at a copy leaves no look at its original running", async () => {
+  const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
+  for (const path of ["x", "y"])
+    bucket.set(`${root}${path}`, new Uint8Array(1));
+  let looks = 0;
+  let running = 0;
+  mockSend.mockImplementation(async (command) => {
+    if (!(command instanceof HeadObjectCommand)) return send(command);
+    looks += 1;
+    // The first two looks compare the files before the move starts.
+    if (looks > 2 && command.input.Key === `${root}y`)
+      throw new Error("AccessDenied");
+    running += 1;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    running -= 1;
+
+    return send(command);
+  });
+
+  await expect(renameWorkspacePath(REF, "x", "y")).rejects.toThrow(
+    "AccessDenied",
+  );
+
+  expect(running).toBe(0);
+  expect(bucket.has(`${root}x`)).toBe(true);
+});
+
 test("a missing file is a client error, not a crash", async () => {
   const namespace = await workspaceNamespace("account_a", "workspace_a");
   bucket.set(`${namespace}/gone.txt.bak`, new Uint8Array(1));
@@ -241,7 +305,6 @@ test("a cut off move of a path with an empty folder name can be run again", asyn
   const root = `${await workspaceNamespace("account_a", "workspace_a")}/`;
   for (const path of ["a//x.txt", "a//y.txt"])
     bucket.set(`${root}${path}`, new Uint8Array(1));
-  const send = mockSend.getMockImplementation()!;
   mockSend.mockImplementation(async (command) => {
     if (command instanceof DeleteObjectCommand) throw new Error("cut off");
 
