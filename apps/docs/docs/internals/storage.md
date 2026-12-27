@@ -249,14 +249,14 @@ A list below is whole only when it ends with `end of list`. Without that line a 
          "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null |
          jq -er --arg folder "$folder" '.disks[] | select(.folder == $folder) | .disk') || no "no disk found for '$folder'"
      fi
-     trap : INT; umask 0; root=$(realpath "$(mktemp -d)"); to="$root/$rest"; part= ok=
+     trap : INT; umask 0; root=$(realpath "$(mktemp -d)") || no "no temporary folder"; to="$root/$rest"; part= ok=
      FILE_SYSTEM_TOKEN=$(token "$id") file-system session up --server "${MOUNT:?}" --tls "$root" || { file-system session down --clear "$root"; no "no mount"; }
      [ "$(realpath -m "$to")" = "$to" ] && [ ! -e "$to" ] && mkdir -p "$(dirname "$to")" && part=$(mktemp "$to.XXXXXX") &&
        size=$(aws s3api head-object --bucket "$BUCKET" --key "$disk/$path" --query ContentLength --output text) &&
        aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$path" "$part" && [ "$(wc -c < "$part")" -eq "$size" ] &&
        file-system session flush --timeout 1800 "$root" && mv -nT "$part" "$to" && [ ! -e "$part" ] && ok=1
      [ "$ok" ] || rm -f "$part"
-     file-system session down --clear --timeout 1800 "$root" || no "not saved: run 'file-system session down --clear $root' once the server answers, before the pause ends"
+     file-system session down --clear --timeout 1800 "$root" || no "not saved: run 'file-system session down --clear --timeout 1800 $root' once the server answers, before the pause ends, then the late list again"
      [ "$ok" ] || no "see above, or it is there already"
      echo "copied: '$path' to disk $id"
    )
