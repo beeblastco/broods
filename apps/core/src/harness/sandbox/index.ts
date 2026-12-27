@@ -11,6 +11,7 @@ import { MicrovmSandboxExecutor } from "./microvm-executor.ts";
 import type {
   SandboxExecutor,
   SandboxExecutorConfig,
+  SandboxJobRead,
   SandboxProvider,
   SandboxReservationRef,
 } from "./types.ts";
@@ -49,6 +50,15 @@ export function createSandboxExecutor(
       config,
       executor.runBackground.bind(executor),
     );
+  }
+  if (executor.readJob) {
+    const readJob = executor.readJob.bind(executor);
+    // It never starts a machine, so it does not count against the account's sandbox limit.
+    executor.readJob = async (request): Promise<SandboxJobRead> => {
+      await assertSandboxBudget(accountId);
+
+      return readJob(request);
+    };
   }
   if (executor.resume) {
     executor.resume = budgeted(

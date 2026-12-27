@@ -42,8 +42,6 @@ const envValueSecretsCache = new Map<string, readonly string[]>();
 const compiledSecretsCache = new WeakMap<readonly string[], CompiledSecrets>();
 let cachedEnvValues: string[] = [];
 let cachedEnvSnapshot = new Map<string, string>();
-let lastCompiledInput: readonly string[] | undefined;
-let lastCompiledResult: CompiledSecrets | undefined;
 
 export function collectSecretValues(value: unknown): string[] {
   const secrets = new Set<string>();
@@ -315,20 +313,10 @@ const compiledSerializedCache = new WeakMap<
 
 function compileSecrets(secretValues: readonly string[]): CompiledSecrets {
   if (secretValues.length === 0) return EMPTY_COMPILED_SECRETS;
-  if (secretValues === lastCompiledInput && lastCompiledResult) {
-    return lastCompiledResult;
-  }
   const cached = compiledSecretsCache.get(secretValues);
-  if (cached) {
-    lastCompiledInput = secretValues;
-    lastCompiledResult = cached;
-
-    return cached;
-  }
+  if (cached) return cached;
   const compiled = buildCompiledSecrets(matchableSecrets(secretValues));
   compiledSecretsCache.set(secretValues, compiled);
-  lastCompiledInput = secretValues;
-  lastCompiledResult = compiled;
 
   return compiled;
 }
@@ -433,8 +421,6 @@ function matchableSecrets(secretValues: readonly string[]): string[] {
   for (const secret of secretValues) {
     if (secret.length >= 4) unique.add(secret);
   }
-  if (unique.size <= 1) return [...unique];
-
   return [...unique].sort((left, right) => right.length - left.length);
 }
 
