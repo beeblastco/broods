@@ -720,6 +720,7 @@ test("a self-hosted install is told extra usage is off", async () => {
 test("an owner listed as unlimited is never charged, and their page shows extra usage off", async () => {
   vi.stubEnv("BROODS_UNLIMITED_OWNERS", `auth_other, ${PAYER}`);
   const t = await billingTest();
+  stubCoreAccountDelete(t);
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
   await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 600 });
 
@@ -737,6 +738,12 @@ test("an owner listed as unlimited is never charged, and their page shows extra 
     charged: false,
     cents: { egressGb: 0 },
   });
+
+  vi.useFakeTimers({ now: MAR_2 });
+  await t.run(async (ctx) => await purgeUser(ctx, await ownerRow(ctx)));
+  vi.useRealTimers();
+
+  expect(await charges(t)).toEqual([]);
 });
 
 test("an invoice of another kind changes no charge", async () => {
