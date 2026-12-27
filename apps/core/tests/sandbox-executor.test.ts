@@ -2824,6 +2824,55 @@ describe("createSandboxExecutor", () => {
     expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(kept ? 1 : 0);
   });
 
+  it.each([
+    ["shows no MicroVM it stopped when a rejected claim's record stays", true],
+    ["stops its own MicroVM after a lost claim with no readable winner", false],
+  ])("%s", async (_name, rejected) => {
+    claimSandboxInstanceMock.mockImplementationOnce(
+      async (_provider, _key, externalId): Promise<boolean> => {
+        if (rejected) {
+          storedSandboxExternalId = externalId;
+          throw new Error("Convex is away");
+        }
+        getSandboxExternalIdMock.mockImplementationOnce(async () => {
+          throw new Error("Convex is away");
+        });
+
+        return false;
+      },
+    );
+    if (rejected) {
+      deleteSandboxInstanceMock.mockImplementationOnce(async () => {
+        throw new Error("Convex is away");
+      });
+    }
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await expect(
+      createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        controlPlane: { accountId: "acct_1", sandboxId: "sandbox_1" },
+      }).run({
+        code: "echo ok",
+        namespace: microvmNamespace(),
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("Convex is away");
+
+    expect(
+      microvmSendMock.mock.calls.filter(
+        ([command]) =>
+          (command as { _type?: string })._type === "TerminateMicrovm",
+      ),
+    ).toHaveLength(1);
+    expect(upsertSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+
   it("reports a missing reserved MicroVM as absent during status refresh", async () => {
     storedSandboxExternalId = "microvm-missing";
     microvmGetResponses = [

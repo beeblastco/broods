@@ -250,23 +250,23 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
     return some (created, true)
   let claimed ← tryCatch claim fun error => do
     if isUnsupported error then Prog.fail error
-    let undo : Prog Json := do
+    let undo : Prog Unit := do
       deleteFromHost created
-      Prog.effect "deleteSandboxInstance" [toJson "sandbox", key, accountId, sandboxId created]
-    let _ ← tryCatch undo fun failure => do
+      let _ ← Prog.attempt "deleteSandboxInstance"
+        [toJson "sandbox", key, accountId, sandboxId created]
+    tryCatch undo fun failure => do
       if isUnsupported failure then Prog.fail failure
       let _ ← Prog.effect "toErrorMessage" [failure]
       match ← Prog.attempt "getSandboxExternalId" [toJson "sandbox", key] with
       | .ok reserved => if same reserved (sandboxId created) then mirrorCreated
       | _ => pure ()
-      return Json.null
     Prog.fail error
   if let some reservation := claimed then return reservation
-  let winner ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
   tryCatch (deleteFromHost created) fun error => do
     if isUnsupported error then Prog.fail error
     let _ ← Prog.effect "toErrorMessage" [error]
     pure ()
+  let winner ← Prog.effect "getSandboxExternalId" [toJson "sandbox", key]
   if !truthy winner then
     Prog.throwError "Error" "failed to reserve workdir sandbox (lost create race)"
   return (← reconnect call winner, false)

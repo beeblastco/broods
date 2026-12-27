@@ -2141,6 +2141,61 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
     expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(kept ? 1 : 0);
   });
 
+  it("shows no sandbox it deleted when a rejected claim's record stays", async () => {
+    claimSandboxInstanceMock.mockImplementationOnce(
+      async (_provider, _key, externalId): Promise<boolean> => {
+        storedSandboxExternalId = externalId;
+        throw new Error("claim response lost");
+      },
+    );
+    deleteSandboxInstanceMock.mockImplementationOnce(async () => {
+      throw new Error("Convex is away");
+    });
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      controlPlane: { accountId: "acct_1", sandboxId: "sandbox_1" },
+      options: { workdirUrl: BASE },
+    });
+
+    await expect(
+      executor.acquireHarnessReservation({
+        reservationKey: "harness:session-1",
+      }),
+    ).rejects.toThrow("claim response lost");
+
+    expect(storedSandboxExternalId).toBe("sbx_new");
+    expect(upsertSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+
+  it("deletes its own sandbox after a lost claim even when the winner cannot be read", async () => {
+    claimSandboxInstanceMock.mockImplementationOnce(async () => {
+      getSandboxExternalIdMock.mockImplementationOnce(async () => {
+        throw new Error("Convex is away");
+      });
+
+      return false;
+    });
+    const executor = await newExecutor({
+      provider: "sandbox",
+      persistent: true,
+      options: { workdirUrl: BASE },
+    });
+
+    await expect(
+      executor.acquireHarnessReservation({
+        reservationKey: "harness:session-1",
+      }),
+    ).rejects.toThrow("Convex is away");
+
+    expect(
+      fetchCalls.some(
+        (call) =>
+          call.method === "DELETE" && call.path === "/v1/sandboxes/sbx_new",
+      ),
+    ).toBe(true);
+  });
+
   it("cleans up a newly claimed reservation when its lifecycle fails", async () => {
     execResult = {
       exit_code: 1,

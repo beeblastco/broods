@@ -837,11 +837,11 @@ private def acquire (call cfg request : Json) : M Acquired := do
       queueUpsert cfg keyJson id (field request "metadata") [("logStream", stream)]
       cacheTarget cfg key id endpoint
       return { id := id, endpoint := endpoint, first := true }
-  let winner ← effect "getSandboxExternalId" [provider, keyJson]
   match ← attemptM (terminate id) with
   | .ok _ => pure ()
   | .error error =>
     if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
+  let winner ← effect "getSandboxExternalId" [provider, keyJson]
   let reconnected ←
     if truthy winner then
       match ← attemptM (reconnect cfg winner) with

@@ -1007,7 +1007,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
             key,
             this.#config.controlPlane?.accountId,
             created.microvmId,
-          ),
+          ).catch(() => {}),
         )
         .catch(async (): Promise<void> => {
           // The owner can stop it only through its dashboard row, which needs a reservation.
@@ -1017,8 +1017,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
         .catch(() => {});
       throw error;
     }
-    const winner = await getSandboxExternalId(PROVIDER, key);
     await this.#terminate(created.microvmId).catch(() => {});
+    const winner = await getSandboxExternalId(PROVIDER, key);
     const reconnected = winner
       ? await this.#reconnect(winner).catch(() => null)
       : null;

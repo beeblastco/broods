@@ -716,7 +716,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
             ns,
             this.#config.controlPlane?.accountId,
             created.id,
-          ),
+          ).catch(() => {}),
         )
         .catch(async (failure: unknown): Promise<void> => {
           logWarn("workdir sandbox cleanup failed", {
@@ -730,13 +730,13 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
         .catch(() => {});
       throw error;
     }
-    const winner = await getSandboxExternalId("sandbox", ns);
     await this.#deleteFromHost(created).catch((error: unknown): void => {
       logWarn("workdir sandbox delete failed", {
         sandboxId: created.id,
         error: toErrorMessage(error),
       });
     });
+    const winner = await getSandboxExternalId("sandbox", ns);
     if (!winner)
       throw new Error("failed to reserve workdir sandbox (lost create race)");
 
