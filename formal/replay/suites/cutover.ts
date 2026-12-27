@@ -160,8 +160,14 @@ export const suite: Suite = {
     {
       name: "an ended conversation's disk goes to the trash",
       file: INTEGRATIONS,
-      find: "await disk.destroy({ purge: true });",
-      replace: "await disk.destroy();",
+      find: "await disk.destroy({ purge: true, before: closedAt });",
+      replace: "await disk.destroy({ before: closedAt });",
+    },
+    {
+      name: "an ended conversation's folder goes without a look at who writes to it",
+      file: INTEGRATIONS,
+      find: "if (await disk.isWrittenSince(closedAt)) {",
+      replace: "if (closedAt < 0) {",
     },
     {
       name: "a deleted account loses its disks before its old files",
