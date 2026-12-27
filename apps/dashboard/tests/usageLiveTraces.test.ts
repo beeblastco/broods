@@ -2,9 +2,14 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { PathParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import type { ObservabilitySubscribeMessage } from "../../../packages/broods/src/observability-contracts";
-import { useObservabilityStream } from "../app/hooks/useObservabilityStream";
+import type {
+  ObservabilityClientMessage,
+  ObservabilityServerMessage,
+} from "../../../packages/broods/src/observability-contracts";
+import { useLiveSpans } from "../app/(main)/[projectId]/dashboard/components/TokensUsagePanel";
+import type { ObservabilitySpanRow } from "../app/hooks/useObservabilityStream";
 import { useTween } from "../app/hooks/useTween";
+import { STREAM_COMMIT_MS } from "../app/lib/perfReport";
 
 const CURSOR = "AAAAAAAAAAAAAAAAAAAAAA";
 const GLOBALS = [
@@ -21,12 +26,13 @@ let savedBaseUrl: string | undefined;
 let frames: Array<(now: number) => void> = [];
 let sockets: FakeSocket[] = [];
 let shown: number[][] = [];
+let spans: ObservabilitySpanRow[] = [];
 let root: Root;
 
 class FakeSocket {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
-  readonly sent: ObservabilitySubscribeMessage[] = [];
+  readonly sent: ObservabilityClientMessage[] = [];
   readyState = FakeSocket.OPEN;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
@@ -41,7 +47,7 @@ class FakeSocket {
   }
 
   send(message: string): void {
-    this.sent.push(JSON.parse(message) as ObservabilitySubscribeMessage);
+    this.sent.push(JSON.parse(message) as ObservabilityClientMessage);
   }
 }
 
@@ -57,6 +63,7 @@ beforeEach(() => {
     nodeType: 9,
     activeElement: null,
     addEventListener: (): void => {},
+    removeEventListener: (): void => {},
   };
   const values: Record<string, unknown> = {
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -67,6 +74,8 @@ beforeEach(() => {
       frames.push(step),
     window: {
       HTMLIFrameElement: class {},
+      addEventListener: (): void => {},
+      removeEventListener: (): void => {},
       document: document,
       matchMedia: (): { matches: boolean } => ({ matches: false }),
     },
@@ -135,9 +144,81 @@ test("a stream without a backfill resumes after its cursor when the connection d
   ]);
 });
 
+test("a run gone quiet is looked up once, and its stored end replaces the running row", async () => {
+  await stream("ticket-1");
+  const [socket] = sockets;
+  const now = Date.now();
+  await act(() => {
+    socket.onopen?.();
+    receive(socket, { type: "ready", seq: CURSOR });
+    receive(socket, live(run("lost", now - 120_000)));
+    receive(socket, live(run("busy", now - 120_000)));
+    receive(
+      socket,
+      live({ ...run("busy", now), kind: "tool.call", spanId: "t1" }),
+    );
+  });
+  await act(() => Bun.sleep(STREAM_COMMIT_MS * 2));
+  const lookups = [{ type: "fetchTrace", traceId: "lost" }];
+  expect(socket.sent.slice(1)).toEqual(lookups);
+
+  const ended = { ...run("lost", now - 120_000), status: "ok" as const };
+  await act(() =>
+    receive(socket, { type: "backfill", stream: "traces", entries: [ended] }),
+  );
+  expect(spans.find((span) => span.traceId === "lost")?.status).toBe("ok");
+  expect(socket.sent.slice(1)).toEqual(lookups);
+});
+
+test("a run still going after its lookup is not asked for again at once", async () => {
+  await stream("ticket-1");
+  const [socket] = sockets;
+  await act(() => {
+    socket.onopen?.();
+    receive(socket, { type: "ready", seq: CURSOR });
+    receive(socket, live(run("slow", Date.now() - 120_000)));
+  });
+  await act(() => Bun.sleep(STREAM_COMMIT_MS * 2));
+  await act(() =>
+    receive(socket, {
+      type: "backfill",
+      stream: "traces",
+      entries: [],
+      error: "Trace not found",
+    }),
+  );
+  expect(socket.sent.slice(1)).toEqual([
+    { type: "fetchTrace", traceId: "slow" },
+  ]);
+});
+
 async function frame(now: number): Promise<void> {
   const [step] = frames.splice(0, 1);
   await act(() => step(now));
+}
+
+function live(entry: ObservabilitySpanRow): ObservabilityServerMessage {
+  return { type: "span", entry: entry };
+}
+
+function receive(
+  socket: FakeSocket,
+  message: ObservabilityServerMessage,
+): void {
+  socket.onmessage?.({ data: JSON.stringify(message) });
+}
+
+function run(traceId: string, at: number): ObservabilitySpanRow {
+  return {
+    traceId: traceId,
+    spanId: `${traceId}-root`,
+    name: "agent.task",
+    kind: "task",
+    status: "running",
+    startTimeMs: at,
+    endTimeMs: at,
+    durationMs: 0,
+  };
 }
 
 async function stream(apiKey: string): Promise<void> {
@@ -157,12 +238,7 @@ async function tween(target: number[][]): Promise<void> {
 }
 
 function StreamProbe({ apiKey }: { apiKey: string }): null {
-  useObservabilityStream({
-    stream: "traces",
-    projectSlug: "shop",
-    stageSlug: "dev",
-    apiKey: apiKey,
-  });
+  spans = useLiveSpans("shop", "dev", apiKey);
 
   return null;
 }
