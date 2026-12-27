@@ -19,7 +19,11 @@ import { stubCoreAccountDelete } from "./coreAccountDelete";
 const PAYER = "auth_payer";
 const CUSTOMER_ID = "cus_payer";
 const WEBHOOK_SECRET = "whsec_extra_usage_test";
-const INCLUDED_EGRESS = PLAN_LIMITS.pro.caps.egressGb;
+const PRO = PLAN_LIMITS.pro.caps;
+const INCLUDED_EGRESS = PRO.egressGb;
+// 3.2 hours and 20 GB past whatever Pro includes.
+const SANDBOX_HOURS = PRO.sandboxHours + 3.2;
+const STORED_GB = PRO.storageGb + 20;
 const JAN_10 = Date.UTC(2027, 0, 10, 12);
 const FEB_2 = Date.UTC(2027, 1, 2, 6);
 const FEB_10 = Date.UTC(2027, 1, 10, 12);
@@ -51,6 +55,16 @@ const stripe = vi.hoisted(() => ({
   finalized: [] as Array<{ id: string; params: unknown }>,
   failNext: null as "line" | "finalize" | null,
   planCards: {} as Record<string, string | null>,
+}));
+
+// Test prices, so a price change edits one table and the one test that pins it.
+vi.mock("../model/extraUsageRates", () => ({
+  EXTRA_USAGE_RATES_EUR: {
+    sandboxHours: 0.2,
+    hostedMcpHours: 0.1,
+    storageGb: 0.05,
+    egressGb: 0.1,
+  },
 }));
 
 const caller = vi.hoisted(() => ({ authId: "auth_payer" }));
@@ -260,14 +274,14 @@ test("each resource is its own line at its own price", async () => {
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
   const hour = 3600;
   await recordAt(t, FEB_10, accountId, {
-    // The default 1 vCPU / 2 GB size for 21.2 hours: 3.2 past the included 18.
-    sandboxVcpuSeconds: 21.2 * hour,
-    sandboxGbSeconds: 21.2 * hour * 2,
+    // The default 1 vCPU / 2 GB size.
+    sandboxVcpuSeconds: SANDBOX_HOURS * hour,
+    sandboxGbSeconds: SANDBOX_HOURS * hour * 2,
     egressGb: INCLUDED_EGRESS + 4.5,
   });
-  // 28 daily snapshots of 70 GB: 20 GB past the included 50, all month.
+  // 28 daily snapshots of the same size, all month.
   await recordAt(t, FEB_10, accountId, {
-    storageGbMonths: (70 / DAYS_PER_MONTH) * 28,
+    storageGbMonths: (STORED_GB / DAYS_PER_MONTH) * 28,
   });
 
   await sweepAt(t, MAR_2);
@@ -466,7 +480,7 @@ test("a crash between two lines adds only the missing line on the retry", async 
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
   await recordAt(t, FEB_10, accountId, {
     egressGb: INCLUDED_EGRESS + 15,
-    storageGbMonths: (70 / DAYS_PER_MONTH) * 28,
+    storageGbMonths: (STORED_GB / DAYS_PER_MONTH) * 28,
   });
   stripe.failNext = "line";
 
@@ -655,8 +669,8 @@ test("the Billing page is told the extra per resource, the early charge and its 
   await sweepAt(t, FEB_10);
   await recordAt(t, FEB_20, accountId, {
     egressGb: 100,
-    sandboxVcpuSeconds: 21.2 * 3600,
-    sandboxGbSeconds: 21.2 * 3600 * 2,
+    sandboxVcpuSeconds: SANDBOX_HOURS * 3600,
+    sandboxGbSeconds: SANDBOX_HOURS * 3600 * 2,
   });
 
   const extra = await pageAt(t, FEB_20);

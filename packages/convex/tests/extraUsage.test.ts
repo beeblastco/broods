@@ -1,7 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import {
   chargesExtraUsage,
-  EXTRA_USAGE_RATES_EUR,
   extraCents,
   extraQuantities,
   sumCents,
@@ -9,6 +8,16 @@ import {
 } from "../model/extraUsage";
 import { PLAN_LIMITS } from "../model/planLimits";
 import { DAYS_PER_MONTH } from "../model/pricing";
+
+// Test prices, so a price change edits one table and the one test that pins it.
+vi.mock("../model/extraUsageRates", () => ({
+  EXTRA_USAGE_RATES_EUR: {
+    sandboxHours: 0.2,
+    hostedMcpHours: 0.1,
+    storageGb: 0.05,
+    egressGb: 0.1,
+  },
+}));
 
 const PRO = PLAN_LIMITS.pro.caps;
 const NOTHING = {
@@ -25,7 +34,11 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-test("the prices past the included amounts are the ones the owner set", () => {
+test("the prices past the included amounts are the ones the owner set", async () => {
+  const { EXTRA_USAGE_RATES_EUR } = await vi.importActual<
+    typeof import("../model/extraUsageRates")
+  >("../model/extraUsageRates");
+
   expect(EXTRA_USAGE_RATES_EUR).toEqual({
     sandboxHours: 0.2,
     hostedMcpHours: 0.1,

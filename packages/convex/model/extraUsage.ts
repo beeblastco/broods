@@ -4,15 +4,8 @@
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import type { ResourceCaps } from "./planLimits";
+import { EXTRA_USAGE_RATES_EUR } from "./extraUsageRates";
 import { DAYS_PER_MONTH } from "./pricing";
-
-// A sandbox or hosted MCP hour is the meter's default-size hour, as the caps are.
-export const EXTRA_USAGE_RATES_EUR: ResourceCaps = {
-  sandboxHours: 0.2,
-  hostedMcpHours: 0.1,
-  storageGb: 0.05,
-  egressGb: 0.1,
-};
 
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 

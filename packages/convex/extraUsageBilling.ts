@@ -15,7 +15,6 @@ import {
   EXTRA_USAGE_CLOSE_DAY,
   EXTRA_USAGE_EARLY_CHARGE_CENTS,
   EXTRA_USAGE_MIN_CHARGE_CENTS,
-  EXTRA_USAGE_RATES_EUR,
   sumCents,
 } from "./model/extraUsage";
 import {
@@ -23,6 +22,7 @@ import {
   openCharge,
   previousMonth,
 } from "./model/extraUsageCharges";
+import { EXTRA_USAGE_RATES_EUR } from "./model/extraUsageRates";
 import { currentOf } from "./model/orgBilling";
 import { userByAuthId } from "./model/ownership/org";
 import { isManagedService, type ResourceCaps } from "./model/planLimits";

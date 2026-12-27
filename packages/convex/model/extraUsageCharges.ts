@@ -6,7 +6,6 @@ import {
   closeDay,
   EXTRA_USAGE_EARLY_CHARGE_CENTS,
   EXTRA_USAGE_MIN_CHARGE_CENTS,
-  EXTRA_USAGE_RATES_EUR,
   extraCents,
   extraQuantities,
   type ExtraUsageState,
@@ -16,6 +15,7 @@ import {
   sumCents,
   unbilledCents,
 } from "./extraUsage";
+import { EXTRA_USAGE_RATES_EUR } from "./extraUsageRates";
 import { limitsApply, PLAN_LIMITS, type ResourceCaps } from "./planLimits";
 import { meterHours, meterMonth } from "./pricing";
 
