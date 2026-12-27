@@ -5111,6 +5111,10 @@ paths:
     patch:
       tags: [Workspaces]
       summary: Rename a workspace file or folder
+      description: >-
+        Moving a folder up is refused with 400, and nothing moves, when one of its files would
+        overwrite another. For example, `a/b` cannot move to `a` while it holds both `x` and `b/x`.
+        Rename it to an unused name first, then move it.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
