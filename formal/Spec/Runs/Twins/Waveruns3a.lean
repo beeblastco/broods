@@ -263,11 +263,13 @@ def getConnection (call : Json) : Prog Json := do
     return ← Prog.throwError "Error" "NATS_URL is not configured"
   return connection
 
-/-- `LiveNatsPublisher.close`. -/
+/-- `LiveNatsPublisher.close`. A flush that fails or outlasts the 2 s wait is ignored. -/
 def close (call : Json) : Prog Json := do
   if !truthy (Twin.field (Twin.self call) "connectionPromise") then
     return Twin.undefinedJson
-  let _ ← Prog.attempt "connection.flush"
+  -- A race, so the slower of the two may still be pending.
+  let _ ← Prog.par
+    [("connection.flush", .arr #[]), ("Bun.sleep", .arr #[toJson (2000 : Nat)])] true .done
   return Twin.undefinedJson
 
 /-- `LiveNatsPublisher.publish`: never throws. A failed stream setup is only logged. -/
@@ -634,8 +636,10 @@ def publicEventIdFromScoped (call : Json) : Prog Json :=
 
 /-- `bindAsyncToolResultSandbox`. -/
 def bindAsyncToolResultSandbox (call : Json) : Prog Json :=
+  let jobWatch := Twin.callArg call 2
   Prog.effect "runtime.mutate" ["bindAsyncToolResultSandbox", Json.mkObj
-    [("resultId", Twin.callArg call 0), ("sandbox", Twin.callArg call 1)]]
+    ([("resultId", Twin.callArg call 0), ("sandbox", Twin.callArg call 1)] ++
+     if undef jobWatch then [] else [("jobWatch", jobWatch)])]
 
 /-- `markAsyncToolResultCompleted`: only a row still processing moves. -/
 def markAsyncToolResultCompleted (call : Json) : Prog Json := do

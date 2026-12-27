@@ -1,34 +1,17 @@
 import Spec.Twin
+import Spec.Sandbox.Twins.Prelude
 
 namespace Spec.Sandbox.Wavesandbox5a
 
 open Lean Spec
-
-private def field (value : Json) (name : String) : Json :=
-  (value.getObjVal? name).toOption.getD Twin.undefinedJson
-
-private def isUndefined (value : Json) : Bool :=
-  value.compress == Twin.undefinedJson.compress
-
-/-- JavaScript truthiness of a recorded value. -/
-private def truthy (value : Json) : Bool :=
-  if isUndefined value then false else
-    match value with
-    | .null => false
-    | .bool item => item
-    | .str item => !item.isEmpty
-    | .num item => item.mantissa != 0
-    | _ => true
+open Spec.Sandbox.Prelude (field isNullish isUndef str truthy)
 
 /-- `{ ...base, ...entries }`. The recorder drops a key whose value is `undefined`. -/
 private def spread (base : Json) (entries : List (String × Json)) : Json :=
-  let present := entries.filter fun (_, item) => !isUndefined item
+  let present := entries.filter fun (_, item) => !isUndef item
   match base with
   | .obj kvs => .obj (present.foldl (fun acc (key, item) => acc.insert key item) kvs)
   | _ => Json.mkObj present
-
-private def stringOf (value : Json) : String :=
-  (value.getStr?).toOption.getD ""
 
 /-- A sandbox `loadSandbox` has read: its stored record and its config with a control plane. -/
 private abbrev Loaded := Json × Json
@@ -42,7 +25,7 @@ private def finishSandbox (accountId : Json) (sandboxId : String) (record : Json
     let config := field record "config"
     let options := field config "options"
     let _ ← Prog.effect "assertNoRetiredOptions"
-      [field config "provider", if isUndefined options || options == .null then Json.mkObj [] else options]
+      [field config "provider", if isUndef options || options == .null then Json.mkObj [] else options]
     let controlPlane ← Prog.effect "sandboxControlPlane" [accountId, record]
     let loaded : Loaded := (record, spread config [("controlPlane", controlPlane)])
     return (sandboxId, loaded)
@@ -54,7 +37,7 @@ private def loadWorkspace (accountId agentId scope : Json) (fallback : Option Js
   let workspaceId := field ref "workspaceId"
   if !truthy record then
     Prog.throwError "Error"
-      s!"Referenced workspace not found: {stringOf workspaceId} (as \"{stringOf name}\")"
+      s!"Referenced workspace not found: {str workspaceId} (as \"{str name}\")"
   let chosen := field ref "sandbox"
   let effective := match chosen with
     | .null => none
@@ -112,15 +95,15 @@ def resolveAgentRuntime (call : Json) : Prog Json := do
   let accountId := field identity "accountId"
   let agentId := field identity "agentId"
   let rawScope := Twin.callArg call 2
-  let scope := if isUndefined rawScope then Json.mkObj [] else rawScope
+  let scope := if isUndef rawScope then Json.mkObj [] else rawScope
   let _ ← Prog.effect "getStorage"
-  let sandboxIds := (jsonList (field agentConfig "sandboxes")).map stringOf
+  let sandboxIds := (jsonList (field agentConfig "sandboxes")).map str
   let refs := jsonList (field agentConfig "workspaces")
   if !truthy accountId && !sandboxIds.isEmpty then
     Prog.throwError "Error" "Cannot resolve sandbox reference without an account"
   if !truthy accountId && !refs.isEmpty then
     Prog.throwError "Error" "Cannot resolve workspace reference without an account"
-  let custom := refs.map fun ref => stringOf (field ref "sandbox")
+  let custom := refs.map fun ref => str (field ref "sandbox")
   let ids := (sandboxIds ++ custom.filter (!·.isEmpty)).eraseDups
   let values ← Prog.joinAll ((ids.map fun id =>
       ("storage.sandboxConfigs .getById", [accountId, toJson id])) ++
@@ -134,9 +117,6 @@ def resolveAgentRuntime (call : Json) : Prog Json := do
   let _ ← Prog.effect "assertDistinctSandboxNames" [.arr sandboxes.toArray]
   return Json.mkObj
     [("sandboxes", .arr sandboxes.toArray), ("workspaces", .arr workspaces.toArray)]
-
-private def isNullish (value : Json) : Bool :=
-  isUndefined value || value == .null
 
 private def base64Value (c : Char) : Option Nat :=
   if 'A' ≤ c ∧ c ≤ 'Z' then some (c.toNat - 'A'.toNat)
@@ -301,7 +281,7 @@ def sandboxFetch (call : Json) : Prog Json := do
     return responseJson 426 "Expected a WebSocket upgrade"
   if !truthy (field container "running") then
     return responseJson 409 "Sandbox is not running"
-  let url := stringOf (field (field request "$request") "url")
+  let url := str (field (field request "$request") "url")
   let name ← match nameParam url with
     | some raw => pure (promptName raw)
     | none => Prog.unsupported "a percent-encoded sandbox name"

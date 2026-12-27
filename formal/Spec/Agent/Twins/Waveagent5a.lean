@@ -1,4 +1,5 @@
 import Spec.Twin
+import Spec.Access.Twins.Js
 
 namespace Spec.Agent.Waveagent5a
 
@@ -306,26 +307,6 @@ def redactWithRunSecrets (call : Json) : Prog Json := do
   let secrets ← Prog.effect "compileSecrets" [Twin.param call 1]
   Prog.effect "redactRunValue" [Twin.callArg call 0, secrets]
 
-private def pad (width value : Nat) : String :=
-  let digits := toString value
-  String.ofList (List.replicate (width - digits.length) '0') ++ digits
-
-/-- `Date.prototype.toJSON` for a non-negative epoch in milliseconds. -/
-private def isoFromEpochMs (ms : Nat) : String :=
-  let days := ms / 86400000
-  let rest := ms % 86400000
-  let z := days + 719468
-  let era := z / 146097
-  let doe := z - era * 146097
-  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
-  let mp := (5 * doy + 2) / 153
-  let day := doy - (153 * mp + 2) / 5 + 1
-  let month := if mp < 10 then mp + 3 else mp - 9
-  let year := yoe + era * 400 + (if month ≤ 2 then 1 else 0)
-  s!"{pad 4 year}-{pad 2 month}-{pad 2 day}T{pad 2 (rest / 3600000)}:" ++
-    s!"{pad 2 (rest % 3600000 / 60000)}:{pad 2 (rest % 60000 / 1000)}.{pad 3 (rest % 1000)}Z"
-
 /-- `redactRunValue`: replaces secret text and keeps the shape, keys included. -/
 def redactRunValue (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
@@ -333,7 +314,7 @@ def redactRunValue (call : Json) : Prog Json := do
   if isString value then
     return ← Prog.effect "replaceSecretValues" [value, secrets]
   if let some ms := ((field value "$date").getNat?).toOption then
-    return ← Prog.effect "redactRunValue" [toJson (isoFromEpochMs ms), secrets]
+    return ← Prog.effect "redactRunValue" [toJson (Access.Js.isoOfMillis ms), secrets]
   if isArray value then
     let mut out : List Json := []
     for item in items value do

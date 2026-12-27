@@ -597,6 +597,10 @@ private def wdJobContext (call request : Json) : Prog (Json × String) := do
   let externalId ← Prog.effect "getSandboxExternalId" [jsStr "sandbox", key]
   if !truthy externalId then return ← fail "no reserved workdir sandbox for this workspace"
   let sandbox ← Wavesandbox8a.reconnect call externalId
+  let cfg := config call
+  Prog.spawn "saveSandboxInstance"
+    [jsStr "sandbox", key, externalId, accountOf cfg,
+     field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
   return (sandbox, (← wdRoot (config call)) ++ "/.fp-jobs/" ++ str (← Prog.effect "keyNamespace" [key]))
 
 /-- `#shell` of the workdir executor. -/
