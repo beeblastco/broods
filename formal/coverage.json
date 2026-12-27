@@ -558,7 +558,6 @@
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bBackgroundCommand",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bCreateOptions",
     "apps/core/src/harness/sandbox/e2b-executor.ts#e2bSpecs",
-    "apps/core/src/harness/sandbox/harness-shell-process.ts#delay",
     "apps/core/src/harness/sandbox/harness-shell-process.ts#readFileChunk",
     "apps/core/src/harness/sandbox/harness-shell-process.ts#shellProcessError",
     "apps/core/src/harness/sandbox/index.ts#budgeted",

@@ -33,8 +33,8 @@ export interface HarnessShellExecutor {
     options?: {
       env?: Record<string, string>;
       abortSignal?: AbortSignal;
-      /** Ends only the sending again of a refused call; the result of a sent one still comes. */
-      resendSignal?: AbortSignal;
+      /** Ends only the sending; the result of a command the sandbox took still comes. */
+      sendSignal?: AbortSignal;
     },
   ): Promise<{
     exitCode: number;
@@ -123,7 +123,7 @@ export class HarnessShellProcess {
     this.#root = root;
     this.#abortSignal = options.abortSignal;
     if (options.stdin)
-      this.stdin = processInputStream(executor, root, () => {
+      this.stdin = processInputStream(executor, root, options, () => {
         this.#lastActiveAt = Date.now();
         this.#endPause?.();
       });
@@ -194,7 +194,7 @@ export class HarnessShellProcess {
     // No abort signal: a launch dropped halfway leaves a command that nothing can kill.
     const result = await options.executor.exec(launch, {
       ...(options.env ? { env: options.env } : {}),
-      ...(options.abortSignal ? { resendSignal: options.abortSignal } : {}),
+      ...(options.abortSignal ? { sendSignal: options.abortSignal } : {}),
     });
     if (result.exitCode !== 0) {
       throw shellProcessError("spawn command", result);
@@ -225,7 +225,7 @@ export class HarnessShellProcess {
       return { exitCode: result.exitCode, stdout: stdout, stderr: stderr };
     } catch (error) {
       const cleanup = this.kill()
-        .then(() => this.wait())
+        .then(() => this.wait().catch(() => this.#removeFiles()))
         .catch(() => {});
       await raceWithAbort(cleanup, this.#abortSignal, () => this.kill()).catch(
         () => {},
@@ -444,6 +444,7 @@ function processFileStream(
 function processInputStream(
   executor: HarnessShellExecutor,
   root: string,
+  { abortSignal }: Pick<HarnessShellProcessOptions, "abortSignal">,
   onWritten: () => void,
 ): WritableStream<Uint8Array> {
   const stdin = shellQuote(`${root}.stdin`);
@@ -462,6 +463,7 @@ function processInputStream(
         // Opened read-write first, so a reader that is gone fails the write instead of blocking it.
         const result = await executor.exec(
           `[ -p ${stdin} ] && exec 5<> ${stdin} 6> ${stdin} 5>&- && printf %s ${shellQuote(encoded)} | base64 -d >&6`,
+          abortSignal ? { sendSignal: abortSignal } : undefined,
         );
         if (result.exitCode !== 0)
           throw shellProcessError("write stdin", result);

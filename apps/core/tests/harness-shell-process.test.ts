@@ -300,6 +300,40 @@ describe("harness shell process", () => {
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
   test.skipIf(!Bun.which("setsid"))(
+    "removes the files of a command whose look failed, once the kill worked",
+    async () => {
+      for (const killWorks of [true, false]) {
+        let root = "";
+        const command = await HarnessShellProcess.start({
+          executor: {
+            exec: async function (script) {
+              root = /[^']*broods-harness-process-[^.]*/.exec(script)![0];
+              if (isHarnessLook(script)) throw new Error("look lost");
+              if (script.includes("kill -TERM") && !killWorks) {
+                throw new Error("kill lost");
+              }
+
+              return bash.exec(script);
+            },
+          },
+          command: "sleep 2",
+          workingDirectory: "/",
+        });
+
+        await expect(command.collect()).rejects.toThrow("look lost");
+        const left = (await bash.exec(`ls ${root}.*`)).stdout;
+        // The next kill needs the pid file of a command that may still run.
+        if (killWorks) expect(left).toBe("");
+        else expect(left).toContain(".pid");
+        await bash.exec(
+          `[ -f ${root}.pid ] && kill -KILL -"$(cat ${root}.pid)"; rm -f ${root}.*`,
+        );
+      }
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
     "a kill after the files are removed leaves none behind",
     async () => {
       let root = "";

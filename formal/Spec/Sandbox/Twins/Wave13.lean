@@ -495,8 +495,10 @@ inductive Warm where
 
 /-- `#post`. `parse` runs on the body text and the response headers. -/
 private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs : Int) (abort : Json)
-    (warming : Bool) (parse : Json → Json → M Json) : M Warm := do
+    (warming : Bool) (parse : Json → Json → M Json) (sendSignal : Json := undef) : M Warm := do
   let token ← authToken id proxyPort
+  if truthy sendSignal then
+    let _ ← effect "request.sendSignal?.throwIfAborted"
   let deadline ← effect "AbortSignal.timeout" [toJson (timeoutMs + execGraceMs)]
   let signal ←
     if truthy abort then effect "AbortSignal.any" [Json.arr #[deadline, abort]] else pure deadline
@@ -522,20 +524,18 @@ private def post (id endpoint : Json) (path : String) (body : Json) (timeoutMs :
     return .done (← parse text (field (field response "$response") "headers"))
 
 /-- `#whileWarming`: repeats a guest call while the VM answers that it is still starting. -/
-private def whileWarming (id : Json) (budgetMs : Int) (attempt : M Warm)
-    (beforeResend : M Unit := pure ()) : M Json := do
+private def whileWarming (id : Json) (budgetMs : Int) (attempt : M Warm) : M Json := do
   let deadline := (← nowMs) + budgetMs
   let mut wait := retryMinDelayMs
   for _ in List.range 128 do
     match ← attempt with
     | .done response => return response
     | .retry status =>
-      if (← nowMs) ≥ deadline then
+      if (← nowMs) + wait ≥ deadline then
         let error ← effect "new MicrovmNotReadyError"
           [toJson s!"MicroVM {jsText id} did not become ready within {budgetMs}ms (last status {jsText status})"]
         return ← raise error
       delayMs wait
-      beforeResend
       wait := minInt (wait * 2) retryMaxDelayMs
   unsupported "more warm-up attempts than the model allows"
 
@@ -569,15 +569,11 @@ private def reportBurst (cfg id burst : Json) : M Unit := do
 
 /-- `#exec`. -/
 private def exec (cfg id endpoint payload : Json) (budgetMs : Int := warmupBudgetMs)
-    (resendSignal : Json := undef) : M Json := do
+    (sendSignal : Json := undef) : M Json := do
   let timeoutMs := intOf (field payload "timeout_ms")
   let response ← whileWarming id budgetMs
-    (post id endpoint "/exec" payload timeoutMs undef true fun text _ =>
-      effect "parseExecResponse" [text, toJson "MicroVM exec"])
-    (do
-      if truthy resendSignal then
-        let _ ← effect "resendSignal?.throwIfAborted"
-        pure ())
+    (post id endpoint "/exec" payload timeoutMs undef true (fun text _ =>
+      effect "parseExecResponse" [text, toJson "MicroVM exec"]) sendSignal)
   reportBurst cfg id (field response "burst")
   return response
 
@@ -1006,7 +1002,7 @@ def runHarnessCommand (call : Json) : Prog Json :=
       [("runtime", toJson "bash"), ("code", field request "code"), ("timeout_ms", toJson (seconds * 1000)),
        ("env", ordered (spreadAll [merged, homeVars]))]
     let response ← exec cfg (field request "microvmId") (field request "endpoint") payload warmupBudgetMs
-      (orElse (field request "resendSignal") (field request "abortSignal"))
+      (orElse (field request "sendSignal") (field request "abortSignal"))
     abortCheck request
     if field response "truncated" == toJson true then
       return ← fail "MicroVM harness command output passed the exec cap"

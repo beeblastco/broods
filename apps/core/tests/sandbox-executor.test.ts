@@ -6,6 +6,7 @@ import {
   it,
   jest,
   mock,
+  setSystemTime,
   spyOn,
 } from "bun:test";
 import { existsSync } from "node:fs";
@@ -2113,7 +2114,7 @@ describe("createSandboxExecutor", () => {
     expect(commands).toBe(2);
   });
 
-  it.each(["command", "file write"])(
+  it.each(["command", "file write", "stdin write"])(
     "never sends a refused harness %s again once the run is stopped",
     async (kind) => {
       storedSandboxExternalId = "microvm-1";
@@ -2131,8 +2132,17 @@ describe("createSandboxExecutor", () => {
         new MicrovmSandboxExecutor({ provider: "lambda", persistent: true }),
       ).resumeSession({});
       const run = new AbortController();
+      // What the stop must not send again; looks, kills and cleanup still go out.
+      const wanted = {
+        command: "setsid",
+        "file write": "/tmp/x",
+        "stdin write": "base64 -d >&6",
+      }[kind]!;
       let calls = 0;
-      globalThis.fetch = guestFetch(async () => {
+      globalThis.fetch = guestFetch(async (_url, init) => {
+        if (!JSON.parse(String(init?.body)).code.includes(wanted)) {
+          return Response.json(microvmExecPayload);
+        }
         calls += 1;
         run.abort(new Error("run stopped"));
 
@@ -2140,20 +2150,88 @@ describe("createSandboxExecutor", () => {
           ? new Response("Rate limit exceeded", { status: 429 })
           : Response.json(microvmExecPayload);
       });
+      const send = async (): Promise<unknown> => {
+        if (kind === "command") {
+          return session.runCommand({ command: "x", abortSignal: run.signal });
+        }
+        if (kind === "file write") {
+          return session.writeFile({
+            path: "/tmp/x",
+            content: new Uint8Array(1),
+            abortSignal: run.signal,
+          });
+        }
+        const spawned = await session.spawnCommand({
+          command: "cat",
+          stdin: true,
+          abortSignal: run.signal,
+        });
 
-      const sent =
-        kind === "command"
-          ? session.runCommand({ command: "x", abortSignal: run.signal })
-          : session.writeFile({
-              path: "/tmp/x",
-              content: new Uint8Array(1),
-              abortSignal: run.signal,
-            });
+        return spawned.stdin.getWriter().write(new Uint8Array(1));
+      };
 
-      await expect(sent).rejects.toThrow("run stopped");
+      await expect(send()).rejects.toThrow("run stopped");
       expect(calls).toBe(1);
     },
   );
+
+  it("never sends a harness command whose run stopped while its token was fetched", async () => {
+    const run = new AbortController();
+    const send = microvmSendMock.getMockImplementation()!;
+    microvmSendMock.mockImplementationOnce(async (command) => {
+      run.abort(new Error("run stopped"));
+
+      return send(command);
+    });
+    let calls = 0;
+    globalThis.fetch = guestFetch(async () => {
+      calls += 1;
+
+      return Response.json(microvmExecPayload);
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    await expect(
+      new MicrovmSandboxExecutor({ provider: "lambda" }).runHarnessCommand({
+        microvmId: "microvm-token",
+        endpoint: "microvm-token.lambda-microvm.us-east-1.on.aws",
+        reservationKey: microvmNamespace(),
+        code: "echo hi",
+        sendSignal: run.signal,
+      }),
+    ).rejects.toThrow("run stopped");
+    expect(calls).toBe(0);
+  });
+
+  it("starts no try after the time for sending a refused command again", async () => {
+    let calls = 0;
+    globalThis.fetch = guestFetch(async () => {
+      calls += 1;
+      // The wait before the next try is 150 ms, so that one would start too late.
+      setSystemTime(Date.now() + 29_900);
+
+      return new Response("Rate limit exceeded", { status: 429 });
+    });
+    const {
+      MicrovmSandboxExecutor,
+    } = require("../src/harness/sandbox/microvm-executor.ts");
+
+    try {
+      await expect(
+        new MicrovmSandboxExecutor({ provider: "lambda" }).runHarnessCommand({
+          microvmId: "microvm-1",
+          endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+          reservationKey: microvmNamespace(),
+          code: "echo hi",
+        }),
+      ).rejects.toThrow("did not become ready within 30000ms");
+    } finally {
+      setSystemTime();
+    }
+    expect(calls).toBe(1);
+  });
 
   it.each([502, 503])(
     "never resends an MCP call the proxy answered with %i once the VM was ready",

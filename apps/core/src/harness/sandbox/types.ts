@@ -202,6 +202,8 @@ export interface SandboxGuestPost {
   body: unknown;
   timeoutMs: number;
   abortSignal?: AbortSignal;
+  /** Ends only the sending; the answer to a call the guest took still comes. */
+  sendSignal?: AbortSignal;
 }
 
 export type SandboxReservedTarget = Pick<
