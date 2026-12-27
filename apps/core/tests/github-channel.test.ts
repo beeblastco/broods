@@ -213,6 +213,33 @@ describe("github channel adapter", () => {
     });
   });
 
+  it("names the conversation a request closes, and none for any other request", () => {
+    const adapter = githubAdapter();
+    const closes = (event: string, payload: object): string | undefined =>
+      adapter.closes?.(
+        createRequest(
+          JSON.stringify({ repository: createRepository(), ...payload }),
+          { "x-github-event": event, "x-github-delivery": "delivery" },
+        ),
+      );
+
+    expect(closes("issues", { action: "closed", issue: { number: 7 } })).toBe(
+      "gh:owner/repo:issue:7",
+    );
+    expect(
+      closes("pull_request", {
+        action: "closed",
+        pull_request: { number: 12 },
+      }),
+    ).toBe("gh:owner/repo:pr:12");
+    expect(
+      closes("issues", { action: "reopened", issue: { number: 7 } }),
+    ).toBeUndefined();
+    expect(
+      closes("issue_comment", { action: "created", issue: { number: 7 } }),
+    ).toBeUndefined();
+  });
+
   it("ignores issue comments from bot actors", async () => {
     const adapter = githubAdapter();
 

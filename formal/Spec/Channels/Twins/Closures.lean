@@ -722,6 +722,20 @@ private def githubParse (call : Json) : Prog Json := do
     Prog.effect "parseReviewCommentEvent" ([github] ++ delivery ++ [credentials])
   | _ => pure (ignoreResult none)
 
+/-- `createGitHubChannel`'s `closes`: the conversation of a closed issue or pull request. -/
+private def githubCloses (call : Json) : Prog Json := do
+  let req := arg call 0
+  let event := get (get req "headers") "x-github-event"
+  let resource := if event == .str "issues" then "issue" else (event.getStr?.toOption).getD ""
+  if resource != "issue" && resource != "pull_request" then return undef
+  let body ← Prog.effect "parseChannelWebhookBody" [.str "github", get req "body"]
+  let payload := get body "payload"
+  if get body "kind" == .str "ignore" || get payload "action" != .str "closed" then return undef
+  let repository := get (get payload "repository") "full_name"
+  let number := get (get payload resource) "number"
+  if !isTruthy repository || !isTruthy number then return undef
+  Prog.effect "threadConversationKey" [.str resource, repository, number]
+
 /-- `createGitHubChannel`'s `authenticate`. -/
 private def githubAuthenticate (call : Json) : Prog Json :=
   Prog.effect "github.verifyWebhookSignature"
@@ -1417,6 +1431,7 @@ def twins : List Spec.Twin :=
    Twin.traced (core "discord-channel" "createDiscordActions" "reactToMessage") discordReact,
    Twin.traced (core "github-channel" "createGitHubChannel" "parse") githubParse,
    Twin.traced (core "github-channel" "createGitHubChannel" "authenticate") githubAuthenticate,
+   Twin.traced (core "github-channel" "createGitHubChannel" "closes") githubCloses,
    Twin.traced (core "github-channel" "createGitHubChannel" "actions") githubActions,
    Twin.traced (core "github-channel" "createGitHubActions" "reactToMessage") githubReact,
    Twin.traced (core "github-channel" "createGitHubRestClient" "get") githubGet,

@@ -192,6 +192,8 @@ export interface ChannelAdapter {
   canHandle(req: ChannelRequest): boolean;
   authenticate(req: ChannelRequest): boolean | Promise<boolean>;
   parse(req: ChannelRequest): ChannelParseResult | Promise<ChannelParseResult>;
+  // The conversation a request closes, told at once. Without it a `cleanup` deletes nothing.
+  closes?(req: ChannelRequest): string | undefined;
   actions(msg: InboundMessage): ChannelActions;
   applyReplyIn?(
     source: Record<string, unknown>,

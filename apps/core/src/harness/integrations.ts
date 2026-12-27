@@ -218,6 +218,11 @@ type ChannelReceipt =
   | { kind: "ignore"; response: ChannelResponse }
   | { kind: "accepted"; ack: ChannelResponse; admitted?: Promise<void> };
 
+interface BeforeClose {
+  closedAt: number;
+  lastMessage: Promise<number>;
+}
+
 type DirectIngressEvent =
   | UserModelMessage
   | ToolModelMessage
@@ -1407,6 +1412,8 @@ async function receiveChannelWebhook(
   acked: () => boolean,
 ): Promise<ChannelReceipt> {
   const { adapter, agent } = receiver;
+  // Before any lookup: a message that is admitted during one reopens the conversation.
+  const before = readBeforeClose(account.accountId, agent, adapter, request);
   const deployment = await context.deploymentLoader(
     account.accountId,
     agent.agentId,
@@ -1496,6 +1503,7 @@ async function receiveChannelWebhook(
             channelName: parsed.channelName,
             conversationKey: parsed.conversationKey,
             eventId: parsed.eventId,
+            before: before,
           }),
         ),
       );
@@ -1779,6 +1787,38 @@ async function acceptChannelTurn(
     );
 }
 
+// The time and the conversation's last message as its close arrived; undefined when the request
+// closes none that has a folder of its own.
+function readBeforeClose(
+  accountId: string,
+  agent: AgentRecord,
+  adapter: ChannelAdapter,
+  request: ChannelRequest,
+): BeforeClose | undefined {
+  const partition = channelPartitionOf(agent.config, adapter.name);
+  const closed =
+    partition?.by === "conversation" ? adapter.closes?.(request) : undefined;
+  if (!closed) return undefined;
+  const lastMessage = lastMessageOf(accountId, closed);
+  // A lookup that fails first ends the webhook, and nobody awaits this then.
+  lastMessage.catch((): void => {});
+
+  return { closedAt: Date.now(), lastMessage: lastMessage };
+}
+
+function lastMessageOf(
+  accountId: string,
+  conversationKey: string,
+): Promise<number> {
+  return runtime.query("latestConversationMessage", {
+    accountId: accountId,
+    conversationKey: channelScopeKeyFromConversation(
+      conversationKey,
+      "conversation",
+    ),
+  });
+}
+
 async function cleanupChannelPartitions(options: {
   accountId: string;
   agentId: string;
@@ -1786,27 +1826,22 @@ async function cleanupChannelPartitions(options: {
   channelName: string;
   conversationKey: string;
   eventId: string;
+  before: BeforeClose | undefined;
 }): Promise<void> {
   const partition = channelPartitionOf(
     options.agentConfig,
     options.channelName,
   );
-  if (partition?.by !== "conversation") {
+  if (partition?.by !== "conversation" || !options.before) {
     return;
   }
 
+  const { closedAt } = options.before;
+  const lastBefore = await options.before.lastMessage;
   const conversationKey = channelScopeKeyFromConversation(
     options.conversationKey,
     "conversation",
   );
-  const latestMessage = (): Promise<number> =>
-    runtime.query("latestConversationMessage", {
-      accountId: options.accountId,
-      conversationKey: conversationKey,
-    });
-  // First of all: a message that is admitted while the close waits for anything reopens it.
-  const closedAt = Date.now();
-  const lastBefore = await latestMessage();
   // Delivered again, a close would take a message that reopened the conversation for an older one.
   const isFirst = await runtime.mutate("claimEvent", {
     accountId: options.accountId,
@@ -1815,7 +1850,8 @@ async function cleanupChannelPartitions(options: {
   });
   if (!isFirst) return;
   const isReopened = async (): Promise<boolean> =>
-    (await latestMessage()) > lastBefore;
+    (await lastMessageOf(options.accountId, options.conversationKey)) >
+    lastBefore;
   const storage = getStorage();
   let deleted = 0;
   let reservedSandboxesReleased = 0;

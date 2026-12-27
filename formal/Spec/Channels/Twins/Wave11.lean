@@ -34,21 +34,18 @@ private def closePasses : Nat := 3
 private def closeClaimSeconds : Nat := 4 * 24 * 60 * 60
 
 /-- `cleanupChannelPartitions`: the first delivery of a close drops each conversation-isolated workspace
-folder of a conversation-partitioned channel, unless a message came after the close: the time and the last
-message are read before the claim. A folder that cannot go is logged and leaves the others alone. -/
+folder of a conversation-partitioned channel, unless a message came after the last one that `before` read. A folder that cannot go is logged and leaves the others alone. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let accountId := member options "accountId"
   let channelName := member options "channelName"
   let conversationKey := member options "conversationKey"
   let partition ← Prog.effect "channelPartitionOf" [member options "agentConfig", channelName]
-  if member partition "by" != toJson "conversation" then
+  let before := member options "before"
+  if member partition "by" != toJson "conversation" || isUndefined before then
     return Twin.undefinedJson
   let scopedKey ← Prog.effect "channelScopeKeyFromConversation" [conversationKey, toJson "conversation"]
-  let latestMessage : Prog Json := Prog.effect "runtime.query" [toJson "latestConversationMessage",
-    Json.mkObj [("accountId", accountId), ("conversationKey", scopedKey)]]
-  let closedAt ← Prog.effect "Date.now"
-  let _ ← latestMessage
+  let closedAt := member before "closedAt"
   let key := s!"close:{text (member options "agentId")}:{text (member options "eventId")}"
   let isFirst ← Prog.effect "runtime.mutate" [toJson "claimEvent",
     Json.mkObj [("accountId", accountId), ("key", toJson key), ("ttlSeconds", toJson closeClaimSeconds)]]
@@ -68,13 +65,32 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
       [base, toJson "conversation",
        Json.mkObj [("channelName", channelName), ("channelScopeKey", channelScopeKey),
          ("conversationKey", scopedKey), ("partition", partition)]]
-    Prog.drain (fun _ _ => do let _ ← latestMessage) closePasses
+    Prog.drain (fun _ _ => do let _ ← Prog.effect "lastMessageOf" [accountId, conversationKey]) closePasses
     match ← Prog.attempt "deleteClosedFolder" [accountId, isolated, record, closedAt,
         Json.mkObj [("$fn", toJson "isReopened")]] with
     | .ok _ => pure ()
     | .threw error _ => let _ ← Prog.effect "toErrorMessage" [error]
     | .pending => return ← Prog.unsupported "the delete never settled"
   return Twin.undefinedJson
+
+/-- `lastMessageOf`: when the conversation's last message was admitted. -/
+private def lastMessageOf (call : Json) : Prog Json := do
+  let key ← Prog.effect "channelScopeKeyFromConversation" [Twin.callArg call 1, toJson "conversation"]
+  Prog.effect "runtime.query" [toJson "latestConversationMessage",
+    Json.mkObj [("accountId", Twin.callArg call 0), ("conversationKey", key)]]
+
+/-- `readBeforeClose`: starts the read of the last message of a conversation that the request closes. -/
+private def readBeforeClose (call : Json) : Prog Json := do
+  let agent := Twin.callArg call 1
+  let adapter := Twin.callArg call 2
+  let partition ← Prog.effect "channelPartitionOf" [member agent "config", member adapter "name"]
+  if member partition "by" != toJson "conversation" || isUndefined (member adapter "closes") then
+    return Twin.undefinedJson
+  let closed ← Prog.effect "adapter.closes" [Twin.callArg call 3]
+  if text closed == "" then return Twin.undefinedJson
+  let _ ← Prog.effect "lastMessageOf" [Twin.callArg call 0, closed]
+  let now ← Prog.effect "Date.now"
+  return Json.mkObj [("closedAt", now), ("lastMessage", Json.mkObj [("$opaque", toJson "Promise")])]
 
 /-- `deleteClosedFolder`: reads which disk it is and how often it changed, asks for a new message, and
 purges the disk only as it was then, by the fence of the workspace's row. One in the trash stays, and is said so. A run of before the close may write past that, so it is tried
@@ -362,6 +378,8 @@ private def slackUserName (call : Json) : Prog Json := do
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/integrations.ts#cleanupChannelPartitions" cleanupChannelPartitions,
    Twin.traced "apps/core/src/harness/integrations.ts#deleteClosedFolder" deleteClosedFolder,
+   Twin.traced "apps/core/src/harness/integrations.ts#lastMessageOf" lastMessageOf,
+   Twin.traced "apps/core/src/harness/integrations.ts#readBeforeClose" readBeforeClose,
    Twin.traced "apps/discord-forwarder/src/log.ts#setLogService" setLogService,
    Twin.traced "apps/core/src/shared/discord-channel.ts#fetchDiscordFile" fetchDiscordFile,
    Twin.traced "apps/core/src/shared/whatsapp-channel.ts#BroodsWhatsAppAdapter.graphApiUpload" graphApiUpload,

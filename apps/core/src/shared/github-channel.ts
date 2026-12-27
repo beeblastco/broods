@@ -248,6 +248,24 @@ export function createGitHubChannel(
       }
     },
 
+    closes: function (req): string | undefined {
+      const event = req.headers["x-github-event"];
+      const resource = event === "issues" ? "issue" : event;
+      if (resource !== "issue" && resource !== "pull_request") return undefined;
+      const body = parseChannelWebhookBody<GitHubWebhookPayload>(
+        "github",
+        req.body,
+      );
+      if (body.kind === "ignore" || body.payload.action !== "closed")
+        return undefined;
+      const repository = body.payload.repository?.full_name;
+      const number = body.payload[resource]?.number;
+
+      return repository && number
+        ? threadConversationKey(resource, repository, number)
+        : undefined;
+    },
+
     actions: function (msg): ChannelActions {
       return createGitHubActions(
         appId,
@@ -750,6 +768,14 @@ const THREAD_KINDS = {
   pull_request: { segment: "pr", label: "Pull request" },
 } as const;
 
+function threadConversationKey(
+  resource: keyof typeof THREAD_KINDS,
+  repoFullName: string,
+  number: number,
+): string {
+  return `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:${THREAD_KINDS[resource].segment}:${number}`;
+}
+
 function parseThreadEvent(
   resource: "issue" | "pull_request",
   github: GitHubAdapter,
@@ -768,7 +794,7 @@ function parseThreadEvent(
     return { kind: "ignore" };
   }
   const eventId = `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`;
-  const conversationKey = `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:${THREAD_KINDS[resource].segment}:${number}`;
+  const conversationKey = threadConversationKey(resource, repoFullName, number);
   if (payload.action === "closed") {
     return {
       kind: "cleanup",

@@ -95,6 +95,26 @@ test("what a message saved that came while the close was still being claimed sta
   ]);
 });
 
+test("what a message saved that came while core looked up the close's deployment stays", async () => {
+  let id = "";
+  const closing = closeIssue(
+    undefined,
+    () => latest,
+    (): void => {
+      latest = 2;
+      fileSystem.disks.get(id)!.set("new.md", bytes("new"));
+    },
+  );
+  id = await folderWith(closing.namespace, "old.md");
+
+  await closing.run();
+
+  expect([...(fileSystem.disks.get(id) ?? new Map()).keys()]).toEqual([
+    "old.md",
+    "new.md",
+  ]);
+});
+
 test("a close that is delivered again after the conversation reopened deletes nothing", async () => {
   const closing = closeIssue(undefined, () => latest);
   const id = await folderWith(closing.namespace, "old.md");

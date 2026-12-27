@@ -14,11 +14,13 @@ const ISSUE = "gh:owner/repo:issue:7";
 
 /**
  * A GitHub issue with a folder of its own; `run` closes it, as the webhook `delivery`, and waits
- * for the cleanup. `message()` is the conversation's latest message.
+ * for the cleanup. `message()` is the conversation's latest message, and `onLookup` runs while core
+ * looks up the deployment.
  */
 export function closeIssue(
   storage: WorkspaceStorageConfig = { provider: "s3" },
   message: () => number = (): number => 0,
+  onLookup: () => void = (): void => {},
 ): { namespace: string; run: (delivery?: string) => Promise<void> } {
   const secret = "issue-secret";
   const config = {
@@ -78,7 +80,11 @@ export function closeIssue(
       ({ accountId: "acct_1", status: "active", config: {} }) as never,
     agentLoader: async () => ({ ...agent, status: "active" }) as never,
     agentLister: async () => [{ ...agent, status: "active" }] as never,
-    deploymentLoader: async () => null,
+    deploymentLoader: async () => {
+      onLookup();
+
+      return null;
+    },
     channelRecordLoader: async () => null,
     waitUntil: (promise): void => {
       pending.push(Promise.resolve(promise));
