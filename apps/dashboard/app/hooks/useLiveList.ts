@@ -10,8 +10,9 @@ import {
   type RefObject,
 } from "react";
 
-// Newer rows are drawn a little before the top of the drawn ones scrolls into view.
-const NEAR_TOP_PX = 200;
+// Newer rows are drawn this far before the top of the drawn ones scrolls into view: a fast scroll
+// that hits the top jumps to the newest row.
+const NEAR_TOP_PX = 1_000;
 
 interface HeldRow {
   row: HTMLElement;
@@ -27,8 +28,16 @@ interface VisibleRowsOptions<T> {
   pageSize: number;
   /** Changes when the filter or range does, in the render that lists the new rows. */
   view: string;
-  reading: boolean;
+  steady: SteadyScroll;
+}
+
+interface SteadyScroll {
   scroller: RefObject<HTMLDivElement | null>;
+  /** The list is scrolled, or a row is open. */
+  reading: boolean;
+  /** Runs after each render, before paint. The held row goes back to its place when the drawn rows
+   * or the open one changed, and only then. */
+  settle: (rowsChanged: boolean) => void;
 }
 
 export interface RowWindow {
@@ -46,11 +55,8 @@ interface VisibleRows<T> extends RowWindow {
 
 /** For a live list with its newest row on top: rows landing above never move the row being read,
  * which is the open row, or else the first one in view of a scrolled list. Put `scroller` on an
- * `overflow-anchor: none` box and `data-row-key` on each row. `reading` is true for both cases. */
-export function useSteadyScroll(openKey: string | null): {
-  scroller: RefObject<HTMLDivElement | null>;
-  reading: boolean;
-} {
+ * `overflow-anchor: none` box and `data-row-key` on each row, and hand it to `useVisibleRows`. */
+export function useSteadyScroll(openKey: string | null): SteadyScroll {
   const scroller = useRef<HTMLDivElement>(null);
   const held = useRef<HeldRow | null>(null);
   const [scrolled, setScrolled] = useState(false);
@@ -72,24 +78,35 @@ export function useSteadyScroll(openKey: string | null): {
     return () => box?.removeEventListener("scroll", onScroll);
   }, [hold]);
 
-  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- moves the DOM scroll before paint
-  useLayoutEffect(() => {
-    const box = scroller.current;
-    const before = held.current;
-    let short = 0;
-    if (box && before?.row.isConnected) {
-      const target = box.scrollTop + topIn(box, before.row) - before.top;
-      if (target !== box.scrollTop) box.scrollTop = target;
-      short = target - box.scrollTop;
-    }
-    hold();
-    // The browser rounds a scroll to whole pixels: carried over, or it adds up with every row.
-    const after = held.current;
-    if (after && after.row === before?.row && Math.abs(short) < 1)
-      after.top -= short;
-  });
+  const settledKeyRef = useRef(openKey);
+  const settle = useCallback(
+    (rowsChanged: boolean): void => {
+      const box = scroller.current;
+      const before = held.current;
+      let short = 0;
+      if (box && before?.row.isConnected) {
+        short = topIn(box, before.row) - before.top;
+        if ((rowsChanged || settledKeyRef.current !== openKey) && short !== 0) {
+          const target = box.scrollTop + short;
+          box.scrollTop = target;
+          short = target - box.scrollTop;
+        }
+      }
+      settledKeyRef.current = openKey;
+      hold();
+      // The browser rounds a scroll to whole pixels: carried over, or it adds up with every row.
+      const after = held.current;
+      if (after && after.row === before?.row && Math.abs(short) < 1)
+        after.top -= short;
+    },
+    [hold, openKey],
+  );
 
-  return { scroller: scroller, reading: scrolled || openKey !== null };
+  return {
+    scroller: scroller,
+    reading: scrolled || openKey !== null,
+    settle: settle,
+  };
 }
 
 /** The part of a paged live list that is drawn: from the top, or while `reading` around the rows
@@ -99,8 +116,7 @@ export function useVisibleRows<T>({
   keyOf,
   pageSize,
   view,
-  reading,
-  scroller,
+  steady: { reading, scroller, settle },
 }: VisibleRowsOptions<T>): VisibleRows<T> {
   const [drawn, setDrawn] = useState<RowWindow>({ from: 0, to: pageSize });
   const [previous, setPrevious] = useState({ rows: rows, view: view });
@@ -140,6 +156,12 @@ export function useVisibleRows<T>({
     () => rows.slice(drawn.from, drawn.to),
     [rows, drawn],
   );
+  const settledRef = useRef(visible);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- moves the DOM scroll before paint
+  useLayoutEffect(() => {
+    settle(settledRef.current !== visible);
+    settledRef.current = visible;
+  });
 
   return {
     ...drawn,

@@ -10,6 +10,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type RefObject,
 } from "react";
 import {
   isRootSpanKind,
@@ -63,6 +64,8 @@ interface UseObservabilityStreamOptions {
   agentId?: string;
   /** Someone reads further down or has a row open: new rows push out no old ones for longer. */
   reading?: boolean;
+  /** What the viewer has open, as trace ids or log `entryKey`s: new rows never push it out. */
+  open?: RefObject<readonly string[]>;
 }
 
 interface UseObservabilityStreamResult<T> {
@@ -166,6 +169,7 @@ export function useObservabilityStream(
     agentId,
     rangeMs,
     reading = false,
+    open,
     window: timeWindow,
   } = options;
 
@@ -188,8 +192,8 @@ export function useObservabilityStream(
     () => STREAM_CACHE.get(connKey)?.cursor ?? null,
   );
   const entriesRef = useRef(entries);
-  // How long the list was when history last joined it: loaded rows are not cut for live ones.
-  const loadedRef = useRef(entries.length);
+  // Rows history has added since the list opened: they are not cut for live ones.
+  const loadedRef = useRef(0);
   const readingRef = useRef(reading);
   useLatestRef(readingRef, reading);
   const historyBusyRef = useRef(false);
@@ -228,7 +232,7 @@ export function useObservabilityStream(
     scopeRef.current = connKey;
     const cached = STREAM_CACHE.get(connKey);
     entriesRef.current = cached?.entries ?? [];
-    loadedRef.current = entriesRef.current.length;
+    loadedRef.current = 0;
     cursorRef.current = cached?.cursor ? { ...cached.cursor } : null;
 
     return () => {
@@ -283,13 +287,7 @@ export function useObservabilityStream(
   const flushLive = useCallback(() => {
     if (commitTimerRef.current !== null) clearTimeout(commitTimerRef.current);
     commitTimerRef.current = null;
-    const known = new Set(
-      entriesRef.current.map((entry) =>
-        "traceId" in entry && "spanId" in entry
-          ? entry.traceId
-          : entryKey(entry),
-      ),
-    );
+    const known = new Set(entriesRef.current.map(runKey));
     const batch = liveRef.current.filter((entry) => {
       const range = historyRangeRef.current;
 
@@ -303,27 +301,27 @@ export function useObservabilityStream(
     const cursor = cursorRef.current;
     if (cursor && batch.length < liveRef.current.length) cursor.whole = false;
     liveRef.current = [];
-    if (batch.length === 0) return;
     const listed = mergeLive(entriesRef.current, batch);
-    // A page of older rows on its way says where the next one starts, so nothing is cut before it.
-    const paging =
-      historyBusyRef.current &&
-      pendingRangeRef.current?.to !== historyRangeRef.current?.to;
-    const limit = paging
-      ? listed.length
-      : Math.max(
-          readingRef.current ? MAX_READING_ENTRIES : MAX_ENTRIES,
-          loadedRef.current,
-        );
-    const kept = keepNewest(listed, limit);
-    // The rows cut off are the oldest, so scrolling down to them loads them again.
-    if (kept.length < listed.length && historyRangeRef.current)
-      setNextTo(entryTime(listed[limit - 1]!) + 1);
+    const limit =
+      (readingRef.current ? MAX_READING_ENTRIES : MAX_ENTRIES) +
+      loadedRef.current;
+    // History on its way says where the page after it starts, so nothing is cut before it.
+    const kept = historyBusyRef.current
+      ? listed
+      : keepNewest(listed, limit, open?.current ?? []);
+    if (batch.length === 0 && kept.length === listed.length) return;
+    const range = historyRangeRef.current;
+    if (kept.length < listed.length && range) {
+      // Scrolling down loads the cut rows again, from the first one that may be missing.
+      const cut = entryTime(listed[limit - 1]!) + 1;
+      if (cut > range.from)
+        setNextTo((current) => Math.max(current ?? cut, cut));
+    }
     // Live frames and pages before the next render must see these rows as listed.
     entriesRef.current = kept;
     setEntries(kept);
     setHeldCursor(cursor && { ...cursor, historyLoaded: false });
-  }, [timeWindow]);
+  }, [timeWindow, open]);
 
   const connect = useCallback(() => {
     if (destroyedRef.current) return;
@@ -469,8 +467,9 @@ export function useObservabilityStream(
           if (msg.error) setError(msg.error);
         }
         flushLive();
+        const before = entriesRef.current.length;
         entriesRef.current = mergeBackfill(entriesRef.current, msg.entries);
-        loadedRef.current = entriesRef.current.length;
+        loadedRef.current += entriesRef.current.length - before;
         setEntries(entriesRef.current);
 
         return;
@@ -675,20 +674,20 @@ export function mergeBackfill<
   return combined;
 }
 
-/** The newest `limit` rows, and the rest of every run they belong to: its first row names it. */
+/** The newest `limit` rows, whatever is `open` or still running, and the rest of each run kept:
+ * its first row names it. */
 export function keepNewest<
   T extends ObservabilityLogEntry | ObservabilitySpanRow,
->(listed: T[], limit: number): T[] {
+>(listed: T[], limit: number, open: readonly string[]): T[] {
   if (listed.length <= limit) return listed;
-  const newest = listed.slice(0, limit);
-  const runs = new Set(
-    newest.flatMap((entry) => ("spanId" in entry ? [entry.traceId] : [])),
-  );
+  const kept = new Set(open);
+  listed.forEach((entry, index) => {
+    if (index < limit || ("spanId" in entry && entry.status === "running"))
+      kept.add(runKey(entry));
+  });
 
-  return newest.concat(
-    listed
-      .slice(limit)
-      .filter((entry) => "spanId" in entry && runs.has(entry.traceId)),
+  return listed.filter(
+    (entry, index) => index < limit || kept.has(runKey(entry)),
   );
 }
 
@@ -755,6 +754,11 @@ function failedLookup(
   error: string,
 ): TraceLookup | null {
   return lookup?.loading ? { loading: false, error: error } : lookup;
+}
+
+/** The run a span belongs to; a log line stands alone. */
+function runKey(entry: ObservabilityLogEntry | ObservabilitySpanRow): string {
+  return "spanId" in entry ? entry.traceId : entryKey(entry);
 }
 
 function entryTime(

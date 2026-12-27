@@ -101,9 +101,37 @@ test("a full list drops whole runs, so a run still listed keeps the row that nam
   }));
   const listed = [long[0], ...old, long[1]];
 
-  expect(keepNewest(listed, 1)).toEqual(long);
-  expect(keepNewest(listed, 4)).toBe(listed);
-  expect(keepNewest([log("b", 20), log("a", 10)], 1)).toEqual([log("b", 20)]);
+  expect(keepNewest(listed, 1, [])).toEqual(long);
+  expect(keepNewest(listed, 4, [])).toBe(listed);
+  expect(keepNewest([log("b", 20), log("a", 10)], 1, [])).toEqual([
+    log("b", 20),
+  ]);
+});
+
+test("a full list never drops a run that is still going, or what the viewer has open", () => {
+  const run = (
+    traceId: string,
+    status: ObservabilitySpanRow["status"],
+  ): ObservabilitySpanRow[] =>
+    [span("step", 20), span("root", 10, status)].map((row) => ({
+      ...row,
+      traceId: traceId,
+    }));
+  const newest = { ...span("root", 90), traceId: "newest" };
+  const going = run("going", "running");
+  const opened = run("opened", "ok");
+  const listed = [newest, ...going, ...opened, ...run("old", "ok")];
+  const lines = [log("c", 30), log("b", 20), log("a", 10)];
+
+  expect(keepNewest(listed, 1, ["opened"])).toEqual([
+    newest,
+    ...going,
+    ...opened,
+  ]);
+  expect(keepNewest(lines, 1, [entryKey(lines[2])])).toEqual([
+    lines[0],
+    lines[2],
+  ]);
 });
 
 test("a straggler older than the newest row sorts into place", () => {

@@ -31,6 +31,7 @@ import {
   type ObservabilitySpanRow,
   type TaskWaitingOn,
 } from "@/app/hooks/useObservabilityStream";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { agentEndpointPath, resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
 import { describeSchedule } from "@/app/lib/cronSchedule";
 import { formatNumber } from "@/app/lib/formatNumber";
@@ -661,7 +662,8 @@ export function TracingPanel({
   >(new Map());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedTaskKey, setSelectedTaskKey] = useState<string | null>(null);
-  const { scroller, reading } = useSteadyScroll(selectedTaskKey);
+  const steady = useSteadyScroll(selectedTaskKey);
+  const openRef = useRef<readonly string[]>([]);
   const {
     query: filter,
     setQuery: setFilter,
@@ -717,7 +719,8 @@ export function TracingPanel({
     rangeMs: rangeMs(range),
     window: timeWindow,
     agentId: namedAgent(filter, agents)?.id,
-    reading: reading,
+    reading: steady.reading,
+    open: openRef,
   });
 
   const bounds = useMemo(
@@ -850,8 +853,7 @@ export function TracingPanel({
     keyOf: groupKey,
     pageSize: PAGE_SIZE,
     view: listView,
-    reading: reading,
-    scroller: scroller,
+    steady: steady,
   });
   const taskMissing = taskSearch && history === "loaded" && groups.length === 0;
   const [retriedFilter, setRetriedFilter] = useState<string | null>(null);
@@ -882,27 +884,36 @@ export function TracingPanel({
   const [shown, setShown] = useState({ key: "", view: listView });
   const selectedGroup = useMemo(() => {
     // The listed run first. One whose status moved it out of the tab keeps its waterfall.
-    for (const group of [...visibleGroups, ...anyStatusGroups]) {
-      if (spanKey(group.root) === selectedTaskKey) return group;
-      const subagent = group.subagents.find(
-        (candidate) => spanKey(candidate.root) === selectedTaskKey,
-      );
-      if (subagent) return subagent;
-    }
+    const candidates = [...visibleGroups, ...anyStatusGroups].flatMap(
+      (group) => [group, ...group.subagents],
+    );
+    const find = (key: string | null): SpanGroup | undefined =>
+      candidates.find((group) => groupKey(group) === key);
 
     return (
-      (shown.view === listView &&
-        visibleGroups.find((group) => groupKey(group) === shown.key)) ||
-      (visibleGroups[0] ?? null)
+      find(selectedTaskKey) ??
+      (shown.view === listView ? find(shown.key) : undefined) ??
+      visibleGroups[0] ??
+      null
     );
   }, [visibleGroups, anyStatusGroups, selectedTaskKey, shown, listView]);
   const shownKey = selectedGroup ? groupKey(selectedGroup) : "";
   if (
-    history === "loaded" &&
+    (history === "loaded" || history === "failed") &&
     (shownKey !== shown.key || listView !== shown.view)
   ) {
     setShown({ key: shownKey, view: listView });
   }
+  const openTraces = useMemo(
+    () =>
+      selectedGroup
+        ? [selectedGroup, ...selectedGroup.subagents].flatMap((group) =>
+            taskRuns(group).map(({ traceId }) => traceId),
+          )
+        : [],
+    [selectedGroup],
+  );
+  useLatestRef(openRef, openTraces);
   // Counts each time the viewer opens a run, so opening one again retries its failed calls.
   const [openings, setOpenings] = useState(0);
   const seenOpeningRef = useRef(openings);
@@ -1247,7 +1258,7 @@ export function TracingPanel({
         <TaskListPane
           // Never narrow while empty: the empty message needs the width.
           rail={rail && listRows.length > 0}
-          scroller={scroller}
+          scroller={steady.scroller}
           rows={listRows}
           agentNames={agentNames}
           now={now}

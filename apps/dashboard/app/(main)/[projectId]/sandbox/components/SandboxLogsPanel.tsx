@@ -7,6 +7,7 @@ import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { Button } from "@/app/components/ui/button";
 import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { useNow } from "@/app/hooks/useNow";
 import {
   entryKey,
@@ -31,7 +32,14 @@ import {
 } from "@/app/lib/queryTokens";
 import { LOG_VIEW } from "@/app/lib/urlState";
 import { ArrowRight } from "lucide-react";
-import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   emptyStreamMessage,
   ObservabilityToolbar,
@@ -82,7 +90,13 @@ export function SandboxLogsPanel({
 }: Props): React.JSX.Element {
   const { navigate } = useRouteIntent();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const { scroller, reading } = useSteadyScroll(selectedKey);
+  const steady = useSteadyScroll(selectedKey);
+  const openRef = useRef<readonly string[]>([]);
+  const openKeys = useMemo(
+    () => (selectedKey ? [selectedKey] : []),
+    [selectedKey],
+  );
+  useLatestRef(openRef, openKeys);
   const {
     query: search,
     setQuery: setSearch,
@@ -108,7 +122,8 @@ export function SandboxLogsPanel({
       window: timeWindow,
       minLevel: "DEBUG",
       allSandboxes: true,
-      reading: reading,
+      reading: steady.reading,
+      open: openRef,
     });
   const bounds = useMemo(
     () => effectiveWindow(timeWindow, range, now),
@@ -139,8 +154,7 @@ export function SandboxLogsPanel({
     keyOf: entryKey,
     pageSize: PAGE_SIZE,
     view: `${deferredSearch}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
-    reading: reading,
-    scroller: scroller,
+    steady: steady,
   });
   const loadMore = useCallback((): void => {
     if (remaining > 0) showMore();
@@ -193,7 +207,7 @@ export function SandboxLogsPanel({
       )}
       <DetailSplit
         flush
-        scroller={scroller}
+        scroller={steady.scroller}
         detail={
           selected && (
             <JobDetail

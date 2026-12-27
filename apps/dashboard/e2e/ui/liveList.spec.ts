@@ -14,8 +14,8 @@ const LISTS = [
       spanId: "0000000000000001",
       name: "agent.task",
       kind: "task",
-      startTimeMs: NOW_MS - 100_000 + id * 1_000,
-      endTimeMs: NOW_MS - 99_500 + id * 1_000,
+      startTimeMs: NOW_MS - 100_000 + id * 250,
+      endTimeMs: NOW_MS - 99_500 + id * 250,
       durationMs: 500,
       status: "ok",
       attributes: { "task.id": `row ${id}`, "task.input": `row ${id}` },
@@ -26,7 +26,7 @@ const LISTS = [
     name: "Logs",
     path: "/ui-gallery?tab=monitoring",
     row: (id: number): ObservabilityLogEntry => ({
-      ts: NOW_MS - 100_000 + id * 1_000,
+      ts: NOW_MS - 100_000 + id * 250,
       level: "INFO",
       eventType: "agent.run",
       message: `row ${id}`,
@@ -102,6 +102,51 @@ for (const { name, pane, path, row } of LISTS) {
     const after = await read.boundingBox();
     expect(Math.abs((after?.y ?? 0) - (before?.y ?? 0))).toBeLessThan(1);
   });
+
+  test(`${name}: scrolling up through rows that are not drawn yet shows them one after another`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 700 });
+    const history = Array.from({ length: 40 }, (_, index) => row(index));
+    const send = await answerObservabilitySocket(page, {
+      logs: history.filter((entry) => "ts" in entry),
+      traces: history.filter((entry) => "spanId" in entry),
+    });
+    await page.goto(path);
+    const list = page.locator(pane).first();
+    const rows = list.locator("[data-row-key]");
+    await expect(rows).toHaveCount(40);
+    await list.evaluate((box) => box.scrollTo(0, 600));
+    const read = rows.nth(20);
+    await expectStill(read, async () => {
+      for (let id = 40; id < 340; id += 1) send(row(id));
+      await expect(rows).not.toHaveCount(40);
+    });
+    await expect(rows.filter({ hasText: "row 339" })).toHaveCount(0);
+
+    for (let step = 0; step < 100 && (await scrollTop(list)) > 0; step += 1) {
+      expect(Math.abs(await jumpOnScrollUp(list, 300))).toBeLessThan(1);
+    }
+    await expect(rows.first()).toContainText("row 339");
+  });
+}
+
+// How far off the first row in view is after a scroll up that should move it by `px`.
+async function jumpOnScrollUp(list: Locator, px: number): Promise<number> {
+  return list.evaluate(async (box, wanted): Promise<number> => {
+    const { top } = box.getBoundingClientRect();
+    const seen = [...box.querySelectorAll("[data-row-key]")].find(
+      (row) => row.getBoundingClientRect().top >= top,
+    );
+    if (!seen) throw new Error("no row in view");
+    const before = seen.getBoundingClientRect().top;
+    const moved = Math.min(wanted, box.scrollTop);
+    box.scrollBy(0, -wanted);
+    for (let frame = 0; frame < 3; frame += 1)
+      await new Promise(requestAnimationFrame);
+
+    return seen.getBoundingClientRect().top - before - moved;
+  }, px);
 }
 
 // `locator` finds its row by position, so the row itself is held by its key while others land.

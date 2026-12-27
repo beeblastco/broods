@@ -3,6 +3,7 @@ import { PathParamsContext } from "next/dist/shared/lib/hooks-client-context.sha
 import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type {
+  ObservabilityClientMessage,
   ObservabilitySpanRow,
   ObservabilitySubscribeMessage,
 } from "../../../packages/broods/src/observability-contracts";
@@ -12,6 +13,7 @@ const NOW = Date.parse("2026-09-15T10:00:00Z");
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const REPLAY_WINDOW = 30 * MINUTE;
+const PAGE_MS = 50;
 const STUBBED = [
   "window",
   "document",
@@ -41,6 +43,7 @@ let subscribes: ObservabilitySubscribeMessage[] = [];
 let stageKey = 0;
 let held: ObservabilitySpanRow[] = [];
 let hasOlder = false;
+let fetchTrace = (_traceId: string): boolean => false;
 let historyStatus = "";
 let loadOlder = (): void => {};
 let refresh = (): void => {};
@@ -76,8 +79,20 @@ class FakeSocket {
   }
 
   send(raw: string): void {
-    const message = JSON.parse(raw) as ObservabilitySubscribeMessage;
+    const message = JSON.parse(raw) as ObservabilityClientMessage;
+    if (message.type === "fetchTrace") {
+      const { traceId } = message;
+      const stored = published.find(({ row }) => row.traceId === traceId);
+      const entry = stored?.row ?? spanRow(traceId, 2 * HOUR);
+      this.emit({ type: "backfill", stream: "traces", entries: [entry] });
+    }
+    if (message.type !== "subscribe") return;
     subscribes.push({ ...message });
+    if (message.historyOnly) {
+      setTimeout((): void => this.answerPage(message), PAGE_MS);
+
+      return;
+    }
     const cursor = Number(message.afterSeq);
     const recent = published.findIndex(
       ({ at }) => at >= Date.now() - REPLAY_WINDOW,
@@ -88,6 +103,20 @@ class FakeSocket {
     const until = message.range?.to ?? Date.now();
     const stored = published.filter(({ at }) => at <= until);
     this.pump(message, message.backfill ? stored.slice(-message.backfill) : []);
+  }
+
+  // The newest stored rows before `range.to`, and where the page after them starts.
+  private answerPage(message: ObservabilitySubscribeMessage): void {
+    const { from = 0, to = 0 } = message.range ?? {};
+    const stored = published.filter(({ at }) => at >= from && at < to);
+    const page = stored.slice(-(message.backfill ?? 0));
+    this.emit({
+      type: "backfill",
+      stream: "traces",
+      range: message.range,
+      entries: page.map(({ row }) => row),
+      ...(page.length < stored.length ? { nextTo: page[0].at } : {}),
+    });
   }
 
   private emit(frame: object): void {
@@ -253,7 +282,7 @@ test("a list that dropped a row outside its range loads in full again, also afte
   expect(subscribes.at(-1)).not.toHaveProperty("afterSeq");
 });
 
-test("visits to a busy stage ask only for new rows and grow the list by one history page each", () => {
+test("visits to a busy stage ask only for new rows and do not grow the list", () => {
   startStage(250);
   openList({ rangeMs: HOUR });
   advance(1_000);
@@ -266,7 +295,7 @@ test("visits to a busy stage ask only for new rows and grow the list by one hist
     advance(3_000);
   }
   expect(sent).toBe(12 * 250);
-  expect(held.length).toBeLessThanOrEqual(2_000 + 12 * 50);
+  expect(held.length).toBeLessThanOrEqual(2_000 + 2 * 50);
 });
 
 test("new rows join an open list by themselves, and are there when it is reopened", () => {
@@ -304,6 +333,39 @@ test("a list being read keeps the rows below, and another gets them back by scro
     }
     unmount();
   }
+});
+
+test("rows pushed out of a full list all come back by scrolling, also past looked-up ones", () => {
+  startStage(0);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  publishApart(2_100);
+  advance(1_000);
+  expect(held).toHaveLength(2_000);
+  for (const id of ["5", "6"]) act(() => void fetchTrace(`trace-${id}`));
+  expect(held).toHaveLength(2_002);
+  publishApart(1);
+  advance(1_000);
+
+  for (let page = 0; hasOlder && page < 20; page++) {
+    act(() => loadOlder());
+    advance(PAGE_MS);
+  }
+  expect(hasOlder).toBe(false);
+  expectEveryRow();
+});
+
+test("dropping looked-up runs from before the range offers no older page", () => {
+  startStage(0);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  for (const traceId of ["old-1", "old-2"])
+    act(() => expect(fetchTrace(traceId)).toBe(true));
+  expect(held).toHaveLength(2);
+  publish(2_001);
+  advance(5_000);
+  expect(held).toHaveLength(2_002);
+  expect(hasOlder).toBe(false);
 });
 
 function advance(ms: number): void {
@@ -344,6 +406,7 @@ function List({ agentId, rangeMs, reading }: View): null {
   held = list.entries;
   hasOlder = list.hasOlder;
   historyStatus = list.history;
+  fetchTrace = list.fetchTrace;
   loadOlder = list.loadOlder;
   refresh = list.refresh;
 
@@ -375,22 +438,33 @@ function openList(view: View): void {
 
 function publish(count: number, startedAgo = 0): void {
   for (let index = 0; index < count; index++) {
-    const id = String(published.length);
     published.push({
       at: Date.now(),
-      row: {
-        traceId: `trace-${id}`,
-        spanId: `span-${id}`,
-        name: "agent.task",
-        kind: "task",
-        startTimeMs: Date.now() - startedAgo,
-        endTimeMs: Date.now(),
-        durationMs: startedAgo,
-        status: "ok",
-        attributes: {},
-      },
+      row: spanRow(String(published.length), startedAgo),
     });
   }
+}
+
+// One row a millisecond, so every row has a time of its own to page by.
+function publishApart(count: number): void {
+  for (let index = 0; index < count; index++) {
+    publish(1);
+    advance(1);
+  }
+}
+
+function spanRow(id: string, startedAgo: number): ObservabilitySpanRow {
+  return {
+    traceId: `trace-${id}`,
+    spanId: `span-${id}`,
+    name: "agent.task",
+    kind: "task",
+    startTimeMs: Date.now() - startedAgo,
+    endTimeMs: Date.now(),
+    durationMs: startedAgo,
+    status: "ok",
+    attributes: {},
+  };
 }
 
 // Each stage is its own project, so no list finds another test's cache.

@@ -19,6 +19,7 @@ import {
 } from "@/app/hooks/useObservabilityStream";
 import { LoadMore } from "@/app/components/LoadMore";
 import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { fadeBelow } from "@/app/lib/fadeBelow";
@@ -37,7 +38,14 @@ import { LOG_VIEW } from "@/app/lib/urlState";
 import { ArrowRight } from "lucide-react";
 import { useRouteIntent } from "@/app/hooks/useRouteIntent";
 import { usePathname, useSearchParams } from "next/navigation";
-import { memo, useCallback, useDeferredValue, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   emptyStreamMessage,
   ObservabilityToolbar,
@@ -127,7 +135,13 @@ export function MonitoringPanel({
     window: timeWindow,
     setWindow: setTimeWindow,
   } = useObservabilityView(LOG_VIEW);
-  const { scroller, reading } = useSteadyScroll(selectedKey);
+  const steady = useSteadyScroll(selectedKey);
+  const openRef = useRef<readonly string[]>([]);
+  const openKeys = useMemo(
+    () => (selectedKey ? [selectedKey] : []),
+    [selectedKey],
+  );
+  useLatestRef(openRef, openKeys);
   const now = useNow();
 
   const viewTrace = (traceId: string): void =>
@@ -161,7 +175,8 @@ export function MonitoringPanel({
       rangeMs: rangeMs(range),
       window: timeWindow,
       minLevel: wantsDebug ? "DEBUG" : "INFO",
-      reading: reading,
+      reading: steady.reading,
+      open: openRef,
     });
 
   const bounds = useMemo(
@@ -204,8 +219,7 @@ export function MonitoringPanel({
     keyOf: entryKey,
     pageSize: PAGE_SIZE,
     view: `${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
-    reading: reading,
-    scroller: scroller,
+    steady: steady,
   });
   const loadMore = useCallback((): void => {
     if (remaining > 0) showMore();
@@ -253,7 +267,7 @@ export function MonitoringPanel({
 
       <DetailSplit
         flush
-        scroller={scroller}
+        scroller={steady.scroller}
         detail={
           selected && (
             <DetailPanel
