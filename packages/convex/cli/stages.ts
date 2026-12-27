@@ -20,7 +20,11 @@ import {
   kindForStageName,
   removeStage,
 } from "../stage";
-import { stageNameEquals, resolveProject } from "../model/projectScope";
+import {
+  resolveProject,
+  resolveProjectStage,
+  stageNameEquals,
+} from "../model/projectScope";
 import { memberAccess, memberGrants } from "../model/access";
 import {
   getOrgMembership,
@@ -248,20 +252,16 @@ export const mintSessionByAccount = internalMutation({
   },
   returns: v.union(v.null(), stageSessionValidator),
   handler: async (ctx, args): Promise<StageSession | null> => {
-    const projectDoc = await projectForAccount(
+    const account = await ctx.db.get(args.accountId);
+    if (!account || account.status !== "active") return null;
+    const resolved = await resolveProjectStage(
       ctx,
-      args.accountId,
+      account,
       args.project,
+      args.stage,
     );
-    if (!projectDoc) return null;
-    const stages = await ctx.db
-      .query("stages")
-      .withIndex("by_projectId", (q) => q.eq("projectId", projectDoc._id))
-      .collect();
-    const stage = stages.find((entry) =>
-      stageNameEquals(entry.name, args.stage),
-    );
-    if (!stage) return null;
+    if (!resolved) return null;
+    const { projectDoc, stageDoc: stage } = resolved;
     const user = await userByAuthId(ctx, args.authId);
     const membership = user
       ? await getOrgMembership(ctx, projectDoc.orgId, user._id)
