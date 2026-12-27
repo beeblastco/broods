@@ -707,6 +707,10 @@ export function TracingPanel({
     stageAgents === undefined &&
     parseQuery(filter, ["agent"]).fields.length > 0;
 
+  const bounds = useMemo(
+    () => effectiveWindow(timeWindow, range, now),
+    [timeWindow, range, now],
+  );
   const {
     entries,
     status,
@@ -731,12 +735,8 @@ export function TracingPanel({
       ({ value }) => value === "dream",
     ),
     open: openRef,
+    shownFrom: bounds.from,
   });
-
-  const bounds = useMemo(
-    () => effectiveWindow(timeWindow, range, now),
-    [timeWindow, range, now],
-  );
 
   const deferredFilter = useDeferredValue(filter);
   const query = useMemo(
@@ -850,7 +850,7 @@ export function TracingPanel({
     [allGroups],
   );
 
-  const listView = `${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
+  const listView = `${stageSlug}|${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
   const {
     visible: visibleGroups,
     from: visibleFrom,

@@ -26,7 +26,7 @@ interface VisibleRowsOptions<T> {
   /** A module constant. */
   keyOf: (row: T) => string;
   pageSize: number;
-  /** Changes when the filter or range does, in the render that lists the new rows. */
+  /** Changes when the stage, filter or range does, in the render that lists the new rows. */
   view: string;
   steady: SteadyScroll;
 }

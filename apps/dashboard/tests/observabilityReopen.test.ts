@@ -72,6 +72,8 @@ class FakeSocket {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
   readyState = 0;
+  /** Leaves what it is sent without an answer. */
+  isMute = false;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: ((event: { code: number; reason: string }) => void) | null = null;
@@ -96,6 +98,7 @@ class FakeSocket {
   }
 
   send(raw: string): void {
+    if (this.isMute) return;
     const message = JSON.parse(raw) as ObservabilityClientMessage;
     if (message.type === "fetchTrace") {
       const { traceId } = message;
@@ -468,11 +471,52 @@ test("a tab nobody touches never asks for the rows a full list cut, but a click 
   expect(held.length).toBeLessThanOrEqual(5_200);
   expect(endButton).toBe("Load older");
 
-  act(() => loadOlder());
-  for (let page = 0; hasOlder && page < 60; page++) advance(PAGE_MS);
-  expect(pages()).toBeGreaterThan(walked + 1);
+  let clicks = 0;
+  while (endButton === "Load older" && clicks < 200) {
+    act(() => loadOlder());
+    advance(2_000);
+    clicks += 1;
+    expect(pages()).toBe(walked + clicks);
+  }
+  expect(clicks).toBeGreaterThan(1);
   expect(endButton).toBeUndefined();
   expectEveryRow();
+});
+
+test("one click loads one page of the last hour in a tab that was open for 8", () => {
+  startStage(0);
+  openList({ rangeMs: HOUR, endInView: true });
+  advance(1_000);
+  publish(5_000);
+  advance(6_000);
+  jest.setSystemTime(Date.now() + 8 * HOUR);
+  publish(5_000);
+  advance(6_000);
+  expect(held).toHaveLength(5_000);
+  const pages = (): ObservabilitySubscribeMessage[] =>
+    subscribes.filter((message) => message.historyOnly);
+  const walked = pages().length;
+  expect(hasOlder).toBe(false);
+
+  publish(200);
+  advance(2_000);
+  expect(endButton).toBe("Load older");
+  act(() => loadOlder());
+  expect(pages().at(-1)?.range?.from).toBe(Date.now() - HOUR);
+  advance(10_000);
+  expect(pages()).toHaveLength(walked + 1);
+});
+
+test("a trace lookup that never gets an answer does not let the list grow", () => {
+  startStage(0);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  sockets.at(-1)!.isMute = true;
+  act(() => expect(fetchTrace("trace-gone")).toBe(true));
+  sockets.at(-1)!.isMute = false;
+  publish(5_300);
+  advance(6_000);
+  expect(held).toHaveLength(5_000);
 });
 
 test("a list whose end is in view loads its whole range, also when it is full and rows keep coming", () => {
@@ -505,7 +549,8 @@ test("a page of cut rows never asks for more than 30 days", () => {
 
   const { from = 0, to = 0 } = subscribes.at(-1)?.range ?? {};
   expect(subscribes.at(-1)).toHaveProperty("historyOnly", true);
-  expect(to - from).toBe(30 * 24 * HOUR);
+  expect(from).toBe(Date.now() - 30 * 24 * HOUR);
+  expect(to).toBeLessThanOrEqual(Date.now());
 });
 
 test("dropping looked-up runs from before the range offers no older page", () => {
@@ -561,6 +606,7 @@ function List({
     rangeMs: rangeMs,
     agentId: agentId,
     open: open,
+    shownFrom: rangeMs && Date.now() - rangeMs,
   });
   const end = historyEnd({ ...list, remaining: 0 });
   useLayoutEffect(() => onCommit());

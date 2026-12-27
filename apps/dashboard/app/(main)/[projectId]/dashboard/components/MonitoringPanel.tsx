@@ -160,6 +160,10 @@ export function MonitoringPanel({
     [deferredFilter, agents],
   );
 
+  const bounds = useMemo(
+    () => effectiveWindow(timeWindow, range, now),
+    [timeWindow, range, now],
+  );
   const {
     entries,
     status,
@@ -179,12 +183,8 @@ export function MonitoringPanel({
     window: timeWindow,
     minLevel: wantsDebug ? "DEBUG" : "INFO",
     open: openRef,
+    shownFrom: bounds.from,
   });
-
-  const bounds = useMemo(
-    () => effectiveWindow(timeWindow, range, now),
-    [timeWindow, range, now],
-  );
 
   // AGENT, not <agent>: a pasted <agent> is a shell redirect.
   const firstRunCommand = `broods run AGENT "hello"${stageSlug ? ` --stage ${stageSlug}` : ""}`;
@@ -220,7 +220,7 @@ export function MonitoringPanel({
     rows: filtered,
     keyOf: entryKey,
     pageSize: PAGE_SIZE,
-    view: `${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
+    view: `${stageSlug}|${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
     steady: steady,
   });
   // While someone reads, a full list keeps the drawn lines too.

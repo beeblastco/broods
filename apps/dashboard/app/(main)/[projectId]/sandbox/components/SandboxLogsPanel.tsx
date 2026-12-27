@@ -106,6 +106,10 @@ export function SandboxLogsPanel({
     () => agentIdsFor(parseQuery(deferredSearch, QUERY_FIELDS), agents),
     [deferredSearch, agents],
   );
+  const bounds = useMemo(
+    () => effectiveWindow(timeWindow, range, now),
+    [timeWindow, range, now],
+  );
   const {
     entries,
     status,
@@ -126,11 +130,8 @@ export function SandboxLogsPanel({
     minLevel: "DEBUG",
     allSandboxes: true,
     open: openRef,
+    shownFrom: bounds.from,
   });
-  const bounds = useMemo(
-    () => effectiveWindow(timeWindow, range, now),
-    [timeWindow, range, now],
-  );
   const ordered = useMemo(() => entries.toSorted(newestFirst), [entries]);
   const filtered = useMemo(
     () =>
@@ -155,7 +156,7 @@ export function SandboxLogsPanel({
     rows: filtered,
     keyOf: entryKey,
     pageSize: PAGE_SIZE,
-    view: `${deferredSearch}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
+    view: `${scope.stageSlug}|${deferredSearch}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
     steady: steady,
   });
   // While someone reads, a full list keeps the drawn lines too.
