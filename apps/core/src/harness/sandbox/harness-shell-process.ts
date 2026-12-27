@@ -227,6 +227,8 @@ export class HarnessShellProcess {
           exitCode: status.state === "done" ? status.exitCode : 1,
         };
         await Promise.all([this.#stdoutDone, this.#stderrDone]);
+        // A kill still running would write its exit file again after the cleanup.
+        await this.#killPromise?.catch(() => {});
         await this.#executor
           .exec(
             `rm -f ${PROCESS_FILES.map((extension) =>

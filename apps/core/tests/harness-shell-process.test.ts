@@ -226,7 +226,10 @@ describe("harness shell process", () => {
         executor: {
           exec: async function (command, options) {
             root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
-            const result = await bash.exec(command);
+            // A slow kill writes its exit file late, when a cleanup may already have run.
+            const result = await bash.exec(
+              command.replace("sleep 0.05", "sleep 0.5"),
+            );
             if (command.includes("setsid")) {
               controller.abort(new Error("run stopped"));
             }
