@@ -3327,6 +3327,57 @@ test.each([
   }
 });
 
+test("a list whose replay is empty closes once the client has read its history", async () => {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const { socket, sent } = observabilitySocket();
+  const closed: Array<number | undefined> = [];
+  let fullUntil = 0;
+  socket.getBufferedAmount = (): number =>
+    Date.now() < fullUntil ? 10 * 1024 * 1024 : 0;
+  const send = socket.send.bind(socket);
+  // Like a full uWebSockets buffer: nothing more is taken until the client has read it.
+  socket.send = (value: string): number => {
+    if (Date.now() < fullUntil) return 0;
+    const count = send(value);
+    if (sent.at(-1)?.type === "backfill") fullUntil = Date.now() + 30_000;
+
+    return count;
+  };
+  socket.close = (code?: number): void => {
+    closed.push(code);
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      idleNats,
+    );
+    for (let second = 0; second < 150; second += 1) {
+      await settleMicrotasks();
+      jest.advanceTimersByTime(1_000);
+    }
+
+    const pieces = sent.filter((message) => message.type === "backfill");
+    expect(pieces.map((message) => message.more ?? false)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+    expect(closed).toEqual([]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("a quiet stage shows its running task without waiting for the history", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -6033,6 +6084,52 @@ test("bounded trace chunks and their closer echo the requested range", async () 
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;
     process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
+test.each([
+  {
+    name: "a reader slower than the search budget gets every trace",
+    traces: 30,
+  },
+  {
+    name: "a Tempo that stops answering ends the page at the search budget",
+    traces: 30,
+    broken: true,
+  },
+])("$name", async ({ traces, broken = false }) => {
+  const originalFetch = globalThis.fetch;
+  const timeout = spyOn(AbortSignal, "timeout");
+  const budget = new AbortController();
+  timeout.mockImplementationOnce((): AbortSignal => budget.signal);
+  const tempo = tempoFetch(tempoSearchHits(traces, 0));
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    if (broken && !requestUrl(input).includes("/api/search"))
+      throw new Error("Tempo is down");
+
+    return await tempo(input);
+  }) as typeof fetch;
+  try {
+    let seen = 0;
+    const read = async (): Promise<number> => {
+      for await (const chunk of fetchTempoBackfill(
+        "http://tempo.example",
+        TEST_SCOPE,
+        traces,
+        undefined,
+        { from: 0, to: 60_000 },
+      )) {
+        seen += chunk.rows.length;
+        budget.abort(new Error("out of time"));
+      }
+
+      return seen;
+    };
+    if (broken) await expect(read()).rejects.toThrow("out of time");
+    else expect(await read()).toBe(traces);
+  } finally {
+    timeout.mockRestore();
+    globalThis.fetch = originalFetch;
   }
 });
 

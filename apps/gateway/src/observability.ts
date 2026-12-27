@@ -739,6 +739,7 @@ async function sendBackfill(
   const state = obsState.get(socket);
   if (!state) return;
 
+  let closer: ObservabilityServerMessage;
   try {
     if (stream === "logs") {
       const lokiUrl = process.env.LOKI_URL?.trim();
@@ -768,7 +769,7 @@ async function sendBackfill(
         : { rows: rows };
       const nextTo =
         page.nextTo ?? (range && pageFrom! > range.from ? pageFrom : undefined);
-      sendObs(socket, {
+      closer = {
         type: "backfill",
         stream: "logs",
         ...(range ? { range: range } : {}),
@@ -777,7 +778,7 @@ async function sendBackfill(
           .toReversed()
           .map((row) => row.entry)
           .filter((entry) => meetsMinLevel(entry, minLevel)),
-      });
+      };
     } else {
       const tempoUrl = process.env.TEMPO_URL?.trim();
       if (!tempoUrl)
@@ -820,9 +821,7 @@ async function sendBackfill(
         }
         if (traces.size > 0) turns?.awaitTempo();
       }
-      await turns?.finishReplay(socket);
-      if (state.runs.traces !== run) return;
-      const closed = sendObs(socket, {
+      closer = {
         type: "backfill",
         stream: "traces",
         ...(range ? { range: range } : {}),
@@ -833,22 +832,29 @@ async function sendBackfill(
               error: `${failures} trace${failures === 1 ? "" : "s"} could not be loaded from Tempo`,
             }
           : {}),
-      });
-      if (!closed) closeIncompleteList(socket);
+      };
     }
   } catch (error) {
     console.error(`observability ${stream} backfill failed:`, error);
-    await turns?.finishReplay(socket);
-    // A later good closer does not clear an error, so a superseded run must not send one.
-    if (state.runs[stream] !== run) return;
-    const closed = sendObs(socket, {
+    closer = {
       type: "backfill",
       stream: stream,
       entries: [],
       error: errorMessage(error),
-    });
-    if (!closed && stream === "traces") closeIncompleteList(socket);
+    };
   }
+  await turns?.finishReplay(socket);
+  if (stream === "traces")
+    await waitForObsDrain(
+      socket,
+      OBS_SHED_BUFFERED_BYTES,
+      (): boolean => state.runs.traces !== run,
+      OBS_LIST_MAX_WAIT_MS,
+    );
+  // A later good closer does not clear an error, so a superseded run must not send one.
+  if (state.runs[stream] !== run) return;
+  if (!sendObs(socket, closer) && stream === "traces")
+    closeIncompleteList(socket);
 }
 
 async function sendTrace(
@@ -1076,12 +1082,14 @@ export async function* fetchTempoBackfill(
   if (page.rows.length === 0 && page.nextTo !== undefined)
     yield { rows: [], failures: 0, nextTo: page.nextTo };
   for (let at = 0; at < page.rows.length; at += TEMPO_BACKFILL_CHUNK) {
-    budget?.throwIfAborted();
     const results = await mapWithConcurrency(
       page.rows.slice(at, at + TEMPO_BACKFILL_CHUNK),
       TEMPO_DETAIL_CONCURRENCY,
       (traceSummary) => fetchTempoTrace(tempoUrl, traceSummary.traceID),
     );
+    // Only a Tempo that stopped answering ends a page early, never a client that reads slowly.
+    if (results.every((result) => result.status === "rejected"))
+      budget?.throwIfAborted();
     yield {
       rows: results
         .flatMap((result) =>
