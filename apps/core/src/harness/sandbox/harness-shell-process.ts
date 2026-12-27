@@ -123,7 +123,13 @@ export class HarnessShellProcess {
     const stderr = processOutput(reader, `${root}.stderr`);
     this.stdout = stdout.stream;
     this.stderr = stderr.stream;
-    this.#ended = followProcess(reader, root, stdout, stderr);
+    this.#ended = followProcess(
+      reader,
+      root,
+      stdout,
+      stderr,
+      () => this.#killPromise,
+    );
   }
 
   static async start(
@@ -254,10 +260,9 @@ export class HarnessShellProcess {
     // Sent again when it fails: it only ends what is still there.
     const result = await resending(this.#executor, undefined).exec(
       [
-        // Before the kill, so no look finds a dead command without a code. Without `.running` the
-        // command already ended, and its files may be gone.
-        `[ ! -f ${q(`${this.#root}.running`)} ] || [ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
         `if [ -f ${q(`${this.#root}.pid`)} ]; then kill -TERM -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; sleep 0.05; kill -KILL -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; fi`,
+        // Without `.running` the command already ended, and its files may be gone.
+        `[ ! -f ${q(`${this.#root}.running`)} ] || [ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
         `rm -f ${q(`${this.#root}.running`)}`,
       ].join("; "),
     );
@@ -312,11 +317,18 @@ async function followProcess(
   root: string,
   stdout: ProcessOutput,
   stderr: ProcessOutput,
+  killing: () => Promise<void> | undefined,
 ): Promise<{ exitCode: number }> {
   const outputs = [stdout, stderr];
   try {
     for (;;) {
-      const look = await lookAtProcess(reader, root, stdout, stderr);
+      let look = await lookAtProcess(reader, root, stdout, stderr);
+      const kill = look.state === "unknown" ? killing() : undefined;
+      if (kill) {
+        // The command may still print until the kill ends, and only then is its code there.
+        await kill.catch(() => {});
+        look = await lookAtProcess(reader, root, stdout, stderr);
+      }
       const ended = look.state !== "running";
       await Promise.all([
         stdout.take(look.stdout, ended),

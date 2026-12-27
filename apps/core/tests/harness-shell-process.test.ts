@@ -468,6 +468,33 @@ describe("harness shell process", () => {
     },
   );
 
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid")).each([0, 0.03])(
+    "keeps what a killed command prints %p s after the signal, and its code",
+    async (pause) => {
+      const process = await HarnessShellProcess.start({
+        executor: {
+          parallel: true,
+          exec: function (command) {
+            // A slow kill, so looks find the command dead before its code is written.
+            return bash.exec(command.replace("sleep 0.05", "sleep 0.5"));
+          },
+        },
+        command: `trap 'sleep ${pause}; echo bye; exit 0' TERM; echo up; while :; do sleep 0.01; done`,
+        workingDirectory: "/",
+      });
+      const reader = process.stdout.getReader();
+      const { value } = await reader.read();
+      reader.releaseLock();
+      const rest = readHarnessStream(process.stdout, "stdout");
+      await process.kill();
+
+      expect(new TextDecoder().decode(value)).toBe("up\n");
+      expect(await process.wait()).toEqual({ exitCode: 143 });
+      expect(await rest).toBe("bye\n");
+    },
+  );
+
   test.each([
     new SandboxGoneError("sandbox stopped"),
     new BudgetExhaustedError("budget used up"),
