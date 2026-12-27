@@ -158,6 +158,24 @@ test("only the stage's own complete row counts as held, and a refusal changes no
   }
 });
 
+test("one name sent both held and with a new bundle is refused, and changes nothing", async (): Promise<void> => {
+  const tt = t();
+  await seedAccount(tt);
+  const manifest = await mcpManifest("v1");
+  expect((await put(tt, manifest)).status).toBe(200);
+  const before = await state(tt);
+  const next = await mcpManifest("v2");
+
+  const response = await put(tt, {
+    ...manifest,
+    resources: [...held(manifest).resources, ...next.resources],
+  });
+
+  expect(response.status).toBe(400);
+  expect(await response.text()).toContain("mcp:search is declared twice");
+  expect(await state(tt)).toEqual(before);
+});
+
 test("a row replaced after the first check is refused under the claim", async (): Promise<void> => {
   const tt = t();
   await seedAccount(tt);

@@ -831,6 +831,12 @@ async function handleManifestSync(
   const prune = body.prune === true || pruneOnly !== undefined;
   const originalManifest = manifest as CliManifest;
   const skills = parseSkills(originalManifest);
+  const mcpNames = originalManifest.resources
+    .filter((entry) => entry.kind === "mcp")
+    .map((entry) => entry.name);
+  // The held bundle is looked up by name, so two of one name would both get it.
+  const twice = mcpNames.find((name, index) => mcpNames.indexOf(name) < index);
+  if (twice) throw new ClientError(`mcp:${twice} is declared twice`);
   // The account key and a login token may move an account-wide name between stages
   // (dev, then deploy); only a project key and an apply ticket are fenced.
   const fenced = "deployKeyId" in auth || "applyAuthId" in auth;
