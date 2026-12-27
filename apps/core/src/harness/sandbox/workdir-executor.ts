@@ -710,23 +710,23 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     } catch (error) {
       // The claim may have committed despite the rejection. Its record goes only after the sandbox.
       await this.#deleteFromHost(created)
-        .then(() =>
-          deleteSandboxInstance(
-            "sandbox",
-            ns,
-            this.#config.controlPlane?.accountId,
-            created.id,
-          ).catch(() => {}),
+        .then(
+          () =>
+            deleteSandboxInstance(
+              "sandbox",
+              ns,
+              this.#config.controlPlane?.accountId,
+              created.id,
+            ),
+          (failure: unknown): void => {
+            logWarn("workdir sandbox cleanup failed", {
+              sandboxId: created.id,
+              error: toErrorMessage(failure),
+            });
+            // Its owner needs the row to stop it. Convex refuses one that has no reservation.
+            mirrorCreated();
+          },
         )
-        .catch(async (failure: unknown): Promise<void> => {
-          logWarn("workdir sandbox cleanup failed", {
-            sandboxId: created.id,
-            error: toErrorMessage(failure),
-          });
-          // The owner can stop it only through its dashboard row, which needs a reservation.
-          const reserved = await getSandboxExternalId("sandbox", ns);
-          if (reserved === created.id) mirrorCreated();
-        })
         .catch(() => {});
       throw error;
     }
@@ -784,6 +784,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     try {
       await this.#withinReconnectBudget(sandbox.id, () => sandbox.delete());
     } catch (error) {
+      if (hostAnswersGone(error)) return;
       // One the host calls failed cannot run again, and a strict check here would keep it for good.
       if (state !== "error" || !isSandboxGoneError(error)) throw error;
     }

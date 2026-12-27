@@ -2779,7 +2779,7 @@ describe("createSandboxExecutor", () => {
   it.each([
     ["committed, drops the record once the MicroVM is stopped", true, false],
     ["committed, keeps and shows a MicroVM AWS will not stop", true, true],
-    ["never landed, shows no MicroVM that has no record", false, true],
+    ["never landed, leaves it to Convex to refuse the row", false, true],
   ])("after a rejected claim that %s", async (_name, landed, refused) => {
     const send = microvmSendMock.getMockImplementation()!;
     microvmSendMock.mockImplementation(async (command) => {
@@ -2818,10 +2818,11 @@ describe("createSandboxExecutor", () => {
     await expect(run).rejects.toThrow("claim response lost");
     microvmSendMock.mockImplementation(send);
 
-    const kept = landed && refused;
     expect(deleteSandboxInstanceMock).toHaveBeenCalledTimes(refused ? 0 : 1);
-    expect(storedSandboxExternalId).toBe(kept ? "microvm-1" : null);
-    expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(kept ? 1 : 0);
+    expect(storedSandboxExternalId).toBe(
+      landed && refused ? "microvm-1" : null,
+    );
+    expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(refused ? 1 : 0);
   });
 
   it.each([
@@ -2871,6 +2872,32 @@ describe("createSandboxExecutor", () => {
       ),
     ).toHaveLength(1);
     expect(upsertSandboxInstanceMock).not.toHaveBeenCalled();
+  });
+
+  it("says why the winner of a lost claim cannot be used", async () => {
+    claimSandboxInstanceMock.mockImplementationOnce(async () => {
+      storedSandboxExternalId = "microvm-winner";
+      microvmGetResponses = [
+        Object.assign(new Error("Role not found"), {
+          name: "AccessDeniedException",
+        }),
+      ];
+
+      return false;
+    });
+    const {
+      createSandboxExecutor,
+    } = require("../src/harness/sandbox/index.ts");
+
+    await expect(
+      createSandboxExecutor({ provider: "lambda", persistent: true }).run({
+        code: "echo ok",
+        namespace: microvmNamespace(),
+        workspaceRoot: "/mnt/workspaces",
+        timeoutSeconds: 30,
+        outputLimitBytes: 4096,
+      }),
+    ).rejects.toThrow("Role not found");
   });
 
   it("reports a missing reserved MicroVM as absent during status refresh", async () => {
@@ -5019,15 +5046,17 @@ describe("conditional release", () => {
     },
   );
 
-  it("lambda release keeps the row of a VM whose terminate failed", async () => {
+  it("lambda release keeps the row of a VM whose terminate failed, and logs no AWS text", async () => {
     const {
       createSandboxExecutor,
     } = require("../src/harness/sandbox/index.ts");
     microvmSendMock.mockImplementationOnce(async () => {
       throw Object.assign(new Error("Rate exceeded"), {
         name: "ThrottlingException",
+        $metadata: { requestId: "aws-request-1" },
       });
     });
+    const written = spyOn(process.stdout, "write");
     const executor = createSandboxExecutor({
       provider: "lambda",
       persistent: true,
@@ -5037,6 +5066,11 @@ describe("conditional release", () => {
       executor.release({ namespace: NS, expectedExternalId: "sbx-old" }),
     ).rejects.toThrow("failed to terminate MicroVM sbx-old");
     expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+    const log = written.mock.calls.map(([line]) => String(line)).join("");
+    written.mockRestore();
+    expect(log).toContain('"error":"ThrottlingException"');
+    expect(log).toContain("aws-request-1");
+    expect(log).not.toContain("Rate exceeded");
   });
 });
 

@@ -215,14 +215,16 @@ def reconnect (call externalId : Json) : Prog Json :=
 def lookUp (externalId : Json) : Prog Json :=
   withinReconnectBudget externalId (awaitEffect "this.#client.sandboxes.get" [externalId])
 
-/-- `#deleteFromHost`: for a sandbox the host calls failed, an error that reads as gone will do. -/
+/-- `#deleteFromHost`: a 404 or 410 means gone, and for a failed sandbox any error that reads so. -/
 def deleteFromHost (sandbox : Json) : Prog Unit := do
   let state ← Prog.effect "mapWorkdirState" [sandboxState sandbox]
   if same state (toJson "terminating") then return
   let _ ← tryCatch
     (withinReconnectBudget (sandboxId sandbox) (awaitEffect "sandbox.delete" []))
     fun error => do
-      if isUnsupported error || !same state (toJson "error") then Prog.fail error
+      if isUnsupported error then Prog.fail error
+      if truthy (← Prog.effect "hostAnswersGone" [error]) then return Json.null
+      if !same state (toJson "error") then Prog.fail error
       if !truthy (← Prog.effect "isSandboxGoneError" [error]) then Prog.fail error
       return Json.null
 
@@ -257,9 +259,7 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
     tryCatch undo fun failure => do
       if isUnsupported failure then Prog.fail failure
       let _ ← Prog.effect "toErrorMessage" [failure]
-      match ← Prog.attempt "getSandboxExternalId" [toJson "sandbox", key] with
-      | .ok reserved => if same reserved (sandboxId created) then mirrorCreated
-      | _ => pure ()
+      mirrorCreated
     Prog.fail error
   if let some reservation := claimed then return reservation
   tryCatch (deleteFromHost created) fun error => do

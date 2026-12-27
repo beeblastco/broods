@@ -2105,7 +2105,8 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
       true,
       500,
     ],
-    ["never landed, shows no sandbox that has no record", false, 500],
+    ["never landed, leaves it to Convex to refuse the row", false, 500],
+    ["committed, counts a sandbox the host does not know as gone", true, 404],
   ])("after a rejected claim that %s", async (_name, landed, refusal) => {
     failedDelete = refusal;
     claimSandboxInstanceMock.mockImplementationOnce(
@@ -2133,12 +2134,12 @@ describe("WorkdirSandboxExecutor lifecycle", () => {
           call.method === "DELETE" && call.path === "/v1/sandboxes/sbx_new",
       ),
     ).toBe(true);
+    const refused = refusal === 500;
     expect(deleteSandboxInstanceMock.mock.calls).toEqual(
-      refusal ? [] : [["sandbox", "harness:session-1", "acct_1", "sbx_new"]],
+      refused ? [] : [["sandbox", "harness:session-1", "acct_1", "sbx_new"]],
     );
-    const kept = landed && refusal !== null;
-    expect(storedSandboxExternalId).toBe(kept ? "sbx_new" : null);
-    expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(kept ? 1 : 0);
+    expect(storedSandboxExternalId).toBe(landed && refused ? "sbx_new" : null);
+    expect(upsertSandboxInstanceMock).toHaveBeenCalledTimes(refused ? 1 : 0);
   });
 
   it("shows no sandbox it deleted when a rejected claim's record stays", async () => {

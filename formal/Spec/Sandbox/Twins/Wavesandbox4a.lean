@@ -455,7 +455,6 @@ def microvmRelease (call : Json) : Prog Json := do
   | .threw error _ =>
     let gone ← Prog.effect "isMicrovmGone" [error]
     if !truthy gone then
-      let _ ← Prog.effect "toErrorMessage" [error]
       return ← Prog.throwError "Error"
         s!"failed to terminate MicroVM {str microvmId} ({str (field (field error "$error") "name")})"
   | .pending => return ← Prog.unsupported "termination never settled"

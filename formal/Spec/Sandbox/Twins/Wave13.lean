@@ -439,7 +439,6 @@ private def terminate (id : Json) : M Unit := do
   | .ok _ => pure ()
   | .threw error _ =>
     if !truthy (← effect "isMicrovmGone" [error]) then
-      let _ ← effect "toErrorMessage" [error]
       fail s!"failed to terminate MicroVM {jsText id} ({str (field (field error "$error") "name")})"
   | .pending => unsupported "terminate never settled"
 
@@ -842,19 +841,10 @@ private def acquire (call cfg request : Json) : M Acquired := do
   | .error error =>
     if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
   let winner ← effect "getSandboxExternalId" [provider, keyJson]
-  let reconnected ←
-    if truthy winner then
-      match ← attemptM (reconnect cfg winner) with
-      | .ok target => pure (some target)
-      | .error error =>
-        if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
-        pure none
-    else pure none
-  match reconnected with
-  | none => fail "failed to reserve MicroVM (lost create race)"
-  | some target =>
-    cacheTarget cfg key target.1 target.2
-    return { id := target.1, endpoint := target.2, first := false }
+  if !truthy winner then return ← fail "failed to reserve MicroVM (lost create race)"
+  let target ← reconnect cfg winner
+  cacheTarget cfg key target.1 target.2
+  return { id := target.1, endpoint := target.2, first := false }
 
 /-! ## run -/
 

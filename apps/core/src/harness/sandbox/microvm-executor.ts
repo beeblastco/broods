@@ -7,6 +7,7 @@ import {
   GetMicrovmImageCommand,
   GetMicrovmImageVersionCommand,
   LambdaMicrovms,
+  type LambdaMicrovmsServiceException,
   type MicrovmState,
   ResumeMicrovmCommand,
   RunMicrovmCommand,
@@ -1001,31 +1002,29 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     } catch (error) {
       // The claim may have committed despite the rejection. Its record goes only after the VM.
       await this.#terminate(created.microvmId)
-        .then(() =>
-          deleteSandboxInstance(
-            PROVIDER,
-            key,
-            this.#config.controlPlane?.accountId,
-            created.microvmId,
-          ).catch(() => {}),
+        .then(
+          () =>
+            deleteSandboxInstance(
+              PROVIDER,
+              key,
+              this.#config.controlPlane?.accountId,
+              created.microvmId,
+            ),
+          // Its owner needs the row to stop it. Convex refuses one that has no reservation.
+          mirrorCreated,
         )
-        .catch(async (): Promise<void> => {
-          // The owner can stop it only through its dashboard row, which needs a reservation.
-          const reserved = await getSandboxExternalId(PROVIDER, key);
-          if (reserved === created.microvmId) mirrorCreated();
-        })
         .catch(() => {});
       throw error;
     }
     await this.#terminate(created.microvmId).catch(() => {});
     const winner = await getSandboxExternalId(PROVIDER, key);
-    const reconnected = winner
-      ? await this.#reconnect(winner).catch(() => null)
-      : null;
-    if (!reconnected)
+    if (!winner)
       throw new Error("failed to reserve MicroVM (lost create race)");
 
-    return { ...this.#cacheTarget(key, reconnected), isFirstCreate: false };
+    return {
+      ...this.#cacheTarget(key, await this.#reconnect(winner)),
+      isFirstCreate: false,
+    };
   }
 
   #cacheTarget(
@@ -1724,15 +1723,17 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       );
     } catch (error) {
       if (isMicrovmGone(error)) return;
-      // AWS's text can name our role and account, so only the log gets it.
+      // AWS's text can name our role and account, and the user sees a run's warnings too.
+      const { $metadata, name } =
+        error as Partial<LambdaMicrovmsServiceException>;
       logWarn("failed to terminate MicroVM", {
         microvmId: microvmId,
-        error: toErrorMessage(error),
+        error: name,
+        awsRequestId: $metadata?.requestId,
       });
-      throw new Error(
-        `failed to terminate MicroVM ${microvmId} (${error instanceof Error ? error.name : "unknown error"})`,
-        { cause: error },
-      );
+      throw new Error(`failed to terminate MicroVM ${microvmId} (${name})`, {
+        cause: error,
+      });
     }
   }
 
