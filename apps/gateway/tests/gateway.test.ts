@@ -3327,6 +3327,78 @@ test.each([
   }
 });
 
+test("history goes out while live rows keep the client's buffer from getting empty", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const { socket, sent } = observabilitySocket();
+  socket.getBufferedAmount = (): number => 100 * 1024;
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      idleNats,
+    );
+    await waitForGatewayMessage(
+      sent,
+      (message) => message.type === "backfill" && !message.more,
+    );
+    expect(sent.filter((message) => message.type === "backfill")).toHaveLength(
+      4,
+    );
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
+test("a replaced page stops loading, also while none of its traces has a row", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  const { socket } = observabilitySocket();
+  const firstBatch = Promise.withResolvers<void>();
+  const replaced = Promise.withResolvers<void>();
+  let lookups = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    if (requestUrl(input).includes("/api/search"))
+      return json({ traces: tempoSearchHits(36, 0) });
+    lookups += 1;
+    firstBatch.resolve();
+    await replaced.promise;
+
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({
+        type: "subscribe",
+        stream: "traces",
+        backfill: 100,
+        historyOnly: true,
+        range: { from: 0, to: 60_000 },
+      }),
+      idleNats,
+    );
+    await firstBatch.promise;
+    cleanupObservabilitySocket(socket);
+    replaced.resolve();
+    await Bun.sleep(20);
+
+    expect(lookups).toBe(12);
+  } finally {
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("a list whose replay is empty closes once the client has read its history", async () => {
   jest.useFakeTimers();
   const originalFetch = globalThis.fetch;

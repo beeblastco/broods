@@ -297,7 +297,6 @@ export async function relayNatsMessages(
 
         await waitForObsDrain(
           socket,
-          OBS_SHED_BUFFERED_BYTES,
           (): boolean => isReplaced() || isQueueFull(),
           turns?.replaying ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
         );
@@ -792,6 +791,8 @@ async function sendBackfill(
         agentId,
         range,
       )) {
+        // Here too, as a chunk without rows never gets to the checks below.
+        if (state.runs.traces !== run) return;
         failures += chunk.failures;
         nextTo = chunk.nextTo ?? nextTo;
         const traces = new Map<string, ObservabilitySpanRow[]>();
@@ -800,12 +801,11 @@ async function sendBackfill(
           if (rows) rows.push(row);
           else traces.set(row.traceId, [row]);
         }
-        // One trace per message on an empty buffer: a chunk could pass backpressure and close it.
+        // One trace per message, each after a wait: a send past the backpressure limit closes it.
         if (traces.size > 0) turns?.holdReplay();
         for (const rows of traces.values()) {
           await waitForObsDrain(
             socket,
-            0,
             (): boolean => state.runs.traces !== run,
             OBS_LIST_MAX_WAIT_MS,
           );
@@ -847,7 +847,6 @@ async function sendBackfill(
   if (stream === "traces")
     await waitForObsDrain(
       socket,
-      OBS_SHED_BUFFERED_BYTES,
       (): boolean => state.runs.traces !== run,
       OBS_LIST_MAX_WAIT_MS,
     );
@@ -1442,14 +1441,13 @@ function cleanupObservabilityStream(
 // Bounded so a dead tab cannot pin the relay loop; past the deadline sendObs sheds.
 async function waitForObsDrain(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
-  maxBufferedBytes = OBS_SHED_BUFFERED_BYTES,
-  shouldStop = (): boolean => false,
-  maxWaitMs = OBS_DRAIN_MAX_WAIT_MS,
+  shouldStop: () => boolean,
+  maxWaitMs: number,
 ): Promise<void> {
   const deadline = Date.now() + maxWaitMs;
   while (
     socket.readyState === WebSocket.OPEN &&
-    socket.getBufferedAmount() > maxBufferedBytes &&
+    socket.getBufferedAmount() > OBS_SHED_BUFFERED_BYTES &&
     !shouldStop() &&
     Date.now() < deadline
   ) {
