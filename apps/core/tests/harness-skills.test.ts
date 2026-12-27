@@ -536,10 +536,46 @@ describe("skill staging per workspace storage", () => {
     expect(result.stagedFiles).toEqual(["run.sh"]);
     expect(s3Copies).toEqual([]);
     expect(s3Writes.map((write) => [write.bucket, write.key])).toEqual([
+      ["customer-bucket", "team/support/.claude/skills/run-skill/"],
+      ["customer-bucket", "team/support/.agents/skills/run-skill/"],
       ["customer-bucket", "team/support/.claude/skills/run-skill/run.sh"],
       ["customer-bucket", "team/support/.agents/skills/run-skill/run.sh"],
     ]);
     expect(s3Writes[0]?.options?.access).toBe(access);
+  });
+
+  it("marks each folder once, before the files are copied", async () => {
+    const files = ["SKILL.md", "docs/a.md", "docs/b.md", "docs/deep/c.md"];
+    listS3PrefixMock.mockImplementation(async (_bucket, prefix) =>
+      prefix === "acct_test/run-skill/"
+        ? files.map((file) => ({ key: `${prefix}${file}`, size: 9, etag: "e" }))
+        : [],
+    );
+    resolveS3ReadTargetMock.mockImplementationOnce(async () => ({
+      bucket: "customer-bucket",
+      prefix: "team/",
+      access: { region: "eu-west-1" },
+    }));
+    const { loadConfiguredSkillPrompt } =
+      await import("../src/harness/skills.ts");
+
+    await loadConfiguredSkillPrompt(
+      "acct_test",
+      ["acct_test/run-skill"],
+      "acct_test/run-skill",
+      [],
+      workspace({ provider: "s3", bucket: "customer-bucket", prefix: "team" }),
+    );
+
+    expect(ensureS3DirectoryMarkersMock).toHaveBeenCalledTimes(2);
+    for (const dir of [".claude", ".agents"]) {
+      const skill = `team/${dir}/skills/run-skill/`;
+      expect(
+        s3Writes
+          .filter((write) => write.key.startsWith(skill))
+          .map((write) => write.key.slice(skill.length)),
+      ).toEqual(["", "docs/", "docs/deep/", ...files]);
+    }
   });
 
   it("stages nothing on a disk workspace, whose files live on its sandbox", async () => {

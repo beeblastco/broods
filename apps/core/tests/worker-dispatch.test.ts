@@ -51,6 +51,18 @@ const WORKER_SLOTS = 8;
 const MAX_PENDING_WORKER_RUNS = 1000;
 
 /** Lets settled renewals run their continuations; fake timers also fake Bun.sleep. */
+function stubBudget(usedPercent: number, runsPerMinute: number): void {
+  spyOn(getStorage().budgets, "get").mockResolvedValue({
+    enforced: true,
+    plan: "free",
+    month: "2026-10",
+    usedPercent: usedPercent,
+    shares: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
+    runsPerMinute: runsPerMinute,
+    warned: false,
+  });
+}
+
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
@@ -837,15 +849,7 @@ describe("streamed runs", (): void => {
 
   it("does not count a run the full queue turned away against the plan", async (): Promise<void> => {
     // One run a minute: a 503 that kept its count would refuse the retry.
-    spyOn(getStorage().budgets, "get").mockResolvedValue({
-      enforced: true,
-      plan: "free",
-      month: "2026-10",
-      usedPercent: 0,
-      shares: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
-      runsPerMinute: 1,
-      warned: false,
-    });
+    stubBudget(0, 1);
     fillWorkerQueue();
 
     expect((await streamedRun(1)).status).toBe(503);
@@ -1009,15 +1013,7 @@ describe("streamed runs", (): void => {
   });
 
   it("answers an account out of budget with 402, not 503, while the queue is full", async (): Promise<void> => {
-    spyOn(getStorage().budgets, "get").mockResolvedValue({
-      enforced: true,
-      plan: "free",
-      month: "2026-10",
-      usedPercent: 100,
-      shares: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
-      runsPerMinute: 60,
-      warned: false,
-    });
+    stubBudget(100, 60);
     fillWorkerQueue();
 
     const response = await streamedRun(1);
@@ -1032,15 +1028,7 @@ describe("streamed runs", (): void => {
   it("answers an account past its runs per minute with 429, not 503, while the queue is full", async (): Promise<void> => {
     process.env.PUBLIC_BASE_URL = "https://api.example.test";
     spyOn(runtime, "mutate").mockResolvedValue(true);
-    spyOn(getStorage().budgets, "get").mockResolvedValue({
-      enforced: true,
-      plan: "free",
-      month: "2026-10",
-      usedPercent: 0,
-      shares: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
-      runsPerMinute: 1,
-      warned: false,
-    });
+    stubBudget(0, 1);
     try {
       expect((await streamedRun(1, true)).status).toBe(202);
       fillWorkerQueue(1);
@@ -1059,15 +1047,7 @@ describe("streamed runs", (): void => {
 
   it("gives back the per-minute run count of a retry that started no run", async (): Promise<void> => {
     process.env.PUBLIC_BASE_URL = "https://api.example.test";
-    spyOn(getStorage().budgets, "get").mockResolvedValue({
-      enforced: true,
-      plan: "free",
-      month: "2026-10",
-      usedPercent: 0,
-      shares: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
-      runsPerMinute: 1,
-      warned: false,
-    });
+    stubBudget(0, 1);
     spyOn(ingress, "acceptIngress").mockResolvedValue({
       outcome: "duplicate",
       eventId: "event-1",
@@ -1164,15 +1144,7 @@ describe("streamed runs", (): void => {
 
   it("gives back the per-minute run count of a cron fire that failed to start", async (): Promise<void> => {
     const storage = getStorage();
-    spyOn(storage.budgets, "get").mockResolvedValue({
-      enforced: true,
-      plan: "free",
-      month: "2026-10",
-      usedPercent: 0,
-      shares: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
-      runsPerMinute: 1,
-      warned: false,
-    });
+    stubBudget(0, 1);
     spyOn(storage.crons, "getById").mockResolvedValue({
       accountId: "acct_1",
       cronId: "cron_1",
@@ -1385,15 +1357,7 @@ describe("streamed runs", (): void => {
   });
 
   it("gives back the per-minute run count of an answer request that resumed nothing", async (): Promise<void> => {
-    spyOn(getStorage().budgets, "get").mockResolvedValue({
-      enforced: true,
-      plan: "free",
-      month: "2026-10",
-      usedPercent: 0,
-      shares: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
-      runsPerMinute: 1,
-      warned: false,
-    });
+    stubBudget(0, 1);
     spyOn(asyncToolResult, "getAsyncToolResult").mockImplementation(
       async (resultId): Promise<AsyncToolResultRecord | null> =>
         resultId === "async_tool_gone"
@@ -1452,15 +1416,7 @@ describe("streamed runs", (): void => {
   });
 
   it("gives back the per-minute run count of a continue or an event list that starts nothing", async (): Promise<void> => {
-    spyOn(getStorage().budgets, "get").mockResolvedValue({
-      enforced: true,
-      plan: "free",
-      month: "2026-10",
-      usedPercent: 0,
-      shares: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
-      runsPerMinute: 1,
-      warned: false,
-    });
+    stubBudget(0, 1);
     spyOn(ingress, "acceptIngress").mockResolvedValue({
       outcome: "duplicate",
       eventId: "event-1",
@@ -1528,20 +1484,7 @@ describe("streamed runs", (): void => {
 
     it("turns a message away on a full queue before the plan counts it or ingress records it", async (): Promise<void> => {
       // One run a minute: a turned-away message that kept its count would refuse redelivery.
-      spyOn(getStorage().budgets, "get").mockResolvedValue({
-        enforced: true,
-        plan: "free",
-        month: "2026-10",
-        usedPercent: 0,
-        shares: {
-          sandboxHours: 0,
-          hostedMcpHours: 0,
-          storageGb: 0,
-          egressGb: 0,
-        },
-        runsPerMinute: 1,
-        warned: false,
-      });
+      stubBudget(0, 1);
       fillWorkerQueue();
 
       const turnedAway = await handleChannelRequest(channelMessage(1)).then(
@@ -1581,20 +1524,7 @@ describe("streamed runs", (): void => {
     });
 
     it("tells an account out of budget its refusal, not the full queue", async (): Promise<void> => {
-      spyOn(getStorage().budgets, "get").mockResolvedValue({
-        enforced: true,
-        plan: "free",
-        month: "2026-10",
-        usedPercent: 100,
-        shares: {
-          sandboxHours: 0,
-          hostedMcpHours: 0,
-          storageGb: 0,
-          egressGb: 0,
-        },
-        runsPerMinute: 60,
-        warned: false,
-      });
+      stubBudget(100, 60);
       fillWorkerQueue();
 
       await handleChannelRequest(channelMessage(1));
@@ -1604,20 +1534,7 @@ describe("streamed runs", (): void => {
     });
 
     it("refuses an answer to an open question once the budget is used, before it resumes the run", async (): Promise<void> => {
-      spyOn(getStorage().budgets, "get").mockResolvedValue({
-        enforced: true,
-        plan: "free",
-        month: "2026-10",
-        usedPercent: 100,
-        shares: {
-          sandboxHours: 0,
-          hostedMcpHours: 0,
-          storageGb: 0,
-          egressGb: 0,
-        },
-        runsPerMinute: 60,
-        warned: false,
-      });
+      stubBudget(100, 60);
       const mutate = spyOn(runtime, "mutate").mockResolvedValue(null);
       const message = channelMessage(1);
       const pending: PendingQuestionInput = {
@@ -1655,20 +1572,7 @@ describe("streamed runs", (): void => {
     });
 
     it("gives back the per-minute run count of a channel answer that resumed nothing", async (): Promise<void> => {
-      spyOn(getStorage().budgets, "get").mockResolvedValue({
-        enforced: true,
-        plan: "free",
-        month: "2026-10",
-        usedPercent: 0,
-        shares: {
-          sandboxHours: 0,
-          hostedMcpHours: 0,
-          storageGb: 0,
-          egressGb: 0,
-        },
-        runsPerMinute: 1,
-        warned: false,
-      });
+      stubBudget(0, 1);
       const message = channelMessage(1);
       const pending: PendingQuestionInput = {
         questions: [
