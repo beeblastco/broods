@@ -865,7 +865,15 @@ def prepareHarnessTurn (call : Json) : Prog Json := do
   let environment ← Prog.catchFail (turnEnvironment session sandbox compute runtime shared)
     (fun error => do
       let _ ← Prog.effect "stopLeaseMonitor"
-      let _ ← Prog.effect "destroyHarnessSession" [harnessSession]
+      if truthy storedSession then
+        let parked := [
+          ("agent", field runtime "agent"), ("broodsSession", session), ("machine", machine),
+          ("reservationKey", reservationKey), ("settled", toJson false),
+          ("successful", toJson false), ("type", type)]
+        let _ ← Prog.attempt "parkAiSdkHarnessSession"
+          [parked.foldl (fun (acc : Json) entry => acc.setObjVal! entry.1 entry.2) harnessSession]
+      else
+        let _ ← Prog.effect "destroyHarnessSession" [harnessSession]
       throw error)
   let extras := [
     ("dispose", Json.mkObj [("$fn", toJson "dispose")]), ("environment", environment),

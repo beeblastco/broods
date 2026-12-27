@@ -518,10 +518,23 @@ private def leaseMonitorStop (call : Json) : Prog Json := do
   let _ ← Prog.effect "clearInterval" [Twin.moduleValue call "timer"]
   return Twin.undefinedJson
 
-/-- `dispose` of `prepareHarnessTurn`: stops the lease monitor, then destroys the harness session. -/
+/-- `dispose` of `prepareHarnessTurn`: stops the lease monitor, then destroys a new session or
+parks one the conversation had stored. -/
 private def harnessDispose (call : Json) : Prog Json := do
+  let harnessSession := Twin.moduleValue call "harnessSession"
   let _ ← Prog.effect "stopLeaseMonitor"
-  let _ ← Prog.effect "destroyHarnessSession" [Twin.moduleValue call "harnessSession"]
+  if !truthy (Twin.moduleValue call "stored") then
+    let _ ← Prog.effect "destroyHarnessSession" [harnessSession]
+    return Twin.undefinedJson
+  let parked := [
+    ("agent", field (Twin.moduleValue call "runtime") "agent"),
+    ("broodsSession", Twin.moduleValue call "session"),
+    ("machine", Twin.moduleValue call "machine"),
+    ("reservationKey", Twin.moduleValue call "reservationKey"),
+    ("settled", toJson false), ("successful", toJson false),
+    ("type", Twin.moduleValue call "harnessType")]
+  let _ ← Prog.attempt "parkAiSdkHarnessSession"
+    [parked.foldl (fun (acc : Json) entry => withField acc entry.1 entry.2) harnessSession]
   return Twin.undefinedJson
 
 /-! ### harness.ts: `runAgentLoop` -/

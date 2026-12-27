@@ -364,9 +364,13 @@ private def startHarnessSession (call : Json) : Prog Json := do
     [merge start (obj [("sandboxSession", sandbox), ("abortSignal", field options "abortSignal")])]
   match outcome with
   | .ok native =>
-    let waiting := field (field (field options "stored") "checkpoint") "openApprovals"
-    let waiting := if !truth (field start "resumeFrom") || undef waiting || waiting == Json.null
-      then toJson ([] : List Json) else waiting
+    let stored := field options "stored"
+    let saved := field (field stored "checkpoint") "openApprovals"
+    let pending := field (field (field stored "resumeState") "continueFrom") "pendingToolApprovals"
+    let waiting := if !truth (field start "resumeFrom") then toJson ([] : List Json)
+      else if undef saved || saved == Json.null then
+        toJson ((arr pending).map fun approval => field approval "approvalId")
+      else saved
     pure (obj [("nativeSession", native), ("openApprovals", waiting), ("sandboxSession", sandbox)])
   | .threw err _ =>
     let _ ← Prog.attempt "sandboxSession.stop"

@@ -10,7 +10,6 @@ import type {
   ModelMessage,
   StepResult,
   ToolApprovalResponse,
-  ToolModelMessage,
   ToolSet,
 } from "ai";
 import {
@@ -47,6 +46,7 @@ import type {
   HarnessStepCallbacks,
 } from "./runtime.ts";
 
+const APPROVAL_REFUSAL_LIMIT = 3;
 const APPROVAL_SUPERSEDED_REASON =
   "The user did not approve this and sent a new message instead.";
 const HARNESS_CANCEL_RETRY_MS = 100;
@@ -358,7 +358,22 @@ export async function prepareHarnessTurn(
   }
   const dispose = async (): Promise<void> => {
     stopLeaseMonitor();
-    await destroyHarnessSession(harnessSession);
+    if (!stored) {
+      await destroyHarnessSession(harnessSession);
+
+      return;
+    }
+    // The machine holds this conversation's files.
+    await parkAiSdkHarnessSession({
+      ...harnessSession,
+      agent: runtime.agent,
+      broodsSession: session,
+      machine: machine,
+      reservationKey: reservationKey,
+      settled: false,
+      successful: false,
+      type: harnessType,
+    }).catch(() => {});
   };
   let environment: string;
   try {
@@ -435,6 +450,20 @@ export async function streamHarnessTurn(
 ): Promise<HarnessTurnStream> {
   const { abortSignal, agent, messages, nativeSession } = options;
   if (!("runId" in nativeSession)) {
+    let waiting = messages.at(-1)?.role === "user" ? options.openApprovals : [];
+    // Harness-v1 takes no message while an approval is open, and a refused model can ask again.
+    for (let i = 0; waiting.length > 0 && i < APPROVAL_REFUSAL_LIMIT; i++) {
+      const refused = await agent.continueStream({
+        session: nativeSession,
+        toolApprovalContinuations: answerApprovals(
+          waiting,
+          options.approvalAnswers,
+        ),
+        abortSignal: abortSignal,
+      });
+      waiting = waitingApprovals(await refused.steps);
+    }
+
     return {
       stream: await agent.stream({
         messages: messages,
@@ -451,7 +480,15 @@ export async function streamHarnessTurn(
     if (options.openApprovals.length > 0) {
       // Never cancel here: Claude Code then runs the waiting call again, without its approval.
       await agent.steer({ session: nativeSession, prompt: prompt });
-      input = [answerApprovals(options.openApprovals, options.approvalAnswers)];
+      input = [
+        {
+          role: "tool",
+          content: answerApprovals(
+            options.openApprovals,
+            options.approvalAnswers,
+          ),
+        },
+      ];
     } else {
       // A turn a step limit left open would run on before the new message.
       await agent.cancel({ session: nativeSession }).catch(() => {});
@@ -516,19 +553,16 @@ export async function streamHarnessTurn(
 function answerApprovals(
   approvalIds: string[],
   answers: ToolApprovalResponse[],
-): ToolModelMessage {
-  return {
-    role: "tool",
-    content: approvalIds.map(
-      (approvalId) =>
-        answers.find((answer) => answer.approvalId === approvalId) ?? {
-          type: "tool-approval-response",
-          approvalId: approvalId,
-          approved: false,
-          reason: APPROVAL_SUPERSEDED_REASON,
-        },
-    ),
-  };
+): ToolApprovalResponse[] {
+  return approvalIds.map(
+    (approvalId) =>
+      answers.find((answer) => answer.approvalId === approvalId) ?? {
+        type: "tool-approval-response",
+        approvalId: approvalId,
+        approved: false,
+        reason: APPROVAL_SUPERSEDED_REASON,
+      },
+  );
 }
 
 // A sandbox session handed to createSession() stays ours to stop and destroy.
@@ -545,6 +579,8 @@ async function startHarnessSession(
       | HarnessAgentResumeSessionState;
   },
 ): Promise<OpenedHarnessSession> {
+  const { checkpoint, resumeState } = options.stored ?? {};
+  const waiting = resumeState?.continueFrom?.pendingToolApprovals ?? [];
   const sandboxSession = await openSandbox({
     sessionId: start.sessionId,
     abortSignal: options.abortSignal,
@@ -557,7 +593,8 @@ async function startHarnessSession(
         abortSignal: options.abortSignal,
       }),
       openApprovals: start.resumeFrom
-        ? (options.stored?.checkpoint?.openApprovals ?? [])
+        ? (checkpoint?.openApprovals ??
+          waiting.map(({ approvalId }) => approvalId))
         : [],
       sandboxSession: sandboxSession,
     };

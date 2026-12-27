@@ -9,6 +9,7 @@ import {
   type HarnessTurnStream,
   type OpenedHarnessSession,
   type PrepareHarnessTurnOptions,
+  type StreamHarnessTurnOptions,
 } from "../src/harness/ai-sdk-harness/session.ts";
 import type { HarnessCheckpoint } from "../src/harness/harness-checkpoint.ts";
 import { sandboxNeighbours } from "../src/harness/sandbox/live-status.ts";
@@ -65,7 +66,12 @@ describe("openAiSdkHarnessSession", () => {
   it("resumes a harness-v1 session from its resume state", async () => {
     const createSession = mock(async () => ({ sessionId: "native-session" }));
 
-    await openAiSdkHarnessSession({
+    const waiting = {
+      ...RESUME_STATE,
+      continueFrom: { pendingToolApprovals: [{ approvalId: "approval-1" }] },
+    } as never;
+
+    const opened = await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
       machine: "workdir:machine",
       agent: { createSession: createSession } as never,
@@ -73,15 +79,16 @@ describe("openAiSdkHarnessSession", () => {
       stored: {
         harnessType: "opencode",
         sessionId: "native-session",
-        resumeState: RESUME_STATE,
+        resumeState: waiting,
         machine: "workdir:machine",
       },
       type: "opencode",
     });
 
     expect(createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ resumeFrom: RESUME_STATE }),
+      expect.objectContaining({ resumeFrom: waiting }),
     );
+    expect(opened.openApprovals).toEqual(["approval-1"]);
   });
 
   // A core without this field ran the session on a machine under another key.
@@ -432,6 +439,49 @@ describe("prepareHarnessTurn", () => {
       clearTimer.mockRestore();
     }
   });
+
+  it.each([
+    { type: "opencode" as const, native: { stop: async () => RESUME_STATE } },
+    { type: "codex" as const, native: { runId: "run-1" } },
+  ])(
+    "keeps the machine of a stored $type conversation when the turn does not start",
+    async ({ type, native }) => {
+      const machine = {
+        destroy: mock(async (): Promise<void> => {}),
+        stop: mock(async (): Promise<void> => {}),
+      };
+      const save = mock(async (_row: unknown): Promise<void> => {});
+      const options = turnOptions({
+        agentConfig: { harness: { type: type } } as never,
+        createAgent: (): AiSdkHarnessRuntime =>
+          ({ agent: { exportCheckpoint: async () => ({}) } }) as never,
+        openSession: async (): Promise<OpenedHarnessSession> =>
+          ({
+            nativeSession: { sessionId: "native-session", ...native },
+            openApprovals: [],
+            sandboxSession: machine,
+          }) as never,
+      });
+      const turn = await prepareHarnessTurn({
+        ...options,
+        session: {
+          ...options.session,
+          loadHarnessSession: async (): Promise<StoredHarnessSession> => ({
+            harnessType: type,
+            sessionId: "native-session",
+          }),
+          saveHarnessSession: save,
+        } as never,
+      });
+      await turn.dispose();
+
+      expect(machine.destroy).not.toHaveBeenCalled();
+      expect(machine.stop).toHaveBeenCalledTimes(1);
+      expect(save.mock.calls.map(([row]) => row)).toMatchObject(
+        type === "opencode" ? [{ resumeState: RESUME_STATE }] : [],
+      );
+    },
+  );
 
   it("renews the lease while the session is still opening", async () => {
     const calls: string[] = [];
@@ -873,6 +923,88 @@ describe("streamHarnessTurn on harness-v2", () => {
     expect(early).toBeNull();
     expect(await settled).toBe(true);
     expect(calls.map(([name]) => name)).toEqual(["cancel", "stream", "cancel"]);
+  });
+});
+
+describe("streamHarnessTurn on harness-v1", () => {
+  const user = [{ role: "user" as const, content: "never mind" }];
+  const answer = (approvalId: string, approved: boolean) => ({
+    type: "tool-approval-response" as const,
+    approvalId: approvalId,
+    approved: approved,
+  });
+
+  // `asksAgain` is how often the refused model asks for something else.
+  async function streamed(
+    overrides: Partial<StreamHarnessTurnOptions>,
+    asksAgain = 0,
+  ): Promise<unknown[]> {
+    const calls: unknown[] = [];
+    await streamHarnessTurn({
+      abortSignal: new AbortController().signal,
+      agent: {
+        continueStream: async (call: {
+          toolApprovalContinuations: unknown;
+        }) => {
+          calls.push(call.toolApprovalContinuations);
+          const content =
+            calls.length > asksAgain
+              ? []
+              : [
+                  {
+                    type: "tool-approval-request",
+                    approvalId: `again-${calls.length}`,
+                  },
+                ];
+
+          return { steps: Promise.resolve([{ content: content }]) };
+        },
+        stream: async (call: { messages: unknown }) => {
+          calls.push(call.messages);
+        },
+      } as never,
+      approvalAnswers: [],
+      messages: user,
+      nativeSession: {} as never,
+      openApprovals: ["approval-1"],
+      ...overrides,
+    });
+
+    return calls;
+  }
+
+  it("refuses an open approval before it sends a new message", async () => {
+    expect(await streamed({})).toMatchObject([
+      [answer("approval-1", false)],
+      user,
+    ]);
+    expect(await streamed({ openApprovals: [] })).toEqual([user]);
+  });
+
+  it("passes on an answer that came with the new message", async () => {
+    const approved = answer("approval-1", true);
+
+    expect(await streamed({ approvalAnswers: [approved] })).toEqual([
+      [approved],
+      user,
+    ]);
+  });
+
+  it("refuses what the model asks next, three times at most", async () => {
+    expect(await streamed({}, 1)).toMatchObject([
+      [answer("approval-1", false)],
+      [answer("again-1", false)],
+      user,
+    ]);
+    expect(await streamed({}, 9)).toHaveLength(4);
+  });
+
+  it("leaves a plain answer to the SDK", async () => {
+    const messages = [
+      { role: "tool" as const, content: [answer("approval-1", true)] },
+    ];
+
+    expect(await streamed({ messages: messages })).toEqual([messages]);
   });
 });
 
