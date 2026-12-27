@@ -1497,28 +1497,7 @@ fs.openSync = (path, ...rest) => {
     writeFileSync(join(workspace, "dist", "out.js"), "TODO built\n");
     mkdirSync(join(workspace, "node_modules", "dep"), { recursive: true });
     writeFileSync(join(workspace, "node_modules", "dep", "x.js"), "TODO\n");
-    microvmFetchMock.mockImplementation(
-      async (url: string, init: { body: string }): Promise<Response> => {
-        const { code } = JSON.parse(init.body);
-        if (code.includes("mountpoint -q ")) {
-          return microvmFetchResponse(url, init);
-        }
-        const run = Bun.spawnSync(["/bin/bash", "-c", code], {
-          cwd: workspace,
-          env: { PATH: bin },
-        });
-
-        return Response.json({
-          ok: run.exitCode === 0,
-          runtime: "bash",
-          exit_code: run.exitCode,
-          timed_out: false,
-          duration_ms: 1,
-          stdout: run.stdout.toString(),
-          stderr: run.stderr.toString(),
-        });
-      },
-    );
+    runToolsIn(workspace, { PATH: bin });
     const grep = await tool("grep", workspaceCtx());
     const search = async (input: Record<string, unknown>): Promise<string> => {
       const output = String(await grep.execute({ pattern: "TO+DO", ...input }));

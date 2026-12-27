@@ -924,17 +924,15 @@ def isPrivateHostnameTwin : Spec.Twin where
 def isPrivateIpv4Twin : Spec.Twin where
   source := source "isPrivateIpv4"
   run := fun args =>
-    match nat? (Spec.Twin.arg args 0), nat? (Spec.Twin.arg args 1) with
-    | some a, some b => toJson (privateIpv4 a b)
-    | _, _ => Spec.Twin.unsupported "octets are not natural numbers"
+    match nat? (Spec.Twin.arg args 0), nat? (Spec.Twin.arg args 1), nat? (Spec.Twin.arg args 2) with
+    | some a, some b, some c => toJson (privateIpv4 a b c)
+    | _, _, _ => Spec.Twin.unsupported "octets are not natural numbers"
 
 def isPrivateIpv6Twin : Spec.Twin where
   source := source "isPrivateIpv6"
   run := fun args =>
     match Spec.Twin.arg args 0 with
-    | .str host =>
-      toJson (host == "::" || host == "::1" || host.startsWith "::ffff:" || host.startsWith "fc" ||
-        host.startsWith "fd" || ["fe8", "fe9", "fea", "feb"].any (fun pre => host.startsWith pre))
+    | .str host => toJson (privateIpv6 host)
     | _ => Spec.Twin.unsupported "host is not a string"
 
 def publicHttpsUrlProblemTwin : Spec.Twin where

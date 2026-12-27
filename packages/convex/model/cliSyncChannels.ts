@@ -21,7 +21,7 @@ export function channelRecordManifestConfig(
   },
 ): Record<string, unknown> {
   const config = parseOr(configObject, record.config, {});
-  const { agentBindings, policyIds, workspaces, ...rest } = config;
+  const { agentBindings, policies, workspaces, ...rest } = config;
 
   return {
     platform: record.platform,
@@ -35,9 +35,9 @@ export function channelRecordManifestConfig(
         : entry;
     }),
     ...rest,
-    ...(Array.isArray(policyIds)
+    ...(Array.isArray(policies)
       ? {
-          policies: policyIds.map((entry) =>
+          policies: policies.map((entry) =>
             typeof entry === "string"
               ? (names.policyNames[entry] ?? entry)
               : entry,
@@ -46,17 +46,7 @@ export function channelRecordManifestConfig(
       : {}),
     ...(Array.isArray(workspaces)
       ? {
-          workspaces: workspaces.map((entry) => {
-            const ref = parseOr(storedWorkspaceRef, entry);
-
-            return ref
-              ? {
-                  ...ref,
-                  workspaceId:
-                    names.workspaceNames[ref.workspaceId] ?? ref.workspaceId,
-                }
-              : entry;
-          }),
+          workspaces: remapWorkspaceIds(workspaces, names.workspaceNames),
         }
       : {}),
   };
@@ -266,7 +256,7 @@ function resolveChannelRecordRefs(
       agentBindings: agentBindings,
       ...(Array.isArray(policies)
         ? {
-            policyIds: policies.map((entry) =>
+            policies: policies.map((entry) =>
               typeof entry === "string"
                 ? (ids.policyIds[entry] ?? entry)
                 : entry,
@@ -275,19 +265,22 @@ function resolveChannelRecordRefs(
         : {}),
       ...(Array.isArray(workspaces)
         ? {
-            workspaces: workspaces.map((entry) => {
-              const ref = parseOr(storedWorkspaceRef, entry);
-
-              return ref
-                ? {
-                    ...ref,
-                    workspaceId:
-                      ids.workspaceIds[ref.workspaceId] ?? ref.workspaceId,
-                  }
-                : entry;
-            }),
+            workspaces: remapWorkspaceIds(workspaces, ids.workspaceIds),
           }
         : {}),
     },
   };
+}
+
+function remapWorkspaceIds(
+  workspaces: unknown[],
+  table: Record<string, string>,
+): unknown[] {
+  return workspaces.map((entry) => {
+    const ref = parseOr(storedWorkspaceRef, entry);
+
+    return ref
+      ? { ...ref, workspaceId: table[ref.workspaceId] ?? ref.workspaceId }
+      : entry;
+  });
 }

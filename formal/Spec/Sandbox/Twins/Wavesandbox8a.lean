@@ -2,10 +2,6 @@ import Spec.Twin
 import Spec.Sandbox.Twins.Tools.Js
 import Spec.Sandbox.Twins.Wavesandbox4a
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign8/sandbox8a.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox8a
 
 open Lean Spec
@@ -412,7 +408,7 @@ def workdirAcquireHarness (call : Json) : Prog Json := do
     Prog.fail error
   return present [("sandbox", sandbox), ("isFirstCreate", toJson isFirstCreate), ("mountRoot", mountRoot)]
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.run" workdirRun,
    Twin.traced "apps/core/src/harness/sandbox/workdir-executor.ts#WorkdirSandboxExecutor.runBackground" workdirRunBackground,

@@ -9,8 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-const CLI = new URL("../src/cli/index.ts", import.meta.url).pathname;
+import { CLI, runCliProcess } from "./fixtures/run-cli.ts";
 
 const servers: Array<{ stop: () => void }> = [];
 
@@ -153,11 +152,8 @@ async function runCli(
   args: string[],
   stdin?: string,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, ...args],
+  return await runCliProcess(args, {
     stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
-    stdout: "pipe",
-    stderr: "pipe",
     env: {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
@@ -166,13 +162,6 @@ async function runCli(
       NO_COLOR: "1",
     },
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-
-  return { exitCode: exitCode, stdout: stdout, stderr: stderr };
 }
 
 test("create, put from stdin, cat, link and delete a workspace by name", async (): Promise<void> => {
@@ -445,7 +434,7 @@ test("Ctrl-C on workspace mount waits for file-system to stop, then drops the to
   const fileSystem = join(scratch, "file-system");
   writeFileSync(
     fileSystem,
-    `#!/bin/sh\necho "$@" > ${scratch}/args\ntrap 'sleep 0.3; echo shipped > ${scratch}/shipped; exit 0' TERM INT\nwhile :; do sleep 0.05; done\n`,
+    `#!/bin/sh\ntrap 'sleep 0.3; echo shipped > ${scratch}/shipped; exit 0' TERM INT\necho "$@" > ${scratch}/args\nwhile :; do sleep 0.05; done\n`,
     { mode: 0o755 },
   );
   const dir = join(scratch, "docs");

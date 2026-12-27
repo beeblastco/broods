@@ -466,7 +466,7 @@ export class DaytonaSandboxExecutor implements SandboxExecutor {
           externalId,
           this.#jobsDir(ns, mountRoot),
         );
-        await saveSandboxInstance(
+        void saveSandboxInstance(
           "daytona",
           ns,
           externalId,

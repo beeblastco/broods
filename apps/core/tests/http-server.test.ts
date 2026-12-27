@@ -1,10 +1,11 @@
-import { describe, expect, it, jest } from "bun:test";
+import { afterEach, describe, expect, it, jest, spyOn } from "bun:test";
 import type { CoreRequest, RequestContext } from "../src/shared/http.ts";
 import { drainInFlight, waitUntil } from "../src/shared/in-flight.ts";
 import {
   createRoute,
   routesToAccountManage,
   toCoreRequest,
+  warnHalfClosedNetwork,
   type CoreRouteHandlers,
 } from "../src/server.ts";
 
@@ -142,6 +143,44 @@ describe("waitUntil drain", () => {
     await drain;
     expect(early).toEqual({ drained: false, afterDone: false });
     expect(afterDone).toBe(true);
+  });
+});
+
+describe("warnHalfClosedNetwork", () => {
+  const CONNECTOR = "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN";
+  const ADDRESS = "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS";
+  const before = new Map(
+    [CONNECTOR, ADDRESS].map((name) => [name, process.env[name]]),
+  );
+
+  afterEach((): void => {
+    for (const [name, value] of before)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+  });
+
+  it.each([
+    [[CONNECTOR], [ADDRESS]],
+    [[ADDRESS], [CONNECTOR]],
+    [[], []],
+    [[CONNECTOR, ADDRESS], []],
+  ])("with %j set it names %j as missing", (set, missing): void => {
+    for (const name of [CONNECTOR, ADDRESS]) delete process.env[name];
+    for (const name of set) process.env[name] = "set";
+    const written = spyOn(process.stdout, "write").mockImplementation(
+      (): boolean => true,
+    );
+    try {
+      warnHalfClosedNetwork();
+
+      expect(
+        written.mock.calls.map(
+          ([line]) => (JSON.parse(String(line)) as { missing: string }).missing,
+        ),
+      ).toEqual(missing);
+    } finally {
+      written.mockRestore();
+    }
   });
 });
 

@@ -17,6 +17,35 @@ import schema from "../schema";
 
 const modules = import.meta.glob("../**/*.ts");
 
+interface SinkRequest {
+  url: string;
+  body: string;
+  signature: string;
+}
+
+const sinkReceiver = vi.hoisted(() => ({
+  answer: (_request: SinkRequest): number => 200,
+}));
+
+vi.mock("node:https", () => ({
+  request: (
+    url: URL,
+    options: { headers: Record<string, string> },
+    onResponse: (response: { statusCode: number; destroy(): void }) => void,
+  ) => ({
+    on: (): void => {},
+    end: (body: string): void =>
+      onResponse({
+        statusCode: sinkReceiver.answer({
+          url: url.href,
+          body: body,
+          signature: options.headers["X-Broods-Signature"] ?? "",
+        }),
+        destroy: (): void => {},
+      }),
+  }),
+}));
+
 const ACCOUNT_SECRET = "bask_test-owner-secret";
 const AUTH_ID = "auth_owner";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -572,21 +601,13 @@ describe("export", () => {
     // Setting the sink is itself a ledger row (seq 3).
     expect((await putSink(t, "https://sink.example/audit")).status).toBe(200);
 
-    const posted: Array<{ url: string; body: string; signature: string }> = [];
+    const posted: SinkRequest[] = [];
     let status = 200;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
-        const headers = new Headers(init.headers);
-        posted.push({
-          url: url,
-          body: typeof init.body === "string" ? init.body : "",
-          signature: headers.get("X-Broods-Signature") ?? "",
-        });
+    sinkReceiver.answer = (request): number => {
+      posted.push(request);
 
-        return new Response("", { status: status });
-      }),
-    );
+      return status;
+    };
 
     await t.action(internal.audit.sinks.exportDue, {});
 
@@ -621,17 +642,12 @@ describe("export", () => {
     // Setting the sink is row 201, one past a full batch.
     expect((await putSink(t, "https://sink.example/audit")).status).toBe(200);
     const batchSizes: number[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (_url: string, init: RequestInit): Promise<Response> => {
-        const rows: PublicAuditEvent[] = JSON.parse(
-          typeof init.body === "string" ? init.body : "[]",
-        );
-        batchSizes.push(rows.length);
+    sinkReceiver.answer = (request): number => {
+      const rows: PublicAuditEvent[] = JSON.parse(request.body);
+      batchSizes.push(rows.length);
 
-        return new Response("", { status: 200 });
-      }),
-    );
+      return 200;
+    };
 
     await t.action(internal.audit.sinks.exportDue, {});
 

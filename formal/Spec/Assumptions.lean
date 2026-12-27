@@ -33,23 +33,3 @@ A12. The file server keeps a disk in its trash at least as long as Convex keeps 
     its `--trash-days` is 8 or more, and it deletes nothing else by itself. A restore that failed keeps the
     row for 7 more days, and the next one refuses when a disk is gone by then.
 -/
-
-namespace Spec
-
-/-- The assumptions theorems rest on, named for reference. Theorems cite them in prose, so nothing checks a citation. -/
-inductive Assumption where
-  | unforgeable
-  | serialisableConvex
-  | trustedOperators
-  | singleReplica
-  | sandboxIsolation
-  | monotonicTime
-  | oldBucketNamed
-  | oldVersionStopped
-  | purgeAlone
-  | sandboxOnRecord
-  | fileSystemContract
-  | trashOutlivesRow
-  deriving DecidableEq, Repr
-
-end Spec

@@ -1385,17 +1385,34 @@ private def createSandboxExecutor (call : Json) : Prog Json := do
   | some methods =>
     for method in "run" :: methods do
       let bound ← Prog.effect s!"executor.{method}.bind" [executor]
-      let _ ← Prog.effect "budgeted" [accountId, bound]
+      let _ ← Prog.effect "budgeted" [accountId, config, bound]
     return executor
 
 /-- `budgeted`: hands back the wrapper; what it does is `budgeted/return`. -/
 private def budgeted (_call : Json) : Prog Json :=
   pure (Json.mkObj [("$fn", toJson "")])
 
-/-- The wrapper `budgeted` returns: checks the account's budget, then makes the call. -/
+/-- `EXTERNAL_SANDBOX_PROVIDERS`: machines this deployment does not start. -/
+private def externalProviders : List String := ["custom", "machine", "worker"]
+
+/-- The wrapper `budgeted` returns: checks the account's budget, holds the sandbox against the
+account's limit while the call runs, then makes the call. -/
 private def budgetedCall (call : Json) : Prog Json := do
-  let _ ← Prog.effect "assertSandboxBudget" [Twin.moduleValue call "accountId"]
-  Prog.effect "call" [Twin.callArg call 0]
+  let accountId := Twin.moduleValue call "accountId"
+  let config := Twin.moduleValue call "config"
+  let request := Twin.callArg call 0
+  let _ ← Prog.effect "assertSandboxBudget" [accountId]
+  if externalProviders.contains (text (get config "provider")) then
+    return ← Prog.effect "call" [request]
+  let key ← if truthy (get config "persistent") then
+    Prog.effect "sandboxReservationKey" [request, config] else pure Twin.undefinedJson
+  let _ ← Prog.effect "holdSandbox" [accountId, key]
+  let result ← Prog.attempt "call" [request]
+  let _ ← Prog.effect "end"
+  match result with
+  | .ok value => return value
+  | .threw error _ => throw error
+  | .pending => Prog.unsupported "unfinished call"
 
 private def workdirConnection (call : Json) : Prog Json := do
   let options := get (Twin.callArg call 0) "options"
@@ -1411,7 +1428,8 @@ private def workdirConnection (call : Json) : Prog Json := do
     return ← Prog.fail (← Prog.effect "new ClientError"
       [toJson "config.options.apiKey is required when config.options.workdirUrl is set"])
   let apiKey ← if nullish customKey then Prog.effect "optionalEnv" [toJson "WORKDIR_API_KEY"] else pure customKey
-  return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson ""))]
+  return Json.mkObj [("baseUrl", baseUrl), ("apiKey", fallback apiKey (toJson "")),
+    ("customHost", toJson (!missing customUrl))]
 
 /-- `daytonaClient`: one v2 client per key, the config's own or else the deployment's, kept in the
 module's `clients` map. -/
@@ -1551,6 +1569,7 @@ private def pulledImageName (call : Json) : Prog Json := do
     [image, Json.mkObj [("name", name), ("timeoutSeconds", toJson (600 : Nat))]]
   return name
 
+/-- `workdirClient`: for a custom host the SDK's request is replaced, which no effect shows. -/
 private def workdirClient (call : Json) : Prog Json := do
   let connection ← Prog.effect "workdirConnection" [Twin.callArg call 0]
   Prog.effect "new Client" [get connection "baseUrl", get connection "apiKey"]

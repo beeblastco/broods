@@ -303,6 +303,19 @@ async function signedInOrFalse(
   }
 }
 
+/** Run once at the start: one of the two settings alone counts as none, which nobody would see. */
+export function warnHalfClosedNetwork(): void {
+  const missing = [
+    "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN",
+    "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS",
+  ].filter((name) => !optionalEnv(name));
+  if (missing.length === 1)
+    logWarn(
+      "Closed lambda sandboxes cannot use workspaces: one of their two network settings is missing",
+      { missing: missing[0] },
+    );
+}
+
 if (import.meta.main) {
   const SHUTDOWN_DEADLINE_MS = positiveIntegerEnv(
     "SHUTDOWN_DEADLINE_MS",
@@ -343,15 +356,7 @@ if (import.meta.main) {
   requireSecretsEnv("MEDIA_TICKET_SECRET");
   requireSecretsEnv("TERMINAL_TICKET_SECRET");
   if (process.env.NATS_URL?.trim()) natsNames();
-  const missing = [
-    "MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN",
-    "FILE_SYSTEM_CLOSED_MOUNT_ADDRESS",
-  ].filter((name) => !optionalEnv(name));
-  if (missing.length === 1)
-    logWarn(
-      "Closed lambda sandboxes cannot use workspaces: one of their two network settings is missing",
-      { missing: missing[0] },
-    );
+  warnHalfClosedNetwork();
 
   initOtel();
   await startLegacyImport();

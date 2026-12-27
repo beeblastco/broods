@@ -5,7 +5,7 @@ import { v } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import { internal } from "../_generated/api";
 import { action, type ActionCtx } from "../_generated/server";
-import { authKit, type AuthUser } from "../auth";
+import { requireAuthUser } from "../model/authUser";
 import {
   checkpointChanges as listCheckpointChanges,
   createCheckpoint as createWorkspaceCheckpoint,
@@ -185,7 +185,7 @@ export const shareLink = action({
       accountId: workspace.accountId,
       projectId: args.projectId,
       stageId: workspace.stageId,
-      actor: dashboardAuditActor(await requireActionUser(ctx)),
+      actor: dashboardAuditActor(await requireAuthUser(ctx)),
       action: "file-link-created",
       resource: {
         kind: "workspaceFile",
@@ -340,7 +340,7 @@ async function auditCheckpointChange(
   await auditCheckpoint(
     ctx,
     { ...workspace, _id: workspace.workspaceId, projectId: args.projectId },
-    dashboardAuditActor(await requireActionUser(ctx)),
+    dashboardAuditActor(await requireAuthUser(ctx)),
     { action: action, name: args.name, summary: summary },
   );
 }
@@ -351,7 +351,7 @@ async function findWorkspace(
   args: { projectId: Id<"projects">; workspaceId: string },
   requiredRole?: "admin",
 ): Promise<RuntimeWorkspace> {
-  const user = await requireActionUser(ctx);
+  const user = await requireAuthUser(ctx);
   const workspace: RuntimeWorkspace | null = await ctx.runQuery(
     internal.workspace.files.resolveRuntimeWorkspaceInternal,
     {
@@ -370,13 +370,6 @@ async function findWorkspace(
   }
 
   return { ...workspace, limits: diskLimits(ctx, workspace.accountId) };
-}
-
-async function requireActionUser(ctx: ActionCtx): Promise<AuthUser> {
-  const user = await authKit.getAuthUser(ctx);
-  if (!user) throw new Error("User not found or not authenticated");
-
-  return user;
 }
 
 async function resolveWorkspace(

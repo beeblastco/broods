@@ -28,6 +28,7 @@ import { deploymentRegionValidator } from "./schema";
 import { deleteStageDeploys } from "./stageDeploys";
 import { deleteStageSources } from "./stageSources";
 import { LIVE_DEPLOYMENT_REGIONS } from "./cli/types";
+import { configObject, parseOr } from "./model/storedJson";
 
 const STAGE_NOT_FOUND = "Stage not found.";
 
@@ -532,7 +533,7 @@ export async function duplicateStageContents(
     .unique();
   if (sourceLayout) {
     const remappedNodes = sourceLayout.nodes.map((node) => {
-      const data = asRecord(node.data);
+      const data = parseOr(configObject, node.data, {});
       const oldConfigId = data.agentConfigId as Id<"agentConfigs"> | undefined;
       const newConfigId = oldConfigId
         ? configIdMap.get(oldConfigId)
@@ -580,12 +581,6 @@ export function kindForStageName(name: string): Doc<"stages">["kind"] {
   if (normalized === "production") return "production";
 
   return "custom";
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 }
 
 async function assertCustomStageNameFree(

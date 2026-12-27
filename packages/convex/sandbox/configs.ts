@@ -1,7 +1,11 @@
 import { v } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
-import { internalMutation, internalQuery } from "../_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+} from "../_generated/server";
 import { deleteMachineKeys } from "../account/machineKeys";
 import { endMachineMounts } from "./machineMounts";
 import { paginationCursorFields } from "../schema";
@@ -93,18 +97,8 @@ export const update = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const { accountId, sandboxId, ...patch } = args;
-    const normalized = ctx.db.normalizeId("sandboxConfigs", sandboxId);
-    if (!normalized) {
-      throw new ClientError(
-        "Sandbox config does not belong to the supplied accountId",
-      );
-    }
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== accountId) {
-      throw new ClientError(
-        "Sandbox config does not belong to the supplied accountId",
-      );
-    }
+    const doc = await ownedSandboxConfig(ctx, accountId, sandboxId);
+    const normalized = doc._id;
     await assertSealedUnderCurrentKey(ctx, accountId, [patch.encryptedConfig]);
     if (patch.name !== undefined && patch.name !== doc.name) {
       await assertComputerNameFree(ctx, accountId, patch.name, normalized);
@@ -139,19 +133,11 @@ export const remove = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const normalized = ctx.db.normalizeId("sandboxConfigs", args.sandboxId);
-    if (!normalized) {
-      throw new ClientError(
-        "Sandbox config does not belong to the supplied accountId",
-      );
-    }
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) {
-      throw new ClientError(
-        "Sandbox config does not belong to the supplied accountId",
-      );
-    }
-
+    const { _id: normalized } = await ownedSandboxConfig(
+      ctx,
+      args.accountId,
+      args.sandboxId,
+    );
     await deleteMachineKeys(
       ctx,
       await ctx.db
@@ -167,3 +153,19 @@ export const remove = internalMutation({
     return null;
   },
 });
+
+async function ownedSandboxConfig(
+  ctx: MutationCtx,
+  accountId: Id<"accounts">,
+  sandboxId: string,
+): Promise<Doc<"sandboxConfigs">> {
+  const normalized = ctx.db.normalizeId("sandboxConfigs", sandboxId);
+  const doc = normalized ? await ctx.db.get(normalized) : null;
+  if (!doc || doc.accountId !== accountId) {
+    throw new ClientError(
+      "Sandbox config does not belong to the supplied accountId",
+    );
+  }
+
+  return doc;
+}

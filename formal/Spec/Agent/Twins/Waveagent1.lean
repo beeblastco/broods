@@ -24,7 +24,6 @@ private def merge (a b : Json) : Json :=
   obj ((fields a).filter (fun p => !(fields b).any (·.1 == p.1)) ++ fields b)
 private def fn (s : String) : Json := Json.mkObj [("$fn", toJson s)]
 private def contains (s needle : String) : Bool := (s.splitOn needle).length > 1
-private def result (v : Json) : Json := Json.mkObj [("returned", if undef v then Json.null else v)]
 private def plain (source : String) (f : Json → Json) : Twin :=
   { source := source, run := f }
 

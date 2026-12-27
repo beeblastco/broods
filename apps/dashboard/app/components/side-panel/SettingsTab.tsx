@@ -4,35 +4,13 @@ import type { NodeType } from "@/app/components/canvas/nodeTemplates";
 import type { CodeOwner } from "@/app/hooks/useNodeOwnership";
 import { Button } from "@/app/components/ui/button";
 
-const DELETE_DESCRIPTIONS: Record<
-  NodeType,
-  { summary: string; detail: string }
-> = {
-  agent: {
-    summary: "Permanently delete this agent and all its data.",
-    detail:
-      "All sessions, messages, tasks, deployments, and connections for this agent will be deleted forever.",
-  },
-  mcp: {
-    summary: "Delete the MCP server registration.",
-    detail:
-      "The server row is removed and agents stop registering its tools. An external server itself is untouched.",
-  },
-  workspace: {
-    summary: "Delete this workspace from the stage.",
-    detail:
-      "The workspace and its files go to the trash. For 7 days `broods workspace undelete` brings them back; after that they are deleted. Files in your own bucket stay there. Other stages are unaffected.",
-  },
-  sandbox: {
-    summary: "Delete this sandbox from the stage.",
-    detail:
-      "The canvas node and its underlying sandboxConfig record are deleted from this stage. Other stages are unaffected.",
-  },
-  skill: {
-    summary: "Remove this skill from the canvas.",
-    detail:
-      "The skill is removed from the connected agent's allowed list. The underlying skill definition is not deleted.",
-  },
+const DELETE_DESCRIPTIONS: Record<NodeType, string> = {
+  agent: "Permanently delete this agent and all its data.",
+  mcp: "Delete the MCP server registration.",
+  workspace:
+    "Move this workspace and its files to the trash. For 7 days `broods workspace undelete` brings them back.",
+  sandbox: "Delete this sandbox from the stage.",
+  skill: "Remove this skill from the canvas.",
 };
 
 export function SettingsTab({
@@ -49,10 +27,8 @@ export function SettingsTab({
   deleteLocked?: boolean;
 }): React.JSX.Element {
   // A stale layout can carry a retired node type: fall back rather than crash the panel.
-  const descriptions = DELETE_DESCRIPTIONS[nodeType] ?? {
-    summary: "Remove this node from the canvas.",
-    detail: "Only the canvas node is removed.",
-  };
+  const description =
+    DELETE_DESCRIPTIONS[nodeType] ?? "Remove this node from the canvas.";
 
   return (
     <div className="flex flex-1 flex-col gap-5 p-4">
@@ -100,7 +76,7 @@ export function SettingsTab({
                 Danger zone
               </p>
               <p className="mt-0.5 text-sm text-muted-foreground">
-                {descriptions.summary}
+                {description}
               </p>
             </div>
             <Button

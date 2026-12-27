@@ -15,7 +15,6 @@ let quiet = false;
 
 export interface FormatOptions {
   color?: boolean;
-  now?: Date;
   /** The stream whose TTY decides color. */
   stream?: "stdout" | "stderr";
 }
@@ -79,9 +78,7 @@ export function formatDeploymentTarget(
   const label = color
     ? `${development ? LABEL_BG_GREEN : LABEL_BG_YELLOW} ${stageLabel} ${RESET}`
     : `[${stageLabel}]`;
-  const dashboardText = color
-    ? paint("dashboard", UNDERLINE, color)
-    : "dashboard";
+  const dashboardText = paint("dashboard", UNDERLINE, color);
   const deepLink = `${target.dashboardUrl}?project=${encodeURIComponent(target.project)}&stage=${encodeURIComponent(target.stage)}`;
   const url = paint(deepLink, `${DIM}${UNDERLINE}`, color);
 
@@ -106,24 +103,6 @@ export function formatDiffEntries(
 
     return `  ${marker} ${entry.kind}:${entry.name}`;
   });
-}
-
-export function formatEnvSync(
-  names: string[],
-  options: FormatOptions = {},
-): string {
-  const color = shouldUseColor(options);
-  const bar = paint("▌", GREEN, color);
-  const arrow = paint("↑", GREEN, color);
-
-  return `${bar} ${arrow} Synced ${names.length} env var(s) from .env.local: ${names.join(", ")}`;
-}
-
-export function formatError(
-  message: string,
-  options: FormatOptions = {},
-): string {
-  return `${paint("✖", RED, shouldUseColor(options))} ${message}`;
 }
 
 const DEPLOY_FROM: Record<CliStageDeploy["origin"], string> = {
@@ -230,22 +209,6 @@ export function formatNext(
   );
 }
 
-export function formatReadyLine(
-  durationMs: number,
-  options: FormatOptions = {},
-): string {
-  const time = (options.now ?? new Date()).toTimeString().slice(0, 8);
-
-  return `${paint("✔", GREEN, shouldUseColor(options))} ${time} Resources ready! (${formatDuration(durationMs)})`;
-}
-
-export function formatSuccess(
-  message: string,
-  options: FormatOptions = {},
-): string {
-  return `${paint("✔", GREEN, shouldUseColor(options))} ${message}`;
-}
-
 export function formatTarget(
   project: string,
   stage: string,
@@ -275,20 +238,31 @@ export function printDiffEntries(entries: DiffEntry[]): void {
 }
 
 export function printEnvSync(names: string[]): void {
-  console.error(formatEnvSync(names));
+  const color = shouldUseColor({});
+  const bar = paint("▌", GREEN, color);
+  const arrow = paint("↑", GREEN, color);
+  console.error(
+    `${bar} ${arrow} Synced ${names.length} env var(s) from .env.local: ${names.join(", ")}`,
+  );
 }
 
 // Straight to stderr, so --quiet never hides it.
 export function printError(message: string): void {
-  process.stderr.write(`${formatError(message, { stream: "stderr" })}\n`);
+  const mark = paint("✖", RED, shouldUseColor({ stream: "stderr" }));
+  process.stderr.write(`${mark} ${message}\n`);
 }
 
 export function printReadyLine(durationMs: number): void {
-  console.error(formatReadyLine(durationMs));
+  const time = new Date().toTimeString().slice(0, 8);
+  console.error(
+    `${paint("✔", GREEN, shouldUseColor({}))} ${time} Resources ready! (${formatDuration(durationMs)})`,
+  );
 }
 
 export function printSuccess(message: string): void {
-  console.log(formatSuccess(message, { stream: "stdout" }));
+  console.log(
+    `${paint("✔", GREEN, shouldUseColor({ stream: "stdout" }))} ${message}`,
+  );
 }
 
 export function printWarning(message: string): void {

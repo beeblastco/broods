@@ -19,6 +19,8 @@ import {
   type T,
 } from "./workspaces.helper";
 
+// The fake timers replace the global one.
+const realImmediate = setImmediate;
 const modules = import.meta.glob("../**/*.ts");
 const FAST = { storage: { provider: "s3", saves: "fast" } };
 const SAFE = { storage: { provider: "s3", saves: "safe" } };
@@ -155,8 +157,12 @@ test("a change that lands after a later one is put right", async () => {
     return await handle(request);
   };
   const sent = async (count: number): Promise<void> => {
-    for (let at = 0; at < 200 && acks.length < count; at += 1)
+    for (let at = 0; at < 200 && acks.length < count; at += 1) {
       await vi.advanceTimersByTimeAsync(1);
+      await new Promise((resolve): void => {
+        realImmediate(resolve);
+      });
+    }
   };
   await call(t, "PATCH", path, { config: FAST });
   await sent(1);

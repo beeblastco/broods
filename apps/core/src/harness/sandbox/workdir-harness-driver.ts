@@ -16,6 +16,7 @@ import type { Sandbox } from "@mv37/workdir";
 import { createSandboxExecutor } from "./index.ts";
 import { optionalEnv } from "../../shared/env.ts";
 import { inSandbox } from "./file-system-session.ts";
+import { assertPublicHttpsUrl, publicHostAddress } from "../../shared/http.ts";
 import {
   HARNESS_FILE_MAX_BYTES,
   HarnessShellProcess,
@@ -172,6 +173,8 @@ export class WorkdirHarnessDriver implements BroodsSandboxDriver {
       env: stringRecord(this.#options.config.envVars),
       ports: this.#options.ports ?? [],
       previewKey: workdirPreviewKey(this.#options.config),
+      customHost:
+        configString(this.#options.config.options?.workdirUrl) !== undefined,
       shared: this.#options.shared === true,
     });
   }
@@ -186,6 +189,7 @@ interface WorkdirHarnessSessionOptions {
   env: Record<string, string>;
   ports: ReadonlyArray<number>;
   previewKey?: string;
+  customHost: boolean;
   shared: boolean;
 }
 
@@ -197,6 +201,7 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
   readonly #defaultWorkingDirectory: string;
   readonly #env: Record<string, string>;
   readonly #previewKey: string | undefined;
+  readonly #customHost: boolean;
   readonly #shell: HarnessShellExecutor;
 
   readonly id: string;
@@ -211,6 +216,7 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
     this.#defaultWorkingDirectory = options.defaultWorkingDirectory;
     this.#env = options.env;
     this.#previewKey = options.previewKey;
+    this.#customHost = options.customHost;
     this.id = options.sandbox.id;
     this.description = options.description;
     this.ports = [...options.ports];
@@ -325,6 +331,14 @@ class WorkdirHarnessSession implements BroodsSandboxDriverSession {
       throw new Error("Workdir Harness port exposure requires an API key");
     }
     const exposed = new URL(await this.#sandbox.exposePort(options.port));
+    if (this.#customHost) {
+      // The harness opens its own socket, so TLS is what ties it to the name checked here.
+      assertPublicHttpsUrl(exposed.href, "The workdir port URL");
+      if (options.protocol === "http") {
+        throw new Error("A port of the account's own workdir host needs TLS");
+      }
+      await publicHostAddress(exposed.hostname);
+    }
     exposed.searchParams.set("key", this.#previewKey);
     if (options.protocol === "ws") {
       exposed.protocol = exposed.protocol === "https:" ? "wss:" : "ws:";

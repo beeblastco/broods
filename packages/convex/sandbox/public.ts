@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { action, type ActionCtx } from "../_generated/server";
+import type { Id } from "../_generated/dataModel";
 import { api, internal } from "../_generated/api";
 import { authKit } from "../auth";
 import { ClientError } from "../model/clientError";
@@ -180,7 +181,7 @@ async function actor(ctx: ActionCtx): Promise<Record<string, string>> {
 
 async function callLifecycle(
   ctx: ActionCtx,
-  sandboxId: string,
+  sandboxId: Id<"sandboxConfigs">,
   reservationKey: string,
   op:
     | "suspend"
@@ -205,8 +206,8 @@ async function callLifecycle(
   const controllable = await ctx.runQuery(
     internal.sandbox.instances.isControllable,
     {
-      accountId: account.accountId as never,
-      sandboxConfigId: sandboxId as never,
+      accountId: account.accountId,
+      sandboxConfigId: sandboxId,
       reservationKey: reservationKey,
     },
   );
@@ -230,7 +231,7 @@ async function callLifecycle(
   if (res.status === 404 && op === "refresh") {
     // The config behind this row is gone: drop the orphan so the dashboard heals.
     await ctx.runMutation(internal.sandbox.instances.remove, {
-      accountId: account.accountId as never,
+      accountId: account.accountId,
       reservationKey: reservationKey,
     });
 
@@ -266,7 +267,7 @@ async function markInstance(
     if (!account) return;
 
     await ctx.runMutation(internal.sandbox.instances.setStatus, {
-      accountId: account.accountId as never,
+      accountId: account.accountId,
       reservationKey: reservationKey,
       status: status,
       // A rollback undoes only its own marker: a lost reply can follow core's `suspended` write.

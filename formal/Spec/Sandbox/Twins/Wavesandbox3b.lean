@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign3/sandbox3b.tsv`.
--/
-
 namespace Spec.Sandbox.Wavesandbox3b
 
 open Lean Spec
@@ -285,21 +281,6 @@ private def machineState (call : Json) : Prog Json := do
     pure (toJson (if connected == toJson true then ", connected"
       else s!", offline: the person must run `broods machine {str (field entry "name")}`"))
 
-/-- What `withholdTools` leaves in `tools`, by name: each denied tool goes, and a stand-in hands
-back the sandbox tools it replaced unless those are denied too. -/
-def withholdToolNames (names denied : List String) (standIns : Json)
-    (sandboxTools : List String) : List String :=
-  names.foldl (init := names) fun kept toolName =>
-    let standIn := mapGet standIns toolName
-    let runsAs := (standIn.map (fun one => items (field one "runsAs"))).getD []
-    if !denied.contains toolName && !runsAs.any (fun name => denied.contains (str name)) then
-      kept
-    else
-      let replaces := (standIn.map (fun one => items (field one "replaces"))).getD []
-      let back := (replaces.map str).filter fun name =>
-        sandboxTools.contains name && !denied.contains name
-      kept.filter (· != toolName) ++ back.filter (!kept.contains ·)
-
 /-- An object's own keys, in `$keys` order when the recorder gave one. -/
 private def ownKeys (value : Json) : List String :=
   match value with
@@ -309,7 +290,8 @@ private def ownKeys (value : Json) : List String :=
     | _ => kvs.keys.filter fun key => key != "$keys" && key != "$fields"
   | _ => []
 
-/-- What `withholdTools` leaves in `tools` and in `standIns`, as `withholdToolNames` decides it. -/
+/-- What `withholdTools` leaves in `tools` and in `standIns`: each denied tool goes, and a stand-in
+hands back the sandbox tools it replaced unless those are denied too. -/
 private def withheld (names denied : List String) (standIns sandboxTools : Json)
     (tools : List (String × Json)) : List (String × Json) × Array Json :=
   names.foldl (init := (tools, (items (field standIns "$map")).toArray))
@@ -341,27 +323,6 @@ private def withholdTools (call : Json) : Prog Json := do
 private def fn (name : String) : Json := Json.mkObj [("$fn", toJson name)]
 
 private def opaque_ (name : String) : Json := Json.mkObj [("$opaque", toJson name)]
-
-private def base64Alphabet : Array Char :=
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toList.toArray
-
-/-- Standard padded base64. -/
-private def base64Encode (bytes : List UInt8) : String :=
-  let at_ (n : Nat) : Char := base64Alphabet.getD n '='
-  let rec go (fuel : Nat) (rest : List Nat) (out : List Char) : List Char :=
-    match fuel, rest with
-    | 0, _ | _, [] => out.reverse
-    | fuel + 1, [a] => go fuel [] ('=' :: '=' :: at_ (a % 4 * 16) :: at_ (a / 4) :: out)
-    | fuel + 1, [a, b] =>
-      go fuel [] ('=' :: at_ (b % 16 * 4) :: at_ (a % 4 * 16 + b / 16) :: at_ (a / 4) :: out)
-    | fuel + 1, a :: b :: c :: tail =>
-      go fuel tail
-        (at_ (c % 64) :: at_ (b % 16 * 4 + c / 64) :: at_ (a % 4 * 16 + b / 16) :: at_ (a / 4) :: out)
-  String.ofList (go (bytes.length + 1) (bytes.map (·.toNat)) [])
-
-private def hexByte (b : UInt8) : String :=
-  let digit (n : Nat) : Char := "0123456789abcdef".toList.getD n '0'
-  String.ofList [digit (b.toNat / 16), digit (b.toNat % 16)]
 
 private def base36Digit (n : Nat) : Char :=
   "0123456789abcdefghijklmnopqrstuvwxyz".toList.getD n '0'
@@ -718,7 +679,7 @@ private def isWorkspaceIsolation (call : Json) : Prog Json :=
   let value := Twin.callArg call 0
   pure (toJson (value == toJson "conversation" || value == toJson "agent"))
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [
    Twin.traced "apps/core/src/harness/sandbox/s3-mount.ts#assumeScopedMountCredentials"

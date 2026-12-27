@@ -145,11 +145,7 @@ export async function pruneAgents(
   resources: CliResource[],
   pruneOnly?: readonly string[],
 ): Promise<void> {
-  const declared = new Set(
-    resources
-      .filter((entry) => entry.kind === "agent")
-      .map((entry) => resourceName(entry.name)),
-  );
+  const declared = new Set(namesOf(resources, "agent"));
   const existing = await ctx.db
     .query("agentConfigs")
     .withIndex("by_projectId_and_stageId", (q) =>
@@ -174,11 +170,7 @@ export async function prunePolicyResources(
   resources: CliResource[],
   pruneOnly?: readonly string[],
 ): Promise<void> {
-  const declared = new Set(
-    resources
-      .filter((entry) => entry.kind === "policy")
-      .map((entry) => resourceName(entry.name)),
-  );
+  const declared = new Set(namesOf(resources, "policy"));
   const existing = await ctx.db
     .query("agentPolicies")
     .withIndex("by_stageId_and_status_and_name", (q) =>
@@ -395,17 +387,14 @@ export async function syncAgentResources(
       key: envNameEntry,
       value: envValues[envNameEntry],
     }));
-    const current = existing.find((entry) => entry.name === name);
-    const target =
-      current ??
-      existing.find(
-        (entry) =>
-          entry.managedBy === "cli" &&
-          !claimed.has(entry._id) &&
-          !desiredNames.has(entry.name) &&
-          existingSnapshots.get(entry._id) ===
-            stableJson(renameComparableResource(resource.description, nested)),
-      );
+    const target = renameTarget(
+      existing,
+      name,
+      claimed,
+      desiredNames,
+      (entry) => existingSnapshots.get(entry._id),
+      stableJson(renameComparableResource(resource.description, nested)),
+    );
     if (target) {
       claimed.add(target._id);
       const publicRuntimeVariables = await saveAgentRuntimeSecrets(
@@ -495,6 +484,28 @@ export async function syncAgentResources(
   return ids;
 }
 
+function renameTarget<
+  Row extends { _id: string; name: string; managedBy?: string },
+>(
+  existing: Row[],
+  name: string,
+  claimed: Set<Row["_id"]>,
+  desiredNames: Set<string>,
+  storedSnapshot: (row: Row) => string | undefined,
+  nextSnapshot: string,
+): Row | undefined {
+  return (
+    existing.find((entry) => entry.name === name) ??
+    existing.find(
+      (entry) =>
+        entry.managedBy === "cli" &&
+        !claimed.has(entry._id) &&
+        !desiredNames.has(entry.name) &&
+        storedSnapshot(entry) === nextSnapshot,
+    )
+  );
+}
+
 export async function syncPolicyResources(
   ctx: MutationCtx,
   accountId: Id<"accounts">,
@@ -521,32 +532,31 @@ export async function syncPolicyResources(
     const name = resourceName(resource.name);
     // A malformed policy must fail the deploy, not reach OPA at runtime.
     const document = normalizePolicyDocument(resource.config);
-    const current = existing.find((entry) => entry.name === name);
-    const target =
-      current ??
-      existing.find(
-        (entry) =>
-          entry.managedBy === "cli" &&
-          !claimed.has(entry._id) &&
-          !desiredNames.has(entry.name) &&
-          stableJson(
-            renameComparableResource(entry.description, entry.document),
-          ) ===
-            stableJson(
-              renameComparableResource(resource.description, resource.config),
-            ),
-      );
+    const target = renameTarget(
+      existing,
+      name,
+      claimed,
+      desiredNames,
+      (entry) =>
+        stableJson(renameComparableResource(entry.description, entry.document)),
+      stableJson(
+        renameComparableResource(resource.description, resource.config),
+      ),
+    );
+    const fields = {
+      accountId: accountId,
+      projectId: projectId,
+      stageId: stageId,
+      name: name,
+      description: resource.description,
+      document: document,
+      status: "active" as const,
+      managedBy: "cli" as const,
+    };
     if (target) {
       claimed.add(target._id);
       await ctx.db.patch(target._id, {
-        accountId: accountId,
-        projectId: projectId,
-        stageId: stageId,
-        name: name,
-        description: resource.description,
-        document: document,
-        status: "active",
-        managedBy: "cli",
+        ...fields,
         updatedAt: Date.now(),
         deletedAt: undefined,
       });
@@ -554,14 +564,7 @@ export async function syncPolicyResources(
     } else {
       const now = Date.now();
       const id = await ctx.db.insert("agentPolicies", {
-        accountId: accountId,
-        projectId: projectId,
-        stageId: stageId,
-        name: name,
-        description: resource.description,
-        document: document,
-        status: "active",
-        managedBy: "cli",
+        ...fields,
         createdAt: now,
         updatedAt: now,
       });
@@ -628,24 +631,22 @@ export async function syncSandboxResources(
       key: key,
       value: "",
     }));
-    const current = existing.find((entry) => entry.name === name);
-    const target =
-      current ??
-      existing.find(
-        (entry) =>
-          entry.managedBy === "cli" &&
-          !claimed.has(entry._id) &&
-          !desiredNames.has(entry.name) &&
-          stableJson(
-            renameComparableResource(
-              entry.description,
-              existingConfigs.get(entry._id) ?? {},
-            ),
-          ) ===
-            stableJson(
-              renameComparableResource(resource.description, resolvedConfig),
-            ),
-      );
+    const target = renameTarget(
+      existing,
+      name,
+      claimed,
+      desiredNames,
+      (entry) =>
+        stableJson(
+          renameComparableResource(
+            entry.description,
+            existingConfigs.get(entry._id) ?? {},
+          ),
+        ),
+      stableJson(
+        renameComparableResource(resource.description, resolvedConfig),
+      ),
+    );
     if (
       target &&
       (await sandboxUnchanged(target, cipher, {
@@ -682,23 +683,23 @@ export async function syncSandboxResources(
       "sandboxConfigs:encryptedSourceConfig",
       sourceConfig,
     );
+    const fields = {
+      accountId: accountId,
+      projectId: projectId,
+      name: name,
+      description: resource.description,
+      encryptedConfig: encrypted.ciphertext,
+      encryptionIv: encrypted.iv,
+      encryptionTag: encrypted.tag,
+      encryptedSourceConfig: encryptedSource.ciphertext,
+      sourceEncryptionIv: encryptedSource.iv,
+      sourceEncryptionTag: encryptedSource.tag,
+      runtimeVariables: runtimeVariables,
+      managedBy: "cli" as const,
+    };
     if (target) {
       claimed.add(target._id);
-      await ctx.db.patch(target._id, {
-        accountId: accountId,
-        projectId: projectId,
-        name: name,
-        description: resource.description,
-        encryptedConfig: encrypted.ciphertext,
-        encryptionIv: encrypted.iv,
-        encryptionTag: encrypted.tag,
-        encryptedSourceConfig: encryptedSource.ciphertext,
-        sourceEncryptionIv: encryptedSource.iv,
-        sourceEncryptionTag: encryptedSource.tag,
-        runtimeVariables: runtimeVariables,
-        managedBy: "cli",
-        updatedAt: Date.now(),
-      });
+      await ctx.db.patch(target._id, { ...fields, updatedAt: Date.now() });
       ids[name] = target._id;
     } else {
       await assertNoAccountScopedResourceConflict(ctx, {
@@ -708,19 +709,8 @@ export async function syncSandboxResources(
       });
       const now = Date.now();
       const id = await ctx.db.insert("sandboxConfigs", {
-        accountId: accountId,
-        projectId: projectId,
+        ...fields,
         stageId: stageId,
-        name: name,
-        description: resource.description,
-        encryptedConfig: encrypted.ciphertext,
-        encryptionIv: encrypted.iv,
-        encryptionTag: encrypted.tag,
-        encryptedSourceConfig: encryptedSource.ciphertext,
-        sourceEncryptionIv: encryptedSource.iv,
-        sourceEncryptionTag: encryptedSource.tag,
-        runtimeVariables: runtimeVariables,
-        managedBy: "cli",
         createdAt: now,
         updatedAt: now,
       });
@@ -757,32 +747,28 @@ export async function syncWorkspaceResources(
       rewriteEnvRefs(resource.config, new Set()),
     );
     const name = resourceName(resource.name);
-    const current = existing.find((entry) => entry.name === name);
-    const target =
-      current ??
-      existing.find(
-        (entry) =>
-          entry.managedBy === "cli" &&
-          !claimed.has(entry._id) &&
-          !desiredNames.has(entry.name) &&
-          stableJson(
-            renameComparableResource(entry.description, entry.config),
-          ) ===
-            stableJson(renameComparableResource(resource.description, config)),
-      );
+    const target = renameTarget(
+      existing,
+      name,
+      claimed,
+      desiredNames,
+      (entry) =>
+        stableJson(renameComparableResource(entry.description, entry.config)),
+      stableJson(renameComparableResource(resource.description, config)),
+    );
+    const fields = {
+      accountId: accountId,
+      projectId: projectId,
+      name: name,
+      description: resource.description,
+      config: config,
+      ...workspaceEnvRefFields(config),
+      managedBy: "cli" as const,
+    };
     if (target) {
       assertWorkspaceStoreUnchanged(target.config, config);
       claimed.add(target._id);
-      await ctx.db.patch(target._id, {
-        accountId: accountId,
-        projectId: projectId,
-        name: name,
-        description: resource.description,
-        config: config,
-        ...workspaceEnvRefFields(config),
-        managedBy: "cli",
-        updatedAt: Date.now(),
-      });
+      await ctx.db.patch(target._id, { ...fields, updatedAt: Date.now() });
       await applyChangedSaves(ctx, target, config);
       ids[name] = target._id;
     } else {
@@ -793,14 +779,8 @@ export async function syncWorkspaceResources(
       });
       const now = Date.now();
       const id = await ctx.db.insert("workspaceConfigs", {
-        accountId: accountId,
-        projectId: projectId,
+        ...fields,
         stageId: stageId,
-        name: name,
-        description: resource.description,
-        config: config,
-        ...workspaceEnvRefFields(config),
-        managedBy: "cli",
         createdAt: now,
         updatedAt: now,
       });
@@ -817,11 +797,7 @@ export async function undeclaredSandboxConfigs(
   resources: CliResource[],
   pruneOnly?: readonly string[],
 ): Promise<Doc<"sandboxConfigs">[]> {
-  const declared = new Set(
-    resources
-      .filter((entry) => entry.kind === "sandbox")
-      .map((entry) => resourceName(entry.name)),
-  );
+  const declared = new Set(namesOf(resources, "sandbox"));
   const existing = await ctx.db
     .query("sandboxConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))
@@ -841,11 +817,7 @@ export async function undeclaredWorkspaceConfigs(
   resources: CliResource[],
   pruneOnly?: readonly string[],
 ): Promise<Doc<"workspaceConfigs">[]> {
-  const declared = new Set(
-    resources
-      .filter((entry) => entry.kind === "workspace")
-      .map((entry) => resourceName(entry.name)),
-  );
+  const declared = new Set(namesOf(resources, "workspace"));
   const existing = await ctx.db
     .query("workspaceConfigs")
     .withIndex("by_stageId_and_name", (q) => q.eq("stageId", stageId))

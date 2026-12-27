@@ -700,12 +700,6 @@ def sandboxRulesTwins : List Spec.Twin :=
       if truthy (get row "projectId") && truthy (get row "stageId") then
         pure (Json.mkObj [("projectId", get row "projectId"), ("stageId", get row "stageId")])
       else pure (.str "account"),
-    twin "packages/convex/model/workspaceRules.ts#assertStorageEndpoint" fun args => do
-      match Spec.Twin.arg args 0, Spec.Twin.arg args 1 with
-      | .str value, .str label =>
-        assertStorageEndpoint value label
-        pure .null
-      | _, _ => unsup "endpoint or label is not a string",
     twin "packages/convex/model/workspaceRules.ts#isClusterEndpoint" fun args => do
       match Spec.Twin.arg args 0 with
       | .str value => pure (.bool (← isClusterEndpoint value))

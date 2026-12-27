@@ -2,7 +2,8 @@ import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { readyStageDeployment } from "./agent/deployments";
-import { authKit, type AuthUser } from "./auth";
+import type { AuthUser } from "./auth";
+import { requireAuthUser } from "./model/authUser";
 import { getCallerActiveOrgId, listProjects } from "./dashboardReads";
 import { uniqueProjectSlug } from "./lib/slug";
 import { requireActiveOrgAccount } from "./model/activeAccount";
@@ -144,7 +145,7 @@ export const create = mutation({
   },
   returns: v.id("projects"),
   handler: async (ctx, { name, description }): Promise<Id<"projects">> => {
-    const authUser = await requireAuth(ctx);
+    const authUser = await requireAuthUser(ctx);
 
     const trimmedName = name.trim();
     if (!trimmedName) throw new Error("Project name is required.");
@@ -190,10 +191,7 @@ export const openHome = mutation({
     stageId: v.union(v.null(), v.id("stages")),
   }),
   handler: async (ctx, { project, stage }): Promise<HomeTarget> => {
-    const user = await authKit.getAuthUser(ctx);
-    if (!user) {
-      throw new Error("User not found or not authenticated");
-    }
+    const user = await requireAuthUser(ctx);
 
     const org = await getOrCreateActiveOrg(ctx, user.id);
     if (org.needsProvision) {
@@ -217,7 +215,7 @@ export const remove = mutation({
   args: { projectId: v.id("projects") },
   returns: v.id("projects"),
   handler: async (ctx, { projectId }): Promise<Id<"projects">> => {
-    const authUser = await requireAuth(ctx);
+    const authUser = await requireAuthUser(ctx);
 
     await requireProjectForWrite(
       ctx,
@@ -244,7 +242,7 @@ export const update = mutation({
     ctx,
     { projectId, name, description },
   ): Promise<Id<"projects">> => {
-    const authUser = await requireAuth(ctx);
+    const authUser = await requireAuthUser(ctx);
 
     const project = await requireProjectForWrite(
       ctx,
@@ -376,11 +374,4 @@ function randomProjectName(): string {
   const noun = RANDOM_NOUNS[Math.floor(Math.random() * RANDOM_NOUNS.length)];
 
   return `${adj}-${noun}`;
-}
-
-async function requireAuth(ctx: Ctx): Promise<AuthUser> {
-  const authUser = await authKit.getAuthUser(ctx);
-  if (!authUser) throw new Error("User not found or not authenticated");
-
-  return authUser;
 }

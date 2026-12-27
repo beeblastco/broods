@@ -297,20 +297,14 @@ export const update = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const { accountId, workspaceId, ...patch } = args;
-    const normalized = ctx.db.normalizeId("workspaceConfigs", workspaceId);
-    if (!normalized) {
-      throw new ClientError(
-        "Workspace config does not belong to the supplied accountId",
-      );
-    }
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== accountId || doc.deletedAt !== undefined) {
+    const doc = await ownedWorkspace(ctx, accountId, workspaceId);
+    if (!doc || doc.deletedAt !== undefined) {
       throw new ClientError(
         "Workspace config does not belong to the supplied accountId",
       );
     }
 
-    await ctx.db.patch(normalized, {
+    await ctx.db.patch(doc._id, {
       ...(patch.name !== undefined && { name: patch.name }),
       // Routes clear with an empty string: an undefined argument never arrives.
       ...(patch.description !== undefined && {
@@ -336,20 +330,14 @@ export const remove = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const normalized = ctx.db.normalizeId("workspaceConfigs", args.workspaceId);
-    if (!normalized) {
-      throw new ClientError(
-        "Workspace config does not belong to the supplied accountId",
-      );
-    }
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) {
+    const doc = await ownedWorkspace(ctx, args.accountId, args.workspaceId);
+    if (!doc) {
       throw new ClientError(
         "Workspace config does not belong to the supplied accountId",
       );
     }
 
-    await ctx.db.delete(normalized);
+    await ctx.db.delete(doc._id);
 
     return null;
   },
@@ -554,10 +542,12 @@ export const bucketCredentials = internalMutation({
     }),
   ),
   handler: async (ctx, args): Promise<WorkspaceBucketKeys> => {
-    const id = ctx.db.normalizeId("workspaceConfigs", args.workspaceId);
-    const workspace = id ? await ctx.db.get(id) : null;
-    if (!workspace || workspace.accountId !== args.accountId)
-      throw new Error("Workspace not found");
+    const workspace = await ownedWorkspace(
+      ctx,
+      args.accountId,
+      args.workspaceId,
+    );
+    if (!workspace) throw new Error("Workspace not found");
     const storage = normalizeWorkspaceConfig(workspace.config).storage;
     const auth = workspaceStorageOwnAuth(storage);
     const references = workspaceStorageSecretRefs(auth);
@@ -809,4 +799,16 @@ function managedStorage(config: unknown): boolean {
   } catch {
     return false;
   }
+}
+
+// The id is a string, so an unknown or malformed one reads as not owned instead of throwing.
+async function ownedWorkspace(
+  ctx: QueryCtx,
+  accountId: string,
+  workspaceId: string,
+): Promise<Doc<"workspaceConfigs"> | null> {
+  const id = ctx.db.normalizeId("workspaceConfigs", workspaceId);
+  const doc = id ? await ctx.db.get(id) : null;
+
+  return doc?.accountId === accountId ? doc : null;
 }

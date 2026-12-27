@@ -193,6 +193,8 @@ private def createSlackChannel (c : Json) : Prog Json := do
   let logger ← loggerFor "slack"
   let _ ← Prog.effect "new SlackAdapter"
     [obj (present "apiUrl" (Twin.param c 5) ++
+      (if live (Twin.param c 5) then
+        [("webClientOptions", obj [("requestInterceptor", fnValue "withPublicHostFetch")])] else []) ++
       [("botToken", a c 0), ("signingSecret", a c 1), ("mode", .str "webhook"), ("logger", logger)])]
   return obj ([("name", .str "slack")] ++
     fns ["rehydrateAttachment", "canHandle", "authenticate", "parse", "actions", "applyReplyIn"])

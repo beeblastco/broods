@@ -14,6 +14,7 @@ apps/cloudflare-worker/src/runtime.ts	decision	open			Whole-file model and repla
 apps/cloudflare-worker/src/vfs-state.ts	protocol	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/file-system-mount.ts	adapter	open			File server token and plain-disk keys; no model yet, covered by tests/file-system-mount.test.ts and the workspace-sharing verify case.
 apps/core/src/harness/sandbox/file-system-session.ts	adapter	open	Spec.Sandbox.Cutover.Drain.step	formal/replay/cutover.test.ts	The gate that holds commands back while a sandbox goes is replayed; the file-system session commands and their answers are not modelled, covered by tests/file-system-session.test.ts.
+apps/core/src/harness/sandbox/account-limit.ts	decision	open			Running sandboxes per account, counted before each call; remaining: a model of the bound and replay.
 apps/core/src/harness/sandbox/cloudflare-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/daytona-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.
 apps/core/src/harness/sandbox/e2b-executor.ts	adapter	open			Whole-file model and replay not completed; no file-level model claimed; twins are credited separately in coverage.json.

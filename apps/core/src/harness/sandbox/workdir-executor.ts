@@ -7,7 +7,7 @@ import {
 } from "@mv37/workdir";
 import { optionalEnv } from "../../shared/env.ts";
 import { toErrorMessage } from "../../shared/errors.ts";
-import { assertPublicHttpsUrl } from "../../shared/http.ts";
+import { assertPublicHttpsUrl, publicHostFetch } from "../../shared/http.ts";
 import { waitUntil } from "../../shared/in-flight.ts";
 import { logWarn } from "../../shared/log.ts";
 import { stripTrailingSlashes } from "../../shared/paths.ts";
@@ -20,6 +20,7 @@ import {
   outlivedMaxLifetime,
   resolveSandboxLifecycle,
 } from "../../shared/sandbox.ts";
+import type { TerminalTicket } from "../../shared/terminal-ticket.ts";
 import {
   claimSandboxInstance,
   deleteSandboxInstance,
@@ -101,6 +102,16 @@ const resumesInFlight = new Map<string, Promise<void>>();
 
 // The SDK sets no request timeout, so a hung host would hold a tool call until fetch gives up.
 const RECONNECT_BUDGET_MS = 60_000;
+
+interface WorkdirErrorBody {
+  error?: { code?: string; message?: string };
+}
+
+type WorkdirHttpRequest = (
+  method: string,
+  path: string,
+  body?: unknown,
+) => Promise<unknown>;
 
 interface WorkdirPtyToken {
   token: string;
@@ -807,6 +818,8 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
 function workdirConnection(config: SandboxExecutorConfig): {
   baseUrl: string;
   apiKey: string;
+  // The account named the host, not the operator, so only a public address may answer.
+  customHost: boolean;
 } {
   const options = config.options ?? {};
   const customBaseUrl = configString(options.workdirUrl);
@@ -829,6 +842,7 @@ function workdirConnection(config: SandboxExecutorConfig): {
   return {
     baseUrl: baseUrl,
     apiKey: customApiKey ?? optionalEnv("WORKDIR_API_KEY") ?? "",
+    customHost: customBaseUrl !== undefined,
   };
 }
 
@@ -836,11 +850,11 @@ function workdirConnection(config: SandboxExecutorConfig): {
 export async function workdirTerminalTarget(
   config: SandboxExecutorConfig,
   externalId: string,
-): Promise<{ url: string; authorization: string }> {
-  const { baseUrl, apiKey } = workdirConnection(config);
+): Promise<Pick<TerminalTicket, "url" | "authorization" | "customHost">> {
+  const { baseUrl, apiKey, customHost } = workdirConnection(config);
   const sandboxUrl = `${stripTrailingSlashes(baseUrl)}/v1/sandboxes/${encodeURIComponent(externalId)}`;
   const response = await inSandbox(externalId, () =>
-    fetch(`${sandboxUrl}/pty-token`, {
+    (customHost ? publicHostFetch : fetch)(`${sandboxUrl}/pty-token`, {
       method: "POST",
       headers: { authorization: `Bearer ${apiKey}` },
       redirect: "manual",
@@ -868,13 +882,41 @@ export async function workdirTerminalTarget(
   return {
     url: `${sandboxUrl.replace(/^http/, "ws")}/pty`,
     authorization: `Bearer ${minted.token}`,
+    ...(customHost ? { customHost: true } : {}),
   };
 }
 
 function workdirClient(config: SandboxExecutorConfig): Client {
-  const { baseUrl, apiKey } = workdirConnection(config);
+  const { baseUrl, apiKey, customHost } = workdirConnection(config);
+  const client = new Client(baseUrl, apiKey);
+  if (customHost) {
+    // The SDK takes no fetch: this is its own request over `publicHostFetch`.
+    const http: { request: WorkdirHttpRequest } = client["http"];
+    http.request = async (method, path, body): Promise<unknown> => {
+      const response = await publicHostFetch(
+        `${stripTrailingSlashes(baseUrl)}${path}`,
+        {
+          method: method,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        },
+      );
+      const text = await response.text();
+      if (response.ok) return text ? JSON.parse(text) : {};
+      const { error } = JSON.parse(text || "{}") as WorkdirErrorBody;
 
-  return new Client(baseUrl, apiKey);
+      throw new SandboxError(
+        response.status,
+        error?.code ?? "error",
+        error?.message ?? text,
+      );
+    };
+  }
+
+  return client;
 }
 
 // A workspace sandbox always reaches the file server it mounts from.

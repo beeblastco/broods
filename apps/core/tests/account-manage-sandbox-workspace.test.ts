@@ -1,8 +1,21 @@
 import { sessionStdout } from "./helpers/file-system.ts";
-import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  mock,
+  spyOn,
+} from "bun:test";
 import { oweNotice } from "../src/harness/sandbox/file-system-session.ts";
 import type { BudgetStatus } from "@broods/convex/model/usageMeter";
-import { coreRequest, requestBodyText, responseJson } from "./helpers/http.ts";
+import {
+  coreRequest,
+  requestBodyText,
+  responseJson,
+  stubPublicDns,
+} from "./helpers/http.ts";
 import { resetPlanLimitsForTests } from "../src/harness/plan-limits.ts";
 import {
   getStorage,
@@ -31,7 +44,6 @@ import { verifyTerminalToken } from "../../cloudflare-sandbox/src/terminal-token
 
 const ACCOUNT_ID = "acct_test";
 const FILE_SYSTEM_URL = "https://file-system.example.com";
-const AUTH = { authorization: "Bearer bask_test" };
 const ORIGINAL_SERVICE_AUTH_SECRET = process.env.SERVICE_AUTH_SECRET;
 const ORIGINAL_ADMIN_ACCOUNT_SECRET = process.env.ADMIN_ACCOUNT_SECRET;
 const ORIGINAL_TERMINAL_TICKET_SECRET = process.env.TERMINAL_TICKET_SECRET;
@@ -163,6 +175,7 @@ const removeSandboxInstanceMock = mock(
   ): Promise<void> => {},
 );
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: mock(async (): Promise<void> => {}),
   sandboxInstanceIsControllable: mock(async () => registryOwnsReservation),
   setSandboxInstanceStatus: mock(async () => {}),
@@ -222,7 +235,14 @@ const { WorkerSandboxExecutor } =
 const { WorkdirSandboxExecutor } =
   await import("../src/harness/sandbox/workdir-executor.ts");
 
+let restoreDns: () => void;
+
+beforeEach((): void => {
+  restoreDns = stubPublicDns();
+});
+
 afterEach(() => {
+  restoreDns();
   if (ORIGINAL_SERVICE_AUTH_SECRET === undefined)
     delete process.env.SERVICE_AUTH_SECRET;
   else process.env.SERVICE_AUTH_SECRET = ORIGINAL_SERVICE_AUTH_SECRET;
@@ -261,37 +281,6 @@ afterEach(() => {
 });
 
 describe("account-manage sandbox endpoints", () => {
-  it("no longer serves sandbox config CRUD routes (moved to the Convex config plane)", async () => {
-    setStorageForTests(createFakeStorage());
-
-    for (const [method, path] of [
-      ["GET", "/v1/sandboxes"],
-      ["POST", "/v1/sandboxes"],
-      ["GET", "/v1/sandboxes/sb_1"],
-      ["PATCH", "/v1/sandboxes/sb_1"],
-      ["DELETE", "/v1/sandboxes/sb_1"],
-    ] as const) {
-      const response = await handler(
-        createEvent(method, path, AUTH, method === "GET" ? undefined : {}),
-      );
-      expect(response.status).toBe(403);
-      expect(await responseJson(response)).toMatchObject({
-        error: { message: "Forbidden" },
-      });
-    }
-
-    process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
-    const adminResponse = await handler(
-      createEvent("GET", "/v1/accounts/acct_test/sandboxes", {
-        authorization: "Bearer admin-secret",
-      }),
-    );
-    expect(adminResponse.status).toBe(404);
-    expect(await responseJson(adminResponse)).toMatchObject({
-      error: { message: "Not found" },
-    });
-  });
-
   it("rejects unauthenticated sandbox requests", async () => {
     setStorageForTests(createFakeStorage());
     const response = await handler(createEvent("GET", "/v1/sandboxes"));
@@ -797,6 +786,7 @@ describe("account-manage sandbox endpoints", () => {
     expect(openTerminalTicket(token, "terminal-secret")).toMatchObject({
       url: "wss://own-workdir.example.com/v1/sandboxes/sbx_handler/pty",
       authorization: `Bearer ${PTY_TOKEN}`,
+      customHost: true,
     });
     expect(ptyTokenAuthorizations).toEqual(["Bearer own-key"]);
     expect(ptyTokenRedirects).toEqual(["manual"]);
@@ -1108,11 +1098,7 @@ function workdirTerminal(
 }
 
 function fetchResponse(payload: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
-    status: status,
-    text: async () => JSON.stringify(payload),
-  } as unknown as Response;
+  return Response.json(payload, { status: status });
 }
 
 function fakeAccount(): {

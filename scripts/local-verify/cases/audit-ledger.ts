@@ -101,6 +101,21 @@ export async function auditLedger(context: VerifyContext): Promise<void> {
     refused instanceof BroodsAccountApiError && refused.status === 400,
     String(refused),
   );
+  // Only the deployed backend shows that its own Node runtime can look a sink's host up.
+  const unknownHost = await context.convexAsync([
+    "run",
+    "audit/sinkPost:post",
+    JSON.stringify({
+      url: "https://audit.invalid/",
+      body: "[]",
+      signature: "s",
+    }),
+  ]);
+  assertStep(
+    "an audit export looks its host up",
+    !unknownHost.ok && /ENOTFOUND|EAI_AGAIN/.test(unknownHost.output),
+    unknownHost.output.slice(-300),
+  );
 }
 
 function finishedRunOf(agentId: string): (event: AuditEvent) => boolean {

@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/agent5a.tsv`.
--/
-
 namespace Spec.Agent.Waveagent5a
 
 open Lean Spec
@@ -122,13 +118,6 @@ def toolOutputErrorText (call : Json) : Prog Json := do
   if (asString (field output "type")) == some "error-text" && isString value then
     return value
   return undef
-
-/-- `steeringModelMessages`: system events are dropped before media is rehydrated. -/
-def steeringModelMessages (call : Json) : Prog Json := do
-  let events := (items (Twin.callArg call 0)).filter fun event =>
-    (asString (field event "role")) != some "system"
-  let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [.arr events.toArray]
-  Prog.effect "rehydrateStoredMedia" [stripped, Twin.callArg call 1, Twin.callArg call 2]
 
 /-! ## `log.ts` -/
 
@@ -524,11 +513,10 @@ def requireAiSdkHarnessCompute (call : Json) : Prog Json := do
 private def harness (name : String) : String :=
   s!"apps/core/src/harness/{name}"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (harness "policy.ts#formatPolicyInputPreview") formatPolicyInputPreview,
    Twin.traced (harness "harness.ts#toolOutputErrorText") toolOutputErrorText,
-   Twin.traced (harness "harness.ts#steeringModelMessages") steeringModelMessages,
    Twin.traced "apps/core/src/shared/log.ts#entryName" entryName,
    Twin.traced "apps/core/src/shared/log.ts#collectSecretValues" collectSecretValues,
    Twin.traced "apps/core/src/shared/log.ts#redactSerialized" redactSerialized,

@@ -75,11 +75,11 @@ export function PoliciesPanel({
   const policies = useQuery(
     api.agent.policies.listForStage,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
-  ) as Policy[] | undefined;
+  );
   const usageCounts = useQuery(
     api.agent.policies.usageCounts,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
-  ) as Record<string, number> | undefined;
+  );
   const removePolicy = useMutation(api.agent.policies.remove);
   const rows = useMemo(
     () =>
@@ -253,7 +253,6 @@ export function PoliciesPanel({
   );
 }
 
-// Creates a policy when `policy` is absent, edits it otherwise.
 function PolicyDialog({
   projectId,
   stageId,

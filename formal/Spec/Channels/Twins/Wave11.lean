@@ -40,7 +40,6 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
   if member partition "by" != toJson "conversation" then
     return Twin.undefinedJson
   let _ ← Prog.effect "getStorage"
-  let mut deleted : Nat := 0
   for ref in items (member (member options "agentConfig") "workspaces") do
     let record ← Prog.effect "storage.workspaceConfigs.getById" [accountId, member ref "workspaceId"]
     let config := member record "config"
@@ -64,15 +63,14 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
     let own := (member (member config "storage") "bucket").getStr?.toOption.any (!·.isEmpty)
     if !own then
       match ← Prog.attempt "deleteLegacyFiles" [isolated] with
-      | .ok gone => deleted := deleted + number gone
+      | .ok _ => pure ()
       | .threw error _ =>
         let _ ← Prog.effect "toErrorMessage" [error]
         continue
       | .pending => return ← Prog.unsupported "the delete never settled"
     if own then
       for entry in items (← Prog.effect "disk.entries" []) do
-        let removed ← Prog.effect "disk.remove" [member entry "path"]
-        deleted := deleted + number removed
+        let _ ← Prog.effect "disk.remove" [member entry "path"]
     let _ ← Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true), ("before", closedAt)]]
   return Twin.undefinedJson
 

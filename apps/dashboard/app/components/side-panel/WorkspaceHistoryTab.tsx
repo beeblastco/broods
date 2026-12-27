@@ -18,6 +18,7 @@ import { InlineEdit } from "@/app/components/ui/inline-edit";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { toErrorMessage } from "@/app/lib/errors";
 import { cn } from "@/app/lib/utils";
+import { useNow } from "@/app/hooks/useNow";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import {
@@ -461,6 +462,7 @@ function CheckpointRow({
   onOpenFile: (path: string) => void;
 }): React.JSX.Element {
   const { name } = checkpoint;
+  const now = useNow();
   const files = changes?.changes.filter(isShownChange);
 
   return (
@@ -504,7 +506,7 @@ function CheckpointRow({
           className="mr-1 shrink-0 text-xs text-muted-foreground"
           title={checkpoint.createdAt}
         >
-          {relativeTime(Date.parse(checkpoint.createdAt))}
+          {relativeTime(Date.parse(checkpoint.createdAt), now)}
         </span>
         {canWrite && (
           <span className={rowActionsClassName(isOpen)}>

@@ -3369,6 +3369,7 @@ export declare const internal: {
             | "channel.message.sending"
           >;
           name: string;
+          nameMustBeFree?: boolean;
           sha256: string;
         },
         Id<"accountHooks">
@@ -4918,12 +4919,6 @@ export declare const internal: {
           updatedAt: number;
         } | null
       >;
-      isLive: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; cronId: Id<"crons"> },
-        boolean
-      >;
       list: FunctionReference<
         "query",
         "internal",
@@ -5070,6 +5065,12 @@ export declare const internal: {
           pageStatus?: "SplitRecommended" | "SplitRequired" | null;
           splitCursor?: string | null;
         }
+      >;
+      openFire: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; cronId: Id<"crons"> },
+        "gone" | "ready" | "skipped"
       >;
       pruneExpiredRuns: FunctionReference<"mutation", "internal", {}, number>;
       recordFailedFire: FunctionReference<
@@ -5581,6 +5582,14 @@ export declare const internal: {
         }
       >;
     };
+    sinkPost: {
+      post: FunctionReference<
+        "action",
+        "internal",
+        { body: string; signature: string; url: string },
+        number
+      >;
+    };
     sinks: {
       exportDue: FunctionReference<"action", "internal", {}, null>;
       get: FunctionReference<
@@ -5709,16 +5718,24 @@ export declare const internal: {
         "internal",
         {
           accountId: Id<"accounts">;
-          expectedName?: string;
-          filesStorageId?: Id<"_storage">;
-          input: any;
+          skills: Array<{
+            expectedName?: string;
+            filesStorageId?: Id<"_storage">;
+            input: any;
+          }>;
         },
-        {
+        Array<{
           description: string;
           files: Array<{ path: string; size?: number }>;
           name: string;
           path: string;
-        }
+        }>
+      >;
+      existing: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; names: Array<string> },
+        Array<string>
       >;
       get: FunctionReference<
         "action",
@@ -5736,6 +5753,12 @@ export declare const internal: {
         "internal",
         { accountId: Id<"accounts"> },
         Array<{ description: string; name: string; path: string }>
+      >;
+      missing: FunctionReference<
+        "action",
+        "internal",
+        { accountId: Id<"accounts">; skillNames: Array<string> },
+        Array<string>
       >;
       remove: FunctionReference<
         "action",
@@ -6263,30 +6286,6 @@ export declare const internal: {
           workspaceRef?: string;
         },
         Id<"channelRecords">
-      >;
-      getById: FunctionReference<
-        "query",
-        "internal",
-        { accountId: Id<"accounts">; channelRecordId: string },
-        {
-          _creationTime: number;
-          _id: Id<"channelRecords">;
-          accountId: Id<"accounts">;
-          config: any;
-          createdAt: number;
-          createdBy?: Id<"users">;
-          deletedAt?: number;
-          description?: string;
-          externalId: string;
-          managedBy?: "cli" | "dashboard" | "api";
-          name: string;
-          platform: string;
-          projectId?: Id<"projects">;
-          stageId?: Id<"stages">;
-          status: "active" | "deleted";
-          updatedAt: number;
-          workspaceRef?: string;
-        } | null
       >;
       list: FunctionReference<
         "query",
@@ -6891,6 +6890,12 @@ export declare const internal: {
         "mutation",
         "internal",
         { revision: number; stageId: Id<"stages"> },
+        null
+      >;
+      forgetSkill: FunctionReference<
+        "mutation",
+        "internal",
+        { accountId: Id<"accounts">; name: string },
         null
       >;
       getEnvBySecretHash: FunctionReference<
@@ -10284,6 +10289,12 @@ export declare const internal: {
           workspaceId?: string;
           workspaceName?: string;
         }>
+      >;
+      listRunningKeys: FunctionReference<
+        "query",
+        "internal",
+        { accountId: Id<"accounts"> },
+        Array<string>
       >;
       recordBurst: FunctionReference<
         "mutation",

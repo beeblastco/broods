@@ -13,7 +13,7 @@ import {
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { requestBodyText } from "./helpers/http.ts";
+import { requestBodyText, stubPublicDns } from "./helpers/http.ts";
 import { drainInFlight } from "../src/shared/in-flight.ts";
 import {
   inSandbox,
@@ -108,11 +108,9 @@ function sandboxObject(id: string, state: string): Record<string, unknown> {
 }
 
 function jsonResponse(payload: unknown, status = 200): Response {
-  return {
-    ok: status >= 200 && status < 300,
+  return new Response(payload === undefined ? null : JSON.stringify(payload), {
     status: status,
-    text: async () => (payload === undefined ? "" : JSON.stringify(payload)),
-  } as unknown as Response;
+  });
 }
 
 let imageHasNoFileSystem = false;
@@ -266,6 +264,7 @@ await mock.module("../src/harness/sandbox/instance-store.ts", () => ({
 // mock.module replaces the whole module: a missing export the executor or the microvm
 // executor imports is a SyntaxError at import time.
 await mock.module("../src/shared/convex/sandbox-instances.ts", () => ({
+  listRunningSandboxKeys: async (): Promise<string[]> => [],
   setSandboxInstanceSpecs: mock(async (): Promise<void> => {}),
   upsertSandboxInstance: upsertSandboxInstanceMock,
   setSandboxInstanceStatus: mock(async (): Promise<void> => {}),
@@ -332,8 +331,11 @@ async function newExecutor(
   return new WorkdirSandboxExecutor(safeConfig as never);
 }
 
+let restoreDns: () => void;
+
 beforeEach(() => {
   globalThis.fetch = fetchMock as unknown as typeof fetch;
+  restoreDns = stubPublicDns();
   fetchCalls = [];
   reconnectState = "running";
   execResult = { exit_code: 0, stdout: "workdir ok\n", stderr: "" };
@@ -374,6 +376,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  restoreDns();
   setSystemTime();
 });
 
