@@ -39,11 +39,13 @@ let sockets: FakeSocket[] = [];
 let subscribes: ObservabilitySubscribeMessage[] = [];
 let stageKey = 0;
 let held: ObservabilitySpanRow[] = [];
+let historyStatus = "";
 let refresh = (): void => {};
+let showNew = (): void => {};
 let unmount = (): void => {};
 
-// Replays as the gateway does: after a cursor it can open, or else the last 30 minutes. One row
-// a millisecond, then the closing history frame, which carries no rows.
+// Replays as the gateway does: after a cursor it can open, or else the last 30 minutes. One row a
+// millisecond, then history: the rows older than that, one a frame, and the closing frame.
 class FakeSocket {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -72,35 +74,36 @@ class FakeSocket {
 
   send(raw: string): void {
     const message = JSON.parse(raw) as ObservabilitySubscribeMessage;
-    subscribes.push(message);
+    subscribes.push({ ...message });
     const cursor = Number(message.afterSeq);
-    const oldest = published.findIndex(
+    const recent = published.findIndex(
       ({ at }) => at >= Date.now() - REPLAY_WINDOW,
     );
-    this.next =
-      cursor <= published.length
-        ? cursor
-        : oldest === -1
-          ? published.length
-          : oldest;
+    const oldest = recent === -1 ? published.length : recent;
+    this.next = cursor <= published.length ? cursor : oldest;
     this.emit({ type: "ready", seq: String(this.next) });
-    this.pump(message);
+    this.pump(message, message.backfill ? published.slice(0, oldest) : []);
   }
 
   private emit(frame: object): void {
     this.onmessage?.({ data: JSON.stringify(frame) });
   }
 
-  private pump(message: ObservabilitySubscribeMessage): void {
+  private pump(
+    message: ObservabilitySubscribeMessage,
+    history: Published[],
+  ): void {
     if (this.readyState !== FakeSocket.OPEN) return;
     if (this.next === published.length && message.backfill !== undefined) {
+      const older = history.shift();
       this.emit({
         type: "backfill",
         stream: "traces",
         range: message.range,
-        entries: [],
+        entries: older ? [older.row] : [],
+        more: older !== undefined,
       });
-      delete message.backfill;
+      if (!older) delete message.backfill;
     }
     if (this.next < published.length) {
       const { row } = published[this.next];
@@ -108,7 +111,7 @@ class FakeSocket {
       sent += 1;
       this.emit({ type: "span", entry: row, seq: String(this.next) });
     }
-    setTimeout((): void => this.pump(message), 1);
+    setTimeout((): void => this.pump(message, history), 1);
   }
 }
 
@@ -158,8 +161,10 @@ test("a reopened list asks for its history again but not for the rows it holds",
   expect(sent).toBe(5);
   expect(subscribes.at(-1)).toMatchObject({
     afterSeq: "300",
+    backfill: 50,
     stream: "traces",
   });
+  expect(historyStatus).toBe("loaded");
   expect(subscribes.at(-1)?.range?.to).toBe(Date.now() - 1_000);
   expectEveryRow();
 });
@@ -178,6 +183,23 @@ test("closing at any moment never loses a row", () => {
     expectEveryRow();
     unmount();
   }
+});
+
+test("a connection lost in the middle of history asks for all of it again", () => {
+  startStage(10);
+  advance(40 * MINUTE);
+  publish(5);
+  openList({ rangeMs: HOUR });
+  advance(10);
+  expect(historyStatus).toBe("loading");
+  expect(held.length).toBeGreaterThan(5);
+  expect(held.length).toBeLessThan(15);
+
+  act(() => sockets.at(-1)?.drop());
+  advance(5_000);
+  expect(subscribes.at(-1)).toMatchObject({ backfill: 50 });
+  expect(historyStatus).toBe("loaded");
+  expectEveryRow();
 });
 
 test("only the same list within 30 minutes resumes, and Refresh never does", () => {
@@ -230,6 +252,24 @@ test("a list that dropped rows loads in full again", () => {
   expect(subscribes.at(-1)).not.toHaveProperty("afterSeq");
 });
 
+test("a reconnect does not forget that the list dropped rows", () => {
+  startStage(2_100);
+  openList({ rangeMs: HOUR });
+  advance(3_000);
+  expect(held).toHaveLength(2_000);
+  act(() => showNew());
+  act(() => sockets.at(-1)?.drop());
+  advance(5_000);
+  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "2100");
+  publish(1);
+  advance(1_000);
+  unmount();
+
+  openList({ rangeMs: HOUR });
+  advance(3_000);
+  expectEveryRow();
+});
+
 function advance(ms: number): void {
   act(() => {
     jest.advanceTimersByTime(ms);
@@ -265,7 +305,9 @@ function List({ agentId, rangeMs }: View): null {
     agentId: agentId,
   });
   held = [...list.entries, ...list.pending];
+  historyStatus = list.history;
   refresh = list.refresh;
+  showNew = list.showNew;
 
   return null;
 }
