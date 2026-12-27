@@ -1759,8 +1759,6 @@ def twins : List Twin := [
   plain "harness/async-tool-result" "askingEventId" askingEventId,
   plain "harness/async-tool-result" "rootEventId" rootEventId,
   traced "harness/async-tool-result" "settleAsyncToolResultFromCallback" settleAsyncToolResultFromCallback,
-  plain "harness/handler" "isAsyncWorkerInvocation" (invocation "direct-api-async-worker"),
-  plain "harness/handler" "isNatsWorkerInvocation" (invocation "nats-worker"),
   plain "harness/handler" "isCronInvocation" (invocation "cron"),
   plain "harness/handler" "hasRunnableDirectEvents" (fun a => toJson ((items (field (Twin.arg a 0) "events")).any runnable)),
   plain "harness/handler" "asyncResultEventIds" asyncResultEventIds,
