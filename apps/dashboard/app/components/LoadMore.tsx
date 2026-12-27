@@ -12,17 +12,19 @@ const END_MARGIN = "0px 0px 200px 0px";
 export function LoadMore({
   more,
   canLoad,
-  button,
+  failed = false,
   loading = false,
   label,
+  note,
   onLoad,
 }: {
   more: boolean;
   canLoad: boolean;
-  /** Its text. Loads on a click, where the end in view must not. */
-  button?: string;
+  failed?: boolean;
   loading?: boolean;
   label: string;
+  /** Why the list ends here, in place of the label. */
+  note?: string;
   onLoad: () => void;
 }): React.JSX.Element | null {
   const watchEnd = useCallback(
@@ -50,7 +52,7 @@ export function LoadMore({
       ref={watchEnd}
       className="flex h-8 shrink-0 items-center justify-center px-3 text-sm text-muted-foreground"
     >
-      {button ? (
+      {failed ? (
         <Button
           type="button"
           variant="ghost"
@@ -59,10 +61,10 @@ export function LoadMore({
           onClick={onLoad}
           className="cursor-pointer"
         >
-          {button}
+          Retry
         </Button>
       ) : (
-        <output>{(canLoad || loading) && label}</output>
+        <output>{note ?? ((canLoad || loading) && label)}</output>
       )}
     </div>
   );

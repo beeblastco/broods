@@ -77,8 +77,8 @@ interface UseObservabilityStreamResult<T> {
   error: string | null;
   refresh: () => void;
   hasOlder: boolean;
-  /** The full list dropped rows since it was loaded. */
-  olderCut: boolean;
+  /** The full list dropped rows since it was loaded, so it has no older page any more. */
+  isCut: boolean;
   loadOlder: () => void;
   /** False when the socket is not live, so the caller records no request that never went out. */
   fetchTrace: (traceId: string) => boolean;
@@ -118,13 +118,6 @@ export interface ResumeCursor {
   whole: boolean;
 }
 
-interface OlderPage {
-  /** The first missing row starts before this. */
-  to: number;
-  /** The full list dropped rows since it was loaded: each older page needs a click of its own. */
-  cut: boolean;
-}
-
 interface CachedStream {
   entries: (ObservabilityLogEntry | ObservabilitySpanRow)[];
   /** Never ahead of the rows cached with it. */
@@ -135,42 +128,40 @@ const STREAM_CACHE = new Map<string, CachedStream>();
 // One round through Logs, Tracing, Usage and a sandbox's Logs.
 const STREAM_CACHE_MAX_KEYS = 4;
 
-/** How a history list ends: loaded rows show without the socket, an older page needs it live.
- * `button` asks for the page in place of the end scrolling into view. Rows a full list cut need
- * it: a tab nobody looks at would load them again for every new row. */
+/** How a history list ends: loaded rows show without the socket, an older page needs it live. A
+ * list that cut rows ends in a `note`: a tab nobody looks at would load them again and again. */
 export function historyEnd({
   status,
   history,
   hasOlder,
-  olderCut,
+  isCut,
   remaining,
 }: {
   status: ObservabilityStreamStatus;
   history: ObservabilityHistoryStatus;
   hasOlder: boolean;
-  olderCut: boolean;
+  isCut: boolean;
   remaining: number;
 }): {
   more: boolean;
   canLoad: boolean;
-  button: "Retry" | "Load older" | undefined;
+  failed: boolean;
   loading: boolean;
+  note: string | undefined;
   shownHistory: ObservabilityHistoryStatus;
 } {
   const live = status === "live";
-  const atPage = live && hasOlder && remaining === 0;
-  const walking = live && hasOlder && !olderCut && history === "loaded";
+  const walking = live && hasOlder && history === "loaded";
 
   return {
-    more: remaining > 0 || hasOlder,
+    more: remaining > 0 || hasOlder || isCut,
     canLoad: remaining > 0 || walking,
-    button:
-      atPage && history === "failed"
-        ? "Retry"
-        : atPage && olderCut && history === "loaded"
-          ? "Load older"
-          : undefined,
+    failed: live && hasOlder && history === "failed" && remaining === 0,
     loading: history === "loading",
+    note:
+      isCut && remaining === 0
+        ? "Choose a time range to see older rows"
+        : undefined,
     shownHistory: walking ? "loading" : history,
   };
 }
@@ -214,7 +205,9 @@ export function useObservabilityStream(
   const [history, setHistory] = useState<ObservabilityHistoryStatus>("none");
   const [error, setError] = useState<string | null>(null);
   const [lookup, setLookup] = useState<TraceLookup | null>(null);
-  const [older, setOlder] = useState<OlderPage | undefined>();
+  const [nextTo, setNextTo] = useState<number | undefined>();
+  // The time of the newest row the full list cut.
+  const [cutAt, setCutAt] = useState<number | undefined>();
   // Set with the rows it covers, so one commit caches both.
   const [heldCursor, setHeldCursor] = useState<ResumeCursor | null>(
     () => STREAM_CACHE.get(connKey)?.cursor ?? null,
@@ -241,13 +234,15 @@ export function useObservabilityStream(
     const cached = STREAM_CACHE.get(connKey);
     const kept = cached?.entries ?? [];
     setPreviousConnection({ key: connKey, scope: streamScopeKey });
+    // A full list would leave the new range no room for its older rows.
     setEntries(
-      previousConnection.scope === streamScopeKey
+      previousConnection.scope === streamScopeKey && cutAt === undefined
         ? mergeBackfill(kept, entries)
         : kept,
     );
     setHeldCursor(cached?.cursor ?? null);
-    setOlder(undefined);
+    setNextTo(undefined);
+    setCutAt(undefined);
     setError(null);
   }
 
@@ -347,14 +342,11 @@ export function useObservabilityStream(
     if (batch.length === 0 && kept.length === listed.length) return;
     const range = historyRangeRef.current;
     if (kept.length < listed.length && range) {
-      // The cut rows load again on request, from the newest one.
-      const newestCut = listed.find((entry, index) => entry !== kept[index])!;
-      const cut = entryTime(newestCut) + 1;
-      if (cut > range.from)
-        setOlder((current) => ({
-          to: Math.max(cut, current?.to ?? 0),
-          cut: true,
-        }));
+      const newest = entryTime(
+        listed.find((entry, index) => entry !== kept[index])!,
+      );
+      if (newest >= range.from)
+        setCutAt((current) => Math.max(newest, current ?? 0));
     }
     // Live frames and pages before the next render must see these rows as listed.
     entriesRef.current = kept;
@@ -404,7 +396,10 @@ export function useObservabilityStream(
       ? undefined
       : historyRangeRef.current;
     historyErrorRef.current = undefined;
-    if (!keepsHistory) setOlder(undefined);
+    if (!keepsHistory) {
+      setNextTo(undefined);
+      setCutAt(undefined);
+    }
 
     const wsUrl =
       `${wsBaseUrl}/v1/projects/${encodeURIComponent(projectSlug)}` +
@@ -502,18 +497,7 @@ export function useObservabilityStream(
             setHistory(msg.error ? "failed" : "loaded");
             historyBusyRef.current = false;
             pagedAtRef.current = Date.now();
-            if (!msg.error) {
-              const { nextTo } = msg;
-              setOlder((current) => {
-                // Rows cut after the page was asked for lie before it.
-                if (current && expected && current.to > expected.to)
-                  return current;
-
-                return nextTo === undefined
-                  ? undefined
-                  : { to: nextTo, cut: current?.cut === true };
-              });
-            }
+            if (!msg.error) setNextTo(msg.nextTo);
             if (cursorRef.current) cursorRef.current.historyLoaded = !msg.error;
           }
           if (msg.error) setError(msg.error);
@@ -660,7 +644,7 @@ export function useObservabilityStream(
     const range = historyRangeRef.current;
     const socket = socketRef.current;
     if (
-      !older ||
+      nextTo === undefined ||
       !range ||
       !socket ||
       socket.readyState !== WebSocket.OPEN ||
@@ -680,15 +664,7 @@ export function useObservabilityStream(
       stream: stream,
       backfill: backfill,
       historyOnly: true,
-      // Rows cut long after the list opened end later than its range did.
-      range: {
-        from: Math.max(
-          range.from,
-          shownFrom,
-          older.to - MAX_OBSERVABILITY_RANGE_MS,
-        ),
-        to: older.to,
-      },
+      range: { from: Math.max(range.from, shownFrom), to: nextTo },
       ...(minLevel ? { minLevel: minLevel } : {}),
       ...(allSandboxes ? { allSandboxes: true } : {}),
       ...(agentId ? { agentId: agentId } : {}),
@@ -698,7 +674,7 @@ export function useObservabilityStream(
     historyErrorRef.current = undefined;
     socket.send(JSON.stringify(message));
   }, [
-    older,
+    nextTo,
     stream,
     backfill,
     minLevel,
@@ -714,8 +690,8 @@ export function useObservabilityStream(
     history: history,
     error: error,
     refresh: refresh,
-    hasOlder: older !== undefined && older.to > shownFrom,
-    olderCut: older?.cut === true,
+    hasOlder: nextTo !== undefined && nextTo > shownFrom && cutAt === undefined,
+    isCut: cutAt !== undefined && cutAt >= shownFrom,
     loadOlder: loadOlder,
     fetchTrace: fetchTrace,
     lookup: lookup,

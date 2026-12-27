@@ -17,7 +17,6 @@ import {
   historyEnd,
   useObservabilityStream,
 } from "../app/hooks/useObservabilityStream";
-import { STREAM_COMMIT_MS } from "../app/lib/perfReport";
 
 const NOW = Date.parse("2026-09-15T10:00:00Z");
 const MINUTE = 60_000;
@@ -39,9 +38,10 @@ interface View {
   agentId?: string;
   backfill?: number;
   rangeMs?: number;
+  window?: { from: number; to: number };
   /** What the viewer reads: a full list keeps it. */
   open?: { current: readonly string[] };
-  /** As `LoadMore` with the end of the list in view: loads what it may without a click. */
+  /** As `LoadMore` with the end of the list in view. */
   endInView?: boolean;
 }
 
@@ -60,7 +60,7 @@ let hasOlder = false;
 let fetchTrace = (_traceId: string): boolean => false;
 let historyStatus = "";
 let onCommit = (): void => {};
-let endButton: string | undefined;
+let endNote: string | undefined;
 let loadOlder = (): void => {};
 let refresh = (): void => {};
 let switchTo = (_view: View): void => {};
@@ -358,57 +358,11 @@ test("new rows join an open list by themselves, and are there when it is reopene
   expectEveryRow();
 });
 
-test("rows a full list cuts while a page is on its way are still offered after it", () => {
-  startStage(0);
-  openList({ rangeMs: HOUR });
-  advance(1_000);
-  publishApart(5_100);
-  advance(1_000);
-  // In one task, as a click between a trim and its render: the page is asked from the older cut.
-  act(() => {
-    publishApart(10);
-    jest.advanceTimersByTime(STREAM_COMMIT_MS);
-    loadOlder();
-  });
-  const asked = subscribes.at(-1)?.range?.to ?? 0;
-  const cut = held.at(-1)?.startTimeMs ?? 0;
-  expect(cut).toBeGreaterThan(asked);
-
-  for (let page = 0; hasOlder && page < 20; page++) {
-    advance(PAGE_MS);
-    act(() => loadOlder());
-  }
-  expect(hasOlder).toBe(false);
-  expectEveryRow();
-});
-
-test("rows pushed out of a full list all come back by scrolling, also past looked-up ones", () => {
-  startStage(0);
-  openList({ rangeMs: HOUR });
-  advance(1_000);
-  publishApart(5_100);
-  advance(1_000);
-  expect(held).toHaveLength(5_000);
-  for (const id of ["5", "6"]) act(() => void fetchTrace(`trace-${id}`));
-  expect(held).toHaveLength(5_002);
-  publishApart(1);
-  advance(1_000);
-
-  for (let page = 0; hasOlder && page < 20; page++) {
-    act(() => loadOlder());
-    advance(PAGE_MS);
-  }
-  expect(hasOlder).toBe(false);
-  expectEveryRow();
-});
-
 test("the rows someone scrolled to stay in a full list until the reader leaves them", () => {
   startStage(0);
   publishApart(200);
   const open = { current: [] as string[] };
   openList({ rangeMs: HOUR, open: open });
-  advance(1_000);
-  publishApart(5_100);
   advance(1_000);
   act(() => loadOlder());
   advance(PAGE_MS);
@@ -416,50 +370,26 @@ test("the rows someone scrolled to stay in a full list until the reader leaves t
   const isListed = (traceId: string): boolean =>
     held.some((row) => row.traceId === traceId);
   open.current = read;
-  publishApart(50);
+  // More rows than a whole list holds: only the ones in between make way.
+  publishApart(5_200);
   advance(2_000);
   expect(read.filter(isListed)).toHaveLength(50);
-
-  // More rows than a whole list holds: only the ones in between make way, and all come back.
-  publishApart(5_100);
-  advance(2_000);
-  expect(read.filter(isListed)).toHaveLength(50);
-  expect(held.length).toBeLessThanOrEqual(5_000 + 100 + 50);
-  const newestRead = held.at(-50)?.startTimeMs ?? 0;
-  act(() => loadOlder());
-  expect(subscribes.at(-1)?.range?.to).toBeGreaterThan(newestRead);
+  expect(held.length).toBeLessThanOrEqual(5_000 + 50 + 50);
 
   open.current = [];
-  advance(PAGE_MS);
   publishApart(50);
   advance(2_000);
   expect(read.filter(isListed)).toHaveLength(0);
-  expect(hasOlder).toBe(true);
 });
 
-test("the button skips the rows a reader kept in a full list", () => {
-  startStage(0);
-  const open = { current: [] as string[] };
-  openList({ rangeMs: HOUR, open: open });
-  advance(1_000);
-  publishApart(150);
-  open.current = published.slice(100).map(({ row }) => row.traceId);
-  publishApart(4_980);
-  advance(2_000);
-  // The limit falls between the kept rows, and the 100 before them are gone.
-  expect(held).toHaveLength(4_980 + 50);
-  act(() => loadOlder());
-
-  expect(subscribes.at(-1)?.range?.to).toBe(published[99]!.at + 1);
-});
-
-test("a tab nobody touches never asks for the rows a full list cut, but a click does", () => {
+test("a full list that cut rows says so and asks for no older page", () => {
   startStage(0);
   publishApart(200);
   openList({ rangeMs: HOUR, endInView: true });
   advance(1_000);
   for (let page = 0; hasOlder && page < 10; page++) advance(PAGE_MS);
   expectEveryRow();
+  expect(endNote).toBeUndefined();
   const pages = (): number =>
     subscribes.filter((message) => message.historyOnly).length;
   const walked = pages();
@@ -469,42 +399,61 @@ test("a tab nobody touches never asks for the rows a full list cut, but a click 
   }
   expect(pages()).toBe(walked);
   expect(held.length).toBeLessThanOrEqual(5_200);
-  expect(endButton).toBe("Load older");
-
-  let clicks = 0;
-  while (endButton === "Load older" && clicks < 200) {
-    act(() => loadOlder());
-    advance(2_000);
-    clicks += 1;
-    expect(pages()).toBe(walked + clicks);
-  }
-  expect(clicks).toBeGreaterThan(1);
-  expect(endButton).toBeUndefined();
-  expectEveryRow();
+  expect(endNote).toBe("Choose a time range to see older rows");
 });
 
-test("one click loads one page of the last hour in a tab that was open for 8", () => {
+test.each([
+  { name: "a longer range", isWindow: false },
+  { name: "a range that ended on a stage that stays busy", isWindow: true },
+])("$name brings back the rows a full list cut", ({ isWindow }) => {
   startStage(0);
-  openList({ rangeMs: HOUR, endInView: true });
+  publishApart(200);
+  const cutRows = { from: NOW, to: Date.now() };
+  openList({ backfill: 500, rangeMs: HOUR });
   advance(1_000);
-  publish(5_000);
+  publishApart(5_600);
+  advance(1_000);
+  expect(endNote).toBeDefined();
+  if (!isWindow) advance(40 * MINUTE);
+
+  switchTo({
+    backfill: 500,
+    rangeMs: 2 * HOUR,
+    endInView: true,
+    ...(isWindow ? { window: cutRows } : {}),
+  });
+  expect(endNote).toBeUndefined();
+  advance(10_000);
+  for (let page = 0; hasOlder && page < 20; page++) {
+    publish(1);
+    advance(PAGE_MS);
+  }
+  advance(5_000);
+  expect(endNote).toBeUndefined();
+  const ids = new Set(held.map((row) => row.spanId));
+  const wanted = isWindow ? published.slice(0, 200) : published;
+  expect(wanted.filter(({ row }) => !ids.has(row.spanId))).toEqual([]);
+});
+
+test("the note is there only while a cut row would be in the range", () => {
+  startStage(0);
+  publishApart(200);
+  openList({ rangeMs: HOUR });
+  advance(1_000);
+  expect(hasOlder).toBe(true);
+  publish(5_200);
   advance(6_000);
+  expect(endNote).toBeDefined();
+  expect(hasOlder).toBe(false);
   jest.setSystemTime(Date.now() + 8 * HOUR);
   publish(5_000);
   advance(6_000);
   expect(held).toHaveLength(5_000);
-  const pages = (): ObservabilitySubscribeMessage[] =>
-    subscribes.filter((message) => message.historyOnly);
-  const walked = pages().length;
-  expect(hasOlder).toBe(false);
+  expect(endNote).toBeUndefined();
 
   publish(200);
   advance(2_000);
-  expect(endButton).toBe("Load older");
-  act(() => loadOlder());
-  expect(pages().at(-1)?.range?.from).toBe(Date.now() - HOUR);
-  advance(10_000);
-  expect(pages()).toHaveLength(walked + 1);
+  expect(endNote).toBeDefined();
 });
 
 test("a trace lookup that never gets an answer does not let the list grow", () => {
@@ -531,7 +480,7 @@ test("a list whose end is in view loads its whole range, also when it is full an
     advance(PAGE_MS);
   }
   advance(100);
-  expect(endButton).toBeUndefined();
+  expect(endNote).toBeUndefined();
   expectEveryRow();
 
   // Full again, it makes room for the rows that came meanwhile and no more.
@@ -539,31 +488,21 @@ test("a list whose end is in view loads its whole range, also when it is full an
   expect(held.length).toBeGreaterThanOrEqual(150 + 5_100);
 });
 
-test("a page of cut rows never asks for more than 30 days", () => {
+test("dropping looked-up runs from before the range leaves its older pages", () => {
   startStage(0);
-  openList({ rangeMs: 30 * 24 * HOUR });
-  advance(HOUR);
-  publishApart(5_100);
-  advance(1_000);
-  act(() => loadOlder());
-
-  const { from = 0, to = 0 } = subscribes.at(-1)?.range ?? {};
-  expect(subscribes.at(-1)).toHaveProperty("historyOnly", true);
-  expect(from).toBe(Date.now() - 30 * 24 * HOUR);
-  expect(to).toBeLessThanOrEqual(Date.now());
-});
-
-test("dropping looked-up runs from before the range offers no older page", () => {
-  startStage(0);
+  publishApart(100);
+  advance(40 * MINUTE);
   openList({ rangeMs: HOUR });
   advance(1_000);
+  expect(hasOlder).toBe(true);
   for (const traceId of ["old-1", "old-2"])
     act(() => expect(fetchTrace(traceId)).toBe(true));
-  expect(held).toHaveLength(2);
+  expect(held).toHaveLength(52);
   publish(5_001);
   advance(6_000);
-  expect(held).toHaveLength(5_002);
-  expect(hasOlder).toBe(false);
+  expect(held).toHaveLength(5_052);
+  expect(endNote).toBeUndefined();
+  expect(hasOlder).toBe(true);
 });
 
 function advance(ms: number): void {
@@ -596,6 +535,7 @@ function List({
   endInView,
   open,
   rangeMs,
+  window: timeWindow,
 }: View): null {
   const list = useObservabilityStream({
     stream: "traces",
@@ -604,9 +544,10 @@ function List({
     apiKey: "stage-ticket",
     backfill: backfill,
     rangeMs: rangeMs,
+    window: timeWindow,
     agentId: agentId,
     open: open,
-    shownFrom: rangeMs && Date.now() - rangeMs,
+    shownFrom: timeWindow?.from ?? (rangeMs && Date.now() - rangeMs),
   });
   const end = historyEnd({ ...list, remaining: 0 });
   useLayoutEffect(() => onCommit());
@@ -614,7 +555,7 @@ function List({
     if (endInView && end.canLoad) list.loadOlder();
   });
   held = list.entries;
-  endButton = end.button;
+  endNote = end.note;
   hasOlder = list.hasOlder;
   historyStatus = list.history;
   fetchTrace = list.fetchTrace;

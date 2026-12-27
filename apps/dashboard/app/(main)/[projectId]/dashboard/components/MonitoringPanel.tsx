@@ -171,7 +171,7 @@ export function MonitoringPanel({
     error,
     refresh,
     hasOlder,
-    olderCut,
+    isCut,
     loadOlder,
   } = useObservabilityStream({
     stream: "logs",
@@ -240,7 +240,7 @@ export function MonitoringPanel({
     status: status,
     history: history,
     hasOlder: hasOlder,
-    olderCut: olderCut,
+    isCut: isCut,
     remaining: remaining,
   });
   const selectedTraceId =
@@ -375,9 +375,10 @@ export function MonitoringPanel({
         <LoadMore
           more={end.more}
           canLoad={end.canLoad}
-          button={end.button}
+          failed={end.failed}
           loading={end.loading}
           label={filtered.length === 0 ? "" : "Loading older logs…"}
+          note={end.note}
           onLoad={loadMore}
         />
       </DetailSplit>
