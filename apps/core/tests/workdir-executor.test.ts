@@ -1560,7 +1560,7 @@ describe("WorkdirSandboxExecutor.run", () => {
     "takes a stored sandbox as gone only on the host's word: $name",
     async ({ looks, kept }): Promise<void> => {
       storedSandboxExternalId = "sbx_stored";
-      failedLooks = looks;
+      failedLooks = [...looks];
       const executor = await newExecutor({
         provider: "sandbox",
         persistent: true,
