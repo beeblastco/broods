@@ -3250,6 +3250,33 @@ test("while Tempo hangs, a task still running goes first, without a cursor, then
   ).toEqual([false, true, true, true, true, true]);
 });
 
+test.each([
+  { name: "ended before the replay starts", endedMinAgo: 31, first: "closer" },
+  { name: "ended inside the replay", endedMinAgo: 29, first: "open" },
+])(
+  'the list of a window that $name starts with "$first"',
+  async ({ endedMinAgo, first }) => {
+    const live = liveTraceStream([], 2);
+    const client = tracesClient({});
+    const to = Date.now() - endedMinAgo * 60_000;
+    await client.subscribe(live.nats, {
+      range: { from: to - 60_000, to: to },
+    });
+    await Bun.sleep(50);
+    expect(client.seen.includes("closer")).toBe(first === "closer");
+
+    live.publish({
+      traceId: "open",
+      kind: "task",
+      spanId: "open",
+      status: "running",
+    });
+    live.publish("r2");
+    await waitForCondition(() => client.seen.includes("r2"));
+    expect(client.seen[0]).toBe(first);
+  },
+);
+
 test("the newest running tasks go first, up to about 1 MB", async () => {
   const tasks = Array.from({ length: 30 }, (_, index) => ({
     traceId: `r${index}`,

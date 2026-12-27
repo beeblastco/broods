@@ -655,8 +655,13 @@ async function handleObservabilitySubscribe(
     (!sandboxId || range !== undefined) &&
     backfill !== undefined &&
     backfill > 0;
+  // A window that ended before the replay starts has no row in it, so its history does not wait.
   const list: TraceList | undefined =
-    stream === "traces" && wantsHistory && !historyOnly && !sandboxId
+    stream === "traces" &&
+    wantsHistory &&
+    !historyOnly &&
+    !sandboxId &&
+    (!range || range.to >= Date.now() - OBS_REPLAY_WINDOW_MS)
       ? new TraceList()
       : undefined;
   // A sandbox tail owns its backfill: one seen set across history and polls dedupes overlap.
@@ -1274,17 +1279,18 @@ async function* runningTasksFirst(
 ): AsyncGenerator<Pick<JsMsg, "data"> & Partial<JsMsg>> {
   const source = messages[Symbol.asyncIterator]();
   const holdUntil = Date.now() + OBS_REPLAY_HOLD_MS;
-  const timeUp = Bun.sleep(OBS_REPLAY_HOLD_MS);
+  const timeUp = Promise.withResolvers<void>();
+  const timer = setTimeout(timeUp.resolve, OBS_REPLAY_HOLD_MS);
   const held: JsMsg[] = [];
   const running = new Map<string, Pick<JsMsg, "data">>();
   let next = source.next();
-  // The clock too, because rows that are already queued never give the sleep a turn.
+  // The clock too, because rows that are already queued never give the timer a turn.
   while (
     held.length < pending &&
     held.at(-1)?.info.pending !== 0 &&
     Date.now() < holdUntil
   ) {
-    const read = await Promise.race([next, timeUp]);
+    const read = await Promise.race([next, timeUp.promise]);
     if (!read || read.done) break;
     const { data } = read.value;
     held.push(read.value);
@@ -1294,6 +1300,9 @@ async function* runningTasksFirst(
     if (row.status === "running") running.set(row.spanId, { data: data });
     else running.delete(row.spanId);
   }
+  // An open promise keeps every row that was raced against it in memory.
+  clearTimeout(timer);
+  timeUp.resolve();
   // Awaited only after the held rows: a feed that fails before then would end the process.
   next.catch((): void => {});
   let ahead = 0;

@@ -62,8 +62,15 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
          else sandboxId)
     else cleaned
   let wantsHistory := (!isTruthy sandboxId || isTruthy range) && isPositiveNumber backfill
+  let hasReplay := stream == "traces" && wantsHistory && !historyOnly && !isTruthy sandboxId
+  let endedBefore ←
+    if hasReplay && isTruthy range then do
+      let now ← Prog.effect "Date.now"
+      pure (decide ((field range "to").getInt?.toOption.getD 0 <
+        now.getInt?.toOption.getD 0 - 1800000))
+    else pure false
   let list ←
-    if stream == "traces" && wantsHistory && !historyOnly && !isTruthy sandboxId then
+    if hasReplay && !endedBefore then
       Prog.effect "new TraceList"
     else
       pure undefinedResult
