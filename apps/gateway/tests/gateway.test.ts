@@ -2791,7 +2791,7 @@ test("a traces backfill streams newest-first pieces, one trace each, and a closi
   }
 });
 
-test("a traces subscribe with agentId searches Tempo for that agent and echoes it on ready", async () => {
+test("a traces subscribe for one agent's dreams searches Tempo for those alone and echoes the agent on ready", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
@@ -2818,6 +2818,7 @@ test("a traces subscribe with agentId searches Tempo for that agent and echoes i
         backfill: 5,
         historyOnly: true,
         agentId: "ag_A",
+        dreams: true,
       }),
       idleNats,
     );
@@ -2828,7 +2829,8 @@ test("a traces subscribe with agentId searches Tempo for that agent and echoes i
 
     expect(sent[0]).toEqual({ type: "ready", agentId: "ag_A" });
     expect(searches.length).toBeGreaterThan(0);
-    for (const search of searches) expect(search).toEndWith(' agent_id="ag_A"');
+    for (const search of searches)
+      expect(search).toEndWith(' agent_id="ag_A" task.kind="dream"');
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;

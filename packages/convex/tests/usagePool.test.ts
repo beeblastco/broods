@@ -259,6 +259,42 @@ test("an account no org owns is metered on its own", async () => {
   ).toEqual([]);
 });
 
+test("only the owners BROODS_UNLIMITED_OWNERS lists have no limits, in every org they own", async () => {
+  vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", `auth_first, ${PAYER}`);
+  vi.useFakeTimers({ now: NOW });
+  const t = poolTest();
+  const a = await seedOrg(t, PAYER, "pro", "A");
+  const b = await seedOrg(t, PAYER, "pro", "B");
+  const other = await seedOrg(t, "auth_other", "pro", "Other");
+  await record(t, a.accountId, { egressGb: PRO_EGRESS * 2 });
+  await record(t, other.accountId, { egressGb: PRO_EGRESS * 2 });
+
+  expect((await status(t, a.accountId))?.enforced).toBe(false);
+  expect((await status(t, b.accountId))?.enforced).toBe(false);
+  expect(await status(t, other.accountId)).toMatchObject({
+    enforced: true,
+    usedPercent: 200,
+  });
+  await activate(t, PAYER, a.orgId);
+  const usage = await t.query(api.account.budget.getForActiveOrg, {});
+  expect(usage).toMatchObject({ enforced: false, caps: null, level: "ok" });
+  expect(usage?.totals.egressGb).toBe(PRO_EGRESS * 2);
+});
+
+test.each([undefined, "", ",", "auth_pay", `${PAYER}_2`, `x${PAYER}`])(
+  "BROODS_UNLIMITED_OWNERS set to %j leaves the owner's limits on",
+  async (value) => {
+    vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+    vi.stubEnv("BROODS_UNLIMITED_OWNERS", value);
+    vi.useFakeTimers({ now: NOW });
+    const t = poolTest();
+    const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+
+    expect((await status(t, accountId))?.enforced).toBe(true);
+  },
+);
+
 async function addMember(
   t: T,
   authId: string,

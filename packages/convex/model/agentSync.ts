@@ -24,6 +24,8 @@ import { applyTidyLayout } from "./canvasLayout";
 import { refreshAccountChannelEndpoints } from "./channelEndpoints";
 import { redactConfigSecrets } from "./configValues";
 import { deleteCron } from "./cronSchedules";
+import { deleteDream, dreamsOfAgent } from "./dreamRecords";
+import type { AccountCipher } from "./envelope";
 import { loadMcpServersByNode } from "./mcp";
 import { stableJson } from "./objects";
 
@@ -147,6 +149,8 @@ export async function deleteAgentRow(
   for (const endpoint of endpoints) {
     if (endpoint.agentId === agent._id) await ctx.db.delete(endpoint._id);
   }
+  for (const dream of await dreamsOfAgent(ctx, agent))
+    await deleteDream(ctx, dream._id);
   await ctx.db.delete(agent._id);
   await ctx.scheduler.runAfter(0, internal.runtime.deleteAgentRuntimeData, {
     accountId: agent.accountId,
@@ -283,11 +287,14 @@ export async function pushEncryptedConfigToAgentRow(
     (agent.encryptedConfig !== undefined && !current) ||
     stableJson(current?.channels) !== stableJson(resolved.channels);
   const encrypted = await cipher.encrypt("agents:encryptedConfig", resolved);
+  const dreaming = resolved.dreaming === true;
 
   await ctx.db.patch(normalized, {
+    ...(await sourceWithDreaming(cipher, agent, dreaming)),
     encryptedConfig: encrypted.ciphertext,
     encryptionIv: encrypted.iv,
     encryptionTag: encrypted.tag,
+    dreaming: dreaming,
     updatedAt: Date.now(),
   });
   // The refresh decrypts every deployed agent, so a sync that calls it per agent is quadratic.
@@ -367,6 +374,43 @@ export async function syncAgentRowFields(
       : {}),
     updatedAt: Date.now(),
   });
+}
+
+// The next API PATCH starts from the source blob, so a stale switch turns dreams back on.
+async function sourceWithDreaming(
+  cipher: AccountCipher,
+  agent: Doc<"agents">,
+  dreaming: boolean,
+): Promise<
+  Partial<
+    Pick<
+      Doc<"agents">,
+      "encryptedSourceConfig" | "sourceEncryptionIv" | "sourceEncryptionTag"
+    >
+  >
+> {
+  if (
+    !agent.encryptedSourceConfig ||
+    !agent.sourceEncryptionIv ||
+    !agent.sourceEncryptionTag
+  )
+    return {};
+  const source = await cipher.decrypt("agents:encryptedSourceConfig", {
+    ciphertext: agent.encryptedSourceConfig,
+    iv: agent.sourceEncryptionIv,
+    tag: agent.sourceEncryptionTag,
+  });
+  if (!source || (source.dreaming === true) === dreaming) return {};
+  const encrypted = await cipher.encrypt("agents:encryptedSourceConfig", {
+    ...source,
+    dreaming: dreaming,
+  });
+
+  return {
+    encryptedSourceConfig: encrypted.ciphertext,
+    sourceEncryptionIv: encrypted.iv,
+    sourceEncryptionTag: encrypted.tag,
+  };
 }
 
 // The flat columns are plaintext to every org member: mirror the source blob, which keeps

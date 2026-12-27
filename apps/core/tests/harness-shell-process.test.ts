@@ -71,6 +71,33 @@ describe("harness shell process", () => {
     expect(sandbox.killed).toBe(false);
   });
 
+  // skip: core launches commands with setsid, which macOS does not have
+  test.skipIf(!Bun.which("setsid"))(
+    "sends a kill again after one that failed",
+    async () => {
+      let refuseNext = false;
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async (command) => {
+            if (refuseNext) {
+              refuseNext = false;
+              throw new Error("connection reset");
+            }
+
+            return bash.exec(command);
+          },
+        },
+        command: "exec sleep 60",
+        workingDirectory: "/",
+      });
+
+      refuseNext = true;
+      await expect(process.kill()).rejects.toThrow("connection reset");
+      await process.kill();
+      expect(await process.wait()).toEqual({ exitCode: 143 });
+    },
+  );
+
   test("waits for a slow kill past the output cap and throws the output error", async () => {
     const sandbox = slowKillSandbox(
       new Uint8Array(HARNESS_OUTPUT_MAX_BYTES + 1).fill(120),
