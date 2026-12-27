@@ -124,38 +124,36 @@ A list below is whole only when it ends with `end of list`. Without that line a 
    A workspace over its plan's storage (`storageGb` in `model/planLimits.ts`), or over `WORKSPACE_MAX_BYTES` where Convex does not have `BROODS_MANAGED_SERVICE=true`, imports whole and then refuses every write that grows it. This lists those over `$limit` bytes, private folders counted in, which later count on their own. Run it with `limit=0` first: it must name every workspace that has files, or `$BUCKET` or the deployment is the wrong one. Then use the lowest cap, `limit=10000000000` for the free plan or your `WORKSPACE_MAX_BYTES`, and compare each hit with its own account's cap. Raise the plan or tell the owner first:
 
    ```bash
-   aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[].[Size, Key]" --output text > objects &&
-     rows workspaceConfigs && {
-     awk -v limit="${limit:?}" '{ split($2, path, "/"); size[path[1]] += $1 }
-       END { for (name in size) if (size[name] > limit + 0) print name, size[name] }' objects > large
-     jq -r '[.accountId, ._id, .name] | @tsv' workspaceConfigs.all |
+   ( set -o pipefail
+     aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[].[Size, Key]" --output text > objects &&
+       rows workspaceConfigs &&
+       awk -v limit="${limit:?}" '{ split($2, path, "/"); size[path[1]] += $1 }
+         END { for (name in size) if (size[name] > limit + 0) print name, size[name] }' objects > large &&
+       jq -rs '.[] | [.accountId, ._id, .name] | @tsv' workspaceConfigs.all > list &&
        while read -r account workspace name; do
-         hash=$(printf 'filesystem-namespace\0%s' "$account:$workspace" | sha256sum | cut -c1-40)
-         grep "^fs-$hash " large | sed "s|\$| $account $workspace $name|"
-       done
-     echo "end of list"
-   }
+         hash=$(printf 'filesystem-namespace\0%s' "$account:$workspace" | sha256sum | cut -c1-40) &&
+           { grep "^fs-$hash " large || [ $? = 1 ]; } | sed "s|\$| $account $workspace $name|" || exit 1
+       done < list && echo "end of list" )
    ```
 
 2. Release every sandbox that mounts the old bucket, through the old core. This ends its background jobs and loses its files outside the workspace. The `worker` sandboxes of [retired `disk` workspaces](#retired-disk-workspaces) are left alone:
 
    ```bash
-   release() { # release <time> [providers]: what was reserved before that time, then what still is
+   release() ( # release <time> [providers]: what was reserved before that time, then what still is
      before=$1 providers=${2:-daytona lambda sandbox vercel}
-     old='select((._creationTime / 1000 | floor | todate) < $before)
+     old='.[] | select((._creationTime / 1000 | floor | todate) < $before)
        | select(.provider | IN($providers | split(" ")[]))'
-     rows sandboxInstances || return
-     jq -r --arg before "$before" --arg providers "$providers" "$old"'
-       | select(.ephemeral != true and .sandboxConfigId != null)
-       | [.accountId, .sandboxConfigId, .reservationKey] | @tsv' sandboxInstances.all |
+     rows sandboxInstances &&
+       jq -rs --arg before "$before" --arg providers "$providers" "$old"'
+         | select(.ephemeral != true and .sandboxConfigId != null)
+         | [.accountId, .sandboxConfigId, .reservationKey] | @tsv' sandboxInstances.all > list &&
        while read -r account sandbox key; do
-         api "$account" "$CORE/v1/sandboxes/$sandbox/terminate" --json "{\"reservationKey\": \"$key\"}"
-       done
-     rows sandboxReservations || return
-     echo; echo "still reserved:"
-     jq -c --arg before "$before" --arg providers "$providers" "$old"' | {provider, externalId, reservationKey}' \
-       sandboxReservations.all && echo "end of list"
-   }
+         api "$account" "$CORE/v1/sandboxes/$sandbox/terminate" --json "{\"reservationKey\": \"$key\"}" || echo "no answer: $key"
+       done < list &&
+       rows sandboxReservations && echo && echo "still reserved:" &&
+       jq -cs --arg before "$before" --arg providers "$providers" "$old"' | {provider, externalId, reservationKey}' \
+         sandboxReservations.all && echo "end of list"
+   )
    release "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
    ```
 
@@ -175,50 +173,66 @@ A list below is whole only when it ends with `end of list`. Without that line a 
 
    ```bash
    rows workspaceConfigs &&
-     jq -r 'select(.deletedAt == null and .config.storage.bucket == null) | [.accountId, ._id] | @tsv' workspaceConfigs.all |
+     jq -rs '.[] | select(.deletedAt == null and .config.storage.bucket == null) | [.accountId, ._id] | @tsv' \
+       workspaceConfigs.all > list &&
      while read -r account workspace; do
        npx convex run workspace/legacyImport:status \
          "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null > status &&
          jq -ce --arg workspace "$workspace" '{workspace: $workspace, waiting, unowned,
            disks: [.disks[] | {disk, folder, state: .import.state, errors: .import.errors,
              leftOut: .import.leftOut}]}' status || echo "$workspace: FAILED"
-     done && echo "end of list"
+     done < list && echo "end of list"
    ```
 
-   `unowned` folders belong to nobody and stay in the bucket. `errors` names old objects that changed or went away before their copy: such a file cannot be read (EIO) and holds the disk at `copying`. Copy the newer object in as in step 8 or delete the file; one written only in part stays an error. Within about a minute the disk is `complete` and names the object in `leftOut`; step 10 never deletes it. An earlier checkpoint keeps the unreadable file.
+   `unowned` folders belong to nobody and stay in the bucket. `errors` names old objects that changed or went away before their copy: such a file cannot be read (EIO) and holds the disk at `copying`. Delete the file, then copy the newer object in as in step 8 when there is one; one written only in part stays an error. Within about a minute the disk is `complete` and names the object in `leftOut`; step 10 never deletes it. An earlier checkpoint keeps the unreadable file.
 
-8. Per workspace, list what was written to the old bucket after core first stopped and is missing. `$disk`, the shared one of step 7, is also the first folder of the old keys:
+8. Per workspace, list what was written to the old bucket after core first stopped and is missing. `$disk`, the shared one of step 7, is also the first folder of the old keys.
+
+   Nothing else may write to the workspace from this list to the last copy: core cannot refuse to replace a file that appeared in between. Agree a pause with its owner: no messages, API calls or dashboard edits, cron jobs off, outside mounts ended. Then end its sandboxes, as their background jobs write too. It is quiet when this prints the same number twice, a minute apart:
 
    ```bash
-   aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[?LastModified>='${first:?}'].[Key]" --output text > late &&
-     npx convex run aws/workspaceFiles:list \
-       "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null > files &&
-     jq -r '.[].path' files > present && {
-     grep "^${disk:?}/.*[^/]$" late | cut -d/ -f2- | grep -vxFf present
-     echo "end of list"
+   curl -sSf -H @<(printf 'Authorization: Bearer %s' "$FILE_SYSTEM_ADMIN_SECRET") "$FILE_SYSTEM_URL/v1/disks/${disk:?}" | jq -e .head_seq
+   ```
+
+   The list:
+
+   ```bash
+   ( set -o pipefail
+     aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[?LastModified>='${first:?}'].[Key]" --output text > late &&
+       npx convex run aws/workspaceFiles:list \
+         "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null > files &&
+       jq -r '.[].path' files > present &&
+       { grep "^${disk:?}/.*[^/]$" late || [ $? = 1 ]; } | cut -d/ -f2- |
+       { grep -vxFf present || [ $? = 1 ]; } && echo "end of list" )
+   ```
+
+   Copy these paths in with `copy_in <path>`. Leave the rest, imported or written since; after going back compare it, as the old version may have changed a file. An own bucket is listed again by itself every 5 minutes.
+
+   ```bash
+   etag() { # etag <path>: the version of the file on the file system, or `none` when there is no such file
+     api "$account" -I "$CORE/v1/workspaces/$workspace/file?path=$(jq -rn --arg path "$1" '$path | @uri')" | tr -d '\r' |
+       awk 'NR == 1 { code = $2 } tolower($1) == "etag:" { tag = $2 }
+         END { if (code == 404) print "none"; else if (code == 200 && tag) print tag; else exit 1 }'
    }
-   ```
-
-   Copy these paths in, and what `errors` names. Leave the rest, imported or written since; after going back compare it, as the old version may have changed a file. An own bucket is listed again by itself every 5 minutes.
-
-   ```bash
-   copy_in() { # copy_in <path>: only a whole download is uploaded, and only a 2xx counts
+   copy_in() ( # copy_in <path> [etag]: a new file, or one in place of exactly that version
+     set -o pipefail; trap 'rm -f part answer' EXIT; match=()
+     [ -z "$2" ] || match=(-H "If-Match: $2")
      size=$(aws s3api head-object --bucket "$BUCKET" --key "${disk:?}/$1" --query ContentLength --output text) &&
        aws s3 cp --only-show-errors "s3://$BUCKET/$disk/$1" part && [ "$(wc -c < part)" -eq "$size" ] &&
-       api "$account" -T part -w '\n%{http_code}\n' \
-         "$CORE/v1/workspaces/$workspace/file?path=$(jq -rn --arg path "$1" '$path | @uri')" | tee answer |
-       tail -1 | grep -q '^2..$' && echo "copied: $1" || { echo "NOT copied: $1" >&2; cat answer 2> /dev/null; }
-     rm -f part answer
-   }
-   copy_in "$path"
+       [ "$(etag "$1")" = "${2:-none}" ] &&
+       api "$account" -T part "${match[@]}" -w '\n%{http_code}\n' \
+         "$CORE/v1/workspaces/$workspace/file?path=$(jq -rn --arg path "$1" '$path | @uri')" > answer &&
+       tail -1 answer | grep -q '^2..$' && echo "copied: $1" && exit
+     echo "NOT copied: $1, which is now at version $(etag "$1")" >&2; cat answer 2> /dev/null; exit 1
+   )
    ```
 
-9. Check the copies: `npx convex run workspace/legacyImport:verify '{"accountId": "…", "workspaceId": "…"}'` only compares. Every disk must say `verified: true`; `[]` means that nothing was imported. `mismatched` names an old object written again after its copy. Compare the two, and copy the old bucket's in as in step 8 when that is the right one. It stays `mismatched`, so step 10 refuses the workspace. Tell users to reload an open dashboard.
+9. Check the copies: `npx convex run workspace/legacyImport:verify '{"accountId": "…", "workspaceId": "…"}'` only compares. Every disk must say `verified: true`; `[]` means that nothing was imported. `mismatched` names an old object written again after its copy. Note `etag <path>` first, then compare the two. When the old bucket's is the right one, `copy_in <path> '<etag>'` replaces exactly the version you compared, in a pause as in step 8. It stays `mismatched`, so step 10 refuses the workspace. Tell users to reload an open dashboard.
 10. Delete old objects only for a workspace whose owner asked: `workspace/legacyImport:deleteSource`, same arguments. It refuses when a disk does not verify. An old object changed or removed since its copy blocks it for good: delete that workspace's old objects by hand.
 11. First deal with the workspaces in the trash, which step 7 leaves out: one brought back later still needs its old objects while its import is unfinished. This lists them:
 
     ```bash
-    rows workspaceConfigs && jq -c 'select(.deletedAt != null) | {accountId, workspaceId: ._id}' workspaceConfigs.all &&
+    rows workspaceConfigs && jq -cs '.[] | select(.deletedAt != null) | {accountId, workspaceId: ._id}' workspaceConfigs.all &&
       echo "end of list"
     ```
 
@@ -244,21 +258,20 @@ Going back deletes nothing, but hides files both ways: the old version shows the
 1. Copy out what is needed from the new version: `api "$account" -f -o <file> "$CORE/v1/workspaces/$workspace/file?path=<path>" && echo saved`. Without `saved` the file is missing or cut short.
 2. Release every sandbox but the `worker` ones, which hold no mount and may hold a retired `disk` workspace's only files: `release "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "cloudflare daytona e2b lambda sandbox vercel"`.
 3. Bring back the workspaces in the trash, as in step 11 above: the old version has no trash and would show them. One whose purge stopped half way is refused, as disks of it are gone. The first command of step 11 now lists only those: finish each purge with the last one.
-4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, all but the upload and preview links, which the old version would answer as downloads. The `.all` files are what the tables held; a dashboard change made in those seconds is lost. The first `rewrite` stops them all, before any change, while a workspace is in the trash:
+4. Stop core as above. Convex refuses the old schema while a row has a field that schema does not know, and names the row. This takes those fields out and keeps the rows, all but the upload and preview links, which the old version would answer as downloads. The `.all` files are what the tables held; a dashboard change made in those seconds is lost. The first `rewrite` stops them all, before any change, while a workspace is in the trash. After any other stop, put the `.all` files aside, as the next run writes them anew, and run all four again:
 
    ```bash
    rewrite() { # rewrite <table> <jq filter>; an empty table is left alone
      rows "$1" && { [ ! -s "$1.all" ] ||
        { jq -cs "map($2)[]" "$1.all" > "$1.jsonl" && npx convex import --table "$1" --replace -y "$1.jsonl"; }; }
    }
-   rewrite workspaceConfigs 'if .deletedAt then error("in the trash: " + ._id) else del(.forkedFrom, .deletedAt, .trashedDisks) end' && {
-     rewrite sandboxReservations 'del(.mountRoot, .mountSub, .unsavedSince)'
-     rewrite workspaceDownloadTokens 'select(.kind == null)'
-     rewrite runtimeHarnessSessions 'del(.machine)'
-   }
+   rewrite workspaceConfigs 'if .deletedAt then error("in the trash: " + ._id) else del(.forkedFrom, .deletedAt, .trashedDisks) end' &&
+     rewrite sandboxReservations 'del(.mountRoot, .mountSub, .unsavedSince)' &&
+     rewrite workspaceDownloadTokens 'select(.kind == null)' &&
+     rewrite runtimeHarnessSessions 'del(.machine)' && echo "all four are rewritten"
    ```
 
-5. Point core back at the old sandbox images, `MICROVM_IMAGE_IDENTIFIER` and `MICROVM_IMAGE_VERSION` first: the new ones refuse the old mount. Keep `$first` from the first cutover for the next step 8. Deploy the old Convex, then the old core.
+5. Point core back at the old sandbox images, `MICROVM_IMAGE_IDENTIFIER` and `MICROVM_IMAGE_VERSION` first: the new ones refuse the old mount. Keep `$first` from the first cutover for the next step 8. Only after `all four are rewritten`, deploy the old Convex, then the old core.
 
 After the next way forward Broods no longer knows which workspaces are forks. The file server still does: the purge of a workspace whose forks are left answers "The purge did not finish" and leaves it in the trash, and the forks go on working. Purge the forks first, then repeat it.
 
