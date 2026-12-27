@@ -8,7 +8,7 @@ import {
   TooltipTrigger,
 } from "@/app/components/ui/tooltip";
 import { cn } from "@/app/lib/utils";
-import { useReactFlow } from "@xyflow/react";
+import { useReactFlow, useStore } from "@xyflow/react";
 import { History } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -17,6 +17,9 @@ export const FIT_VIEW_OPTIONS = { maxZoom: 1.5, padding: 0.1 } as const;
 
 // Below React Flow's 0.5 floor: a wide architecture still fits a narrow window whole.
 export const CANVAS_MIN_ZOOM = 0.2;
+
+// Under this zoom a card's 12px lines are too small to read, so it shows its short face.
+const FAR_ZOOM = 0.6;
 
 const TIDY_ICON_CELLS = [
   { x: 1.5, y: 1.5 },
@@ -96,6 +99,22 @@ export function CanvasControls({
         </ControlButton>
       </div>
     </TooltipProvider>
+  );
+}
+
+/** Wraps the canvas and marks it `data-far` while zoomed far out; cards switch face in CSS, so
+ * crossing the line redraws this element alone. */
+export function FarZoomScope({
+  children,
+}: {
+  children: ReactNode;
+}): React.JSX.Element {
+  const far = useStore((state) => state.transform[2] < FAR_ZOOM);
+
+  return (
+    <div data-far={far ? "" : undefined} className="group/canvas contents">
+      {children}
+    </div>
   );
 }
 

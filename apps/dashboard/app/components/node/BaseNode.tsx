@@ -52,7 +52,10 @@ const REMOVED_BORDER: Record<NonNullable<BaseNodeData["proposal"]>, string> = {
   remove: "border-dashed border-muted-foreground opacity-50",
 };
 
-const SECOND_LINE = "mt-0.5 truncate text-xs leading-4 text-muted-foreground";
+// Zoomed far out (`FarZoomScope`), a card keeps its icon, name and status dot, and drops the rest.
+const SECOND_LINE =
+  "mt-0.5 truncate text-xs leading-4 text-muted-foreground group-data-far/canvas:hidden";
+const TITLE_ICON = "shrink-0 group-data-far/canvas:scale-110";
 
 const STATE_TEXT_TONE: Record<WorkspaceSandboxState["kind"], string> = {
   inherited: "text-muted-foreground",
@@ -211,19 +214,28 @@ export function BaseNode({
       <div data-slot="card-header" className="min-h-0 flex-1 px-3.5 pt-3.5">
         <div
           className={cn(
-            "flex items-center gap-1.5 min-w-0 text-sm font-medium",
+            "flex items-center gap-1.5 min-w-0 text-sm font-medium group-data-far/canvas:gap-2",
             renaming && "nodrag nopan",
           )}
         >
           {nodeType === "agent" ? (
-            <DitherAvatarSVG seed={data.label} size={16} className="shrink-0" />
+            <DitherAvatarSVG
+              seed={data.label}
+              size={16}
+              className={TITLE_ICON}
+            />
           ) : data.properties?.color ? (
             <span
-              className="inline-block size-3 rounded-full shrink-0 bg-(--dot-color)"
+              className={cn(
+                "inline-block size-3 rounded-full bg-(--dot-color)",
+                TITLE_ICON,
+              )}
               style={{ "--dot-color": data.properties.color }}
             />
           ) : (
-            <span className="text-muted-foreground shrink-0">{icon}</span>
+            <span className={cn("text-muted-foreground", TITLE_ICON)}>
+              {icon}
+            </span>
           )}
           {renaming && onRenameNode && onRenaming ? (
             <InlineEdit
@@ -238,7 +250,7 @@ export function BaseNode({
             />
           ) : (
             <span
-              className="text-sm font-medium text-foreground truncate min-w-0"
+              className="text-sm font-medium text-foreground truncate min-w-0 group-data-far/canvas:text-lg group-data-far/canvas:leading-5"
               title={data.label}
               onDoubleClick={
                 canWrite && onRenameNode && onRenaming
@@ -250,10 +262,12 @@ export function BaseNode({
             </span>
           )}
           {showNetwork && (
-            <NetworkBadge
-              nodeType={nodeType}
-              on={isNetworkOn(nodeType, data)}
-            />
+            <span className="contents group-data-far/canvas:hidden">
+              <NetworkBadge
+                nodeType={nodeType}
+                on={isNetworkOn(nodeType, data)}
+              />
+            </span>
           )}
         </div>
         {details.length > 0 && (
@@ -342,8 +356,13 @@ export function NodeStatusLabel({
 }): React.JSX.Element {
   return (
     <span className="flex min-w-0 items-center gap-1.5">
-      <span className={cn("size-1.5 shrink-0 rounded-full", status.color)} />
-      <span className="truncate text-xs leading-4 text-muted-foreground">
+      <span
+        className={cn(
+          "size-1.5 shrink-0 rounded-full group-data-far/canvas:size-2.5",
+          status.color,
+        )}
+      />
+      <span className="truncate text-xs leading-4 text-muted-foreground group-data-far/canvas:sr-only">
         {status.label}
       </span>
     </span>
@@ -396,7 +415,10 @@ function FailedRuns({
       }
       className="shrink-0 cursor-help text-xs leading-4 text-destructive tabular-nums"
     >
-      {failedRunsLabel(failed, total, statusChars)}
+      <span className="group-data-far/canvas:sr-only">
+        {failedRunsLabel(failed, total, statusChars)}
+      </span>
+      <span className="hidden size-2.5 rounded-full bg-destructive group-data-far/canvas:block" />
       <span className="sr-only"> runs in the last 24 hours</span>
     </span>
   );
@@ -418,7 +440,7 @@ function LastDeploy({
     <button
       type="button"
       title={`Deployed ${formatDateTime(deploy.createdAt)} by ${deploy.by}`}
-      className="nodrag ml-auto flex cursor-pointer items-center gap-1 bg-card text-xs leading-4 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:absolute focus-visible:top-0 focus-visible:right-0 focus-visible:-outline-offset-1"
+      className="nodrag ml-auto flex cursor-pointer items-center gap-1 bg-card text-xs leading-4 whitespace-nowrap text-muted-foreground group-data-far/canvas:hidden hover:text-foreground focus-visible:absolute focus-visible:top-0 focus-visible:right-0 focus-visible:-outline-offset-1"
       onClick={(event) => {
         event.stopPropagation();
         onOpen();

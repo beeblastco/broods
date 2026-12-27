@@ -2,6 +2,7 @@
 
 import {
   CANVAS_MIN_ZOOM,
+  FarZoomScope,
   CanvasControls,
   CanvasDeploysButton,
   FIT_VIEW_OPTIONS,
@@ -1948,7 +1949,7 @@ function CanvasInner({
               <CanvasFramesProvider value={framesContext}>
                 <AgentRunsProvider value={runsContext}>
                   <SandboxInstancesProvider value={instancesContext ?? null}>
-                    {flow}
+                    <FarZoomScope>{flow}</FarZoomScope>
                   </SandboxInstancesProvider>
                 </AgentRunsProvider>
               </CanvasFramesProvider>

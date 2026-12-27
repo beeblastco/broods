@@ -13,6 +13,7 @@ import {
 import {
   CANVAS_MIN_ZOOM,
   CanvasControls,
+  FarZoomScope,
   FIT_VIEW_OPTIONS,
 } from "@/app/components/canvas/CanvasControl";
 import { CanvasDropPreview } from "@/app/components/canvas/CanvasDropPreview";
@@ -166,6 +167,8 @@ const FIT_NODES: Node[] = [0, 250, 500].flatMap((x) =>
     data: { label: `${x},${y}` },
   })),
 );
+
+const FAR_NODES: Node[] = [fixtureNode("far-agent", "agent")];
 
 const FRAME_MCP_SERVERS: StageMcpServer[] = [
   fixtureServer("github", "http", null, true),
@@ -626,6 +629,22 @@ export function UiGallery(): React.JSX.Element {
             fitViewOptions={FIT_VIEW_OPTIONS}
             maxZoom={FIT_VIEW_OPTIONS.maxZoom}
           />
+        </div>
+      </section>
+
+      <section data-fixture="canvas-far-zoom" className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Canvas card zoomed far out</h2>
+        <div className="h-56 w-[36rem] rounded-lg border border-border">
+          <ReactFlowProvider>
+            <FarZoomScope>
+              <ReactFlow
+                nodes={FAR_NODES}
+                nodeTypes={CANVAS_NODE_TYPES}
+                defaultViewport={{ x: 24, y: 24, zoom: 0.5 }}
+                minZoom={CANVAS_MIN_ZOOM}
+              />
+            </FarZoomScope>
+          </ReactFlowProvider>
         </div>
       </section>
 

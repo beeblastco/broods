@@ -148,7 +148,7 @@ function LastUsed({ at }: { at: number }): React.JSX.Element {
   return (
     <span
       title={`Last used ${formatDateTime(at)}`}
-      className="shrink-0 cursor-help text-xs leading-4 text-muted-foreground tabular-nums"
+      className="shrink-0 cursor-help text-xs leading-4 text-muted-foreground tabular-nums group-data-far/canvas:hidden"
     >
       {lastUsedLabel(at, useNow())}
     </span>
