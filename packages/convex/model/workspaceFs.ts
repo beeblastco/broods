@@ -196,7 +196,6 @@ export async function renameWorkspacePath(
       sourceKey,
       target.bucket,
       destinationKey,
-      {},
       target.access,
     );
   }
@@ -213,7 +212,6 @@ export async function renameWorkspacePath(
       object.key,
       target.bucket,
       moved,
-      {},
       target.access,
     );
   }
