@@ -855,7 +855,7 @@ private def stageSessionAuth (call : Json) : Prog Json := do
        [("expiresAt", f ticket "expiresAt")]))])
 
 private def serviceAccount (headers : Json) : Prog Json := do
-  let accountId := orElse (f headers "x-account-id") (f headers "X-Account-Id")
+  let accountId := f headers "x-account-id"
   if !truth accountId then return Json.null
   let _ ← Prog.effect "getStorage"
   let account ← Prog.effect "getStorage().accounts.getById" [accountId]

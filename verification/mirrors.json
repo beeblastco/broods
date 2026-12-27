@@ -175,7 +175,7 @@
       "handleConfigRequest": "eb6051543b50405b"
     },
     "apps/core/src/shared/auth.ts": {
-      "resolveBearerAuth": "511e000d58faf2cc"
+      "resolveBearerAuth": "cc26722a9f4160a0"
     },
     "packages/convex/agentDock.ts": {
       "session": "d602a4fd1e98b392"

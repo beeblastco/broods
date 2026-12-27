@@ -365,7 +365,7 @@ private def microvmWriteFile (call : Json) : Prog Json := do
     [toJson s!"mkdir -p {quotedDir} && printf %s {quotedContent} | base64 -d > {quotedPath}",
      if isUndef signal then undef else obj [("abortSignal", signal)]]
   if num? (field result "exitCode") != some 0 then
-    Prog.fail (← Prog.effect "microvmError" [toJson "write file", result])
+    Prog.fail (← Prog.effect "shellProcessError" [toJson "write file", result, toJson "MicroVM"])
   return undef
 
 /-- The most chunks one read takes in this model. The TypeScript loop has no bound. -/

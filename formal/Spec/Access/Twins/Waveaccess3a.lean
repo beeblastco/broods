@@ -535,13 +535,11 @@ private def openHeaderToken (deployment header : Json) : Prog (Option Json) := d
     return if truth opened then some opened else none
   | _ => return none
 
-private def resolveRuntimeKeyAuth (call : Json) : Prog Json := do
-  let header := Twin.callArg call 1
-  let hash ← Prog.effect "sha256Hex" [Twin.callArg call 0]
-  let _ ← Prog.effect "getStorage"
-  let deployment ← Prog.effect "getStorage().agentDeployments.getByApiKeyHash" [hash]
-  if !truth deployment || field (field deployment "account") "status" != str "active" then
-    return Json.null
+/-- `openDeploymentUser`: `null` refuses the credential; otherwise the key's use is stamped. -/
+private def openDeploymentUser (call : Json) : Prog Json := do
+  let deployment := Twin.callArg call 0
+  let hash := Twin.callArg call 1
+  let header := Twin.callArg call 2
   let user ← if isUndef header then pure none else do
     match ← openHeaderToken deployment header with
     | none => return Json.null
@@ -549,12 +547,25 @@ private def resolveRuntimeKeyAuth (call : Json) : Prog Json := do
   let now ← Prog.effect "Date.now"
   stampIfClaimed call hash now "getStorage().agentDeployments.touchLastUsed" hash
   return Json.mkObj
+    (match user with
+     | some value => [("user", value)]
+     | none => [])
+
+private def resolveRuntimeKeyAuth (call : Json) : Prog Json := do
+  let header := Twin.callArg call 1
+  let hash ← Prog.effect "sha256Hex" [Twin.callArg call 0]
+  let _ ← Prog.effect "getStorage"
+  let deployment ← Prog.effect "getStorage().agentDeployments.getByApiKeyHash" [hash]
+  if !truth deployment || field (field deployment "account") "status" != str "active" then
+    return Json.null
+  let user ← Prog.effect "openDeploymentUser" [deployment, hash, header]
+  if !truth user then return Json.null
+  let value := field user "user"
+  return Json.mkObj
     ([("kind", str "deployment"), ("account", field deployment "account"),
       ("endpointId", field deployment "endpointId"), ("projectSlug", field deployment "projectSlug"),
       ("stageSlug", field deployment "stageSlug")] ++
-     (match user with
-      | some value => [("user", value)]
-      | none => []))
+     (if isUndef value then [] else [("user", value)]))
 
 private def envOr (call : Json) (name fallback : String) : String :=
   match Twin.env call name with
@@ -669,6 +680,7 @@ def twins : List Spec.Twin :=
    Twin.traced "apps/gateway/src/observability.ts#sendTrace" sendTrace,
    Twin.traced "apps/gateway/src/agent.ts#sendAgentTest" sendAgentTest,
    Twin.traced "apps/core/src/shared/auth.ts#resolveScopedKeyAuth" resolveScopedKeyAuth,
+   Twin.traced "apps/core/src/shared/auth.ts#openDeploymentUser" openDeploymentUser,
    Twin.traced "apps/core/src/shared/auth.ts#resolveRuntimeKeyAuth" resolveRuntimeKeyAuth,
    Twin.traced "apps/gateway/src/main.ts#gatewayConfigFromEnv" gatewayConfigFromEnv,
    Twin.traced "packages/convex/model/roleRules.ts#createRoleId"
