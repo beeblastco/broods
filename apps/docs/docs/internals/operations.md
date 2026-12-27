@@ -269,7 +269,7 @@ A server does not read the store of a file system from before `file-system sessi
 
 A `lambda` sandbox whose network is `deny-all` (the default) or `restricted` runs behind `MICROVM_EGRESS_NETWORK_CONNECTOR_ARN`. The connector `apps/core/sst.config.ts` makes reaches the managed bucket and nothing else, so such a sandbox runs but cannot use a workspace. To allow that, give core a second closed network that reaches the file server's mount port and nothing else:
 
-- `MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN`: its connector.
+- `MICROVM_FILE_SYSTEM_NETWORK_CONNECTOR_ARN`: its connector, the output `microvmFileSystemNetworkConnectorArn` of a deploy that had `FILE_SYSTEM_MOUNT_IPV6` ([self-hosting](self-hosting.md)).
 - `FILE_SYSTEM_CLOSED_MOUNT_ADDRESS`: the mount address as that network reaches it, such as `tls://host:7070`.
 
 Core uses the pair for a closed sandbox that mounts a workspace. A closed one without a workspace stays on the shared connector, and an `allow-all` one keeps `FILE_SYSTEM_MOUNT_ADDRESS`. One of the two alone counts as none, and core logs a warning about it when it starts. A running sandbox keeps the network it started with. Open nothing else of the file server there: its API port takes the admin secret and no sandbox needs it.
