@@ -420,7 +420,7 @@ private def queueMirrorUpsert (call : Json) : Prog Json := do
   let at_ := intOf (field last "at")
   let inWindow :=
     now - at_ < refreshEveryMs && (now - at_) * 1000 * refreshIdlePart < idleSeconds * 1000 * 1000
-  if !isUndef last && str (field last "signature") == Twin.jsonStringify 64 upsert &&
+  if !isUndef last && (str (field last "signature")).startsWith ((Twin.jsonStringify 64 upsert).dropEnd 1) &&
       now ≥ at_ && inWindow then
     if kept.length != refreshed.length then Prog.setState "module.refreshed" (mapJson kept)
     return undef

@@ -163,6 +163,19 @@ describe("mirror writes", () => {
     expect(landed).toHaveLength(7);
   });
 
+  it("skips a job read's bare refresh between a run's commands", async () => {
+    await upsert("acct", "row-a", "m-1", "t-1");
+    await queueMirrorUpsert({
+      controlPlane: plane("acct"),
+      provider: "cloudflare",
+      reservationKey: "row-a",
+      externalId: "m-1",
+    });
+    await upsert("acct", "row-a", "m-1", "t-1");
+
+    expect(landed).toHaveLength(1);
+  });
+
   it("sends an unchanged refresh again when the last one failed or timed out", async () => {
     failUpserts = 1;
     await upsert("acct", "row-a", "m-1", "t-1");
