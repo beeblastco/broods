@@ -133,6 +133,10 @@ const OBS_SMALL_REPLAY_ROWS = 50;
 const OBS_HISTORY_SILENCE_MS = 1_000;
 // NATS can stall halfway through a replay; the history then closes without its end.
 const OBS_REPLAY_MAX_WAIT_MS = 2 * 60 * 1000;
+// nats.js queues a whole replay, so a slow logs reader waits only while its queue is small: the
+// gateway pod has 512 MiB for every socket.
+const OBS_MAX_QUEUED_LOGS = 10_000;
+const OBS_MAX_QUEUED_LOG_BYTES = 32 * 1024 * 1024;
 // Expiry is not fatal (the client reconnects with a fresh ticket); the CLI stops on 4401.
 const OBS_EXPIRED_CLOSE = { code: 4419, reason: "Stage session expired" };
 const OBS_REVOKED_CLOSE = {
@@ -253,33 +257,44 @@ export async function relayNatsMessages(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   sub: {
     [Symbol.asyncIterator](): AsyncIterator<{ data: Uint8Array; seq?: number }>;
+    getPending?(): number;
   },
   stream: "logs" | "traces",
   state: Pick<ObservabilitySocketState, "logsMinLevel">,
 ): Promise<void> {
+  const run = obsState.get(socket)?.runs[stream];
+  // A cursor past a shed row would resume after it, so none goes out once one is shed.
+  let whole = true;
   try {
     for await (const msg of sub) {
       try {
         const parsed = parseJson(decoder.decode(msg.data));
         if (!parsed || typeof parsed !== "object") continue;
 
-        if (stream === "logs") {
-          const entry = parsed as ObservabilityLogEntry;
-          if (!meetsMinLevel(entry, state.logsMinLevel)) continue;
-          sendObs(socket, {
-            type: "log",
-            entry: entry,
-            ...sealedSeq(socket, msg.seq),
-          });
-        } else {
-          // Shedding drops the newest rows, the spans that finish tasks. A full load restores logs.
+        if (
+          stream === "logs" &&
+          !meetsMinLevel(parsed as ObservabilityLogEntry, state.logsMinLevel)
+        )
+          continue;
+
+        const queued = sub.getPending?.() ?? 0;
+        // The queue has no byte count: take this row's size for the rest.
+        if (
+          stream === "traces" ||
+          (queued <= OBS_MAX_QUEUED_LOGS &&
+            queued * msg.data.length <= OBS_MAX_QUEUED_LOG_BYTES)
+        )
           await waitForObsDrain(socket);
-          sendObs(socket, {
-            type: "span",
-            entry: parsed as ObservabilitySpanRow,
-            ...sealedSeq(socket, msg.seq),
-          });
-        }
+        // A new subscribe or a close may have ended this one during the wait.
+        if (obsState.get(socket)?.runs[stream] !== run) return;
+
+        const sent = sendObs(socket, {
+          ...(stream === "logs"
+            ? { type: "log", entry: parsed as ObservabilityLogEntry }
+            : { type: "span", entry: parsed as ObservabilitySpanRow }),
+          ...(whole ? sealedSeq(socket, msg.seq) : {}),
+        });
+        whole &&= sent;
       } catch {
         continue;
       }
