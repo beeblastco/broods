@@ -24,6 +24,7 @@ import {
   recordContributions,
 } from "../model/usageMeter";
 import { getActiveCaller } from "../model/activeCaller";
+import { NO_EXTRA_USAGE } from "../model/extraUsage";
 import {
   type ExtraUsageView,
   extraUsageView,
@@ -171,10 +172,8 @@ export const get = internalQuery({
   },
 });
 
-// Euro figures never leave the backend. A non-owner learns the pool is shared, not by how
-// many of the owner's orgs.
 // The Billing page's extra usage for a month of the owner's pool. Its prices are public; the
-// owner's charges and unpaid amount are shown to the owner only.
+// amounts, charges and unpaid sum are the owner's and go to the owner only.
 export const extraUsageForActiveOrg = query({
   args: { month: v.optional(v.string()) },
   returns: v.union(extraUsageViewValidator, v.null()),
@@ -195,10 +194,12 @@ export const extraUsageForActiveOrg = query({
 
     return active.role === "owner"
       ? view
-      : { ...view, charges: [], unpaidCents: 0 };
+      : { ...view, cents: NO_EXTRA_USAGE, charges: [], unpaidCents: 0 };
   },
 });
 
+// Euro figures never leave the backend. A non-owner learns the pool is shared, not by how
+// many of the owner's orgs.
 export const getForActiveOrg = query({
   args: {
     month: v.optional(v.string()),

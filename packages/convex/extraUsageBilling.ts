@@ -341,8 +341,6 @@ function monthLabel(month: string): string {
   });
 }
 
-// Stripe is asked for the charge's invoice and lines first, so a retry adds only what is
-// missing however long ago the first try was.
 // Checkout saves the card on the subscription only, and a one-off invoice does not look there.
 async function planCard(
   stripe: Stripe,
@@ -356,6 +354,8 @@ async function planCard(
   return { default_payment_method: typeof card === "string" ? card : card.id };
 }
 
+// Stripe is asked for the charge's invoice and lines first, so a retry adds only what is
+// missing however long ago the first try was.
 async function sendCharge(
   ctx: ActionCtx,
   chargeId: Id<"extraUsageCharges">,

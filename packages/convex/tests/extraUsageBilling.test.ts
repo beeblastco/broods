@@ -584,10 +584,17 @@ test("core is told extra usage is off for Pro until a first charged month is set
   const unset = await extraUsageOf(t, pro.accountId);
   vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "next month");
   const malformed = await extraUsageOf(t, pro.accountId);
+  vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "2027-13");
+  const noSuchMonth = await extraUsageOf(t, pro.accountId);
   vi.stubEnv("BROODS_EXTRA_USAGE_FIRST_MONTH", "2031-01");
   const farAhead = await extraUsageOf(t, pro.accountId);
 
-  expect([unset, malformed, farAhead]).toEqual(["off", "off", "on"]);
+  expect([unset, malformed, noSuchMonth, farAhead]).toEqual([
+    "off",
+    "off",
+    "off",
+    "on",
+  ]);
 });
 
 test("the bill shows what this month's extra usage costs so far and what is already invoiced", async () => {
@@ -731,8 +738,10 @@ test("an unpaid charge and the charges' days are shown to the owner, not to a me
     charges: [{ cents: 150, day: "2027-03-02", status: "failed" }],
     unpaidCents: 150,
   });
+  expect(owner?.cents.egressGb).toBe(150);
   expect(member).toMatchObject({
     state: "paused",
+    cents: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
     charges: [],
     unpaidCents: 0,
   });
