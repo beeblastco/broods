@@ -712,15 +712,11 @@ function resolveWorkspaceForPolicy(
 
 function sanitizePolicyToolInput(
   value: unknown,
-  depth = 0,
 ): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return undefined;
-  const result = sanitizePolicyValue(value, depth);
 
-  return result && typeof result === "object" && !Array.isArray(result)
-    ? (result as Record<string, unknown>)
-    : undefined;
+  return sanitizePolicyValue(value, 0) as Record<string, unknown>;
 }
 
 function sanitizePolicyValue(value: unknown, depth: number): unknown {
