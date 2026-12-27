@@ -28,6 +28,7 @@ export interface HarnessShellExecutor {
     options?: {
       env?: Record<string, string>;
       abortSignal?: AbortSignal;
+      stopsCommand?: boolean;
     },
   ): Promise<{
     exitCode: number;
@@ -245,6 +246,7 @@ export class HarnessShellProcess {
         `[ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
         `rm -f ${q(`${this.#root}.running`)}`,
       ].join("; "),
+      { stopsCommand: true },
     );
     if (result.exitCode !== 0) {
       throw shellProcessError("kill command", result);

@@ -58,6 +58,7 @@ interface MicrovmHarnessExecutor {
     code: string;
     env?: Record<string, string>;
     abortSignal?: AbortSignal;
+    stopsCommand?: boolean;
   }): Promise<{ stdout: string; stderr: string; exitCode: number }>;
   createHarnessAuthToken(microvmId: string, port: number): Promise<string>;
   suspend?(request: SandboxReservationRef): Promise<void>;
@@ -236,6 +237,7 @@ class MicrovmHarnessSession implements BroodsSandboxDriverSession {
           ...(shellOptions?.abortSignal
             ? { abortSignal: shellOptions.abortSignal }
             : {}),
+          ...(shellOptions?.stopsCommand ? { stopsCommand: true } : {}),
         }),
     };
   }

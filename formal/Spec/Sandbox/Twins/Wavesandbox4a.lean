@@ -377,7 +377,8 @@ def harnessKill (call : Json) : Prog Json := do
     [s!"if [ -f {pid1} ]; then kill -TERM -\"$(cat {pid2})\" 2>/dev/null || true; sleep 0.05; kill -KILL -\"$(cat {pid3})\" 2>/dev/null || true; fi",
      s!"[ -f {exit1} ] || echo 143 > {exit2}",
      s!"rm -f {running}"]
-  let result ← Prog.effect "this.#executor.exec" [toJson command]
+  let result ← Prog.effect "this.#executor.exec"
+    [toJson command, Json.mkObj [("stopsCommand", toJson true)]]
   if field result "exitCode" != toJson (0 : Nat) then
     let error ← Prog.effect "shellProcessError" [toJson "kill command", result]
     return ← Prog.fail error

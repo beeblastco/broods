@@ -2300,12 +2300,12 @@ describe("createSandboxExecutor", () => {
     }
   });
 
-  it("checks the account's budget before a harness session starts or runs a command", async () => {
+  it("checks the account's budget before a harness session starts or runs a command, not before a stop", async () => {
     let calls = 0;
     globalThis.fetch = guestFetch(async () => {
       calls += 1;
 
-      return Response.json({ ok: true });
+      return Response.json(microvmExecPayload);
     });
     const budget = spyOn(planLimits, "assertSandboxBudget").mockImplementation(
       async (): Promise<void> => {
@@ -2353,6 +2353,15 @@ describe("createSandboxExecutor", () => {
         "Error: sandbox budget exhausted",
       ]);
       expect(calls).toBe(0);
+
+      await executor.runHarnessCommand({
+        microvmId: "microvm-1",
+        endpoint: "https://microvm-1.example.com",
+        reservationKey: reservationKey,
+        code: "kill -TERM -1",
+        stopsCommand: true,
+      });
+      expect(calls).toBe(1);
     } finally {
       budget.mockRestore();
     }

@@ -313,6 +313,7 @@ function fakeExecutor(isFirstCreate: boolean, afterAcquire?: () => void) {
         reservationKey: string;
         code: string;
         env?: Record<string, string>;
+        stopsCommand?: boolean;
       }) {
         commandCalls += 1;
         commandReservationKeys.add(request.reservationKey);
@@ -331,6 +332,7 @@ function fakeExecutor(isFirstCreate: boolean, afterAcquire?: () => void) {
           return result();
         }
         if (request.code.includes("kill -TERM") && processRoot) {
+          if (!request.stopsCommand) throw new Error("a stop was not marked");
           killCalls += 1;
           const process = processes.get(processRoot);
           if (process) {

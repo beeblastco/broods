@@ -320,6 +320,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     env?: Record<string, string>;
     timeoutSeconds?: number;
     abortSignal?: AbortSignal;
+    stopsCommand?: boolean;
   }): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     request.abortSignal?.throwIfAborted();
     const response = await this.#exec(request.microvmId, request.endpoint, {
