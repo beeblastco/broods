@@ -6,6 +6,7 @@ import type { Id } from "../_generated/dataModel";
 import { purgeOrg } from "../model/cascade";
 import { PLAN_LIMITS, type Plan } from "../model/planLimits";
 import schema from "../schema";
+import { stubCoreAccountDelete } from "./coreAccountDelete";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -44,6 +45,7 @@ interface SeededOrg {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   caller.authId = PAYER;
 });
 
@@ -171,6 +173,7 @@ test("deleting an org leaves the owner's pool where it was", async () => {
   const a = await seedOrg(t, PAYER, "pro", "A");
   const b = await seedOrg(t, PAYER, "pro", "B");
   await record(t, a.accountId, { egressGb: PRO_EGRESS });
+  stubCoreAccountDelete(t);
 
   await t.run(async (ctx) => purgeOrg(ctx, a.orgId));
   await t.finishAllScheduledFunctions(vi.runAllTimers);

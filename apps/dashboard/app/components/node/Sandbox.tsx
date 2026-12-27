@@ -10,6 +10,7 @@ import {
 import { ResourceChip } from "@/app/components/node/ResourceChip";
 import { useNow } from "@/app/hooks/useNow";
 import { MACHINE_LABEL, machineStateByName } from "@/app/lib/machineConnection";
+import { SANDBOX_PROVIDER_OPTIONS } from "@/app/lib/sandboxProviderOptions";
 import { sandboxMemberStatus, type MemberStatus } from "@/app/lib/memberStatus";
 import type { NodeProps } from "@xyflow/react";
 import { Box, Monitor } from "lucide-react";
@@ -57,12 +58,13 @@ export function SandboxNode({
       nodeType="sandbox"
       data={nodeData}
       icon={<Box className="size-3.5" />}
-      subtitle={orderSubtitle(
+      subtitle={providerLabel(nodeData)}
+      featureRows={featureRows}
+      note={orderSubtitle(
         null,
         sandboxOrderNumbers.get(id),
         workspaceOnlySandboxIds.has(id),
       )}
-      featureRows={featureRows}
       showSideHandles={true}
     />
   );
@@ -133,6 +135,15 @@ function chipNote(
   if (sharedCount > 1) return `shared ×${sharedCount}`;
 
   return workspaceOnly ? WORKSPACE_ONLY_NOTE : undefined;
+}
+
+function providerLabel(data: BaseNodeData): string | undefined {
+  const provider = data.config?.provider;
+
+  return (
+    SANDBOX_PROVIDER_OPTIONS.find((option) => option.value === provider)
+      ?.label ?? (typeof provider === "string" ? provider : undefined)
+  );
 }
 
 function orderSubtitle(

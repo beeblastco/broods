@@ -71,6 +71,10 @@ jobs:
       PROJECT_NAME: ${{ vars.PROJECT_NAME }}
       PROJECT_OWNER_EMAIL: ${{ vars.PROJECT_OWNER_EMAIL }}
       RUNTIME_EGRESS_IPS: ${{ vars.RUNTIME_EGRESS_IPS }}
+      # Dev and production only: other stages share the development environment, and each network
+      # takes one of the region's few VPCs. drift-cleanup.yaml must agree, or the nightly run
+      # deletes the network this creates.
+      FILE_SYSTEM_MOUNT_IPV6: ${{ (!inputs.stage || inputs.stage == 'dev' || startsWith(inputs.stage, 'production')) && vars.FILE_SYSTEM_MOUNT_IPV6 || '' }}
       INPUT_STAGE: ${{ inputs.stage }}
       CI: "true"
       # Create the image-based sandbox Lambdas only after the arm64 image is in a target's

@@ -5,6 +5,7 @@ import type { Doc } from "../../../packages/convex/_generated/dataModel.ts";
 import { BroodsSyncClient } from "../../../packages/broods/src/sync.ts";
 import { sealApplyTicket } from "../../../packages/convex/model/applyTicket.ts";
 import { OK_AGENT, assertStep, type VerifyContext } from "../harness.ts";
+import { skillResource } from "./large-skill-sync.ts";
 import { importRow, seedMember } from "./trace-reveal.ts";
 
 // The compile sandbox's credential: it deploys one stage as the member who applied, nothing else.
@@ -115,15 +116,16 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
         byOwner === "synced",
       JSON.stringify({ refused: refused, synced: synced, byOwner: byOwner }),
     );
-    const hookName = `shared-${context.runId}`;
-    importRow(context, dir, "accountHooks", "name", {
+    const skillName = `shared-${context.runId}`;
+    importRow(context, dir, "cliExternalResources", "name", {
       accountId: first.deployment?.accountId ?? "",
-      name: hookName,
-      events: ["agent.finished"],
-      bundleStorageKey: `account-hooks/${hookName}.mjs`,
-      sha256: hookName,
-      status: "active",
-      createdAt: Date.now(),
+      projectId: projectDoc?._id ?? "",
+      stageId:
+        stages.find((row): boolean => row.kind === "production")?._id ?? "",
+      kind: "skill",
+      name: skillName,
+      externalId: `skills/${skillName}`,
+      config: {},
       updatedAt: Date.now(),
     });
     const base = manifest("v5");
@@ -133,17 +135,7 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
       .putManifest(
         {
           ...base,
-          resources: [
-            ...base.resources,
-            {
-              kind: "hook",
-              name: hookName,
-              config: {
-                events: ["agent.finished"],
-                bundle: "export default {};",
-              },
-            },
-          ],
+          resources: [...base.resources, skillResource(skillName, 1024)],
         },
         true,
       )
@@ -152,9 +144,11 @@ export async function applyTicket(context: VerifyContext): Promise<void> {
         (error: unknown): string => String(error),
       );
     assertStep(
-      "an apply ticket keeps a hook its stage did not deploy",
+      "an apply ticket keeps a skill another stage deployed",
       shared.includes("409") &&
-        shared.includes(`not deployed by this stage: hook:${hookName}`),
+        shared.includes(
+          `Managed by another stage of this account: skill:${skillName}`,
+        ),
       shared,
     );
   } finally {

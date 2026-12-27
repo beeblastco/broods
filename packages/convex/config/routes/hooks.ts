@@ -9,6 +9,7 @@ import {
   jsonError,
   methodNotAllowed,
   collectionPage,
+  resolveStageScope,
   writeAudit,
 } from "./shared";
 
@@ -48,6 +49,8 @@ export async function handleHookRoute(
     });
     await writeAudit(ctx, {
       accountId: accountId,
+      projectId: existing.projectId,
+      stageId: existing.stageId,
       actor: actor,
       action: "deleted",
       resource: { kind: "hook", id: existing._id, name: existing.name },
@@ -67,7 +70,8 @@ async function handleHookCollectionRoute(
   accountId: Id<"accounts">,
   actor: AuditActor,
 ): Promise<Response> {
-  if (req.method === "GET") {
+  const params = new URL(req.url).searchParams;
+  if (req.method === "GET" && !params.has("project") && !params.has("stage")) {
     return collectionPage("hooks", req, {
       all: () =>
         ctx.runQuery(internal.account.hooks.list, { accountId: accountId }),
@@ -75,6 +79,25 @@ async function handleHookCollectionRoute(
       page: (options) =>
         ctx.runQuery(internal.account.hooks.listPage, {
           accountId: accountId,
+          paginationOpts: options,
+        }),
+    });
+  }
+  const scope = await resolveStageScope(ctx, req, accountId, "Hooks");
+  if (scope instanceof Response) return scope;
+
+  if (req.method === "GET") {
+    const stageId = scope.stageId;
+
+    return collectionPage("hooks", req, {
+      all: () =>
+        ctx.runQuery(internal.account.hooks.listForStage, {
+          stageId: stageId,
+        }),
+      item: (record) => toPublicAccountHook(record),
+      page: (options) =>
+        ctx.runQuery(internal.account.hooks.listForStagePage, {
+          stageId: stageId,
           paginationOpts: options,
         }),
     });
@@ -90,6 +113,8 @@ async function handleHookCollectionRoute(
     });
     const createdId = await ctx.runMutation(internal.account.hooks.create, {
       accountId: accountId,
+      projectId: scope.projectId,
+      stageId: scope.stageId,
       name: upload.name,
       ...(upload.description !== undefined
         ? { description: upload.description }
@@ -105,6 +130,8 @@ async function handleHookCollectionRoute(
     if (created) {
       await writeAudit(ctx, {
         accountId: accountId,
+        projectId: created.projectId,
+        stageId: created.stageId,
         actor: actor,
         action: "created",
         resource: { kind: "hook", id: created._id, name: created.name },
@@ -168,6 +195,8 @@ async function patchHookRoute(
   if (updated) {
     await writeAudit(ctx, {
       accountId: accountId,
+      projectId: updated.projectId,
+      stageId: updated.stageId,
       actor: actor,
       action: "updated",
       resource: { kind: "hook", id: updated._id, name: updated.name },
@@ -190,6 +219,8 @@ function toPublicAccountHook(
   return {
     accountId: record.accountId,
     hookId: record._id,
+    projectId: record.projectId,
+    stageId: record.stageId,
     name: record.name,
     ...(record.description !== undefined
       ? { description: record.description }

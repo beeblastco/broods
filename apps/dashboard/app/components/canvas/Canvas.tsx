@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CANVAS_MIN_ZOOM,
   CanvasControls,
   CanvasDeploysButton,
   FIT_VIEW_OPTIONS,
@@ -217,8 +218,8 @@ const AddServiceDialog = dynamic(
   { loading: (): null => null },
 );
 
-// React Flow's 20px misses a drop on a card's body; 100 reaches a 176x96 card's middle.
-export const CONNECTION_RADIUS = 100;
+// React Flow's 20px misses a drop on a card's body; 128 spans a 224x120 card from its handles.
+export const CONNECTION_RADIUS = 128;
 
 export const CANVAS_NODE_TYPES = {
   agent: AgentNode,
@@ -1773,7 +1774,7 @@ function CanvasInner({
       if (litIds.has(n.id)) return n;
       let dimmed = dimmedNodeCache.get(n);
       if (!dimmed) {
-        dimmed = { ...n, style: { ...n.style, opacity: 0.25 } };
+        dimmed = { ...n, style: { ...n.style, opacity: 0.5 } };
         dimmedNodeCache.set(n, dimmed);
       }
 
@@ -1848,6 +1849,7 @@ function CanvasInner({
       connectionRadius={CONNECTION_RADIUS}
       fitView
       fitViewOptions={FIT_VIEW_OPTIONS}
+      minZoom={CANVAS_MIN_ZOOM}
       maxZoom={1.5}
       deleteKeyCode={null}
       colorMode={resolvedTheme === "dark" ? "dark" : "light"}
