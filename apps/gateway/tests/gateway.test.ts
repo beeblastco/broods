@@ -3554,7 +3554,61 @@ test("the history closes while new rows keep arriving faster than the client tak
   }
 });
 
-test("a history row the socket drops closes it, so the client loads the list again", async () => {
+test.each([
+  {
+    name: "history row",
+    dropsRow: true,
+    tempo: tempoFetch(tempoSearchHits(3)),
+  },
+  {
+    name: "closing message",
+    dropsRow: false,
+    tempo: tempoFetch(tempoSearchHits(3)),
+  },
+  {
+    name: "closing error",
+    dropsRow: false,
+    tempo: async (): Promise<Response> => new Response("", { status: 500 }),
+  },
+])(
+  "a $name the socket drops closes it, so the client loads the list again",
+  async ({ dropsRow, tempo }) => {
+    const originalFetch = globalThis.fetch;
+    const originalTempoUrl = process.env.TEMPO_URL;
+    process.env.TEMPO_URL = "http://tempo.example";
+    globalThis.fetch = tempo as typeof fetch;
+    const { socket, sent } = observabilitySocket();
+    const closed: unknown[] = [];
+    socket.close = (code?: number): void => void closed.push(code);
+    const send = socket.send.bind(socket);
+    socket.send = (value: string): number =>
+      value.includes('"type":"backfill"') &&
+      value.includes('"more":true') === dropsRow
+        ? 0
+        : send(value);
+
+    openObservabilitySocket(socket);
+    try {
+      await handleObservabilityMessage(
+        socket,
+        JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+        liveTraceStream(["r1"]).nats,
+      );
+      await waitForCondition(() => closed.length > 0, 1_000);
+
+      expect(closed).toEqual([1011]);
+      expect(
+        sent.some((message) => message.type === "backfill" && !message.more),
+      ).toBe(false);
+    } finally {
+      cleanupObservabilitySocket(socket);
+      globalThis.fetch = originalFetch;
+      process.env.TEMPO_URL = originalTempoUrl;
+    }
+  },
+);
+
+test("history waits for a client that needs 12 seconds for each trace", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
@@ -3562,9 +3616,23 @@ test("a history row the socket drops closes it, so the client loads the list aga
   const { socket, sent } = observabilitySocket();
   const closed: unknown[] = [];
   socket.close = (code?: number): void => void closed.push(code);
+  // Each look at the slow client is a second later.
+  let secondsLeft = 0;
+  socket.getBufferedAmount = (): number => {
+    if (secondsLeft === 0) return 0;
+    secondsLeft -= 1;
+    setSystemTime(new Date(Date.now() + 1_000));
+
+    return 1_500_000;
+  };
   const send = socket.send.bind(socket);
-  socket.send = (value: string): number =>
-    value.includes('"more":true') ? 0 : send(value);
+  socket.send = (value: string): number => {
+    if (!value.includes('"more":true')) return send(value);
+    if (secondsLeft > 0) return 0;
+    secondsLeft = 12;
+
+    return send(value);
+  };
 
   openObservabilitySocket(socket);
   try {
@@ -3573,12 +3641,18 @@ test("a history row the socket drops closes it, so the client loads the list aga
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
       liveTraceStream(["r1"]).nats,
     );
-    await waitForCondition(() => closed.length > 0, 1_000);
+    await waitForCondition(
+      () =>
+        closed.length > 0 ||
+        sent.some((message) => message.type === "backfill" && !message.more),
+      1_000,
+    );
 
-    expect(closed).toEqual([1011]);
-    expect(sent.some((message) => message.type === "backfill")).toBe(false);
+    expect(closed).toEqual([]);
+    expect(sent.filter((message) => message.more === true)).toHaveLength(3);
   } finally {
     cleanupObservabilitySocket(socket);
+    setSystemTime();
     globalThis.fetch = originalFetch;
     process.env.TEMPO_URL = originalTempoUrl;
   }
@@ -4704,7 +4778,7 @@ test("a replaced subscribe lets go of its replay while the socket is still full"
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "subscribe", stream: "traces" }),
-      liveTraceStream([]).nats,
+      liveTraceStream(["r1"]).nats,
     );
     jest.advanceTimersByTime(20);
     await settleMicrotasks();
