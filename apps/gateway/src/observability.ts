@@ -265,6 +265,7 @@ export async function relayNatsMessages(
   turns?: Pick<TraceTurns, "replaying">,
 ): Promise<void> {
   const run = obsState.get(socket)?.runs[stream];
+  const isReplaced = (): boolean => obsState.get(socket)?.runs[stream] !== run;
   // A cursor past a shed row would resume after it, so none goes out once one is shed.
   let whole = true;
   let rows = 0;
@@ -297,11 +298,11 @@ export async function relayNatsMessages(
         await waitForObsDrain(
           socket,
           OBS_SHED_BUFFERED_BYTES,
-          isQueueFull,
+          (): boolean => isReplaced() || isQueueFull(),
           turns?.replaying ? OBS_REPLAY_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
         );
         // A new subscribe or a close may have ended this one during the wait.
-        if (obsState.get(socket)?.runs[stream] !== run) return;
+        if (isReplaced()) return;
 
         const sent = sendObs(socket, {
           ...(stream === "logs"
@@ -814,7 +815,7 @@ async function sendBackfill(
         }
         if (traces.size > 0) turns?.awaitTempo();
       }
-      await turns?.finishReplay();
+      await turns?.finishReplay(socket);
       if (state.runs.traces !== run) return;
       sendObs(socket, {
         type: "backfill",
@@ -831,7 +832,7 @@ async function sendBackfill(
     }
   } catch (error) {
     console.error(`observability ${stream} backfill failed:`, error);
-    await turns?.finishReplay();
+    await turns?.finishReplay(socket);
     // A later good closer does not clear an error, so a superseded run must not send one.
     if (state.runs[stream] !== run) return;
     sendObs(socket, {
@@ -1195,6 +1196,7 @@ class TraceTurns {
   private readonly replayEnd = Promise.withResolvers<void>();
   private gate: { opened: Promise<void>; open: () => void } | null = null;
   private silence: ReturnType<typeof setTimeout> | undefined;
+  private stall: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
     this.holdReplay();
@@ -1224,11 +1226,22 @@ class TraceTurns {
     while (this.gate) await this.gate.opened;
   }
 
-  async finishReplay(): Promise<void> {
+  // A replay that stalls closes the socket, whose cleanup then ends this wait.
+  async finishReplay(
+    socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
+  ): Promise<void> {
     this.releaseReplay();
-    const cap = setTimeout(this.replayEnd.resolve, OBS_REPLAY_MAX_WAIT_MS);
+    this.stall = setTimeout(
+      (): void => closeReplayFailed(socket),
+      OBS_REPLAY_MAX_WAIT_MS,
+    );
     await this.replayEnd.promise;
-    clearTimeout(cap);
+    clearTimeout(this.stall);
+    this.stall = undefined;
+  }
+
+  rowMoved(): void {
+    this.stall?.refresh();
   }
 
   replayed(): void {
@@ -1260,6 +1273,7 @@ async function* inTurn(
       await turns.replayTurn();
       if (!isCurrent()) return;
       yield message;
+      turns.rowMoved();
       if (message.info.pending > 0) continue;
       turns.replayed();
     }
@@ -1411,14 +1425,14 @@ function cleanupObservabilityStream(
 async function waitForObsDrain(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   maxBufferedBytes = OBS_SHED_BUFFERED_BYTES,
-  isQueueFull = (): boolean => false,
+  shouldStop = (): boolean => false,
   maxWaitMs = OBS_DRAIN_MAX_WAIT_MS,
 ): Promise<void> {
   const deadline = Date.now() + maxWaitMs;
   while (
     socket.readyState === WebSocket.OPEN &&
     socket.getBufferedAmount() > maxBufferedBytes &&
-    !isQueueFull() &&
+    !shouldStop() &&
     Date.now() < deadline
   ) {
     await new Promise<void>((resolve) => {

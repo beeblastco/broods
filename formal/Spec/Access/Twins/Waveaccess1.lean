@@ -645,8 +645,8 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
     if socketReady socket != num 1 then return undef
     let buffered ← Prog.effect "socket.getBufferedAmount"
     if n buffered <= limit then return undef
-    let full ← Prog.effect "isQueueFull"
-    if truth full then return undef
+    let stop ← Prog.effect "shouldStop"
+    if truth stop then return undef
     let now ← Prog.effect "Date.now"
     if n now >= deadline then return undef
     Prog.input fun

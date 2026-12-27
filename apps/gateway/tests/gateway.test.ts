@@ -3259,6 +3259,74 @@ test.each([
   }
 });
 
+test.each([
+  {
+    name: "a replay that keeps moving for over 2 minutes ends before the list closes",
+    drainMs: [90_000, 90_000, 0],
+    outcome: ["r1", "r2", "r3", "closer"],
+  },
+  {
+    name: "a client that stops taking replay rows gets no closer",
+    drainMs: [90_000, Infinity],
+    outcome: ["r1", "r2", 1011],
+  },
+  {
+    name: "a replay that NATS leaves hanging gets no closer",
+    drainMs: [0],
+    failure: "hang" as const,
+    outcome: ["r1", 1011],
+  },
+])("$name", async ({ drainMs, failure, outcome }) => {
+  jest.useFakeTimers();
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const live = liveTraceStream(["r1", "r2", "r3"], 1_000, failure);
+  const { socket, sent } = observabilitySocket();
+  const seen: unknown[] = [];
+  let spans = 0;
+  let fullUntil = 0;
+  socket.getBufferedAmount = (): number =>
+    Date.now() < fullUntil ? 10 * 1024 * 1024 : 0;
+  const send = socket.send.bind(socket);
+  socket.send = (value: string): number => {
+    const count = send(value);
+    const message = sent.at(-1);
+    if (message?.type === "span") {
+      seen.push((message.entry as { traceId: string }).traceId);
+      fullUntil = Date.now() + drainMs[spans++]!;
+    } else if (message?.type === "backfill" && !message.more)
+      seen.push("closer");
+
+    return count;
+  };
+  socket.close = (code?: number): void => {
+    seen.push(code);
+    Object.assign(socket, { readyState: WebSocket.CLOSED });
+    cleanupObservabilitySocket(socket);
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      live.nats,
+    );
+    for (let second = 0; second < 300; second += 1) {
+      await settleMicrotasks();
+      jest.advanceTimersByTime(1_000);
+    }
+
+    expect(seen).toEqual([...outcome]);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("a quiet stage shows its running task without waiting for the history", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -4540,6 +4608,46 @@ test("a relay that waited for a slow socket sends nothing once its subscription 
   }
 });
 
+test("a replaced subscribe lets go of its replay while the socket is still full", async () => {
+  jest.useFakeTimers();
+  const { socket } = observabilitySocket();
+  socket.getBufferedAmount = (): number => 10 * 1024 * 1024;
+  let released = false;
+  const messages = async function* () {
+    try {
+      yield { data: new TextEncoder().encode("{}") };
+    } finally {
+      released = true;
+    }
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    void relayNatsMessages(
+      socket,
+      messages(),
+      "traces",
+      { logsMinLevel: "INFO" },
+      { replaying: true },
+    );
+    await settleMicrotasks();
+    jest.advanceTimersByTime(20);
+    await settleMicrotasks();
+    expect(released).toBe(false);
+
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces" }),
+      liveTraceStream([]).nats,
+    );
+    jest.advanceTimersByTime(20);
+    await settleMicrotasks();
+    expect(released).toBe(true);
+  } finally {
+    cleanupObservabilitySocket(socket);
+  }
+});
+
 function gatewaySocket(
   sent: Array<Record<string, unknown>>,
 ): Bun.ServerWebSocket<import("../src/agent.ts").AgentTestGatewayData> {
@@ -4952,7 +5060,7 @@ function countingNats(): {
 function liveTraceStream(
   published: Array<string | Partial<ObservabilitySpanRow>>,
   backlog = 1_000,
-  failure?: "throw" | "end",
+  failure?: "throw" | "end" | "hang",
 ): {
   nats: () => Promise<NatsConnection>;
   publish: (traceId: string) => void;
@@ -4973,6 +5081,7 @@ function liveTraceStream(
             for (let seq = start; !stopped;) {
               if (broken && seq > start) {
                 if (broken === "throw") throw new Error("NATS is down");
+                if (broken === "hang") await new Promise(() => {});
 
                 return;
               }
