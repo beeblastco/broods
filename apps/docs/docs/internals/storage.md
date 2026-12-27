@@ -27,6 +27,9 @@ flowchart TD
 - `isolatedWorkspaceNamespace()` adds child folders for agent isolation, conversation partitions and user conversations. Each namespace is one disk (`fileSystemDiskId` in `packages/convex/model/fileSystem.ts`): the base namespace is the disk id as it is, an isolated one is `fs-<hash>-<20 hex of the suffix's sha256>`, so every disk of one workspace shares a prefix. A managed disk is made on first use with mode 0777. Core makes an isolated disk with its folder as `label` (the namespace suffix, `agent/fs-…/`, `users/fs-…/` or `<alias>/fs-…/`), and `GET /v1/disks` answers each disk's label.
 - The workspace file browser (the dashboard's Files tab and `/v1/workspaces/{id}/files`, which the CLI, SDK and MCP use) lists each labelled isolated disk as a folder at that path, and reads and writes a path inside one on that disk (`workspacePathDisk` in `model/workspaceFs.ts`): a path is in an isolated folder when its segments pair as `<folder>/fs-<hash>` and that disk exists. A file cannot move between an isolated folder and the shared files. Listing reads the whole disk list once.
 - Attachments, skills and tool bundles stay in their S3 buckets. Only workspace files moved to the file server.
+- Every bucket is versioned, so a delete or overwrite first hides the old bytes. A lifecycle rule in `sst.config.ts` removes them after 30 days.
+- Attachments, skills and bundles belong to the account, not to a project. Deleting an organization or a user makes Convex call core's `DELETE /v1/accounts/:id` (`deleteAccountInCore()` in `packages/convex/model/serviceBridge.ts`). Core clears them, the managed workspaces and the reserved sandboxes, then the rows. Files in a bring-your-own bucket stay.
+- An organization disappears at once and its account is disabled; `org/orgCleanup.ts` calls core before it drops the projects, and tries again every hour until core has finished.
 
 ## Two doors to the same bytes
 

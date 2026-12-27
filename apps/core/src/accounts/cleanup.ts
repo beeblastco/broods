@@ -6,7 +6,8 @@ import { ClientError } from "@broods/convex/model/clientError";
 import { runtime } from "../shared/convex/runtime.ts";
 import type { AccountRecord } from "../shared/domain/accounts.ts";
 import type { WorkspaceConfigRecord } from "../shared/domain/workspace-config.ts";
-import { optionalEnv, requireEnv } from "../shared/env.ts";
+import { optionalEnv } from "../shared/env.ts";
+import { logWarn } from "../shared/log.ts";
 import { attachmentStorePrefix } from "../shared/media-ticket.ts";
 import { deleteLegacyFiles } from "../shared/legacy-import.ts";
 import { deleteS3Prefix } from "../shared/s3.ts";
@@ -14,9 +15,7 @@ import {
   accountReservationKeys,
   releaseReservedSandboxes,
 } from "../shared/sandbox-cleanup.ts";
-import { skillsBucketName } from "../shared/skills.ts";
 import { toErrorMessage } from "../shared/errors.ts";
-import { logWarn } from "../shared/log.ts";
 import { getStorage } from "../shared/storage.ts";
 import { workspaceNamespace } from "../shared/workspaces.ts";
 
@@ -37,18 +36,18 @@ export interface AccountCleanupSummary {
 export async function deleteAccountAttachments(
   accountId: string,
 ): Promise<number> {
-  const bucket = optionalEnv("FILESYSTEM_BUCKET_NAME");
-  if (!bucket) return 0;
-
-  return deleteS3Prefix(bucket, attachmentStorePrefix(accountId));
+  return deletePlatformPrefix(
+    "FILESYSTEM_BUCKET_NAME",
+    attachmentStorePrefix(accountId),
+  );
 }
 
 export async function deleteAccountBundles(accountId: string): Promise<number> {
-  const bucket = requireEnv("TOOL_BUNDLES_BUCKET_NAME");
+  const bucket = "TOOL_BUNDLES_BUCKET_NAME";
   const encodedAccountId = encodeURIComponent(accountId);
   const [hooks, mcp] = await Promise.all([
-    deleteS3Prefix(bucket, `account-hooks/${encodedAccountId}/`),
-    deleteS3Prefix(bucket, `account-mcp/${encodedAccountId}/`),
+    deletePlatformPrefix(bucket, `account-hooks/${encodedAccountId}/`),
+    deletePlatformPrefix(bucket, `account-mcp/${encodedAccountId}/`),
   ]);
 
   return hooks + mcp;
@@ -116,7 +115,7 @@ export async function revokeAccountWorkspaceTokens(
 }
 
 export async function deleteAccountSkills(accountId: string): Promise<number> {
-  return deleteS3Prefix(skillsBucketName(), `${accountId}/`);
+  return deletePlatformPrefix("SKILLS_BUCKET_NAME", `${accountId}/`);
 }
 
 async function deleteConvexRuntimeRows(
@@ -154,6 +153,24 @@ async function deleteConvexRuntimeRows(
     `Account runtime cleanup exceeded ${ACCOUNT_RUNTIME_DELETE_MAX_BATCHES} Convex batches; retry deletion to continue`,
     "conflict",
   );
+}
+
+// A local stack has no buckets, and nothing was ever stored in one that is not set.
+async function deletePlatformPrefix(
+  bucketEnv: string,
+  prefix: string,
+): Promise<number> {
+  const bucket = optionalEnv(bucketEnv);
+  if (!bucket) {
+    logWarn("Account files skipped: bucket is not set", {
+      bucket: bucketEnv,
+      prefix: prefix,
+    });
+
+    return 0;
+  }
+
+  return deleteS3Prefix(bucket, prefix);
 }
 
 async function deleteWorkspaceFilesystems(

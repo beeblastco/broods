@@ -190,7 +190,8 @@ export function createGitHubChannel(
 
       switch (event) {
         case "issues":
-          return parseIssuesEvent(
+          return parseThreadEvent(
+            "issue",
             github,
             payload,
             deliveryId,
@@ -216,7 +217,8 @@ export function createGitHubChannel(
             },
           );
         case "pull_request":
-          return parsePullRequestEvent(
+          return parseThreadEvent(
+            "pull_request",
             github,
             payload,
             deliveryId,
@@ -275,8 +277,9 @@ async function buildCommentMessage(options: {
   threadId: string;
   eventId: string;
   body: string;
-  target: "issue_comment";
+  target: "issue_comment" | "pull_request_review_comment";
 }): Promise<ChannelParseResult> {
+  const review = options.target === "pull_request_review_comment";
   const contextEvent = await hydrateGitHubThreadContext({
     apiUrl: options.options.apiUrl,
     appId: options.options.appId,
@@ -288,6 +291,7 @@ async function buildCommentMessage(options: {
     number: options.issueNumber,
     currentCommentId: options.commentId,
     currentCommentCreatedAt: options.payload.comment?.created_at,
+    ...(review ? { includeReviewComments: true } : {}),
   });
   const events: ChannelIngressEvent[] = [
     ...(contextEvent ? [contextEvent] : []),
@@ -300,6 +304,7 @@ async function buildCommentMessage(options: {
     threadId: options.threadId,
     messageId: String(options.commentId),
     issueNumber: options.issueNumber,
+    ...(review ? { pullNumber: options.issueNumber } : {}),
     commentId: options.commentId,
     target: options.target,
   };
@@ -316,72 +321,6 @@ async function buildCommentMessage(options: {
       identity: githubIdentity(
         options.repoFullName,
         options.issueNumber,
-        options.payload.sender,
-      ),
-      source: { ...source },
-    },
-  };
-}
-
-async function buildReviewCommentMessage(options: {
-  payload: GitHubWebhookPayload;
-  options: {
-    apiUrl?: string;
-    appId: string;
-    privateKey: string;
-    botUserName?: string;
-  };
-  owner: string;
-  repo: string;
-  repoFullName: string;
-  installationId: number;
-  pullNumber: number;
-  commentId: number;
-  threadId: string;
-  eventId: string;
-  body: string;
-}): Promise<ChannelParseResult> {
-  const contextEvent = await hydrateGitHubThreadContext({
-    apiUrl: options.options.apiUrl,
-    appId: options.options.appId,
-    privateKey: options.options.privateKey,
-    owner: options.owner,
-    repo: options.repo,
-    installationId: options.installationId,
-    resource: "pr",
-    number: options.pullNumber,
-    currentCommentId: options.commentId,
-    currentCommentCreatedAt: options.payload.comment?.created_at,
-    includeReviewComments: true,
-  });
-  const events: ChannelIngressEvent[] = [
-    ...(contextEvent ? [contextEvent] : []),
-    { role: "user", content: [{ type: "text", text: options.body }] },
-  ];
-  const source: GitHubSource = {
-    owner: options.owner,
-    repo: options.repo,
-    installationId: options.installationId,
-    threadId: options.threadId,
-    messageId: String(options.commentId),
-    issueNumber: options.pullNumber,
-    pullNumber: options.pullNumber,
-    commentId: options.commentId,
-    target: "pull_request_review_comment",
-  };
-
-  return {
-    kind: "message",
-    ack: { statusCode: 200 },
-    message: {
-      eventId: options.eventId,
-      conversationKey: `${GITHUB_INTEGRATION_PREFIX}${options.repoFullName}:pr:${options.pullNumber}`,
-      channelName: "github",
-      content: [{ type: "text", text: options.body }],
-      events: events,
-      identity: githubIdentity(
-        options.repoFullName,
-        options.pullNumber,
         options.payload.sender,
       ),
       source: { ...source },
@@ -771,29 +710,12 @@ function parseIssueCommentEvent(
     botUserName?: string;
   },
 ): Promise<ChannelParseResult> | ChannelParseResult {
-  if (!isRelevantAction(payload.action)) {
-    return { kind: "ignore" };
-  }
-
-  if (
-    isBotActor(payload.comment?.user?.type) ||
-    isBotActor(payload.sender?.type)
-  ) {
-    return { kind: "ignore" };
-  }
-
-  const issueNumber = payload.issue?.number;
-  const installationId = payload.installation?.id;
-  const body = payload.comment?.body?.trim();
-  const commentId = payload.comment?.id;
-  if (!issueNumber || !installationId || !body || !commentId) {
-    return { kind: "ignore" };
-  }
-
-  if (
-    options.botUserName &&
-    !body.toLowerCase().includes(`@${options.botUserName.toLowerCase()}`)
-  ) {
+  const comment = commentToAnswer(
+    payload,
+    payload.issue?.number,
+    options.botUserName,
+  );
+  if (!comment) {
     return { kind: "ignore" };
   }
 
@@ -801,7 +723,7 @@ function parseIssueCommentEvent(
   const thread: GitHubThreadId = {
     owner: owner,
     repo: repo,
-    prNumber: issueNumber,
+    prNumber: comment.number,
     type: resource === "issue" ? "issue" : "pr",
   };
   const threadId = github.encodeThreadId(thread);
@@ -813,233 +735,95 @@ function parseIssueCommentEvent(
     owner: owner,
     repo: repo,
     repoFullName: repoFullName,
-    installationId: installationId,
-    issueNumber: issueNumber,
-    commentId: commentId,
+    installationId: comment.installationId,
+    issueNumber: comment.number,
+    commentId: comment.commentId,
     threadId: threadId,
     eventId: `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`,
-    body: body,
+    body: comment.body,
     target: "issue_comment",
   });
 }
 
-function parseIssuesEvent(
+const THREAD_KINDS = {
+  issue: { segment: "issue", label: "Issue" },
+  pull_request: { segment: "pr", label: "Pull request" },
+} as const;
+
+function parseThreadEvent(
+  resource: "issue" | "pull_request",
   github: GitHubAdapter,
   payload: GitHubWebhookPayload,
   deliveryId: string,
   owner: string,
   repo: string,
   repoFullName: string,
-  options?: { triggerOnIssueOpen?: boolean },
+  options?: { triggerOnIssueOpen?: boolean; triggerOnPROpen?: boolean },
   botUserName?: string,
 ): ChannelParseResult {
-  const issueNumber = payload.issue?.number;
+  const subject = resource === "issue" ? payload.issue : payload.pull_request;
+  const number = subject?.number;
   const installationId = payload.installation?.id;
-  if (!issueNumber || !installationId) {
+  if (!number || !installationId) {
     return { kind: "ignore" };
   }
+  const eventId = `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`;
+  const conversationKey = `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:${THREAD_KINDS[resource].segment}:${number}`;
   if (payload.action === "closed") {
     return {
       kind: "cleanup",
       ack: { statusCode: 200 },
-      eventId: `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`,
+      eventId: eventId,
       channelName: "github",
-      conversationKey: `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:issue:${issueNumber}`,
+      conversationKey: conversationKey,
     };
   }
-  if (payload.action === "assigned") {
-    if (!isBotAssignee(payload, botUserName)) {
-      return { kind: "ignore" };
-    }
-    const thread: GitHubThreadId = {
-      owner: owner,
-      repo: repo,
-      prNumber: issueNumber,
-      type: "issue",
-    };
-    const threadId = github.encodeThreadId(thread);
-    const source: GitHubSource = {
-      owner: owner,
-      repo: repo,
-      installationId: installationId,
-      threadId: threadId,
-      issueNumber: issueNumber,
-      target: "issue",
-    };
-
-    return {
-      kind: "message",
-      ack: { statusCode: 200 },
-      message: {
-        eventId: `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`,
-        conversationKey: `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:issue:${issueNumber}`,
-        channelName: "github",
-        content: [
-          {
-            type: "text",
-            text: formatTitleAndBody(
-              "Issue",
-              payload.issue?.title,
-              payload.issue?.body,
-            ),
-          },
-        ],
-        identity: githubIdentity(repoFullName, issueNumber, payload.sender),
-        source: { ...source },
-      },
-    };
-  }
-  if (!isRelevantAction(payload.action) || isBotActor(payload.sender?.type)) {
+  const triggerOnOpen =
+    resource === "issue"
+      ? options?.triggerOnIssueOpen
+      : options?.triggerOnPROpen;
+  if (
+    payload.action === "assigned"
+      ? !isBotAssignee(payload, botUserName)
+      : !isRelevantAction(payload.action) ||
+        isBotActor(payload.sender?.type) ||
+        triggerOnOpen === false
+  ) {
     return { kind: "ignore" };
   }
-  if (options?.triggerOnIssueOpen === false) {
-    return { kind: "ignore" };
-  }
-  const thread: GitHubThreadId = {
-    owner: owner,
-    repo: repo,
-    prNumber: issueNumber,
-    type: "issue",
-  };
+  const thread: GitHubThreadId =
+    resource === "issue"
+      ? { owner: owner, repo: repo, prNumber: number, type: "issue" }
+      : { owner: owner, repo: repo, prNumber: number };
   const threadId = github.encodeThreadId(thread);
   const source: GitHubSource = {
     owner: owner,
     repo: repo,
     installationId: installationId,
     threadId: threadId,
-    issueNumber: issueNumber,
-    target: "issue",
+    issueNumber: number,
+    ...(resource === "pull_request" ? { pullNumber: number } : {}),
+    target: resource,
   };
 
   return {
     kind: "message",
     ack: { statusCode: 200 },
     message: {
-      eventId: `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`,
-      conversationKey: `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:issue:${issueNumber}`,
+      eventId: eventId,
+      conversationKey: conversationKey,
       channelName: "github",
       content: [
         {
           type: "text",
           text: formatTitleAndBody(
-            "Issue",
-            payload.issue?.title,
-            payload.issue?.body,
+            THREAD_KINDS[resource].label,
+            subject?.title,
+            subject?.body,
           ),
         },
       ],
-      identity: githubIdentity(repoFullName, issueNumber, payload.sender),
-      source: { ...source },
-    },
-  };
-}
-
-function parsePullRequestEvent(
-  github: GitHubAdapter,
-  payload: GitHubWebhookPayload,
-  deliveryId: string,
-  owner: string,
-  repo: string,
-  repoFullName: string,
-  options?: { triggerOnPROpen?: boolean },
-  botUserName?: string,
-): ChannelParseResult {
-  const pullNumber = payload.pull_request?.number;
-  const installationId = payload.installation?.id;
-  if (!pullNumber || !installationId) {
-    return { kind: "ignore" };
-  }
-  if (payload.action === "closed") {
-    return {
-      kind: "cleanup",
-      ack: { statusCode: 200 },
-      eventId: `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`,
-      channelName: "github",
-      conversationKey: `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:pr:${pullNumber}`,
-    };
-  }
-  if (payload.action === "assigned") {
-    if (!isBotAssignee(payload, botUserName)) {
-      return { kind: "ignore" };
-    }
-    const thread: GitHubThreadId = {
-      owner: owner,
-      repo: repo,
-      prNumber: pullNumber,
-    };
-    const threadId = github.encodeThreadId(thread);
-    const source: GitHubSource = {
-      owner: owner,
-      repo: repo,
-      installationId: installationId,
-      threadId: threadId,
-      issueNumber: pullNumber,
-      pullNumber: pullNumber,
-      target: "pull_request",
-    };
-
-    return {
-      kind: "message",
-      ack: { statusCode: 200 },
-      message: {
-        eventId: `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`,
-        conversationKey: `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:pr:${pullNumber}`,
-        channelName: "github",
-        content: [
-          {
-            type: "text",
-            text: formatTitleAndBody(
-              "Pull request",
-              payload.pull_request?.title,
-              payload.pull_request?.body,
-            ),
-          },
-        ],
-        identity: githubIdentity(repoFullName, pullNumber, payload.sender),
-        source: { ...source },
-      },
-    };
-  }
-  if (!isRelevantAction(payload.action) || isBotActor(payload.sender?.type)) {
-    return { kind: "ignore" };
-  }
-  if (options?.triggerOnPROpen === false) {
-    return { kind: "ignore" };
-  }
-  const thread: GitHubThreadId = {
-    owner: owner,
-    repo: repo,
-    prNumber: pullNumber,
-  };
-  const threadId = github.encodeThreadId(thread);
-  const source: GitHubSource = {
-    owner: owner,
-    repo: repo,
-    installationId: installationId,
-    threadId: threadId,
-    issueNumber: pullNumber,
-    pullNumber: pullNumber,
-    target: "pull_request",
-  };
-
-  return {
-    kind: "message",
-    ack: { statusCode: 200 },
-    message: {
-      eventId: `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`,
-      conversationKey: `${GITHUB_INTEGRATION_PREFIX}${repoFullName}:pr:${pullNumber}`,
-      channelName: "github",
-      content: [
-        {
-          type: "text",
-          text: formatTitleAndBody(
-            "Pull request",
-            payload.pull_request?.title,
-            payload.pull_request?.body,
-          ),
-        },
-      ],
-      identity: githubIdentity(repoFullName, pullNumber, payload.sender),
+      identity: githubIdentity(repoFullName, number, payload.sender),
       source: { ...source },
     },
   };
@@ -1059,54 +843,77 @@ function parseReviewCommentEvent(
     botUserName?: string;
   },
 ): Promise<ChannelParseResult> | ChannelParseResult {
-  if (!isRelevantAction(payload.action)) {
+  const comment = commentToAnswer(
+    payload,
+    payload.pull_request?.number,
+    options.botUserName,
+  );
+  if (!comment) {
     return { kind: "ignore" };
   }
 
-  if (
-    isBotActor(payload.comment?.user?.type) ||
-    isBotActor(payload.sender?.type)
-  ) {
-    return { kind: "ignore" };
-  }
-
-  const pullNumber = payload.pull_request?.number;
-  const installationId = payload.installation?.id;
-  const body = payload.comment?.body?.trim();
-  const commentId = payload.comment?.id;
-  if (!pullNumber || !installationId || !body || !commentId) {
-    return { kind: "ignore" };
-  }
-
-  if (
-    options.botUserName &&
-    !body.toLowerCase().includes(`@${options.botUserName.toLowerCase()}`)
-  ) {
-    return { kind: "ignore" };
-  }
-
-  const rootCommentId = payload.comment?.in_reply_to_id ?? commentId;
   const thread: GitHubThreadId = {
     owner: owner,
     repo: repo,
-    prNumber: pullNumber,
-    reviewCommentId: rootCommentId,
+    prNumber: comment.number,
+    reviewCommentId: payload.comment?.in_reply_to_id ?? comment.commentId,
   };
   const threadId = github.encodeThreadId(thread);
 
-  return buildReviewCommentMessage({
+  return buildCommentMessage({
     payload: payload,
     options: options,
+    resource: "pr",
     owner: owner,
     repo: repo,
     repoFullName: repoFullName,
-    installationId: installationId,
-    pullNumber: pullNumber,
-    commentId: commentId,
+    installationId: comment.installationId,
+    issueNumber: comment.number,
+    commentId: comment.commentId,
     threadId: threadId,
     eventId: `${GITHUB_INTEGRATION_PREFIX}${deliveryId}`,
-    body: body,
+    body: comment.body,
+    target: "pull_request_review_comment",
   });
+}
+
+/** A comment event's trimmed body and ids, or null when it should not start a turn. */
+function commentToAnswer(
+  payload: GitHubWebhookPayload,
+  number: number | undefined,
+  botUserName: string | undefined,
+): {
+  number: number;
+  installationId: number;
+  commentId: number;
+  body: string;
+} | null {
+  if (
+    !isRelevantAction(payload.action) ||
+    isBotActor(payload.comment?.user?.type) ||
+    isBotActor(payload.sender?.type)
+  ) {
+    return null;
+  }
+  const installationId = payload.installation?.id;
+  const body = payload.comment?.body?.trim();
+  const commentId = payload.comment?.id;
+  if (!number || !installationId || !body || !commentId) {
+    return null;
+  }
+  if (
+    botUserName &&
+    !body.toLowerCase().includes(`@${botUserName.toLowerCase()}`)
+  ) {
+    return null;
+  }
+
+  return {
+    number: number,
+    installationId: installationId,
+    commentId: commentId,
+    body: body,
+  };
 }
 
 // Anyone on the repo writes thread text: it must not close the block it is quoted in. Only

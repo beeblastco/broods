@@ -18,7 +18,10 @@ import {
 import { collectEnvPlaceholderNames } from "../../model/agentConfigCodec";
 import type { ScopedPolicy } from "../../model/access";
 import { stableJson } from "../../model/objects";
-import type { StageScopedRef } from "../../model/projectScope";
+import type {
+  ProjectStageScope,
+  StageScopedRef,
+} from "../../model/projectScope";
 import {
   auditDetailsJson,
   type AuditActor,
@@ -335,6 +338,31 @@ export function runTokenRefusal(req: Request): Response | null {
   return bearerToken(req)?.startsWith(RUN_TOKEN_PREFIX)
     ? jsonError(401, "run tokens cannot reach the config plane")
     : null;
+}
+
+// The stage `?project=<slug>&stage=<name>` names, or the refusal to send back.
+export async function resolveStageScope(
+  ctx: ActionCtx,
+  req: Request,
+  accountId: Id<"accounts">,
+  resources: string,
+): Promise<ProjectStageScope | Response> {
+  const params = new URL(req.url).searchParams;
+  const project = params.get("project")?.trim();
+  const stage = params.get("stage")?.trim();
+  if (!project || !stage) {
+    return jsonError(
+      400,
+      `${resources} are scoped to a stage: pass ?project=<slug>&stage=<name>`,
+    );
+  }
+  const scope = await ctx.runQuery(internal.account.mcp.resolveScope, {
+    accountId: accountId,
+    project: project,
+    stage: stage,
+  });
+
+  return scope ?? jsonError(404, "Project or stage not found");
 }
 
 // Through core, which holds the provider credentials. Best effort, but for a sandbox core kept

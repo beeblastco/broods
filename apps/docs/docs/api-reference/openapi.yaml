@@ -63,7 +63,7 @@ tags:
   - name: MCP servers
     description: Stage-scoped MCP servers agents connect to, external (url), hosted (bundle) or on a machine.
   - name: Hooks
-    description: Account-owned code hooks that run on agent lifecycle events.
+    description: Stage-scoped code hooks that run on agent lifecycle events.
   - name: Policies
     description: Account-owned reusable runtime authorization policies.
   - name: Channels
@@ -2519,7 +2519,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "409":
-          description: Another sync is running or the stage changed since `revision` (`manifest_conflict`), a name is taken (`conflict`), or the account no longer holds the files of a skill (`skill_upload_required`, with `skills`)
+          description: Another sync is running or the stage changed since `revision` (`manifest_conflict`), a name is taken (`conflict`), the account no longer holds the files of a skill (`skill_upload_required`, with `skills`), or the stage does not hold an MCP server's bundle that was named by `sha256` alone (`mcp_upload_required`, with `mcp`)
           content:
             application/json:
               schema:
@@ -2531,6 +2531,10 @@ paths:
                         type: array
                         items: { type: string }
                         description: Skills whose files must be uploaded before the same request can succeed.
+                      mcp:
+                        type: array
+                        items: { type: string }
+                        description: MCP servers whose bundles must be sent before the same request can succeed.
 
   /v1/account/projects/{project}/stages/{stage}/mcp-bundle-uploads:
     post:
@@ -3385,7 +3389,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [syncedAt, changes, unchecked]
+                required: [syncedAt, changes, unchecked, heldMcpBundles]
                 properties:
                   syncedAt:
                     type: [integer, "null"]
@@ -3419,6 +3423,14 @@ paths:
                       sync is older than the account keeps its audit records.
                       `broods deploy` stops on either, unless it runs with
                       `--overwrite`.
+                  heldMcpBundles:
+                    type: object
+                    additionalProperties:
+                      type: string
+                    description: >-
+                      The sha256 of the bundle this stage already holds, by MCP
+                      server name. A sync may send that server with `sha256` and
+                      no `bundle`.
         "401":
           $ref: "#/components/responses/StageKeyRefused"
         "403":
@@ -6532,12 +6544,19 @@ paths:
     get:
       tags:
         - Hooks
-      summary: List account hooks
+      summary: List hooks
+      description: >-
+        Lists the hooks of one project stage. Without `project` and `stage` it
+        lists every hook of the account, including hooks created before hooks
+        belonged to a stage, which have no `projectId` and `stageId`. Send both
+        parameters or neither.
       security:
         - BearerAuth: []
       parameters:
         - $ref: "#/components/parameters/PageLimit"
         - $ref: "#/components/parameters/PageCursor"
+        - { name: project, in: query, schema: { type: string } }
+        - { name: stage, in: query, schema: { type: string } }
       responses:
         "200":
           description: List of hooks
@@ -6560,13 +6579,22 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Project or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     post:
       tags:
         - Hooks
       summary: Create a hook
-      description: Uploads a hook bundle and registers it for the named lifecycle events. The bundle is stored by digest; `sha256` in the response is that digest.
+      description: Uploads a hook bundle to one project stage and registers it for the named lifecycle events. The name is unique per stage. The bundle is stored by digest; `sha256` in the response is that digest.
       security:
         - BearerAuth: []
+      parameters:
+        - { name: project, in: query, required: true, schema: { type: string } }
+        - { name: stage, in: query, required: true, schema: { type: string } }
       requestBody:
         required: true
         content:
@@ -6607,6 +6635,18 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Project or stage not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A hook with this name already exists in the stage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/hooks/{hookId}:
     get:
@@ -6685,6 +6725,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: Hook not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: A hook with this name already exists in the stage
           content:
             application/json:
               schema:
@@ -7949,6 +7995,12 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "402":
+          description: The organization has as many scheduled jobs as Hobby allows, 1,000 (`payment_required`)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
         "403":
           $ref: "#/components/responses/Forbidden"
 
@@ -9064,6 +9116,12 @@ components:
           type: string
         hookId:
           type: string
+        projectId:
+          type: string
+          description: Absent on a hook created before hooks belonged to a stage.
+        stageId:
+          type: string
+          description: Absent on a hook created before hooks belonged to a stage.
         name:
           type: string
         description:
@@ -9210,6 +9268,7 @@ components:
                 | `job_result_not_found` | 404 | Unknown background job result, or its completion token does not match. |
                 | `job_result_settled` | 409 | The background job result was already completed. |
                 | `manifest_conflict` | 409 | The stage changed since the CLI read it. Re-read and retry the sync. |
+                | `mcp_upload_required` | 409 | A CLI sync named a hosted MCP server's bundle by `sha256` alone, and the stage does not hold that bundle. No resource was changed, but the stage's revision may have moved, and a retry with the old one then gets `manifest_conflict`. The body lists those servers in `mcp`. Send their bundles and retry the sync. |
                 | `workspace_unsaved` | 409 | A sandbox was kept because its workspace's last writes are not saved yet. Retry; an hour after the first try it is deleted without them. |
                 | `method_not_allowed` | 405 | Default for a 405. `Allow` lists the methods the path takes. |
                 | `missing_scope` | 502 | The Slack app lacks a scope needed to list channels. |
@@ -9232,7 +9291,7 @@ components:
                 | `read_only_after_logs` | 403 | This dock conversation read logs, so its login may only read. Propose the change. Reloading the page starts a new conversation. |
                 | `read_only_session` | 403 | A stage session ticket for a member without `runs:write` may read runs and traces but not run or cancel an agent. |
                 | `service_unavailable` | 503 | Default for a 503: the service is overloaded or starting. Retry. |
-                | `skill_upload_required` | 409 | A CLI sync sent a skill without its files, and the account no longer holds them. The body lists those skills in `skills`. Upload them and retry the sync. |
+                | `skill_upload_required` | 409 | A CLI sync sent a skill without its files, and the account no longer holds them. The body lists those skills in `skills`, and any MCP server refused with them in `mcp`. Send them whole and retry the sync. |
                 | `slack_error` | 502 | Slack returned another error or did not answer in time (channel directory). |
                 | `status_access_denied` | 403 | The run status belongs to another deployment than this credential's. |
                 | `too_many_auth_failures` | 429 | Too many unauthorized attempts from this client address, whatever credentials they carried. A valid credential still authenticates. Retry after `Retry-After`. |
@@ -9409,6 +9468,11 @@ components:
           type: integer
           description: Send it back as `revision` in a sync to be refused if the stage changed since.
         manifestHash: { type: string }
+        heldMcpBundles:
+          type: object
+          additionalProperties:
+            type: string
+          description: The sha256 of the bundle this stage already holds, by MCP server name. A sync may send that server with `sha256` and no `bundle`. Only the read returns it, not the sync.
 
     ManifestSync:
       type: object
@@ -10909,7 +10973,7 @@ components:
                 description: Optional allow-list; omitted means all events
         code:
           type: array
-          description: Code hooks (`POST /v1/hooks`) this agent runs.
+          description: Code hooks (`POST /v1/hooks`) this agent runs. List hooks of the agent's own stage.
           items:
             type: object
             required: [hookId]

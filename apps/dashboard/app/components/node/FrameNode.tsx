@@ -56,8 +56,8 @@ export function FrameNode({
       {drop?.slotY != null && (
         <div
           data-slot="frame-drop-slot"
-          // h-11 w-44 = FRAME_CHIP_HEIGHT × FRAME_CHIP_WIDTH; the chip under it keeps the clicks.
-          className="pointer-events-none absolute top-(--drop-slot-y) left-(--drop-slot-x) h-11 w-44 rounded-md border border-dashed border-canvas-mount bg-canvas-mount/10"
+          // h-11 w-56 = FRAME_CHIP_HEIGHT × FRAME_CHIP_WIDTH; the chip under it keeps the clicks.
+          className="pointer-events-none absolute top-(--drop-slot-y) left-(--drop-slot-x) h-11 w-56 rounded-md border border-dashed border-canvas-mount bg-canvas-mount/10"
           style={{
             "--drop-slot-x": `${FRAME_PADDING}px`,
             "--drop-slot-y": `${drop.slotY}px`,

@@ -175,7 +175,7 @@ async function jobLogs(
     "exit 3",
   ].join("; ");
   const job = await bash("job", {
-    command: `(${command})`,
+    command: command,
     background: true,
   });
   assertStep(
