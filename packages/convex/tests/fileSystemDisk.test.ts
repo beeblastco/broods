@@ -191,13 +191,50 @@ test("a purge that the file server cannot end yet is asked for again, and is don
   expect(fileSystem.trash.has("fs-a")).toBe(false);
 });
 
-test("whoever opens a folder that is being cleared is told so, and to try again", async () => {
+test("a folder whose purge stopped half way is cleared and made again by who opens it", async () => {
+  const own = { ...STORE, prefix: "a/" };
+  for (const open of [
+    async (): Promise<unknown> => await disk().create(),
+    async (): Promise<unknown> => await disk().write("new.md", "new"),
+    async (): Promise<unknown> =>
+      await new FileSystemDisk(SERVER, "fs-a").attachPlain(own),
+  ]) {
+    await stopPurge("fs-a");
+    fileSystem.stopsPurge = false;
+
+    await open();
+
+    expect([...fileSystem.disks.get("fs-a")!.keys()]).not.toContain("old.md");
+    expect(fileSystem.trash.has("fs-a")).toBe(false);
+  }
+});
+
+test("a disk that another caller made after the purge is not cleared again", async () => {
+  await stopPurge("fs-a");
+  fileSystem.stopsPurge = false;
+  fileSystem.before = (method): undefined => {
+    if (method !== "DELETE") return;
+    fileSystem.before = undefined;
+    fileSystem.trash.delete("fs-a");
+    fileSystem.settings.delete("fs-a");
+    fileSystem.disks.set(
+      "fs-a",
+      new Map([["theirs.md", new TextEncoder().encode("theirs")]]),
+    );
+  };
+
+  await disk().write("new.md", "new");
+
+  expect([...fileSystem.disks.get("fs-a")!.keys()].sort()).toEqual([
+    "new.md",
+    "theirs.md",
+  ]);
+});
+
+test("whoever opens a folder that cannot be cleared yet is told so, and to try again", async () => {
   const busy =
     "This folder is being cleared, so it cannot be used yet: try again in a minute";
-  fileSystem.stopsPurge = true;
-  await fileSystem.handle(
-    new Request(`${SERVER.url}/v1/disks/fs-a?purge=1`, { method: "DELETE" }),
-  );
+  await stopPurge("fs-a");
   const own = new FileSystemDisk(SERVER, "fs-a");
 
   await expect(disk().create()).rejects.toThrow(busy);
@@ -383,6 +420,15 @@ test("managed disks of one workspace share no prefix, so none is hidden from ano
 
 function disk(): FileSystemDisk {
   return new FileSystemDisk(SERVER, "fs-a");
+}
+
+/** Leaves disk `id`, with the file `old.md`, half way through a purge. */
+async function stopPurge(id: string): Promise<void> {
+  fileSystem.disks.set(id, new Map([["old.md", new Uint8Array(1)]]));
+  fileSystem.stopsPurge = true;
+  await fileSystem.handle(
+    new Request(`${SERVER.url}/v1/disks/${id}?purge=1`, { method: "DELETE" }),
+  );
 }
 
 test("the sweep picks workspace disks no live namespace owns, and nothing else", () => {
