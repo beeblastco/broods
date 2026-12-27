@@ -9318,6 +9318,12 @@ export declare const internal: {
       },
       boolean
     >;
+    latestConversationMessage: FunctionReference<
+      "query",
+      "internal",
+      { accountId: Id<"accounts">; conversationKey: string },
+      number
+    >;
     maintain: FunctionReference<
       "mutation",
       "internal",

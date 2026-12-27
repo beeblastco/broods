@@ -4,10 +4,8 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { createHmac } from "node:crypto";
 import { fileSystemDisk } from "@broods/convex/model/fileSystem";
 import { deleteAccountRuntimeData } from "../src/accounts/cleanup.ts";
-import { createIncomingEventRouter } from "../src/harness/integrations.ts";
 import { fileSystemDiskToken } from "../src/harness/sandbox/file-system-mount.ts";
 import { runtime } from "../src/shared/convex/runtime.ts";
 import * as log from "../src/shared/log.ts";
@@ -25,21 +23,19 @@ import {
   setStorageForTests,
 } from "../src/shared/storage.ts";
 import {
-  isolatedWorkspaceNamespace,
   resolveAgentRuntime,
   workspaceNamespace,
   type WorkspaceIsolationScope,
 } from "../src/shared/workspaces.ts";
+import { closeIssue } from "./helpers/close-issue.ts";
 import {
   type FakeFileSystem,
   startFakeFileSystem,
 } from "./helpers/file-system.ts";
 import { listObjectsPage } from "./helpers/fake-file-system.ts";
-import { coreRequest } from "./helpers/http.ts";
 
 const BASE = `fs-${"a".repeat(40)}`;
 const CHAT = `${BASE}/threads/fs-${"b".repeat(40)}`;
-const ISSUE = "gh:owner/repo:issue:7";
 const savedEnv = { ...process.env };
 let fileSystem: FakeFileSystem;
 let objects: Set<string>;
@@ -150,6 +146,7 @@ test.each([0, 2])(
     const left: number[] = [];
     const closing = closeIssue();
     objects.add(`${closing.namespace}/old.md`);
+    await (await fileSystemDisk(closing.namespace)).create();
     fileSystem.before = (method): undefined => {
       if (method === "DELETE") left.push(objects.size);
     };
@@ -448,88 +445,6 @@ async function answerS3(command: object): Promise<object> {
 
 function bytes(text: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(text);
-}
-
-/** A GitHub issue with a folder of its own; `run` closes it and waits for the cleanup. */
-function closeIssue(): { namespace: string; run: () => Promise<void> } {
-  const secret = "issue-secret";
-  const config = {
-    channels: {
-      github: {
-        webhookSecret: secret,
-        appId: "app-1",
-        privateKey: "key",
-        partition: { by: "conversation", alias: "issue" },
-      },
-    },
-    workspaces: [{ name: "notes", workspaceId: "ws_issue", access: "write" }],
-  };
-  setStorageForTests({
-    sandboxConfigs: { list: async () => [] },
-    workspaceConfigs: {
-      getById: async () => ({
-        workspaceId: "ws_issue",
-        config: { isolation: "conversation", storage: { provider: "s3" } },
-      }),
-    },
-  } as never);
-  spyOn(runtime, "query").mockResolvedValue([] as never);
-  const body = JSON.stringify({
-    action: "closed",
-    repository: {
-      full_name: "owner/repo",
-      name: "repo",
-      owner: { login: "owner" },
-    },
-    issue: { number: 7, title: "Bug", body: "Details" },
-    installation: { id: 99 },
-  });
-  const agent = { accountId: "acct_1", agentId: "agent_1", config: config };
-  const pending: Promise<unknown>[] = [];
-  const route = createIncomingEventRouter({
-    accountLoader: async () =>
-      ({ accountId: "acct_1", status: "active", config: {} }) as never,
-    agentLoader: async () => ({ ...agent, status: "active" }) as never,
-    agentLister: async () => [{ ...agent, status: "active" }] as never,
-    deploymentLoader: async () => null,
-    channelRecordLoader: async () => null,
-    waitUntil: (promise): void => {
-      pending.push(Promise.resolve(promise));
-    },
-  });
-
-  return {
-    namespace: isolatedWorkspaceNamespace(
-      workspaceNamespace("acct_1", "ws_issue"),
-      "conversation",
-      {
-        channelName: "github",
-        channelScopeKey: ISSUE,
-        conversationKey: ISSUE,
-        partition: { by: "conversation", alias: "issue" },
-      },
-    ),
-    run: async (): Promise<void> => {
-      const response = await route(
-        coreRequest(
-          "POST",
-          "/v1/webhooks/acct_1/github",
-          {
-            "x-github-event": "issues",
-            "x-github-delivery": "delivery-closed",
-            "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
-          },
-          body,
-        ),
-        {
-          handleDirectRequest: async () => new Response("ok"),
-          handleChannelRequest: async (): Promise<void> => {},
-        },
-      );
-      expect(response.status).toBe(200);
-      await Promise.all(pending);
-    },
-  };
 }
 
 function record(workspaceId: string, bucket?: string): object {

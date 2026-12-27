@@ -22,6 +22,10 @@ interface FakeDisk {
   fence?: number;
   /** The first `iat_ms` the disk takes. */
   tokensFrom?: number;
+  /** Tells the disk from every other that has or had its id. */
+  identity?: string;
+  /** The disk's `head_seq`, and the files it had when that was last asked for. */
+  head?: { seq: number; files: Files };
   /** The `iat_ms` of its writable mount's token; the mount is gone once the disk refuses that. */
   writerFrom?: number;
 }
@@ -308,11 +312,20 @@ async function diskRoute(
   const files = fake.disks.get(id);
   if (request.method === "DELETE") {
     const purge = query.get("purge") === "1";
+    const isBound = query.has("if_seq");
+    if (
+      isBound !== query.has("if_identity") ||
+      (isBound && !purge) ||
+      (query.get("files") === "1" && !isBound)
+    )
+      return refuse(400, "if_seq, if_identity and purge go together");
     if (!files && !(trashed && (purge || query.has("fence")))) return missing();
     const fenced = takeFence(fake, id, query);
     if (fenced) return fenced;
     if (isWritten(settingsOf(fake, id)))
       return refuse(409, "a writer is connected");
+    const kept = files && purgeRefusal(fake, id, query);
+    if (kept) return kept;
     endTokens(fake, id, Date.now() + 1);
     fake.disks.delete(id);
     if (purge) {
@@ -499,9 +512,57 @@ function settingsOf(
     snapshots: new Map(),
     revokedSubs: [],
   };
+  settings.identity ??= crypto.randomUUID();
   fake.settings.set(id, settings);
 
   return settings;
+}
+
+/** The disk's `head_seq`: one more each time its files are found changed. */
+function headSeq(fake: FakeFileSystemServer, id: string): number {
+  const disk = liveDisk(fake, id)!;
+  const before = disk.head;
+  const changed =
+    before?.files.size !== disk.files.size ||
+    [...disk.files].some(([path, bytes]) => before.files.get(path) !== bytes);
+  const head = changed
+    ? { seq: (before?.seq ?? 0) + 1, files: new Map(disk.files) }
+    : before!;
+  settingsOf(fake, id).head = head;
+
+  return head.seq;
+}
+
+/**
+ * Refuses a purge whose `if_seq` or `if_identity` is not the disk's; `files=1` empties a plain
+ * disk's bucket.
+ */
+function purgeRefusal(
+  fake: FakeFileSystemServer,
+  id: string,
+  query: URLSearchParams,
+): Response | undefined {
+  const asked = query.get("if_seq");
+  const takesFiles = query.get("files") === "1";
+  if (asked === null) return undefined;
+  const now = headSeq(fake, id);
+  const settings = settingsOf(fake, id);
+  if (Number(asked) !== now || query.get("if_identity") !== settings.identity)
+    return Response.json(
+      { error: "the disk changed", code: "changed", head_seq: now },
+      { status: 409 },
+    );
+  const { patterns } = settings;
+  const { plain } = (fake.plain.get(id) ?? {}) as {
+    plain?: { anonymous?: boolean };
+  };
+  if (takesFiles && patterns && plain?.anonymous)
+    return refuse(403, "a public bucket takes no deletes");
+  if (takesFiles && patterns)
+    for (const [path] of bucketFiles(fake, id))
+      if (!hides(patterns, path)) fake.bucket.delete(bucketKey(fake, id, path));
+
+  return undefined;
 }
 
 /** Refuses a fence under the highest one the disk took, else keeps it. */
@@ -626,6 +687,9 @@ function status(
   const { patterns } = disk;
 
   return {
+    head_seq: headSeq(fake, id),
+    identity: disk.identity,
+    ack: disk.ack ?? "local",
     bytes: size(disk.files),
     inodes: disk.files.size + 1,
     in_store: true,
@@ -684,13 +748,22 @@ function bucketFiles(
   fake: FakeFileSystemServer,
   id: string,
 ): [string, Uint8Array][] {
-  const { store } = (fake.plain.get(id) as { plain: { store: string } }).plain;
-  const root = new URL(store).pathname.slice(1);
-  const prefix = root ? `${root}/` : "";
+  const prefix = bucketKey(fake, id, "");
 
   return [...fake.bucket]
     .filter(([key]) => key.startsWith(prefix))
     .map(([key, bytes]) => [key.slice(prefix.length), bytes]);
+}
+
+function bucketKey(
+  fake: FakeFileSystemServer,
+  id: string,
+  path: string,
+): string {
+  const { store } = (fake.plain.get(id) as { plain: { store: string } }).plain;
+  const root = new URL(store).pathname.slice(1);
+
+  return `${root ? `${root}/` : ""}${path}`;
 }
 
 function hiddenFolders(
