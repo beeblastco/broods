@@ -2512,7 +2512,7 @@ function hasTracePublisher(): boolean {
   return getSharedNatsConn() !== null;
 }
 
-function publishSpan(row: ObservabilitySpanRow): Promise<void> {
+export function publishSpan(row: ObservabilitySpanRow): Promise<void> {
   const connPromise = getSharedNatsConn();
   if (!connPromise) return Promise.resolve();
 
@@ -2536,7 +2536,7 @@ function publishSpan(row: ObservabilitySpanRow): Promise<void> {
     .catch(() => {});
 }
 
-async function recordTaskUsage(input: TaskUsageInput): Promise<void> {
+export async function recordTaskUsage(input: TaskUsageInput): Promise<void> {
   await getStorage().taskUsage.record(input);
 }
 
@@ -2944,7 +2944,7 @@ function recordCompactionTask(
 }
 
 // A noop tracer (OTel not initialised) has all-zero ids, so live NATS rows mint their own.
-function startRunRoot(
+export function startRunRoot(
   session: Session,
   name: string,
   startedAt: number,
@@ -3006,7 +3006,7 @@ function scheduleAttributes(session: Session): Record<string, string> {
   };
 }
 
-function sessionObservabilityScope(
+export function sessionObservabilityScope(
   session: Session,
 ): Parameters<typeof observabilityAttributes>[0] {
   return {

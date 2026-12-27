@@ -3,10 +3,12 @@ import type {
   HookAgentConfig,
   AgentDiscordChannelConfig,
   AgentGitHubChannelConfig,
+  AgentGmailChannelConfig,
   AgentGoogleChatChannelConfig,
   AgentInstagramChannelConfig,
   AgentLinearChannelConfig,
   AgentMessengerChannelConfig,
+  AgentNotionChannelConfig,
   AgentSlackChannelConfig,
   AgentTeamsChannelConfig,
   AgentTelegramChannelConfig,
@@ -21,9 +23,11 @@ import type {
   WorkspaceConfig,
   WorkspaceIsolation,
   TelegramSource,
+  GmailSource,
   GoogleChatSource,
   GitHubSource,
   LinearSource,
+  NotionSource,
   SlackSource,
   DiscordSource,
   PancakeSource,
@@ -176,7 +180,9 @@ export type ChannelType =
   | "telegram"
   | "gchat"
   | "github"
+  | "gmail"
   | "linear"
+  | "notion"
   | "slack"
   | "discord"
   | "pancake"
@@ -240,6 +246,34 @@ export type GoogleChatConnectionInput = EnvRefString<
 > &
   ConnectionIdentityInput;
 
+export type GmailConnectionInput = EnvRefString<
+  RequiredChannelKeys<
+    Pick<
+      AgentGmailChannelConfig,
+      | "audience"
+      | "autoSend"
+      | "clientId"
+      | "clientSecret"
+      | "mailbox"
+      | "refreshToken"
+      | "serviceAccountEmail"
+      | "subscription"
+      | "topicName"
+    >,
+    | "clientId"
+    | "clientSecret"
+    | "mailbox"
+    | "refreshToken"
+    | "serviceAccountEmail"
+    | "subscription"
+    | "topicName"
+  >
+> &
+  ConnectionIdentityInput & {
+    /** Sender addresses allowed to trigger the agent. `["*"]` lets anyone in. */
+    allowedUserIds: readonly string[];
+  };
+
 export type GitHubConnectionInput = EnvRefString<
   RequiredChannelKeys<
     Pick<
@@ -265,6 +299,18 @@ export type LinearConnectionInput = EnvRefString<
       "apiKey" | "apiUrl" | "userName" | "webhookSecret"
     >,
     "apiKey" | "userName" | "webhookSecret"
+  >
+> &
+  ConnectionIdentityInput;
+
+// Leave `verificationToken` out until Notion's handshake sends it: the first deploy logs it.
+export type NotionConnectionInput = EnvRefString<
+  RequiredChannelKeys<
+    Pick<
+      AgentNotionChannelConfig,
+      "keywords" | "mentionMode" | "token" | "userName" | "verificationToken"
+    >,
+    "token"
   >
 > &
   ConnectionIdentityInput;
@@ -393,6 +439,10 @@ export type GoogleChatConnectionDefinition = ConnectionDefinition<
   "gchat",
   GoogleChatConnectionInput
 >;
+export type GmailConnectionDefinition = ConnectionDefinition<
+  "gmail",
+  GmailConnectionInput
+>;
 export type GitHubConnectionDefinition = ConnectionDefinition<
   "github",
   GitHubConnectionInput
@@ -400,6 +450,10 @@ export type GitHubConnectionDefinition = ConnectionDefinition<
 export type LinearConnectionDefinition = ConnectionDefinition<
   "linear",
   LinearConnectionInput
+>;
+export type NotionConnectionDefinition = ConnectionDefinition<
+  "notion",
+  NotionConnectionInput
 >;
 export type SlackConnectionDefinition = ConnectionDefinition<
   "slack",
@@ -441,7 +495,9 @@ export type AnyConnectionDefinition =
   | TelegramConnectionDefinition
   | GoogleChatConnectionDefinition
   | GitHubConnectionDefinition
+  | GmailConnectionDefinition
   | LinearConnectionDefinition
+  | NotionConnectionDefinition
   | SlackConnectionDefinition
   | DiscordConnectionDefinition
   | PancakeConnectionDefinition
@@ -494,6 +550,12 @@ export type GoogleChatChannelInput = ChannelRulesInput & {
   spaceName: string;
 };
 
+export type GmailChannelInput = ChannelRulesInput & {
+  connection: GmailConnectionDefinition;
+  /** The mailbox address, e.g. "agent@example.com". */
+  mailbox: string;
+};
+
 export type GitHubChannelInput = ChannelRulesInput & {
   connection: GitHubConnectionDefinition;
   /** "owner/name". */
@@ -504,6 +566,12 @@ export type LinearChannelInput = ChannelRulesInput & {
   connection: LinearConnectionDefinition;
   /** Team key, e.g. "ENG". */
   team: string | readonly string[];
+};
+
+export type NotionChannelInput = ChannelRulesInput & {
+  connection: NotionConnectionDefinition;
+  /** Page id, with or without hyphens as in the page URL, or several. */
+  pageId: string | readonly string[];
 };
 
 export type TeamsChannelInput = ChannelRulesInput & {
@@ -605,7 +673,9 @@ type Handler<Event, Result> = (
 export type TelegramMessageSource = TelegramSource;
 export type GoogleChatMessageSource = GoogleChatSource;
 export type GitHubMessageSource = GitHubSource;
+export type GmailMessageSource = GmailSource;
 export type LinearMessageSource = LinearSource;
+export type NotionMessageSource = NotionSource;
 export type SlackMessageSource = SlackSource;
 export type DiscordMessageSource = DiscordSource;
 export type PancakeMessageSource = PancakeSource;
@@ -620,7 +690,9 @@ export type ChannelMessageReceived =
   | { channel: "telegram"; text: string; source: TelegramMessageSource }
   | { channel: "gchat"; text: string; source: GoogleChatMessageSource }
   | { channel: "github"; text: string; source: GitHubMessageSource }
+  | { channel: "gmail"; text: string; source: GmailMessageSource }
   | { channel: "linear"; text: string; source: LinearMessageSource }
+  | { channel: "notion"; text: string; source: NotionMessageSource }
   | { channel: "slack"; text: string; source: SlackMessageSource }
   | { channel: "discord"; text: string; source: DiscordMessageSource }
   | { channel: "pancake"; text: string; source: PancakeMessageSource }
@@ -742,6 +814,8 @@ export type AgentDefinitionConfig = EnvRefString<
   publicAccess?: boolean;
   /** Accept `system`, `model` and `tools` overrides from runtime and scoped keys. */
   allowRunOverrides?: boolean;
+  /** Learn from its chats every night and keep its workspace memory current. Off by default. */
+  dreaming?: boolean;
 };
 
 export type CronDefinitionConfig = Omit<CreateCronInput, "agentId" | "name"> & {
@@ -966,6 +1040,12 @@ export function defineGitHubConnection(
   return defineConnection("github", config);
 }
 
+export function defineGmailConnection(
+  config: GmailConnectionInput,
+): GmailConnectionDefinition {
+  return defineConnection("gmail", config);
+}
+
 export function defineGoogleChatConnection(
   config: GoogleChatConnectionInput,
 ): GoogleChatConnectionDefinition {
@@ -988,6 +1068,12 @@ export function defineMessengerConnection(
   config: MessengerConnectionInput,
 ): MessengerConnectionDefinition {
   return defineConnection("messenger", config);
+}
+
+export function defineNotionConnection(
+  config: NotionConnectionInput,
+): NotionConnectionDefinition {
+  return defineConnection("notion", config);
 }
 
 export function definePancakeConnection(
@@ -1054,6 +1140,28 @@ export function defineGitHubChannel<const Name extends string>(
   return defineChannelResource(name, description, repo, owner, rules);
 }
 
+export function defineGmailChannel<const Name extends string>(
+  input: ResourceInput<Name, GmailChannelInput>,
+): ChannelResource<Name> {
+  const { name, description, mailbox, ...rules } = input;
+  // The adapter answers for its connection's mailbox, so another one would
+  // never match and the channel would hear nothing.
+  const own = input.connection.config.mailbox;
+  if (typeof own === "string" && own.toLowerCase() !== mailbox.toLowerCase()) {
+    throw new Error(
+      `Channel "${name}" mailbox "${mailbox}" is not its connection's mailbox "${own}"`,
+    );
+  }
+
+  return defineChannelResource(
+    name,
+    description,
+    mailbox.toLowerCase(),
+    undefined,
+    rules,
+  );
+}
+
 export function defineGoogleChatChannel<const Name extends string>(
   input: ResourceInput<Name, GoogleChatChannelInput>,
 ): ChannelResource<Name> {
@@ -1084,6 +1192,23 @@ export function defineMessengerChannel<const Name extends string>(
   const { name, description, psid, ...rules } = input;
 
   return defineChannelResource(name, description, psid, undefined, rules);
+}
+
+// The Notion API hyphenates a page id; a page URL ends in the same 32 hex digits without them.
+export function defineNotionChannel<const Name extends string>(
+  input: ResourceInput<Name, NotionChannelInput>,
+): ChannelResource<Name> {
+  const { name, description, pageId, ...rules } = input;
+
+  return defineChannelResource(
+    name,
+    description,
+    typeof pageId === "string"
+      ? hyphenateNotionPageId(pageId)
+      : pageId.map(hyphenateNotionPageId),
+    undefined,
+    rules,
+  );
 }
 
 export function definePancakeChannel<const Name extends string>(
@@ -1174,6 +1299,18 @@ export function isResource(value: unknown): value is AnyResource {
     typeof value === "object" &&
     (value as { [RESOURCE_MARKER]?: boolean })[RESOURCE_MARKER],
   );
+}
+
+function hyphenateNotionPageId(id: string): string {
+  const match =
+    /^([0-9a-f]{8})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{4})([0-9a-f]{12})$/.exec(
+      id.toLowerCase().replaceAll("-", ""),
+    );
+  if (!match) {
+    throw new Error(`Notion pageId "${id}" must be the page's 32 hex digits`);
+  }
+
+  return match.slice(1).join("-");
 }
 
 function defineChannelResource<const Name extends string>(

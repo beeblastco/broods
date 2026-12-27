@@ -72,6 +72,7 @@ export function BaseNode({
   note,
   runs,
   showSideHandles,
+  statusEnd,
 }: {
   id: string;
   nodeType: string;
@@ -86,6 +87,8 @@ export function BaseNode({
   /** An agent's finished runs of the last 24 hours; the card speaks up only when one failed. */
   runs?: AgentRuns;
   showSideHandles?: boolean;
+  /** The right end of the status line, where an agent card counts failed runs. */
+  statusEnd?: React.ReactNode;
 }): React.JSX.Element {
   const {
     canWrite,
@@ -289,6 +292,7 @@ export function BaseNode({
         {runs && (
           <FailedRuns runs={runs} statusChars={status?.label.length ?? 0} />
         )}
+        {statusEnd}
       </div>
     </div>
   );

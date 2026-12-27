@@ -60,6 +60,7 @@ import {
   enabledMemberStatus,
   mcpMemberStatus,
   nodeStatus,
+  sandboxLiveStatus,
   sandboxMemberStatus,
   type StatusLabel,
 } from "@/app/lib/memberStatus";
@@ -472,7 +473,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
   const handleUpdateExtraEntry = useCallback(
     async (
-      key: "publicAccess" | "browser",
+      key: "publicAccess" | "browser" | "dreaming",
       value: boolean | { enabled: true } | undefined,
     ): Promise<void> => {
       if (!agentConfigId || !agentConfig) return;
@@ -622,6 +623,11 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               connectedToAgent={isConnectedToAgent}
               data={nodeData}
             />
+          ) : nodeType === "sandbox" && nodeData ? (
+            <SandboxStatus
+              connectedToAgent={isConnectedToAgent}
+              data={nodeData}
+            />
           ) : isMcp ? (
             mcpServer !== undefined && (
               <McpStatus
@@ -727,6 +733,9 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                   onUpdateModelReasoning={handleUpdateModelReasoning}
                   onUpdatePublicAccess={(enabled) =>
                     handleUpdateExtraEntry("publicAccess", enabled)
+                  }
+                  onUpdateDreaming={(enabled) =>
+                    handleUpdateExtraEntry("dreaming", enabled)
                   }
                   onUpdateBrowser={(enabled) =>
                     handleUpdateExtraEntry(
@@ -980,6 +989,39 @@ function MachineStatus({
   const status = nodeStatus({
     connectedToAgent: connectedToAgent,
     live: sandboxMemberStatus(state) ?? undefined,
+    nodeType: "sandbox",
+  });
+
+  return status && <NodeStatusLabel status={status} />;
+}
+
+// Its own component, as MachineStatus: only a cloud sandbox's panel reads its machines.
+function SandboxStatus({
+  connectedToAgent,
+  data,
+}: {
+  connectedToAgent: boolean;
+  data: BaseNodeData;
+}): React.JSX.Element | null {
+  const { stageArgs, stageId } = useStage();
+  const now = useNow();
+  const instances = useQuery(
+    api.sandbox.instances.listForActiveOrg,
+    stageArgs !== "skip" && stageId
+      ? { projectId: stageArgs.projectId, stageId: stageId }
+      : "skip",
+  );
+  const status = nodeStatus({
+    connectedToAgent: connectedToAgent,
+    live:
+      (instances &&
+        sandboxLiveStatus(
+          instances.filter(
+            (instance) => instance.sandboxConfigId === data.resourceId,
+          ),
+          now,
+        )) ??
+      undefined,
     nodeType: "sandbox",
   });
 
