@@ -356,7 +356,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     const sandbox = await this.#client.sandboxes
       .get(request.externalId)
       .catch((error: unknown): never => {
-        throw error instanceof SandboxError && error.status === 404
+        throw hostAnswersGone(error)
           ? new SandboxGoneError(toErrorMessage(error))
           : error;
       });

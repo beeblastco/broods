@@ -1291,6 +1291,67 @@ describe("createSandboxExecutor", () => {
     expect(isSandboxGoneError(error)).toBe(true);
   });
 
+  it.each(["run", "harness resume"])(
+    "keeps a MicroVM on another image when AWS refuses to stop it: %s",
+    async (path) => {
+      storedSandboxExternalId = "microvm-1";
+      microvmGetResponses = [
+        {
+          microvmId: "microvm-1",
+          endpoint: "microvm-1.lambda-microvm.us-east-1.on.aws",
+          state: "RUNNING",
+          imageArn:
+            "arn:aws:lambda:us-east-1:123456789012:microvm-image:sandbox:4",
+        },
+      ];
+      const send = microvmSendMock.getMockImplementation()!;
+      microvmSendMock.mockImplementation(async (command) => {
+        if ((command as { _type?: string })._type === "TerminateMicrovm") {
+          throw Object.assign(new Error("Rate exceeded"), {
+            name: "ThrottlingException",
+          });
+        }
+
+        return send(command);
+      });
+      const {
+        createSandboxExecutor,
+      } = require("../src/harness/sandbox/index.ts");
+      const { isSandboxGoneError } = require("../src/harness/sandbox/utils.ts");
+      const executor = createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        image: "obscura",
+      });
+
+      const error = await (
+        path === "run"
+          ? executor.run({
+              code: "echo ok",
+              namespace: microvmNamespace(),
+              workspaceRoot: "/mnt/workspaces",
+              timeoutSeconds: 30,
+              outputLimitBytes: 4096,
+            })
+          : executor.resumeHarnessReservation({
+              reservationKey: "acct:agent:harness",
+            })
+      ).catch((caught: unknown): unknown => caught);
+
+      microvmSendMock.mockImplementation(send);
+      expect(String(error)).toContain(
+        "failed to terminate MicroVM microvm-1 (Rate exceeded)",
+      );
+      expect(isSandboxGoneError(error)).toBe(false);
+      expect(deleteSandboxInstanceMock).not.toHaveBeenCalled();
+      expect(
+        microvmSendMock.mock.calls.map(
+          (c) => (c[0] as { _type?: string })?._type,
+        ),
+      ).not.toContain("RunMicrovm");
+    },
+  );
+
   it("skips a cached endpoint once the sandbox image changes", async () => {
     const ns = microvmNamespace();
     storedSandboxExternalId = "microvm-1";

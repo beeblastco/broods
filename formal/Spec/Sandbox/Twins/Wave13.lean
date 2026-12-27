@@ -431,20 +431,23 @@ private def authToken (id : Json) (port : Nat) : M Json := do
     (Json.mkObj [("token", token), ("expiresAt", toJson (now + authTtlMs))])
   return token
 
-/-- `#terminate`: true when the VM is gone, including one that was already gone. -/
-private def terminate (id : Json) : M Bool := do
+/-- `#terminate`: returns once the VM is gone or ending, and raises AWS's answer otherwise. -/
+private def terminate (id : Json) : M Unit := do
   cacheDelete .tokens fun key => !key.startsWith s!"{jsText id}:"
   let command ← effect "new TerminateMicrovmCommand" [commandInput id]
-  match ← outcomeOf "this.#client .send" [command] with
-  | .ok _ => return true
-  | .threw error _ => return truthy (← effect "isMicrovmGone" [error])
+  match ← outcomeOf "this.#client.send" [command] with
+  | .ok _ => pure ()
+  | .threw error _ =>
+    if !truthy (← effect "isMicrovmGone" [error]) then
+      let message ← effect "toErrorMessage" [error]
+      fail s!"failed to terminate MicroVM {jsText id} ({str message})"
   | .pending => unsupported "terminate never settled"
 
 /-- `#terminate` without waiting, as the ephemeral run's `finally` hands it to `waitUntil`. -/
 private def terminateDetached (id : Json) : M Unit := do
   cacheDelete .tokens fun key => !key.startsWith s!"{jsText id}:"
   let command ← effect "new TerminateMicrovmCommand" [commandInput id]
-  rawSpawn "this.#client .send" [command]
+  rawSpawn "this.#client.send" [command]
   drain 4
   let _ ← effect "waitUntil" [promiseRef]
 
@@ -459,7 +462,7 @@ private def reconnect (cfg id : Json) : M (Json × Json) := do
   if !truthy terminalFirst && truthy (field info "imageArn") then
     let running ← effect "microvmImageName" [field info "imageArn"]
     if running != (← imageName cfg) then
-      let _ ← terminate id
+      terminate id
       let error ← effect "new MicrovmGoneError"
         [toJson s!"MicroVM {jsText id} runs {jsText (field info "imageArn")}, not the sandbox's image"]
       return ← raise error
@@ -835,7 +838,10 @@ private def acquire (call cfg request : Json) : M Acquired := do
       cacheTarget cfg key id endpoint
       return { id := id, endpoint := endpoint, first := true }
   let winner ← effect "getSandboxExternalId" [provider, keyJson]
-  let _ ← terminate id
+  match ← attemptM (terminate id) with
+  | .ok _ => pure ()
+  | .error error =>
+    if (error.getObjVal? "$unsupported").toOption.isSome then return ← raise error
   let reconnected ←
     if truthy winner then
       match ← attemptM (reconnect cfg winner) with

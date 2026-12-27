@@ -480,8 +480,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       if (!persistent) {
         waitUntil(
           this.#terminate(microvmId).then(
-            (gone: boolean): Promise<void> | undefined =>
-              gone ? this.#unmirror(microvmId) : undefined,
+            (): Promise<void> => this.#unmirror(microvmId),
+            () => {},
           ),
         );
       }
@@ -752,9 +752,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     reservedEndpoints.delete(key);
     mountCredentialRefreshes.delete(key);
     if (!microvmId) return;
-    if (!(await this.#terminate(microvmId))) {
-      throw new Error(`failed to terminate MicroVM ${microvmId}`);
-    }
+    await this.#terminate(microvmId);
     await deleteSandboxInstance(
       PROVIDER,
       key,
@@ -1011,7 +1009,7 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
       throw error;
     }
     const winner = await getSandboxExternalId(PROVIDER, key);
-    await this.#terminate(created.microvmId);
+    await this.#terminate(created.microvmId).catch(() => {});
     const reconnected = winner
       ? await this.#reconnect(winner).catch(() => null)
       : null;
@@ -1705,17 +1703,23 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     };
   }
 
-  async #terminate(microvmId: string): Promise<boolean> {
+  /** Resolves only once the VM is gone or ending; a refusal throws with AWS's answer. */
+  async #terminate(microvmId: string): Promise<void> {
     for (const key of authTokens.keys()) {
       if (key.startsWith(`${microvmId}:`)) authTokens.delete(key);
     }
 
-    return this.#client
-      .send(new TerminateMicrovmCommand({ microvmIdentifier: microvmId }))
-      .then(
-        (): boolean => true,
-        (error: unknown): boolean => isMicrovmGone(error),
+    try {
+      await this.#client.send(
+        new TerminateMicrovmCommand({ microvmIdentifier: microvmId }),
       );
+    } catch (error) {
+      if (isMicrovmGone(error)) return;
+      throw new Error(
+        `failed to terminate MicroVM ${microvmId} (${toErrorMessage(error)})`,
+        { cause: error },
+      );
+    }
   }
 
   async #unmirror(microvmId: string): Promise<void> {

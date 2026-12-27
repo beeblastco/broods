@@ -1818,6 +1818,37 @@ describe("WorkdirSandboxExecutor.run", () => {
     },
   );
 
+  it.each([
+    { status: 500, gone: false },
+    { status: 404, gone: true },
+    { status: 410, gone: true },
+  ])(
+    "settles a background job as gone when the host answers $status: $gone",
+    async ({ status, gone }): Promise<void> => {
+      const { SandboxGoneError } =
+        await import("../src/harness/sandbox/utils.ts");
+      failedLooks = [status];
+      const executor = await newExecutor({
+        provider: "sandbox",
+        persistent: true,
+        options: { workdirUrl: BASE },
+      });
+
+      const error = await executor
+        .readJob({
+          externalId: "sbx_stored",
+          reservationKey: NS,
+          jobId: "job-1",
+          offset: 0,
+          maxBytes: 1_024,
+        })
+        .catch((caught: unknown): unknown => caught);
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof SandboxGoneError).toBe(gone);
+    },
+  );
+
   it("reports a failed sandbox as error with workdir's reason", async (): Promise<void> => {
     storedSandboxExternalId = "sbx_stored";
     reconnectState = "failed";
