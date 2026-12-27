@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { allCases } from "./cases/index.ts";
 import {
+  CLEAR_SHARE,
   compareToBaselines,
   confirmFailures,
   formatNs,
@@ -178,6 +179,9 @@ async function confirmInFreshProcess(
     const again = JSON.parse(readFileSync(out, "utf8")) as BenchResultFile;
     const graded = compareToBaselines(again.measurements, against, again);
     printComparisons(again, graded.comparisons, graded.machineRatio);
+    console.log(
+      `\nTo clear here, a case must be under its ceiling, within ${CLEAR_SHARE * 100}% of its allowance, and at a spread within ${against.policy.noiseCeilingPct}%.`,
+    );
 
     return confirmFailures(suspects, graded.comparisons, against.policy);
   } finally {

@@ -1,7 +1,7 @@
 const BYTES_PER_OP_ITERATION_CAP = 20_000;
 const BYTES_PER_OP_ITERATION_FLOOR = 1_000;
 // A failing case clears only this far inside its allowance: right under it is still suspect.
-const CLEAR_SHARE = 0.75;
+export const CLEAR_SHARE = 0.75;
 const DEFAULT_SAMPLES = 21;
 const MACHINE_RATIO_MIN_CASES = 5;
 // On a host faster than the baseline's, a real slowdown shows only in part on the raw clock.
