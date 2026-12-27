@@ -120,7 +120,7 @@ bun run deploy                             # build, then sst deploy
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | no       | Collector for the sandbox log forwarder. Default `https://otel.beeblast.co`, so set it                      |
 | `OTEL_EXPORTER_OTLP_HEADERS`  | no       | `Authorization=Basic ...`. Unset skips the sandbox log forwarder; MicroVM logs stay in CloudWatch           |
 | `MCP_TENANT_ISOLATION`        | no       | `true` creates the hosted MCP Lambda in per-tenant mode. AWS must enable tenancy first; cannot change later |
-| `FILE_SYSTEM_MOUNT_IPV6`      | no       | File server IPv6 address: adds a closed network to it. Unset it only once core stopped using it             |
+| `FILE_SYSTEM_MOUNT_IPV6`      | no       | File server IPv6, mount port 7070: adds a closed network to it. Unset it only once core stopped using it    |
 | `SANDBOX_IMAGE_READY`         | no       | `true` imports the existing sandbox ECR repo instead of creating it                                         |
 
 Stack outputs:
