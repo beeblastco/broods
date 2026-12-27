@@ -315,7 +315,7 @@ describe("harness shell process", () => {
             const result = await bash.exec(command);
             if (isHarnessLook(command) && !lost.has(command)) {
               lost.add(command);
-              throw new Error("connection reset");
+              throw droppedConnection();
             }
 
             return result;
@@ -335,32 +335,58 @@ describe("harness shell process", () => {
   );
 
   // skip: needs `setsid`, which macOS lacks; CI runs it.
-  test.skipIf(!Bun.which("setsid"))(
-    "fails and stops the command when the connection stays down",
-    async () => {
-      let down = false;
+  test.skipIf(!Bun.which("setsid")).each([
+    { broken: "look", error: droppedConnection(), sent: 2 },
+    {
+      broken: "look",
+      error: new DOMException("timed out", "TimeoutError"),
+      sent: 1,
+    },
+    { broken: "overflow read", error: droppedConnection(), sent: 1 },
+  ])(
+    "stops the command and removes its files when a $broken fails with $error.name",
+    async ({ broken, error, sent }) => {
+      let root = "";
+      let fails = 0;
       const process = await HarnessShellProcess.start({
         executor: {
           exec: async function (command) {
+            root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
             const result = await bash.exec(command);
-            if (isHarnessLook(command) && down) {
-              throw new Error("connection reset");
-            }
-
-            return result;
+            const target =
+              broken === "look"
+                ? isHarnessLook(command) && result.stdout.startsWith("running")
+                : command.includes("stat -L");
+            if (!target) return result;
+            fails += 1;
+            throw error;
           },
         },
-        command: "echo $$; sleep 60",
+        command: `seq 1 ${CHUNK_BYTES}; sleep 60`,
         workingDirectory: "/",
       });
-      const reader = process.stdout.getReader();
-      const pid = new TextDecoder().decode((await reader.read()).value).trim();
-      down = true;
+      const pid = (await bash.exec(`cat ${root}.pid`)).stdout.trim();
 
-      await expect(reader.read()).rejects.toThrow("connection reset");
-      await expect(process.wait()).rejects.toThrow("connection reset");
-      await process.kill();
+      await expect(process.wait()).rejects.toBe(error);
+      expect(fails).toBe(sent);
+      const gone = `for _ in $(seq 200); do ls ${root}.* 2>/dev/null || exit 0; sleep 0.01; done; exit 1`;
+      expect((await bash.exec(gone)).exitCode).toBe(0);
       expect((await bash.exec(`kill -0 ${pid}`)).exitCode).not.toBe(0);
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "fails instead of blocking when a command swaps its output file for a FIFO",
+    async () => {
+      const process = await HarnessShellProcess.start({
+        executor: { exec: bash.exec },
+        command:
+          'out=$(readlink "/proc/$$/fd/1"); rm "$out"; mkfifo "$out"; sleep 60',
+        workingDirectory: "/",
+      });
+
+      await expect(process.wait()).rejects.toThrow("exit 45");
     },
   );
 
@@ -378,6 +404,10 @@ describe("harness shell process", () => {
     }
   });
 });
+
+function droppedConnection(): Error {
+  return Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
+}
 
 function numbers(last: number): string {
   return Array.from({ length: last }, (_, index) => `${index + 1}\n`).join("");

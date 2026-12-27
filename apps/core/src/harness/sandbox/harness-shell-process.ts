@@ -223,13 +223,7 @@ export class HarnessShellProcess {
     const result = await this.#ended;
     // A kill still running would write its exit file again after the cleanup.
     await this.#killPromise?.catch(() => {});
-    await this.#executor
-      .exec(
-        `rm -f ${PROCESS_FILES.map((extension) =>
-          shellQuote(`${this.#root}.${extension}`),
-        ).join(" ")}`,
-      )
-      .catch(() => {});
+    await this.#removeFiles().catch(() => {});
 
     return result;
   }
@@ -253,6 +247,10 @@ export class HarnessShellProcess {
       }
     } catch (error) {
       for (const output of outputs) output.fail(error);
+      // In the background, so a sandbox out of reach does not hold up the error.
+      void this.kill()
+        .then(() => this.#removeFiles())
+        .catch(() => {});
       throw error;
     }
   }
@@ -271,7 +269,15 @@ export class HarnessShellProcess {
     }
   }
 
-  /** One exec that waits for news where it may. It only reads, so a lost one is sent again. */
+  async #removeFiles(): Promise<void> {
+    await this.#executor.exec(
+      `rm -f ${PROCESS_FILES.map((extension) =>
+        shellQuote(`${this.#root}.${extension}`),
+      ).join(" ")}`,
+    );
+  }
+
+  /** One exec that waits for news where it may. It only reads, so a dropped one is sent again. */
   async #look(): Promise<ProcessLook> {
     const q = shellQuote;
     const exit = q(`${this.#root}.exit`);
@@ -284,6 +290,8 @@ export class HarnessShellProcess {
     const script = [
       ...(waitTicks > 0 ? ["exec 9<> <(:)"] : []),
       ...outputs.flatMap(({ fd, path, offset }) => [
+        // Opening a FIFO would block, and a directory would read as no output.
+        `if [ -p ${path} ] || [ -d ${path} ]; then exit 45; fi`,
         `exec ${fd}< ${path}`,
         ...(offset > 0 ? [`dd bs=1 skip=${offset} count=0 <&${fd}`] : []),
       ]),
@@ -309,9 +317,13 @@ export class HarnessShellProcess {
       ),
     ].join("\n");
     const command = `bash -c ${q(script)} 2>/dev/null`;
-    const result = await this.#executor
-      .exec(command)
-      .catch(() => this.#executor.exec(command));
+    const result = await this.#executor.exec(command).catch((error) => {
+      if (this.#abortSignal?.aborted || !isDroppedConnection(error)) {
+        throw error;
+      }
+
+      return this.#executor.exec(command);
+    });
     if (result.exitCode !== 0) {
       throw shellProcessError("inspect command", result);
     }
@@ -357,6 +369,12 @@ export async function readHarnessStream(
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isDroppedConnection(error: unknown): boolean {
+  return (
+    error instanceof Error && "code" in error && error.code === "ECONNRESET"
+  );
 }
 
 /** Hands one spooled output file on as a stream, from the bytes each look brings back. */
