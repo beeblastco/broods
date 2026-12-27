@@ -147,8 +147,8 @@ inductive Input where
   | publish (id : Nat)
   /-- The attempt was given up, by itself or by the job that finds a crashed one. -/
   | abandon (id : Nat)
-  /-- The purge is through: its row goes. -/
-  | drop
+  /-- The purge that gave this fence is through: its row goes, unless another purge came since. -/
+  | drop (fence : Nat)
   /-- 7 days in the trash. -/
   | expire
   /-- The file server empties its trash. -/
@@ -279,7 +279,7 @@ def step (R : Rules) (w : World) (s : State) : Input → State × List Effect
   | .purge =>
     match s.row with
     | some row =>
-      if row.phase = .live ∨ row.phase = .trash then
+      if row.phase ≠ .creating then
         ({ s with
             row := some { row with phase := .purging, fence := row.fence + 1, trying := false }
             revoked := s.tokens ++ s.revoked, asked := true }, [])
@@ -337,7 +337,8 @@ def step (R : Rules) (w : World) (s : State) : Input → State × List Effect
         ({ s.call id none with row := some { row with phase := .purging, fence := fence + 1, trying := false } }, [])
       else (s.call id none, [])
     | _, _ => (s, [])
-  | .drop => if s.phase = some .purging then ({ s with row := none }, []) else (s, [])
+  | .drop fence =>
+    if s.phase = some .purging ∧ s.row.all (·.fence = fence) then ({ s with row := none }, []) else (s, [])
   | .expire =>
     match s.row with
     | some row =>

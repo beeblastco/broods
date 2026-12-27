@@ -357,6 +357,95 @@ test("a purge that a disk refuses keeps the workspace's row and goes on", async 
   expect(await t.run((ctx) => ctx.db.get(seeded.workspaceId))).toBeNull();
 });
 
+test("a purge that the server refuses as an older one gets through by a repeat", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  fileSystem.settings.get(seeded.disk)!.fence = Date.now() + 30_000;
+  expect((await call(t, "DELETE", `${path}?purge=1`)).body).toMatchObject({
+    filesPending: true,
+  });
+  vi.setSystemTime(Date.now() + 60_000);
+
+  const repeat = await call(t, "DELETE", `${path}?purge=1`);
+
+  expect(repeat.body).toEqual({ deleted: true });
+  expect(fileSystem.disks.size).toBe(0);
+  expect(await t.run((ctx) => ctx.db.get(seeded.workspaceId))).toBeNull();
+});
+
+test("two repeats of a purge at once leave the passes of one, and only that one ends it", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const own = {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+  };
+  const purge = (): Promise<number> =>
+    t.mutation(internal.workspace.configs.purge, own);
+  const passes = async (): Promise<number[]> =>
+    (
+      await t.run((ctx) =>
+        ctx.db.system.query("_scheduled_functions").collect(),
+      )
+    )
+      .filter(
+        (job) =>
+          job.name.includes("purgeDeleted") && job.state.kind === "pending",
+      )
+      .map((job) => job.args[0].fence);
+  const first = await purge();
+  const [second, last] = (await Promise.all([purge(), purge()])).toSorted(
+    (a, b) => a - b,
+  );
+  expect(await passes()).toEqual([first, second, last]);
+  // The last one's own passes find the disk refused, so its row waits.
+  fileSystem.before = (method): Response | undefined =>
+    method === "DELETE" ? new Response(null, { status: 500 }) : undefined;
+
+  vi.advanceTimersByTime(5 * 60 * 1000);
+  await t.finishInProgressScheduledFunctions();
+
+  expect(await passes()).toEqual([last]);
+  for (const fence of [first, second])
+    await t.mutation(internal.workspace.configs.finishPurge, {
+      ...own,
+      fence: fence,
+    });
+  expect(await t.run((ctx) => ctx.db.get(own.workspaceId))).toMatchObject({
+    pending: "purging",
+    fence: last,
+  });
+
+  fileSystem.before = undefined;
+  await everyPass(t);
+  expect(fileSystem.disks.size).toBe(0);
+  expect(await t.run((ctx) => ctx.db.get(own.workspaceId))).toBeNull();
+  expect(await passes()).toEqual([]);
+});
+
+test("a repeat of a purge whose first pass never started gives it one", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const own = {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+  };
+  await t.mutation(internal.workspace.configs.purge, own);
+  await t.run(async (ctx) => {
+    const jobs = await ctx.db.system.query("_scheduled_functions").collect();
+    for (const job of jobs) await ctx.scheduler.cancel(job._id);
+  });
+  await everyPass(t);
+  expect(fileSystem.disks.size).toBe(1);
+
+  await t.mutation(internal.workspace.configs.purge, own);
+
+  await everyPass(t);
+  expect(fileSystem.disks.size).toBe(0);
+  expect(await t.run((ctx) => ctx.db.get(own.workspaceId))).toBeNull();
+});
+
 test("a purge that fails half way is done for the user, and a repeat finishes it", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);

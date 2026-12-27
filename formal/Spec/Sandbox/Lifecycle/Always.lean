@@ -113,8 +113,9 @@ theorem step_inv (inv : Inv w s) (i : Input) : Inv w (step {} w s i).1 := by
             (by intro id' c' m; simp only [State.call] at m; split at m <;> simp_all)
         · exact same_row inv rfl rfl (fun r _ g => forget_good g id)
     · exact inv
-  | drop => simp only [step]; split; · exact of_none rfl
-            · exact inv
+  | drop fence => simp only [step]; split
+                  · exact of_none rfl
+                  · exact inv
   | expire =>
     simp only [step]; split
     · split
@@ -310,9 +311,9 @@ theorem step_keeps (inv : Inv w s) (i : Input)
           · rename_i h; exact absurd k (not_keeps_creating h.2)
           · exact Or.inr ⟨r, hr, k⟩
       · exact Or.inr ⟨r, hr, k⟩
-    | drop =>
+    | drop fence =>
       simp only [step]; split
-      · rename_i h; exact absurd k (not_keeps_purging (by simpa [State.phase, hr] using h))
+      · rename_i h; exact absurd k (not_keeps_purging (by simpa [State.phase, hr] using h.1))
       · exact Or.inr ⟨r, hr, k⟩
     | _ =>
       simp only [step] <;> repeat' split
