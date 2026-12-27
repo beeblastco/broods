@@ -228,6 +228,32 @@ test("a close from before a delete takes no folder that a restore brought back a
   expect([...fileSystem.disks.keys()].sort()).toEqual([base, id].sort());
 });
 
+test.each(["before the delete lists the disks", "after it"])(
+  "a folder that a close purges %s does not stop the workspace's restore",
+  async (when) => {
+    const closing = closeIssue(undefined, () => latest);
+    const id = await folderWith(closing.namespace, "old.md");
+    const base = closing.namespace.slice(0, closing.namespace.indexOf("/"));
+    await folderWith(base, "shared.md");
+    // The workspace is in the trash since the close read it, and no disk was told yet.
+    if (when === "after it") onFirst("DELETE", base, () => closing.run());
+    else await closing.run();
+    const pass = (): Promise<number> =>
+      destroyFileSystemWorkspace(base, { fence: 1 });
+    const counted = Math.max(await pass(), await pass());
+    expect(fileSystem.disks.size).toBe(0);
+    expect(fileSystem.trash.has(id)).toBe(false);
+
+    await undeleteFileSystemWorkspace(base, {
+      fence: 2,
+      before: Date.now(),
+      expected: counted,
+    });
+
+    expect([...fileSystem.disks.keys()]).toEqual([base]);
+  },
+);
+
 test("a close whose workspace is in the trash says that the folder stays", async () => {
   const closing = closeIssue(undefined, () => latest);
   const id = await folderWith(closing.namespace, "old.md");

@@ -189,7 +189,7 @@ A list below is whole only when it ends with `end of list`. Without that line a 
 
    `unowned` folders belong to nobody and stay in the bucket. `errors` names old objects that changed or went away before their copy: such a file cannot be read (EIO) and holds the disk at `copying`. Delete the file, then copy the newer object in as in step 8 when there is one; one written only in part stays an error. Within about a minute the disk is `complete` and names the object in `leftOut`; step 10 never deletes it. An earlier checkpoint keeps the unreadable file.
 
-8. Per workspace, list what was written to the old bucket after core first stopped and is missing. `$disk`, the shared one of step 7, is also the first folder of the old keys.
+8. Per workspace, list what was written to the old bucket after core first stopped and is missing. `$disk`, the shared one of step 7, is also the first folder of the old keys. The list also shows late files that were imported and that someone has deleted since, so ask the workspace's owner before you copy one.
 
    Nothing else may write to the workspace from this list to the last copy: core cannot refuse to replace a file that appeared in between. Agree a pause with its owner: no messages, API calls or dashboard edits, cron jobs off, outside mounts ended. Then end its sandboxes, as their background jobs write too. It is quiet when this prints the same numbers twice, a minute apart. Add the disk of every private folder that gets a copy, from step 7:
 
