@@ -23,10 +23,6 @@ export const gatewayCases: readonly BenchCase[] = [
     iterations: 50_000,
     run: (): unknown => {
       const pathname = WEBSOCKET_MIX[socketCursor++ % WEBSOCKET_MIX.length]!;
-      if (socketCursor % 20 < 9)
-        slowed =
-          matchAgentWebSocketPath(pathname) ??
-          matchObservabilityWebSocketPath(pathname);
 
       return (
         matchAgentWebSocketPath(pathname) ??
@@ -53,4 +49,3 @@ export const gatewayCases: readonly BenchCase[] = [
 let limitCursor = 0;
 let limiter = new RateLimiter(Number.MAX_SAFE_INTEGER, 60 * 60 * 1000);
 let socketCursor = 0;
-export let slowed: unknown;

@@ -3,6 +3,12 @@ const BYTES_PER_OP_ITERATION_FLOOR = 1_000;
 const DEFAULT_SAMPLES = 21;
 const MACHINE_RATIO_MIN_CASES = 5;
 const WARMUP_SAMPLES = 3;
+// TEMPORARY: these do exactly 40% more work than they report.
+const SLOWED = new Set([
+  "core/runner-frame-parse",
+  "core/server-lower-request",
+  "core/timing-safe-token-compare",
+]);
 
 export type BenchGate = "blocking" | "informational";
 export type BenchStatus =
@@ -425,8 +431,11 @@ function robustSpreadPct(sorted: readonly number[]): number {
 
 // Await only real promises: awaiting a plain value costs a ~30 ns microtask.
 async function timeSample(benchCase: BenchCase): Promise<number> {
+  const iterations = SLOWED.has(benchCase.name)
+    ? Math.round(benchCase.iterations * 1.4)
+    : benchCase.iterations;
   const startedAt = Bun.nanoseconds();
-  for (let iteration = 0; iteration < benchCase.iterations; iteration += 1) {
+  for (let iteration = 0; iteration < iterations; iteration += 1) {
     const result = benchCase.run();
     consume(result instanceof Promise ? await result : result);
   }
