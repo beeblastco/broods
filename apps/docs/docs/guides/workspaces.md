@@ -420,7 +420,7 @@ A file `PUT`, `POST` or an upload link makes is writable by every sandbox user (
 
 A role or scoped key with only `workspaces:write` puts files in and makes upload links, but gets nothing that reads: a download link, a fork and a mount token need `workspaces:read` as well. One that had only write and made those until now must be given read.
 
-A write, an append or an upload link's `PUT` that names an old version in `If-Match` answers 409, and so does one past the workspace's storage limit, with "The workspace is full": what was there stays, and deleting files makes room. `If-None-Match` on a write answers 400 and writes nothing: there is no write that only makes a new file.
+A write, an append or an upload link's `PUT` that names an old version in `If-Match` answers 409, and so does one past the workspace's storage limit, with "The workspace is full": what was there stays, and deleting files makes room. On a `GET`, a `HEAD` or a download link an old version answers 412. `If-None-Match` on a write answers 400 and writes nothing: there is no write that only makes a new file.
 
 `GET /v1/workspaces/{id}/files` takes `prefix`, `delimiter=/` for one level, `limit` and `cursor` to page through a large workspace, and `DELETE` with `paths` deletes up to 2,000 in one call, one result per path.
 

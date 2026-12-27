@@ -1,4 +1,7 @@
-import { listObjectsPage } from "../../apps/core/tests/helpers/fake-file-system.ts";
+import {
+  listObjectsPage,
+  refuseUnknown,
+} from "../../apps/core/tests/helpers/fake-file-system.ts";
 
 export type Bucket = "unset" | "right" | "wrong";
 export type Net = "ok" | "lost" | "late" | "away";
@@ -89,6 +92,8 @@ export class World {
   }
 
   async fetch(input: string, init: RequestInit = {}): Promise<Response> {
+    const unknown = await refuseUnknown(new Request(input, init));
+    if (unknown) throw new Error(`${input}: ${await unknown.text()}`);
     const url = new URL(input);
     const method = init.method ?? "GET";
     // It ends old mounts and changes no file; that it may get lost is left out.

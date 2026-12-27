@@ -11,7 +11,11 @@ import {
   resetStorageForTests,
   setStorageForTests,
 } from "../src/shared/storage.ts";
+import { refuseUnknown } from "./helpers/fake-file-system.ts";
 
+// What a file tool may send along; each call takes only some of it.
+const EVERY_FIELD =
+  "path=a&at=v1&append=1&create=1&recursive=1&limit=10&cursor=c1&mode=511&uid=0&if_version=v6";
 const SECRET = "token-secret-0123456789abcdef0123456789";
 const ADMIN_SECRET = "admin-secret-0123456789abcdef0123456789";
 const DISK = "fs-0123abcd";
@@ -27,6 +31,8 @@ const fileSystem = Bun.serve({
   port: 0,
   fetch: async (request): Promise<Response> => {
     const { pathname } = new URL(request.url);
+    const unknown = await refuseUnknown(request);
+    if (unknown) return unknown;
     if (/^\/v1\/disks\/[^/]+$/.test(pathname))
       return Response.json({
         bytes: 0,
@@ -261,6 +267,39 @@ it("refuses a token the disk revoked, by its cut or its sandbox, and a body over
   expect([bySub.status, byCut.status, tooBig.status]).toEqual([401, 401, 413]);
   expect(streamed.status).toBe(413);
   expect(seen).toHaveLength(0);
+});
+
+it("sends the file server no field that the call does not take", async (): Promise<void> => {
+  const calls = [
+    ["GET", "file"],
+    ["HEAD", "file"],
+    ["PUT", "file"],
+    ["POST", "file"],
+    ["PATCH", "file"],
+    ["DELETE", "file"],
+    ["GET", "files"],
+  ] as const;
+  for (const [method, route] of calls)
+    expect(
+      (
+        await call(
+          method,
+          `${DISK}/${route}?${EVERY_FIELD}`,
+          token(DISK, true),
+          method === "PUT" || method === "POST" ? "bytes" : undefined,
+        )
+      ).status,
+    ).toBe(207);
+
+  expect(seen.map(({ method, url }) => `${method} ${url}`)).toEqual([
+    `GET /v1/disks/${DISK}/file?path=a`,
+    `HEAD /v1/disks/${DISK}/file?path=a`,
+    `PUT /v1/disks/${DISK}/file?path=a&mode=511&if_version=v6`,
+    `POST /v1/disks/${DISK}/file?path=a&mode=511&if_version=v6&append=1&create=1`,
+    `PATCH /v1/disks/${DISK}/file?path=a&mode=511&if_version=v6`,
+    `DELETE /v1/disks/${DISK}/file?path=a&if_version=v6&recursive=1`,
+    `GET /v1/disks/${DISK}/files?path=a&recursive=1&limit=10&cursor=c1`,
+  ]);
 });
 
 it("forwards an append and a mode change, and only their own flags", async (): Promise<void> => {

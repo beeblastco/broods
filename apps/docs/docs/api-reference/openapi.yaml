@@ -5792,14 +5792,18 @@ paths:
     get:
       tags: [Workspaces]
       summary: Read a workspace file
-      description: Streams the file's bytes. A `Range` header answers 206 with that byte range. `ETag` is the file's version. A scoped key or role session needs `workspaces:read` on the workspace; a `broods login` works too.
+      description: Streams the file's bytes. A `Range` header answers 206 with that byte range. `ETag` is the file's version; with `If-Match` set to another one the answer is 412. A scoped key or role session needs `workspaces:read` on the workspace; a `broods login` works too.
       security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: If-Match, in: header, schema: { type: string } }
       responses:
         "200": { description: The bytes }
         "206": { description: The requested range }
         "400": { description: "Invalid path, or one that names a folder" }
         "403": { description: "The caller may not read the workspace" }
         "404": { description: Workspace or file not found }
+        "412":
+          { description: The file is not at the version that If-Match names }
         "416": { description: The range lies past the end of the file }
         "502": { description: The file server failed or could not be reached }
         "503":
@@ -5811,11 +5815,15 @@ paths:
       summary: Read a workspace file's size and version
       description: "`Content-Length` is the size, `ETag` the version."
       security: [{ BearerAuth: [] }]
+      parameters:
+        - { name: If-Match, in: header, schema: { type: string } }
       responses:
         "200": { description: The file exists }
         "400": { description: "Invalid path, or one that names a folder" }
         "403": { description: "The caller may not read the workspace" }
         "404": { description: Workspace or file not found }
+        "412":
+          { description: The file is not at the version that If-Match names }
         "502": { description: The file server failed or could not be reached }
         "503":
           {
@@ -6291,6 +6299,7 @@ paths:
       security: []
       parameters:
         - { name: token, in: path, required: true, schema: { type: string } }
+        - { name: If-Match, in: header, schema: { type: string } }
       responses:
         "200": { description: "The file, as an attachment or inline" }
         "206": { description: The requested range }
@@ -6300,6 +6309,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "412":
+          { description: The file is not at the version that If-Match names }
         "502": { description: The file server failed or could not be reached }
         "503":
           {

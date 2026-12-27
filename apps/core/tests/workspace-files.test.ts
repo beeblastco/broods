@@ -12,12 +12,16 @@ import { resetConvexClientForTests } from "../src/shared/convex/client.ts";
 import { getStorage } from "../src/shared/storage.ts";
 import { importLegacyFilesWith } from "@broods/convex/model/fileSystem";
 import { handleWorkspaceFilesRequest } from "../src/workspace-files.ts";
+import { refuseUnknown } from "./helpers/fake-file-system.ts";
 
 const CREATED = "2026-01-01T00:00:00.000Z";
+const FILE = "/v1/workspaces/ws_1/file?path=a.txt";
 const LINK = "/v1/uploads/link-token-0123456789";
+const DOWNLOAD = "/v1/downloads/link-token-0123456789";
 const savedEnv = { ...process.env };
 let refusal: { status: number; error?: string };
 let wrote: boolean;
+let linkKind: "attachment" | "upload";
 let diskStatus: Record<string, unknown>;
 // Given first, in order, to the calls for a file.
 let fileAnswers: { status: number; error?: string }[];
@@ -25,6 +29,7 @@ let fileAnswers: { status: number; error?: string }[];
 beforeEach((): void => {
   refusal = { status: 200 };
   wrote = false;
+  linkKind = "upload";
   diskStatus = { bytes: 1 };
   fileAnswers = [];
   process.env.CONVEX_URL = "https://convex.example.com";
@@ -264,6 +269,33 @@ it.each([
   },
 );
 
+it.each([
+  ["GET", FILE, '"v7"', 200],
+  ["HEAD", FILE, '"v7"', 200],
+  ["GET", FILE, "*", 200],
+  ["GET", FILE, '"v6", "v7"', 200],
+  ["GET", FILE, '"v6"', 412],
+  ["HEAD", FILE, '"v6"', 412],
+  ["GET", DOWNLOAD, '"v7"', 200],
+  ["GET", DOWNLOAD, '"v6"', 412],
+])(
+  "a %s of %s with If-Match %s answers %d",
+  async (method, path, etag, status): Promise<void> => {
+    linkKind = "attachment";
+
+    const response = await call(method, path, undefined, { "if-match": etag });
+
+    expect(response.status).toBe(status);
+    expect(response.headers.get("etag")).toBe('"v7"');
+  },
+);
+
+it("a field that only a write has is left out of a read", async (): Promise<void> => {
+  const response = await call("GET", `${FILE}&mode=438&uid=1000&gid=1000`);
+
+  expect(response.status).toBe(200);
+});
+
 it.each(["/v1/workspaces/ws_1/file?path=a.txt", LINK])(
   "a PUT to %s with If-None-Match is refused before it writes",
   async (path): Promise<void> => {
@@ -302,6 +334,8 @@ async function answer(
     input instanceof Request ? input : new Request(input.toString(), init);
   const url = new URL(request.url);
   if (url.hostname === "file-system.example.com") {
+    const unknown = await refuseUnknown(request);
+    if (unknown) return unknown;
     const next = url.pathname.endsWith("/file") && fileAnswers.shift();
     if (next)
       return Response.json({ error: next.error }, { status: next.status });
@@ -316,7 +350,10 @@ async function answer(
 
     // A HEAD has no body: only a refusal that names no error is one of it.
     return url.pathname.endsWith("/file")
-      ? new Response(null, { status: refusal.error ? 404 : refusal.status })
+      ? new Response(null, {
+          status: refusal.error ? 404 : refusal.status,
+          headers: { "x-file-system-version": "v7" },
+        })
       : Response.json(diskStatus);
   }
   const { path } = (await request.json()) as { path: string };
@@ -329,7 +366,7 @@ async function answer(
           workspaceId: "ws_1",
           path: "a.txt",
           filename: "a.txt",
-          kind: "upload",
+          kind: linkKind,
         }
       : {
           account: { _id: "acct_1" },

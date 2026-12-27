@@ -69,6 +69,60 @@ interface Entry {
 
 const BEING_PURGED = "the disk is being purged: its id is free again soon";
 const DEFAULT_PAGE = 1000;
+const CREDENTIALS = [
+  "access_key_id",
+  "secret_access_key",
+  "session_token",
+  "expires_at",
+  "service_account_key",
+  "account_key",
+  "tenant_id",
+  "client_id",
+  "client_secret",
+];
+const LOCATION = ["store", "region", "endpoint"];
+const BUCKET = [
+  ...LOCATION,
+  "exclude",
+  "exclude_patterns",
+  "anonymous",
+  "credentials",
+];
+// What each call takes, by method and route with a checkpoint's name left out, as in the file
+// server's `admin.rs`: its request structs refuse any other field, and `no_stray_query` a query
+// on a call that is not here with one.
+const QUERY_FIELDS: Record<string, readonly string[]> = {
+  "GET /v1/disks": ["prefix", "usage"],
+  "PUT ": ["mode", "uid", "gid"],
+  "DELETE ": ["fence", "purge", "if_seq", "if_identity", "files"],
+  "GET diff": ["from", "to", "path", "cursor", "max_keys", "format"],
+  "GET file": ["path", "at"],
+  "HEAD file": ["path", "at"],
+  "PUT file": ["path", "mode", "uid", "gid", "if_version"],
+  "POST file": ["path", "append", "create", "mode", "uid", "gid", "if_version"],
+  "PATCH file": ["path", "mode", "if_version"],
+  "DELETE file": ["path", "recursive", "if_version"],
+  "GET files": ["path", "at", "recursive", "limit", "cursor"],
+  "POST rename": ["if_version"],
+  "POST snapshots/restore": ["save_as"],
+  "POST undelete": ["before", "fence"],
+};
+// A body is checked by its path in the JSON: `PUT .plain` is `plain` in the body of a create.
+const BODY_FIELDS: Record<string, readonly string[]> = {
+  "PUT ": ["plain", "import", "label", "limits", "ack"],
+  "PUT .plain": BUCKET,
+  "PUT .plain.credentials": CREDENTIALS,
+  "PUT .import": BUCKET,
+  "PUT .import.credentials": CREDENTIALS,
+  "PUT .limits": ["bytes", "inodes"],
+  "PATCH ": ["immutable", "ack"],
+  "POST branches": ["new_disk", "from_snapshot"],
+  "PUT credentials": [...LOCATION, ...CREDENTIALS],
+  "POST exclude": ["add", "remove", "add_patterns", "remove_patterns"],
+  "POST rename": ["from", "to", "replace"],
+  "POST revoke": ["before", "sub"],
+  "POST snapshots": ["name"],
+};
 // A file's version is its bytes' identity: a write of new bytes is a new version, a rename none.
 const versions = new WeakMap<Uint8Array, number>();
 let lastVersion = 0;
@@ -89,6 +143,7 @@ export function fakeFileSystemServer(): FakeFileSystemServer {
       );
 
       return (
+        (await refuseUnknown(request)) ??
         (await fake.before?.(request.method, url.pathname + url.search)) ??
         (await answer(fake, request, url))
       );
@@ -96,6 +151,27 @@ export function fakeFileSystemServer(): FakeFileSystemServer {
   };
 
   return fake;
+}
+
+/** The 400 of a call with a query or body field that the file server does not know there. */
+export async function refuseUnknown(
+  request: Request,
+): Promise<Response | undefined> {
+  const url = new URL(request.url);
+  const [, , , id, route = "", ...rest] = url.pathname.split("/");
+  const at = [route, ...(route === "snapshots" ? rest.slice(1) : rest)]
+    .filter(Boolean)
+    .join("/");
+  const call = `${request.method} ${id === undefined ? url.pathname : at}`;
+  const stray = [...url.searchParams.keys()].find(
+    (field) => !QUERY_FIELDS[call]?.includes(field),
+  );
+  if (stray) return refuse(400, `unknown field \`${stray}\` in the query`);
+  if (!BODY_FIELDS[call]) return undefined;
+  const text = await request.clone().text();
+  const field = text && unknownField(call, JSON.parse(text));
+
+  return field ? refuse(400, `unknown field \`${field}\``) : undefined;
 }
 
 /** One ListObjectsV2 page over `objects`, two entries long so every caller has to page. */
@@ -862,6 +938,18 @@ function hides(patterns: string[], path: string): boolean {
             new RegExp(`^(?:${name})$`).test(path.split("/")[at]!)),
       ),
   );
+}
+
+function unknownField(at: string, body: object): string | undefined {
+  for (const [field, value] of Object.entries(body)) {
+    if (!BODY_FIELDS[at]?.includes(field)) return field;
+    const inside = `${at}.${field}`;
+    const unknown =
+      BODY_FIELDS[inside] && value ? unknownField(inside, value) : undefined;
+    if (unknown) return unknown;
+  }
+
+  return undefined;
 }
 
 function versionOf(bytes: Uint8Array): string {
