@@ -5,7 +5,7 @@ import { v, type Infer } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import type { AgentConfig } from "./agentRules";
 import { redactConfigSecrets, REDACTED_SECRET_VALUE } from "./configValues";
-import type { SandboxConfig } from "./sandboxRules";
+import { withoutRetiredMountOptions, type SandboxConfig } from "./sandboxRules";
 
 // The crons table fields as the API returns them: timestamps as ISO strings, no internals.
 export const cronResponseValidator = v.object({
@@ -160,7 +160,7 @@ export function toPublicSandboxConfigResponse(
     ...(doc.stageId ? { stageId: doc.stageId } : {}),
     name: doc.name,
     ...(doc.description ? { description: doc.description } : {}),
-    config: redactSandboxConfigSecrets(config),
+    config: redactSandboxConfigSecrets(withoutRetiredMountOptions(config)),
     createdAt: new Date(doc.createdAt).toISOString(),
     updatedAt: new Date(doc.updatedAt).toISOString(),
   };

@@ -27,6 +27,7 @@ import {
   assertNoRetiredMountOptions,
   browserSandboxRefusal,
   DEFAULT_SANDBOX_PROVIDER,
+  withoutRetiredMountOptions,
 } from "./sandboxRules";
 import { ClientError } from "./clientError";
 
@@ -270,10 +271,12 @@ export async function decryptSandboxManifestConfig(
       },
     );
 
-    return decrypted ?? {};
+    return withoutRetiredMountOptions(decrypted ?? {});
   }
 
-  return await decryptSandboxConfig(sandbox, cipher);
+  return withoutRetiredMountOptions(
+    await decryptSandboxConfig(sandbox, cipher),
+  );
 }
 
 export function displayStageName(name: string): string {

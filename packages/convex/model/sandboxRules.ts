@@ -11,7 +11,7 @@ import {
   stringRecord,
   wholeValue,
 } from "./inputSchema";
-import { configObject, stringValues } from "./storedJson";
+import { configObject, parseOr, stringValues } from "./storedJson";
 import { normalizeHeaders } from "./mcp";
 import {
   PLATFORM_WORKER_SANDBOX_PROVIDERS,
@@ -303,6 +303,23 @@ export function assertNoRetiredMountOptions(
   options: Record<string, unknown>,
 ): void {
   assertNoneOf(RETIRED_MOUNT_OPTIONS, options);
+}
+
+/** For a config shown to a caller or merged with its edit: what is read can be sent back. */
+export function withoutRetiredMountOptions<T extends { options?: unknown }>(
+  config: T,
+): T {
+  const options = parseOr(configObject, config.options);
+  if (!options) return config;
+
+  return {
+    ...config,
+    options: Object.fromEntries(
+      Object.entries(options).filter(
+        ([key]) => !Object.hasOwn(RETIRED_MOUNT_OPTIONS, key),
+      ),
+    ),
+  };
 }
 
 /** For a read and a write: ignoring one of these would start another machine than asked for. */
@@ -728,18 +745,4 @@ function boundedPositiveInteger(max: number): z.ZodMiniNumber {
       error: `must be an integer from 1 to ${max}`,
     }),
   );
-}
-
-// So an edit of another field saves instead of being refused for what the row already held.
-function withoutRetiredMountOptions(config: SandboxConfig): SandboxConfig {
-  if (!config.options) return config;
-
-  return {
-    ...config,
-    options: Object.fromEntries(
-      Object.entries(config.options).filter(
-        ([key]) => !Object.hasOwn(RETIRED_MOUNT_OPTIONS, key),
-      ),
-    ),
-  };
 }
