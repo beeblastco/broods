@@ -110,17 +110,6 @@ test("a running span arriving after its finished copy does not downgrade it", ()
   expect(merged.map((row) => row.status)).toEqual(["ok"]);
 });
 
-test("a burst keeps the newest 2,000 rows", () => {
-  const burst = Array.from({ length: 2_500 }, (_, index) =>
-    log(`line ${index}`, index),
-  );
-  const merged = mergeLive([log("old", -1)], burst);
-
-  expect(merged).toHaveLength(2_000);
-  expect(merged[0].message).toBe("line 2499");
-  expect(merged.at(-1)?.message).toBe("line 500");
-});
-
 test("lines that only look alike stay apart, and a line's Loki copy folds into its live one", () => {
   const prefix = `{"level":"info","service":"worker","note":"${"x".repeat(60)}`;
   const batch = [

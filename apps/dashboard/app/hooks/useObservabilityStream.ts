@@ -2,6 +2,7 @@
 
 import { useParams } from "next/navigation";
 import { resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
+import { useLatestRef } from "@/app/hooks/useLatestRef";
 import { STREAM_COMMIT_MS } from "@/app/lib/perfReport";
 import {
   useCallback,
@@ -60,6 +61,8 @@ interface UseObservabilityStreamOptions {
   allSandboxes?: boolean;
   /** Trace history comes from this agent alone; live rows are still every agent's. */
   agentId?: string;
+  /** Someone reads further down or has a row open: new rows push out no old ones for longer. */
+  reading?: boolean;
 }
 
 interface UseObservabilityStreamResult<T> {
@@ -70,10 +73,6 @@ interface UseObservabilityStreamResult<T> {
   refresh: () => void;
   hasOlder: boolean;
   loadOlder: () => void;
-  newCount: number;
-  /** Rows that arrived after a ranged list loaded, held back until `showNew`. */
-  pending: T[];
-  showNew: () => void;
   /** False when the socket is not live, so the caller records no request that never went out. */
   fetchTrace: (traceId: string) => boolean;
   /** This connection's last `fetchTrace`: `history` and `error` only speak for the list. */
@@ -94,6 +93,7 @@ const ONLINE_REDIAL_GAP_MS = 15_000;
 // The gateway revoked the stage session: redialling with it only counts auth failures.
 const REVOKED_CLOSE_CODE = 4401;
 const MAX_ENTRIES = 2_000;
+const MAX_READING_ENTRIES = 10_000;
 // The gateway's own replay window: a cursor older than this may have aged out of the stream.
 const RESUME_WINDOW_MS = 30 * 60 * 1000;
 
@@ -102,13 +102,12 @@ export interface ResumeCursor {
   seq: string;
   at: number;
   historyLoaded: boolean;
-  /** Every live row up to `seq` was kept: false once the range or the row cap dropped one. */
+  /** Every live row up to `seq` was listed: false once one was dropped as outside the range. */
   whole: boolean;
 }
 
 interface CachedStream {
   entries: (ObservabilityLogEntry | ObservabilitySpanRow)[];
-  pending: (ObservabilityLogEntry | ObservabilitySpanRow)[];
   /** Never ahead of the rows cached with it. */
   cursor: ResumeCursor | null;
 }
@@ -166,6 +165,7 @@ export function useObservabilityStream(
     allSandboxes,
     agentId,
     rangeMs,
+    reading = false,
     window: timeWindow,
   } = options;
 
@@ -175,28 +175,21 @@ export function useObservabilityStream(
   const streamScopeKey = `${stream}|${projectId}|${stageSlug ?? ""}|${allSandboxes ? "*" : (sandboxId ?? "")}|${minLevel ?? ""}|${agentId ?? ""}`;
   const connKey = `${streamScopeKey}|${rangeMs ?? ""}|${timeWindow?.from ?? ""}|${timeWindow?.to ?? ""}`;
 
-  // A picked window stands still; a preset range moves on while the list is closed.
-  const rollingMs = timeWindow ? undefined : rangeMs;
-
   const [entries, setEntries] = useState<
     (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >(() => cachedStream(connKey, rollingMs).entries);
+  >(() => STREAM_CACHE.get(connKey)?.entries ?? []);
   const [status, setStatus] = useState<ObservabilityStreamStatus>("idle");
   const [history, setHistory] = useState<ObservabilityHistoryStatus>("none");
   const [error, setError] = useState<string | null>(null);
   const [lookup, setLookup] = useState<TraceLookup | null>(null);
   const [nextTo, setNextTo] = useState<number | undefined>();
-  const [pending, setPending] = useState<
-    (ObservabilityLogEntry | ObservabilitySpanRow)[]
-  >(() => cachedStream(connKey, rollingMs).pending);
   // Set with the rows it covers, so one commit caches both.
   const [heldCursor, setHeldCursor] = useState<ResumeCursor | null>(
-    () => cachedStream(connKey, rollingMs).cursor,
+    () => STREAM_CACHE.get(connKey)?.cursor ?? null,
   );
   const entriesRef = useRef(entries);
-  const pendingRef = useRef<(ObservabilityLogEntry | ObservabilitySpanRow)[]>(
-    [],
-  );
+  const readingRef = useRef(reading);
+  useLatestRef(readingRef, reading);
   const historyBusyRef = useRef(false);
   const historyRangeRef = useRef<{ from: number; to: number } | undefined>(
     undefined,
@@ -212,16 +205,16 @@ export function useObservabilityStream(
     scope: streamScopeKey,
   });
   if (connKey !== previousConnection.key) {
-    const cached = cachedStream(connKey, rollingMs);
+    const cached = STREAM_CACHE.get(connKey);
+    const kept = cached?.entries ?? [];
     setPreviousConnection({ key: connKey, scope: streamScopeKey });
     setEntries(
       previousConnection.scope === streamScopeKey
-        ? mergeBackfill(cached.entries, entries)
-        : cached.entries,
+        ? mergeBackfill(kept, entries)
+        : kept,
     );
-    setHeldCursor(cached.cursor);
+    setHeldCursor(cached?.cursor ?? null);
     setNextTo(undefined);
-    setPending(cached.pending);
     setError(null);
   }
 
@@ -231,27 +224,22 @@ export function useObservabilityStream(
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- commit timer, cut before paint
   useLayoutEffect(() => {
     scopeRef.current = connKey;
-    const cached = cachedStream(connKey, rollingMs);
-    entriesRef.current = cached.entries;
-    pendingRef.current = cached.pending;
-    cursorRef.current = cached.cursor && { ...cached.cursor };
+    const cached = STREAM_CACHE.get(connKey);
+    entriesRef.current = cached?.entries ?? [];
+    cursorRef.current = cached?.cursor ? { ...cached.cursor } : null;
 
     return () => {
       if (commitTimerRef.current !== null) clearTimeout(commitTimerRef.current);
       commitTimerRef.current = null;
       liveRef.current = [];
     };
-  }, [connKey, rollingMs]);
+  }, [connKey]);
 
   // oxlint-disable-next-line broods/no-unreasoned-state-sync -- module-level STREAM_CACHE
   useEffect(() => {
-    cacheStream(connKey, {
-      entries: entries,
-      pending: pending,
-      cursor: heldCursor,
-    });
+    cacheStream(connKey, { entries: entries, cursor: heldCursor });
     entriesRef.current = entries;
-  }, [connKey, entries, pending, heldCursor]);
+  }, [connKey, entries, heldCursor]);
 
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -313,23 +301,27 @@ export function useObservabilityStream(
     if (cursor && batch.length < liveRef.current.length) cursor.whole = false;
     liveRef.current = [];
     if (batch.length === 0) return;
-    if (rangeMs === undefined) setEntries((prev) => mergeLive(prev, batch));
-    else {
-      const updates = batch.filter((entry) =>
-        known.has("spanId" in entry ? entry.traceId : entryKey(entry)),
-      );
-      const fresh = batch.filter(
-        (entry) =>
-          !known.has("spanId" in entry ? entry.traceId : entryKey(entry)),
-      );
-      setEntries((prev) => mergeBackfill(prev, updates));
-      pendingRef.current = mergeLive(pendingRef.current, fresh);
-      if (cursor && pendingRef.current.length >= MAX_ENTRIES)
-        cursor.whole = false;
-      setPending(pendingRef.current);
+    const listed = mergeLive(entriesRef.current, batch);
+    // A page of older rows on its way says where the next one starts, so nothing is cut before it.
+    const paging =
+      historyBusyRef.current &&
+      pendingRangeRef.current?.to !== historyRangeRef.current?.to;
+    const limit = paging
+      ? listed.length
+      : Math.max(
+          readingRef.current ? MAX_READING_ENTRIES : MAX_ENTRIES,
+          entriesRef.current.length,
+        );
+    if (listed.length > limit) {
+      listed.length = limit;
+      // The rows cut off are the oldest, so scrolling down to them loads them again.
+      if (historyRangeRef.current) setNextTo(entryTime(listed[limit - 1]!) + 1);
     }
+    // Live frames and pages before the next render must see these rows as listed.
+    entriesRef.current = listed;
+    setEntries(listed);
     setHeldCursor(cursor && { ...cursor, historyLoaded: false });
-  }, [rangeMs, timeWindow]);
+  }, [timeWindow]);
 
   const connect = useCallback(() => {
     if (destroyedRef.current) return;
@@ -475,23 +467,8 @@ export function useObservabilityStream(
           if (msg.error) setError(msg.error);
         }
         flushLive();
-        const loaded = new Set(
-          [...entriesRef.current, ...msg.entries].map((entry) =>
-            "spanId" in entry ? entry.traceId : entryKey(entry),
-          ),
-        );
-        const overlaps = pendingRef.current.filter((entry) =>
-          loaded.has("spanId" in entry ? entry.traceId : entryKey(entry)),
-        );
-        const combined = mergeBackfill(msg.entries, overlaps);
-        // Live frames before the next render must see these rows as loaded.
-        entriesRef.current = mergeBackfill(entriesRef.current, combined);
-        setEntries((prev) => mergeBackfill(prev, combined));
-        pendingRef.current = pendingRef.current.filter(
-          (entry) =>
-            !loaded.has("spanId" in entry ? entry.traceId : entryKey(entry)),
-        );
-        setPending(pendingRef.current);
+        entriesRef.current = mergeBackfill(entriesRef.current, msg.entries);
+        setEntries(entriesRef.current);
 
         return;
       }
@@ -653,26 +630,12 @@ export function useObservabilityStream(
     socket.send(JSON.stringify(message));
   }, [nextTo, stream, backfill, minLevel, allSandboxes, agentId]);
 
-  const showNew = useCallback((): void => {
-    const revealed = pendingRef.current;
-    pendingRef.current = [];
-    setEntries((prev) => mergeBackfill(prev, revealed));
-    setPending([]);
-  }, []);
-
   return {
     entries: entries,
     status: projectSlug && stageSlug && apiKey ? status : "idle",
     history: history,
     error: error,
     refresh: refresh,
-    newCount: new Set(
-      pending.map((entry) =>
-        "spanId" in entry ? entry.traceId : entryKey(entry),
-      ),
-    ).size,
-    pending: pending,
-    showNew: showNew,
     hasOlder: nextTo !== undefined,
     loadOlder: loadOlder,
     fetchTrace: fetchTrace,
@@ -709,7 +672,7 @@ export function mergeBackfill<
   return combined;
 }
 
-// Same list as applying the batch one entry at a time in arrival order, capped once at the end.
+// Same list as applying the batch one entry at a time in arrival order.
 export function mergeLive<
   T extends ObservabilityLogEntry | ObservabilitySpanRow,
 >(prev: T[], batch: T[]): T[] {
@@ -727,14 +690,11 @@ export function mergeLive<
     const queued = fresh.get(key);
     fresh.set(key, queued ? preferEntry(queued, entry) : entry);
   }
-  const next = [...fresh.values()]
+
+  return [...fresh.values()]
     .reverse()
     .concat(listed)
     .sort((a, b) => entryTime(b) - entryTime(a));
-
-  const limit = Math.max(MAX_ENTRIES, prev.length);
-
-  return next.length > limit ? next.slice(0, limit) : next;
 }
 
 /** Doubles from 3 s to a minute; null when the close means a new credential is needed. */
@@ -758,28 +718,6 @@ export function resumeSeqFor(
     now - cursor.at < RESUME_WINDOW_MS
     ? cursor.seq
     : undefined;
-}
-
-// Rows a view held back stay held back, unless some were dropped: then the full load brings them.
-// A run is listed by its start, so one that started before the range goes with all its rows.
-function cachedStream(key: string, rollingMs = Infinity): CachedStream {
-  const cached = STREAM_CACHE.get(key);
-  const pending = cached?.cursor?.whole ? cached.pending : [];
-  const from = Date.now() - rollingMs;
-  const outside = new Set(
-    pending
-      .filter((entry) => entryTime(entry) < from)
-      .map((entry) => ("spanId" in entry ? entry.traceId : entryKey(entry))),
-  );
-
-  return {
-    entries: cached?.entries ?? [],
-    pending: pending.filter(
-      (entry) =>
-        !outside.has("spanId" in entry ? entry.traceId : entryKey(entry)),
-    ),
-    cursor: cached?.cursor ?? null,
-  };
 }
 
 function cacheStream(key: string, cached: CachedStream): void {

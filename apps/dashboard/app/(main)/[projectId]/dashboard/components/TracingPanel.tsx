@@ -27,7 +27,6 @@ import {
 import {
   historyEnd,
   isRootSpanKind,
-  mergeBackfill,
   useObservabilityStream,
   type ObservabilitySpanRow,
   type TaskWaitingOn,
@@ -100,6 +99,7 @@ import {
   useState,
   type MouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   emptyStreamMessage,
@@ -108,6 +108,7 @@ import {
 } from "./ObservabilityToolbar";
 import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
+import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { useRemembered } from "@/app/hooks/useRemembered";
@@ -579,6 +580,7 @@ interface ListRow {
 
 interface TaskListPaneProps {
   rail: boolean;
+  scroller: RefObject<HTMLDivElement | null>;
   rows: ListRow[];
   agentNames: ReadonlyMap<string, string> | undefined;
   now: number;
@@ -659,6 +661,7 @@ export function TracingPanel({
   >(new Map());
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [selectedTaskKey, setSelectedTaskKey] = useState<string | null>(null);
+  const { scroller, reading } = useSteadyScroll(selectedTaskKey);
   const {
     query: filter,
     setQuery: setFilter,
@@ -684,7 +687,6 @@ export function TracingPanel({
     setTimeWindow(next);
     dropTrace();
   };
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const now = useNow();
   const [continueAttempts, setContinueAttempts] = useState<
     ReadonlyMap<string, ContinueAttempt>
@@ -706,9 +708,6 @@ export function TracingPanel({
     lookup,
     hasOlder,
     loadOlder,
-    newCount,
-    pending,
-    showNew,
   } = useObservabilityStream({
     stream: "traces",
     projectSlug: projectSlug,
@@ -718,6 +717,7 @@ export function TracingPanel({
     rangeMs: rangeMs(range),
     window: timeWindow,
     agentId: namedAgent(filter, agents)?.id,
+    reading: reading,
   });
 
   const bounds = useMemo(
@@ -736,12 +736,10 @@ export function TracingPanel({
   // Text by SealedField id.
   const [opened, setOpened] = useState(NOTHING_OPENED);
   const listed = useMemo(() => {
-    const spans = taskSearch ? mergeBackfill(entries, pending) : entries;
-
     const texts = streaming || !canReveal ? NOTHING_OPENED : opened;
 
-    return spans.map((span) => withOpenedText(span, texts));
-  }, [taskSearch, entries, pending, streaming, canReveal, opened]);
+    return entries.map((span) => withOpenedText(span, texts));
+  }, [entries, streaming, canReveal, opened]);
   const askedRef = useRef(new Map<string, "asked" | "failed">());
   // Each call is one audit row, so only what the viewer opens is asked for, once. A failed call
   // is asked again only when the viewer opens the span again (`retry`), never by a live update.
@@ -839,11 +837,22 @@ export function TracingPanel({
     [allGroups],
   );
 
-  const visibleGroups = useMemo(
-    () => groups.slice(0, visibleCount),
-    [groups, visibleCount],
-  );
-  const remaining = groups.length - visibleGroups.length;
+  const listView = `${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
+  const {
+    visible: visibleGroups,
+    from: visibleFrom,
+    to: visibleTo,
+    remaining,
+    show,
+    showMore,
+  } = useVisibleRows({
+    rows: groups,
+    keyOf: groupKey,
+    pageSize: PAGE_SIZE,
+    view: listView,
+    reading: reading,
+    scroller: scroller,
+  });
   const taskMissing = taskSearch && history === "loaded" && groups.length === 0;
   const [retriedFilter, setRetriedFilter] = useState<string | null>(null);
   const taskWaiting = taskMissing && retriedFilter !== deferredFilter;
@@ -858,9 +867,9 @@ export function TracingPanel({
     return () => clearTimeout(timer);
   }, [taskWaiting, deferredFilter, refresh]);
   const loadMore = useCallback((): void => {
-    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    if (remaining > 0) showMore();
     else loadOlder();
-  }, [remaining, loadOlder]);
+  }, [remaining, loadOlder, showMore]);
   const end = historyEnd({
     status: status,
     // The socket answers one history question at a time, so older pages wait for a lookup.
@@ -869,6 +878,8 @@ export function TracingPanel({
     remaining: remaining,
   });
 
+  // With nothing picked, the newest run at load stays open; the next one must not replace it.
+  const [shown, setShown] = useState({ key: "", view: listView });
   const selectedGroup = useMemo(() => {
     // The listed run first. One whose status moved it out of the tab keeps its waterfall.
     for (const group of [...visibleGroups, ...anyStatusGroups]) {
@@ -879,8 +890,19 @@ export function TracingPanel({
       if (subagent) return subagent;
     }
 
-    return visibleGroups[0] ?? null;
-  }, [visibleGroups, anyStatusGroups, selectedTaskKey]);
+    return (
+      (shown.view === listView &&
+        visibleGroups.find((group) => groupKey(group) === shown.key)) ||
+      (visibleGroups[0] ?? null)
+    );
+  }, [visibleGroups, anyStatusGroups, selectedTaskKey, shown, listView]);
+  const shownKey = selectedGroup ? groupKey(selectedGroup) : "";
+  if (
+    history === "loaded" &&
+    (shownKey !== shown.key || listView !== shown.view)
+  ) {
+    setShown({ key: shownKey, view: listView });
+  }
   // Counts each time the viewer opens a run, so opening one again retries its failed calls.
   const [openings, setOpenings] = useState(0);
   const seenOpeningRef = useRef(openings);
@@ -926,14 +948,6 @@ export function TracingPanel({
     [selectedGroup, groupByTrace],
   );
 
-  const filterSignature = `${filter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
-  const [prevFilterSignature, setPrevFilterSignature] =
-    useState(filterSignature);
-  if (filterSignature !== prevFilterSignature) {
-    setPrevFilterSignature(filterSignature);
-    setVisibleCount(PAGE_SIZE);
-  }
-
   // A ?trace= focuses once (focusedRef), so a later filter edit is not re-fought.
   const focusedRef = useRef<string | null>(null);
   const fetchedRef = useRef<string | null>(null);
@@ -975,12 +989,6 @@ export function TracingPanel({
       if (history === "loading" || history === "none" || lookup?.loading) {
         return;
       }
-      // A run still going is only in the live rows held back from the list.
-      if (pending.some((span) => span.traceId === focusTraceId)) {
-        showNew();
-
-        return;
-      }
       if (fetchedRef.current !== focusKey || !lookup) {
         if (fetchTrace(focusTraceId)) fetchedRef.current = focusKey;
 
@@ -1003,8 +1011,8 @@ export function TracingPanel({
     // oxlint-disable-next-line react/set-state-in-effect -- selection follows router ?trace=
     setSelectedTaskKey(spanKey(target.root));
     if (target !== groups[index]) openStack(groups[index]);
-    if (index >= visibleCount) {
-      setVisibleCount(index + 1);
+    if (index < visibleFrom || index >= visibleTo) {
+      show(index);
 
       return;
     }
@@ -1021,14 +1029,14 @@ export function TracingPanel({
     allGroups,
     groupByTrace,
     listRows,
-    visibleCount,
+    visibleFrom,
+    visibleTo,
+    show,
     history,
     status,
     entries,
     fetchTrace,
     lookup,
-    pending,
-    showNew,
     now,
     setFilter,
     setRange,
@@ -1100,8 +1108,8 @@ export function TracingPanel({
       );
       event.preventDefault();
       const paged = nextIndex >= listRows.length;
-      if (paged) setVisibleCount(visibleCount + 1);
-      const next = paged ? groups[visibleCount] : listRows[nextIndex]?.group;
+      if (paged) show(visibleTo);
+      const next = paged ? groups[visibleTo] : listRows[nextIndex]?.group;
       if (!next) return;
       pickTask(next.root);
       requestAnimationFrame(() =>
@@ -1113,7 +1121,7 @@ export function TracingPanel({
     window.addEventListener("keydown", onKeyDown);
 
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [groups, listRows, remaining, selectedGroup, visibleCount, pickTask]);
+  }, [groups, listRows, remaining, selectedGroup, visibleTo, show, pickTask]);
 
   const toggle = (key: string): void => {
     setToggled((current) => flipped(current, key));
@@ -1209,16 +1217,6 @@ export function TracingPanel({
         refreshTitle={error ?? "Refresh traces"}
         isError={status === "error"}
       />
-      {newCount > 0 && !taskSearch && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="cursor-pointer"
-          onClick={showNew}
-        >
-          Show {newCount} new runs
-        </Button>
-      )}
       {error && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -1249,6 +1247,7 @@ export function TracingPanel({
         <TaskListPane
           // Never narrow while empty: the empty message needs the width.
           rail={rail && listRows.length > 0}
+          scroller={scroller}
           rows={listRows}
           agentNames={agentNames}
           now={now}
@@ -1945,6 +1944,10 @@ function scheduleOf(root: ObservabilitySpanRow): string | null {
         typeof timezone === "string" ? timezone : undefined,
       )
     : null;
+}
+
+function groupKey(group: SpanGroup): string {
+  return spanKey(group.root);
 }
 
 function spanKey(span: ObservabilitySpanRow): string {
@@ -3152,6 +3155,7 @@ function TaskListFold({
 
 function TaskListPane({
   rail,
+  scroller,
   rows,
   agentNames,
   now,
@@ -3170,9 +3174,10 @@ function TaskListPane({
 }: TaskListPaneProps): React.JSX.Element {
   return (
     <div
+      ref={scroller}
       data-scroll-pane
       className={cn(
-        "fade-block max-h-72 shrink-0 overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
+        "fade-block max-h-72 shrink-0 [overflow-anchor:none] overflow-x-hidden overflow-y-auto border-b border-border @3xl/tracing:max-h-none @3xl/tracing:border-r @3xl/tracing:border-b-0",
         rail ? "@3xl/tracing:w-52" : "@3xl/tracing:w-96",
       )}
     >
@@ -3289,6 +3294,7 @@ const TaskListRow = memo(function TaskListRow({
 
   return (
     <div
+      data-row-key={spanKey(root)}
       className={cn(
         "flex h-7.5 items-center border-b border-border/40 text-sm transition-colors",
         isSelected ? "bg-accent" : "hover:bg-accent/50",

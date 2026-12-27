@@ -18,6 +18,7 @@ import {
   type ObservabilityLogEntry,
 } from "@/app/hooks/useObservabilityStream";
 import { LoadMore } from "@/app/components/LoadMore";
+import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
 import { useNow } from "@/app/hooks/useNow";
 import { useObservabilityView } from "@/app/hooks/useObservabilityView";
 import { fadeBelow } from "@/app/lib/fadeBelow";
@@ -126,7 +127,7 @@ export function MonitoringPanel({
     window: timeWindow,
     setWindow: setTimeWindow,
   } = useObservabilityView(LOG_VIEW);
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const { scroller, reading } = useSteadyScroll(selectedKey);
   const now = useNow();
 
   const viewTrace = (traceId: string): void =>
@@ -150,26 +151,18 @@ export function MonitoringPanel({
     [deferredFilter, agents],
   );
 
-  const {
-    entries,
-    status,
-    history,
-    error,
-    refresh,
-    hasOlder,
-    loadOlder,
-    newCount,
-    showNew,
-  } = useObservabilityStream({
-    stream: "logs",
-    projectSlug: projectSlug,
-    stageSlug: stageSlug,
-    apiKey: apiKey,
-    backfill: 50,
-    rangeMs: rangeMs(range),
-    window: timeWindow,
-    minLevel: wantsDebug ? "DEBUG" : "INFO",
-  });
+  const { entries, status, history, error, refresh, hasOlder, loadOlder } =
+    useObservabilityStream({
+      stream: "logs",
+      projectSlug: projectSlug,
+      stageSlug: stageSlug,
+      apiKey: apiKey,
+      backfill: 50,
+      rangeMs: rangeMs(range),
+      window: timeWindow,
+      minLevel: wantsDebug ? "DEBUG" : "INFO",
+      reading: reading,
+    });
 
   const bounds = useMemo(
     () => effectiveWindow(timeWindow, range, now),
@@ -206,20 +199,18 @@ export function MonitoringPanel({
     [entries],
   );
 
-  const filterSignature = `${filter}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
-  const [prevFilterSignature, setPrevFilterSignature] =
-    useState(filterSignature);
-  if (filterSignature !== prevFilterSignature) {
-    setPrevFilterSignature(filterSignature);
-    setVisibleCount(PAGE_SIZE);
-  }
-
-  const visible = filtered.slice(0, visibleCount);
-  const remaining = filtered.length - visible.length;
+  const { visible, remaining, showMore } = useVisibleRows({
+    rows: filtered,
+    keyOf: entryKey,
+    pageSize: PAGE_SIZE,
+    view: `${deferredFilter}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
+    reading: reading,
+    scroller: scroller,
+  });
   const loadMore = useCallback((): void => {
-    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    if (remaining > 0) showMore();
     else loadOlder();
-  }, [remaining, loadOlder]);
+  }, [remaining, loadOlder, showMore]);
   const end = historyEnd({
     status: status,
     history: history,
@@ -254,16 +245,6 @@ export function MonitoringPanel({
         refreshTitle={error ?? "Refresh logs"}
         isError={status === "error"}
       />
-      {newCount > 0 && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="cursor-pointer"
-          onClick={showNew}
-        >
-          Show {newCount} new logs
-        </Button>
-      )}
       {error && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -272,6 +253,7 @@ export function MonitoringPanel({
 
       <DetailSplit
         flush
+        scroller={scroller}
         detail={
           selected && (
             <DetailPanel
@@ -511,6 +493,7 @@ const LogRow = memo(function LogRow({
 
   return (
     <DataTableRow
+      data-row-key={entryKey(entry)}
       selected={isSelected}
       onClick={() => onSelect(entryKey(entry))}
       className="align-baseline"

@@ -21,7 +21,6 @@ test("a task: link lists its run when it arrives after the history loaded", asyn
 
   await expect(page.locator(`#task-${LATE_TRACE}`)).toBeVisible();
   await expect(page.locator(`#task-${OTHER_TRACE}`)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /new runs/ })).toHaveCount(0);
   expect(subscribes()).toBe(1);
 });
 

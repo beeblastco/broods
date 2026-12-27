@@ -26,6 +26,7 @@ interface Published {
 interface View {
   agentId?: string;
   rangeMs?: number;
+  reading?: boolean;
 }
 
 const originals = STUBBED.map(
@@ -39,10 +40,10 @@ let sockets: FakeSocket[] = [];
 let subscribes: ObservabilitySubscribeMessage[] = [];
 let stageKey = 0;
 let held: ObservabilitySpanRow[] = [];
+let hasOlder = false;
 let historyStatus = "";
-let newCount = 0;
+let loadOlder = (): void => {};
 let refresh = (): void => {};
-let showNew = (): void => {};
 let switchTo = (_view: View): void => {};
 let unmount = (): void => {};
 
@@ -234,52 +235,29 @@ test("only the same list within 30 minutes resumes, and Refresh never does", () 
   expect(subscribes.at(-1)).not.toHaveProperty("afterSeq");
 });
 
-test("a list that dropped rows loads in full again", () => {
-  startStage(2_100);
-  openList({ rangeMs: HOUR });
-  advance(3_000);
-  unmount();
-  openList({ rangeMs: HOUR });
-  advance(3_000);
-  expect(subscribes.at(-1)).not.toHaveProperty("afterSeq");
-  unmount();
-
+test("a list that dropped a row outside its range loads in full again, also after a reconnect", () => {
   // The second row started before the range, and nothing of its trace is listed yet.
   startStage(1);
   publish(1, 2 * HOUR);
   publish(1);
   openList({ rangeMs: HOUR });
   advance(1_000);
+  act(() => sockets.at(-1)?.drop());
+  advance(5_000);
+  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "3");
+  publish(1);
+  advance(1_000);
   unmount();
   openList({ rangeMs: HOUR });
   advance(1_000);
   expect(subscribes.at(-1)).not.toHaveProperty("afterSeq");
 });
 
-test("a reconnect does not forget that the list dropped rows", () => {
-  startStage(2_100);
-  openList({ rangeMs: HOUR });
-  advance(3_000);
-  expect(held).toHaveLength(2_000);
-  act(() => showNew());
-  act(() => sockets.at(-1)?.drop());
-  advance(5_000);
-  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "2100");
-  publish(1);
-  advance(1_000);
-  unmount();
-
-  openList({ rangeMs: HOUR });
-  advance(3_000);
-  expectEveryRow();
-});
-
-test("a visit to a busy stage grows the list by one history page at most, and rows shown stay", () => {
+test("visits to a busy stage ask only for new rows and grow the list by one history page each", () => {
   startStage(250);
   openList({ rangeMs: HOUR });
   advance(1_000);
-  act(() => showNew());
-  const shown = published.map(({ row }) => row.spanId);
+  sent = 0;
   for (let visit = 0; visit < 12; visit++) {
     unmount();
     advance(MINUTE);
@@ -287,67 +265,45 @@ test("a visit to a busy stage grows the list by one history page at most, and ro
     openList({ rangeMs: HOUR });
     advance(3_000);
   }
-  const ids = held.map((row) => row.spanId);
-  expect(ids.length).toBeLessThanOrEqual(250 + 2_000 + 12 * 50);
-  expect(newCount).toBeLessThanOrEqual(2_000);
-  expect(ids).toEqual(expect.arrayContaining(shown));
-
-  // Rows were dropped, so opens load in full until the stage is calm again.
-  expect(subscribes.at(-1)).not.toHaveProperty("afterSeq");
-  unmount();
-  advance(40 * MINUTE);
-  publish(5);
-  openList({ rangeMs: HOUR });
-  advance(1_000);
-  unmount();
-  openList({ rangeMs: HOUR });
-  advance(1_000);
-  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "3255");
+  expect(sent).toBe(12 * 250);
+  expect(held.length).toBeLessThanOrEqual(2_000 + 12 * 50);
 });
 
-test("rows held back come back held back, and only while they are not listed", () => {
+test("new rows join an open list by themselves, and are there when it is reopened", () => {
   startStage(0);
   openList({ rangeMs: HOUR });
   advance(1_000);
   publish(60);
   advance(1_000);
-  expect(newCount).toBe(60);
+  expectEveryRow();
   unmount();
   openList({ rangeMs: HOUR });
-  expect(newCount).toBe(60);
-
-  // The history page lists the newest 50, so only the other 10 still wait.
-  advance(1_000);
-  expect(newCount).toBe(10);
-  expectEveryRow();
-
-  // Shown in another range, they are listed here too.
-  switchTo({ rangeMs: 24 * HOUR });
-  advance(1_000);
-  act(() => showNew());
-  switchTo({ rangeMs: HOUR });
-  advance(1_000);
-  expect(newCount).toBe(0);
   expectEveryRow();
 });
 
-test("rows held back do not come back once their run left the range", () => {
-  startStage(0);
-  openList({ rangeMs: HOUR });
-  advance(1_000);
-  publish(1, 50 * MINUTE);
-  const { at, row } = published[0];
-  published.push({ at: at, row: { ...row, spanId: "step", startTimeMs: at } });
-  publish(60);
-  advance(1_000);
-  expect(newCount).toBe(61);
-  unmount();
-
-  advance(20 * MINUTE);
-  openList({ rangeMs: HOUR });
-  advance(1_000);
-  expect(subscribes.at(-1)).toHaveProperty("afterSeq", "62");
-  expect(newCount).toBe(10);
+test("a list being read keeps the rows below, and another gets them back by scrolling", () => {
+  for (const reading of [true, false]) {
+    startStage(50);
+    openList({ rangeMs: HOUR, reading: reading });
+    advance(1_000);
+    advance(MINUTE);
+    publish(2_500);
+    advance(5_000);
+    if (reading) {
+      expectEveryRow();
+      expect(hasOlder).toBe(false);
+    } else {
+      expect(held).toHaveLength(2_000);
+      expect(hasOlder).toBe(true);
+      act(() => loadOlder());
+      const cut = held.at(-1)?.startTimeMs ?? 0;
+      expect(subscribes.at(-1)).toMatchObject({
+        historyOnly: true,
+        range: { to: cut + 1 },
+      });
+    }
+    unmount();
+  }
 });
 
 function advance(ms: number): void {
@@ -374,7 +330,7 @@ function fakeNode(nodeType: number, ownerDocument?: Document): object {
   };
 }
 
-function List({ agentId, rangeMs }: View): null {
+function List({ agentId, rangeMs, reading }: View): null {
   const list = useObservabilityStream({
     stream: "traces",
     projectSlug: "demo",
@@ -383,12 +339,13 @@ function List({ agentId, rangeMs }: View): null {
     backfill: 50,
     rangeMs: rangeMs,
     agentId: agentId,
+    reading: reading,
   });
-  held = [...list.entries, ...list.pending];
+  held = list.entries;
+  hasOlder = list.hasOlder;
   historyStatus = list.history;
-  newCount = list.newCount;
+  loadOlder = list.loadOlder;
   refresh = list.refresh;
-  showNew = list.showNew;
 
   return null;
 }

@@ -6,6 +6,7 @@ import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
 import { LoadMore } from "@/app/components/LoadMore";
 import { Button } from "@/app/components/ui/button";
+import { useSteadyScroll, useVisibleRows } from "@/app/hooks/useLiveList";
 import { useNow } from "@/app/hooks/useNow";
 import {
   entryKey,
@@ -81,6 +82,7 @@ export function SandboxLogsPanel({
 }: Props): React.JSX.Element {
   const { navigate } = useRouteIntent();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const { scroller, reading } = useSteadyScroll(selectedKey);
   const {
     query: search,
     setQuery: setSearch,
@@ -95,27 +97,19 @@ export function SandboxLogsPanel({
     () => agentIdsFor(parseQuery(deferredSearch, QUERY_FIELDS), agents),
     [deferredSearch, agents],
   );
-  const {
-    entries,
-    status,
-    history,
-    error,
-    refresh,
-    hasOlder,
-    loadOlder,
-    newCount,
-    showNew,
-  } = useObservabilityStream({
-    stream: "logs",
-    projectSlug: scope.projectSlug,
-    stageSlug: scope.stageSlug,
-    apiKey: scope.apiKey,
-    backfill: PAGE_SIZE,
-    rangeMs: rangeMs(range),
-    window: timeWindow,
-    minLevel: "DEBUG",
-    allSandboxes: true,
-  });
+  const { entries, status, history, error, refresh, hasOlder, loadOlder } =
+    useObservabilityStream({
+      stream: "logs",
+      projectSlug: scope.projectSlug,
+      stageSlug: scope.stageSlug,
+      apiKey: scope.apiKey,
+      backfill: PAGE_SIZE,
+      rangeMs: rangeMs(range),
+      window: timeWindow,
+      minLevel: "DEBUG",
+      allSandboxes: true,
+      reading: reading,
+    });
   const bounds = useMemo(
     () => effectiveWindow(timeWindow, range, now),
     [timeWindow, range, now],
@@ -140,19 +134,18 @@ export function SandboxLogsPanel({
     [filtered, selectedKey],
   );
 
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
-  const viewSignature = `${search}|${range}|${timeWindow?.from}|${timeWindow?.to}`;
-  const [prevViewSignature, setPrevViewSignature] = useState(viewSignature);
-  if (viewSignature !== prevViewSignature) {
-    setPrevViewSignature(viewSignature);
-    setVisibleCount(PAGE_SIZE);
-  }
-  const visible = filtered.slice(0, visibleCount);
-  const remaining = filtered.length - visible.length;
+  const { visible, remaining, showMore } = useVisibleRows({
+    rows: filtered,
+    keyOf: entryKey,
+    pageSize: PAGE_SIZE,
+    view: `${deferredSearch}|${range}|${timeWindow?.from}|${timeWindow?.to}`,
+    reading: reading,
+    scroller: scroller,
+  });
   const loadMore = useCallback((): void => {
-    if (remaining > 0) setVisibleCount((count) => count + PAGE_SIZE);
+    if (remaining > 0) showMore();
     else loadOlder();
-  }, [remaining, loadOlder]);
+  }, [remaining, loadOlder, showMore]);
   const end = historyEnd({
     status: status,
     history: history,
@@ -193,16 +186,6 @@ export function SandboxLogsPanel({
         refreshTitle={error ?? "Refresh logs"}
         isError={status === "error"}
       />
-      {newCount > 0 && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="cursor-pointer"
-          onClick={showNew}
-        >
-          Show {newCount} new lines
-        </Button>
-      )}
       {error && history === "failed" && entries.length > 0 && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -210,6 +193,7 @@ export function SandboxLogsPanel({
       )}
       <DetailSplit
         flush
+        scroller={scroller}
         detail={
           selected && (
             <JobDetail
@@ -416,6 +400,7 @@ const LineRow = memo(function LineRow({
 
   return (
     <DataTableRow
+      data-row-key={entryKey(entry)}
       selected={isSelected}
       onClick={() => onSelect(entryKey(entry))}
       className="align-baseline"

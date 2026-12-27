@@ -24,7 +24,7 @@ export async function answerObservabilitySocket(
     /** The first lookup by id gets no answer. */
     stallLookup?: boolean;
   },
-): Promise<(span: ObservabilitySpanRow) => void> {
+): Promise<(entry: ObservabilityLogEntry | ObservabilitySpanRow) => void> {
   const sockets: WebSocketRoute[] = [];
   let stalled = streams.stallLookup ?? false;
   await page.clock.setFixedTime(NOW_MS);
@@ -87,10 +87,11 @@ export async function answerObservabilitySocket(
     });
   });
 
-  // Sends one live span to every open socket.
-  return (span): void => {
+  // Sends one live row to every open socket.
+  return (entry): void => {
+    const type = "spanId" in entry ? "span" : "log";
     for (const socket of sockets) {
-      socket.send(JSON.stringify({ type: "span", entry: span }));
+      socket.send(JSON.stringify({ type: type, entry: entry }));
     }
   };
 }
