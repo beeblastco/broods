@@ -1,5 +1,10 @@
 import { ClientError } from "@broods/convex/model/clientError";
-import type { CommandResult, Sandbox } from "e2b";
+import type {
+  CommandResult,
+  Sandbox,
+  SandboxConnectOpts,
+  SandboxOpts,
+} from "e2b";
 import { Buffer } from "node:buffer";
 import { setSandboxInstanceSpecs } from "../../shared/convex/sandbox-instances.ts";
 import { optionalEnv } from "../../shared/env.ts";
@@ -305,7 +310,7 @@ export class E2BSandboxExecutor implements SandboxExecutor {
   }
 }
 
-function e2bApiOptions(config: SandboxExecutorConfig): Record<string, unknown> {
+function e2bApiOptions(config: SandboxExecutorConfig): SandboxConnectOpts {
   const options = config.options ?? {};
   const apiKey = configString(options.apiKey) ?? optionalEnv("E2B_API_KEY");
 
@@ -341,7 +346,7 @@ function e2bBackgroundCommand(
 function e2bCreateOptions(
   config: SandboxExecutorConfig,
   persistent: boolean,
-): Record<string, unknown> {
+): SandboxOpts {
   const options = config.options ?? {};
   const apiKey = configString(options.apiKey) ?? optionalEnv("E2B_API_KEY");
 
