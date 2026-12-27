@@ -25,24 +25,16 @@ globalThis.fetch = Object.assign(
   },
 );
 
-// node:http, node:https and node:tls connect through here; a string arg is a Unix socket.
+type ConnectArgs = [net.SocketConnectOpts | number | string, ...unknown[]];
+
+// net.connect, node:http, node:https and node:tls all connect through here.
 // oxlint-disable-next-line typescript/unbound-method -- Reflect.apply below calls it on the socket
 const realConnect = net.Socket.prototype.connect;
 net.Socket.prototype.connect = function (
   this: net.Socket,
-  ...args: [net.SocketConnectOpts | number | string, ...unknown[]]
+  ...args: ConnectArgs | [ConnectArgs]
 ): net.Socket {
-  const [first, second] = args;
-  const host =
-    typeof first === "number"
-      ? typeof second === "string"
-        ? second
-        : "localhost"
-      : typeof first === "string"
-        ? "localhost"
-        : "path" in first
-          ? "localhost"
-          : (first.host ?? "localhost");
+  const host = connectHost(args);
   try {
     assertLoopback(host);
   } catch (error) {
@@ -91,6 +83,18 @@ afterEach(async (): Promise<void> => {
     );
   }
 });
+
+// All of them but a direct socket.connect() pass their arguments as one array, and node:http
+// adds `path: null`. A set path, or a string argument, is a Unix socket.
+function connectHost(args: ConnectArgs | [ConnectArgs]): string {
+  const [first, second] = Array.isArray(args[0]) ? args[0] : args;
+  if (typeof first === "number")
+    return typeof second === "string" ? second : "localhost";
+  if (typeof first !== "object" || ("path" in first && first.path))
+    return "localhost";
+
+  return ("host" in first && first.host) || "localhost";
+}
 
 function assertLoopback(host: string): void {
   const hostname = host.replace(/:\d+$/, "");

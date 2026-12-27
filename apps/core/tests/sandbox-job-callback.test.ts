@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import * as asyncToolResult from "../src/harness/async-tool-result.ts";
 import type { AsyncToolResultRecord } from "../src/harness/async-tool-result.ts";
+import { hasLiveOwner, takeNextIngress } from "../src/harness/ingress.ts";
 import * as sandboxes from "../src/harness/sandbox/index.ts";
 import type { SandboxExecutor } from "../src/harness/sandbox/types.ts";
+import { runtime } from "../src/shared/convex/runtime.ts";
 import { getStorage, resetStorageForTests } from "../src/shared/storage.ts";
 import * as workspaces from "../src/shared/workspaces.ts";
 import { coreRequest } from "./helpers/http.ts";
 
-const { handler } = await import("../src/harness/handler.ts");
+const { asyncToolRowRuntime, handler } =
+  await import("../src/harness/handler.ts");
 
 const WORKSPACE_NAMESPACE = "acct_1/ws_1";
 
@@ -94,4 +97,45 @@ describe("sandbox job callback", () => {
   it("leaves a sandbox of another workspace alone", async (): Promise<void> => {
     expect(await completeJob("acct_1/ws_10")).toEqual([]);
   });
+
+  it("rebuilds a channel run's secrets with the channel's own", async (): Promise<void> => {
+    spyOn(getStorage().agents, "getById").mockResolvedValue({
+      accountId: "acct_1",
+      agentId: "agent_1",
+      name: "agent",
+      config: { channels: { slack: { botToken: "xoxb-channel-secret" } } },
+      createdAt: "2026-12-09T00:00:00.000Z",
+      updatedAt: "2026-12-09T00:00:00.000Z",
+    });
+    spyOn(runtime, "query").mockResolvedValue({
+      channelName: "slack",
+      source: {},
+    });
+    const row = jobRow(WORKSPACE_NAMESPACE);
+    const secrets = async (
+      delivery: AsyncToolResultRecord["delivery"],
+    ): Promise<string[]> =>
+      (await asyncToolRowRuntime({ ...row, delivery: delivery })).secretValues;
+
+    expect(
+      await secrets({ kind: "channel", channelName: "slack", source: {} }),
+    ).toContain("xoxb-channel-secret");
+    expect(await secrets({ kind: "async" })).toEqual([]);
+  });
+});
+
+it("a run is over once a later one owns its conversation", async (): Promise<void> => {
+  spyOn(runtime, "mutate").mockResolvedValue({
+    eventId: "event_2",
+    ownerGeneration: 2,
+  } as unknown as Awaited<ReturnType<typeof runtime.mutate>>);
+  await takeNextIngress({
+    conversationKey: "conversation_1",
+    ownerEventId: "event_1",
+    ownerGeneration: 1,
+  });
+
+  expect(hasLiveOwner("conversation_1")).toBe(true);
+  expect(hasLiveOwner("conversation_1", 2)).toBe(true);
+  expect(hasLiveOwner("conversation_1", 1)).toBe(false);
 });

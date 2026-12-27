@@ -1190,6 +1190,8 @@ private def jobContext (cfg request : Json) : M (Json × Json × String) := do
   let id ← effect "getSandboxExternalId" [provider, key]
   if !truthy id then return ← fail "no reserved MicroVM for this workspace"
   let (_, endpoint) ← reconnect cfg id
+  rawSpawn "saveSandboxInstance"
+    [provider, key, id, accountOf cfg, field (field cfg "controlPlane") "releaseAfterIdleSeconds"]
   return (id, endpoint, ← jobsDirOf cfg (str key))
 
 /-- A job script run on the VM, read as its stdout. -/
