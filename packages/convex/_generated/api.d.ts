@@ -7158,6 +7158,7 @@ export declare const internal: {
         createdAt: number;
         month: string;
         stripeCustomerId: string | null;
+        stripeSubscriptionId: string | null;
       }
     >;
     send: FunctionReference<

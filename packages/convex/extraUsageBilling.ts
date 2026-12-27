@@ -72,6 +72,7 @@ const pendingChargeValidator = v.object({
   }),
   createdAt: v.number(),
   stripeCustomerId: v.union(v.string(), v.null()),
+  stripeSubscriptionId: v.union(v.string(), v.null()),
 });
 
 type InvoiceOutcome = (typeof INVOICE_OUTCOMES)[keyof typeof INVOICE_OUTCOMES];
@@ -87,6 +88,7 @@ interface PendingCharge {
   cents: ResourceCaps;
   createdAt: number;
   stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
 }
 
 export const sweep = internalAction({
@@ -210,15 +212,15 @@ export const pendingCharge = internalQuery({
       { userId: charge.ownerAuthId },
     );
 
+    const plan = currentOf(subs) ?? subs.at(0);
+
     return {
       month: charge.month,
       cents: charge.cents,
       createdAt: charge.createdAt,
       stripeCustomerId:
-        currentOf(subs)?.stripeCustomerId ??
-        subs.at(0)?.stripeCustomerId ??
-        filed?.stripeCustomerId ??
-        null,
+        plan?.stripeCustomerId ?? filed?.stripeCustomerId ?? null,
+      stripeSubscriptionId: plan?.stripeSubscriptionId ?? null,
     };
   },
 });
@@ -333,6 +335,19 @@ function monthLabel(month: string): string {
 
 // Stripe is asked for the charge's invoice and lines first, so a retry adds only what is
 // missing however long ago the first try was.
+// Checkout saves the card on the subscription only, and a one-off invoice does not look there.
+async function planCard(
+  stripe: Stripe,
+  subscriptionId: string | null,
+): Promise<{ default_payment_method?: string }> {
+  if (!subscriptionId) return {};
+  const { default_payment_method: card } =
+    await stripe.subscriptions.retrieve(subscriptionId);
+  if (!card) return {};
+
+  return { default_payment_method: typeof card === "string" ? card : card.id };
+}
+
 async function sendCharge(
   ctx: ActionCtx,
   chargeId: Id<"extraUsageCharges">,
@@ -372,6 +387,7 @@ async function sendCharge(
         // Empty: a customer's discount is for the plan, not for use past it.
         discounts: "",
         metadata: { extraUsageCharge: chargeId, month: charge.month },
+        ...(await planCard(stripe, charge.stripeSubscriptionId)),
       },
       { idempotencyKey: `extra-usage-${chargeId}` },
     ));

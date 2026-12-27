@@ -50,6 +50,7 @@ const stripe = vi.hoisted(() => ({
   created: [] as Array<Record<string, unknown>>,
   finalized: [] as Array<{ id: string; params: unknown }>,
   failNext: null as "line" | "finalize" | null,
+  planCards: {} as Record<string, string | null>,
 }));
 
 vi.mock("../auth", () => ({
@@ -97,6 +98,12 @@ vi.mock("stripe", async (importOriginal) => {
 
           return invoice;
         },
+      });
+      Object.assign(this.subscriptions, {
+        retrieve: async (id: string) => ({
+          id: id,
+          default_payment_method: stripe.planCards[id] ?? null,
+        }),
       });
       Object.assign(this.invoiceItems, {
         create: async (params: FakeLine) => {
@@ -148,6 +155,7 @@ afterEach(() => {
   stripe.created.length = 0;
   stripe.finalized.length = 0;
   stripe.failNext = null;
+  stripe.planCards = {};
 });
 
 test("an owner with two organizations gets one invoice for the pooled part above the included amount", async () => {
@@ -195,6 +203,42 @@ test("an owner with two organizations gets one invoice for the pooled part above
   expect(stripe.finalized).toEqual([
     { id: "in_1", params: { auto_advance: true } },
   ]);
+});
+
+test("the invoice is collected from the card the plan is paid with", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await t.run(async (ctx) => {
+    await ctx.runMutation(components.stripe.private.handleSubscriptionCreated, {
+      stripeSubscriptionId: "sub_payer",
+      stripeCustomerId: CUSTOMER_ID,
+      status: "active",
+      currentPeriodEnd: MAR_2,
+      cancelAtPeriodEnd: false,
+      quantity: 1,
+      priceId: "price_pro",
+      metadata: { userId: PAYER },
+    });
+  });
+  stripe.planCards.sub_payer = "pm_plan";
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+
+  await sweepAt(t, MAR_2);
+
+  expect(stripe.created).toEqual([
+    expect.objectContaining({ default_payment_method: "pm_plan" }),
+  ]);
+});
+
+test("an owner whose plan names no card leaves the choice of card to Stripe", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+
+  await sweepAt(t, MAR_2);
+
+  expect(stripe.created).toHaveLength(1);
+  expect(stripe.created[0]).not.toHaveProperty("default_payment_method");
 });
 
 test("each resource is its own line at its own price", async () => {
