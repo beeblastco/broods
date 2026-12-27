@@ -802,6 +802,11 @@ Spec.Sandbox.Lifecycle.confirmed_upload_shown
       ∃ slot,
         ((Spec.Sandbox.Lifecycle.system { } w).final trace).slots d = some slot ∧ slot.trashed = false ∧ f ∈ slot.files
 
+Spec.Sandbox.Lifecycle.expiry_spares_a_restore
+  ∀ (w : Spec.Sandbox.Lifecycle.World) (s : Spec.Sandbox.Lifecycle.State) (row : Spec.Sandbox.Lifecycle.Row),
+  s.row = some row →
+    row.trying = true → Spec.Sandbox.Lifecycle.step { } w s Spec.Sandbox.Lifecycle.Input.expire = (s, [])
+
 Spec.Sandbox.Lifecycle.fork_is_whole
   ∀ (w : Spec.Sandbox.Lifecycle.World) (trace : List Spec.Sandbox.Lifecycle.Input)
   (files shown : List Spec.Sandbox.Lifecycle.File) (d : Spec.Sandbox.Lifecycle.DiskId),

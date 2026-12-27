@@ -1,15 +1,15 @@
 {
   "totals": {
-    "statements": 23714,
-    "excluded": 742,
-    "verifiable": 22972,
-    "verified": 11149,
-    "byTwin": 9884,
-    "byReplay": 1265,
-    "arms": 17334,
-    "armsVerified": 7811
+    "statements": 23939,
+    "excluded": 736,
+    "verifiable": 23203,
+    "verified": 11131,
+    "byTwin": 9818,
+    "byReplay": 1313,
+    "arms": 17470,
+    "armsVerified": 7803
   },
-  "twins": 1974,
+  "twins": 1967,
   "creditedTwins": [
     "apps/cloudflare-mcp/src/index.ts#TenantOutbound.fetch",
     "apps/cloudflare-mcp/src/index.ts#boundedMessage",
@@ -178,6 +178,7 @@
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy",
     "apps/core/src/harness/deadline-policy.ts#createDeadlinePolicy/shouldStop",
     "apps/core/src/harness/frames.ts#FrameQueue.close",
+    "apps/core/src/harness/frames.ts#FrameQueue.push",
     "apps/core/src/harness/frames.ts#parseRunnerFrame",
     "apps/core/src/harness/frames.ts#toolBundlesBucket",
     "apps/core/src/harness/handler.ts#asyncResultEventIds",
@@ -610,13 +611,10 @@
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineConnected",
     "apps/core/src/harness/sandbox/machine-executor.ts#isMachineUpgrade",
     "apps/core/src/harness/sandbox/machine-executor.ts#machineServingMcp",
-    "apps/core/src/harness/sandbox/machine-executor.ts#recheckMachine",
     "apps/core/src/harness/sandbox/machine-executor.ts#refreshCredential",
     "apps/core/src/harness/sandbox/machine-executor.ts#registryKey",
     "apps/core/src/harness/sandbox/machine-executor.ts#rejectPending",
     "apps/core/src/harness/sandbox/machine-executor.ts#resolveMachineKey",
-    "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
-    "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendHeartbeats/arg0",
     "apps/core/src/harness/sandbox/machine-executor.ts#sendReady",
     "apps/core/src/harness/sandbox/machine-executor.ts#signedBy",
@@ -731,6 +729,7 @@
     "apps/core/src/harness/session.ts#Session.claim",
     "apps/core/src/harness/session.ts#Session.claimMessageTurn",
     "apps/core/src/harness/session.ts#Session.confirmOwner",
+    "apps/core/src/harness/session.ts#Session.enableDefaultHarness",
     "apps/core/src/harness/session.ts#Session.isWorkspaceEnabled",
     "apps/core/src/harness/session.ts#Session.markSensitive",
     "apps/core/src/harness/session.ts#Session.nextCreatedAt",
@@ -1045,10 +1044,8 @@
     "apps/core/src/harness/usage-metering.ts#modelTokenAttributes",
     "apps/core/src/harness/usage-metering.ts#usageTokenTotals",
     "apps/core/src/harness/usage-metering.ts#windowMs",
-    "apps/core/src/harness/worker-queue.ts#dispatchInProcessWorker",
-    "apps/core/src/harness/worker-queue.ts#dispatchInProcessWorker/arg0~2",
     "apps/core/src/harness/worker-queue.ts#drainInProcessWorkers",
-    "apps/core/src/harness/worker-queue.ts#enqueueWorker",
+    "apps/core/src/harness/worker-queue.ts#fairestPendingRun",
     "apps/core/src/harness/worker-queue.ts#renewQueuedLease",
     "apps/core/src/harness/worker-queue.ts#withQueuePlace",
     "apps/core/src/harness/worker-queue.ts#workerQueueFull",
@@ -1243,6 +1240,7 @@
     "apps/core/src/shared/http.ts#lookupUntilAborted",
     "apps/core/src/shared/http.ts#normalizePath",
     "apps/core/src/shared/http.ts#parseJsonBody",
+    "apps/core/src/shared/http.ts#publicHostAddress",
     "apps/core/src/shared/http.ts#publicHostFetch",
     "apps/core/src/shared/http.ts#readCappedBody",
     "apps/core/src/shared/http.ts#resetPublicHostsForTests",
@@ -1368,11 +1366,8 @@
     "apps/core/src/shared/s3.ts#isMissingS3Error",
     "apps/core/src/shared/s3.ts#listS3Prefix",
     "apps/core/src/shared/s3.ts#posixMetadata",
+    "apps/core/src/shared/s3.ts#publicEndpointOnly",
     "apps/core/src/shared/s3.ts#putS3Object",
-    "apps/core/src/shared/s3.ts#readS3Body",
-    "apps/core/src/shared/s3.ts#readS3Bytes",
-    "apps/core/src/shared/s3.ts#readS3Text",
-    "apps/core/src/shared/s3.ts#readS3TextHead",
     "apps/core/src/shared/s3.ts#writeS3Object",
     "apps/core/src/shared/sandbox-cleanup.ts#accountReservationKeys",
     "apps/core/src/shared/sandbox-cleanup.ts#releaseCandidates",
@@ -1452,7 +1447,6 @@
     "apps/core/src/shared/teams-channel.ts#createTeamsChannel/actions",
     "apps/core/src/shared/teams-channel.ts#createTeamsChannel/authenticate",
     "apps/core/src/shared/teams-channel.ts#createTeamsChannel/parse",
-    "apps/core/src/shared/teams-channel.ts#createTeamsChannel/sendText",
     "apps/core/src/shared/teams-channel.ts#teamsIdentity",
     "apps/core/src/shared/teams-channel.ts#toInboundMessage",
     "apps/core/src/shared/teams-channel.ts#toTeamsSource",
@@ -1678,7 +1672,6 @@
     "apps/gateway/src/terminal.ts#isSessionInitFrame",
     "apps/gateway/src/terminal.ts#natsSpentTickets",
     "apps/gateway/src/terminal.ts#openTerminalTicketWithSecrets",
-    "apps/gateway/src/terminal.ts#openTerminalUpstream",
     "apps/gateway/src/terminal.ts#relayCloseCode",
     "apps/gateway/src/terminal.ts#relayTerminalInput",
     "apps/gateway/src/terminal.ts#spentTicketKey",
@@ -1992,7 +1985,7 @@
     "vendor-passthrough": 8,
     "telemetry": 254,
     "delegate": 1,
-    "out-of-process": 306
+    "out-of-process": 300
   },
   "table": [
     [
@@ -2005,15 +1998,15 @@
       "by replay",
       "branch arms"
     ],
-    ["access", "2733", "145", "2588", "49.7%", "1218", "68", "925/1930"],
-    ["agent", "4887", "272", "4615", "42.3%", "1826", "127", "1454/3417"],
-    ["channels", "3859", "2", "3857", "67.9%", "2441", "179", "1967/3249"],
-    ["config", "632", "0", "632", "85.3%", "481", "58", "371/523"],
-    ["hosted", "2409", "315", "2094", "43.5%", "732", "179", "570/1419"],
+    ["access", "2768", "145", "2623", "48.5%", "1203", "68", "924/1944"],
+    ["agent", "4972", "272", "4700", "41.6%", "1829", "128", "1459/3462"],
+    ["channels", "3891", "2", "3889", "67.4%", "2440", "180", "1971/3267"],
+    ["config", "633", "0", "633", "85.3%", "482", "58", "382/528"],
+    ["hosted", "2405", "309", "2096", "43.5%", "742", "170", "572/1420"],
     ["runs", "1978", "8", "1970", "35.6%", "638", "64", "484/1424"],
-    ["sandbox", "7124", "0", "7124", "42.9%", "2493", "564", "2022/5340"],
-    ["workers", "92", "0", "92", "88.0%", "55", "26", "18/32"],
-    ["all", "23714", "742", "22972", "48.5%", "9884", "1265", "7811/17334"]
+    ["sandbox", "7182", "0", "7182", "42.2%", "2454", "576", "2000/5380"],
+    ["workers", "110", "0", "110", "90.0%", "30", "69", "11/45"],
+    ["all", "23939", "736", "23203", "48.0%", "9818", "1313", "7803/17470"]
   ],
   "largestUnverified": [
     {
@@ -2022,7 +2015,7 @@
     },
     {
       "source": "packages/convex/agent/crons.ts#<unlisted>",
-      "count": 150
+      "count": 164
     },
     {
       "source": "apps/core/src/shared/convex/storage.ts#<unlisted>",
@@ -2053,16 +2046,16 @@
       "count": 71
     },
     {
-      "source": "packages/convex/workspace/configs.ts#<unlisted>",
-      "count": 69
-    },
-    {
       "source": "apps/core/src/harness/handler.ts#admitChannelMessage",
       "count": 65
     },
     {
       "source": "apps/core/src/harness/isolate/executor.ts#streamViaOneShot",
       "count": 63
+    },
+    {
+      "source": "packages/convex/workspace/configs.ts#<unlisted>",
+      "count": 62
     },
     {
       "source": "packages/convex/aws/workspaceFiles.ts#<unlisted>",
@@ -2079,6 +2072,10 @@
     {
       "source": "apps/core/src/harness/handler.ts#handleAsyncWorkerRequest",
       "count": 54
+    },
+    {
+      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.runTask",
+      "count": 52
     },
     {
       "source": "packages/convex/model/agentRules.ts#<unlisted>",
@@ -2117,10 +2114,6 @@
       "count": 44
     },
     {
-      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.runTask",
-      "count": 43
-    },
-    {
       "source": "apps/core/src/harness/mcp/client.ts#listMcpTools",
       "count": 43
     },
@@ -2137,10 +2130,6 @@
       "count": 41
     },
     {
-      "source": "apps/core/src/shared/otel.ts#initOtel",
-      "count": 40
-    },
-    {
       "source": "apps/core/src/harness/tools/async-status.tool.ts#asyncStatusTool",
       "count": 40
     },
@@ -2153,7 +2142,11 @@
       "count": 39
     },
     {
-      "source": "apps/core/src/server.ts#<unlisted>",
+      "source": "apps/gateway/src/terminal.ts#connectUpstream",
+      "count": 38
+    },
+    {
+      "source": "apps/core/src/shared/otel.ts#initOtel",
       "count": 38
     },
     {
@@ -2163,6 +2156,10 @@
     {
       "source": "apps/core/src/harness/sandbox/microvm-executor.ts#MicrovmSandboxExecutor.#acquire",
       "count": 38
+    },
+    {
+      "source": "apps/core/src/server.ts#<unlisted>",
+      "count": 37
     },
     {
       "source": "apps/core/src/shared/auth.ts#resolveDirectAuthAndAgent",
@@ -2190,6 +2187,10 @@
     },
     {
       "source": "apps/core/src/harness/sandbox/harness-shell-process.ts#processFileStream",
+      "count": 34
+    },
+    {
+      "source": "apps/core/src/harness/sandbox/machine-executor.ts#revalidate",
       "count": 34
     },
     {
@@ -2253,6 +2254,10 @@
       "count": 31
     },
     {
+      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
+      "count": 31
+    },
+    {
       "source": "apps/core/src/shared/telegram-channel.ts#telegramDraftSteps",
       "count": 31
     },
@@ -2279,6 +2284,10 @@
     {
       "source": "apps/cloudflare-worker/src/vfs-state.ts#packState",
       "count": 29
+    },
+    {
+      "source": "apps/core/src/harness/subagents.ts#resumeLostSubagentResults",
+      "count": 28
     },
     {
       "source": "apps/core/src/harness/handler.ts#handleScheduledCron",
@@ -2310,10 +2319,6 @@
     },
     {
       "source": "apps/core/src/harness/channel-media.ts#ingestInboundAttachments",
-      "count": 27
-    },
-    {
-      "source": "apps/core/src/harness/integrations.ts#cleanupChannelPartitions",
       "count": 27
     },
     {
@@ -2349,15 +2354,11 @@
       "count": 27
     },
     {
-      "source": "apps/gateway/src/terminal.ts#openTerminalUpstream",
-      "count": 26
-    },
-    {
       "source": "apps/core/src/harness/hook-dispatcher.ts#wrapToolsWithHooks",
       "count": 26
     },
     {
-      "source": "apps/core/src/harness/subagents.ts#resumeLostSubagentResults",
+      "source": "apps/core/src/harness/subagent-slots.ts#waitForSlot",
       "count": 26
     },
     {
@@ -2673,7 +2674,15 @@
       "count": 18
     },
     {
+      "source": "apps/core/src/harness/subagent-slots.ts#takeSubagentSlot",
+      "count": 18
+    },
+    {
       "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.startTask",
+      "count": 18
+    },
+    {
+      "source": "apps/core/src/harness/tool-execute.ts#wrapToolsWithSecretMask",
       "count": 18
     },
     {
@@ -2765,6 +2774,10 @@
       "count": 17
     },
     {
+      "source": "apps/core/src/harness/sandbox/workdir-harness-driver.ts#WorkdirHarnessSession.constructor",
+      "count": 17
+    },
+    {
       "source": "apps/core/src/harness/tools/edit.tool.ts#editTool",
       "count": 17
     },
@@ -2794,26 +2807,6 @@
     },
     {
       "source": "apps/core/src/harness/harness.ts#recordCompactionTask",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/session.ts#Session.loadConversationEntries",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/subagents.ts#SubagentCoordinator.noteFromChild",
-      "count": 16
-    },
-    {
-      "source": "apps/core/src/harness/usage-metering.ts#createStepTimingTracker",
-      "count": 16
-    },
-    {
-      "source": "packages/convex/agent/crons.ts#settleRun",
-      "count": 16
-    },
-    {
-      "source": "apps/cloudflare-mcp/src/index.ts#streamFrames",
       "count": 16
     }
   ]
