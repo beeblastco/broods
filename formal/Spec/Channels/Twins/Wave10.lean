@@ -12,7 +12,7 @@ open Lean Spec Spec.Channels.Wavechannels8a
 /-- The factories `createChannelRegistry` asks, in its order. -/
 private def registryFactories : List String :=
   ["createTelegramChannelFromConfig", "createGoogleChatChannelFromConfig",
-   "createGitHubChannelFromConfig", "createLinearChannelFromConfig",
+   "createGitHubChannelFromConfig", "createGmailChannelFromConfig", "createLinearChannelFromConfig",
    "createNotionChannelFromConfig", "createSlackChannelFromConfig", "createDiscordChannelFromConfig",
    "createPancakeChannelFromConfig", "createTeamsChannelFromConfig",
    "createTwilioChannelFromConfig", "createZaloChannelFromConfig",

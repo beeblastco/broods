@@ -6347,6 +6347,39 @@ export declare const internal: {
         null
       >;
     };
+    gmail: {
+      renewAll: FunctionReference<"action", "internal", {}, null>;
+      target: FunctionReference<
+        "query",
+        "internal",
+        { rowId: Id<"channelEndpoints"> },
+        {
+          clientId: string;
+          clientSecret: string;
+          mailbox: string;
+          refreshToken: string;
+          topicName: string;
+        } | null
+      >;
+      targets: FunctionReference<
+        "query",
+        "internal",
+        {},
+        Array<{
+          clientId: string;
+          clientSecret: string;
+          mailbox: string;
+          refreshToken: string;
+          topicName: string;
+        }>
+      >;
+      watch: FunctionReference<
+        "action",
+        "internal",
+        { attempt?: number; rowId: Id<"channelEndpoints"> },
+        null
+      >;
+    };
     records: {
       create: FunctionReference<
         "mutation",

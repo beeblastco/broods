@@ -381,6 +381,7 @@ const CHANNEL_PREFIXES: ReadonlyArray<{ label: string; prefix: string }> = [
   { prefix: "discord:", label: "Discord" },
   { prefix: "gchat:", label: "Google Chat" },
   { prefix: "gh:", label: "GitHub" },
+  { prefix: "gmail:", label: "Gmail" },
   { prefix: "linear:", label: "Linear" },
   { prefix: "notion:", label: "Notion" },
   { prefix: "pancake:", label: "Pancake" },

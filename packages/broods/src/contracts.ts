@@ -11,6 +11,7 @@ import type {
   AgentWebhookHookConfig,
   AgentDiscordChannelConfig,
   AgentGitHubChannelConfig,
+  AgentGmailChannelConfig,
   AgentGoogleChatChannelConfig,
   AgentInstagramChannelConfig,
   AgentLinearChannelConfig,
@@ -47,6 +48,7 @@ import type { ChannelReplyIn } from "../../../apps/core/src/shared/domain/channe
 
 export type { TelegramSource } from "../../../apps/core/src/shared/telegram-channel.ts";
 export type { GoogleChatSource } from "../../../apps/core/src/shared/gchat-channel.ts";
+export type { GmailSource } from "../../../apps/core/src/shared/gmail-channel.ts";
 export type { GitHubSource } from "../../../apps/core/src/shared/github-channel.ts";
 export type { LinearSource } from "../../../apps/core/src/shared/linear-channel.ts";
 export type { NotionSource } from "../../../apps/core/src/shared/notion-channel.ts";
@@ -78,6 +80,7 @@ export type {
   AgentWebhookHookConfig,
   AgentDiscordChannelConfig,
   AgentGitHubChannelConfig,
+  AgentGmailChannelConfig,
   AgentGoogleChatChannelConfig,
   AgentInstagramChannelConfig,
   AgentLinearChannelConfig,

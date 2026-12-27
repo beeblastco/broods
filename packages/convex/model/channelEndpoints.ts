@@ -1,6 +1,8 @@
 // Single writer of the `channelEndpoints` projection the forwarders subscribe to. Every seam
 // that changes channels, deployments or stages refreshes it; `endpointReconcile.ts` heals misses.
+// Gmail projects what `channel/gmail.ts` needs to keep its watch; every other channel its token.
 
+import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { accountCipherForWrite, hasEncryptionSecret } from "./accountKeys";
@@ -9,16 +11,22 @@ import type { AccountCipher } from "./envelope";
 import { stableJson } from "./objects";
 import { agentsInStage } from "./projectScope";
 
+// All required: a channel missing one is not projected.
+const PROJECTED_KEYS: Readonly<Record<string, readonly string[]>> = {
+  gmail: ["clientId", "clientSecret", "mailbox", "refreshToken", "topicName"],
+};
+const BOT_TOKEN_KEYS = ["botToken"] as const;
+
 interface ChannelsConfigView {
-  channels?: Record<string, { botToken?: unknown } | undefined>;
+  channels?: Record<string, Record<string, unknown> | undefined>;
 }
 
 interface DesiredEndpoint {
   agentId: string;
   agentName: string;
-  botToken: string;
   endpointId: string;
   platform: string;
+  secrets: Record<string, string>;
   webhookPath: string;
 }
 
@@ -30,18 +38,21 @@ type StoredAgentConfig = Pick<
 type WrittenAgent = StoredAgentConfig &
   Pick<Doc<"agents">, "accountId" | "name">;
 
-export async function channelEndpointBotToken(
+export async function channelEndpointSecrets(
   row: Doc<"channelEndpoints">,
   cipher: AccountCipher,
-): Promise<string | null> {
+): Promise<Record<string, string>> {
   const decrypted = await cipher.decrypt("channelEndpoints:tokenCiphertext", {
     ciphertext: row.tokenCiphertext,
     iv: row.tokenIv,
     tag: row.tokenTag,
   });
-  const botToken = decrypted?.botToken;
+  const secrets: Record<string, string> = {};
+  for (const [key, value] of Object.entries(decrypted ?? {})) {
+    if (typeof value === "string" && value) secrets[key] = value;
+  }
 
-  return typeof botToken === "string" && botToken ? botToken : null;
+  return secrets;
 }
 
 export async function refreshAccountChannelEndpoints(
@@ -66,9 +77,10 @@ export async function refreshAccountChannelEndpoints(
     existingByKey.delete(endpointKey(entry));
     // Re-encrypting mints a fresh IV, so rewriting an unchanged row would wake every forwarder.
     if (current?.digest === digest) continue;
-    const encrypted = await cipher.encrypt("channelEndpoints:tokenCiphertext", {
-      botToken: entry.botToken,
-    });
+    const encrypted = await cipher.encrypt(
+      "channelEndpoints:tokenCiphertext",
+      entry.secrets,
+    );
     const fields = {
       accountId: accountId,
       agentId: entry.agentId,
@@ -82,10 +94,17 @@ export async function refreshAccountChannelEndpoints(
       updatedAt: Date.now(),
       webhookPath: entry.webhookPath,
     };
-    if (current) {
-      await ctx.db.patch(current._id, fields);
+    let rowId = current?._id;
+    if (rowId) {
+      await ctx.db.patch(rowId, fields);
     } else {
-      await ctx.db.insert("channelEndpoints", fields);
+      rowId = await ctx.db.insert("channelEndpoints", fields);
+    }
+    // A new or changed mailbox starts its watch now; the daily cron renews it.
+    if (entry.platform === "gmail") {
+      await ctx.scheduler.runAfter(0, internal.channel.gmail.watch, {
+        rowId: rowId,
+      });
     }
   }
   for (const stale of existingByKey.values()) {
@@ -129,19 +148,32 @@ export function webhookPath(
   return `/v1/webhooks/${account}/dev/${encodeURIComponent(endpointId)}/${name}`;
 }
 
-async function agentChannelBotTokens(
+async function agentChannelSecrets(
   agent: Doc<"agents">,
   cipher: AccountCipher,
-): Promise<Map<string, string>> {
-  const botTokens = new Map<string, string>();
+): Promise<Map<string, Record<string, string>>> {
+  const projected = new Map<string, Record<string, string>>();
   const channels = await storedChannels(agent, cipher);
   for (const [platform, channel] of Object.entries(channels ?? {})) {
-    const botToken = channel?.botToken;
-    if (typeof botToken !== "string" || !botToken) continue;
-    botTokens.set(platform, botToken);
+    const secrets = channel && projectedSecrets(platform, channel);
+    if (secrets) projected.set(platform, secrets);
   }
 
-  return botTokens;
+  return projected;
+}
+
+function projectedSecrets(
+  platform: string,
+  channel: Record<string, unknown>,
+): Record<string, string> | null {
+  const secrets: Record<string, string> = {};
+  for (const key of PROJECTED_KEYS[platform] ?? BOT_TOKEN_KEYS) {
+    const value = channel[key];
+    if (typeof value !== "string" || !value) return null;
+    secrets[key] = value;
+  }
+
+  return secrets;
 }
 
 async function desiredEndpoints(
@@ -166,14 +198,14 @@ async function desiredEndpoints(
       accountId,
     );
     for (const agent of agents) {
-      const botTokens = await agentChannelBotTokens(agent, cipher);
-      for (const [platform, botToken] of botTokens) {
+      const projected = await agentChannelSecrets(agent, cipher);
+      for (const [platform, secrets] of projected) {
         const entry: DesiredEndpoint = {
           agentId: agent._id,
           agentName: agent.name,
-          botToken: botToken,
           endpointId: deployment.endpointId,
           platform: platform,
+          secrets: secrets,
           webhookPath: webhookPath(
             accountId,
             deployment.endpointId,
@@ -193,7 +225,7 @@ async function endpointDigest(entry: DesiredEndpoint): Promise<string> {
   const value = JSON.stringify([
     entry.agentId,
     entry.agentName,
-    entry.botToken,
+    entry.secrets,
     entry.endpointId,
     entry.platform,
     entry.webhookPath,
