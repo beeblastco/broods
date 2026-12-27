@@ -62,8 +62,6 @@ export class World {
   readonly trash = new Map<string, string>();
   /** The last purge of each disk that names the state it is for, sent or answered. */
   readonly #purges = new Map<string, URL>();
-  /** The disk whose create was refused last. */
-  #refused: string | undefined;
   turn: Call | undefined;
   /** Which delete of old objects is lost, counted from here on. */
   failsAt: number | null = null;
@@ -103,22 +101,10 @@ export class World {
         ? (JSON.parse(init.body) as DiskBody)
         : {};
 
-    const act = (net: Net): Response =>
-      this.#fileSystem(method, id, route, url, body, net);
-    // It only words the refusal of a create, so the model has no request for it.
-    if (id === "" && url.searchParams.get("prefix") === this.#refused) {
-      this.#refused = undefined;
-
-      return act("ok");
-    }
-    const answer = await this.#ask(
+    return await this.#ask(
       id === "" ? ["disks"] : this.#kind(method, route, body.import),
-      act,
+      (net): Response => this.#fileSystem(method, id, route, url, body, net),
     );
-    if (method === "PUT" && route === "" && answer.status === 409)
-      this.#refused = id;
-
-    return answer;
   }
 
   /** The network hands the last purge of a disk over once more. */
@@ -317,7 +303,11 @@ export class World {
   }
 
   #create(id: string, body: DiskBody, net: Net): Response {
-    if (this.trash.has(id)) return refuse(409, "the disk is in the trash");
+    if (this.trash.has(id))
+      return Response.json(
+        { error: "the disk is in the trash", code: "trashed" },
+        { status: 409 },
+      );
     const there = this.disks.get(id);
     const answer = (disk: Disk): Response => {
       this.disks.set(id, disk);

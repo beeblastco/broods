@@ -457,7 +457,7 @@ export class FileSystemDisk {
     for (;;) {
       const response = await this.#call("DELETE", query && `?${query}`);
       if (response.status === 404) return "missing";
-      if (response.status === 409 && (await isOvertaken(response.clone())))
+      if (response.status === 409 && (await isOvertaken(response)))
         return "overtaken";
       // 503 is a purge that waits for the bucket, begun or not; the next call goes on with it.
       if (![409, 503].includes(response.status) || Date.now() >= deadline) {
@@ -677,11 +677,9 @@ export class FileSystemDisk {
       ack: "store",
       ...(legacy ? { import: legacy } : {}),
     };
-    const made = await this.#call("PUT", `?mode=${DISK_ROOT_MODE}`, {
-      body: JSON.stringify(body),
-      headers: JSON_HEADERS,
-    });
-    await this.#settledCreate(made, "create disk");
+    const made = await this.#make(body);
+    await this.refuseUnreadImport(made);
+    await settled(made, "create disk");
     const {
       ack,
       import: from,
@@ -840,20 +838,17 @@ export class FileSystemDisk {
     await refreshed.body?.cancel();
     if (isKnown && (await this.#hidePrivate(relists))) return true;
     if (!create) return false;
-    const made = await this.#send("PUT", `?mode=${DISK_ROOT_MODE}`, {
-      body: JSON.stringify({
-        plain: {
-          ...location,
-          exclude_patterns: [PRIVATE_FOLDERS],
-          ...(credentials
-            ? { credentials: plainCredentials(credentials) }
-            : { anonymous: true }),
-        },
-        ...(label ? { label: label } : {}),
-      }),
-      headers: JSON_HEADERS,
+    const made = await this.#make({
+      plain: {
+        ...location,
+        exclude_patterns: [PRIVATE_FOLDERS],
+        ...(credentials
+          ? { credentials: plainCredentials(credentials) }
+          : { anonymous: true }),
+      },
+      ...(label ? { label: label } : {}),
     });
-    await this.#settledCreate(made, "create plain disk");
+    await settled(made, "create plain disk");
     await this.#hidden(made, "plain");
 
     return true;
@@ -1245,14 +1240,23 @@ export class FileSystemDisk {
     if (source) assertOpen(source);
   }
 
-  // A create over a disk that a purge is still clearing: nobody can restore it, and it goes soon.
-  async #settledCreate(made: Response, action: string): Promise<void> {
-    if (made.status === 409 && (await this.inTrash()) === "purging")
-      throw new ClientError(
-        "This folder is being cleared, so it cannot be used yet: try again in a minute",
-        "service_unavailable",
-      );
-    await settled(made, action);
+  // The create call. Where a purge is not through with the old disk, it is ended first, once. That
+  // purge names no real disk, so it spares one that somebody made meanwhile.
+  async #make(body: object): Promise<Response> {
+    const put = (): Promise<Response> =>
+      this.#send("PUT", `?mode=${DISK_ROOT_MODE}`, {
+        body: JSON.stringify(body),
+        headers: JSON_HEADERS,
+      });
+    const made = await put();
+    if ((await codeOf(made)) !== "purging") return made;
+    const purged = await this.#send(
+      "DELETE",
+      "?purge=1&if_seq=0&if_identity=none",
+    );
+    await purged.body?.cancel();
+
+    return await put();
   }
 
   #send(
@@ -1477,7 +1481,7 @@ export async function undeleteFileSystemWorkspace(
         "Files of the workspace are gone from the trash, so it cannot be restored: create a new workspace",
         "conflict",
       );
-    if (response.status === 409 && (await isOvertaken(response.clone())))
+    if (response.status === 409 && (await isOvertaken(response)))
       throw new ClientError(
         "The workspace was deleted or restored again meanwhile",
         "conflict",
@@ -1769,14 +1773,23 @@ function ackOf(saves: WorkspaceSaves | undefined): "store" | "local" {
   return saves === "fast" ? "local" : "store";
 }
 
+/** The `code` a refusal carries, its body left to read. */
+async function codeOf(response: Response): Promise<string | undefined> {
+  if (response.ok) return undefined;
+  const body = (await response
+    .clone()
+    .json()
+    .catch(() => null)) as { code?: string } | null;
+
+  return body?.code;
+}
+
 // The file server's refusal of a delete or a restore that a later one overtook, or of a purge that
 // a write or the delete of the disk's workspace did.
 async function isOvertaken(refusal: Response): Promise<boolean> {
-  const body = (await refusal.json().catch(() => null)) as {
-    code?: string;
-  } | null;
+  const code = await codeOf(refusal);
 
-  return ["changed", "fenced", "trashed"].includes(body?.code ?? "");
+  return ["changed", "fenced", "trashed"].includes(code ?? "");
 }
 
 // `fetch` with a deadline on the answer, so a server that takes a call and hangs holds no turn.
@@ -1856,6 +1869,16 @@ export async function settled(
   const error = body?.error;
   const message = typeof error === "string" ? error : error?.message;
   if (body?.code === "listing") throw bucketUnlisted();
+  if (body?.code === "purging")
+    throw new ClientError(
+      "This folder is being cleared, so it cannot be used yet: try again in a minute",
+      "service_unavailable",
+    );
+  if (body?.code === "trashed")
+    throw new ClientError(
+      "The workspace's files are in the trash: restore the workspace first",
+      "conflict",
+    );
   if (body?.code === "exists")
     throw new ClientError(
       `${body.path?.replace(/^\//, "") || "The new name"} already exists, so this move changed nothing`,
@@ -1877,12 +1900,7 @@ export async function settled(
       "forbidden",
     );
   if (response.status === 409 && message)
-    throw new ClientError(
-      message.includes("?purge=1")
-        ? "The workspace's files are in the trash: restore the workspace first"
-        : message,
-      "conflict",
-    );
+    throw new ClientError(message, "conflict");
   // A HEAD's refusal has no body.
   if (response.status === 400)
     throw new ClientError(message ?? "The path is not a file");

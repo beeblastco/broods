@@ -254,6 +254,13 @@ def settled (call : Json) : Prog Json := do
   let message := match error with | .str _ => error | _ => field error "message"
   if same (field body "code") (.str "listing") then
     return ← Prog.fail (← Prog.effect "bucketUnlisted")
+  if same (field body "code") (.str "purging") then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [.str "This folder is being cleared, so it cannot be used yet: try again in a minute",
+       .str "service_unavailable"])
+  if same (field body "code") (.str "trashed") then
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [.str "The workspace's files are in the trash: restore the workspace first", .str "conflict"])
   if same (field body "code") (.str "exists") then
     let path := str (field body "path")
     let name := if path.startsWith "/" then (path.drop 1).toString else path
@@ -274,9 +281,7 @@ def settled (call : Json) : Prog Json := do
       else s!"Permission denied: {str message}"
     return ← Prog.fail (← Prog.effect "new ClientError" [.str text, .str "forbidden"])
   if code == 409 && truthy message then
-    let text := if has message "?purge=1" then
-      Json.str "The workspace's files are in the trash: restore the workspace first" else message
-    return ← Prog.fail (← Prog.effect "new ClientError" [text, .str "conflict"])
+    return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "conflict"])
   if code == 400 then
     let text := if isUndef message || message == .null then .str "The path is not a file" else message
     return ← Prog.fail (← Prog.effect "new ClientError" [text])
@@ -297,13 +302,20 @@ def settled (call : Json) : Prog Json := do
   let reason := if isUndef message then str (field (field response "$response") "statusText") else str message
   Prog.throwError "Error" s!"File server {action} failed ({code}): {reason}"
 
+/-- `codeOf`: the code in a refusal's body, if it has one. -/
+def codeOf (call : Json) : Prog Json := do
+  if responseOk (Twin.callArg call 0) then return undef
+  let _ ← Prog.effect "response.clone"
+  match ← Prog.attempt "response.clone().json" with
+  | .ok body => return field body "code"
+  | .threw _ _ => return undef
+  | .pending => Prog.unsupported "a refusal whose body never came"
+
 /-- `isOvertaken`: whether a refusal says that a later delete, restore or write overtook the call, or that
 the disk went to the trash with its workspace. -/
-def isOvertaken (_call : Json) : Prog Json := do
-  match ← Prog.attempt "refusal.json" with
-  | .ok body => return .bool (["changed", "fenced", "trashed"].any fun code => same (field body "code") (.str code))
-  | .threw _ _ => return .bool false
-  | .pending => Prog.unsupported "a refusal whose body never came"
+def isOvertaken (call : Json) : Prog Json := do
+  let code ← Prog.effect "codeOf" [Twin.callArg call 0]
+  return .bool (["changed", "fenced", "trashed"].any fun name => same code (.str name))
 
 /-- `FileSystemDisk.destroy`: its tokens are revoked first, best effort. `missing` when there was no
 disk; `overtaken`, with nothing done, when a restore gave it a higher fence, or it is in the trash or no longer
@@ -330,7 +342,7 @@ def destroy (call : Json) : Prog Json := do
     let response ← callDisk (Twin.self call) "DELETE" (if query.isEmpty then "" else "?" ++ query)
     if status response == 404 then return .str "missing"
     if status response == 409 then
-      if truthy (← Prog.effect "isOvertaken" [← Prog.effect "response.clone"]) then return .str "overtaken"
+      if truthy (← Prog.effect "isOvertaken" [response]) then return .str "overtaken"
     let expired ← if status response != 409 && status response != 503 then pure true else do
       pure (decide ((← clock) ≥ started + writerGraceMs))
     if expired then
@@ -354,14 +366,15 @@ def inTrash (call : Json) : Prog Json := do
   return if !truthy held then .null
     else .str (if truthy (field held "purging") then "purging" else "trashed")
 
-/-- `#settledCreate`: a create over a disk that a purge is still clearing is told to come back. -/
-private def settledCreate (made : Json) (action : String) : Prog Unit := do
-  if status made == 409 then
-    if (← Prog.effect "this.inTrash") == .str "purging" then
-      let _ ← Prog.fail (α := Json) (← Prog.effect "new ClientError"
-        [.str "This folder is being cleared, so it cannot be used yet: try again in a minute",
-         .str "service_unavailable"])
-  settledEffect made action
+/-- `#make`: the create call. A purge that is not through with the old disk is ended first, once, on terms
+that fit no real disk, so one that somebody made meanwhile stays. -/
+private def make (self : Json) (body : String) : Prog Json := do
+  let put := send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
+  let made ← put
+  if (← Prog.effect "codeOf" [made]) != .str "purging" then return made
+  let _ ← send self "DELETE" "?purge=1&if_seq=0&if_identity=none" [] none
+  let _ ← Prog.effect "purged.body?.cancel"
+  put
 
 /-- `new Date(mtime_ns / 1e6).toISOString()`: the time value truncates to whole milliseconds. -/
 private def isoOfNanos (nanos : Json) : Option String :=
@@ -650,9 +663,9 @@ def create (call : Json) : Prog Json := do
     (if truthy limits then [("limits", limits)] else []) ++
     [("ack", .str "store")] ++
     (if truthy legacy then [("import", legacy)] else [])
-  let response ← callDisk (Twin.self call) "PUT" s!"?mode={diskRootMode}" jsonHeaders
-    (some (.str (stringifyIn body)))
-  settledCreate response "create disk"
+  let response ← make (Twin.self call) (stringifyIn body)
+  let _ ← Prog.effect "this.refuseUnreadImport" [response]
+  settledEffect response "create disk"
   let answer ← hidden (Twin.self call) response
     (if truthy legacy then some "import" else none)
   if truthy (field answer "import") then
@@ -836,7 +849,7 @@ def undeleteFileSystemWorkspace (call : Json) : Prog Json := do
     if status response == 404 then
       refuse "Files of the workspace are gone from the trash, so it cannot be restored: create a new workspace"
     if status response == 409 then
-      if truthy (← Prog.effect "isOvertaken" [← Prog.effect "response.clone"]) then
+      if truthy (← Prog.effect "isOvertaken" [response]) then
         refuse "The workspace was deleted or restored again meanwhile"
     settledEffect response "undelete disk"
   return undef
@@ -947,8 +960,8 @@ def attachPlain (call : Json) : Prog Json := do
   let body := "{\"plain\":" ++
     stringifyIn (orderedPairs location ++ [("exclude_patterns", .arr #[.str privateFolders])] ++ access) ++
     (if truthy label then s!",\"label\":{label.compress}" else "") ++ "}"
-  let made ← send self "PUT" s!"?mode={diskRootMode}" jsonHeaders (some (.str body))
-  settledCreate made "create plain disk"
+  let made ← make self body
+  settledEffect made "create plain disk"
   let _ ← hidden self made (some "plain")
   return .bool true
 
@@ -1190,6 +1203,7 @@ def twins : List Spec.Twin :=
    Twin.traced (model "reach") reach,
    Twin.traced (model "settled") settled,
    Twin.traced (model "FileSystemDisk.destroy") destroy,
+   Twin.traced (model "codeOf") codeOf,
    Twin.traced (model "isOvertaken") isOvertaken,
    Twin.traced (model "FileSystemDisk.tokensFrom") tokensFrom,
    Twin.traced (model "FileSystemDisk.revocation") revocation,

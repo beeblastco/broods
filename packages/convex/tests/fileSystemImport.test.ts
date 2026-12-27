@@ -153,10 +153,11 @@ test("what the file server tells an operator does not reach a caller as it is", 
   vi.spyOn(console, "error").mockImplementation(() => {});
   const message = async (use: Promise<unknown>): Promise<string> =>
     String(await use.catch((error: unknown) => error));
-  const refuse = (status: number, error?: string): void => {
-    refusal = new Response(error && JSON.stringify({ error: error }), {
-      status: status,
-    });
+  const refuse = (status: number, error?: string, code?: string): void => {
+    refusal = new Response(
+      error && JSON.stringify({ error: error, code: code }),
+      { status: status },
+    );
   };
   const own = new FileSystemDisk(SERVER, "fs-own");
   const store = {
@@ -168,6 +169,7 @@ test("what the file server tells an operator does not reach a caller as it is", 
   refuse(
     409,
     "the disk is in the trash: undelete it, or delete it with ?purge=1",
+    "trashed",
   );
   expect(await message(own.write("a.txt", "a"))).toMatch(
     /in the trash(?!.*purge)/,

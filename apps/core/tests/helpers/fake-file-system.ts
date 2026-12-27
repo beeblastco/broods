@@ -67,10 +67,8 @@ interface Entry {
   size: number;
 }
 
+const BEING_PURGED = "the disk is being purged: its id is free again soon";
 const DEFAULT_PAGE = 1000;
-const TRASHED = {
-  error: "the disk is in the trash: undelete it, or delete it with ?purge=1",
-};
 // A file's version is its bytes' identity: a write of new bytes is a new version, a rename none.
 const versions = new WeakMap<Uint8Array, number>();
 let lastVersion = 0;
@@ -147,9 +145,10 @@ async function answer(
       fake.trash.get(id) ??
       (url.searchParams.has("fence") ? fake.disks.get(id) : undefined);
     if (!files) return missing();
-    const fenced = takeFence(fake, id, url.searchParams);
+    const fenced = fenceRefusal(fake, id, url.searchParams);
     if (fenced) return fenced;
-    if (settingsOf(fake, id).purging) return missing();
+    if (settingsOf(fake, id).purging) return noDisk(fake, id);
+    takeFence(fake, id, url.searchParams);
     fake.trash.delete(id);
     fake.disks.set(id, files);
     endTokens(fake, id, Number(url.searchParams.get("before") ?? -1) + 1);
@@ -160,7 +159,7 @@ async function answer(
   // A purge may wait for keys, so the trash takes them too.
   if (!disk && route === "credentials" && fake.trash.has(id))
     return Response.json({});
-  if (!disk) return missing();
+  if (!disk) return noDisk(fake, id);
   const { method } = request;
   if (route === "branches") {
     const body = (await request.json()) as {
@@ -275,7 +274,14 @@ async function diskRoute(
 ): Promise<Response> {
   const trashed = fake.trash.has(id);
   if (request.method === "PUT") {
-    if (trashed) return Response.json(TRASHED, { status: 409 });
+    if (trashed && settingsOf(fake, id).purging)
+      return coded(503, "purging", BEING_PURGED);
+    if (trashed)
+      return coded(
+        409,
+        "trashed",
+        "the disk is in the trash: undelete it, or delete it with ?purge=1",
+      );
     const there = fake.disks.has(id);
     if (!there) fake.disks.set(id, new Map());
     const disk = liveDisk(fake, id)!;
@@ -331,20 +337,19 @@ async function diskRoute(
       (query.get("files") === "1" && !isBound)
     )
       return refuse(400, "if_seq, if_identity and purge go together");
-    if (!files && !(trashed && (purge || query.has("fence")))) return missing();
-    const fenced = takeFence(fake, id, query);
+    if (!files && !trashed) return missing();
+    const fenced = fenceRefusal(fake, id, query);
     if (fenced) return fenced;
     const { purging } = settingsOf(fake, id);
-    if (purging && !purge) return missing();
     if (trashed && isBound && !purging)
-      return Response.json(
-        { error: "the disk is in the trash", code: "trashed" },
-        { status: 409 },
-      );
+      return coded(409, "trashed", "the disk is in the trash");
+    if (trashed && !purge && (purging || !query.has("fence")))
+      return noDisk(fake, id);
     if (isWritten(settingsOf(fake, id)))
       return refuse(409, "a writer is connected");
     const kept = files && purgeRefusal(fake, id, query);
     if (kept) return kept;
+    takeFence(fake, id, query);
     endTokens(fake, id, Date.now() + 1);
     fake.disks.delete(id);
     if (purge && fake.stopsPurge) {
@@ -364,7 +369,7 @@ async function diskRoute(
   if (disk && request.method === "PATCH")
     disk.ack = ((await request.json()) as { ack: FakeDisk["ack"] }).ack;
 
-  return disk ? Response.json(status(fake, id)) : missing();
+  return disk ? Response.json(status(fake, id)) : noDisk(fake, id);
 }
 
 function entriesUnder(files: Files, path: string, recursive: boolean): Entry[] {
@@ -596,23 +601,27 @@ function purgeRefusal(
   return undefined;
 }
 
-/** Refuses a fence under the highest one the disk took, else keeps it. */
-function takeFence(
+/** Refuses a fence under the highest one the disk took. */
+function fenceRefusal(
   fake: FakeFileSystemServer,
   id: string,
   query: URLSearchParams,
 ): Response | undefined {
-  const settings = settingsOf(fake, id);
-  const highest = settings.fence ?? 0;
-  const fence = Number(query.get("fence") ?? highest);
-  if (fence < highest)
-    return Response.json(
-      { error: "a later call came first", code: "fenced", fence: highest },
-      { status: 409 },
-    );
-  settings.fence = fence;
+  const highest = settingsOf(fake, id).fence ?? 0;
 
-  return undefined;
+  return Number(query.get("fence") ?? highest) < highest
+    ? coded(409, "fenced", "a later call came first")
+    : undefined;
+}
+
+/** Keeps the fence of a call that goes through; one that is refused leaves the disk's as it is. */
+function takeFence(
+  fake: FakeFileSystemServer,
+  id: string,
+  query: URLSearchParams,
+): void {
+  if (query.has("fence"))
+    settingsOf(fake, id).fence = Number(query.get("fence"));
 }
 
 function endTokens(fake: FakeFileSystemServer, id: string, from: number): void {
@@ -626,8 +635,21 @@ function isWritten(disk: Omit<FakeDisk, "files">): boolean {
   );
 }
 
+function coded(statusCode: number, code: string, error: string): Response {
+  return Response.json({ error: error, code: code }, { status: statusCode });
+}
+
 function missing(): Response {
   return refuse(404, "no such file or directory");
+}
+
+/** The 404 of a disk that is not live, with a code for one in the trash. */
+function noDisk(fake: FakeFileSystemServer, id: string): Response {
+  if (!fake.trash.has(id)) return missing();
+
+  return settingsOf(fake, id).purging
+    ? coded(404, "purging", BEING_PURGED)
+    : coded(404, "trashed", "the disk is in the trash");
 }
 
 function readFile(request: Request, bytes: Uint8Array | undefined): Response {
