@@ -545,7 +545,7 @@ async function reserve(run: Replay, machine: number): Promise<void> {
   });
 }
 
-/** The arguments of the newest job of that name. */
+/** The arguments of the job of that name for the newest state: an older pass schedules its own. */
 async function scheduled(
   { t }: Replay,
   name: string,
@@ -553,9 +553,13 @@ async function scheduled(
   const jobs = await t.run((ctx) =>
     ctx.db.system.query("_scheduled_functions").collect(),
   );
-  const job = jobs.findLast((it) => it.name.endsWith(`:${name}`));
 
-  return { ...(job?.args[0] as Record<string, unknown> | undefined) };
+  return jobs
+    .filter((job) => job.name.endsWith(`:${name}`))
+    .map((job) => job.args[0] as { fence: number })
+    .reduce((newest, args) => (args.fence < newest.fence ? newest : args), {
+      fence: 0,
+    });
 }
 
 async function snapshot(run: Replay): Promise<Snapshot> {

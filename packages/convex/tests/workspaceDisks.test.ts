@@ -27,6 +27,7 @@ import schema from "../schema";
 import {
   bytes,
   call,
+  everyPass,
   fork,
   seedWorkspace,
   stubFileSystem,
@@ -245,9 +246,7 @@ test("a delete hides the workspace before its disks go, and later passes take a 
     expect((await call(t, "DELETE", path)).status).toBe(200);
     // An operation admitted before the delete makes its isolated disk only now.
     fileSystem.disks.set(late, new Map());
-    await t.finishAllScheduledFunctions(() =>
-      vi.advanceTimersByTime(2 * 60 * 60 * 1000),
-    );
+    await everyPass(t);
 
     expect(seenDuring).toEqual([404, null]);
     expect(fileSystem.disks.size).toBe(0);
@@ -270,13 +269,51 @@ test("a restored workspace is left alone by the passes of the deletes before it"
       expect(fileSystem.trash.has(seeded.disk)).toBe(true);
       expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
     }
-    await t.finishAllScheduledFunctions(() =>
-      vi.advanceTimersByTime(2 * 60 * 60 * 1000),
-    );
+    await everyPass(t);
     expect(fileSystem.disks.has(seeded.disk)).toBe(true);
   } finally {
     vi.useRealTimers();
   }
+});
+
+test("a pass that dies has another one scheduled, which one that ends calls off", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const own = {
+    accountId: seeded.accountId,
+    workspaceId: seeded.workspaceId,
+  };
+  const next = async (attempt: number): Promise<string[]> =>
+    (
+      await t.run((ctx) =>
+        ctx.db.system.query("_scheduled_functions").collect(),
+      )
+    )
+      .filter(
+        (job) =>
+          job.name.includes("purgeDeleted") && job.args[0].attempt === attempt,
+      )
+      .map((job) => job.state.kind);
+  const fence = await t.mutation(internal.workspace.configs.trash, own);
+  let during: string[] = [];
+  fileSystem.before = async (method): Promise<undefined> => {
+    if (method === "DELETE") during = await next(2);
+  };
+  const pass = (attempt: number): Promise<null> =>
+    t.action(internal.aws.workspaceFiles.purgeDeleted, {
+      ...own,
+      fence: fence,
+      attempt: attempt,
+    });
+
+  await pass(1);
+  // One that died here would leave the workspace to that.
+  expect(during).toEqual(["pending"]);
+  expect(await next(2)).toEqual(["canceled", "pending"]);
+
+  await t.action(internal.aws.workspaceFiles.restore, own);
+  await pass(2);
+  expect(await next(3)).toEqual(["canceled"]);
 });
 
 test("a workspace that lost its number is still deleted, restored and purged", async () => {

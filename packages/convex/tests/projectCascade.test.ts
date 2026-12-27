@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest";
 import { purgeProject } from "../model/cascade";
 import { workspaceNamespace } from "../model/workspaceRules";
 import schema from "../schema";
+import { everyPass } from "./workspaces.helper";
 
 const { destroyed } = vi.hoisted(() => ({
   destroyed: vi.fn(async (_namespace: string): Promise<number> => 1),
@@ -93,7 +94,7 @@ test("project deletion drops the file system disks of every workspace it held", 
     await t.run(async (ctx) => {
       await purgeProject(ctx, projectId);
     });
-    await t.finishAllScheduledFunctions(() => vi.runAllTimers());
+    await everyPass(t);
 
     // More than once each: a run admitted before the delete may still make a disk.
     expect(
