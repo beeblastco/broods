@@ -8,6 +8,9 @@ import { workspaceNamespace } from "../../../packages/convex/model/workspaceRule
 import { assertStep, pollUntil, type VerifyContext } from "../harness.ts";
 import { ensureBucket, listKeys, s3Request } from "../s3.ts";
 
+// Two folders deep: nothing may be written above it, not even a marker of its first folder.
+const PREFIX = "team/agents/";
+
 // An own bucket on the stack's MinIO, reached by static keys and by none: files go both
 // ways, a relist brings the bucket's changes now, and a public bucket refuses writes.
 export async function ownBucketKeys(context: VerifyContext): Promise<void> {
@@ -25,7 +28,7 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
       storage: {
         provider: "s3",
         bucket: bucket,
-        prefix: "agents/",
+        prefix: PREFIX,
         endpoint: context.s3.endpoint,
         auth: {
           type: "keys",
@@ -38,7 +41,7 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
   try {
     // A private folder from before its owner had a disk: the first use must not show it.
     const secret = `agent/fs-${"1".repeat(40)}/private.txt`;
-    await s3Request(context.s3, "PUT", `/${bucket}/agents/${secret}`, {
+    await s3Request(context.s3, "PUT", `/${bucket}/${PREFIX}${secret}`, {
       body: "an agent's own",
     });
     await account.uploadWorkspaceFile(keys.workspaceId, {
@@ -59,8 +62,8 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
       shown.includes("notes/hello.txt") &&
         !shown.some((path) => path.startsWith("agent")) &&
         !direct &&
-        (await listKeys(context.s3, bucket, "agents/")).includes(
-          `agents/${secret}`,
+        (await listKeys(context.s3, bucket, PREFIX)).includes(
+          `${PREFIX}${secret}`,
         ),
       JSON.stringify({ shown: shown, direct: direct }),
     );
@@ -73,7 +76,7 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
             const object = await s3Request(
               context.s3,
               "GET",
-              `/${bucket}/agents/notes/hello.txt`,
+              `/${bucket}/${PREFIX}notes/hello.txt`,
             );
 
             return object.ok ? await object.text() : null;
@@ -89,7 +92,7 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
     const made = await s3Request(
       context.s3,
       "PUT",
-      `/${bucket}/agents/from-bucket.txt`,
+      `/${bucket}/${PREFIX}from-bucket.txt`,
       { body: "made in the bucket" },
     );
     const relisted = await account.relistWorkspace(keys.workspaceId);
@@ -172,10 +175,15 @@ export async function ownBucketKeys(context: VerifyContext): Promise<void> {
     await account.deleteEnvVar("MINIO_KEY_ID").catch((): boolean => false);
     await account.deleteEnvVar("MINIO_SECRET").catch((): boolean => false);
   }
-  const left = await listKeys(context.s3, bucket, "agents/");
+  const left = await listKeys(context.s3, bucket, "");
+  assertStep(
+    "every object in the bucket lies under the workspace's prefix",
+    left.length > 0 && left.every((key) => key.startsWith(PREFIX)),
+    JSON.stringify(left),
+  );
   assertStep(
     "deleting the workspace leaves its files in the bucket",
-    left.includes("agents/from-bucket.txt"),
+    left.includes(`${PREFIX}from-bucket.txt`),
     JSON.stringify(left),
   );
 }
@@ -194,7 +202,7 @@ async function lostKeysComeBack(
   const attached = await disk.attachPlain(
     {
       bucket: bucket,
-      prefix: "agents/",
+      prefix: PREFIX,
       endpoint: context.s3.endpoint,
       credentials: { accessKeyId: "lost", secretAccessKey: "lost-in-restart" },
     },
@@ -232,7 +240,7 @@ async function nestedFolders(
   const attach = async (folder: string): Promise<FileSystemDisk> => {
     const store: FileSystemPlainStore = {
       bucket: bucket,
-      prefix: `agents/${folder}/`,
+      prefix: `${PREFIX}${folder}/`,
       endpoint: context.s3.endpoint,
       credentials: {
         accessKeyId: context.s3.accessKeyId,
@@ -250,7 +258,7 @@ async function nestedFolders(
   const agent = await attach(agentFolder);
   const user = await attach(userFolder);
   await user.write("private.txt", "the user's");
-  const key = `agents/${userFolder}/private.txt`;
+  const key = `${PREFIX}${userFolder}/private.txt`;
   await pollUntil(
     { initialIntervalMs: 500, maxIntervalMs: 2_000, timeoutMs: 60_000 },
     async () => (await listKeys(context.s3, bucket, key)).includes(key) || null,

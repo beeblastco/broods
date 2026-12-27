@@ -540,6 +540,26 @@ body {
   --background: var(--card);
 }
 
+/* A sheet runs off the bottom of the window, and its side lines fade out before that edge. */
+@media (width >= 48rem) {
+  .page-sheet,
+  [data-slot="sidebar"][data-variant="inset"] ~ [data-slot="sidebar-inset"] {
+    border-color: transparent;
+    border-bottom-width: 0;
+    /* The line keeps the sheet's fill under it, as a real border has, and both fade together. */
+    background:
+      linear-gradient(var(--background), var(--background)) padding-box,
+      linear-gradient(to bottom, var(--border) calc(100% - 2.5rem), transparent)
+        border-box,
+      linear-gradient(
+          to bottom,
+          var(--background) calc(100% - 2.5rem),
+          transparent
+        )
+        border-box;
+  }
+}
+
 /* Cards sit one step above the black canvas, as white cards sit above the grey one. */
 .dark .react-flow {
   --card: var(--popover);
