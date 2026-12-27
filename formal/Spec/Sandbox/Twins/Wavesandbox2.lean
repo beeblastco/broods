@@ -136,7 +136,9 @@ private def sandboxJobRef (call : Json) : Json :=
   let input := Twin.callArg call 0
   if field input "kind" == toJson "sandbox_job" && (field input "namespace").getStr?.isOk &&
     (field input "jobId").getStr?.isOk then
-    obj [("namespace", field input "namespace"), ("jobId", field input "jobId")]
+    let command := field input "command"
+    obj [("namespace", field input "namespace"), ("jobId", field input "jobId"),
+      ("command", if command.getStr?.isOk then command else toJson "")]
   else Twin.undefinedJson
 
 private def settledResult (call : Json) : Prog Json := do
@@ -723,7 +725,7 @@ private def statusScript (call : Json) : Prog Json := do
     "  stored=$(cat " ++ running2 ++ " 2>/dev/null);",
     "  current=$(cat " ++ boot ++ " 2>/dev/null);",
     "  if [ -n \"$current\" ] && [ -n \"$stored\" ] && [ \"$stored\" != \"$current\" ]; then state=\"done 137\";",
-    "  elif [ -f " ++ pid3 ++ " ] && ! kill -0 \"$(cat " ++ pid4 ++ ")\" 2>/dev/null; then state=\"done 137\";",
+    "  elif [ -f " ++ pid3 ++ " ] && { j=$(cat " ++ pid4 ++ "); ! { kill -0 \"$j\" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' \"/proc/$j/status\" 2>/dev/null; }; }; then state=\"done 137\";",
     "  else state=running; fi;",
     "fi;",
     "if [ -s " ++ exit2 ++ " ]; then echo \"done $(cat " ++ exit3 ++ ")\"; else echo \"$state\"; fi"])
@@ -745,7 +747,7 @@ private def callbackSnippet (call : Json) : Prog Json := do
     "req=urllib.request.Request(os.environ[\"__CB_URL\"],data=json.dumps(body).encode(\"utf-8\"),method=\"POST\",headers={\"Content-Type\":\"application/json\",\"x-job-token\":os.environ[\"__CB_TOKEN\"]})",
     "try: urllib.request.urlopen(req,timeout=15)",
     "except Exception: pass"]
-  return toJson ("__CB_URL=" ++ url ++ " __CB_LOG=" ++ log ++ " __CB_CODE=\"$__rc\" python3 - <<'__FPCB__' >/dev/null 2>&1 || true\n" ++ py ++ "\n__FPCB__")
+  return toJson ("__CB_URL=" ++ url ++ " __CB_LOG=" ++ log ++ " __CB_CODE=\"$__rc\" __CB_TOKEN=\"${__token:-$__CB_TOKEN}\" python3 - <<'__FPCB__' >/dev/null 2>&1 || true\n" ++ py ++ "\n__FPCB__")
 
 private def launchScript (call : Json) : Prog Json := do
   let dir := str (Twin.callArg call 0)
@@ -755,6 +757,7 @@ private def launchScript (call : Json) : Prog Json := do
   let f := fun ext => quoteVia "q" (dir ++ "/" ++ id ++ "." ++ ext)
   let pid ← f "pid"
   let work ← quoteVia "q" (str (Twin.callArg call 2))
+  let code ← quoteVia "q" (str (Twin.callArg call 3))
   let log ← f "log"
   let exit ← f "exit"
   let callback ← if truthy (field options "callback") then do
@@ -762,18 +765,18 @@ private def launchScript (call : Json) : Prog Json := do
       pure [str snippet]
     else pure []
   let running ← f "running"
-  let wrapper := String.intercalate "\n" (["echo $$ > " ++ pid, "cd " ++ work,
-    "{\n" ++ str (Twin.callArg call 3) ++ "\n} > " ++ log ++ " 2>&1", "__rc=$?",
+  let wrapper := String.intercalate "\n" (["__token=\"$__CB_TOKEN\"; unset __CB_TOKEN", "echo $$ > " ++ pid, "cd " ++ work,
+    "bash -c " ++ code ++ " > " ++ log ++ " 2>&1", "__rc=$?",
     "echo $__rc > " ++ exit] ++ callback ++ ["rm -f " ++ running])
   let max := (field options "maxConcurrentJobs").compress
   let mkdir ← quoteVia "q" dir
-  let ls ← quoteVia "q" dir
+  let live := str (← Prog.effect "liveJobCountScript" [Twin.callArg call 0])
   let boot ← quoteVia "q" bootIdFile
   let running1 ← f "running"
   let running2 ← f "running"
   let encoded ← quoteVia "q" (Tools.toBase64 wrapper)
   return toJson (String.intercalate "\n" ["mkdir -p " ++ mkdir,
-    "__running=$(ls " ++ ls ++ "/*.running 2>/dev/null | wc -l)",
+    "__running=$(" ++ live ++ ")",
     "if [ \"$__running\" -ge " ++ max ++ " ]; then echo \"background job limit reached (" ++ max ++ " concurrent)\" >&2; exit 1; fi",
     "cat " ++ boot ++ " > " ++ running1 ++ " 2>/dev/null || : > " ++ running2,
     "setsid bash -c \"$(printf %s " ++ encoded ++ " | base64 -d)\" < /dev/null > /dev/null 2>&1 &"])

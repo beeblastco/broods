@@ -46,6 +46,8 @@ The cron form is `cron(minutes hours day-of-month month day-of-week year)`. One 
 
 A one-time `at(...)` job deletes itself, and its run history, once its run finishes. Read its result from the conversation, not the job. Recurring jobs live until you delete them.
 
+On broods.app an organization on Hobby can have 1,000 scheduled jobs, paused ones included. Pro and a self-hosted Broods have no limit.
+
 ## Where the answer goes
 
 `conversationKey` decides which conversation the run continues:

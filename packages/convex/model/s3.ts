@@ -117,10 +117,12 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
+// `root` ends in "/" or is empty. Keys scoped to a customer's prefix cannot write above it.
 // Skips the folders in `marked` and adds those it writes, so one set can serve many keys.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
   key: string,
+  root: string,
   access?: S3Access,
   marked: Set<string> = new Set(),
 ): Promise<void> {
@@ -131,15 +133,16 @@ export async function ensureS3DirectoryMarkers(
   let prefix = "";
   for (const part of parts) {
     prefix = prefix ? `${prefix}/${part}` : part;
-    if (!part || marked.has(`${prefix}/`)) continue;
+    const marker = `${prefix}/`;
+    if (!part || !marker.startsWith(root) || marked.has(marker)) continue;
     await writeS3Object(
       bucket,
-      `${prefix}/`,
+      marker,
       "",
       { contentType: "application/x-directory" },
       access,
     );
-    marked.add(`${prefix}/`);
+    marked.add(marker);
   }
 }
 

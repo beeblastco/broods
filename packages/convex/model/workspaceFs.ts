@@ -233,7 +233,13 @@ export async function renameWorkspacePath(
   for (const { from, to } of moves) {
     const copy = taken.get(to);
     if (!copy) {
-      await ensureS3DirectoryMarkers(target.bucket, to, target.access, marked);
+      await ensureS3DirectoryMarkers(
+        target.bucket,
+        to,
+        target.prefix,
+        target.access,
+        marked,
+      );
       await copyS3Object(
         target.bucket,
         from.key,
@@ -282,7 +288,12 @@ export async function uploadWorkspaceFile(
     throw new ClientError("Workspace uploads must not exceed 512 KiB");
   const target = await resolveTarget(ref);
   const key = `${target.prefix}${path}`;
-  await ensureS3DirectoryMarkers(target.bucket, key, target.access);
+  await ensureS3DirectoryMarkers(
+    target.bucket,
+    key,
+    target.prefix,
+    target.access,
+  );
   await writeS3Object(
     target.bucket,
     key,
