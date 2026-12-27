@@ -660,10 +660,11 @@ private def thirdTwins : List Twin := [
   pureTwin (core "discord-channel" "gatewayAck") (fun _ => Json.mkObj [
     ("kind", .str "response"), ("response", Json.mkObj [("statusCode", toJson (200 : Nat)),
       ("headers", Json.mkObj [("Content-Type", .str "application/json")]), ("body", .str "{\"ok\":true}")])]),
-  pureTwin (core "discord-channel" "unsupportedInteractionResponse") (fun _ => Json.mkObj [
+  pureTwin (core "discord-channel" "ephemeralReply") (fun c => Json.mkObj [
     ("kind", .str "response"), ("response", Json.mkObj [("statusCode", toJson (200 : Nat)),
       ("headers", Json.mkObj [("Content-Type", .str "application/json")]),
-      ("body", .str "{\"type\":4,\"data\":{\"content\":\"Unsupported interaction.\",\"flags\":64}}")])])
+      ("body", .str ("{\"type\":4,\"data\":{\"content\":" ++ (a c 0).compress ++
+        ",\"flags\":64}}"))])])
 ]
 
 
@@ -1245,11 +1246,6 @@ private def eventCallback (c : Json) : Prog Json := do
   if get parsed "kind" == .str "ignore" then return parsed
   let payload := get parsed "payload"
   let ignore := fun (reason : String) => Json.mkObj [("kind", .str "ignore"), ("reason", .str reason)]
-  if get payload "type" == .str "url_verification" && string (get payload "challenge") then
-    return Json.mkObj [("kind", .str "response"), ("reason", .str "url_verification"),
-      ("response", Json.mkObj [("statusCode", toJson (200 : Nat)),
-        ("headers", Json.mkObj [("Content-Type", .str "application/json")]),
-        ("body", .str (Json.mkObj [("challenge", get payload "challenge")]).compress)])]
   let event := get payload "event"
   if get payload "type" != .str "event_callback" then return ignore "invalid_event_callback"
   let isMessage ← Prog.effect "isSlackMessageEvent" [event]

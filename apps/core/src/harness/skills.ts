@@ -430,6 +430,22 @@ async function stageSkillFiles(
     target.access,
   );
   await deleteStaleStagedSkillFiles(target, destinationPrefix, sourcePathSet);
+  const folders = new Set([destinationPrefix]);
+  for (const file of sourceFiles) {
+    let folder = destinationPrefix;
+    for (const part of file.path.split("/").filter(Boolean).slice(0, -1)) {
+      folder += `${part}/`;
+      folders.add(folder);
+    }
+  }
+  await Promise.all(
+    [...folders].map((folder) =>
+      writeS3Object(target.bucket, folder, "", {
+        contentType: "application/x-directory",
+        access: target.access,
+      }),
+    ),
+  );
   await Promise.all(
     sourceFiles.map(async (file) => {
       const destinationKey = `${destinationPrefix}${file.path}`;
@@ -437,11 +453,6 @@ async function stageSkillFiles(
         contentType: contentTypeForSkillPath(file.path),
         executable: isExecutableSkillPath(file.path),
       };
-      await ensureS3DirectoryMarkers(
-        target.bucket,
-        destinationKey,
-        target.access,
-      );
       // A bucket reached with its own credentials cannot read the skills bucket to copy.
       if (!target.access) {
         await copyS3Object(

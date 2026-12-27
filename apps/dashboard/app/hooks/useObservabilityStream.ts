@@ -85,6 +85,8 @@ export interface TraceLookup {
 export const TRACE_RETENTION_DAYS = 90;
 const RECONNECT_DELAY_MS = 3_000;
 const RECONNECT_MAX_DELAY_MS = 60_000;
+// A flapping network redials at most this often, under the gateway's 20 failed logins a minute.
+const ONLINE_REDIAL_GAP_MS = 15_000;
 // The gateway revoked the stage session: redialling with it only counts auth failures.
 const REVOKED_CLOSE_CODE = 4401;
 const MAX_ENTRIES = 2_000;
@@ -228,6 +230,7 @@ export function useObservabilityStream(
   const socketRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attemptRef = useRef(0);
+  const onlineRedialAtRef = useRef(0);
   const destroyedRef = useRef(false);
   const connectRef = useRef<() => void>(() => {});
   const cursorRef = useRef<ResumeCursor | null>(null);
@@ -539,7 +542,22 @@ export function useObservabilityStream(
     // oxlint-disable-next-line react/set-state-in-effect -- connect marks the socket connecting
     if (projectSlug && stageSlug && apiKey) connect();
 
+    // Only a pending redial moves up: an open, connecting or revoked socket has none.
+    const redialOnline = (): void => {
+      const now = Date.now();
+      if (
+        reconnectTimerRef.current === null ||
+        now - onlineRedialAtRef.current < ONLINE_REDIAL_GAP_MS
+      )
+        return;
+      onlineRedialAtRef.current = now;
+      attemptRef.current = 0;
+      connect();
+    };
+    window.addEventListener("online", redialOnline);
+
     return () => {
+      window.removeEventListener("online", redialOnline);
       destroyedRef.current = true;
       clearReconnect();
       closeSocket();

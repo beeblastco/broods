@@ -62,20 +62,7 @@ export const create = mutation({
     const accountId = await accountIdForProject(ctx, args.projectId);
     if (!accountId) throw new Error("Broods account not provisioned.");
 
-    // CLI sync adopts policies by (stageId, name), so a duplicate would be claimed at random.
-    const duplicate = await ctx.db
-      .query("agentPolicies")
-      .withIndex("by_stageId_and_status_and_name", (q) =>
-        q
-          .eq("stageId", args.stageId)
-          .eq("status", "active")
-          .eq("name", args.name.trim()),
-      )
-      .first();
-    if (duplicate)
-      throw new Error(
-        `A policy named "${args.name.trim()}" already exists in this stage.`,
-      );
+    await assertPolicyNameFree(ctx, args.stageId, args.name.trim());
 
     const document = normalizePolicyDocument(args.document);
     const now = Date.now();
@@ -215,10 +202,8 @@ export const removeInternal = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const normalized = ctx.db.normalizeId("agentPolicies", args.policyId);
-    if (!normalized)
-      throw new ClientError("Policy does not belong to the supplied accountId");
-    const policy = await ctx.db.get(normalized);
-    if (!policy || policy.accountId !== args.accountId) {
+    const policy = normalized ? await ctx.db.get(normalized) : null;
+    if (!normalized || !policy || policy.accountId !== args.accountId) {
       throw new ClientError("Policy does not belong to the supplied accountId");
     }
     await assertPolicyUnreferenced(ctx, policy);
@@ -247,6 +232,8 @@ export const update = mutation({
     }
 
     const policy = await requireEditablePolicy(ctx, user.id, args.policyId);
+    if (args.name !== undefined && args.name.trim() !== policy.name)
+      await assertPolicyNameFree(ctx, policy.stageId, args.name.trim());
     const document =
       args.document !== undefined
         ? normalizePolicyDocument(args.document)
@@ -280,10 +267,8 @@ export const updateInternal = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const normalized = ctx.db.normalizeId("agentPolicies", args.policyId);
-    if (!normalized)
-      throw new ClientError("Policy does not belong to the supplied accountId");
-    const policy = await ctx.db.get(normalized);
-    if (!policy || policy.accountId !== args.accountId) {
+    const policy = normalized ? await ctx.db.get(normalized) : null;
+    if (!normalized || !policy || policy.accountId !== args.accountId) {
       throw new ClientError("Policy does not belong to the supplied accountId");
     }
     const document =
@@ -306,6 +291,8 @@ export const updateInternal = internalMutation({
       }
     }
     if (args.status === "deleted") await assertPolicyUnreferenced(ctx, policy);
+    if (args.name !== undefined && args.name !== policy.name)
+      await assertPolicyNameFree(ctx, policy.stageId, args.name);
     await ctx.db.patch(normalized, {
       ...(args.name !== undefined ? { name: args.name } : {}),
       ...(args.description !== undefined
@@ -376,6 +363,26 @@ async function recordPolicyAudit(
     resource: { kind: "policy", id: policy._id, name: policy.name },
     summary: `Policy ${action}`,
   });
+}
+
+// CLI sync adopts policies by (stageId, name), so a duplicate would be claimed at random.
+async function assertPolicyNameFree(
+  ctx: MutationCtx,
+  stageId: Id<"stages"> | undefined,
+  name: string,
+): Promise<void> {
+  if (!stageId) return;
+  const duplicate = await ctx.db
+    .query("agentPolicies")
+    .withIndex("by_stageId_and_status_and_name", (q) =>
+      q.eq("stageId", stageId).eq("status", "active").eq("name", name),
+    )
+    .first();
+  if (duplicate)
+    throw new ClientError(
+      `A policy named "${name}" already exists in this stage.`,
+      "conflict",
+    );
 }
 
 async function requireEditablePolicy(

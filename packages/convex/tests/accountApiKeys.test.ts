@@ -2,6 +2,7 @@
 import { convexTest } from "convex-test";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { api } from "../_generated/api";
+import { resolveAccountLogin } from "../cli/auth";
 import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
 import type { ApiErrorBody } from "../model/apiError";
@@ -360,6 +361,38 @@ describe("minting a stage key over the config plane", () => {
       async (ctx) => await ctx.db.query("accountApiKeys").collect(),
     );
     expect(keys).toHaveLength(0);
+  });
+});
+
+describe("a CLI login on the config plane", () => {
+  test("resolves once per request, refusals and route auth together", async () => {
+    const t = keyTest();
+    const cli = await seedCliLogin(t, await seed(t), "bcli_owner");
+    type Registered = { _handler: (...args: never[]) => unknown };
+    const resolves = vi.spyOn(
+      resolveAccountLogin as unknown as Registered,
+      "_handler",
+    );
+    const counts: number[] = [];
+    for (const [method, path, body] of [
+      ["GET", "/v1/agents", undefined],
+      ["PATCH", "/v1/agents/agent-1", { name: "renamed" }],
+      ["POST", "/v1/roles", { name: "ops", policies: [] }],
+      ["POST", "/v1/account/assume-role", { roleId: "brole_any" }],
+    ] as const) {
+      resolves.mockClear();
+      await t.fetch(path, {
+        method: method,
+        headers: {
+          Authorization: `Bearer ${cli}`,
+          "Content-Type": "application/json",
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      counts.push(resolves.mock.calls.length);
+    }
+
+    expect(counts).toEqual([1, 1, 1, 1]);
   });
 });
 

@@ -104,45 +104,32 @@ test("readiness names each check by the side that ran it", async () => {
   expect(new Headers(sent[0]?.headers).get(VIA_GATEWAY_HEADER)).toBe("1");
 });
 
-test("readiness marks core down when it does not answer", async () => {
-  const checks = await gatewayReadiness(
-    "https://core.example",
-    null,
+test.each<[string, () => Promise<Response>]>([
+  [
+    "readiness marks core down when it does not answer",
     async (): Promise<Response> => {
       throw new TypeError("fetch failed");
     },
-  );
-
-  expect(checks).toEqual({ gateway: "ok", core: "down" });
-});
-
-test("readiness keeps a core 200 without checks down", async () => {
-  const checks = await gatewayReadiness(
-    "https://core.example",
-    null,
+  ],
+  [
+    "readiness keeps a core 200 without checks down",
     async (): Promise<Response> => Response.json({ checks: {}, status: "ok" }),
-  );
-
-  expect(checks).toEqual({ gateway: "ok", core: "down" });
-});
-
-test("readiness keeps a core 503 that names no failed check down", async () => {
-  const checks = await gatewayReadiness(
-    "https://core.example",
-    null,
+  ],
+  [
+    "readiness keeps a core 503 that names no failed check down",
     async (): Promise<Response> =>
       Response.json({ checks: {}, status: "degraded" }, { status: 503 }),
-  );
-
-  expect(checks).toEqual({ gateway: "ok", core: "down" });
-});
-
-test("readiness marks core down when it answers without checks", async () => {
+  ],
+  [
+    "readiness marks core down when it answers without checks",
+    async (): Promise<Response> =>
+      Response.json({ error: "Not found" }, { status: 404 }),
+  ],
+])("%s", async (_name, coreAnswer) => {
   const checks = await gatewayReadiness(
     "https://core.example",
     null,
-    async (): Promise<Response> =>
-      Response.json({ error: "Not found" }, { status: 404 }),
+    coreAnswer,
   );
 
   expect(checks).toEqual({ gateway: "ok", core: "down" });
@@ -585,17 +572,9 @@ test("a terminal ticket in the subprotocol opens one socket, and a replay spends
     gatewayConfig({ authFailureLimiter: authFailureLimiter }),
   );
   const { server, upgrades } = fakeServer();
-  const ticket: TerminalTicket = {
-    url: "wss://sandbox.example/pty",
-    authorization: "Bearer org-key",
-    accountId: "account-1",
-    expiresAt: Date.now() + 60_000,
-  };
+  const ticket = terminalTicket();
   const token = sealTerminalTicket(ticket, "terminal-secret");
-  const request = (): Request =>
-    upgradeRequest(TERMINAL_WEBSOCKET_PATH, {
-      subprotocols: ["broods.v1", `broods.token.${token}`],
-    });
+  const request = (): Request => terminalUpgradeRequest(token);
 
   expect(await gateway.fetch(request(), server)).toBeUndefined();
   expect(authFailureLimiter.blocked("10.0.0.1")).toBe(false);

@@ -1,8 +1,5 @@
 import Spec.Twin
-
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/agent5a.tsv`.
--/
+import Spec.Access.Twins.Js
 
 namespace Spec.Agent.Waveagent5a
 
@@ -122,13 +119,6 @@ def toolOutputErrorText (call : Json) : Prog Json := do
   if (asString (field output "type")) == some "error-text" && isString value then
     return value
   return undef
-
-/-- `steeringModelMessages`: system events are dropped before media is rehydrated. -/
-def steeringModelMessages (call : Json) : Prog Json := do
-  let events := (items (Twin.callArg call 0)).filter fun event =>
-    (asString (field event "role")) != some "system"
-  let stripped ← Prog.effect "stripEnvelopeFieldsFromMessages" [.arr events.toArray]
-  Prog.effect "rehydrateStoredMedia" [stripped, Twin.callArg call 1, Twin.callArg call 2]
 
 /-! ## `log.ts` -/
 
@@ -317,26 +307,6 @@ def redactWithRunSecrets (call : Json) : Prog Json := do
   let secrets ← Prog.effect "compileSecrets" [Twin.param call 1]
   Prog.effect "redactRunValue" [Twin.callArg call 0, secrets]
 
-private def pad (width value : Nat) : String :=
-  let digits := toString value
-  String.ofList (List.replicate (width - digits.length) '0') ++ digits
-
-/-- `Date.prototype.toJSON` for a non-negative epoch in milliseconds. -/
-private def isoFromEpochMs (ms : Nat) : String :=
-  let days := ms / 86400000
-  let rest := ms % 86400000
-  let z := days + 719468
-  let era := z / 146097
-  let doe := z - era * 146097
-  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
-  let mp := (5 * doy + 2) / 153
-  let day := doy - (153 * mp + 2) / 5 + 1
-  let month := if mp < 10 then mp + 3 else mp - 9
-  let year := yoe + era * 400 + (if month ≤ 2 then 1 else 0)
-  s!"{pad 4 year}-{pad 2 month}-{pad 2 day}T{pad 2 (rest / 3600000)}:" ++
-    s!"{pad 2 (rest % 3600000 / 60000)}:{pad 2 (rest % 60000 / 1000)}.{pad 3 (rest % 1000)}Z"
-
 /-- `redactRunValue`: replaces secret text and keeps the shape, keys included. -/
 def redactRunValue (call : Json) : Prog Json := do
   let value := Twin.callArg call 0
@@ -344,7 +314,7 @@ def redactRunValue (call : Json) : Prog Json := do
   if isString value then
     return ← Prog.effect "replaceSecretValues" [value, secrets]
   if let some ms := ((field value "$date").getNat?).toOption then
-    return ← Prog.effect "redactRunValue" [toJson (isoFromEpochMs ms), secrets]
+    return ← Prog.effect "redactRunValue" [toJson (Access.Js.isoOfMillis ms), secrets]
   if isArray value then
     let mut out : List Json := []
     for item in items value do
@@ -524,11 +494,10 @@ def requireAiSdkHarnessCompute (call : Json) : Prog Json := do
 private def harness (name : String) : String :=
   s!"apps/core/src/harness/{name}"
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (harness "policy.ts#formatPolicyInputPreview") formatPolicyInputPreview,
    Twin.traced (harness "harness.ts#toolOutputErrorText") toolOutputErrorText,
-   Twin.traced (harness "harness.ts#steeringModelMessages") steeringModelMessages,
    Twin.traced "apps/core/src/shared/log.ts#entryName" entryName,
    Twin.traced "apps/core/src/shared/log.ts#collectSecretValues" collectSecretValues,
    Twin.traced "apps/core/src/shared/log.ts#redactSerialized" redactSerialized,

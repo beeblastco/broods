@@ -19,18 +19,6 @@ theorem tied_async (run : Nat) (continuation : Option Nat) :
 theorem endLease_rows (p : State × List Effect) (now : Nat) :
     (endLease p now).1.rows = p.1.rows := by unfold endLease; split <;> rfl
 
-theorem endLease_generation (p : State × List Effect) (now : Nat) :
-    (endLease p now).1.generation = p.1.generation := by unfold endLease; split <;> rfl
-
-theorem endLease_accountActive (p : State × List Effect) (now : Nat) :
-    (endLease p now).1.accountActive = p.1.accountActive := by unfold endLease; split <;> rfl
-
-theorem endLease_owner (p : State × List Effect) (now : Nat) :
-    (endLease p now).1.owner = p.1.owner := by unfold endLease; split <;> rfl
-
-theorem endLease_snd (p : State × List Effect) (now : Nat) :
-    (endLease p now).2 = p.2 := by unfold endLease; split <;> rfl
-
 /-- Rows of `b` come from rows of `a` with the same key; an expired or queued row is unchanged,
 except a queued row expired under `G`. -/
 def Tracks (G : Row → Prop) (a b : List Row) : Prop :=
@@ -44,21 +32,12 @@ def ExpiredFrom (G : Row → Prop) (a b : List Row) : Prop :=
 theorem tracks_refl {G : Row → Prop} (a : List Row) : Tracks G a a :=
   fun x hx => ⟨x, hx, rfl, fun _ => Or.inl rfl, fun _ => rfl⟩
 
-theorem tracks_filter {G : Row → Prop} (a : List Row) (p : Row → Bool) : Tracks G a (a.filter p) :=
-  fun x hx => ⟨x, (List.mem_filter.1 hx).1, rfl, fun _ => Or.inl rfl, fun _ => rfl⟩
-
 theorem tracks_map {G : Row → Prop} (a : List Row) (f : Row → Row)
     (hf : ∀ y, (f y).key = y.key ∧ ((f y).phase = .expired → f y = y ∨ (y.phase = .queued ∧ G y)) ∧
       ((f y).phase = .queued → f y = y)) : Tracks G a (a.map f) := by
   intro x hx
   obtain ⟨y, hy, rfl⟩ := List.mem_map.1 hx
   exact ⟨y, hy, (hf y).1.symm, (hf y).2⟩
-
-theorem tracks_mono {G H : Row → Prop} {a b : List Row} (h : Tracks G a b) (gh : ∀ y, G y → H y) :
-    Tracks H a b := by
-  intro x hx
-  obtain ⟨y, hy, k, e, q⟩ := h x hx
-  exact ⟨y, hy, k, fun he => (e he).imp id (fun ⟨hq, hg⟩ => ⟨hq, gh y hg⟩), q⟩
 
 theorem tracks_trans {G : Row → Prop} {a b c : List Row} (hab : Tracks G a b) (hbc : Tracks G b c) :
     Tracks G a c := by
@@ -135,9 +114,6 @@ theorem promote_tracks {G : Row → Prop} (s : State) (now ttl : Nat) :
   split
   · exact tracks_refl _
   · exact mark_tracks _ _ _
-
-theorem mayExpire_rows (s : State) (rows : List Row) (now : Nat) (y : Row) :
-    mayExpire { s with rows := rows } now y = mayExpire s now y := rfl
 
 theorem steer_tracks (s : State) (o : Owner) (now ttl sender : Nat) :
     Tracks (fun y => mayExpire s now y = true) s.rows (steer s o now ttl sender).1.rows := by
@@ -595,10 +571,6 @@ theorem requeue_release (s : State) (o : Owner) (now : Nat) (h : s.owner = some 
   · simp [c] at hp
   · simp only [c, Bool.false_eq_true, ite_false] at hp ha hg
     simp [hp, ha, hg] at c
-
- theorem other_unchanged (s : World) (i : RoutedInput) (p : Nat)
-    (h : p ≠ i.conversation) : (worldStep s i).1 p = s p := by
-  simp [worldStep, h]
 
  theorem projected_run (s : World) (trace : List RoutedInput) (p : Nat) :
     observations p (worldSystem.runFrom s trace).2 =
