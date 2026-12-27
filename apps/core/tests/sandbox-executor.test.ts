@@ -2305,7 +2305,7 @@ describe("createSandboxExecutor", () => {
     let sent = "";
     globalThis.fetch = guestFetch(async (_url, init) => {
       calls += 1;
-      sent = String(init?.body);
+      sent = requestBodyText(init?.body);
 
       return Response.json(microvmExecPayload);
     });
