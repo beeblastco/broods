@@ -1297,6 +1297,9 @@ export const jobWatchValidator = v.object({
   secretsHash: v.string(),
   // The launching run ended without sensitive content. Only then may another pod ship.
   isRunClean: v.optional(v.boolean()),
+  // Set while the watch rests: the reservation's expiry it last saw, so the next pod rests too
+  // unless the machine was used in between.
+  restingReservedUntil: v.optional(v.number()),
   project: v.string(),
   stage: v.string(),
   sandboxName: v.string(),
