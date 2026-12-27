@@ -292,6 +292,10 @@ export async function prepareHarnessTurn(
             controlPlane: {
               ...compute.controlPlane,
               releaseAfterIdleSeconds: ISOLATED_SANDBOX_RELEASE_SECONDS,
+              // A detached bridge has the conversation only in its memory.
+              ...(harnessSessionParking(harnessType) === "detach"
+                ? { keepsCommandsPastBudget: true as const }
+                : {}),
             },
           },
     id: session.agentId,

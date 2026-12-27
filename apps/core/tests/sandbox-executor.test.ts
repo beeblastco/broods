@@ -2367,6 +2367,27 @@ describe("createSandboxExecutor", () => {
       expect(calls).toBe(1);
       expect(sent).toContain("kill -TERM");
       expect(sent).not.toContain("BASH_ENV");
+
+      const keeping = createSandboxExecutor({
+        provider: "lambda",
+        persistent: true,
+        controlPlane: {
+          accountId: "acct_budget",
+          name: "harness",
+          specs: { vcpu: 1, memoryMb: 2048, storageGb: 8 },
+          keepsCommandsPastBudget: true,
+        },
+      });
+      await expect(
+        keeping.runHarnessCommand({
+          microvmId: "microvm-1",
+          endpoint: "https://microvm-1.example.com",
+          reservationKey: reservationKey,
+          code: "kill -TERM -1",
+          stopsCommand: true,
+        }),
+      ).rejects.toThrow("sandbox budget exhausted");
+      expect(calls).toBe(1);
     } finally {
       budget.mockRestore();
     }

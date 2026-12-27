@@ -37,6 +37,8 @@ export interface SandboxControlPlane {
   ownCredentials?: true;
   releaseAfterIdleSeconds?: number;
   idleTimeoutSeconds?: number;
+  /** Set where a command holds what no disk has yet, so core must not kill it to save money. */
+  keepsCommandsPastBudget?: true;
 }
 
 // Every disk must stay in workdir's allowed set {8, 16, 32, 64}.

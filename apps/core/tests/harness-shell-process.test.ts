@@ -101,6 +101,36 @@ describe("harness shell process", () => {
     },
   );
 
+  // skip: core launches commands with setsid, which macOS does not have
+  test.skipIf(!Bun.which("setsid"))(
+    "leaves a command time to save when the spent budget refuses its stop too",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "broods-save-"));
+      let spent = false;
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async (command) => {
+            if (spent)
+              throw new BudgetExhaustedError("sandbox budget exhausted");
+
+            return bash.exec(command);
+          },
+        },
+        command: "until [ -e stop ]; do sleep 0.02; done; sleep 1; : > saved",
+        workingDirectory: root,
+      });
+      spent = true;
+      await expect(process.wait()).rejects.toThrow("sandbox budget exhausted");
+
+      await Bun.write(join(root, "stop"), "");
+      await expect(process.kill()).rejects.toThrow("sandbox budget exhausted");
+      while (!(await Bun.file(join(root, "saved")).exists())) {
+        await Bun.sleep(20);
+      }
+      await rm(root, { recursive: true });
+    },
+  );
+
   test("waits for a slow kill past the output cap and throws the output error", async () => {
     const sandbox = slowKillSandbox(
       new Uint8Array(HARNESS_OUTPUT_MAX_BYTES + 1).fill(120),

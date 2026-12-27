@@ -406,6 +406,34 @@ describe("prepareHarnessTurn", () => {
     expect(turn.machine).toBe("lambda:machine-key");
   });
 
+  it("keeps commands past the budget only where the conversation is in their memory", async () => {
+    const kept: Record<string, boolean | undefined> = {};
+    for (const type of ["claude-code", "codex", "deepagents", "opencode"]) {
+      const turn = await prepareHarnessTurn(
+        turnOptions({
+          agentConfig: { harness: { type: type } } as never,
+          createAgent: ({ compute }): AiSdkHarnessRuntime => {
+            kept[type] = compute.controlPlane?.keepsCommandsPastBudget;
+
+            return { agent: {}, reservationKey: "machine-key" } as never;
+          },
+          sandbox: {
+            name: "default",
+            sandbox: { provider: "lambda", controlPlane: { name: "default" } },
+          } as never,
+        }),
+      );
+      await turn.dispose();
+    }
+
+    expect(kept).toEqual({
+      "claude-code": undefined,
+      codex: undefined,
+      deepagents: true,
+      opencode: undefined,
+    });
+  });
+
   it("stops its own lease monitor and destroys the session and its machine", async () => {
     const destroy = mock(async (): Promise<void> => {});
     const destroyMachine = mock(async (): Promise<void> => {});
