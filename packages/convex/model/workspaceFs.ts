@@ -234,11 +234,18 @@ export async function renameWorkspacePath(
   const blocker =
     filesAbove[0] ??
     (await findBlocker(target, moves, taken, destinationKey, sourceAbove));
-  if (blocker !== undefined)
+  if (blocker !== undefined) {
+    const maybeCopy = moves.some(
+      ({ from, to }) =>
+        to === blocker &&
+        (from.size ?? 0) > MAX_COMPARED_BYTES &&
+        from.size === taken.get(to)?.size,
+    );
     throw new ClientError(
-      `${blocker.slice(target.prefix.length)} already exists, so this move changed nothing`,
+      `${blocker.slice(target.prefix.length)} already exists${maybeCopy ? " with the same size, maybe from a move that was cut off" : ""}, so this move changed nothing`,
       "conflict",
     );
+  }
 
   // Each source goes right after its own copy, so running a cut off move again finishes it.
   const marked = new Set([
@@ -265,20 +272,25 @@ export async function renameWorkspacePath(
         target.access,
       );
     } else {
-      for (const file of [from, copy]) {
-        const now = await findS3Object(target.bucket, file.key, target.access);
-        if (
-          now?.size !== file.size ||
-          // An upload rewrites the empty markers above it, which changes nothing in them.
-          (!isFolderMarker(file) &&
-            (now?.etag !== file.etag ||
-              now?.lastModified !== file.lastModified))
-        )
-          throw new ClientError(
-            `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
-            "conflict",
-          );
-      }
+      const now = await Promise.all(
+        [from, copy].map((file) =>
+          findS3Object(target.bucket, file.key, target.access),
+        ),
+      );
+      if (
+        [from, copy].some(
+          (file, at) =>
+            now[at]?.size !== file.size ||
+            // An upload rewrites the empty markers above it, which changes nothing in them.
+            (!isFolderMarker(file) && now[at]?.etag !== file.etag),
+        ) ||
+        // The ETag says nothing about these.
+        (!isFolderMarker(from) && !(await hasSameHeaders(target, from.key, to)))
+      )
+        throw new ClientError(
+          `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
+          "conflict",
+        );
     }
     await deleteS3Object(target.bucket, from.key, target.access);
   });
@@ -446,8 +458,17 @@ async function isSameFile(
     );
     if (Buffer.compare(left!, right!) !== 0) return false;
   }
+
+  return hasSameHeaders(target, a.key, b.key);
+}
+
+async function hasSameHeaders(
+  target: WorkspaceFsTarget,
+  a: string,
+  b: string,
+): Promise<boolean> {
   const [left, right] = await Promise.all(
-    [a, b].map(({ key }) => headS3Object(target.bucket, key, target.access)),
+    [a, b].map((key) => headS3Object(target.bucket, key, target.access)),
   );
 
   return (
