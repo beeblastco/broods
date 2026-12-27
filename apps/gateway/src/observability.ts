@@ -299,6 +299,7 @@ export async function relayNatsMessages(
 
         await waitForObsDrain(
           socket,
+          OBS_SHED_BUFFERED_BYTES,
           (): boolean => isReplaced() || isQueueFull(),
           turns?.replaying ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
         );
@@ -808,9 +809,9 @@ async function sendBackfill(
         for (const rows of traces.values()) {
           await waitForObsDrain(
             socket,
+            OBS_HISTORY_BUFFERED_BYTES,
             (): boolean => state.runs.traces !== run,
             OBS_LIST_MAX_WAIT_MS,
-            OBS_HISTORY_BUFFERED_BYTES,
           );
           if (state.runs.traces !== run) return;
           const sent = sendObs(socket, {
@@ -850,6 +851,7 @@ async function sendBackfill(
   if (stream === "traces")
     await waitForObsDrain(
       socket,
+      OBS_SHED_BUFFERED_BYTES,
       (): boolean => state.runs.traces !== run,
       OBS_LIST_MAX_WAIT_MS,
     );
@@ -1444,9 +1446,9 @@ function cleanupObservabilityStream(
 // Bounded so a dead tab cannot pin the relay loop; past the deadline sendObs sheds.
 async function waitForObsDrain(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
-  shouldStop: () => boolean,
-  maxWaitMs: number,
   maxBufferedBytes = OBS_SHED_BUFFERED_BYTES,
+  shouldStop = (): boolean => false,
+  maxWaitMs = OBS_DRAIN_MAX_WAIT_MS,
 ): Promise<void> {
   const deadline = Date.now() + maxWaitMs;
   while (
