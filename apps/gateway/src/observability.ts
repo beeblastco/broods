@@ -253,8 +253,23 @@ export async function relayNatsMessages(
   const run = obsState.get(socket)?.runs[stream];
   // A cursor past a shed row would resume after it, so none goes out once one is shed.
   let whole = true;
+  let rows = 0;
+  let bytes = 0;
+  // Live traces never count as full: a shed span is a task that never ends in the list.
+  const isQueueFull = (): boolean => {
+    if (stream === "traces") return false;
+    const queued = sub.getPending?.() ?? 0;
+
+    // The queue has no byte count: take the average row so far for the rest.
+    return (
+      queued > OBS_MAX_QUEUED_LOGS ||
+      (queued * bytes) / rows > OBS_MAX_QUEUED_LOG_BYTES
+    );
+  };
   try {
     for await (const msg of sub) {
+      rows += 1;
+      bytes += msg.data.length;
       try {
         const parsed = parseJson(decoder.decode(msg.data));
         if (!parsed || typeof parsed !== "object") continue;
@@ -265,14 +280,7 @@ export async function relayNatsMessages(
         )
           continue;
 
-        const queued = sub.getPending?.() ?? 0;
-        // The queue has no byte count: take this row's size for the rest.
-        if (
-          stream === "traces" ||
-          (queued <= OBS_MAX_QUEUED_LOGS &&
-            queued * msg.data.length <= OBS_MAX_QUEUED_LOG_BYTES)
-        )
-          await waitForObsDrain(socket);
+        await waitForObsDrain(socket, OBS_SHED_BUFFERED_BYTES, isQueueFull);
         // A new subscribe or a close may have ended this one during the wait.
         if (obsState.get(socket)?.runs[stream] !== run) return;
 
@@ -1247,11 +1255,13 @@ function cleanupObservabilityStream(
 async function waitForObsDrain(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   maxBufferedBytes = OBS_SHED_BUFFERED_BYTES,
+  isQueueFull = (): boolean => false,
 ): Promise<void> {
   const deadline = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
   while (
     socket.readyState === WebSocket.OPEN &&
     socket.getBufferedAmount() > maxBufferedBytes &&
+    !isQueueFull() &&
     Date.now() < deadline
   ) {
     await new Promise<void>((resolve) => {
@@ -1297,12 +1307,10 @@ function sendObs(
   }
 
   try {
-    socket.send(JSON.stringify(payload), socket.data.compress);
+    return socket.send(JSON.stringify(payload), socket.data.compress) !== 0;
   } catch {
     return false;
   }
-
-  return true;
 }
 
 // Timers run late under load, so every send checks the deadline itself.
