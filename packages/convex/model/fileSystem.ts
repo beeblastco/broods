@@ -398,18 +398,20 @@ export class FileSystemDisk {
 
   /**
    * Adds bytes at the file's end under the file server's commit lock; `create` makes a missing
-   * file.
+   * file, and a missing disk.
    */
   async append(
     path: string,
     body: Uint8Array | string,
     create = false,
   ): Promise<number> {
-    const response = await this.#call(
-      "POST",
-      `/file?path=${encode(path)}&append=1${create ? "&create=1" : ""}`,
-      { body: typeof body === "string" ? body : new Blob([body.slice()]) },
-    );
+    const post = (): Promise<Response> =>
+      this.#call(
+        "POST",
+        `/file?path=${encode(path)}&append=1${create ? "&create=1" : ""}`,
+        { body: typeof body === "string" ? body : new Blob([body.slice()]) },
+      );
+    const response = await (create ? this.#onMadeDisk(post) : post());
     await settled(response, "append");
 
     return ((await response.json()) as FileSystemAppended).size;
@@ -564,9 +566,15 @@ export class FileSystemDisk {
     return ((await response.json()) as { deleted: number }).deleted;
   }
 
-  /** Deletes a file or an empty folder in one call; false when there is none. */
-  async unlink(path: string): Promise<boolean> {
-    const response = await this.#call("DELETE", `/file?path=${encode(path)}`);
+  /**
+   * Deletes a file or an empty folder in one call; false when there is none. With `ifVersion` only
+   * while it is still at that version, else `FileSystemChangedError`.
+   */
+  async unlink(path: string, ifVersion?: string): Promise<boolean> {
+    const response = await this.#call(
+      "DELETE",
+      `/file?path=${encode(path)}${ifVersion === undefined ? "" : `&if_version=${encode(ifVersion)}`}`,
+    );
     if (response.status === 404) return false;
     if (response.status === 409) {
       await response.body?.cancel();
@@ -634,14 +642,7 @@ export class FileSystemDisk {
       this.#call("PUT", `/file?${query}`, {
         body: typeof body === "string" ? body : new Blob([body.slice()]),
       });
-    let response = await put();
-    // A plain disk is made again only by its keys; a create here would make it a managed one.
-    if (response.status === 404) {
-      await response.body?.cancel();
-      await (this.#reattach ? this.#reattach(this) : this.create());
-      response = await put();
-    }
-    await settled(response, "write");
+    await settled(await this.#onMadeDisk(put), "write");
   }
 
   /**
@@ -1154,6 +1155,16 @@ export class FileSystemDisk {
     await this.refuseUnreadImport(response);
 
     return response;
+  }
+
+  // A plain disk is made again only by its keys; a create here would make it a managed one.
+  async #onMadeDisk(write: () => Promise<Response>): Promise<Response> {
+    const response = await write();
+    if (response.status !== 404) return response;
+    await response.body?.cancel();
+    await (this.#reattach ? this.#reattach(this) : this.create());
+
+    return await write();
   }
 
   // A disk from before the pattern gets it before anyone reads it. Asked at every attach, as no

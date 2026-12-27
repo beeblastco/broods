@@ -118,6 +118,7 @@
         "@chat-adapter/instagram": "4.44.0",
         "@chat-adapter/linear": "4.44.0",
         "@chat-adapter/messenger": "4.44.0",
+        "@chat-adapter/notion": "4.44.0",
         "@chat-adapter/slack": "^4.44.0",
         "@chat-adapter/teams": "^4.44.0",
         "@chat-adapter/telegram": "^4.44.0",
@@ -880,6 +881,8 @@
     "@chat-adapter/linear": ["@chat-adapter/linear@4.44.0", "", { "dependencies": { "@chat-adapter/shared": "4.44.0", "@linear/sdk": "^76.0.0", "chat": "4.44.0" } }, "sha512-reqN0lYIyZyGbZYQkfjcbTgMnB/74DGJO4ucsWwc3/4kx/AR5/9y6Jj36s3tqcr/dfAQcEPGocvze5R6WdD4CA=="],
 
     "@chat-adapter/messenger": ["@chat-adapter/messenger@4.44.0", "", { "dependencies": { "@chat-adapter/shared": "4.44.0", "chat": "4.44.0" } }, "sha512-Y2kXE/C/7Yob+lbvDuN6CT+GBm3DUADpLLOi4YsrPPYmNPQhkIDAZO6Fy/+y3tUPdBcGfhYxKlfZVUGnLeFYTw=="],
+
+    "@chat-adapter/notion": ["@chat-adapter/notion@4.44.0", "", { "dependencies": { "@chat-adapter/shared": "4.44.0", "chat": "4.44.0" } }, "sha512-13Rbi3o2oLhcUMDpQr9/osH/5NkhlXkQm/ZfpfGvoMC8EmbPDOGib8JKSQ6ZcX+YKRz/8CgBh8aBHr8qlefkJA=="],
 
     "@chat-adapter/shared": ["@chat-adapter/shared@4.44.0", "", { "dependencies": { "chat": "4.44.0" } }, "sha512-g6MmtkFLVE3Fn19Ly8e+3bZTAw5Kzh/2oP3qKRaVW0IPwVLDa2GRq/Q5fpGS+Xmzn2oqzpaHJrRuQRdWjLboqg=="],
 

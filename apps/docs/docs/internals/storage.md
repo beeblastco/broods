@@ -408,6 +408,35 @@ flowchart LR
 
 `Session.loadMemoryFile` reads `memory/MEMORY.md` over the admin API with one ranged read of 1 MiB, so a workspace with no sandbox still serves memory. A conversation reuses its last read (an in-process map in `session.ts`, at most 512 entries) until 5 minutes pass without a model call, the history is compacted, or an hour has passed, so a memory write never breaks the cached prompt mid-conversation.
 
+[Dreaming](../guides/memory-and-sessions.md#dreaming) rewrites the same files at night, over the same admin API:
+
+```mermaid
+sequenceDiagram
+  participant C as Convex agent/dreams.ts
+  participant D as core harness/dream.ts
+  participant M as agent's model
+  participant Disk as disk memory/
+
+  C->>D: POST /v1/dreams, one per agent with dreaming on
+  D->>C: begin: which chats are new
+  D->>C: read each chat, resolve its folder as its run does
+  loop each memory folder
+    D->>Disk: read every memory
+    D->>M: readers take notes when the chats are too long for one call
+    D->>M: one writer returns the edits as JSON
+    D->>C: saveFiles: the undo copies
+    D->>Disk: write each file on the version just read, then the index the same way
+  end
+  D->>C: finish: changes and tokens
+```
+
+- The model has no tools here. It returns edits and core applies them, only to names inside `memory/`.
+- One writer per folder in a dream, because two writers lose each other's facts. Two agents on one workspace each dream over it, and each write names the version it read, so the newer file stays. The index is read and written again when another save came between.
+- A memory is removed only when every save of the same dream landed, since a merge moves its facts into one of them.
+- Core runs two dreams at once and answers `503` to the rest. The nightly sweep asks again every two minutes for 12 hours.
+- `begin` reads the agent's rows in `taskUsage`, so a chat counts as new when a run in it finished. A subagent's chat is left out: it may act for one user of its parent, and its key does not say which. So is a scheduled job with `context: "inherited"`, which answers from another conversation.
+- `dreamFiles` holds the undo copies of the newest dream only. A row still `running` after an hour is marked failed by the next `begin`, and the next night covers the same chats. After three failed dreams that used tokens, those chats are given up.
+
 ## Skills
 
 Skills live in the skills bucket under `<accountId>/<skill-name>`, named by the `SKILL.md` frontmatter, not the upload folder.

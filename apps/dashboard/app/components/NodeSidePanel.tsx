@@ -484,7 +484,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
   const handleUpdateExtraEntry = useCallback(
     async (
-      key: "publicAccess" | "browser",
+      key: "publicAccess" | "browser" | "dreaming",
       value: boolean | { enabled: true } | undefined,
     ): Promise<void> => {
       if (!agentConfigId || !agentConfig) return;
@@ -759,6 +759,9 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                   onUpdateModelReasoning={handleUpdateModelReasoning}
                   onUpdatePublicAccess={(enabled) =>
                     handleUpdateExtraEntry("publicAccess", enabled)
+                  }
+                  onUpdateDreaming={(enabled) =>
+                    handleUpdateExtraEntry("dreaming", enabled)
                   }
                   onUpdateBrowser={(enabled) =>
                     handleUpdateExtraEntry(

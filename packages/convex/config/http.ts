@@ -39,6 +39,7 @@ import {
   parseConnectionsPath,
 } from "./routes/connections";
 import { handleCronRoute } from "./routes/crons";
+import { handleAgentDreamsRoute } from "./routes/dreams";
 import { handleAccountEnvVarRoute } from "./routes/envVars";
 import { handleHookRoute } from "./routes/hooks";
 import { handleMcpRoute, handleMcpUploadsRoute } from "./routes/mcp";
@@ -93,6 +94,7 @@ type ConfigRoute =
   | { kind: "policies"; policyId?: string }
   | { kind: "channels"; channelId?: string }
   | { kind: "agents"; agentId?: string }
+  | { kind: "agentDreams"; agentId: string; undoDreamId?: string }
   | { kind: "agentChannelDirectory"; agentId: string; channelType: string }
   | { kind: "env"; name?: string }
   | { kind: "audit"; leaf: AuditLeaf }
@@ -340,6 +342,7 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
     case "channels":
       return apiResource("channels", route.channelId);
     case "agents":
+    case "agentDreams":
     case "agentChannelDirectory":
       return apiResource("agents", route.agentId);
     case "env":
@@ -481,6 +484,15 @@ async function dispatchResourceRoute(
         route.agentId,
         role,
       );
+    case "agentDreams":
+      return await handleAgentDreamsRoute(
+        ctx,
+        req,
+        accountId,
+        actor,
+        route.agentId,
+        route.undoDreamId,
+      );
     case "agentChannelDirectory":
       return await handleAgentChannelDirectoryRoute(
         ctx,
@@ -533,6 +545,16 @@ function parseAgentRoute(pathname: string): ConfigRoute | null {
     };
   }
 
+  const dreams = pathname.match(
+    /^\/v1\/agents\/([^/]+)\/dreams(?:\/([^/]+)\/undo)?$/,
+  );
+  if (dreams?.[1]) {
+    return {
+      kind: "agentDreams",
+      agentId: decodeURIComponent(dreams[1]),
+      ...(dreams[2] ? { undoDreamId: decodeURIComponent(dreams[2]) } : {}),
+    };
+  }
   const agents = pathname.match(/^\/v1\/agents(?:\/([^/]+))?$/);
   if (agents)
     return {

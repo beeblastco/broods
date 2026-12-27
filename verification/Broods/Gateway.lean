@@ -98,8 +98,10 @@ where
     rootOrItem "policies" p ||
     rootOrItem "roles" p || rootOrItem "channels" p || rootOrItem "crons" p ||
     shape [.lit "v1", .lit "workspaces", .any, .lit "files"] p ||
-    checkpoints p ||
-    shape [.lit "v1", .lit "crons", .any, .lit "runs"] p
+    shape [.lit "v1", .lit "crons", .any, .lit "runs"] p ||
+    shape [.lit "v1", .lit "agents", .any, .lit "dreams"] p ||
+    shape [.lit "v1", .lit "agents", .any, .lit "dreams", .any, .lit "undo"] p ||
+    checkpoints p
   /-- `^/v1/workspaces/[^/]+/checkpoints(?:/[^/]+(?:/(?:changes|fork|restore))?)?$`. -/
   checkpoints (p : Path) : Bool :=
     let base := [Pat.lit "v1", .lit "workspaces", .any, .lit "checkpoints"]

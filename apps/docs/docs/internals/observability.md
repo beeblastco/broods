@@ -75,7 +75,7 @@ sequenceDiagram
   G-->>C: closing backfill message, error set on failure
 ```
 
-Traces take the same path with a Tempo search in place of the Loki query. A traces subscribe may carry `agentId`: the search then adds an `agent_id` tag, and `ready` echoes `agentId`. A gateway that predates the field ignores it and sends no echo, so `broods runs --agent` falls back to scanning the newest 500 traces and filtering them itself.
+Traces take the same path with a Tempo search in place of the Loki query. A traces subscribe may carry `agentId`: the search then adds an `agent_id` tag, and `ready` echoes `agentId`. With `dreams: true` it adds `task.kind="dream"`, which only a dream's root carries, so a busy agent's chats do not bury its dreams. A gateway that predates the field ignores it and sends no echo, so `broods runs --agent` falls back to scanning the newest 500 traces and filtering them itself.
 
 Each core log line carries a `logId`, so a client drops the Loki copy of a line it already got live and keeps two lines that only look alike.
 
@@ -106,7 +106,7 @@ The SDK waits up to 15 seconds for `ready`, then allows 45 seconds between histo
 
 ## Traces
 
-Every top-level run is its own trace: `agent.task` for a request, `agent.cron` for a scheduled run, `agent.subtask` for a subagent. The root span closes in one of these states:
+Every top-level run is its own trace: `agent.task` for a request, `agent.cron` for a scheduled run, `agent.subtask` for a subagent, `agent.dream` for a [dream](../guides/memory-and-sessions.md#dreaming). The root span closes in one of these states:
 
 ```mermaid
 stateDiagram-v2
@@ -128,6 +128,7 @@ OTel only has ok and error, so the state rides in `task.state` with `task.waitin
 - `tool.input` and `tool.output` hold at most 32,000 characters. Images and files show type and size, not bytes.
 - Each model step splits into time to first token, streaming and tool wait.
 - A compaction is a `phase.compaction` span with the messages it folded and its summary calls' `model.*` tokens, priced like a step. An auto-compaction sits under the turn that triggered it and adds its tokens to that run's usage row. `/compact` never runs the model loop, so it is a root of its own with a usage row of its own. Both log `session.compacted` with the same counts.
+- A dream is a `task` root on the conversation `dream:<dreamId>`, with one `model.step` per model call and one `phase.dream.<kind>` span per memory change. Its `task.input` is the subject the model gave the night. It records no chat text and no memory file, only the title and the note of each change. The Tracing tab marks dreams and scheduled runs with a color, and finds dreams under `channel:dream`.
 - The Tracing tab shows one row per request: runs sharing its `task.id`, runs it resumed (`task.root_id`) and its subagents (`parent.trace_id`) nest under it. A failed `task` or `cron` root has a Continue button that posts `continue: true`.
 - A scheduled run's root carries `cron.name`, `cron.schedule` and, when the schedule has one, `cron.timezone`, so a reader can name the run without the `<scheduled-task>` wrapper the model reads. The Tracing tab shows the name and the cadence in words, and "Scheduled run" for a run recorded without them; the SDK's run list returns the name as `schedule`.
 - The selected run's waterfall has a time axis. While the run is live, its clock ticks every second, so bars grow toward a now line. A failed span turns red, with its `error` on a line under it. A span with `model.attempts` above 1 or a `tool.retry.count` reads Retried, with its `model.retry_wait_ms` at the start of its bar. Each parent counts the issues under it, the header counts failed and retried spans, and the axis marks when each issue happened.

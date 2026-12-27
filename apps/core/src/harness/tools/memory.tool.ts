@@ -16,9 +16,24 @@ import { toolError } from "./utils.ts";
 
 export const MEMORY_DIR = "memory";
 export const MEMORY_INDEX_PATH = `${MEMORY_DIR}/MEMORY.md`;
-const MEMORY_INDEX_HEADER = "# Memory Index";
-const MEMORY_TYPES = ["user", "feedback", "project", "reference"] as const;
+export const MEMORY_INDEX_HEADER = "# Memory Index";
+export const MEMORY_TYPES = [
+  "user",
+  "feedback",
+  "project",
+  "reference",
+] as const;
 const INDEX_REWRITE_ATTEMPTS = 5;
+
+export type MemoryType = (typeof MEMORY_TYPES)[number];
+
+export interface MemoryEntry {
+  slug: string;
+  description: string;
+  type: MemoryType;
+  originSessionId: string;
+  content: string;
+}
 
 export type MemoryToolContext = SandboxToolContext & {
   conversationKey: string;
@@ -28,7 +43,7 @@ interface MemorySaveInput {
   title: string;
   description: string;
   content: string;
-  type?: (typeof MEMORY_TYPES)[number];
+  type?: MemoryType;
   workspace?: string;
 }
 
@@ -55,14 +70,8 @@ Usage notes:
               `Error: the memory harness is disabled for workspace ${ws.name}`,
             );
           }
-          // `[` or `]` would break the index line's markdown link and its anchored pattern.
-          const cleanTitle = (title ?? "")
-            .replace(/[[\]]/g, " ")
-            .replace(/\s+/g, " ")
-            .trim();
-          const cleanDescription = (description ?? "")
-            .replace(/\s+/g, " ")
-            .trim();
+          const cleanTitle = cleanMemoryTitle(title ?? "");
+          const cleanDescription = cleanMemoryDescription(description ?? "");
           if (!cleanTitle) {
             return toolError("Error: title must not be empty");
           }
@@ -79,20 +88,14 @@ Usage notes:
           const slug = memorySlug(cleanTitle);
           const filePath = `${MEMORY_DIR}/${slug}.md`;
 
-          const entry = [
-            "---",
-            `name: ${slug}`,
-            `description: ${JSON.stringify(cleanDescription)}`,
-            "metadata:",
-            "  node_type: memory",
-            `  type: ${memoryType}`,
-            `  originSessionId: ${originSessionId}`,
-            "---",
-            "",
-            content ?? "",
-            "",
-          ].join("\n");
-          const indexLine = `- [${cleanTitle}](${slug}.md) — ${cleanDescription}`;
+          const entry = memoryFileText({
+            slug: slug,
+            description: cleanDescription,
+            type: memoryType,
+            originSessionId: originSessionId,
+            content: content ?? "",
+          });
+          const indexLine = memoryIndexLine(cleanTitle, slug, cleanDescription);
           // On the file system from core for every provider: a shell rewrite of the index would
           // drop a line another save wrote between its read and its write.
           const disk = await workspaceDisk(ws.config.storage, ws.namespace);
@@ -113,6 +116,40 @@ Usage notes:
       },
     }),
   };
+}
+
+export function cleanMemoryDescription(description: string): string {
+  return description.replace(/\s+/g, " ").trim();
+}
+
+// `[` or `]` would break the index line's markdown link and its anchored pattern.
+export function cleanMemoryTitle(title: string): string {
+  return title.replace(/[[\]]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function memoryFileText(entry: MemoryEntry): string {
+  return [
+    "---",
+    `name: ${entry.slug}`,
+    `description: ${JSON.stringify(entry.description)}`,
+    "metadata:",
+    "  node_type: memory",
+    `  type: ${entry.type}`,
+    `  originSessionId: ${entry.originSessionId}`,
+    `  modified: ${new Date().toISOString()}`,
+    "---",
+    "",
+    entry.content,
+    "",
+  ].join("\n");
+}
+
+export function memoryIndexLine(
+  title: string,
+  slug: string,
+  description: string,
+): string {
+  return `- [${title}](${slug}.md) — ${description}`;
 }
 
 // Rewrites the index from what it holds at that moment, on the version read: a write by another

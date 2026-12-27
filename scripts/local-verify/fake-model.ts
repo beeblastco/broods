@@ -15,6 +15,7 @@ export const FAKE_MODEL_KEY = "fake-model";
 // Where `fake-microvm.ts` says its VMs are; AWS serves them on https, the stand-in on its port.
 const MICROVM_ENDPOINT = /^https:\/\/([\w-]+)\.microvm\.localhost(\/.*)$/;
 const ASKED = /ASK_TOOL:(\w+):([\w+/=]+)/;
+const ANSWERED = /ANSWER_TEXT:([\w+/=]+)/;
 // `ASYNC_STATUS:<ms>:<id>` reads a result after <ms>; `SUBAGENT:<agentId>:<prompt>` delegates.
 const STATUS_READ = /ASYNC_STATUS:(\d+):(async_tool_[\w-]+)/;
 const SUBAGENT_RUN = /SUBAGENT:([\w-]+):(ASYNC_STATUS:\d+:async_tool_[\w-]+)/;
@@ -104,6 +105,11 @@ export function fakeModelAsks(tool: string, input: unknown): string {
   return `ASK_TOOL:${tool}:${btoa(JSON.stringify(input))}`;
 }
 
+/** A prompt that has the model answer `text` to a call that does not stream. */
+export function fakeModelAnswers(text: string): string {
+  return `ANSWER_TEXT:${btoa(text)}`;
+}
+
 export function fakeModel(request: MessagesRequest): Response {
   const message = {
     id: `msg_${Date.now()}`,
@@ -113,9 +119,11 @@ export function fakeModel(request: MessagesRequest): Response {
     stop_sequence: null,
   };
   if (!request.stream) {
+    const answer = ANSWERED.exec(lastContent(request))?.[1];
+
     return Response.json({
       ...message,
-      content: [{ type: "text", text: "Summary." }],
+      content: [{ type: "text", text: answer ? atob(answer) : "Summary." }],
       stop_reason: "end_turn",
       usage: USAGE,
     });
