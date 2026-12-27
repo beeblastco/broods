@@ -203,7 +203,7 @@ A list below is whole only when it ends with `end of list`. Without that line a 
      aws s3api list-objects-v2 --bucket "$BUCKET" --prefix fs- --query "Contents[?LastModified>='${first:?}'].[Key]" --output text > late &&
        npx convex run aws/workspaceFiles:list \
          "{\"accountId\": \"$account\", \"workspaceId\": \"$workspace\"}" < /dev/null > files &&
-       jq -r '.[].path' files > present &&
+       jq -r '.[] | select(.isFolder != true) | .path' files > present &&
        { grep "^${disk:?}/.*[^/]$" late || [ $? = 1 ]; } | cut -d/ -f2- |
        { grep -vxFf present || [ $? = 1 ]; } && echo "end of list" )
    ```
@@ -235,7 +235,7 @@ A list below is whole only when it ends with `end of list`. Without that line a 
 
    A file over 64 MiB, or with white space at either end of its path, goes in through a mount in the same pause. That needs Linux with `fuse3` and the server's `file-system`, and the mount address in `MOUNT`. `token` needs the server's `FILE_SYSTEM_TOKEN_SECRET`, or let it run that command in the server's pod. Leave out `--tls` when the server has none. Saving may take 1800 s, enough at 5 Mbit/s for the 1 GiB a mount can hold unsent: raise it for a slower line, and the 14400 s of the token when the download takes hours. Below 3 Mbit/s no wait may help: a mount sends up to 16 MiB at once and starts it again when no answer comes for 60 s. Ctrl-C takes the copy back, for which the mount first sends what it holds; a second one stops that and prints what to run later.
 
-   A file in a private folder belongs on that folder's own disk, never on the shared one, where everyone in the workspace can read it. So name the folder too, as step 7 prints it: `mount_in agent/fs-…/big.bin agent/fs-…`. One in `unowned` has no disk: its files stay in the bucket. So does a path no disk can hold, with an empty, `.` or `..` part, and a shared file below an `fs-<40 hex>` folder at another depth (`a/b/fs-…/x`), refused with `no disk found`. To replace a file that is there, compare the two and delete it first.
+   A file in a private folder belongs on that folder's own disk, never on the shared one, where everyone in the workspace can read it. So name the folder too, as step 7 prints it: `mount_in agent/fs-…/big.bin agent/fs-…`. One in `unowned` has no disk: its files stay in the bucket. So does a path no disk can hold, with an empty, `.` or `..` part, and a shared file below an `fs-<40 hex>` folder at another depth (`a/b/fs-…/x`), refused with `no disk found`. To replace a file that is there, compare the two, rename it, copy, and delete the renamed one only after `copied`.
 
    ```bash
    token() { file-system token "$1" 14400; }
@@ -262,7 +262,7 @@ A list below is whole only when it ends with `end of list`. Without that line a 
    )
    ```
 
-   After the last copy, still in the pause, run the list again: only the paths you left out on purpose may remain.
+   After the last copy, still in the pause, run the list again: only the paths you left out on purpose may remain. One of them is a name that is a folder on the disk: its old object stays in the bucket.
 
 9. Check the copies: `npx convex run workspace/legacyImport:verify '{"accountId": "…", "workspaceId": "…"}'` only compares. Every disk must say `verified: true`; `[]` means that nothing was imported. `mismatched` names an old object written again after its copy. Note `etag <path>` first, then compare the two. When the old bucket's is the right one, `copy_in <path> '<etag>'` replaces exactly the version you compared, in a pause as in step 8. It stays `mismatched`, so step 10 refuses the workspace. Tell users to reload an open dashboard.
 10. Delete old objects only for a workspace whose owner asked: `workspace/legacyImport:deleteSource`, same arguments. It refuses when a disk does not verify. An old object changed or removed since its copy blocks it for good: delete that workspace's old objects by hand.
