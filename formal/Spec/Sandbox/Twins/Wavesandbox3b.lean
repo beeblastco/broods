@@ -427,9 +427,11 @@ private def shellProcessError (call : Json) : Prog Json :=
   let stderr := str (field result "stderr")
   let stdout := str (field result "stdout")
   let code := (intOf (field result "exitCode")).getD 0
+  let subject := Twin.callArg call 2
+  let subject := if subject == Twin.undefinedJson || subject == Json.null then "Sandbox" else str subject
   pure (Prog.errorJson "Error"
     (if stderr != "" then stderr else if stdout != "" then stdout
-     else s!"Sandbox failed to {str (Twin.callArg call 0)} (exit {code})"))
+     else s!"{subject} failed to {str (Twin.callArg call 0)} (exit {code})"))
 
 /-- `runSandboxBackground`. A recorded class instance hides whether it has the method. -/
 private def runSandboxBackground (call : Json) : Prog Json := do
