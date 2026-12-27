@@ -34,8 +34,8 @@ private def closePasses : Nat := 3
 private def closeClaimSeconds : Nat := 4 * 24 * 60 * 60
 
 /-- `cleanupChannelPartitions`: the first delivery of a close drops each conversation-isolated workspace
-folder of a conversation-partitioned channel, unless a message came after the close. A folder that
-cannot go is logged and leaves the others alone. -/
+folder of a conversation-partitioned channel, unless a message came after the close: the time and the last
+message are read before the claim. A folder that cannot go is logged and leaves the others alone. -/
 private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let options := Twin.callArg call 0
   let accountId := member options "accountId"
@@ -44,16 +44,16 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
   let partition ← Prog.effect "channelPartitionOf" [member options "agentConfig", channelName]
   if member partition "by" != toJson "conversation" then
     return Twin.undefinedJson
+  let scopedKey ← Prog.effect "channelScopeKeyFromConversation" [conversationKey, toJson "conversation"]
+  let latestMessage : Prog Json := Prog.effect "runtime.query" [toJson "latestConversationMessage",
+    Json.mkObj [("accountId", accountId), ("conversationKey", scopedKey)]]
+  let closedAt ← Prog.effect "Date.now"
+  let _ ← latestMessage
   let key := s!"close:{text (member options "agentId")}:{text (member options "eventId")}"
   let isFirst ← Prog.effect "runtime.mutate" [toJson "claimEvent",
     Json.mkObj [("accountId", accountId), ("key", toJson key), ("ttlSeconds", toJson closeClaimSeconds)]]
   if isFirst != .bool true then
     return Twin.undefinedJson
-  let scopedKey ← Prog.effect "channelScopeKeyFromConversation" [conversationKey, toJson "conversation"]
-  let latestMessage : Prog Json := Prog.effect "runtime.query" [toJson "latestConversationMessage",
-    Json.mkObj [("accountId", accountId), ("conversationKey", scopedKey)]]
-  let _ ← latestMessage
-  let closedAt ← Prog.effect "Date.now"
   let _ ← Prog.effect "getStorage"
   for ref in items (member (member options "agentConfig") "workspaces") do
     let record ← Prog.effect "storage.workspaceConfigs.getById" [accountId, member ref "workspaceId"]

@@ -1795,13 +1795,6 @@ async function cleanupChannelPartitions(options: {
     return;
   }
 
-  // Delivered again, a close would take a message that reopened the conversation for an older one.
-  const isFirst = await runtime.mutate("claimEvent", {
-    accountId: options.accountId,
-    key: `close:${options.agentId}:${options.eventId}`,
-    ttlSeconds: CLOSE_CLAIM_SECONDS,
-  });
-  if (!isFirst) return;
   const conversationKey = channelScopeKeyFromConversation(
     options.conversationKey,
     "conversation",
@@ -1811,8 +1804,16 @@ async function cleanupChannelPartitions(options: {
       accountId: options.accountId,
       conversationKey: conversationKey,
     });
-  const lastBefore = await latestMessage();
+  // First of all: a message that is admitted while the close waits for anything reopens it.
   const closedAt = Date.now();
+  const lastBefore = await latestMessage();
+  // Delivered again, a close would take a message that reopened the conversation for an older one.
+  const isFirst = await runtime.mutate("claimEvent", {
+    accountId: options.accountId,
+    key: `close:${options.agentId}:${options.eventId}`,
+    ttlSeconds: CLOSE_CLAIM_SECONDS,
+  });
+  if (!isFirst) return;
   const isReopened = async (): Promise<boolean> =>
     (await latestMessage()) > lastBefore;
   const storage = getStorage();

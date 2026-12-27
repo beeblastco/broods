@@ -6,6 +6,7 @@ import {
   fileSystemDisk,
   undeleteFileSystemWorkspace,
 } from "@broods/convex/model/fileSystem";
+import { runtime } from "../src/shared/convex/runtime.ts";
 import * as log from "../src/shared/log.ts";
 import * as sandboxes from "../src/shared/sandbox-cleanup.ts";
 import { resetStorageForTests } from "../src/shared/storage.ts";
@@ -69,6 +70,26 @@ test("what a message saved that came after the close and was done before the fir
   await closing.run();
 
   expect([...fileSystem.disks.get(id)!.keys()]).toEqual(["old.md", "new.md"]);
+});
+
+test("what a message saved that came while the close was still being claimed stays", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  const claims = spyOn(runtime, "mutate");
+  claims.mockImplementationOnce((async (): Promise<boolean> => {
+    latest = 2;
+    fileSystem.disks.get(id)!.set("new.md", bytes("new"));
+
+    return true;
+  }) as never);
+
+  await closing.run();
+
+  expect(claims).toHaveBeenCalled();
+  expect([...(fileSystem.disks.get(id) ?? new Map()).keys()]).toEqual([
+    "old.md",
+    "new.md",
+  ]);
 });
 
 test("a close that is delivered again after the conversation reopened deletes nothing", async () => {
