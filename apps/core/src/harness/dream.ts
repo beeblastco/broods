@@ -2,6 +2,7 @@
 // night (`agent/dreams.ts`) and keeps the history; the texts here are the model's instructions.
 
 import {
+  fileSystemDisk,
   FileSystemChangedError,
   type FileSystemDisk,
 } from "@broods/convex/model/fileSystem";
@@ -274,9 +275,9 @@ export async function handleDreamRequest(
   if (!parsed.success) return errorResponse(400, "Invalid dream request");
 
   if ("undo" in parsed.data) {
-    await undoDream(parsed.data.accountId, parsed.data.undo);
-
-    return jsonResponse(200, { undone: true });
+    return (await undoDream(parsed.data.accountId, parsed.data.undo))
+      ? jsonResponse(200, { undone: true })
+      : errorResponse(409, "The folder this dream changed no longer exists");
   }
 
   const { accountId, agentId } = parsed.data;
@@ -447,11 +448,15 @@ export async function runDream(
   );
 }
 
-/** Puts each file back unless something changed it since, so a newer memory is never lost. */
+/**
+ * Puts each file back unless something changed it since, so a newer memory is never lost. False
+ * when every folder the dream changed is gone.
+ */
 export async function undoDream(
   accountId: string,
   files: DreamFile[],
-): Promise<void> {
+): Promise<boolean> {
+  let isDone = files.length === 0;
   for (const [namespace, group] of Map.groupBy(
     files,
     (file) => file.namespace,
@@ -464,6 +469,8 @@ export async function undoDream(
     const owned = workspaceNamespace(accountId, workspaceId);
     if (!record || !(namespace === owned || namespace.startsWith(`${owned}/`)))
       continue;
+    if (await isGone(namespace)) continue;
+    isDone = true;
     const disk = await workspaceDisk(record.config.storage, namespace);
     const lines = new Map<string, string | undefined>();
     for (const { file, before, after, beforeLine } of group) {
@@ -476,6 +483,8 @@ export async function undoDream(
     }
     await rewriteIndex(disk, lines);
   }
+
+  return isDone;
 }
 
 /**
@@ -616,10 +625,14 @@ async function dreamFolder(
   changes: DreamChanges,
   redact: Redact,
 ): Promise<string> {
-  const disk = await workspaceDisk(
-    workspace.config.storage,
-    workspace.namespace,
-  );
+  const { config, namespace } = workspace;
+  // Any other folder is made by its first memory; a conversation's is deleted when that closes.
+  const isClosed = async (): Promise<boolean> =>
+    config.isolation === "conversation" &&
+    namespace.includes("/") &&
+    (await isGone(namespace));
+  if (await isClosed()) return "";
+  const disk = await workspaceDisk(config.storage, namespace);
   // A file one of these chats may not read could reach the others through a merged memory.
   const memory = await loadMemory(disk, async (file): Promise<boolean> => {
     for (const chat of chats) {
@@ -645,6 +658,8 @@ async function dreamFolder(
     `Today is ${today}.\n\n${memoryText}\n\n<recent>\n${evidence}\n</recent>`,
   );
 
+  // Again, as the model may have taken minutes.
+  if (await isClosed()) return "";
   await applyEdits(
     disk,
     workspace,
@@ -724,6 +739,17 @@ function indexedTitle(
   file: string,
 ): string | undefined {
   return /\[([^\]]+)\]/.exec(indexLineOf(index, file) ?? "")?.[1];
+}
+
+// Asked before the folder is opened, which makes the disk of one in an own bucket.
+async function isGone(namespace: string): Promise<boolean> {
+  const mark = await (await fileSystemDisk(namespace)).mark();
+  if (!mark)
+    logWarn("Dream skipped a folder that no longer exists", {
+      namespace: namespace,
+    });
+
+  return !mark;
 }
 
 // Each chat resolves its own folder the way its run does, so one person's private folder is

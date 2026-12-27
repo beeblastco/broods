@@ -139,10 +139,10 @@ export const scratch = defineWorkspace({
 
 ### When a child folder is deleted
 
-| Channel                                                                                                             | End of conversation       | Folder deleted |
-| ------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------- |
-| GitHub issue or pull request                                                                                        | closed                    | yes            |
-| Slack, Discord, Telegram, Pancake, Zalo, Linear, Notion, WhatsApp, Teams, Google Chat, Twilio, Messenger, Instagram | never, threads do not end | no             |
+| Channel                                                                                                                    | End of conversation       | Folder deleted |
+| -------------------------------------------------------------------------------------------------------------------------- | ------------------------- | -------------- |
+| GitHub issue or pull request                                                                                               | closed                    | yes            |
+| Slack, Discord, Telegram, Pancake, Zalo, Linear, Notion, Gmail, WhatsApp, Teams, Google Chat, Twilio, Messenger, Instagram | never, threads do not end | no             |
 
 Only `conversation` folders are ever deleted, shortly after the close event. On chat channels they pile up one per thread, or use `shared` there. The folder is deleted for good, with its checkpoints, and a reopened conversation starts with an empty one. A folder that a new message is already using again is kept, also when GitHub delivers the close late: a message more than a minute after the close counts as new. The dashboard Files view and the files API show the shared files and each child folder that exists, at the path it has under the root.
 

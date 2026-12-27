@@ -18,7 +18,11 @@ import {
   type DreamOutcome,
   type Storage,
 } from "../src/shared/storage.ts";
-import { workspaceNamespace } from "../src/shared/workspaces.ts";
+import { channelScopeKeyFromConversation } from "../src/shared/runtime-keys.ts";
+import {
+  isolatedWorkspaceNamespace,
+  workspaceNamespace,
+} from "../src/shared/workspaces.ts";
 import { startFakeFileSystem } from "./helpers/file-system.ts";
 
 const ORIGINAL_ENV = { ...process.env };
@@ -27,6 +31,7 @@ const AGENT = "agent-1";
 const WORKSPACE = "ws-1";
 const SHARED = workspaceNamespace(ACCOUNT, WORKSPACE);
 const DISK = await fileSystemDiskId(SHARED);
+const ISSUES = { by: "conversation", alias: "issue" } as const;
 const WS = { namespace: SHARED, workspaceId: WORKSPACE };
 
 const exporter = new InMemorySpanExporter();
@@ -40,6 +45,8 @@ let finished: DreamOutcome | undefined;
 let saved: DreamFile[] = [];
 let failWrites = Infinity;
 let failIndex = false;
+// Set, every chat came over GitHub, whose issues each have their own folder.
+let isolation: "conversation" | undefined;
 
 await mock.module("ai", () => ({
   ...actualAi,
@@ -138,11 +145,15 @@ async function dream(
         model: { provider: "openai", modelId: "gpt-test" },
         provider: { openai: { apiKey: "test-key" } },
         policies: policies,
+        channels: { github: { partition: ISSUES } },
         sandboxes: ["sb-1"],
         workspaces: [{ name: "notes", workspaceId: WORKSPACE }],
       },
       configRef: {},
       conversationKey: conversationKey,
+      ...(isolation
+        ? { replyTarget: { channelName: "github", source: {} } }
+        : {}),
     }),
   );
   if (!finished) throw new Error("the dream never settled its row");
@@ -175,6 +186,7 @@ beforeEach((): void => {
   saved = [];
   failWrites = Infinity;
   failIndex = false;
+  isolation = undefined;
   answer = (): string => "{}";
   setStorageForTests({
     dreams: {
@@ -208,7 +220,7 @@ beforeEach((): void => {
     taskUsage: { record: async (): Promise<void> => {} },
     workspaceConfigs: {
       getById: async (): Promise<unknown> => ({
-        config: { storage: { provider: "s3" } },
+        config: { storage: { provider: "s3" }, isolation: isolation },
       }),
     },
   } as unknown as Storage);
@@ -595,6 +607,60 @@ describe("applyEdits", () => {
       "memory/old.md",
     ]);
     expect(held("new.md")).toBe("one fact");
+  });
+});
+
+describe("a closed conversation's folder", () => {
+  const conversationKey = `acct:${ACCOUNT}:agent:${AGENT}:api:issue`;
+  const folder = isolatedWorkspaceNamespace(SHARED, "conversation", {
+    partition: ISSUES,
+    conversationKey: channelScopeKeyFromConversation(
+      conversationKey,
+      "conversation",
+    ),
+  });
+
+  it("is not made again by a dream, also when it closes while the model works", async () => {
+    isolation = "conversation";
+    const id = await fileSystemDiskId(folder);
+    const night = async (): Promise<DreamOutcome> =>
+      await dream([chat("issue", [["user", "Returns take 30 days."]])]);
+    const edits = JSON.stringify({
+      save: [
+        {
+          title: "Returns",
+          description: "30 days",
+          type: "project",
+          content: "Returns take 30 days.",
+          note: "Learned the return window.",
+        },
+      ],
+    });
+    answer = (): string => edits;
+
+    expect((await night()).changes).toEqual([]);
+    expect(prompts).toHaveLength(0);
+
+    fake.disks.set(id, new Map());
+    expect((await night()).changes).toHaveLength(1);
+
+    answer = (): string => {
+      fake.disks.delete(id);
+
+      return edits;
+    };
+    expect(await night()).toMatchObject({ status: "completed", changes: [] });
+    expect(prompts).toHaveLength(2);
+    expect(fake.disks.size).toBe(0);
+  });
+
+  it("is not made again by undo, which says that nothing was put back", async () => {
+    const undone = await undoDream(ACCOUNT, [
+      { ...WS, namespace: folder, file: "a.md", before: "before" },
+    ]);
+
+    expect(undone).toBe(false);
+    expect(fake.disks.size).toBe(0);
   });
 });
 
