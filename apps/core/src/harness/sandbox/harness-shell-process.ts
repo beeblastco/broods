@@ -104,7 +104,8 @@ export class HarnessShellProcess {
   #waitPromise: Promise<{ exitCode: number }> | undefined;
   #killPromise: Promise<void> | undefined;
   #lookInFlight: Promise<ProcessLook> | undefined;
-  #lastOutputAt = Date.now();
+  #lastActiveAt = Date.now();
+  #woken = Promise.withResolvers<void>();
 
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
@@ -120,7 +121,9 @@ export class HarnessShellProcess {
     this.#abortSignal = options.abortSignal;
     if (options.stdin)
       this.stdin = processInputStream(executor, root, () => {
-        this.#lastOutputAt = Date.now();
+        this.#lastActiveAt = Date.now();
+        this.#woken.resolve();
+        this.#woken = Promise.withResolvers<void>();
       });
     this.#spools = {
       stdout: { path: `${root}.stdout`, offset: 0, cancelled: false },
@@ -325,7 +328,7 @@ export class HarnessShellProcess {
       from: offset,
     })) as [SpoolPart, SpoolPart];
     if (stdout.bytes.byteLength + stderr.bytes.byteLength > 0)
-      this.#lastOutputAt = Date.now();
+      this.#lastActiveAt = Date.now();
 
     return {
       state: state === "running" || state === "done" ? state : "unknown",
@@ -335,15 +338,17 @@ export class HarnessShellProcess {
     };
   }
 
+  /** The wait before the next look; a write to stdin ends it, because an answer may follow. */
   #pause(): Promise<void> {
-    const quietMs = Date.now() - this.#lastOutputAt;
-
-    return delay(
+    const quietMs = Date.now() - this.#lastActiveAt;
+    const waited = delay(
       Math.min(
         Math.max(quietMs / 10, LOOK_MIN_INTERVAL_MS),
         LOOK_MAX_INTERVAL_MS,
       ),
     );
+
+    return Promise.race([waited, this.#woken.promise]);
   }
 }
 
@@ -438,7 +443,7 @@ function processFileStream(
 function processInputStream(
   executor: HarnessShellExecutor,
   root: string,
-  onWrite: () => void,
+  onWritten: () => void,
 ): WritableStream<Uint8Array> {
   const stdin = shellQuote(`${root}.stdin`);
   const close = async (): Promise<void> => {
@@ -449,7 +454,6 @@ function processInputStream(
 
   return new WritableStream<Uint8Array>({
     write: async (chunk): Promise<void> => {
-      onWrite();
       for (let at = 0; at < chunk.byteLength; at += STDIN_CHUNK_BYTES) {
         const encoded = Buffer.from(
           chunk.subarray(at, at + STDIN_CHUNK_BYTES),
@@ -461,6 +465,7 @@ function processInputStream(
         if (result.exitCode !== 0)
           throw shellProcessError("write stdin", result);
       }
+      onWritten();
     },
     close: close,
     abort: close,

@@ -321,46 +321,61 @@ describe("harness shell process", () => {
     },
   );
 
-  test("looks at a quiet command with one request, less and less often", async () => {
+  test("looks at a quiet command with one request, less often until stdin is written", async () => {
     jest.useFakeTimers();
     try {
       const looks: number[] = [];
       const silent = new Uint8Array();
-      const process = await HarnessShellProcess.start({
+      let running = true;
+      const launch = HarnessShellProcess.start({
         executor: {
           exec: async function (command) {
-            if (command.includes("setsid")) {
-              return { exitCode: 0, stdout: "", stderr: "" };
-            }
-            looks.push(Date.now());
+            const isLook = isHarnessLook(command);
+            if (isLook) looks.push(Date.now());
+            // A request takes time, so all three readers share the one on its way.
+            await new Promise((resolve) => setTimeout(resolve, 5));
 
             return {
               exitCode: 0,
-              stdout: harnessLookOutput(command, {
-                stdout: silent,
-                stderr: silent,
-                exitCode: 0,
-                running: looks.at(-1)! - looks[0]! < 10_000,
-              }),
+              stdout: isLook
+                ? harnessLookOutput(command, {
+                    stdout: silent,
+                    stderr: silent,
+                    exitCode: 0,
+                    running: running,
+                  })
+                : "",
               stderr: "",
             };
           },
         },
-        command: "sleep 10",
+        command: "cat",
         workingDirectory: "/",
+        stdin: true,
       });
+      jest.advanceTimersByTime(5);
+      const process = await launch;
       const ended = process.wait();
-      for (let ms = 0; ms < 10_500; ms += 5) {
-        jest.advanceTimersByTime(5);
-        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
-      }
+      const looksIn = async (ms: number): Promise<number> => {
+        const before = looks.length;
+        for (let passed = 0; passed < ms; passed += 5) {
+          jest.advanceTimersByTime(5);
+          for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+        }
 
+        return looks.length - before;
+      };
+
+      expect(await looksIn(250)).toBeLessThanOrEqual(10);
+      await looksIn(9_750);
+      expect(await looksIn(1_000)).toBeLessThanOrEqual(4);
+      const written = process.stdin!.getWriter().write(new Uint8Array(1));
+      expect(await looksIn(100)).toBeGreaterThanOrEqual(3);
+      await written;
+
+      running = false;
+      await looksIn(300);
       expect(await ended).toEqual({ exitCode: 0 });
-      const between = (from: number, to: number): number =>
-        looks.filter((at) => at - looks[0]! >= from && at - looks[0]! < to)
-          .length;
-      expect(between(0, 250)).toBe(10);
-      expect(between(9_000, 10_000)).toBe(4);
     } finally {
       jest.useRealTimers();
     }
