@@ -21,6 +21,7 @@ import {
   watchLaunchedJob,
   type JobSettlement,
 } from "../src/harness/job-watch.ts";
+import bashTool from "../src/harness/tools/bash.tool.ts";
 import * as sandboxes from "../src/harness/sandbox/index.ts";
 import { jobFiles, readJobLocally } from "./helpers/sandbox-jobs.ts";
 import { parseJobRead } from "../src/harness/sandbox/jobs.ts";
@@ -60,7 +61,7 @@ let ids: string[] = [];
 let settled: JobSettlement[] = [];
 let checkpoints: {
   handOver?: boolean;
-  watches: { resultId: string; resting?: boolean; sensitive?: boolean }[];
+  watches: { resultId: string; resting?: boolean; isRunClean?: boolean }[];
 }[] = [];
 let claimable: AsyncToolResultRecord[] = [];
 let pushStatuses: number[] = [];
@@ -206,8 +207,7 @@ test("ships nothing more once the run that launched the job turns sensitive", as
   await stopJobWatcher();
 
   expect(lines).toEqual(["before"]);
-  // The next pod is told too.
-  expect(checkpoints.at(-1)?.watches[0]?.sensitive).toBe(true);
+  expect(checkpoints.at(-1)?.watches[0]?.isRunClean).toBeUndefined();
 });
 
 test("sends the same bytes again when Loki refuses them", async () => {
@@ -413,6 +413,76 @@ test("hands its jobs over on shutdown with the bytes already shipped", async () 
   });
 });
 
+test.each([
+  ["still going", false, undefined],
+  ["over", true, true],
+])("a run that is %s when its pod stops", async (_name, isOver, isClean) => {
+  watch(async (request) => runningRead("", request, undefined), {
+    isRunOver: () => isOver,
+  });
+  await stopJobWatcher();
+
+  expect(checkpoints.at(-1)?.watches[0]?.isRunClean).toBe(isClean);
+});
+
+test.each([
+  ["a short outage", 1, 2, true],
+  ["an outage that lasts", 3, 3, false],
+])("binds the watch through %s", async (_name, failures, binds, isRead) => {
+  let bound = 0;
+  let launches = 0;
+  let reads = 0;
+  start(async (request) => {
+    reads += 1;
+
+    return runningRead("", request, undefined);
+  });
+  spyOn(sandboxes, "createSandboxExecutor").mockReturnValue({
+    ...sandboxes.createSandboxExecutor(config),
+    runBackground: async (request) => {
+      launches += 1;
+
+      return { jobId: request.jobId, externalId: "vm_1" };
+    },
+  } as SandboxExecutor);
+  const mutateSpy = spyOn(runtime, "mutate");
+  const mutate = mutateSpy.getMockImplementation()!;
+  mutateSpy.mockImplementation((async (
+    name: "claimJobWatches",
+    args: Parameters<typeof runtime.mutate<"claimJobWatches">>[1],
+  ): Promise<unknown> => {
+    if ("owner" in args) return await mutate(name, args);
+    if ((name as string) !== "bindAsyncToolResultSandbox") return null;
+    bound += 1;
+    if (bound <= failures) throw new Error("convex is away");
+
+    return null;
+  }) as unknown as typeof runtime.mutate);
+  const { bash } = bashTool({
+    workspaces: [
+      { name: "files", namespace: "ws_1", sandbox: config },
+    ] as unknown as ResolvedWorkspace[],
+    background: {
+      eventId: "event_1",
+      conversationKey: "conversation_1",
+      startedBy: () => undefined,
+      isSensitive: () => false,
+      isRunOver: () => true,
+    },
+  });
+  const answer = await bash!.execute!(
+    { command: "make", background: true },
+    { toolCallId: "call_1", messages: [], context: undefined },
+  );
+  expect(answer).toContain("Started background job");
+  await until(() => bound === binds);
+  await Bun.sleep(1_200);
+
+  expect(launches).toBe(1);
+  expect(bound).toBe(binds);
+  expect(reads > 0).toBe(isRead);
+});
+
 test("leaves a job launched while the pod stops to the next pod", async () => {
   start(async () => ({
     state: "completed",
@@ -438,9 +508,9 @@ test.each([
     "a secret changed",
   ],
   [
-    "ships nothing of a sensitive run",
+    "ships nothing of a run not known to be clean",
     [SECRET],
-    { sensitive: true },
+    { isRunClean: undefined },
     [],
     "second",
   ],
@@ -484,6 +554,7 @@ function claimedRow(shippedBytes: number): AsyncToolResultRecord {
       project: "shop",
       stage: "development",
       sandboxName: "files",
+      isRunClean: true,
       secretsHash: hashTraceContent("acct_1", [SECRET]),
     },
   } as unknown as AsyncToolResultRecord;
@@ -555,14 +626,18 @@ async function until(done: () => boolean): Promise<void> {
 
 function watch(
   readJob: (request: SandboxJobReadRequest) => Promise<SandboxJobRead>,
-  options: { isSensitive?: () => boolean } = {},
+  options: { isSensitive?: () => boolean; isRunOver?: () => boolean } = {},
 ): void {
   start(readJob);
   launch(options)?.start();
 }
 
 function launch(
-  options: { isSensitive?: () => boolean; jobId?: string } = {},
+  options: {
+    isSensitive?: () => boolean;
+    isRunOver?: () => boolean;
+    jobId?: string;
+  } = {},
 ): ReturnType<typeof watchLaunchedJob> {
   return runWithObservabilityScope(() => {
     setObservabilityContext({
@@ -581,6 +656,7 @@ function launch(
       config: config,
       sandbox: machine,
       isSensitive: options.isSensitive ?? ((): boolean => false),
+      isRunOver: options.isRunOver ?? ((): boolean => true),
     });
   });
 }

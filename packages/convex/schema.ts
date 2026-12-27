@@ -1295,8 +1295,8 @@ export const jobWatchValidator = v.object({
   droppingLine: v.optional(v.boolean()),
   // Keyed hash of the secrets redacted at launch.
   secretsHash: v.string(),
-  // The launching run holds sensitive content: ship nothing.
-  sensitive: v.optional(v.boolean()),
+  // The launching run ended without sensitive content. Only then may another pod ship.
+  isRunClean: v.optional(v.boolean()),
   project: v.string(),
   stage: v.string(),
   sandboxName: v.string(),

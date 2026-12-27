@@ -7363,7 +7363,6 @@ export declare const internal: {
           project: string;
           sandboxName: string;
           secretsHash: string;
-          sensitive?: boolean;
           stage: string;
           traceId?: string;
         };
@@ -7394,9 +7393,9 @@ export declare const internal: {
         watches: Array<{
           droppingLine?: boolean;
           ended?: boolean;
+          isRunClean?: boolean;
           resting?: boolean;
           resultId: string;
-          sensitive?: boolean;
           shippedBytes: number;
         }>;
       },
@@ -7450,12 +7449,12 @@ export declare const internal: {
         input: any;
         jobWatch?: {
           droppingLine?: boolean;
+          isRunClean?: boolean;
           leaseExpiresAt: number;
           owner: string;
           project: string;
           sandboxName: string;
           secretsHash: string;
-          sensitive?: boolean;
           shippedBytes: number;
           stage: string;
           traceId?: string;
@@ -7780,12 +7779,12 @@ export declare const internal: {
         input: any;
         jobWatch?: {
           droppingLine?: boolean;
+          isRunClean?: boolean;
           leaseExpiresAt: number;
           owner: string;
           project: string;
           sandboxName: string;
           secretsHash: string;
-          sensitive?: boolean;
           shippedBytes: number;
           stage: string;
           traceId?: string;
@@ -8145,12 +8144,12 @@ export declare const internal: {
           input: any;
           jobWatch?: {
             droppingLine?: boolean;
+            isRunClean?: boolean;
             leaseExpiresAt: number;
             owner: string;
             project: string;
             sandboxName: string;
             secretsHash: string;
-            sensitive?: boolean;
             shippedBytes: number;
             stage: string;
             traceId?: string;
@@ -8224,12 +8223,12 @@ export declare const internal: {
         input: any;
         jobWatch?: {
           droppingLine?: boolean;
+          isRunClean?: boolean;
           leaseExpiresAt: number;
           owner: string;
           project: string;
           sandboxName: string;
           secretsHash: string;
-          sensitive?: boolean;
           shippedBytes: number;
           stage: string;
           traceId?: string;
@@ -8388,12 +8387,12 @@ export declare const internal: {
         input: any;
         jobWatch?: {
           droppingLine?: boolean;
+          isRunClean?: boolean;
           leaseExpiresAt: number;
           owner: string;
           project: string;
           sandboxName: string;
           secretsHash: string;
-          sensitive?: boolean;
           shippedBytes: number;
           stage: string;
           traceId?: string;

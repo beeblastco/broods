@@ -773,7 +773,12 @@ export const bindAsyncToolResultSandbox = internalMutation({
     resultId: v.string(),
     sandbox: reservedSandboxValidator,
     jobWatch: v.optional(
-      jobWatchValidator.omit("droppingLine", "leaseExpiresAt", "shippedBytes"),
+      jobWatchValidator.omit(
+        "droppingLine",
+        "isRunClean",
+        "leaseExpiresAt",
+        "shippedBytes",
+      ),
     ),
   },
   returns: v.null(),
@@ -848,7 +853,7 @@ export const checkpointJobWatches = internalMutation({
         droppingLine: v.optional(v.boolean()),
         ended: v.optional(v.boolean()),
         resting: v.optional(v.boolean()),
-        sensitive: v.optional(v.boolean()),
+        isRunClean: v.optional(v.boolean()),
       }),
     ),
     handOver: v.optional(v.boolean()),
@@ -873,7 +878,7 @@ export const checkpointJobWatches = internalMutation({
           ...row.jobWatch,
           shippedBytes: watch.shippedBytes,
           droppingLine: watch.droppingLine,
-          ...(watch.sensitive ? { sensitive: true } : {}),
+          isRunClean: watch.isRunClean,
           leaseExpiresAt: args.handOver ? 1 : Date.now() + JOB_WATCH_LEASE_MS,
         },
       });

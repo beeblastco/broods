@@ -9,6 +9,10 @@ export interface FakeWorkdir {
   execs: () => number;
   /** Suspends every machine, as workdir's idle reaper does. */
   pauseAll: () => Promise<void>;
+  /** Times core asked for the state of a paused machine. */
+  pausedChecks: () => number;
+  /** Creates a file on every machine, for a job to wait on. */
+  release: (path: string) => Promise<void>;
   resumeAll: () => Promise<void>;
   /** Times core resumed a machine itself. */
   resumes: () => number;
@@ -18,6 +22,7 @@ export interface FakeWorkdir {
 export function serveFakeWorkdir(port: number): FakeWorkdir {
   const states = new Map<string, string>();
   let execs = 0;
+  let pausedChecks = 0;
   let resumes = 0;
   const setAll = async (verb: string, state: string): Promise<void> => {
     await Promise.all(
@@ -67,6 +72,7 @@ export function serveFakeWorkdir(port: number): FakeWorkdir {
         await docker(["unpause", NAME_PREFIX + id]);
         states.set(id, "running");
       }
+      if (request.method === "GET" && state === "standby") pausedChecks += 1;
       if (request.method === "DELETE") {
         await docker(["rm", "-f", NAME_PREFIX + id]);
         states.set(id, "deleted");
@@ -79,6 +85,14 @@ export function serveFakeWorkdir(port: number): FakeWorkdir {
   return {
     execs: (): number => execs,
     pauseAll: (): Promise<void> => setAll("pause", "standby"),
+    pausedChecks: (): number => pausedChecks,
+    release: async (path): Promise<void> => {
+      await Promise.all(
+        [...states.keys()].map((id) =>
+          docker(["exec", NAME_PREFIX + id, "touch", path]),
+        ),
+      );
+    },
     resumeAll: (): Promise<void> => setAll("unpause", "running"),
     resumes: (): number => resumes,
     stop: async (): Promise<void> => {

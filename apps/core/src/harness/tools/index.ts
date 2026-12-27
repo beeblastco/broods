@@ -27,7 +27,7 @@ import type {
   ResolvedAgentSandbox,
   ResolvedWorkspace,
 } from "../../shared/workspaces.ts";
-import type { RunSessionMessageDispatch } from "../ingress.ts";
+import { hasLiveOwner, type RunSessionMessageDispatch } from "../ingress.ts";
 import type { PendingQuestionSummary } from "../questions.ts";
 import { machineDisplay } from "../sandbox/machine-executor.ts";
 import type {
@@ -180,6 +180,9 @@ export async function createTools(
             context.session?.startedBy,
           isSensitive: (): boolean =>
             context.session?.holdsSensitiveContent !== false,
+          isRunOver: (): boolean =>
+            context.session?.ownerGeneration !== undefined &&
+            !hasLiveOwner(context.session.conversationKey),
           ...(context.onDetachedResult
             ? { onDetachedResult: context.onDetachedResult }
             : {}),

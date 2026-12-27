@@ -88,6 +88,8 @@ interface JobWatch {
   ship: boolean;
   /** Asked on every read: the run may turn sensitive after it launched the job. */
   isSensitive: () => boolean;
+  /** From then on `isSensitive` cannot change. */
+  isRunOver: () => boolean;
   /** False once the secrets differ from the launch's, so its output cannot be cleaned. */
   canRedact: boolean;
   offset: number;
@@ -158,6 +160,7 @@ export function watchLaunchedJob(job: {
   config: SandboxExecutorConfig;
   sandbox: ReservedSandbox;
   isSensitive: () => boolean;
+  isRunOver: () => boolean;
 }): { record: JobWatchRecord; start: () => void } | undefined {
   const accountId = job.config.controlPlane?.accountId;
   const executor = createSandboxExecutor(job.config);
@@ -182,6 +185,7 @@ export function watchLaunchedJob(job: {
     labels: labels,
     secretValues: secretValues,
     isSensitive: job.isSensitive,
+    isRunOver: job.isRunOver,
     canRedact: true,
     offset: 0,
     droppingLine: false,
@@ -192,7 +196,6 @@ export function watchLaunchedJob(job: {
       ...labels,
       owner: owner,
       secretsHash: secretsHash(accountId, secretValues),
-      ...(job.isSensitive() ? { sensitive: true } : {}),
     },
     start: (): void => {
       if (timer) addWatch(watch);
@@ -240,6 +243,7 @@ function addWatch(
     | "labels"
     | "secretValues"
     | "isSensitive"
+    | "isRunOver"
     | "canRedact"
     | "offset"
     | "droppingLine"
@@ -487,10 +491,11 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
   // Secrets changed since the launch: the old ones cannot be hidden, so nothing more ships.
   const canRedact =
     row.jobWatch.secretsHash === secretsHash(accountId, secretValues);
-  const isSensitive = row.jobWatch.sensitive === true;
+  // Without this mark the run may have turned sensitive unseen, so nothing more ships.
+  const isKnownClean = row.jobWatch.isRunClean === true;
   logInfo("Background job taken over", {
     resultId: row.resultId,
-    ships: canRedact && !isSensitive,
+    ships: canRedact && isKnownClean,
   });
   addWatch({
     resultId: row.resultId,
@@ -503,7 +508,8 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
     executor: executor,
     labels: row.jobWatch,
     secretValues: secretValues,
-    isSensitive: (): boolean => isSensitive,
+    isSensitive: (): boolean => !isKnownClean,
+    isRunOver: (): boolean => true,
     canRedact: canRedact,
     offset: row.jobWatch.shippedBytes,
     droppingLine: row.jobWatch.droppingLine === true,
@@ -525,7 +531,9 @@ function saveWatches(
       ...(watch.droppingLine ? { droppingLine: true } : {}),
       ...(watch.ended ? { ended: true } : {}),
       ...(watch.resting ? { resting: true } : {}),
-      ...(watch.isSensitive() ? { sensitive: true } : {}),
+      ...(watch.isRunOver() && !watch.isSensitive()
+        ? { isRunClean: true }
+        : {}),
     })),
   });
 }

@@ -277,6 +277,7 @@ async function dispatchBackground(
       config: ws.sandbox,
       sandbox: machine,
       isSensitive: context.background.isSensitive,
+      isRunOver: context.background.isRunOver,
     });
     // Only the launch knows the machine; a job that reports before this settles unfenced.
     void bindJob(resultId, machine, jobWatch?.record)

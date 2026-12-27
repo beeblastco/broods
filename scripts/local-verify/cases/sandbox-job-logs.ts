@@ -12,6 +12,7 @@ import {
   type VerifyContext,
 } from "../harness.ts";
 
+const RELEASE = "/tmp/release-job";
 const SECRET = "sk-verify-job-log-secret";
 
 interface JobRow {
@@ -112,7 +113,7 @@ async function jobLogs(
     "echo first line",
     "sleep 4",
     'echo "token $JOB_TOKEN"',
-    "sleep 25",
+    `until [ -e ${RELEASE} ]; do sleep 0.2; done`,
     "echo last line",
     "exit 3",
   ].join("; ");
@@ -158,15 +159,21 @@ async function jobLogs(
     JSON.stringify(live),
   );
 
-  // Longer than two reads are apart.
   await workdir.pauseAll();
-  await Bun.sleep(15_000);
+  const checked = await pollUntil(
+    { initialIntervalMs: 250, maxIntervalMs: 500, timeoutMs: 30_000 },
+    async (): Promise<true | null> =>
+      workdir.pausedChecks() > 0 ? true : null,
+  );
+  // A resume would follow the check at once.
+  await Bun.sleep(1_000);
   assertStep(
-    "watching never wakes a paused machine",
-    workdir.resumes() === 0,
-    String(workdir.resumes()),
+    "watching a paused machine does not wake it",
+    checked === true && workdir.resumes() === 0,
+    JSON.stringify({ checked: checked, resumes: workdir.resumes() }),
   );
   await workdir.resumeAll();
+  await workdir.release(RELEASE);
 
   const settled = await context.measure("job settled with no network", () =>
     pollUntil(

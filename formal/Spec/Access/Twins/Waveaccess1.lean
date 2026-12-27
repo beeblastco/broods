@@ -919,7 +919,8 @@ private def observabilityMessage (call : Json) : Prog Json := do
   let _ ← Prog.effect "handleObservabilitySubscribe"
     [socket, scopeOf socket, f parsed "stream", f parsed "backfill",
      toJson (f parsed "liveOnly" == toJson true), orElse (f parsed "minLevel") (j "INFO"),
-     Twin.callArg call 2, f parsed "sandboxId", toJson (f parsed "historyOnly" == toJson true),
+     Twin.callArg call 2, if truth (f parsed "allSandboxes") then j "*" else f parsed "sandboxId",
+     toJson (f parsed "historyOnly" == toJson true),
      f parsed "agentId", cursor, range]
   pure undef
 
