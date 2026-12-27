@@ -226,10 +226,8 @@ def resolveS3MountIdentity (call : Json) : Prog Json := do
 def isMicrovmGone (call : Json) : Prog Json := do
   let error := field (Twin.callArg call 0) "$error"
   if isUndef error then return ← Prog.unsupported "not an Error"
-  if field error "$class" == toJson "MicrovmGoneError" then return toJson true
-  let message := (str (field error "message")).toLower
-  return toJson (field error "name" == toJson "ResourceNotFoundException" ||
-    contains message "not found" || contains message "not exist")
+  return toJson (field error "$class" == toJson "MicrovmGoneError" ||
+    field error "name" == toJson "ResourceNotFoundException")
 
 /-- `isSandboxGoneError`. -/
 def isSandboxGoneError (call : Json) : Prog Json := do

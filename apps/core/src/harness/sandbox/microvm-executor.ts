@@ -287,10 +287,8 @@ export class MicrovmSandboxExecutor implements SandboxExecutor {
     }
     const reservation = await this.#reconnect(microvmId).catch(
       (error: unknown): never => {
-        // The caller starts a new conversation on this class, so only AWS's own answer counts.
-        throw error instanceof Error &&
-          error.name === "ResourceNotFoundException"
-          ? new MicrovmGoneError(error.message, { cause: error })
+        throw isMicrovmGone(error)
+          ? new MicrovmGoneError(toErrorMessage(error), { cause: error })
           : error;
       },
     );
@@ -1801,17 +1799,11 @@ function homeEnv(home: string | undefined): Record<string, string> {
   return home ? { HOME: home, TMPDIR: "/tmp" } : {};
 }
 
+// By name only: "Role not found" is an error about access, and its machine still runs.
 function isMicrovmGone(error: unknown): boolean {
-  if (error instanceof MicrovmGoneError) return true;
-  const name =
-    error && typeof error === "object"
-      ? (error as { name?: unknown }).name
-      : undefined;
-  const message = error instanceof Error ? error.message : String(error);
-
   return (
-    name === "ResourceNotFoundException" ||
-    /not found|does not exist|not exist/i.test(message)
+    error instanceof MicrovmGoneError ||
+    (error instanceof Error && error.name === "ResourceNotFoundException")
   );
 }
 

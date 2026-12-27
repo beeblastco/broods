@@ -264,9 +264,10 @@ private def createAndClaim (call request key : Json) : Prog (Json × Bool) := do
 /-- `#retireGone`: only the host's own answer drops the record, a dead state or a 404 or 410. -/
 def retireGone (call key externalId cause : Json) : Prog Unit := do
   if !truthy (← Prog.effect "isSandboxGoneError" [cause]) then Prog.fail cause
+  let why ← Prog.effect "toErrorMessage" [cause]
   let unconfirmed := Json.mkObj [("$error", Json.mkObj
     [("name", toJson "Error"),
-     ("message", toJson (s!"workdir did not confirm that sandbox {str externalId} is gone, " ++
+     ("message", toJson (s!"workdir did not confirm that sandbox {str externalId} is gone ({str why}), " ++
        "so it is kept; try again")),
      ("fields", Json.mkObj []), ("$class", toJson "Error")])]
   let look ← tryCatch

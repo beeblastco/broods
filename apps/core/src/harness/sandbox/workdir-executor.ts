@@ -742,7 +742,7 @@ export class WorkdirSandboxExecutor implements SandboxExecutor {
     if (!isSandboxGoneError(cause)) throw cause;
     // `cause` can be a SandboxGoneError, which callers take as confirmed.
     const unconfirmed = new Error(
-      `workdir did not confirm that sandbox ${externalId} is gone, so it is kept; try again`,
+      `workdir did not confirm that sandbox ${externalId} is gone (${toErrorMessage(cause)}), so it is kept; try again`,
       { cause: cause },
     );
     let sandbox: Sandbox | undefined;

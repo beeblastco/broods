@@ -1588,7 +1588,10 @@ describe("WorkdirSandboxExecutor.run", () => {
         outputLimitBytes: 4096,
       });
 
-      if (kept) await expect(run).rejects.toThrow("so it is kept");
+      if (kept)
+        await expect(run).rejects.toThrow(
+          "is gone ([500 failed] no such file or directory), so it is kept",
+        );
       else await run;
       expect(fetchCalls.some((c) => c.method === "DELETE")).toBe(false);
       expect(storedSandboxExternalId).toBe(kept ? "sbx_stored" : "sbx_new");

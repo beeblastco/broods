@@ -979,10 +979,9 @@ def resumeHarnessReservation (call : Json) : Prog Json :=
     let (_, endpoint) ← match ← attemptM (reconnect cfg id) with
       | .ok target => pure target
       | .error error =>
-        let details := field error "$error"
-        if field details "name" != toJson "ResourceNotFoundException" then return ← raise error
-        let gone ← effect "new MicrovmGoneError"
-          [field details "message", Json.mkObj [("cause", error)]]
+        if !truthy (← effect "isMicrovmGone" [error]) then return ← raise error
+        let message ← effect "toErrorMessage" [error]
+        let gone ← effect "new MicrovmGoneError" [message, Json.mkObj [("cause", error)]]
         return ← raise gone
     runLifecycle cfg id endpoint (← workDirOf cfg (str key))
     let _ ← outcomeOf "saveSandboxInstance"
