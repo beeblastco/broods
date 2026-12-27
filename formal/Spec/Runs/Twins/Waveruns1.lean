@@ -1124,11 +1124,9 @@ private def admitInternalContinuation (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let fence := Twin.callArg call 2
   let base := if undef fence then obj [] else fence
-  let admission ← Prog.effect "acceptIngress" [spread base (
-    (["accountId", "agentId", "eventId", "runId", "conversationKey", "events", "requestedMode",
-      "idempotencyKey"].map fun k => (k, field event k)) ++
-    [("delivery", Twin.callArg call 1), ("configRef", field event "configRef")] ++
-    (if truthy (field event "ephemeralSystem") then [("ephemeralSystem", field event "ephemeralSystem")] else []))]
+  let candidate ← Prog.effect "directIngressCandidate" [event, Twin.callArg call 1]
+  let admission ← Prog.effect "acceptIngress"
+    [spread base ((Access.Js.entries candidate).filter (·.1 != "$keys"))]
   let _ ← Prog.effect "dispatchRecoveredIngress" [event, admission]
   if field admission "outcome" != .str "owner" then
     return obj [("admission", admission), ("owned", .null)]
