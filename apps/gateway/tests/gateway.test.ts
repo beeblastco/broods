@@ -3992,25 +3992,48 @@ test.each([
 );
 
 test.each([
-  ["too many rows are", 10_001, "shed me"],
-  ["too many bytes are", 40, "x".repeat(1024 * 1024)],
+  ["too many rows are", 10_001, "row 1"],
+  ["too many bytes are", 100, "x".repeat(1024 * 1024)],
 ])(
-  "observability relay sheds a log at once when the socket is backed up and %s queued",
+  "observability relay stops waiting and sheds a log once %s queued",
   async (_reason, queued, message) => {
     const { socket, sent } = observabilitySocket();
-    socket.getBufferedAmount = (): number => 10 * 1024 * 1024;
-    const row = { level: "ERROR", message: message };
+    socket.getBufferedAmount = (): number =>
+      sent.length > 0 ? 10 * 1024 * 1024 : 0;
     const messages = async function* () {
-      yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+      for (const text of [message, "row 2"]) {
+        const row = { level: "ERROR", message: text };
+        yield { data: new TextEncoder().encode(JSON.stringify(row)) };
+      }
     };
+    let asked = 0;
+    // The queue fills while the second row waits.
+    const queue = Object.assign(messages(), {
+      getPending: () => (asked++ === 0 ? 0 : queued),
+    });
 
-    const queue = Object.assign(messages(), { getPending: () => queued });
     const startedAt = Date.now();
     await relayNatsMessages(socket, queue, "logs", { logsMinLevel: "INFO" });
-    expect(sent).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(asked).toBe(2);
     expect(Date.now() - startedAt).toBeLessThan(1_000);
   },
 );
+
+test("a row the socket refuses stops the cursors", async () => {
+  const { socket, sent } = observabilitySocket();
+  socket.data.cursorKey = cursorKey("shed-secret", TEST_SCOPE);
+  const send = socket.send.bind(socket);
+  socket.send = (data) => (send(data) === 1 ? 0 : 1);
+  const messages = async function* () {
+    for (const seq of [1, 2]) {
+      yield { seq: seq, data: new TextEncoder().encode(`{"level":"INFO"}`) };
+    }
+  };
+
+  await relayNatsMessages(socket, messages(), "logs", { logsMinLevel: "INFO" });
+  expect(sent.map((frame) => "seq" in frame)).toEqual([true, false]);
+});
 
 test("a log below the level asked for does not wait for a slow socket", async () => {
   const { socket, sent } = observabilitySocket();
