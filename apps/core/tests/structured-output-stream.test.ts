@@ -40,6 +40,13 @@ describe.each(OUTPUTS)("streaming $type output", (output) => {
     expect(complete).toEqual(JSON.parse(ANSWER));
   });
 
+  test("sends at most one frame per 16 characters, the first at once", async (): Promise<void> => {
+    const frames = await streamAnswer(output, ANSWER).deltas;
+
+    expect(frames[0]).toBe(ANSWER.slice(0, 4));
+    expect(frames.length).toBeLessThanOrEqual(ANSWER.length / 16 + 2);
+  });
+
   test("still rejects an answer that is not valid JSON", async (): Promise<void> => {
     const truncated = ANSWER.slice(0, -1);
     const { deltas, result } = streamAnswer(output, truncated);

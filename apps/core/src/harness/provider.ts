@@ -1231,13 +1231,14 @@ function createModelOutput(
   }
 }
 
-// Core reads only the complete output, but the SDK holds text back until the partial changes.
+// Core reads only the complete output, but the SDK holds text back until the partial changes: at
+// 16 characters a frame, about 32 KB of answer fits the 2,000 frames kept for a reconnect.
 async function parsePartialOutput({
   text,
 }: {
   text: string;
 }): Promise<{ partial: number }> {
-  return { partial: text.length };
+  return { partial: Math.floor(text.length / 16) };
 }
 
 // A surviving `previousResponseId` would skip the very history this retry sends in full.
