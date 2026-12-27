@@ -1824,7 +1824,14 @@ async function cleanupChannelPartitions(options: {
       options.accountId,
       ref.workspaceId,
     );
-    if (record?.config.isolation !== "conversation") continue;
+    if (!record) {
+      logWarn(
+        "Channel cleanup passed a workspace over that is in the trash or gone",
+        { accountId: options.accountId, workspaceId: ref.workspaceId },
+      );
+      continue;
+    }
+    if (record.config.isolation !== "conversation") continue;
     const provider: string | undefined = record.config.storage?.provider;
     if (provider === "disk") {
       logWarn("Channel cleanup left a retired disk workspace alone", {

@@ -9,7 +9,10 @@ import {
 import { runtime } from "../src/shared/convex/runtime.ts";
 import * as log from "../src/shared/log.ts";
 import * as sandboxes from "../src/shared/sandbox-cleanup.ts";
-import { resetStorageForTests } from "../src/shared/storage.ts";
+import {
+  resetStorageForTests,
+  setStorageForTests,
+} from "../src/shared/storage.ts";
 import { workspaceDisk } from "../src/harness/sandbox/file-system-mount.ts";
 import { closeIssue } from "./helpers/close-issue.ts";
 import {
@@ -163,6 +166,22 @@ test("a workspace that is deleted while a close runs comes back from the trash w
   expect(log.logWarn).toHaveBeenCalledWith(
     "Channel cleanup left a conversation's folder",
     expect.objectContaining({ reason: "its workspace is in the trash" }),
+  );
+});
+
+test("a close whose workspace is in the trash says that the folder stays", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  setStorageForTests({
+    workspaceConfigs: { getById: async () => null },
+  } as never);
+
+  await closing.run();
+
+  expect(fileSystem.disks.has(id)).toBe(true);
+  expect(log.logWarn).toHaveBeenCalledWith(
+    "Channel cleanup passed a workspace over that is in the trash or gone",
+    { accountId: "acct_1", workspaceId: "ws_issue" },
   );
 });
 
