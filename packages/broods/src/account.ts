@@ -509,9 +509,10 @@ export interface StageBill {
   };
   /**
    * Use past the caps. `on` keeps running and is billed afterwards, `paused` stops at the caps
-   * until a failed payment for extra usage is paid, `off` stops at the caps.
+   * until a failed payment for extra usage is paid, `off` stops at the caps. This and the two
+   * `extra` fields of a limit are absent on a backend older than this SDK.
    */
-  extraUsage: {
+  extraUsage?: {
     state: "off" | "on" | "paused";
     /** This month's extra usage, with what `billedEur` already invoiced. */
     soFarEur: number;
@@ -526,9 +527,9 @@ export interface StageBill {
     /** The UTC day the cap is reached at this pace, when that is within the month. */
     runsOut: string | null;
     /** This month's extra usage of the resource so far. */
-    extraEur: number;
+    extraEur?: number;
     /** Price of one hour or GB past the cap; null while extra usage is not charged. */
-    extraRateEur: number | null;
+    extraRateEur?: number | null;
   }>;
 }
 

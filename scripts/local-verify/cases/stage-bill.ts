@@ -29,7 +29,7 @@ export async function stageBill(context: VerifyContext): Promise<void> {
       bill.modelCost.soFarUsd === 0 &&
       bill.modelCost.forecastUsd === 0 &&
       bill.limits.length === 4 &&
-      bill.extraUsage.soFarEur === 0 &&
+      bill.extraUsage?.soFarEur === 0 &&
       bill.limits.every((limit) => limit.extraEur === 0) &&
       storage?.forecast === null &&
       storage.runsOut === null,

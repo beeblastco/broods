@@ -12,6 +12,7 @@ import {
   type ActionCtx,
 } from "./_generated/server";
 import {
+  chargesExtraUsage,
   EXTRA_USAGE_CLOSE_DAY,
   EXTRA_USAGE_EARLY_CHARGE_CENTS,
   EXTRA_USAGE_MIN_CHARGE_CENTS,
@@ -106,7 +107,7 @@ export const sweep = internalAction({
             },
           ]
         : []),
-    ];
+    ].filter((pass): boolean => chargesExtraUsage(pass.month));
     for (const pass of passes) {
       let cursor: string | null = null;
       let done = false;

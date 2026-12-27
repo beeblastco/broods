@@ -3498,15 +3498,15 @@ async function bill(args: string[]): Promise<void> {
     const forecast =
       limit.forecast === null ? "" : `, ${limit.forecast.toFixed(2)} forecast`;
     const out = limit.runsOut ? `, runs out ${limit.runsOut}` : "";
-    const extra =
-      limit.extraEur > 0 ? `, €${limit.extraEur.toFixed(2)} extra` : "";
+    const extra = limit.extraEur ? `, €${limit.extraEur.toFixed(2)} extra` : "";
     console.log(
       `  ${limit.resource.padEnd(16)}${limit.used.toFixed(2)}${cap}${forecast}${out}${extra}`,
     );
   }
   const { extraUsage } = result;
-  const charged = result.limits.some(
-    (limit): boolean => limit.extraRateEur !== null,
+  if (!extraUsage) return;
+  const charged = result.limits.some((limit): boolean =>
+    Boolean(limit.extraRateEur),
   );
   if (!charged && extraUsage.soFarEur === 0) return;
   const paused =
