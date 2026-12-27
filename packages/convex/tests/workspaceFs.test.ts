@@ -68,7 +68,11 @@ const { bucket, mockSend } = vi.hoisted(() => {
 });
 
 vi.mock("../model/aws", () => ({
-  assumeScopedS3Credentials: vi.fn(),
+  assumeScopedS3Credentials: vi.fn(async () => ({
+    accessKeyId: "AKIA_TEST",
+    secretAccessKey: "secret",
+    sessionToken: "token",
+  })),
   s3Client: vi.fn(async () => ({ send: mockSend })),
 }));
 
@@ -89,6 +93,34 @@ test("reads a file under the workspace's own namespace as text", async () => {
   bucket.set(`${namespace}/docs/guide.md`, new TextEncoder().encode("# Guide"));
 
   expect(await readWorkspaceFile(REF, "docs/guide.md")).toBe("# Guide");
+});
+
+test("a move in a customer bucket writes no folder above its own prefix", async () => {
+  bucket.set("team/support/a.txt", new Uint8Array(1));
+
+  await renameWorkspacePath(
+    {
+      ...REF,
+      externalId: "external_a",
+      storage: {
+        provider: "s3",
+        bucket: "customer-bucket",
+        prefix: "team/support",
+        auth: {
+          type: "assumeRole",
+          roleArn: "arn:aws:iam::111122223333:role/broods",
+        },
+      },
+    },
+    "a.txt",
+    "docs/a.txt",
+  );
+
+  expect([...bucket.keys()].sort()).toEqual([
+    "team/support/",
+    "team/support/docs/",
+    "team/support/docs/a.txt",
+  ]);
 });
 
 test("a missing file is a client error, not a crash", async () => {

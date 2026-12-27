@@ -31,12 +31,12 @@ export interface S3ObjectInfo {
   etag?: string;
 }
 
+/** The copy keeps the source's content type and POSIX metadata, as S3 does by default. */
 export async function copyS3Object(
   sourceBucket: string,
   sourceKey: string,
   destinationBucket: string,
   destinationKey: string,
-  options: { contentType?: string; executable?: boolean } = {},
   access?: S3Access,
 ): Promise<void> {
   const client = await s3Client(access);
@@ -45,12 +45,6 @@ export async function copyS3Object(
       Bucket: destinationBucket,
       Key: destinationKey,
       CopySource: `${sourceBucket}/${encodeURIComponent(sourceKey).replace(/%2F/g, "/")}`,
-      MetadataDirective: "REPLACE",
-      Metadata: posixMetadata(
-        destinationKey.endsWith("/") ? "directory" : "file",
-        options.executable === true,
-      ),
-      ...(options.contentType ? { ContentType: options.contentType } : {}),
     }),
   );
 }

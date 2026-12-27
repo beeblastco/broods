@@ -245,7 +245,6 @@ export async function renameWorkspacePath(
         from.key,
         target.bucket,
         to,
-        {},
         target.access,
       );
       marked.add(to);
