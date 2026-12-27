@@ -457,6 +457,30 @@ test("a disabled account's download links stop answering", async () => {
   expect((await t.fetch(downloadPath, { method: "HEAD" })).status).toBe(404);
 });
 
+test("a link made before a delete stays dead after the restore, a new one works", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seed(t);
+  const path = `/v1/workspaces/${seeded.workspaceId}`;
+  const link = async (): Promise<string> => {
+    const { body } = await call(t, "POST", `${path}/download-links`, {
+      path: "kept.txt",
+    });
+
+    return (body as { downloadPath: string }).downloadPath;
+  };
+  const open = async (at: string): Promise<number> =>
+    (await t.fetch(at, { method: "HEAD" })).status;
+  const old = await link();
+  expect(await open(old)).toBe(200);
+
+  await call(t, "DELETE", path);
+  expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+  vi.setSystemTime(Date.now() + 1_000);
+
+  expect(await open(old)).toBe(404);
+  expect(await open(await link())).toBe(200);
+});
+
 test("a workspace reads without its status while the file server does not answer", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seed(t);

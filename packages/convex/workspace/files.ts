@@ -399,6 +399,9 @@ export const resolveByHash = internalQuery({
     if (!record || record.expiresAt <= args.now) return null;
     const account = await ctx.db.get(record.accountId);
     if (account?.status !== "active") return null;
+    // The fence is the time of the last delete or restore: a link from before it ended with it.
+    const workspace = await ctx.db.get(record.workspaceId);
+    if (record.createdAt < (workspace?.fence ?? 0)) return null;
 
     return {
       accountId: record.accountId,
