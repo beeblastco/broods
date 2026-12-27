@@ -8,6 +8,7 @@ import {
   relayTerminalInput,
   type MachineGatewayData,
 } from "../../gateway/src/terminal.ts";
+import { RateLimiter } from "../../gateway/src/rate-limiter.ts";
 import { runMachineDaemon } from "../../../packages/broods/src/cli/machine.ts";
 import {
   callMcpTool,
@@ -31,14 +32,14 @@ import {
   MACHINE_ACCOUNT_SECRET,
   MACHINE_SANDBOX_ID,
   machineExecutorConfig,
+  machineKeyProof,
   machineMcpRecord,
   machineStorage,
   startMachineCore,
   waitFor,
 } from "./helpers/machine.ts";
 
-// Gateway routing is covered in apps/gateway/tests/route.test.ts; importing
-// main.ts here would pull the gateway into core's typecheck.
+// Importing the gateway's main.ts would pull it into core's typecheck; route.test.ts covers it.
 
 const ECHO_SERVER = join(
   import.meta.dir,
@@ -85,6 +86,41 @@ test("the CLI daemon runs bash on this machine through the gateway relay", async
   await daemon;
 });
 
+test("a registered computer's daemon connects on its own key and serves an agent on its list", async () => {
+  setStorageForTests(machineStorage([], { allowedAgents: ["agent_ok"] }));
+  const lines: string[] = [];
+  const controller = daemonController();
+  const daemon = runMachineDaemon({
+    credential: machineKeyProof,
+    baseUrl: startDoor(coreUrl()),
+    cwd: "/tmp",
+    log: (line) => lines.push(line),
+    sandbox: "my-mac",
+    signal: controller.signal,
+  });
+  await waitFor(() =>
+    lines.includes(`connected as my-mac (${MACHINE_SANDBOX_ID})`),
+  );
+  const config = machineExecutorConfig();
+
+  const result = await new MachineSandboxExecutor({
+    ...config,
+    controlPlane: config.controlPlane && {
+      ...config.controlPlane,
+      agentId: "agent_ok",
+    },
+  }).run({
+    code: "echo host=$(hostname)",
+    timeoutSeconds: 10,
+    outputLimitBytes: 4096,
+  });
+
+  expect(result.stdout).toBe(`host=${hostname()}\n`);
+
+  controller.abort();
+  await daemon;
+});
+
 test("core's MCP client lists and calls a stdio server on this machine through the relay", async () => {
   setStorageForTests(machineStorage());
   const lines: string[] = [];
@@ -117,7 +153,7 @@ test("core's MCP client lists and calls a stdio server on this machine through t
 test("a bad key reaches the daemon as core's 4401 and stops it", async () => {
   setStorageForTests(machineStorage());
 
-  expect(
+  await expect(
     runMachineDaemon({
       credential: async (): Promise<string> => "wrong-key",
       baseUrl: startDoor(coreUrl()),
@@ -136,7 +172,7 @@ test("the daemon exits when another daemon holds the record, and --force takes i
   const holder = await holdRecord(core, "another-desk");
   const lines: string[] = [];
 
-  expect(
+  await expect(
     runMachineDaemon({
       credential: async (): Promise<string> => MACHINE_ACCOUNT_SECRET,
       baseUrl: door,
@@ -202,7 +238,6 @@ function daemonController(): AbortController {
   return controller;
 }
 
-/** A raw socket from `host` that claims `my-mac` straight into core and holds it. */
 function holdRecord(coreBaseUrl: string, host: string): Promise<WebSocket> {
   return new Promise((resolve, reject): void => {
     const socket = new WebSocket(machineSocketUrl(coreBaseUrl), {
@@ -257,6 +292,8 @@ function startDoor(upstreamBaseUrl: string): string {
       }
       const data: MachineGatewayData = {
         kind: "machine",
+        authFailureLimiter: new RateLimiter(20, 60_000),
+        ip: "127.0.0.1",
         ticket: {
           url: machineSocketUrl(upstreamBaseUrl),
           authorization: `Bearer ${token}`,

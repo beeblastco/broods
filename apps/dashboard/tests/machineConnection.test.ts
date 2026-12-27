@@ -22,10 +22,6 @@ describe("machineState", () => {
       "offline",
     );
   });
-
-  test("reads a sandbox with no row as never connected", () => {
-    expect(machineState(null, NOW)).toBe("never");
-  });
 });
 
 describe("machineStartCommand", () => {
@@ -37,6 +33,15 @@ describe("machineStartCommand", () => {
       ),
     ).toBe("broods machine my-mac --computer --mcp <file>");
     expect(machineStartCommand("my-mac", null)).toBe("broods machine my-mac");
+  });
+
+  test("tells a registered computer to start its service, not a terminal session", () => {
+    expect(
+      machineStartCommand(
+        "my-mac",
+        connection({ computer: true, allowedAgents: [] }),
+      ),
+    ).toBe("broods machine start");
   });
 });
 

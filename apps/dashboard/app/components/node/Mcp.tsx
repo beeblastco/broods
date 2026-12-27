@@ -3,50 +3,83 @@
 import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
 import { BaseNode, type BaseNodeData } from "@/app/components/node/BaseNode";
 import { ResourceChip } from "@/app/components/node/ResourceChip";
+import { useNow } from "@/app/hooks/useNow";
 import type { StageMcpServer } from "@/app/lib/canvasFrameNodes";
-import { enabledMemberStatus } from "@/app/lib/memberStatus";
+import { machineStateByName } from "@/app/lib/machineConnection";
+import { mcpMemberStatus, type MemberStatus } from "@/app/lib/memberStatus";
 import type { NodeProps } from "@xyflow/react";
 import { Plug } from "lucide-react";
 
 const TRANSPORT_SUBTITLE: Record<StageMcpServer["transport"], string> = {
-  hosted: "hosted · bundle",
-  http: "external · url",
-  machine: "your computer · stdio",
+  hosted: "hosted",
+  http: "external",
+  machine: "your computer",
 };
 
-/**
- * MCP server node: one registered server exposing its tools to wired agents.
- * Reads its row from the stage's server list the Canvas queries once. Inside
- * a frame it draws as a chip naming the computer a machine server runs on.
- * A disabled server reads as idle, the same grey its collapsed frame shows. A
- * machine server's card names the computer it runs on.
- * The card keeps side handles, unconnectable, for its runs-on edge.
- */
-export function McpNode({ id, data, parentId }: NodeProps): React.JSX.Element {
-  const nodeData = data as BaseNodeData;
-  const { expandedMemberId, mcpServers } = useCanvasFrames();
-  const server = mcpServers.get(id);
-  const status = enabledMemberStatus(server !== undefined && !server.disabled);
+type McpViewProps = {
+  data: BaseNodeData;
+  framed: boolean;
+  id: string;
+  server: StageMcpServer | undefined;
+};
 
-  if (parentId !== undefined) {
+/** A machine server's card keeps unconnectable side handles for its runs-on edge. */
+export function McpNode({ id, data, parentId }: NodeProps): React.JSX.Element {
+  const server = useCanvasFrames().mcpServers.get(id);
+  const view = {
+    data: data as BaseNodeData,
+    framed: parentId !== undefined,
+    id: id,
+    server: server,
+  };
+
+  return server?.sandbox ? (
+    <MachineMcpNode {...view} sandbox={server.sandbox} />
+  ) : (
+    <McpView {...view} status={mcpMemberStatus(server, undefined)} />
+  );
+}
+
+// Its own component, so only servers on a computer run the clock.
+function MachineMcpNode({
+  sandbox,
+  ...view
+}: McpViewProps & { sandbox: string }): React.JSX.Element {
+  const { machineConnections } = useCanvasFrames();
+  const now = useNow();
+  const machine = machineStateByName(machineConnections, sandbox, now);
+
+  return <McpView {...view} status={mcpMemberStatus(view.server, machine)} />;
+}
+
+function McpView({
+  data,
+  framed,
+  id,
+  server,
+  status,
+}: McpViewProps & { status: MemberStatus }): React.JSX.Element {
+  const { expandedMemberId } = useCanvasFrames();
+
+  if (framed) {
     const expanded = expandedMemberId === id;
+    // The amber label already names the computer.
+    const where =
+      server?.sandbox && !expanded && status.level !== "warn"
+        ? ` · ${server.sandbox}`
+        : "";
 
     return (
       <ResourceChip
         details={transportSubtitle(server)}
         expanded={expanded}
         icon={<Plug className="size-3.5" />}
-        label={nodeData.label}
+        label={data.label}
+        managedBy={data.managedBy}
         mountable={false}
+        nodeId={id}
         nodeType="mcp"
-        // Open, the computer moves to the line under the name, as on its card.
-        status={{
-          color: status.color,
-          text:
-            server?.sandbox && !expanded
-              ? `${status.label} · ${server.sandbox}`
-              : status.label,
-        }}
+        status={{ color: status.color, text: `${status.label}${where}` }}
       />
     );
   }
@@ -55,7 +88,7 @@ export function McpNode({ id, data, parentId }: NodeProps): React.JSX.Element {
     <BaseNode
       id={id}
       nodeType="mcp"
-      data={nodeData}
+      data={data}
       icon={<Plug className="size-3.5" />}
       subtitle={transportSubtitle(server)}
       liveStatus={status}
@@ -64,13 +97,10 @@ export function McpNode({ id, data, parentId }: NodeProps): React.JSX.Element {
   );
 }
 
-/** Where the server runs: the computer a machine server is on, else its transport. */
 function transportSubtitle(
   server: StageMcpServer | undefined,
 ): string | undefined {
   if (server === undefined) return undefined;
 
-  return server.sandbox
-    ? `${server.sandbox} · stdio`
-    : TRANSPORT_SUBTITLE[server.transport];
+  return server.sandbox || TRANSPORT_SUBTITLE[server.transport];
 }

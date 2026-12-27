@@ -1,15 +1,23 @@
+import { generateKeyPairSync } from "node:crypto";
 import { afterEach, describe, expect, it } from "bun:test";
 import type { ChannelActions, InboundMessage } from "../src/shared/channels.ts";
 import { createDiscordChannel } from "../src/shared/discord-channel.ts";
+import { createGitHubChannel } from "../src/shared/github-channel.ts";
+import { createLinearChannel } from "../src/shared/linear-channel.ts";
 import { createSlackChannel } from "../src/shared/slack-channel.ts";
+import { createTeamsChannel } from "../src/shared/teams-channel.ts";
 import { createTelegramChannel } from "../src/shared/telegram-channel.ts";
 import { createWhatsAppChannel } from "../src/shared/whatsapp-channel.ts";
-import { stubPublicDns } from "./helpers/http.ts";
+import { coreRequest, stubPublicDns } from "./helpers/http.ts";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 const TENANT_API_URL = "https://api.tenant.example";
+const APP_PRIVATE_KEY = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: "pkcs8", format: "pem" },
+  publicKeyEncoding: { type: "spki", format: "pem" },
+}).privateKey;
 
-// Every call a channel makes to a tenant `apiUrl` with the bot's credentials.
 const TENANT_CALLS: Array<{
   name: string;
   send: (actions: () => ChannelActions) => Promise<void>;
@@ -26,6 +34,60 @@ const TENANT_CALLS: Array<{
     send: (actions): Promise<void> => actions().sendSticker!("123"),
   },
   {
+    name: "github send",
+    actions: (): ChannelActions =>
+      createGitHubChannel(
+        "hook-secret",
+        "1",
+        APP_PRIVATE_KEY,
+        null,
+        null,
+        TENANT_API_URL,
+      ).actions(
+        message("github", {
+          owner: "acme",
+          repo: "app",
+          installationId: 7,
+          issueNumber: 1,
+          threadId: "github:acme/app:issue:1",
+          target: "issue",
+        }),
+      ),
+    send: (actions): Promise<void> => actions().sendText("hi"),
+  },
+  {
+    name: "linear send",
+    actions: (): ChannelActions =>
+      createLinearChannel({
+        allowedChannelIds: null,
+        allowedUserIds: null,
+        apiKey: "api-key",
+        apiUrl: TENANT_API_URL,
+        userName: "bot",
+        webhookSecret: "hook-secret",
+      }).actions(
+        message("linear", {
+          commentId: "comment-1",
+          issueId: "issue-1",
+          threadId: "linear:issue-1:c:comment-1",
+        }),
+      ),
+    send: (actions): Promise<void> => actions().sendText("hi"),
+  },
+  {
+    name: "slack response url",
+    actions: (): ChannelActions =>
+      createSlackChannel("bot-token", "signing-secret", null, null).actions(
+        message("slack", {
+          teamId: "T1",
+          channelId: "C1",
+          userId: "U1",
+          responseUrl: `${TENANT_API_URL}/respond`,
+        }),
+      ),
+    send: (actions): Promise<void> => actions().sendText("hi"),
+  },
+  {
     name: "slack send",
     actions: (): ChannelActions =>
       createSlackChannel(
@@ -38,6 +100,25 @@ const TENANT_CALLS: Array<{
         async (): Promise<null> => null,
       ).actions(
         message("slack", { teamId: "T1", channelId: "C1", userId: "U1" }),
+      ),
+    send: (actions): Promise<void> => actions().sendText("hi"),
+  },
+  {
+    name: "teams send",
+    actions: (): ChannelActions =>
+      createTeamsChannel({
+        allowedChannelIds: null,
+        allowedUserIds: null,
+        apiUrl: TENANT_API_URL,
+        appId: "app-1",
+        appPassword: "app-password",
+        appTenantId: "tenant-1",
+      }).actions(
+        message("teams", {
+          conversationId: "19:abc@thread.tacv2",
+          messageId: "1",
+          threadId: `teams:${Buffer.from("19:abc@thread.tacv2").toString("base64url")}:${Buffer.from(TENANT_API_URL).toString("base64url")}`,
+        }),
       ),
     send: (actions): Promise<void> => actions().sendText("hi"),
   },
@@ -84,12 +165,15 @@ afterEach((): void => {
 });
 
 describe("tenant channel apiUrl", () => {
-  for (const call of TENANT_CALLS) {
-    it(`${call.name} refuses a host that resolves to a private address`, async (): Promise<void> => {
+  it.each(TENANT_CALLS)(
+    "$name refuses a host that resolves to a private address",
+    async (call): Promise<void> => {
       const restoreDns = stubPublicDns("10.0.0.5");
       let requests = 0;
       globalThis.fetch = Object.assign(
-        async (): Promise<Response> => {
+        async (input: string | URL | Request): Promise<Response> => {
+          const signIn = microsoftSignIn(input);
+          if (signIn) return signIn;
           requests += 1;
 
           return Response.json({});
@@ -103,12 +187,13 @@ describe("tenant channel apiUrl", () => {
       }
 
       expect(requests).toBe(0);
-    });
+    },
+  );
 
-    it(`${call.name} refuses a redirect to a private address`, async (): Promise<void> => {
-      // The tenant host passes the address check, then redirects inward, to
-      // loopback. The pinned request reaches this server for real, so a
-      // followed redirect would show up as a second path.
+  it.each(TENANT_CALLS)(
+    "$name refuses a redirect to a private address",
+    async (call): Promise<void> => {
+      // Passes the address check, then redirects to loopback: a followed one shows a second path.
       const paths: string[] = [];
       const server = Bun.serve({
         port: 0,
@@ -128,6 +213,8 @@ describe("tenant channel apiUrl", () => {
           input: string | URL | Request,
           init?: RequestInit,
         ): Promise<Response> => {
+          const signIn = microsoftSignIn(input);
+          if (signIn) return Promise.resolve(signIn);
           const url = new URL(input instanceof Request ? input.url : input);
           expect(url.hostname).toBe("93.184.216.34");
           url.protocol = "http:";
@@ -146,8 +233,75 @@ describe("tenant channel apiUrl", () => {
 
       expect(paths).toHaveLength(1);
       expect(paths).not.toContain("/internal");
-    });
-  }
+    },
+  );
+
+  it("sends Slack and Teams SDK calls whole to the checked address", async (): Promise<void> => {
+    const restoreDns = stubPublicDns();
+    const calls: Array<{ url: string; host: string | null; body: string }> = [];
+    globalThis.fetch = Object.assign(
+      async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ): Promise<Response> => {
+        const signIn = microsoftSignIn(input);
+        if (signIn) return signIn;
+        calls.push({
+          url: input instanceof Request ? input.url : String(new URL(input)),
+          host: new Headers(init?.headers).get("host"),
+          body: await new Response(init?.body).text(),
+        });
+
+        return Response.json({ ok: true, id: "sent-1", user: { name: "Ada" } });
+      },
+      { preconnect: ORIGINAL_FETCH.preconnect },
+    );
+    const teams = TENANT_CALLS.find((call) => call.name === "teams send")!;
+    try {
+      const parsed = await createSlackChannel(
+        "bot-token",
+        "signing-secret",
+        null,
+        null,
+        "eyes",
+        `${TENANT_API_URL}/api/`,
+      ).parse({
+        rawPath: "/",
+        rawQueryString: "",
+        ...coreRequest(
+          "POST",
+          "/",
+          { "content-type": "application/json" },
+          {
+            type: "event_callback",
+            event_id: "evt-1",
+            team_id: "T1",
+            event: {
+              type: "app_mention",
+              text: "<@BOT> hello",
+              channel: "C1",
+              channel_type: "channel",
+              user: "U1",
+              ts: "1713916800.000001",
+            },
+          },
+        ),
+      });
+      expect(parsed.kind).toBe("message");
+      await teams.send(teams.actions);
+    } finally {
+      restoreDns();
+    }
+
+    const slackCall = calls.find((call) => call.url.includes("users.info"))!;
+    expect(slackCall.url).toBe("https://93.184.216.34/api/users.info");
+    expect(slackCall.host).toBe("api.tenant.example");
+    expect(slackCall.body).toContain("user=U1");
+    const teamsCall = calls.at(-1)!;
+    expect(teamsCall.url).toStartWith("https://93.184.216.34/v3/");
+    expect(teamsCall.host).toBe("api.tenant.example");
+    expect(teamsCall.body).toContain("hi");
+  });
 });
 
 function discordActions(): ChannelActions {
@@ -173,8 +327,31 @@ function message(
   };
 }
 
-// The error the send failed with. It must fail: a send that went through is
-// the bug these tests exist to catch.
+// The Teams SDK signs in at Microsoft's fixed host before it calls the tenant's.
+function microsoftSignIn(input: string | URL | Request): Response | undefined {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.hostname !== "login.microsoftonline.com") return undefined;
+  const base = `${url.origin}/tenant-1`;
+  const claims = Buffer.from(
+    JSON.stringify({ exp: Math.floor(Date.now() / 1_000) + 3_600 }),
+  ).toString("base64url");
+
+  return Response.json(
+    url.pathname.endsWith("/token")
+      ? {
+          token_type: "Bearer",
+          expires_in: 3_600,
+          access_token: `e30.${claims}.sig`,
+        }
+      : {
+          authorization_endpoint: `${base}/oauth2/v2.0/authorize`,
+          token_endpoint: `${base}/oauth2/v2.0/token`,
+          issuer: `${base}/v2.0`,
+          jwks_uri: `${base}/discovery/v2.0/keys`,
+        },
+  );
+}
+
 async function refusal(call: (typeof TENANT_CALLS)[number]): Promise<Error> {
   const outcome = await call.send(call.actions).then(
     (): Error => new Error("send went through"),

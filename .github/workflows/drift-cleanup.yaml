@@ -4,9 +4,13 @@
 # On production-* stages the run is report-only: drift fails the job so the
 # failure notification reaches a human, who reconciles through deploy.yaml.
 # This is the safety net for stages that did not get reconciled at the time of
-# a code change (e.g. a failed deploy on `dev`). It is the second line of
-# defence against billable orphans (NAT Gateways, EIPs, unused log groups,
-# deprecated Lambda functions).
+# a code change (e.g. a deploy that failed partway on `dev`). It is the second
+# line of defence against billable orphans (NAT Gateways, EIPs, unused log
+# groups, deprecated Lambda functions).
+#
+# Code: each stage is checked and reconciled at the commit deploy.yaml last
+# shipped from its branch, never the branch head, whose deploy may have failed
+# or still be running.
 #
 # Refs: the `production` environment only deploys from `main`, and the schedule
 # runs on the default branch (`dev`). So the scheduled run checks the non-
@@ -118,6 +122,7 @@ jobs:
     if: needs.plan.outputs.matrix != '[]'
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       id-token: write
     strategy:
@@ -140,6 +145,10 @@ jobs:
       AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
       PROJECT_NAME: ${{ vars.PROJECT_NAME }}
       PROJECT_OWNER_EMAIL: ${{ vars.PROJECT_OWNER_EMAIL }}
+      RUNTIME_EGRESS_IPS: ${{ vars.RUNTIME_EGRESS_IPS }}
+      # Dev and production only, as in deploy.yaml: where the two differ, this run deletes that
+      # network or makes one.
+      FILE_SYSTEM_MOUNT_IPV6: ${{ (matrix.stage == 'dev' || startsWith(matrix.stage, 'production')) && vars.FILE_SYSTEM_MOUNT_IPV6 || '' }}
       # Mirrors deploy.yaml env block for SST/Pulumi to compose the same
       # identity, runtime, and Convex credentials it sees on a normal deploy.
       CI: "true"
@@ -148,6 +157,9 @@ jobs:
       # Same as deploy.yaml: without it the plan omits the sandbox log forwarder
       # and drift would delete the deployed one.
       OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
+      # Same as deploy.yaml: a reconcile that redeploys a Cloudflare Worker runs wrangler.
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
       # Same flags as deploy.yaml, resolved per stage below. The flag only
       # tells sst.config.ts to import the sandbox ECR repo (the mirror step
       # stays in deploy.yaml). Without it the plan evaluates a different
@@ -162,10 +174,31 @@ jobs:
       - name: Mask AWS account id
         run: echo "::add-mask::${AWS_ACCOUNT_ID}"
 
+      # Production ships by manual run (promote), dev by push. A manual run that
+      # named another stage carries it in its title (deploy.yaml run-name).
+      # rollout.yaml applies the same rule.
+      - name: Find the commit deploy.yaml last shipped to this stage
+        id: deployed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ matrix.ref }}
+          STAGE: ${{ matrix.stage }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHA=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yaml/runs?branch=$BRANCH&status=success&per_page=20" \
+            | jq -r --arg stage "$STAGE" '[.workflow_runs[] | select(.head_repository.full_name == env.GITHUB_REPOSITORY) | select(.event == "push" or (.display_title | ltrimstr("Deploy to ") | IN("Deploy", $stage) or (. == "production" and ($stage | startswith("production-")))))][0].head_sha // empty')
+          if [[ -z "$SHA" ]]; then
+            echo "::error::No successful deploy.yaml run shipped $BRANCH to $STAGE; nothing to reconcile against."
+            exit 1
+          fi
+          echo "Checking $STAGE at $SHA, the last commit deploy.yaml shipped from $BRANCH"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ matrix.ref }}
+          ref: ${{ steps.deployed.outputs.sha }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -173,7 +206,7 @@ jobs:
           bun-version-file: .bun-version
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6
         with:
           aws-region: ${{ matrix.region }}
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}

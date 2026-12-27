@@ -1,6 +1,13 @@
 "use client";
 
+import { AutoSaveField } from "@/app/components/AutoSaveField";
+import { Private } from "@/app/components/Private";
 import { Section } from "@/app/components/Section";
+import {
+  CopyValue,
+  SettingRow,
+  SettingRows,
+} from "@/app/components/SettingRow";
 import {
   Avatar,
   AvatarFallback,
@@ -8,29 +15,30 @@ import {
 } from "@/app/components/ui/avatar";
 import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
-import { Input } from "@/app/components/ui/input";
-import { Label } from "@/app/components/ui/label";
 import { Separator } from "@/app/components/ui/separator";
-import { toErrorMessage } from "@/app/lib/errors";
-import type { PlanTier } from "@/app/lib/pricing";
-import { DEFAULT_PLAN, isMaxPlan, PLAN_CONFIGS } from "@/app/lib/pricing";
-import { cn } from "@/app/lib/utils";
+import { useOpenBilling } from "@/app/hooks/useOrgSeats";
+import { useStreamerMode } from "@/app/hooks/useStreamerMode";
+import { PLAN_CONFIGS, PRO_OFFER } from "@/app/lib/pricing";
 import { api } from "@broods/convex/_generated/api";
 import { useSession } from "@/app/lib/session";
-import { useAction, useMutation, useQuery } from "convex/react";
-import { ArrowUpRight, Moon, Sun } from "lucide-react";
+import { useMutation, useQuery } from "convex/react";
+import { ArrowRight, Monitor, Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useEffect, useRef, useState } from "react";
 
 const HANDLE_REGEX = /^[a-z0-9_-]{3,32}$/;
 
+const THEMES = [
+  { value: "light", label: "Light", Icon: Sun },
+  { value: "dark", label: "Dark", Icon: Moon },
+  { value: "system", label: "System", Icon: Monitor },
+];
+
 export function AccountPanel(): React.JSX.Element {
   const { theme, setTheme } = useTheme();
+  const [streamer, setStreamer] = useStreamerMode();
   const { user: authUser } = useSession();
 
   const currentUser = useQuery(api.user.getCurrent);
-  const billingInfo = useQuery(api.stripe.getBillingInfo);
-  const createCheckoutSession = useAction(api.stripe.createCheckoutSession);
   const updateProfile = useMutation(
     api.user.updateProfile,
   ).withOptimisticUpdate((localStore, args) => {
@@ -56,104 +64,12 @@ export function AccountPanel(): React.JSX.Element {
     (`${authFirstName} ${authLastName}`.trim() || authUser?.email) ?? "User";
   const claimEmail = authUser?.email ?? "Not available";
   const claimAvatar = authUser?.profilePictureUrl ?? null;
-  const claimNameRef = useRef(claimName);
 
-  // Keep the latest claim name in a ref for the sync effect below without
-  // re-triggering it (refs must not be written during render).
-  useEffect(() => {
-    claimNameRef.current = claimName;
-  }, [claimName]);
-
-  const [name, setName] = useState("");
-  const [accountHandle, setAccountHandle] = useState("");
-  const [savedProfile, setSavedProfile] = useState<{
-    name: string;
-    accountHandle: string;
-  } | null>(null);
-  const [isDirty, setIsDirty] = useState(false);
-  const [isSavingProfile, setIsSavingProfile] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [saveNotice, setSaveNotice] = useState<string | null>(null);
-  const [upgradeLoading, setUpgradeLoading] = useState(false);
-  const [upgradeError, setUpgradeError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (currentUser === undefined || isDirty) return;
-    const nextName = currentUser?.name ?? claimNameRef.current;
-    const nextHandle = currentUser?.accountHandle ?? "";
-    setName(nextName);
-    setAccountHandle(nextHandle);
-    setSavedProfile({
-      name: nextName.trim(),
-      accountHandle: nextHandle.trim().toLowerCase(),
-    });
-  }, [currentUser, isDirty]);
-
-  const normalizedHandle = accountHandle.trim().toLowerCase();
-  const hasHandleError =
-    normalizedHandle.length > 0 && !HANDLE_REGEX.test(normalizedHandle);
-  const hasProfileChanges =
-    savedProfile !== null &&
-    (name.trim() !== savedProfile.name ||
-      normalizedHandle !== savedProfile.accountHandle);
+  const savedName = currentUser?.name ?? claimName;
+  const savedHandle = currentUser?.accountHandle ?? "";
   const avatarUrl = currentUser?.avatarUrl ?? claimAvatar;
   const accountId = currentUser?._id ?? authUser?.id ?? "";
   const email = currentUser?.email ?? claimEmail;
-  const userPlan: PlanTier = currentUser?.plan ?? DEFAULT_PLAN;
-  const planConfig = PLAN_CONFIGS[userPlan];
-  // Same rule as BillingPanel: any subscription that has not ended goes
-  // through the portal, and `undefined` is still loading.
-  const showUpgrade = billingInfo === null && !isMaxPlan(userPlan);
-
-  async function handleSaveProfile(): Promise<void> {
-    const trimmedName = name.trim();
-    if (!trimmedName) {
-      setSaveError("Display name is required.");
-
-      return;
-    }
-    if (hasHandleError) {
-      setSaveError(
-        "Account handle must be 3-32 chars and use a-z, 0-9, '_' or '-'.",
-      );
-
-      return;
-    }
-    setIsSavingProfile(true);
-    setSaveError(null);
-    setSaveNotice(null);
-    try {
-      await updateProfile({
-        name: trimmedName,
-        accountHandle: normalizedHandle || undefined,
-      });
-      setName(trimmedName);
-      setAccountHandle(normalizedHandle);
-      setSavedProfile({ name: trimmedName, accountHandle: normalizedHandle });
-      setIsDirty(false);
-      setSaveNotice("Changes saved.");
-    } catch (error) {
-      setSaveError(toErrorMessage(error));
-    } finally {
-      setIsSavingProfile(false);
-    }
-  }
-
-  async function handleUpgrade(): Promise<void> {
-    setUpgradeLoading(true);
-    setUpgradeError(null);
-    try {
-      const returnUrl = window.location.href;
-      const { url } = await createCheckoutSession({
-        successUrl: returnUrl,
-        cancelUrl: returnUrl,
-      });
-      window.location.href = url;
-    } catch (err) {
-      setUpgradeError(toErrorMessage(err));
-      setUpgradeLoading(false);
-    }
-  }
 
   if (currentUser === undefined) {
     return (
@@ -165,177 +81,166 @@ export function AccountPanel(): React.JSX.Element {
 
   return (
     <div className="grid gap-8">
-      <Section
-        title="Profile"
-        description="Editable attributes for your account."
-      >
-        <div className="grid gap-4">
-          <div className="grid gap-2">
-            <Label htmlFor="account-display-name">Display name</Label>
-            <Input
-              id="account-display-name"
-              value={name}
-              onChange={(event) => {
-                setName(event.target.value);
-                setIsDirty(true);
-                setSaveError(null);
-                setSaveNotice(null);
-              }}
-              placeholder="Your display name"
-            />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="account-handle">Account handle</Label>
-            <Input
-              id="account-handle"
-              value={accountHandle}
-              onChange={(event) => {
-                setAccountHandle(event.target.value);
-                setIsDirty(true);
-                setSaveError(null);
-                setSaveNotice(null);
-              }}
-              placeholder="your_handle"
-            />
-            <p
-              className={cn(
-                "text-xs",
-                hasHandleError ? "text-destructive" : "text-muted-foreground",
-              )}
-            >
-              {hasHandleError
+      <Section title="Profile">
+        <SettingRows>
+          <AutoSaveField
+            id="account-display-name"
+            label="Display name"
+            value={savedName}
+            isPrivate={true}
+            placeholder="Your display name"
+            validate={(next) => (next ? null : "Display name is required.")}
+            onSave={(next) =>
+              updateProfile({
+                name: next,
+                accountHandle: savedHandle || undefined,
+              })
+            }
+          />
+          <AutoSaveField
+            id="account-handle"
+            label="Account handle"
+            value={savedHandle}
+            isPrivate={true}
+            placeholder="your_handle"
+            normalize={(next) => next.trim().toLowerCase()}
+            validate={(next) =>
+              next && !HANDLE_REGEX.test(next)
                 ? "Use 3-32 chars: lowercase letters, numbers, '_' or '-'."
-                : "Public identifier shown as @handle."}
-            </p>
-          </div>
-          <div className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card px-4 py-3">
-            <p className="text-xs text-muted-foreground">
-              {hasProfileChanges
-                ? "You have unsaved changes."
-                : (saveNotice ?? "All changes saved.")}
-            </p>
-            <Button
-              size="sm"
-              className="cursor-pointer"
-              onClick={handleSaveProfile}
-              disabled={
-                !hasProfileChanges ||
-                hasHandleError ||
-                !name.trim() ||
-                isSavingProfile
-              }
-            >
-              {isSavingProfile ? "Saving..." : "Save changes"}
-            </Button>
-          </div>
-          {saveError && <p className="text-sm text-destructive">{saveError}</p>}
-        </div>
-      </Section>
-
-      <Separator />
-
-      <Section
-        title="Avatar"
-        description="Preview from your identity provider."
-      >
-        <div className="flex items-center gap-5 rounded-lg border border-border bg-card px-5 py-4">
-          <Avatar className="size-24">
-            {avatarUrl && <AvatarImage src={avatarUrl} alt={name || "User"} />}
-            <AvatarFallback className="text-xl font-semibold">
-              {(name || "U")
-                .split(" ")
-                .map((part) => part[0])
-                .slice(0, 2)
-                .join("")
-                .toUpperCase()}
-            </AvatarFallback>
-          </Avatar>
-          <div className="grid gap-1">
-            <p className="text-sm font-medium text-foreground">Profile photo</p>
-            <p className="text-xs text-muted-foreground">
-              Avatar URL is hidden here. This is a larger preview only.
-            </p>
-          </div>
-        </div>
-      </Section>
-
-      <Separator />
-
-      <Section
-        title="Account overview"
-        description="Read-only account details."
-      >
-        <div className="rounded-lg border border-border bg-card">
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <span className="text-xs text-muted-foreground">Email</span>
-            <span className="text-sm text-foreground">{email}</span>
-          </div>
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <span className="text-xs text-muted-foreground">Account ID</span>
-            <span className="font-mono text-xs text-muted-foreground">
-              {accountId}
-            </span>
-          </div>
-          <div className="flex items-center justify-between border-b border-border px-4 py-3">
-            <span className="text-xs text-muted-foreground">Auth provider</span>
-            <span className="text-sm text-foreground">Google</span>
-          </div>
-          <div className="flex items-center justify-between px-4 py-3">
-            <span className="text-xs text-muted-foreground">Plan</span>
-            <div className="flex items-center gap-2">
-              <Badge variant={planConfig.badgeVariant}>
-                {planConfig.label}
-              </Badge>
-              {showUpgrade && (
-                <Button
-                  size="xs"
-                  className="cursor-pointer"
-                  aria-label="Upgrade plan"
-                  onClick={handleUpgrade}
-                  disabled={upgradeLoading}
-                >
-                  Upgrade
-                  <ArrowUpRight className="size-3" />
-                </Button>
+                : null
+            }
+            onSave={(next) =>
+              updateProfile({
+                name: savedName,
+                accountHandle: next || undefined,
+              })
+            }
+          />
+          <SettingRow label="Photo">
+            <Avatar className="size-10" data-private="">
+              {avatarUrl && (
+                <AvatarImage src={avatarUrl} alt={savedName || "User"} />
               )}
-            </div>
-          </div>
-        </div>
-        {upgradeError && (
-          <p className="text-sm text-destructive">{upgradeError}</p>
-        )}
+              <AvatarFallback className="text-sm font-semibold">
+                {(savedName || "U")
+                  .split(" ")
+                  .map((part) => part[0])
+                  .slice(0, 2)
+                  .join("")
+                  .toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+          </SettingRow>
+          <SettingRow label="Email">
+            <span className="pl-3">
+              <Private>{email}</Private>
+            </span>
+          </SettingRow>
+          <SettingRow label="Account ID">
+            <CopyValue value={accountId} label="account ID" />
+          </SettingRow>
+        </SettingRows>
       </Section>
+
+      <OwnedOrgsBilling />
 
       <Separator />
 
-      <Section
-        title="Preferences"
-        description="Local preferences for your workspace."
-      >
-        <div className="rounded-lg border border-border bg-card p-4">
-          <p className="mb-3 text-sm font-medium text-foreground">Theme</p>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              className="cursor-pointer"
-              variant={theme === "light" ? "default" : "outline"}
-              onClick={() => setTheme("light")}
-            >
-              <Sun className="size-4 mr-1" />
-              Light
-            </Button>
-            <Button
-              size="sm"
-              className="cursor-pointer"
-              variant={theme === "dark" ? "default" : "outline"}
-              onClick={() => setTheme("dark")}
-            >
-              <Moon className="size-4 mr-1" />
-              Dark
-            </Button>
-          </div>
-        </div>
+      <Section title="Preferences">
+        <SettingRows>
+          <SettingRow label="Theme">
+            <div className="flex items-center gap-2">
+              {THEMES.map(({ value, label, Icon }) => (
+                <Button
+                  key={value}
+                  size="sm"
+                  className="cursor-pointer"
+                  variant={theme === value ? "default" : "outline"}
+                  aria-pressed={theme === value}
+                  onClick={() => setTheme(value)}
+                >
+                  <Icon className="size-4 mr-1" />
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </SettingRow>
+          <SettingRow
+            label="Streamer mode"
+            note={
+              <span className="text-sm text-muted-foreground">
+                Blurs names, emails and revealed content in this browser.
+              </span>
+            }
+          >
+            <div className="flex items-center gap-2">
+              {[false, true].map((on) => (
+                <Button
+                  key={String(on)}
+                  size="sm"
+                  className="cursor-pointer"
+                  variant={streamer === on ? "default" : "outline"}
+                  aria-pressed={streamer === on}
+                  onClick={() => setStreamer(on)}
+                >
+                  {on ? "On" : "Off"}
+                </Button>
+              ))}
+            </div>
+          </SettingRow>
+        </SettingRows>
       </Section>
     </div>
+  );
+}
+
+// A self-hosted install has no plans, so no enforced budget.
+function OwnedOrgsBilling(): React.JSX.Element | null {
+  const owned = useQuery(api.stripe.listOwnedOrgs, {});
+  const budget = useQuery(api.account.budget.getForActiveOrg, {});
+  const openBilling = useOpenBilling();
+  if (!owned || budget?.enforced !== true) return null;
+
+  return (
+    <>
+      <Separator />
+      <Section
+        title="Billing"
+        description={`Your plan covers every organization you own. ${PRO_OFFER} You own:`}
+      >
+        <div className="divide-y divide-border">
+          {owned.length === 0 && (
+            <p className="py-3 text-sm text-muted-foreground">
+              No organization yet.
+            </p>
+          )}
+          {owned.map((org) => (
+            <div
+              key={org.orgId}
+              className="grid grid-cols-3 items-center gap-4 py-3"
+            >
+              <span className="truncate text-sm text-foreground">
+                {org.name}
+              </span>
+              <Badge
+                variant={org.plan === "pro" ? "success" : "secondary"}
+                className="justify-self-start"
+              >
+                {PLAN_CONFIGS[org.plan].label}
+              </Badge>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="cursor-pointer justify-self-end"
+                onClick={() => void openBilling(org.orgId)}
+              >
+                Billing
+                <ArrowRight data-icon="inline-end" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      </Section>
+    </>
   );
 }

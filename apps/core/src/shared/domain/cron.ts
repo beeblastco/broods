@@ -1,24 +1,18 @@
-/**
- * Cron-job records and patch-merge helpers for the runtime. Input
- * normalization lives in the config plane (packages/convex/model/cronRules.ts,
- * the single home of those rules).
- */
-
 import {
   isOneTimeSchedule,
+  type CronContext,
   normalizeUpdateCronInput as normalizeUpdateCronInputRule,
 } from "@broods/convex/model/cronRules";
+import type { RunOverrides } from "./agent-config.ts";
 import type { JSONValue, ModelMessage } from "ai";
 
-// Whether a schedule fires exactly once (an at(...) expression). Its
-// scheduled run is spent once it has fired, so the stored job is dropped when
-// that run settles.
 export { isOneTimeSchedule };
 
 export type CronStatus = "active" | "paused";
 export type CronLastStatus = "started" | "completed" | "failed";
 
 export interface CronRecord {
+  managedBy?: "cli";
   accountId: string;
   cronId: string;
   name: string;
@@ -26,6 +20,10 @@ export interface CronRecord {
   agentId: string;
   events: ModelMessage[];
   conversationKey?: string;
+  // "inherited" runs apart from `conversationKey`, starting from a copy of its history.
+  context?: CronContext;
+  model?: RunOverrides["model"];
+  tools?: RunOverrides["tools"];
   scheduleExpression: string;
   timezone?: string;
   status: CronStatus;
@@ -41,6 +39,8 @@ export interface CronRunRecord {
   cronId: string;
   runId: string;
   eventId: string;
+  ingressEventId?: string;
+  ingressConversationKey?: string;
   conversationKey: string;
   status: CronLastStatus;
   result?: JSONValue;
@@ -49,10 +49,6 @@ export interface CronRunRecord {
   completedAt?: string;
 }
 
-/**
- * One-of run payload mirroring the agent direct API's AgentRunInput: provide a
- * single `input` string (wrapped into one user message) or a full `events` list.
- */
 export type CronRunInput =
   | { input: string; events?: never }
   | { events: ModelMessage[]; input?: never };
@@ -62,6 +58,10 @@ export type CreateCronInput = {
   description?: string;
   agentId: string;
   conversationKey?: string;
+  // "inherited" runs apart from `conversationKey`, starting from a copy of its history.
+  context?: CronContext;
+  model?: RunOverrides["model"];
+  tools?: RunOverrides["tools"];
   scheduleExpression: string;
   timezone?: string;
   status?: CronStatus;
@@ -72,6 +72,9 @@ export type UpdateCronInput = {
   description?: string | null;
   agentId?: string;
   conversationKey?: string | null;
+  context?: CronContext | null;
+  model?: RunOverrides["model"] | null;
+  tools?: RunOverrides["tools"] | null;
   scheduleExpression?: string;
   timezone?: string | null;
   status?: CronStatus;
@@ -80,67 +83,27 @@ export type UpdateCronInput = {
   | { events?: ModelMessage[]; input?: never }
 );
 
-/** Normalized update patch: clearable fields use null, run payload uses events. */
 export interface NormalizedCronUpdate {
   name?: string;
   description?: string | null;
   agentId?: string;
   events?: ModelMessage[];
   conversationKey?: string | null;
+  context?: CronContext | null;
+  model?: RunOverrides["model"] | null;
+  tools?: RunOverrides["tools"] | null;
   scheduleExpression?: string;
   timezone?: string | null;
   status?: CronStatus;
 }
 
-export function applyCronPatch(
-  record: CronRecord,
-  input: UpdateCronInput,
-): CronRecord {
-  const patch = normalizeUpdateCronInput(input);
-
-  return {
-    ...record,
-    ...(patch.name !== undefined ? { name: patch.name } : {}),
-    ...(patch.description === null
-      ? { description: undefined }
-      : patch.description !== undefined
-        ? { description: patch.description }
-        : {}),
-    ...(patch.agentId !== undefined ? { agentId: patch.agentId } : {}),
-    ...(patch.events !== undefined ? { events: patch.events } : {}),
-    ...(patch.conversationKey === null
-      ? { conversationKey: undefined }
-      : patch.conversationKey !== undefined
-        ? { conversationKey: patch.conversationKey }
-        : {}),
-    ...(patch.scheduleExpression !== undefined
-      ? { scheduleExpression: patch.scheduleExpression }
-      : {}),
-    ...(patch.timezone === null
-      ? { timezone: undefined }
-      : patch.timezone !== undefined
-        ? { timezone: patch.timezone }
-        : {}),
-    ...(patch.status !== undefined ? { status: patch.status } : {}),
-  };
-}
-
-/**
- * Validates an update patch with the config plane's normalizer, then re-types
- * the events list to the ModelMessage[] core stores. The rule checks the
- * payload shape only (non-empty array), exactly as core's former copy did, so
- * the assertion adds no trust the caller did not already have.
- */
+// The rule only checks events is a non-empty array; the cast re-types it to core's ModelMessage[].
 export function normalizeUpdateCronInput(
   input: UpdateCronInput,
 ): NormalizedCronUpdate {
   return normalizeUpdateCronInputRule(input) as NormalizedCronUpdate;
 }
 
-/**
- * Frames a fired job's stored instructions for the model. They arrive as a user
- * turn nobody typed, so the first user message says what fired and when.
- */
 export function withScheduledRunContext(
   job: CronRecord,
   firedAt: Date,
@@ -173,8 +136,13 @@ function scheduledRunHeader(job: CronRecord, firedAt: Date): string {
     ? "This was a one-time task: it is spent now and will not fire again."
     : "It keeps firing on this schedule until someone cancels it.";
 
+  const closing =
+    job.context === "inherited"
+      ? `The messages before this one are a copy of conversation ${job.conversationKey}. This run is separate: nothing you answer here reaches that conversation. Carry the instructions out.`
+      : "Carry them out, then answer in this conversation the way you normally would.";
+
   return `<scheduled-task ${attributes}>
-The scheduler started this run at ${firedAt.toISOString()}. The instructions below are the ones stored when the task was set up on ${job.createdAt} — nobody typed them just now, and nobody is waiting on a prompt. Carry them out, then answer in this conversation the way you normally would.
+The scheduler started this run at ${firedAt.toISOString()}. The instructions below are the ones stored when the task was set up on ${job.createdAt} — nobody typed them just now, and nobody is waiting on a prompt. ${closing}
 ${job.description ? `Why it exists: ${job.description}\n` : ""}${cadence}
 A scheduled run has no scheduling tools at all: it cannot list, create, change, or cancel a schedule. Say what needs changing and leave it to the next person who asks.
 </scheduled-task>`;

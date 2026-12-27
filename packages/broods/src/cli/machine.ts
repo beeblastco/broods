@@ -1,15 +1,9 @@
-/**
- * `broods machine <sandbox>`: runs core's exec frames with `bash -lc` on this
- * computer, in the user's own environment, and reconnects until core refuses.
- * With --computer it also answers computer frames through desktop.ts, and
- * with --mcp MCP frames through mcp-host.ts.
- */
-
 import { spawn } from "node:child_process";
 import { statfsSync } from "node:fs";
 import { availableParallelism, homedir, hostname, totalmem } from "node:os";
 import { performance } from "node:perf_hooks";
 import {
+  COMPUTER_ACTIONS,
   MACHINE_CLOSE,
   machineSocketUrl,
   parseCoreFrame,
@@ -28,9 +22,10 @@ import {
   resolveWebSocket,
   StageSessionRefusedError,
 } from "../observability-client.ts";
+import type { StoredMachineTarget } from "../config.ts";
 import { agentEnv } from "../runtime-config.ts";
 import { webSocketSubprotocols } from "../websocket.ts";
-import type { DesktopDriver } from "./desktop.ts";
+import type { DesktopDisplay, DesktopDriver } from "./desktop.ts";
 import type { McpHost } from "./mcp-host.ts";
 
 // Refusals a reconnect would only repeat.
@@ -44,28 +39,70 @@ const LOG_CODE_WIDTH = 72;
 const RECONNECT_MAX_MS = 30_000;
 const RECONNECT_MIN_MS = 1_000;
 
+/** One thing the daemon did for an agent, or one change of its connection. */
+export interface MachineAuditEntry {
+  kind: "computer" | "connected" | "disconnected" | "exec" | "exit" | "mcp";
+  detail: string;
+  durationMs?: number;
+  exitCode?: number | null;
+}
+
 export interface MachineDaemonOptions {
+  /** Bundle ids removed from the default sensitive-app blocklist (`*` clears it). */
+  allowApps?: string[];
+  /** Called once per command served and per connection change. */
+  audit?: (entry: MachineAuditEntry) => void;
   baseUrl: string;
-  /** Serve the computer tool through the desktop helper. */
+  /** False refuses every bash command, for a computer that only hosts MCP servers. */
+  bash?: boolean;
   computer?: boolean;
-  /** Called per connection, so a reconnect can carry a fresh stage ticket. */
+  /** Why screen control is off even though configured (e.g. missing macOS grants). */
+  computerUnavailable?: string;
+  /** Called per connection and per refresh; each call mints a fresh stage ticket. */
   credential: () => Promise<string>;
-  /** Working directory for an exec that names none. */
   cwd: string;
-  /** Take the record over from another daemon. */
+  /** Extra bundle ids blocked from screenshots and input. */
+  denyApps?: string[];
   force?: boolean;
+  /** Kept across restarts by a service, so it reclaims its record after a hard kill. */
+  instance?: string;
   log: (line: string) => void;
-  /** A `.mcp.json` whose stdio servers agents may call. */
   mcpFile?: string;
+  /** False hides the macOS on-screen presence pill (used in tests). */
+  overlay?: boolean;
   sandbox: string;
+  /** The argv that runs one bash command. Defaults to `bash -lc <code>`. */
+  shell?: (code: string) => string[];
   signal: AbortSignal;
 }
 
-/** Aborting `signal`, the socket's lifetime, kills the command's process group. */
+/** Falls back to the remembered target only when no flag, env or project folder names a project. */
+export function resolveMachineTarget(
+  found: Partial<StoredMachineTarget>,
+  remembered: StoredMachineTarget | undefined,
+): StoredMachineTarget & { remembered: boolean } {
+  const fallback = found.project === undefined ? remembered : undefined;
+  const project = found.project ?? fallback?.project;
+  if (!project) {
+    throw new Error(
+      "Project name is required. No .env.local or .env in this folder or its parents sets BROODS_PROJECT, and broods machine has not connected before. Run it once inside the project folder, or pass --project <name> --stage <name>.",
+    );
+  }
+  const stage = found.stage ?? fallback?.stage;
+  if (!stage) {
+    throw new Error(
+      "Stage name is required. Pass --stage <name> or set BROODS_STAGE in .env.local.",
+    );
+  }
+
+  return { project: project, stage: stage, remembered: fallback !== undefined };
+}
+
 export function runExec(
   frame: MachineExecFrame,
   defaultCwd: string,
   signal?: AbortSignal,
+  shell: (code: string) => string[] = (code): string[] => ["bash", "-lc", code],
 ): Promise<MachineResultFrame> {
   return new Promise((resolve): void => {
     const startedAt = performance.now();
@@ -92,7 +129,8 @@ export function runExec(
     };
 
     // Its own process group, so a kill reaches every process the command started.
-    const child = spawn("bash", ["-lc", frame.code], {
+    const [command = "bash", ...args] = shell(frame.code);
+    const child = spawn(command, args, {
       cwd: frame.cwd ?? defaultCwd,
       env: { ...agentEnv(), ...frame.env },
       detached: true,
@@ -124,28 +162,25 @@ export function runExec(
   });
 }
 
-/** Serves core until the signal aborts. Throws core's reason on a refusal. */
 export async function runMachineDaemon(
   options: MachineDaemonOptions,
 ): Promise<void> {
   const WebSocketImpl = resolveWebSocket();
-  // What lets this process, and only this process, reclaim its record after a
-  // network drop. A restart is a new daemon to core.
-  const instance = crypto.randomUUID();
+  // Lets only this process reclaim its record after a network drop; a restart is a new daemon.
+  const instance = options.instance ?? crypto.randomUUID();
   // MCP first: a bad file fails before the desktop helper starts.
   const mcp = options.mcpFile
     ? await openMcpHost(options.mcpFile, options.log)
     : null;
-  const desktop = options.computer ? await openDesktop(options.log) : null;
+  const desktop = options.computer ? await openDesktop(options) : null;
   let delayMs = RECONNECT_MIN_MS;
   try {
     while (!options.signal.aborted) {
       const startedAt = Date.now();
-      let token: string;
+      let token: string | null;
       try {
-        token = await options.credential();
+        token = await mintUnlessStopped(options);
       } catch (error) {
-        // A refused login is final; an unreachable backend is a reconnect.
         if (error instanceof StageSessionRefusedError) throw error;
         options.log(
           `stage session unavailable (${error instanceof Error ? error.message : String(error)}), retrying in ${Math.round(delayMs / 1000)}s`,
@@ -154,6 +189,8 @@ export async function runMachineDaemon(
         delayMs = Math.min(delayMs * 2, RECONNECT_MAX_MS);
         continue;
       }
+      // An abort during the mint fired before serveOnce could listen for it.
+      if (token === null || options.signal.aborted) return;
       const closed = await serveOnce(
         options,
         token,
@@ -163,6 +200,9 @@ export async function runMachineDaemon(
         mcp,
       );
       if (options.signal.aborted) return;
+      if (closed.reason === MACHINE_CLOSE.registered.reason) {
+        throw new Error(registeredRefusal(options.sandbox));
+      }
       if (FATAL_CLOSE_CODES.has(closed.code)) {
         throw new Error(
           closed.reason || `core closed the socket (${closed.code})`,
@@ -176,12 +216,27 @@ export async function runMachineDaemon(
       delayMs = Math.min(delayMs * 2, RECONNECT_MAX_MS);
     }
   } finally {
-    desktop?.stop();
+    desktop?.driver.stop();
     await mcp?.stop();
   }
 }
 
-/** Keeps the first `limit` bytes of a stream. */
+// Resolves null on a stop, so a mint that never answers cannot hold the daemon.
+function mintUnlessStopped(
+  options: MachineDaemonOptions,
+): Promise<string | null> {
+  return new Promise((resolve, reject): void => {
+    const onAbort = (): void => resolve(null);
+    options.signal.addEventListener("abort", onAbort, { once: true });
+    void options
+      .credential()
+      .then(resolve, reject)
+      .finally((): void =>
+        options.signal.removeEventListener("abort", onAbort),
+      );
+  });
+}
+
 class OutputBuffer {
   readonly #chunks: Buffer[] = [];
   readonly #limit: number;
@@ -217,8 +272,30 @@ class OutputBuffer {
   }
 }
 
+function failedResult(
+  frame: MachineExecFrame,
+  message: string,
+): MachineResultFrame {
+  return {
+    type: "result",
+    id: frame.id,
+    exitCode: null,
+    stdout: "",
+    stderr: `${message}\n`,
+    durationMs: 0,
+    timedOut: false,
+    truncated: false,
+  };
+}
+
 function describeComputerFrame(frame: MachineComputerFrame): string {
   const parts: string[] = [frame.action];
+  if (frame.actions?.length) {
+    parts.push(
+      `(${frame.actions.map((step): string => step.action).join(", ")})`,
+    );
+  }
+  if (frame.element) parts.push(JSON.stringify(oneLine(frame.element)));
   if (frame.coordinate) parts.push(`at ${frame.coordinate.join(",")}`);
   if (frame.text !== undefined) parts.push(JSON.stringify(oneLine(frame.text)));
   if (frame.region) parts.push(`region ${frame.region.join(",")}`);
@@ -226,7 +303,14 @@ function describeComputerFrame(frame: MachineComputerFrame): string {
   return parts.join(" ");
 }
 
-// This computer's CPUs, memory and home disk, so the dashboard can show its size.
+function describeMcpFrame(
+  frame: MachineMcpCallFrame | MachineMcpListFrame,
+): string {
+  return frame.type === "mcp-call"
+    ? `${frame.server}.${frame.tool}`
+    : `${frame.server} (list tools)`;
+}
+
 function hardwareSpecs(): MachineHelloFrame["specs"] {
   const storageGb = homeDiskGb();
 
@@ -237,7 +321,6 @@ function hardwareSpecs(): MachineHelloFrame["specs"] {
   };
 }
 
-// Size of the disk holding the home folder, or undefined when the OS will not say.
 function homeDiskGb(): number | undefined {
   try {
     const disk = statfsSync(homedir());
@@ -256,24 +339,33 @@ function oneLine(text: string): string {
     : line;
 }
 
-// Lazy, so the embedded Swift source loads only with --computer. Starting
-// before the first connect surfaces a missing compiler or grant right away.
+interface ActiveDesktop {
+  display: DesktopDisplay;
+  driver: DesktopDriver;
+}
+
+// Started before the first connect, so a missing compiler or grant surfaces right away.
 async function openDesktop(
-  log: (line: string) => void,
-): Promise<DesktopDriver> {
+  options: MachineDaemonOptions,
+): Promise<ActiveDesktop> {
   const { startDesktop } = await import("./desktop.ts");
-  const { display, driver, permissions } = await startDesktop(false);
-  log(`computer use on, ${display.width}x${display.height} screenshots`);
+  const { display, driver, permissions } = await startDesktop(false, {
+    allowApps: options.allowApps,
+    denyApps: options.denyApps,
+    overlay: options.overlay,
+  });
+  options.log(
+    `computer use on, ${display.width}x${display.height} screenshots`,
+  );
   if (!permissions.screenRecording || !permissions.accessibility) {
-    log(
+    options.log(
       "  screen recording or accessibility is missing, run `broods machine --doctor --request`",
     );
   }
 
-  return driver;
+  return { display: display, driver: driver };
 }
 
-// Lazy, so the MCP client loads only with --mcp. Servers spawn on first use.
 async function openMcpHost(
   file: string,
   log: (line: string) => void,
@@ -313,15 +405,15 @@ async function serveMcp(
   }
 }
 
-/** One connection, from hello until close. */
 function serveOnce(
   options: MachineDaemonOptions,
   token: string,
   instance: string,
   WebSocketImpl: ReturnType<typeof resolveWebSocket>,
-  desktop: DesktopDriver | null,
+  desktop: ActiveDesktop | null,
   mcp: McpHost | null,
 ): Promise<{ code: number; reason: string }> {
+  const audit = options.audit ?? ((): void => {});
   return new Promise((resolve): void => {
     const socket = new WebSocketImpl(
       machineSocketUrl(options.baseUrl),
@@ -329,13 +421,45 @@ function serveOnce(
     );
     // Aborts on close: a result that can no longer be sent is not worth waiting for.
     const lifetime = new AbortController();
-    const onAbort = (): void => socket.close(1000, "daemon stopped");
+    // Finishes at once: a peer that never answers the close must not hold the stop.
+    const onAbort = (): void => {
+      socket.close(1000, "daemon stopped");
+      finish(1000, "daemon stopped");
+    };
     const send = (frame: MachineDaemonFrame): void => {
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(frame));
     };
+    // Core closes a ticket's socket at expiry, killing running commands, so a fresh ticket goes
+    // in at half the time left, then half of what remains, until core sends a new deadline.
+    let refresh: ReturnType<typeof setTimeout> | undefined;
+    const refreshBefore = (expiresAt: number): void => {
+      clearTimeout(refresh);
+      if (lifetime.signal.aborted) return;
+      refresh = setTimeout(
+        (): void => {
+          void options
+            .credential()
+            .then(
+              (fresh): void => send({ type: "credential", token: fresh }),
+              (error: unknown): void =>
+                options.log(
+                  `credential refresh failed (${error instanceof Error ? error.message : String(error)}), retrying`,
+                ),
+            )
+            .finally((): void => refreshBefore(expiresAt));
+        },
+        Math.max((expiresAt - Date.now()) / 2, RECONNECT_MIN_MS),
+      );
+    };
+    let connected = false;
     const finish = (code: number, reason: string): void => {
+      if (lifetime.signal.aborted) return;
       options.signal.removeEventListener("abort", onAbort);
+      clearTimeout(refresh);
       lifetime.abort();
+      if (connected) {
+        audit({ kind: "disconnected", detail: reason || `${code}` });
+      }
       resolve({ code: code, reason: reason });
     };
     options.signal.addEventListener("abort", onAbort, { once: true });
@@ -347,6 +471,12 @@ function serveOnce(
         hostname: hostname(),
         platform: process.platform,
         computer: desktop !== null,
+        computerActions: desktop ? [...COMPUTER_ACTIONS] : undefined,
+        computerUnavailable:
+          desktop === null ? options.computerUnavailable : undefined,
+        display: desktop
+          ? { width: desktop.display.width, height: desktop.display.height }
+          : undefined,
         mcp: mcp?.names(),
         instance: instance,
         force: options.force,
@@ -355,13 +485,25 @@ function serveOnce(
     socket.onmessage = (event): void => {
       const frame = parseCoreFrame(event.data);
       if (frame?.type === "ready") {
-        options.log(`connected as ${options.sandbox} (${frame.sandboxId})`);
+        // A later ready only acknowledges a fresh ticket.
+        if (!connected) {
+          connected = true;
+          options.log(`connected as ${options.sandbox} (${frame.sandboxId})`);
+          audit({ kind: "connected", detail: frame.sandboxId });
+        }
+        if (frame.expiresInMs !== undefined) {
+          refreshBefore(Date.now() + frame.expiresInMs);
+        }
 
         return;
       }
       if (frame?.type === "computer" && desktop) {
         options.log(`  ${describeComputerFrame(frame)}`);
-        void desktop.run(frame).then((result): void => {
+        audit({
+          kind: "computer",
+          detail: describeComputerFrame(frame),
+        });
+        void desktop.driver.run(frame).then((result): void => {
           if (result.error) options.log(`  error: ${result.error}`);
           send(result);
         });
@@ -369,21 +511,49 @@ function serveOnce(
         return;
       }
       if ((frame?.type === "mcp-call" || frame?.type === "mcp-list") && mcp) {
+        audit({ kind: "mcp", detail: describeMcpFrame(frame) });
         void serveMcp(frame, mcp, options.log).then(send);
 
         return;
       }
       if (frame?.type !== "exec") return;
       options.log(`$ ${oneLine(frame.code)}`);
-      void runExec(frame, options.cwd, lifetime.signal).then((result): void => {
-        options.log(
-          `  exit ${result.exitCode ?? "none"} in ${result.durationMs}ms${result.timedOut ? " (timed out)" : ""}`,
-        );
-        send(result);
-      });
+      if (options.bash === false) {
+        audit({ kind: "exec", detail: frame.code, exitCode: null });
+        send(failedResult(frame, "bash is turned off on this computer"));
+
+        return;
+      }
+      // Recorded before it runs, so a command that kills the daemon is still on file.
+      audit({ kind: "exec", detail: frame.code });
+      // A command spawn refuses, like an env value with a null byte, still gets an answer.
+      void runExec(frame, options.cwd, lifetime.signal, options.shell)
+        .catch((error: unknown): MachineResultFrame =>
+          failedResult(
+            frame,
+            error instanceof Error ? error.message : String(error),
+          ),
+        )
+        .then((result): void => {
+          options.log(
+            `  exit ${result.exitCode ?? "none"} in ${result.durationMs}ms${result.timedOut ? " (timed out)" : ""}`,
+          );
+          audit({
+            kind: "exit",
+            detail: oneLine(frame.code),
+            durationMs: result.durationMs,
+            exitCode: result.exitCode,
+          });
+          send(result);
+        });
     };
     // Node fires only `error`, never `close`, for a connection that fails.
     socket.onerror = (): void => finish(1006, "connection failed");
     socket.onclose = (event): void => finish(event.code, event.reason);
   });
+}
+
+// Why a login cannot connect a computer registered with setup, and what to run on it instead.
+function registeredRefusal(sandbox: string): string {
+  return `${sandbox} is registered with \`broods machine setup\`, so only its background service connects, not \`broods machine ${sandbox}\`. On that computer, \`broods machine status\` shows it and \`broods machine start\` runs it. To switch screen control, use "Screen control" in its Broods menu. To change anything else it serves, run \`broods machine setup ${sandbox}\` there again: it resets every option you leave out, except --agents.`;
 }

@@ -9,31 +9,28 @@ import type { Doc } from "@broods/convex/_generated/dataModel";
 import { useMutation } from "convex/react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { toErrorMessage } from "@/app/lib/errors";
 
 interface Props {
   org: Doc<"orgs">;
 }
 
 export function OrgDangerPanel({ org }: Props): React.JSX.Element {
-  const { canWrite } = useOrgRole();
+  const { role } = useOrgRole();
   const router = useRouter();
   const removeOrg = useMutation(api.org.orgs.remove);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   async function handleDelete(): Promise<void> {
     setDeleting(true);
-    setDeleteError(null);
     try {
       await removeOrg({ orgId: org._id });
       setDeleteOpen(false);
       router.replace("/");
     } catch (err) {
-      setDeleteError(toErrorMessage(err));
       setDeleting(false);
+      throw err;
     }
   }
 
@@ -41,36 +38,30 @@ export function OrgDangerPanel({ org }: Props): React.JSX.Element {
     <>
       <Section
         title="Delete organization"
-        description="Permanently removes this org, its members, and all backend data."
+        description="Permanently delete this organization and all its data. This cannot be undone."
         danger
       >
         <div className="flex items-center justify-between gap-6">
           <div>
             <p className="text-sm font-medium text-foreground">
-              Delete organization
+              Delete this organization
             </p>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              This deletes the broods account, agents, conversations, and
-              scheduled jobs. The action cannot be undone.
+            <p className="text-sm text-muted-foreground">
+              Its members, projects, agents, conversations, and scheduled jobs
+              will be permanently removed.
             </p>
           </div>
-          {canWrite && (
+          {role === "owner" && (
             <Button
               variant="destructive"
               size="sm"
               className="cursor-pointer"
-              onClick={() => {
-                setDeleteError(null);
-                setDeleteOpen(true);
-              }}
+              onClick={() => setDeleteOpen(true)}
             >
-              Delete
+              Delete organization
             </Button>
           )}
         </div>
-        {deleteError && (
-          <p className="text-xs text-destructive">{deleteError}</p>
-        )}
       </Section>
 
       <DeleteConfirmDialog

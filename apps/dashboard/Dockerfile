@@ -1,40 +1,40 @@
 # Build from the monorepo root: docker build -f apps/dashboard/Dockerfile .
 # Pin the digest: the version tag is republished when the base image rebuilds.
 # checkov:skip=CKV_DOCKER_7:BUN_IMAGE defaults to a version and immutable digest; the scanner does not resolve ARG in FROM.
-ARG BUN_IMAGE=oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f
+ARG BUN_IMAGE=oven/bun:1.4.4-alpine@sha256:4cf82f5686b196504fe119db3fcd9185b191f82ece82c40680e597228ec6070a
 FROM ${BUN_IMAGE} AS deps
 WORKDIR /app
 # The lockfile spans every workspace, so each workspace package.json must be
 # present for --frozen-lockfile to resolve.
 COPY package.json bun.lock ./
+COPY patches ./patches
 COPY apps/core/package.json ./apps/core/
 COPY apps/dashboard/package.json ./apps/dashboard/
 COPY apps/discord-forwarder/package.json ./apps/discord-forwarder/
 COPY apps/docs/package.json ./apps/docs/
 COPY apps/edge/package.json ./apps/edge/
 COPY apps/gateway/package.json ./apps/gateway/
-COPY apps/matrix-forwarder/package.json ./apps/matrix-forwarder/
 COPY packages/ai-sdk-sandbox/package.json ./packages/ai-sdk-sandbox/
 COPY packages/convex/package.json ./packages/convex/
 COPY packages/broods/package.json ./packages/broods/
 RUN bun install --frozen-lockfile --ignore-scripts
 
-FROM ${BUN_IMAGE} AS builder
-WORKDIR /app
+FROM deps AS builder
 ENV NEXT_TELEMETRY_DISABLED=1
+ARG DASHBOARD_ASSET_ORIGIN
 ARG NEXT_PUBLIC_BROODS_BASE_URL
 ARG NEXT_PUBLIC_CONVEX_URL
+ARG NEXT_PUBLIC_POSTHOG_HOST
+ARG NEXT_PUBLIC_POSTHOG_KEY
+ARG NEXT_PUBLIC_POSTHOG_UI_HOST
 ARG NEXT_PUBLIC_WORKOS_REDIRECT_URI
+ENV DASHBOARD_ASSET_ORIGIN=$DASHBOARD_ASSET_ORIGIN
 ENV NEXT_PUBLIC_BROODS_BASE_URL=$NEXT_PUBLIC_BROODS_BASE_URL
 ENV NEXT_PUBLIC_CONVEX_URL=$NEXT_PUBLIC_CONVEX_URL
+ENV NEXT_PUBLIC_POSTHOG_HOST=$NEXT_PUBLIC_POSTHOG_HOST
+ENV NEXT_PUBLIC_POSTHOG_KEY=$NEXT_PUBLIC_POSTHOG_KEY
+ENV NEXT_PUBLIC_POSTHOG_UI_HOST=$NEXT_PUBLIC_POSTHOG_UI_HOST
 ENV NEXT_PUBLIC_WORKOS_REDIRECT_URI=$NEXT_PUBLIC_WORKOS_REDIRECT_URI
-# Installs are isolated per workspace, so every source tree the app compiles
-# needs its own node_modules: the SDK contracts resolve `ai` from packages/broods.
-COPY --from=deps /app/node_modules ./node_modules
-COPY --from=deps /app/apps/dashboard/node_modules ./apps/dashboard/node_modules
-COPY --from=deps /app/packages/broods/node_modules ./packages/broods/node_modules
-COPY --from=deps /app/packages/convex/node_modules ./packages/convex/node_modules
-COPY package.json bun.lock ./
 COPY packages/convex/ ./packages/convex/
 COPY packages/broods/ ./packages/broods/
 COPY apps/dashboard/ ./apps/dashboard/

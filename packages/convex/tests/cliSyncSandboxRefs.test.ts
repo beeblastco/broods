@@ -1,14 +1,19 @@
 /// <reference types="vite/client" />
-/** Agent sandboxes travel by name in a manifest and by id at rest. */
 
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import type { CanvasEdge, CanvasNode } from "../canvas";
+import type { CanvasEdge, CanvasNode } from "../model/canvasShapes";
 import { accountCipher } from "../model/accountKeys";
-import { rewriteIdsToNames, rewriteResourceRefs } from "../model/cliSync";
+import {
+  assertBrowserSandboxes,
+  type CliResource,
+  rewriteIdsToNames,
+  rewriteResourceRefs,
+} from "../model/cliSync";
 import schema from "../schema";
+import { seedOwnerAccount } from "./ownerAccount.fixture";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -22,39 +27,8 @@ const SECRET_HASH = "hash-sandbox-refs";
 const t = () => convexTest(schema, modules);
 type T = ReturnType<typeof t>;
 
-/** Seeds the org, account and owner membership a CLI sync writes against. */
 async function seedAccount(tt: T): Promise<Id<"accounts">> {
-  return await tt.run(async (ctx) => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
-      ownerAuthId: "auth_owner@example.com",
-      plan: "free" as const,
-      createdAt: now,
-    });
-    const userId = await ctx.db.insert("users", {
-      authId: "auth_owner@example.com",
-      email: "owner@example.com",
-      name: "Owner",
-      plan: "free" as const,
-    });
-    await ctx.db.insert("orgMembers", {
-      orgId: orgId,
-      userId: userId,
-      role: "owner" as const,
-      createdAt: now,
-    });
-
-    return await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "beeblast-dev",
-      secretHash: SECRET_HASH,
-      status: "active" as const,
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
+  return await seedOwnerAccount(tt, SECRET_HASH, "auth_owner@example.com");
 }
 
 function sandboxResource(name: string): {
@@ -173,5 +147,57 @@ describe("cli sync sandbox refs", () => {
     });
 
     expect(stored).toEqual({ provider: "lambda", size: "xsmall" });
+  });
+});
+
+describe("cli sync browser sandbox", () => {
+  function manifest(
+    sandboxes: string[] | undefined,
+    web: Record<string, unknown>,
+  ): CliResource[] {
+    return [
+      { kind: "sandbox", name: "web", config: web },
+      {
+        kind: "agent",
+        name: "support",
+        config: { browser: { enabled: true }, sandboxes: sandboxes },
+      },
+    ];
+  }
+
+  test.each([
+    {
+      case: "a sandbox provider",
+      sandboxes: ["web"],
+      web: { provider: "sandbox" },
+      error: 'first sandbox on provider lambda with image: "obscura"',
+    },
+    {
+      case: "no sandbox",
+      sandboxes: undefined,
+      web: { image: "obscura" },
+      error: "first sandbox on provider lambda",
+    },
+    {
+      case: "Obscura without egress",
+      sandboxes: ["web"],
+      web: { image: "obscura" },
+      error: "first sandbox to set network.mode to allow-all",
+    },
+  ])("refuses a browser agent on $case", ({ sandboxes, web, error }) => {
+    expect(() => assertBrowserSandboxes(manifest(sandboxes, web))).toThrow(
+      `Agent "support": config.browser needs the agent's ${error}`,
+    );
+  });
+
+  test("accepts Obscura on the default provider, and a stage's own sandbox", () => {
+    const obscura = { image: "obscura", network: { mode: "allow-all" } };
+
+    expect(() =>
+      assertBrowserSandboxes(manifest(["web"], obscura)),
+    ).not.toThrow();
+    expect(() =>
+      assertBrowserSandboxes(manifest(["stage-browser"], {})),
+    ).not.toThrow();
   });
 });

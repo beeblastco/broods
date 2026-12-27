@@ -1,26 +1,65 @@
 import { APICallError } from "@ai-sdk/provider";
-import { afterAll, afterEach, describe, expect, it, mock } from "bun:test";
+import { type GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  afterAll,
+  afterEach,
+  describe,
+  expect,
+  it,
+  mock,
+  setSystemTime,
+  spyOn,
+} from "bun:test";
 import * as actualAi from "ai";
+import type {
+  JSONValue,
+  ModelMessage,
+  ToolCallPart,
+  ToolResultPart,
+  UserContent,
+} from "ai";
+import { convexToJson, getConvexSize, jsonToConvex } from "convex/values";
 import type {
   Session,
   StoredConversationEventPage,
+  TurnContextSnapshot,
 } from "../src/harness/session.ts";
 import type { AgentConfig } from "../src/shared/domain/agent-config.ts";
-import * as realS3 from "../src/shared/s3.ts";
+import * as actualS3 from "../src/shared/s3.ts";
 
 const ORIGINAL_ENV = { ...process.env };
+// Taken before the module mock below replaces it.
+const realReadS3TextHead = actualS3.readS3TextHead;
+const INDEX_LINE = "- [fact](fact.md) - a saved fact\n";
+const MIB = 1024 * 1024;
+
+type StoredRow = StoredConversationEventPage["page"][number];
+
+interface ConversationReadArgs {
+  beforeCursor?: string;
+  fromSystemPrefix?: string;
+  role?: string;
+  stopAtRole?: string;
+}
 const googleModelMock = mock((modelId: string) => ({
   provider: "google",
   modelId: modelId,
 }));
 const createGoogleMock = mock((_options: unknown) => googleModelMock);
+const SUMMARY_USAGE = { inputTokens: 30, outputTokens: 6, totalTokens: 36 };
 const generateTextMock = mock(
   async (_options: { messages: Array<{ content: string }> }) => ({
     text: "Earlier context summary.",
+    usage: SUMMARY_USAGE,
   }),
 );
 const readS3TextMock = mock(
-  async (_bucket: string, _key: string): Promise<string> => {
+  async (
+    _bucket: string,
+    _key: string,
+    _maxBytes: number,
+    _access?: actualS3.S3Access,
+  ): Promise<string> => {
     const error = new Error("not found") as Error & {
       name: string;
       $metadata: { httpStatusCode: number };
@@ -51,10 +90,8 @@ await mock.module("ai", () => ({
   generateText: generateTextMock,
 }));
 
-// Spread the real module first: mock.module is process-global, so any export
-// omitted here disappears for every test file that loads after this one.
 await mock.module("../src/shared/s3.ts", () => ({
-  ...realS3,
+  ...actualS3,
   isMissingS3Error: (error: unknown) =>
     typeof error === "object" &&
     error !== null &&
@@ -62,6 +99,7 @@ await mock.module("../src/shared/s3.ts", () => ({
     (error as { $metadata?: { httpStatusCode?: number } }).$metadata
       ?.httpStatusCode === 404,
   readS3Text: readS3TextMock,
+  readS3TextHead: readS3TextMock,
   readS3Bytes: mock(async () => new Uint8Array()),
   writeS3Object: mock(async () => 0),
   s3ObjectExists: mock(async () => false),
@@ -113,8 +151,13 @@ const compactingAgentConfig = {
 };
 setStorageForTests(testStorage());
 
-afterEach(() => {
+afterEach(async () => {
+  const { forgetMemoryIndexSnapshots } =
+    await import("../src/harness/session.ts");
+  forgetMemoryIndexSnapshots("conversation");
+  forgetMemoryIndexSnapshots("other-conversation");
   process.env = { ...ORIGINAL_ENV };
+  setSystemTime();
   generateTextMock.mockClear();
   googleModelMock.mockClear();
   createGoogleMock.mockClear();
@@ -187,7 +230,7 @@ describe("session system context", () => {
     ]);
   });
 
-  it("tells the model to use matching predefined subagent ids", async () => {
+  it("lists the predefined subagents by agentId", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
     const session = await newSession({
       subagent: {
@@ -206,12 +249,22 @@ describe("session system context", () => {
     expect(subagentPrompt).toContain(
       "- agent_research (Research assistant): Specialized research agent",
     );
-    expect(subagentPrompt).toContain(
-      "Use the exact agentId from the predefined list when a listed subagent is suitable",
-    );
-    expect(subagentPrompt).toContain(
-      "Omit agentId only when no predefined subagent is suitable",
-    );
+    expect(subagentPrompt).not.toContain("omit agentId");
+  });
+
+  it("tells an agent with no predefined subagents to omit agentId", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const session = await newSession({ subagent: { enabled: true } });
+
+    const turnContext = await session.createEphemeralTurnContext([
+      { role: "user", content: "research" },
+    ]);
+
+    expect(
+      turnContext.system.some((message) =>
+        message.content.includes("- none, so omit agentId"),
+      ),
+    ).toBe(true);
   });
 
   it("keeps the clock out of the system prompt and in the environment block", async () => {
@@ -228,14 +281,27 @@ describe("session system context", () => {
     )?.content;
     const environment = session.environmentText();
 
-    // A timestamp in the system prompt would invalidate the prompt cache for
-    // everything after it; the environment block goes last instead.
+    // A timestamp in the system prompt would break the prompt cache; it goes in <environment>.
     expect(schedulerPrompt).toContain("The current time is in <environment>");
     expect(schedulerPrompt).not.toMatch(/\d{4}-\d{2}-\d{2}T/);
     expect(environment).toMatch(
       /^<environment>\n[\s\S]*now: \w+day, \d{4}-\d{2}-\d{2}T[\d:.]+Z \(UTC\)[\s\S]*<\/environment>$/,
     );
-    expect(session.environmentText()).toBe(environment);
+  });
+
+  it("reads the clock for each pass, not once per session", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const session = await newSession({});
+
+    setSystemTime(new Date("2026-10-10T10:21:58.000Z"));
+    const firstPass = session.environmentText();
+    setSystemTime(new Date("2026-10-10T10:30:05.000Z"));
+    const continuationPass = session.environmentText();
+
+    expect(firstPass).toContain("now: Saturday, 2026-10-10T10:21:58.000Z");
+    expect(continuationPass).toContain(
+      "now: Saturday, 2026-10-10T10:30:05.000Z",
+    );
   });
 
   it("withholds the scheduling clock until the agent opts in", async () => {
@@ -270,23 +336,146 @@ describe("session system context", () => {
       message.content.includes("<workspace>"),
     )?.content;
     expect(memoryPrompt).toContain("Remember stable project facts.");
-    // No sandbox in this test mock => read-only workspace: only read/glob are advertised.
+    // No sandbox in this mock: a read-only workspace, so no memory_save and no <memory> block.
     expect(workspacePrompt).toContain("read, glob");
     expect(workspacePrompt).toContain("[read-only");
     expect(workspacePrompt).not.toContain("write");
-    // The memory index is loaded as a separate system message, not wired into the workspace guidance.
     expect(workspacePrompt).not.toContain("MEMORY.md");
-    // The index lives inside the memory/ folder, not at the workspace root.
     expect(readS3TextMock).toHaveBeenCalledWith(
       "filesystem",
       expect.stringContaining("/memory/MEMORY.md"),
+      MIB + 1,
+      undefined,
     );
-    // Read-only workspace => no memory_save => no <memory> guidance block.
     expect(
       enabledContext.system.some((message) =>
         message.content.startsWith("<memory>"),
       ),
     ).toBe(false);
+  });
+
+  it.each([
+    [2 * 1024 * MIB, Math.floor((MIB + 1) / INDEX_LINE.length), true],
+    [INDEX_LINE.length * 3_100, 3_100, false],
+    [1.5 * MIB, Math.floor((MIB + 1) / INDEX_LINE.length), true],
+  ])(
+    "loads a %p byte memory index with one ranged read",
+    async (size, lines, cut): Promise<void> => {
+      process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+      readS3TextMock.mockImplementation(realReadS3TextHead);
+      const send = spyOn(S3Client.prototype, "send").mockImplementation((async (
+        command: GetObjectCommand,
+      ) => {
+        const range = /^bytes=0-(\d+)$/.exec(command.input.Range ?? "");
+        if (!range) throw new Error("read the index without a range");
+        const length = Math.min(size, Number(range[1]) + 1);
+        const text = INDEX_LINE.repeat(
+          Math.ceil(length / INDEX_LINE.length),
+        ).slice(0, length);
+
+        return {
+          ContentLength: length,
+          Body: { transformToString: async (): Promise<string> => text },
+        };
+      }) as never);
+
+      const session = await newSession({
+        workspaces: [{ name: "default", workspaceId: "ws_a" }],
+      });
+      const context = await session
+        .createEphemeralTurnContext([{ role: "user", content: "hello" }])
+        .finally(() => send.mockRestore());
+      const note = cut
+        ? "(index cut at 1 MiB: later entries were not loaded. Shorten it to one line per memory.)"
+        : "";
+
+      expect(
+        context.system.find((message) =>
+          message.content.includes("Current memory index"),
+        )?.content,
+      ).toBe(
+        `Current memory index (memory/MEMORY.md) for this conversation:\n\n${`${INDEX_LINE.repeat(lines)}${note}`.trimEnd()}`,
+      );
+    },
+  );
+
+  it("keeps a conversation's memory index while its cache is warm, then reloads it", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const { forgetMemoryIndexSnapshots } =
+      await import("../src/harness/session.ts");
+    const config = { workspaces: [{ name: "default", workspaceId: "ws_a" }] };
+    const indexIn = async (conversationKey?: string): Promise<string> => {
+      const session = await newSession(config, conversationKey);
+      const context = await session.createEphemeralTurnContext([
+        { role: "user", content: "hello" },
+      ]);
+
+      return (
+        context.system.find((message) =>
+          message.content.includes("Current memory index"),
+        )?.content ?? ""
+      );
+    };
+
+    setSystemTime(new Date("2026-11-16T10:00:00Z"));
+    readS3TextMock.mockResolvedValue("- [a](a.md) — first");
+    expect(await indexIn()).toContain("first");
+    readS3TextMock.mockResolvedValue("- [a](a.md) — second");
+    // Each warm use restarts the 5 minutes, as a cache read restarts the TTL.
+    setSystemTime(new Date("2026-11-16T10:04:00Z"));
+    expect(await indexIn()).toContain("first");
+    setSystemTime(new Date("2026-11-16T10:08:59Z"));
+    expect(await indexIn()).toContain("first");
+    // Another conversation loads its own copy.
+    expect(await indexIn("other-conversation")).toContain("second");
+    setSystemTime(new Date("2026-11-16T10:14:00Z"));
+    expect(await indexIn()).toContain("second");
+
+    readS3TextMock.mockResolvedValue("- [a](a.md) — third");
+    forgetMemoryIndexSnapshots("conversation");
+    expect(await indexIn()).toContain("third");
+  });
+
+  it("keeps the memory index warm through a long run, but no longer than an hour", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const config = { workspaces: [{ name: "default", workspaceId: "ws_a" }] };
+    const prompt = [{ role: "user" as const, content: "hello" }];
+    const indexOf = (system: { content: string }[]): string =>
+      system.find((message) => message.content.includes("Current memory index"))
+        ?.content ?? "";
+
+    setSystemTime(new Date("2026-11-16T10:00:00Z"));
+    readS3TextMock.mockResolvedValue("- [a](a.md) — first");
+    const longRun = await newSession(config);
+    await longRun.createEphemeralTurnContext(prompt);
+    readS3TextMock.mockResolvedValue("- [a](a.md) — second");
+    // Model steps every 4 minutes for 8 minutes keep the snapshot warm.
+    setSystemTime(new Date("2026-11-16T10:04:00Z"));
+    await longRun.createEphemeralTurnContext(prompt);
+    setSystemTime(new Date("2026-11-16T10:08:00Z"));
+    await longRun.createEphemeralTurnContext(prompt);
+    setSystemTime(new Date("2026-11-16T10:12:30Z"));
+    expect(
+      indexOf(
+        (await (await newSession(config)).createEphemeralTurnContext(prompt))
+          .system,
+      ),
+    ).toContain("first");
+
+    // Kept warm every 4 minutes, it still reloads once the load is an hour old.
+    for (let minute = 16; minute < 60; minute += 4) {
+      setSystemTime(
+        new Date(`2026-11-16T10:${String(minute).padStart(2, "0")}:00Z`),
+      );
+      await (await newSession(config)).createEphemeralTurnContext(prompt);
+    }
+    setSystemTime(new Date("2026-11-16T11:00:00Z"));
+    expect(
+      indexOf(
+        (await (await newSession(config)).createEphemeralTurnContext(prompt))
+          .system,
+      ),
+    ).toContain("second");
   });
 
   it("adds <memory> guidance only when a sandbox-backed workspace exposes memory_save", async () => {
@@ -317,7 +506,6 @@ describe("session system context", () => {
         },
       }) as never;
 
-    // Sandbox-backed workspace: the block names this conversation's scope as originSessionId.
     setStorageForTests(storageWithSandbox({ storage: { provider: "s3" } }));
     const writable = await newSession(
       {
@@ -340,10 +528,11 @@ describe("session system context", () => {
     const workspacePrompt = writableContext.system.find((message) =>
       message.content.includes("<workspace>"),
     )?.content;
-    expect(workspacePrompt).toContain("memory_save");
+    // <memory> alone says how to save, so the two blocks cannot disagree.
+    expect(workspacePrompt).toContain("TASKS.md");
+    expect(workspacePrompt).not.toContain("memory");
 
-    // harness.memory opt-out is total: no tool guidance, no index in context even
-    // when the file exists, and the workspace guidance stops recommending memory.
+    // harness.memory opt-out drops the guidance and the index, even when the file exists.
     setStorageForTests(
       storageWithSandbox({
         storage: { provider: "s3" },
@@ -374,7 +563,7 @@ describe("session system context", () => {
     const optedOutWorkspacePrompt = optedOutContext.system.find((message) =>
       message.content.includes("<workspace>"),
     )?.content;
-    expect(optedOutWorkspacePrompt).toContain("Structured memory is disabled");
+    expect(optedOutWorkspacePrompt).toContain("Do not create memory files");
     expect(optedOutWorkspacePrompt).not.toContain("memory_save");
   });
 
@@ -441,18 +630,70 @@ describe("session system context", () => {
 });
 
 describe("session pruning", () => {
-  it("keeps non-reasoning messages unchanged when pruning is disabled", async () => {
+  it("keeps an earlier tool's image when its call is pruned", async () => {
     const { pruneSessionMessages } = await import("../src/harness/pruning.ts");
-    const messages = [
-      { role: "user", content: "hello" },
-      { role: "assistant", content: "hi" },
-    ] as actualAi.ModelMessage[];
+    const screenshot = {
+      type: "file" as const,
+      mediaType: "image/png",
+      data: { type: "data" as const, data: new Uint8Array([1]) },
+    };
+    const messages: actualAi.ModelMessage[] = [
+      { role: "user", content: "take a screenshot" },
+      {
+        role: "assistant",
+        content: [
+          { type: "tool-call", toolCallId: "c1", toolName: "shot", input: {} },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "c1",
+            toolName: "shot",
+            output: {
+              type: "content",
+              value: [
+                screenshot,
+                { type: "file-data", data: "AQ==", mediaType: "image/jpeg" },
+                // A link may expire, so it goes with its pruned call.
+                { type: "image-url", url: "https://cdn.example.com/a.png" },
+              ],
+            },
+          },
+        ],
+      },
+      { role: "assistant", content: "OK" },
+      { role: "user", content: "what number was on the button?" },
+    ];
 
-    expect(
-      pruneSessionMessages(messages, {
-        session: { pruning: { enabled: false } },
-      }),
-    ).toEqual(messages);
+    expect(pruneSessionMessages(messages, {})).toEqual([
+      { role: "user", content: "take a screenshot" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: "[called shot {}; call and result pruned from history]",
+          },
+        ],
+      },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Images a tool returned earlier:" },
+          {
+            type: "image",
+            image: new Uint8Array([1]),
+            mediaType: "image/png",
+          },
+          { type: "image", image: "AQ==", mediaType: "image/jpeg" },
+        ],
+      },
+      { role: "assistant", content: "OK" },
+      { role: "user", content: "what number was on the button?" },
+    ]);
   });
 
   it("strips completed assistant reasoning even when pruning is disabled", async () => {
@@ -509,7 +750,7 @@ describe("session pruning", () => {
     ).toEqual(messages);
   });
 
-  it("keeps an old tool call on a stored-item provider and prunes it elsewhere", async () => {
+  it("keeps an old tool call on a stored-item provider and marks where it pruned one elsewhere", async () => {
     const { pruneSessionMessages } = await import("../src/harness/pruning.ts");
     const messages = [
       { role: "user", content: "list files" },
@@ -550,9 +791,180 @@ describe("session pruning", () => {
       }),
     ).toEqual([
       messages[0],
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "text",
+            text: '[called bash {"shell":"ls"}; call and result pruned from history]',
+          },
+        ],
+      },
       messages[3],
       messages[4],
     ] as actualAi.ModelMessage[]);
+  });
+
+  it("marks only the calls it prunes, cut on code points", async () => {
+    const { pruneSessionMessages } = await import("../src/harness/pruning.ts");
+    const command = `${"a".repeat(107)}🐝b`;
+    const messages = [
+      { role: "user", content: "search and echo" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "search-1",
+            toolName: "web_search",
+            input: { query: "bees" },
+            providerExecuted: true,
+          },
+          {
+            type: "tool-result",
+            toolCallId: "search-1",
+            toolName: "web_search",
+            output: { type: "json", value: [] },
+          },
+          {
+            type: "tool-call",
+            toolCallId: "echo-1",
+            toolName: "bash",
+            input: { command: command },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "echo-1",
+            toolName: "bash",
+            output: { type: "text", value: "ok" },
+          },
+        ],
+      },
+      { role: "user", content: "thanks" },
+    ] as actualAi.ModelMessage[];
+
+    expect(pruneSessionMessages(messages, {})[1]).toEqual({
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: '[called web_search {"query":"bees"}; call and result pruned from history]',
+        },
+        {
+          type: "text",
+          text: `[called bash {"command":"${"a".repeat(107)}🐝...; call and result pruned from history]`,
+        },
+      ],
+    });
+    expect(pruneSessionMessages(messages, {}, false)).toEqual([
+      messages[0],
+      messages[3],
+    ] as actualAi.ModelMessage[]);
+    // The call whose result sits in the kept tail stays, unmarked.
+    expect(pruneSessionMessages(messages.slice(0, 3), {})[1]).toEqual({
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: '[called web_search {"query":"bees"}; call and result pruned from history]',
+        },
+        {
+          type: "tool-call",
+          toolCallId: "echo-1",
+          toolName: "bash",
+          input: { command: command },
+        },
+      ],
+    });
+  });
+
+  it("prunes calls like the AI SDK, minus calls the last message approves", async () => {
+    const { pruneSessionMessages } = await import("../src/harness/pruning.ts");
+    const messages = [
+      { role: "user", content: "run both" },
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "running" },
+          {
+            type: "tool-call",
+            toolCallId: "old-1",
+            toolName: "bash",
+            input: { command: "ls" },
+          },
+          {
+            type: "tool-call",
+            toolCallId: "gated-1",
+            toolName: "bash",
+            input: { command: "rm a" },
+          },
+          {
+            type: "tool-approval-request",
+            approvalId: "approval-1",
+            toolCallId: "gated-1",
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "old-1",
+            toolName: "bash",
+            output: { type: "text", value: "a" },
+          },
+        ],
+      },
+      { role: "user", content: "" },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-approval-response",
+            approvalId: "approval-1",
+            approved: false,
+          },
+        ],
+      },
+      { role: "user", content: [] },
+    ] as actualAi.ModelMessage[];
+    // The trailing empty message drops first, so the approval response is the kept tail.
+    const sdkPruned = actualAi.pruneMessages({
+      messages: messages.filter(
+        (message): boolean => message.content.length > 0,
+      ),
+      toolCalls: "before-last-1-messages",
+      emptyMessages: "remove",
+    });
+
+    expect(pruneSessionMessages(messages, {}, false)).toEqual(sdkPruned);
+    expect(pruneSessionMessages(messages, {})[1]).toEqual({
+      role: "assistant",
+      content: [
+        { type: "text", text: "running" },
+        {
+          type: "text",
+          text: '[called bash {"command":"ls"}; call and result pruned from history]',
+        },
+        {
+          type: "tool-call",
+          toolCallId: "gated-1",
+          toolName: "bash",
+          input: { command: "rm a" },
+        },
+        {
+          type: "tool-approval-request",
+          approvalId: "approval-1",
+          toolCallId: "gated-1",
+        },
+      ],
+    });
   });
 
   it("keeps approval tool calls when the latest message is an approval response", async () => {
@@ -679,6 +1091,196 @@ describe("stored item persistence", () => {
     }
   });
 
+  it("stores a tool input key Convex refuses and replays it unchanged", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const filters = { folder: { $startsWith: "documents/papers/" }, "~tag": 1 };
+    const step: ModelMessage[] = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            input: { query: "BERT", filters: filters },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            output: { type: "json", value: { applied: filters } },
+          },
+        ],
+      },
+    ];
+    const stored: StoredRow[] = [];
+    let writes = 0;
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"stepIngressBoundary">>[1],
+    ) => {
+      // The Convex client's wire conversion, run on every argument.
+      const wire = jsonToConvex(convexToJson(args)) as typeof args;
+      writes += 1;
+      // The step write fails before it commits, so the lease release writes its rows again.
+      if (writes === 1) throw new Error("network");
+      stored.push(...(wire.events ?? []));
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const { Session } = await import("../src/harness/session.ts");
+      const session = new Session({
+        eventId: "event",
+        conversationKey: "conversation",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: {},
+        ownerGeneration: 3,
+      });
+      await expect(session.stepBoundary(step)).rejects.toThrow("network");
+      await session.flushPendingStoredEvents();
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+    expect(JSON.stringify(stored)).toContain(
+      '{"~":"[\\"$startsWith\\"]","~0":"documents/papers/"}',
+    );
+    const history = await stubHistory([
+      row({ role: "user", content: "search" }),
+      ...stored,
+    ]);
+    try {
+      const session = await newSession({});
+      const turn = await session.createTurnContext();
+
+      expect(turn.messages.slice(1)).toEqual(step);
+    } finally {
+      history.restore();
+    }
+  });
+
+  it.each<[string, ModelMessage]>([
+    // 720 KB as JSON, 1.17 MB to Convex: every number is 9 bytes.
+    ["numbers", toolResult(rows(90_000, { a: 1 }))],
+    // 910 KB to Convex, more once each `$` key is escaped.
+    ["refused keys", toolResult(rows(70_000, { $: 1 }))],
+    // 736 KB to Convex, 1.2 MB once a `$` key elsewhere in the message escapes each object.
+    [
+      "escaped shapes beside a refused key",
+      toolResult(rows(32_000, { "~": '["a"]', "~0": 1 }), { $meta: {} }),
+    ],
+    [
+      "an array over 8,192 items",
+      toolResult(Array.from({ length: 8_193 }, () => 1)),
+    ],
+    ["a result nested past Convex's depth", toolResult(nested(11))],
+    // The rest of the message leaves less than the whole cap.
+    [
+      "a large providerOptions",
+      toolResult("y".repeat(760 * 1024), {
+        meta: { note: "x".repeat(300 * 1024) },
+      }),
+    ],
+    // Options on the output, beside the value the cut measures.
+    [
+      "large output options",
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "kb__search",
+            output: {
+              type: "text",
+              value: "y".repeat(740 * 1024),
+              providerOptions: { meta: { note: "x".repeat(350 * 1024) } },
+            },
+          },
+        ],
+      },
+    ],
+    // A provider-executed result rides the assistant message.
+    [
+      "a provider-executed result",
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-1",
+            toolName: "web_search",
+            output: {
+              type: "json",
+              value: rows(90_000, { a: 1 }),
+            },
+          },
+        ],
+      },
+    ],
+  ])(
+    "keeps a step with %s under Convex's document limit",
+    async (_, message) => {
+      const { runtime } = await import("../src/shared/convex/runtime.ts");
+      const originalMutate = runtime.mutate.bind(runtime);
+      const sizes: number[] = [];
+      runtime.mutate = (async (
+        _name: string,
+        args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+      ) => {
+        convexToJson(args);
+        sizes.push(...args.events.map((row) => getConvexSize(row.event)));
+        for (const row of args.events) {
+          const shape = shapeOf(row);
+          expect(shape.depth).toBeLessThanOrEqual(16);
+          expect(shape.items).toBeLessThanOrEqual(8_192);
+        }
+
+        return null;
+      }) as typeof runtime.mutate;
+      try {
+        const session = await newSession({});
+        await session.persistModelMessages([message]);
+      } finally {
+        runtime.mutate = originalMutate;
+      }
+
+      expect(sizes).toHaveLength(1);
+      expect(sizes[0]).toBeLessThan(1024 * 1024 - 4096);
+    },
+  );
+
+  it("keeps a result whose JSON is over its share but whose Convex size fits", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: unknown[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event.message));
+
+      return null;
+    }) as typeof runtime.mutate;
+    // 1.2 MB as JSON, 200 KB to Convex: every `false` is one byte.
+    const message = toolResult(rows(200_000, false));
+    try {
+      const session = await newSession({});
+      await session.persistModelMessages([message]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    expect(stored).toEqual([message]);
+  });
+
   it("splits a history too big for one mutation into ordered writes", async () => {
     const { Session } = await import("../src/harness/session.ts");
     const { runtime } = await import("../src/shared/convex/runtime.ts");
@@ -696,7 +1298,6 @@ describe("stored item persistence", () => {
         agentConfig: {},
         ownerGeneration: 3,
       });
-      // The AI SDK harness path hands over a whole run at once.
       const answer = "x".repeat(2 * 1_024 * 1_024);
       const cursors = await session.persistModelMessages(
         Array.from({ length: 6 }, () => ({
@@ -712,6 +1313,49 @@ describe("stored item persistence", () => {
         ),
       );
       expect(written).toEqual(cursors);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+  });
+
+  it("reports how much of a split write was saved before an append failed", async () => {
+    const { Session } = await import("../src/harness/session.ts");
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const mutate = mock(
+      async (_name: string, _args: Record<string, unknown>) => null,
+    );
+    mutate
+      .mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error("convex down"));
+    runtime.mutate = mutate as typeof runtime.mutate;
+    try {
+      const session = new Session({
+        eventId: "event",
+        conversationKey: "conversation",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: {},
+      });
+      const answer = "x".repeat(2 * 1_024 * 1_024);
+      const saved: number[] = [];
+
+      await expect(
+        session.persistModelMessages(
+          Array.from({ length: 6 }, () => ({
+            role: "user" as const,
+            content: [{ type: "text" as const, text: answer }],
+          })),
+          {
+            onSaved: (count): void => {
+              saved.push(count);
+            },
+          },
+        ),
+      ).rejects.toThrow("convex down");
+      const firstAppend = mutate.mock.calls[0]?.[1].events as unknown[];
+      expect(saved).toEqual([firstAppend.length]);
+      expect(firstAppend.length).toBeLessThan(6);
     } finally {
       runtime.mutate = originalMutate;
     }
@@ -761,8 +1405,6 @@ describe("stored item projection", () => {
     content: assistantContent,
   };
 
-  // One stored assistant row, so the assertion is purely on how projection
-  // treats its recorded producer.
   async function projectedMessages(
     model: string | undefined,
   ): Promise<actualAi.ModelMessage[]> {
@@ -908,6 +1550,71 @@ describe("context prepare", () => {
     }
   });
 
+  it("starts an inherited conversation from the chat, and again when it resumes", async (): Promise<void> => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const { createStoredEventFromModelMessage } =
+      await import("../src/harness/session.ts");
+    const originalQuery = runtime.query.bind(runtime);
+    const originalMutate = runtime.mutate.bind(runtime);
+    const chat = [
+      { ...userRows(1)[0]!, cursor: "2026-01-01T00:00:00.000Z#chat#0000" },
+      { ...userRows(1)[0]!, cursor: "9999-01-01T00:00:00.000Z#late#0000" },
+    ];
+    let own: StoredConversationEventPage["page"] = [];
+    runtime.query = (async (
+      name: string,
+      args: ConversationReadArgs & { conversationKey: string },
+    ) =>
+      name === "listConversationEvents"
+        ? backwardPage(args.conversationKey === "chat" ? chat : own, args)
+        : null) as typeof runtime.query;
+    runtime.mutate = (async (
+      name: string,
+      args: { events: StoredConversationEventPage["page"] },
+    ) => {
+      if (name === "appendConversationEvent") own = [...own, ...args.events];
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const { Session } = await import("../src/harness/session.ts");
+      const session = new Session({
+        eventId: "event",
+        conversationKey: "job",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: { skills: { enabled: false } },
+        hasHistory: false,
+        historyFrom: "chat",
+      });
+      const first = await session.createTurnContext(
+        [],
+        [{ role: "user", content: "the job" }],
+      );
+      const later = await newSession({ skills: { enabled: false } }, "job");
+      const resumed = await later.createTurnContext();
+
+      for (const turn of [first, resumed]) {
+        expect(turn.messages.map((message) => message.content)).toEqual([
+          "message 0",
+          "the job",
+        ]);
+      }
+      expect(own).toHaveLength(1);
+      expect(later.historyFrom).toBe("chat");
+      // A message that names a conversation itself never sets the pointer.
+      expect(
+        createStoredEventFromModelMessage(
+          { role: "user", content: "hi", historyFrom: "chat" } as ModelMessage,
+          "event",
+        ),
+      ).not.toHaveProperty("historyFrom");
+    } finally {
+      runtime.query = originalQuery;
+      runtime.mutate = originalMutate;
+    }
+  });
+
   it("asks for history from the latest compaction summary on", async () => {
     const history = await stubHistory([
       {
@@ -962,22 +1669,89 @@ describe("context prepare", () => {
 
       expect(turnContext.messages).toHaveLength(3);
       expect(turnContext.timings?.phases.historyRows).toBe(3);
-      // One S3 read for the memory index, one for the skill, before the
-      // system prompt was built.
+      // One S3 read for the memory index, one for the skill.
       expect(readS3TextMock).toHaveBeenCalledTimes(2);
 
-      // prepareStep rebuilds the prompt before every step: same reads, no S3.
+      // prepareStep rebuilds the prompt before every step from the same reads, without S3.
       const refreshed = await session.loadRefreshedSystemPromptParts({
         systemContextSnapshot: turnContext.systemContextSnapshot,
+        ephemeralSystem: [{ role: "system", content: "Reply in Dutch." }],
       });
 
       expect(readS3TextMock).toHaveBeenCalledTimes(2);
-      expect(refreshed.system).toEqual(turnContext.system);
+      expect(refreshed.system).toEqual([
+        ...turnContext.system,
+        { role: "system", content: "Reply in Dutch." },
+      ]);
+      expect(refreshed.storedSystemEnd).toBe(turnContext.system.length - 1);
       expect(
         refreshed.system.some((message) =>
           message.content.includes("how we ship"),
         ),
       ).toBe(true);
+    } finally {
+      history.restore();
+    }
+  });
+
+  it("keeps the system prompt byte-identical across a step that loads a skill", async () => {
+    process.env.SKILLS_BUCKET_NAME = "skills";
+    readS3TextMock.mockImplementation(
+      async () =>
+        "---\nname: review\ndescription: Review a change\n---\nRead the diff.",
+    );
+    const history = await stubHistory(userRows(2));
+    try {
+      const session = await newSession({
+        skills: { enabled: true, allowed: ["acct/review"] },
+      });
+      const turnContext = await session.createTurnContext();
+      const steps: string[] = [];
+      const prepareStep = async (): Promise<void> => {
+        const refreshed = await session.loadRefreshedSystemPromptParts({
+          systemContextSnapshot: turnContext.systemContextSnapshot,
+        });
+        steps.push(JSON.stringify(refreshed.system));
+      };
+
+      await prepareStep();
+      const loaded = await session.loadSkillPrompt(
+        ["acct/review"],
+        "acct/review",
+      );
+      await prepareStep();
+
+      expect(steps[1]).toBe(steps[0]);
+      expect(loaded.prompt).toContain("Read the diff.");
+    } finally {
+      history.restore();
+    }
+  });
+
+  it("carries a loaded skill into the next pass, whose history is pruned", async () => {
+    process.env.SKILLS_BUCKET_NAME = "skills";
+    readS3TextMock.mockImplementation(
+      async () =>
+        "---\nname: review\ndescription: Review a change\n---\nRead the diff.",
+    );
+    const history = await stubHistory(userRows(2));
+    try {
+      const session = await newSession({
+        skills: { enabled: true, allowed: ["acct/review"] },
+      });
+      const first = await session.createTurnContext();
+      await session.loadSkillPrompt(["acct/review"], "acct/review");
+      const next = await session.createTurnContext(first.ephemeralSystem);
+      const again = await session.createTurnContext(next.ephemeralSystem);
+
+      expect(JSON.stringify(first.system)).not.toContain("Read the diff.");
+      expect(
+        next.ephemeralSystem.filter((message) =>
+          message.content.includes("Read the diff."),
+        ),
+      ).toHaveLength(1);
+      expect(JSON.stringify(next.system)).toContain("Read the diff.");
+      expect(again.ephemeralSystem).toEqual(next.ephemeralSystem);
     } finally {
       history.restore();
     }
@@ -989,10 +1763,10 @@ describe("context prepare", () => {
     const stubbedQuery = runtime.query.bind(runtime);
     const originalMutate = runtime.mutate.bind(runtime);
     const reads: string[] = [];
-    runtime.query = (async (name: string, args: Record<string, unknown>) => {
+    runtime.query = (async (name, args) => {
       reads.push(name);
 
-      return stubbedQuery(name as never, args);
+      return stubbedQuery(name, args);
     }) as typeof runtime.query;
     runtime.mutate = (async () => null) as typeof runtime.mutate;
     try {
@@ -1081,8 +1855,7 @@ describe("context prepare", () => {
     const { runtime } = await import("../src/shared/convex/runtime.ts");
     const originalQuery = runtime.query.bind(runtime);
     const originalMutate = runtime.mutate.bind(runtime);
-    // A context-only channel message, written without the lease after the
-    // input's cursor was minted but before the input's write landed.
+    // Written without the lease after the input's cursor was minted, before its write landed.
     const newer: StoredConversationEventPage["page"][number] = {
       cursor: "9999-12-31T00:00:00.000Z#context#0000",
       event: {
@@ -1117,6 +1890,44 @@ describe("context prepare", () => {
     }
   });
 
+  // Context is rebuilt from rows, so the turn's own image bytes are put back by cursor.
+  it("shows the turn's own base64 image while its row drops it", async (): Promise<void> => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const page = userRows(1);
+    const history = await stubHistory(page);
+    runtime.mutate = (async (
+      _name: string,
+      args: { events: [] },
+    ): Promise<null> => {
+      page.push(...args.events);
+
+      return null;
+    }) as typeof runtime.mutate;
+    const content: UserContent = [
+      { type: "text", text: "what does the button say?" },
+      { type: "image", image: "aGVsbG8=", mediaType: "image/jpeg" },
+    ];
+    try {
+      const session = await newSession({ skills: { enabled: false } });
+      const turnContext = await session.createTurnContext(
+        [],
+        [{ role: "user", content: content }],
+      );
+
+      expect(page.slice(1).map((row) => row.event.message.content)).toEqual([
+        [{ type: "text", text: "what does the button say?" }],
+      ]);
+      expect(turnContext.messages.map((message) => message.content)).toEqual([
+        "message 0",
+        content,
+      ]);
+    } finally {
+      history.restore();
+      runtime.mutate = originalMutate;
+    }
+  });
+
   it("never compacts while preparing a turn, however long the history", async () => {
     process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
     const history = await stubHistory(userRows(50));
@@ -1133,6 +1944,96 @@ describe("context prepare", () => {
     } finally {
       history.restore();
     }
+  });
+});
+
+describe("harness turn history", () => {
+  const cases: Array<[string, StoredConversationEventPage["page"]]> = [
+    [
+      "a new message after a reply cut off at its tool call",
+      [
+        ...longHarnessConversation(),
+        row({ role: "user", content: "the ask the cut reply never answered" }),
+        row({ role: "assistant", content: [toolCall("cut")] }),
+        row({ role: "user", content: "new question" }),
+      ],
+    ],
+    [
+      "an approval answer",
+      [
+        ...longHarnessConversation(),
+        row({ role: "user", content: "delete the branch" }),
+        row({
+          role: "assistant",
+          content: [
+            toolCall("pending"),
+            {
+              type: "tool-approval-request",
+              approvalId: "approval",
+              toolCallId: "pending",
+            },
+          ],
+        }),
+        row({
+          role: "tool",
+          content: [
+            {
+              type: "tool-approval-response",
+              approvalId: "approval",
+              approved: true,
+            },
+          ],
+        }),
+      ],
+    ],
+  ];
+
+  it.each(cases)(
+    "reads a bounded tail of a long conversation for %s",
+    async (_name, rows): Promise<void> => {
+      const { latestUserText } = await import("../src/harness/harness.ts");
+      const config: AgentConfig = {
+        harness: { type: "pi" },
+        skills: { enabled: false },
+      };
+      const full = await turnFromStore(rows, config, true);
+      const bounded = await turnFromStore(rows, config, false);
+
+      expect(full.served).toBe(rows.length);
+      expect(bounded.served).toBeLessThan(40);
+      expect(bounded.turn.system).toEqual(full.turn.system);
+      expect(bounded.turn.systemContextSnapshot).toEqual(
+        full.turn.systemContextSnapshot,
+      );
+      expect(harnessInput(bounded.turn.messages)).toEqual(
+        harnessInput(full.turn.messages),
+      );
+      expect(latestUserText(bounded.turn.messages)).toBe(
+        latestUserText(full.turn.messages),
+      );
+    },
+  );
+
+  it("keeps a context note that only the system read saw", async (): Promise<void> => {
+    const config: AgentConfig = {
+      harness: { type: "pi" },
+      skills: { enabled: false },
+    };
+    const rows = [
+      ...longHarnessConversation(),
+      row({ role: "user", content: "new question" }),
+    ];
+    const late = row({
+      role: "system",
+      content: "context note written mid-read",
+    });
+    const full = await turnFromStore([...rows, late], config, true);
+    const bounded = await turnFromStore(rows, config, false, [late]);
+
+    expect(bounded.turn.system).toEqual(full.turn.system);
+    expect(bounded.turn.systemContextSnapshot).toEqual(
+      full.turn.systemContextSnapshot,
+    );
   });
 });
 
@@ -1190,13 +2091,121 @@ describe("auto-compaction after a turn", () => {
     try {
       const session = await newSession(compactingAgentConfig);
 
-      expect(await session.compactConversation("")).toBe(3);
+      expect(await session.compactConversation("")).toEqual({
+        messageCount: 3,
+        modelCalls: 1,
+        modelProvider: "google",
+        modelId: "gemini-test",
+        usage: {
+          ...SUMMARY_USAGE,
+          reasoningTokens: 0,
+          cachedInputTokens: 0,
+          cacheWriteTokens: 0,
+        },
+      });
       expect(generateTextMock).toHaveBeenCalledTimes(1);
       expect(writes).toContain("appendConversationEvent");
     } finally {
       runtime.mutate = originalMutate;
       history.restore();
     }
+  });
+
+  it("keeps a sensitive conversation sensitive through its summary", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const rows = userRows(3);
+    rows[1] = { ...rows[1]!, event: { ...rows[1]!.event, sensitive: true } };
+    const history = await stubHistory(rows);
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: { sensitive?: true }[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event));
+
+      return ["cursor"];
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession(compactingAgentConfig);
+      await session.compactConversation("");
+
+      expect(session.holdsSensitiveContent).toBe(true);
+      expect(stored.map((event) => event.sensitive)).toEqual([true]);
+    } finally {
+      runtime.mutate = originalMutate;
+      history.restore();
+    }
+  });
+
+  it("holds sensitive content on a turn whose history has a marked row", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const rows = userRows(2);
+    const plain = await stubHistory(rows);
+    const unmarked = await newSession({});
+    await unmarked.createTurnContext().finally(plain.restore);
+    rows[0] = { ...rows[0]!, event: { ...rows[0]!.event, sensitive: true } };
+    const marked = await stubHistory(rows);
+    const session = await newSession({});
+    await session.createTurnContext().finally(marked.restore);
+
+    expect(unmarked.holdsSensitiveContent).toBe(false);
+    expect(session.holdsSensitiveContent).toBe(true);
+  });
+
+  it("marks what a session stores only once it holds sensitive content", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: { sensitive?: true }[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event));
+
+      return null;
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession({});
+      await session.persistModelMessages([{ role: "user", content: "hi" }]);
+      session.holdsSensitiveContent = true;
+      await session.persistModelMessages([{ role: "user", content: "and" }]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    expect(stored.map((event) => event.sensitive)).toEqual([undefined, true]);
+  });
+
+  it("holds sensitive content once it stores a message marked sensitive", async () => {
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const stored: { sensitive?: true; message: unknown }[] = [];
+    runtime.mutate = (async (
+      _name: string,
+      args: Parameters<typeof runtime.mutate<"appendConversationEvent">>[1],
+    ) => {
+      stored.push(...args.events.map((row) => row.event));
+
+      return null;
+    }) as typeof runtime.mutate;
+    const session = await newSession({});
+    try {
+      await session.persistModelMessages([
+        { role: "user", content: "a late answer", sensitive: true },
+      ]);
+    } finally {
+      runtime.mutate = originalMutate;
+    }
+
+    expect(session.holdsSensitiveContent).toBe(true);
+    expect(stored).toEqual([
+      expect.objectContaining({
+        sensitive: true,
+        message: { role: "user", content: "a late answer" },
+      }),
+    ]);
   });
 
   it("leaves a conversation that is never stored alone", async () => {
@@ -1210,7 +2219,7 @@ describe("auto-compaction after a turn", () => {
       persist: false,
     });
 
-    expect(await ephemeral.compactConversation("")).toBe(0);
+    expect(await ephemeral.compactConversation("")).toBeNull();
     expect(generateTextMock).not.toHaveBeenCalled();
   });
 
@@ -1233,7 +2242,7 @@ describe("auto-compaction after a turn", () => {
     try {
       const session = await newSession(compactingAgentConfig);
 
-      expect(await session.compactConversation("")).toBe(0);
+      expect(await session.compactConversation("")).toBeNull();
       expect(generateTextMock).not.toHaveBeenCalled();
     } finally {
       history.restore();
@@ -1295,9 +2304,83 @@ describe("auto-compaction after a turn", () => {
     try {
       const session = await newSession(compactingAgentConfig);
 
-      expect(await session.compactConversation("")).toBe(0);
+      expect(await session.compactConversation("")).toBeNull();
       expect(generateTextMock).not.toHaveBeenCalled();
     } finally {
+      history.restore();
+    }
+  });
+
+  it("commits idle compaction with expected cursor and generation, and drops on race", async () => {
+    process.env.FILESYSTEM_BUCKET_NAME = "filesystem";
+    const rows = userRows(2);
+    const history = await stubHistory(rows);
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const originalMutate = runtime.mutate.bind(runtime);
+    const calls: Array<{ name: string; args: unknown }> = [];
+    let allowCommit = true;
+    runtime.mutate = (async (name: string, args: unknown) => {
+      calls.push({ name: name, args: args });
+
+      return allowCommit;
+    }) as typeof runtime.mutate;
+    try {
+      const session = await newSession(compactingAgentConfig);
+      const expectedLastCursor = rows[1]!.cursor;
+      generateTextMock.mockClear();
+      expect(
+        await session.compactIdleConversation({
+          expectedOwnerGeneration: 4,
+          expectedLastCursor: rows[0]!.cursor,
+        }),
+      ).toBeNull();
+      expect(generateTextMock).not.toHaveBeenCalled();
+      const committed = await session.compactIdleConversation({
+        expectedOwnerGeneration: 4,
+        expectedLastCursor: expectedLastCursor,
+      });
+      expect(committed?.committed).toBe(true);
+      expect(committed?.messageCount).toBe(2);
+      expect(calls[0]?.name).toBe("appendIdleCompactionEvent");
+      expect(calls[0]?.args).toEqual(
+        expect.objectContaining({
+          expectedOwnerGeneration: 4,
+          expectedLastCursor: rows.at(-1)?.cursor,
+        }),
+      );
+
+      allowCommit = false;
+      const dropped = await session.compactIdleConversation({
+        expectedOwnerGeneration: 4,
+        expectedLastCursor: expectedLastCursor,
+      });
+      expect(dropped?.committed).toBe(false);
+      expect(dropped?.modelCalls).toBe(1);
+      runtime.mutate = async (): Promise<never> => {
+        throw new Error("storage unavailable");
+      };
+      await expect(
+        session.compactIdleConversation({
+          expectedLastCursor: expectedLastCursor,
+        }),
+      ).rejects.toMatchObject({
+        message: "storage unavailable",
+        spent: { modelCalls: 1 },
+      });
+
+      const aborted = new AbortController();
+      aborted.abort();
+      generateTextMock.mockClear();
+      expect(
+        await session.compactIdleConversation({
+          expectedOwnerGeneration: 4,
+          expectedLastCursor: expectedLastCursor,
+          abortSignal: aborted.signal,
+        }),
+      ).toBeNull();
+      expect(generateTextMock).not.toHaveBeenCalled();
+    } finally {
+      runtime.mutate = originalMutate;
       history.restore();
     }
   });
@@ -1318,7 +2401,7 @@ describe("conversation summary", () => {
       agentConfig: compactingAgentConfig,
     });
 
-    expect(isCompactionSummaryMessage(result!)).toBe(true);
+    expect(isCompactionSummaryMessage(result!.message)).toBe(true);
     expect(createGoogleMock).toHaveBeenCalledWith({
       apiKey: "google-key",
       fetch: expect.any(Function),
@@ -1347,7 +2430,7 @@ describe("conversation summary", () => {
     });
 
     expect(result).toBeDefined();
-    expect(isCompactionSummaryMessage(result!)).toBe(true);
+    expect(isCompactionSummaryMessage(result!.message)).toBe(true);
     const options = generateTextMock.mock.calls[0]?.[0] as
       | { messages: Array<{ content: string }> }
       | undefined;
@@ -1403,7 +2486,10 @@ describe("conversation summary", () => {
           content.includes("newest-context") ? "[newest]" : "",
         ].join("");
 
-        return { text: `summary of ${content.length} characters ${covers}` };
+        return {
+          text: `summary of ${content.length} characters ${covers}`,
+          usage: SUMMARY_USAGE,
+        };
       },
     );
 
@@ -1426,7 +2512,6 @@ describe("conversation summary", () => {
         instructions: "keep the deploy decisions",
       });
 
-      // Every message reached a summary call: nothing was dropped to fit.
       for (const marker of [
         "Earlier summary.",
         "oldest-",
@@ -1440,8 +2525,15 @@ describe("conversation summary", () => {
           request.endsWith("keep the deploy decisions"),
         ),
       ).toBe(true);
-      expect(summary?.content).toContain("summary of");
-      // The older half's summary is labelled older, the newer half's newer.
+      expect(summary?.message.content).toContain("summary of");
+      // Every answered summary call is metered; a refused one is not.
+      const answered = requests.filter(
+        (request) => request.length <= 25_000,
+      ).length;
+      expect(summary?.modelCalls).toBe(answered);
+      expect(summary?.usage.totalTokens).toBe(
+        answered * SUMMARY_USAGE.totalTokens,
+      );
       const merge = requests.find((request) =>
         request.startsWith("Older part:"),
       );
@@ -1452,6 +2544,7 @@ describe("conversation summary", () => {
       generateTextMock.mockReset();
       generateTextMock.mockImplementation(async () => ({
         text: "Earlier context summary.",
+        usage: SUMMARY_USAGE,
       }));
     }
   });
@@ -1473,26 +2566,33 @@ describe("conversation summary", () => {
           });
         }
 
-        return { text: "half" };
+        return { text: "half", usage: SUMMARY_USAGE };
       },
     );
 
     try {
-      expect(
-        summarizeConversation({
-          conversationKey: "conversation",
-          priorSummaries: [],
-          messages: [
-            { role: "user", content: "first" },
-            { role: "assistant", content: "second" },
-          ],
-          agentConfig: compactingAgentConfig,
-        }),
-      ).rejects.toThrow("prompt is too long");
+      const failure: unknown = await summarizeConversation({
+        conversationKey: "conversation",
+        priorSummaries: [],
+        messages: [
+          { role: "user", content: "first" },
+          { role: "assistant", content: "second" },
+        ],
+        agentConfig: compactingAgentConfig,
+      }).catch((error: unknown): unknown => error);
+
+      expect(failure).toMatchObject({
+        message: expect.stringContaining("prompt is too long"),
+        spent: {
+          modelCalls: 2,
+          usage: { totalTokens: 2 * SUMMARY_USAGE.totalTokens },
+        },
+      });
     } finally {
       generateTextMock.mockReset();
       generateTextMock.mockImplementation(async () => ({
         text: "Earlier context summary.",
+        usage: SUMMARY_USAGE,
       }));
     }
   });
@@ -1511,7 +2611,7 @@ describe("conversation summary", () => {
     });
 
     try {
-      expect(
+      await expect(
         summarizeConversation({
           conversationKey: "conversation",
           priorSummaries: [],
@@ -1527,6 +2627,7 @@ describe("conversation summary", () => {
       generateTextMock.mockReset();
       generateTextMock.mockImplementation(async () => ({
         text: "Earlier context summary.",
+        usage: SUMMARY_USAGE,
       }));
     }
   });
@@ -1574,10 +2675,7 @@ describe("conversation summary", () => {
   });
 });
 
-/**
- * A session whose identity fields none of these tests assert on. Imported per
- * call rather than at module scope so the mocks above are installed first.
- */
+// Imported per call so the module mocks above are installed first.
 async function newSession(
   agentConfig: AgentConfig,
   conversationKey: string = "conversation",
@@ -1593,8 +2691,6 @@ async function newSession(
   });
 }
 
-// Replaces the Convex page load with the given rows until restored, so a test
-// controls the history a turn starts from.
 async function stubHistory(
   page: StoredConversationEventPage["page"],
 ): Promise<{ reads: unknown[]; restore: () => void }> {
@@ -1616,6 +2712,143 @@ async function stubHistory(
   };
 }
 
+// What a harness turn sends: the users since the last reply, or the reply a tool message answers.
+function harnessInput(messages: ModelMessage[]): ModelMessage[] {
+  const last = messages.at(-1);
+  if (last?.role === "tool") {
+    return [
+      messages.findLast(
+        (message, index): boolean =>
+          index < messages.length - 1 && message.role === "assistant",
+      ),
+      last,
+    ].filter((message): message is ModelMessage => message !== undefined);
+  }
+  const lastReply = messages.findLastIndex(
+    (message): boolean => message.role === "assistant",
+  );
+
+  return messages.slice(lastReply + 1);
+}
+
+// About 2,000 rows of tool-using turns with a context note now and then, never compacted.
+function longHarnessConversation(): StoredConversationEventPage["page"] {
+  return Array.from({ length: 495 }, (_, turn) => [
+    ...(turn % 50 === 0
+      ? [row({ role: "system", content: `context note ${turn}` })]
+      : []),
+    row({ role: "user", content: `ask ${turn}` }),
+    row({ role: "assistant", content: [toolCall(`call-${turn}`)] }),
+    row({
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: `call-${turn}`,
+          toolName: "bash",
+          output: { type: "text", value: `output ${turn}` },
+        },
+      ],
+    }),
+    row({ role: "assistant", content: `answer ${turn}` }),
+  ]).flat();
+}
+
+let rowSequence = 0;
+function row(message: ModelMessage): StoredRow {
+  rowSequence += 1;
+
+  return {
+    cursor: String(rowSequence).padStart(6, "0"),
+    event: {
+      version: 1,
+      sourceEventId: "event",
+      message: message,
+    } as StoredRow["event"],
+  };
+}
+
+// `listConversationEvents` over rows in memory; `ignoreBounds` serves the one full read of before.
+// `systemReadOnly` rows land between the two bounded reads, so only the system read sees them.
+async function turnFromStore(
+  rows: StoredConversationEventPage["page"],
+  config: AgentConfig,
+  ignoreBounds: boolean,
+  systemReadOnly: StoredConversationEventPage["page"] = [],
+): Promise<{ served: number; turn: TurnContextSnapshot }> {
+  const { runtime } = await import("../src/shared/convex/runtime.ts");
+  const originalQuery = runtime.query.bind(runtime);
+  let served = 0;
+  runtime.query = (async (
+    name: string,
+    args: ConversationReadArgs,
+  ): Promise<StoredConversationEventPage | null> => {
+    if (name !== "listConversationEvents") return null;
+    const page = !ignoreBounds
+      ? backwardPage(
+          args.role === "system" ? [...rows, ...systemReadOnly] : rows,
+          args,
+        )
+      : args.role === undefined
+        ? backwardPage(rows, { ...args, stopAtRole: undefined })
+        : { page: [], isDone: true, continueCursor: null };
+    served += page.page.length;
+
+    return page;
+  }) as typeof runtime.query;
+  try {
+    const session = await newSession(config);
+    const turn = await session.createTurnContext();
+
+    return { served: served, turn: turn };
+  } finally {
+    runtime.query = originalQuery;
+  }
+}
+
+function backwardPage(
+  rows: StoredConversationEventPage["page"],
+  args: ConversationReadArgs,
+): StoredConversationEventPage {
+  const page: StoredConversationEventPage["page"] = [];
+  const newestFirst = rows
+    .filter(
+      ({ cursor, event }): boolean =>
+        (args.beforeCursor === undefined || cursor < args.beforeCursor) &&
+        (args.role === undefined || event.message.role === args.role),
+    )
+    .reverse();
+  for (const candidate of newestFirst) {
+    if (page.length === 512) {
+      return {
+        page: page.reverse(),
+        isDone: false,
+        continueCursor: page[0]?.cursor ?? null,
+      };
+    }
+    page.push(candidate);
+    const { message } = candidate.event;
+    if (
+      message.role === args.stopAtRole ||
+      (message.role === "system" &&
+        message.content.startsWith(args.fromSystemPrefix ?? "\u0000"))
+    ) {
+      break;
+    }
+  }
+
+  return { page: page.reverse(), isDone: true, continueCursor: null };
+}
+
+function toolCall(toolCallId: string): ToolCallPart {
+  return {
+    type: "tool-call",
+    toolCallId: toolCallId,
+    toolName: "bash",
+    input: { command: "ls" },
+  };
+}
+
 function userRows(count: number): StoredConversationEventPage["page"] {
   return Array.from({ length: count }, (_, index) => ({
     cursor: String(index),
@@ -1625,4 +2858,56 @@ function userRows(count: number): StoredConversationEventPage["page"] {
       message: { role: "user", content: `message ${index}` },
     },
   }));
+}
+
+function toolResult(
+  value: JSONValue,
+  providerOptions?: ToolResultPart["providerOptions"],
+): ModelMessage {
+  const output: ToolResultPart["output"] =
+    typeof value === "string"
+      ? { type: "text", value: value }
+      : { type: "json", value: value };
+
+  return {
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: "call-1",
+        toolName: "kb__search",
+        output: output,
+        ...(providerOptions ? { providerOptions: providerOptions } : {}),
+      },
+    ],
+  };
+}
+
+function nested(levels: number): JSONValue {
+  let value: JSONValue = 1;
+  for (let level = 0; level < levels; level += 1) value = { a: value };
+
+  return value;
+}
+
+// `count` copies of `item`, in arrays short enough for Convex.
+function rows(count: number, item: JSONValue): JSONValue[][] {
+  return Array.from({ length: Math.ceil(count / 5_000) }, (_, chunk) =>
+    Array.from({ length: Math.min(5_000, count - chunk * 5_000) }, () => item),
+  );
+}
+
+// How deep `value` nests and its longest array, as Convex limits a document.
+function shapeOf(value: unknown): { depth: number; items: number } {
+  if (typeof value !== "object" || value === null)
+    return { depth: 0, items: 0 };
+  const items = Array.isArray(value) ? value : Object.values(value);
+
+  return items.map(shapeOf).reduce(
+    (shape, item) => ({
+      depth: Math.max(shape.depth, item.depth + 1),
+      items: Math.max(shape.items, item.items),
+    }),
+    { depth: 1, items: Array.isArray(value) ? value.length : 0 },
+  );
 }

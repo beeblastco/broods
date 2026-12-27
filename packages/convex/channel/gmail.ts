@@ -1,10 +1,5 @@
-/**
- * Keeps each Gmail channel's watch alive. A watch makes Gmail publish inbox
- * changes to the channel's Pub/Sub topic and lapses after seven days, so the
- * projection writer (`model/channelEndpoints.ts`) starts one when a mailbox is
- * deployed or changed, and the daily cron in `crons.ts` renews them all.
- * Core's `gmail-channel.ts` receives what the watch publishes.
- */
+// A Gmail watch publishes inbox changes to the channel's Pub/Sub topic and lapses after seven
+// days: the projection writer starts one per deployed mailbox and the daily cron renews them.
 
 import { v, type Infer } from "convex/values";
 import { internal } from "../_generated/api";

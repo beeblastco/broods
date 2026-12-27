@@ -1,18 +1,20 @@
 "use client";
 
-/** Deterministic dithered avatar generated from a seed string (e.g. an agent name). */
 import { cn } from "@/app/lib/utils";
-import type { CSSProperties } from "react";
 
 const GRID = 34;
 const SIZE = 200;
 const SCALE = 6;
 const TRANSLATE_Y = 3;
-// The dither is pure in its seed and costs a 34x34 pass plus a path build,
-// which every agent card used to redo on each drag frame. Cached per seed;
-// bounded so a session that churns through names cannot grow it forever.
+// Cached per seed: every agent card redrew it on each drag frame. Bounded for name churn.
 const MARKUP_CACHE = new Map<string, string>();
 const MARKUP_CACHE_MAX = 256;
+
+// A name picks one of each: the website's dark inks, and its light ones.
+const FILLS = [4, 5, 6, 7, 8].map((n) => `var(--color-avatar-${n})`);
+const STROKES = ["amber", "cream", "mist", "rose", "sky", "teal"].map(
+  (ink) => `var(--color-ink-${ink})`,
+);
 
 const BAYER_4X4: readonly (readonly number[])[] = [
   [0, 8, 2, 10],
@@ -21,19 +23,16 @@ const BAYER_4X4: readonly (readonly number[])[] = [
   [15, 7, 13, 5],
 ];
 
-export type DitherAvatarProps = {
+type DitherAvatarProps = {
   seed: string;
   size?: number;
   className?: string;
-  style?: CSSProperties;
 };
 
-/** Renders the seeded dither avatar as an inline `<svg>` (crisp at any scale). */
 export function DitherAvatarSVG({
   seed,
   size = 40,
   className,
-  style,
 }: DitherAvatarProps): React.JSX.Element {
   const inner = ditherAvatarMarkup(seed);
 
@@ -44,7 +43,6 @@ export function DitherAvatarSVG({
       height={size}
       shapeRendering="crispEdges"
       className={cn("rounded-full", className)}
-      style={style}
       dangerouslySetInnerHTML={{ __html: inner }}
     />
   );
@@ -100,11 +98,12 @@ function dither(density: number[][]): number[][] {
   return result;
 }
 
-/** The `<svg>` inner markup for a seed, from the cache when it has been drawn before. */
 function ditherAvatarMarkup(seed: string): string {
   const cached = MARKUP_CACHE.get(seed);
   if (cached !== undefined) return cached;
-  const { fill, stroke } = generateColors(seed);
+  const hash = hashString(seed);
+  const fill = FILLS[hash % FILLS.length];
+  const stroke = STROKES[Math.floor(hash / FILLS.length) % STROKES.length];
   const path = bitmapToPath(dither(generateDensityGrid(seed)));
   const markup =
     `<rect width="${SIZE}" height="${SIZE}" fill="${fill}"/>` +
@@ -118,20 +117,9 @@ function ditherAvatarMarkup(seed: string): string {
   return markup;
 }
 
-function generateColors(seed: string): { fill: string; stroke: string } {
-  const [hueHash] = hashMultiple(seed, 1);
-  const hue = hueHash % 360;
-
-  return {
-    fill: hslToHex(hue, 85, 30),
-    stroke: hslToHex(hue, 90, 65),
-  };
-}
-
 function generateDensityGrid(seed: string): number[][] {
-  const hashes = hashMultiple(seed, 2);
-  const angle = (hashes[0] % 360) * (Math.PI / 180);
-  const offset = ((hashes[1] % 100) / 100) * 0.4 - 0.2;
+  const angle = (hashString(seed + ":0") % 360) * (Math.PI / 180);
+  const offset = ((hashString(seed + ":1") % 100) / 100) * 0.4 - 0.2;
   const cosA = Math.cos(angle);
   const sinA = Math.sin(angle);
 
@@ -151,15 +139,6 @@ function generateDensityGrid(seed: string): number[][] {
   return grid;
 }
 
-function hashMultiple(str: string, count: number): number[] {
-  const results: number[] = [];
-  for (let i = 0; i < count; i++) {
-    results.push(hashString(str + ":" + i));
-  }
-
-  return results;
-}
-
 function hashString(str: string): number {
   let h = 0;
   for (let i = 0; i < str.length; i++) {
@@ -167,19 +146,4 @@ function hashString(str: string): number {
   }
 
   return Math.abs(h);
-}
-
-function hslToHex(h: number, s: number, l: number): string {
-  s /= 100;
-  l /= 100;
-  const k = (n: number): number => (n + h / 30) % 12;
-  const a = s * Math.min(l, 1 - l);
-  const f = (n: number): number =>
-    l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)));
-  const toHex = (v: number): string =>
-    Math.round(v * 255)
-      .toString(16)
-      .padStart(2, "0");
-
-  return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
 }

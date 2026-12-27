@@ -11,6 +11,7 @@ import {
 } from "@/app/components/DataTable";
 import { DetailSplit } from "@/app/components/DetailSplit";
 import { EmptyState } from "@/app/components/EmptyState";
+import { lazyComponent } from "@/app/components/LazyComponent";
 import { LoadMore } from "@/app/components/LoadMore";
 import { SearchInput } from "@/app/components/SearchInput";
 import { useShortcut } from "@/app/components/ShortcutProvider";
@@ -21,11 +22,14 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/app/components/ui/resizable";
+import { Button } from "@/app/components/ui/button";
 import { Switch } from "@/app/components/ui/switch";
+import { SUSPEND_SANDBOX_PROVIDERS } from "@broods/convex/model/sandboxProviders";
 import { Who } from "@/app/components/Who";
 import { useListState } from "@/app/hooks/useListState";
 import { useNow } from "@/app/hooks/useNow";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
+import { chunk } from "@/app/lib/chunk";
 import { toErrorMessage } from "@/app/lib/errors";
 import {
   MACHINE_STATE_LABEL,
@@ -39,11 +43,20 @@ import { parseAsId } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useAction } from "convex/react";
+import { Plus } from "lucide-react";
 import { useQueryState } from "nuqs";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AddSandboxDialog as AddSandboxDialogType } from "./AddSandboxDialog";
 import { MachinePanel } from "./MachinePanel";
-import { type DockTab, SandboxDock } from "./SandboxDock";
+import {
+  closeDockSession,
+  type DockState,
+  openDockSession,
+  openDockShell,
+  pruneDock,
+} from "./dockSessions";
+import { SandboxDock } from "./SandboxDock";
 import { SandboxInstancePanel } from "./SandboxInstancePanel";
 import {
   controllable,
@@ -56,24 +69,36 @@ import {
 } from "./sandboxFormat";
 import type { SandboxObservabilityScope } from "./SandboxLogTail";
 
-// The `field:value` tokens the search box understands.
 const QUERY_FIELDS = ["provider", "status", "agent"] as const;
 
-// Rows shown before the footer offers more; the live query holds them all.
 const PAGE_SIZE = 50;
 
-// Eight columns of short text; below this the detail panel would wrap them.
-const TABLE_MIN_WIDTH = 760;
+// Below this the detail panel would wrap the nine columns.
+const TABLE_MIN_WIDTH = 840;
 
-// How often the visible rows re-sync their status from the provider.
 const REFRESH_EVERY_MS = 60_000;
 
-// The dock's height when it opens, and the least it can be dragged to.
 const DOCK_DEFAULT_HEIGHT = 300;
 const DOCK_MIN_HEIGHT = 160;
 
-// The open row's id, in `?sel=` so a link opens it; it only picks among rows already loaded.
 const ROW_ID = parseAsId<"machineConnections" | "sandboxInstances">();
+
+const NOT_STARTED = "not started";
+
+// Only wanted after a click, so the canvas's settings form stays out of the page's chunk.
+const AddSandboxDialog = lazyComponent(
+  chunk((): Promise<typeof AddSandboxDialogType> =>
+    import("./AddSandboxDialog").then((mod) => mod.AddSandboxDialog),
+  ),
+  (): null => null,
+);
+
+/** A sandbox drawn on the canvas, whether or not anything has run on it yet. */
+export interface ConfiguredSandbox {
+  id: string;
+  name: string;
+  provider: string;
+}
 
 type Instance = Doc<"sandboxInstances">;
 type Agent = Pick<Doc<"agents">, "_id" | "name">;
@@ -88,7 +113,6 @@ type Column =
   | "created"
   | "running";
 
-/** One row of the table: a connected computer, or a cloud instance, with the facts the list sorts and filters by derived once. */
 type TableRow =
   | {
       kind: "machine";
@@ -103,58 +127,57 @@ type TableRow =
       id: Id<"sandboxInstances">;
       instance: Instance;
       status: string;
-      /** The agent it ran, when that agent still exists in the project. */
       agent: Agent | null;
+    }
+  | {
+      kind: "sandbox";
+      id: string;
+      sandbox: ConfiguredSandbox;
+      status: string;
+      agent: null;
     };
 
-/** The dock under the table: which instance it shows and on which tab. */
-interface Dock {
-  id: Id<"sandboxInstances">;
-  tab: DockTab;
-}
-
 const SORT_KEY: Record<Column, (row: TableRow) => SortKey> = {
-  name: (row) =>
-    row.kind === "machine" ? row.machine.name : row.instance.name,
+  name: (row) => rowName(row),
   status: (row) => row.status,
   provider: (row) => providerOf(row),
   size: (row) =>
     row.kind === "machine"
       ? (row.machine.specs?.memoryMb ?? null)
-      : row.instance.specs.memoryMb,
+      : row.kind === "instance"
+        ? row.instance.specs.memoryMb
+        : null,
   agent: (row) => row.agent?.name ?? null,
   lastUsed: (row) =>
-    row.kind === "machine" ? row.machine.lastSeenAt : row.instance.lastUsedAt,
+    row.kind === "machine"
+      ? row.machine.lastSeenAt
+      : row.kind === "instance"
+        ? row.instance.lastUsedAt
+        : null,
   created: (row) =>
-    row.kind === "machine" ? row.machine.connectedAt : row.instance.createdAt,
+    row.kind === "machine"
+      ? row.machine.connectedAt
+      : row.kind === "instance"
+        ? row.instance.createdAt
+        : null,
   running: (row) =>
     row.kind === "instance" && row.instance.status === "running" ? 1 : 0,
 };
 
 interface Props {
   instances: Instance[];
-  /** The stage's computers that connected through `broods machine`. */
   machines: MachineConnection[];
-  /** The project's agents, so an instance's agent reads as a name. */
+  configured: ConfiguredSandbox[];
   agents: Agent[];
-  /** The account's snapshots, so an instance's snapshot reads as a name. */
   snapshots: Doc<"sandboxSnapshots">[];
-  /** Builds the trace deep links. */
   projectId: Id<"projects">;
-  /** Stage-scoped observability WS inputs, handed to the dock's Logs tab. */
   observability: SandboxObservabilityScope | null;
 }
 
-/**
- * The stage's sandboxes and computers as one list, laid out like Monitoring:
- * a search box, a flush table whose headers sort on click, a running switch,
- * a detail panel for the selected row, and a dock under it all for the
- * selected instance's shell and logs. The visible instances refresh from the
- * provider on their own as they scroll in.
- */
 export function SandboxInstancesTable({
   instances,
   machines,
+  configured,
   agents,
   snapshots,
   projectId,
@@ -166,22 +189,25 @@ export function SandboxInstancesTable({
   const refresh = useAction(api.sandbox.public.refreshSandbox);
   const now = useNow();
 
-  // Only the id is held, so the open panel follows the live row instead of a
-  // stale copy once a refresh or suspend moves its status.
+  // Only the id: the open panel follows the live row, not a stale copy.
   const [selectedId, setSelectedId] = useQueryState("sel", ROW_ID);
-  const [dock, setDock] = useState<Dock | null>(null);
-  // A click on the open row closes its panel.
-  const select = (id: TableRow["id"]): void => {
+  const [rawDock, setDock] = useState<DockState | null>(null);
+  const [dockHidden, setDockHidden] = useState(false);
+  const dockOpener = useRef<HTMLElement | null>(null);
+  const select = (id: Exclude<TableRow, { kind: "sandbox" }>["id"]): void => {
     void setSelectedId(selectedId === id ? null : id);
   };
   const [confirming, setConfirming] = useState<Instance | null>(null);
-  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const showMore = useCallback(
+    (): void => setVisibleCount(visibleCount + PAGE_SIZE),
+    [visibleCount],
+  );
   const lastRefresh = useRef<string | null>(null);
 
-  // Computers and instances filter and sort as one list, so the count under
-  // the table matches what is on screen.
   const rows = useMemo((): TableRow[] => {
     const agentById = new Map<string, Agent>(
       agents.map((agent) => [agent._id, agent]),
@@ -209,8 +235,17 @@ export function SandboxInstancesTable({
           ? (agentById.get(instance.agentId) ?? null)
           : null,
       })),
+      ...notStarted(configured, instances, machines).map(
+        (sandbox): TableRow => ({
+          kind: "sandbox",
+          id: sandbox.id,
+          sandbox: sandbox,
+          status: NOT_STARTED,
+          agent: null,
+        }),
+      ),
     ];
-  }, [machines, instances, agents, now]);
+  }, [machines, instances, configured, agents, now]);
   const list = useListState({
     rows: rows,
     fields: QUERY_FIELDS,
@@ -222,19 +257,17 @@ export function SandboxInstancesTable({
   });
   const visible = list.shown.slice(0, visibleCount);
   const selected = rows.find((row) => row.id === selectedId) ?? null;
-  // The dock follows the live instance too, and is closed once the row is gone.
-  const docked = dock
-    ? instances.find((instance) => instance._id === dock.id)
-    : undefined;
-  const dockOpen = docked !== undefined;
+  const dock = pruneDock(rawDock, instances);
+  const shellCount = (id: Id<"sandboxInstances">): number =>
+    dock?.sessions.filter(
+      (session) => session.instanceId === id && session.kind === "shell",
+    ).length ?? 0;
   const visibleInstances = useMemo(
     () =>
       visible.flatMap((row) => (row.kind === "instance" ? [row.instance] : [])),
     [visible],
   );
-  // The rows on screen plus the clock's minute, so a new row and a new
-  // minute each trigger one sync. Null before the stage deploys, when no
-  // instance has a provider to ask (and in the gallery fixture).
+  // A new visible row or a new minute each trigger one sync; null before the stage deploys.
   const refreshKey =
     observability === null
       ? null
@@ -263,27 +296,45 @@ export function SandboxInstancesTable({
     ]),
   };
 
-  // The backtick toggles the dock for the selected instance, like an
-  // editor's terminal; with the dock open it closes it whatever is selected.
+  const showDock = (next: DockState): void => {
+    if (
+      document.activeElement instanceof HTMLElement &&
+      document.activeElement !== document.body
+    ) {
+      dockOpener.current = document.activeElement;
+    }
+    setDock(next);
+    setDockHidden(false);
+  };
+
+  // Focus inside the dock goes back to its opener rather than dropping to the page.
+  const hideDock = (): void => {
+    const focusInDock =
+      document.activeElement?.closest("[data-sandbox-dock]") != null;
+    setDockHidden(true);
+    if (focusInDock && dockOpener.current?.isConnected) {
+      dockOpener.current.focus();
+    }
+  };
+
   useShortcut("sandbox.terminal", () => {
-    if (dockOpen) {
-      setDock(null);
+    if (dock) {
+      if (dockHidden) setDockHidden(false);
+      else hideDock();
     } else if (
       selected?.kind === "instance" &&
       controllable(selected.instance)
     ) {
-      setDock({ id: selected.id, tab: "terminal" });
+      showDock(openDockSession(null, selected.id, "shell"));
     }
   });
 
-  // Resuming is cheap and reversible, so it runs straight from the toggle; suspending
-  // discards the instance's live state and goes through `confirming` first.
   async function toggle(
     instance: Instance,
     nextRunning: boolean,
   ): Promise<void> {
     if (!controllable(instance)) return;
-    setPendingId(instance._id);
+    setPendingIds((ids) => new Set(ids).add(instance._id));
     setError(null);
     try {
       const args = {
@@ -295,12 +346,16 @@ export function SandboxInstancesTable({
     } catch (err) {
       setError(toErrorMessage(err));
     } finally {
-      setPendingId(null);
+      setPendingIds((ids) => {
+        const next = new Set(ids);
+        next.delete(instance._id);
+
+        return next;
+      });
     }
   }
 
-  // A background sync; the rows keep their last known status when the
-  // provider does not answer, so a failure here has nothing to tell the user.
+  // Rows keep their last status when the provider does not answer: nothing to report.
   const refreshVisible = useCallback(async (): Promise<void> => {
     const targets = visibleInstances.filter(controllable);
     if (targets.length === 0) return;
@@ -314,18 +369,41 @@ export function SandboxInstancesTable({
     );
   }, [visibleInstances, refresh]);
 
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- provider status sync via Convex
   useEffect(() => {
     if (refreshKey === null || lastRefresh.current === refreshKey) return;
     lastRefresh.current = refreshKey;
     void refreshVisible();
   }, [refreshKey, refreshVisible]);
 
-  if (instances.length === 0 && machines.length === 0) {
+  const addButton = canWrite && (
+    <Button
+      size="sm"
+      className="cursor-pointer"
+      onClick={() => setAdding(true)}
+    >
+      <Plus className="size-4" />
+      Add sandbox
+    </Button>
+  );
+  const addDialog = adding && (
+    <AddSandboxDialog
+      projectId={projectId}
+      defaultName={freeName(configured)}
+      onClose={() => setAdding(false)}
+    />
+  );
+
+  if (rows.length === 0) {
     return (
-      <EmptyState
-        title="No running sandbox instances."
-        detail="Run an agent against a sandbox and it appears here. A computer running broods machine shows up here too."
-      />
+      <>
+        <EmptyState
+          title="No sandboxes yet."
+          detail="Add one here, or run an agent against a sandbox and it appears. A computer running broods machine shows up here too."
+          action={addButton}
+        />
+        {addDialog}
+      </>
     );
   }
 
@@ -345,9 +423,9 @@ export function SandboxInstancesTable({
             { label: "Agent", filter: filters.agent },
           ]}
         />
+        {addButton}
       </Toolbar>
 
-      {/* The dock opens as a second panel under the list; the list stays mounted. */}
       <ResizablePanelGroup orientation="vertical" className="min-h-0 flex-1">
         <ResizablePanel
           minSize={DOCK_MIN_HEIGHT}
@@ -363,14 +441,17 @@ export function SandboxInstancesTable({
                   instance={selected.instance}
                   snapshots={snapshots}
                   projectId={projectId}
-                  onOpenDock={(tab) => setDock({ id: selected.id, tab: tab })}
+                  onOpenDock={(kind) =>
+                    showDock(openDockSession(dock, selected.id, kind))
+                  }
                   onClose={() => setSelectedId(null)}
                 />
               ) : (
-                selected && (
+                selected?.kind === "machine" && (
                   <MachinePanel
                     key={selected.id}
                     machine={selected.machine}
+                    agents={agents}
                     now={now}
                     onClose={() => setSelectedId(null)}
                   />
@@ -402,6 +483,7 @@ export function SandboxInstancesTable({
                   <DataTableHead sort={list.sortFor("created")}>
                     Created
                   </DataTableHead>
+                  <DataTableHead align="right">Terminals</DataTableHead>
                   <DataTableHead align="right" sort={list.sortFor("running")}>
                     Running
                   </DataTableHead>
@@ -417,6 +499,8 @@ export function SandboxInstancesTable({
                       selected={selectedId === row.id}
                       onSelect={() => select(row.id)}
                     />
+                  ) : row.kind === "sandbox" ? (
+                    <NotStartedRow key={row.id} row={row} />
                   ) : (
                     <InstanceRow
                       key={row.id}
@@ -424,7 +508,8 @@ export function SandboxInstancesTable({
                       projectId={projectId}
                       now={now}
                       selected={selectedId === row.id}
-                      canToggle={canWrite && pendingId !== row.id}
+                      shells={shellCount(row.id)}
+                      canToggle={canWrite && !pendingIds.has(row.id)}
                       onSelect={() => select(row.id)}
                       onToggle={(next) =>
                         next
@@ -439,34 +524,39 @@ export function SandboxInstancesTable({
             {list.shown.length === 0 && (
               <EmptyState title="Nothing matches the current filters." />
             )}
-            {visible.length < list.shown.length && (
-              <LoadMore
-                shown={visible.length}
-                total={list.shown.length}
-                noun={["row", "rows"]}
-                pageSize={PAGE_SIZE}
-                remaining={list.shown.length - visible.length}
-                onLoad={() => setVisibleCount((count) => count + PAGE_SIZE)}
-              />
-            )}
+            <LoadMore
+              more={visible.length < list.shown.length}
+              canLoad={visible.length < list.shown.length}
+              label="Loading more rows…"
+              onLoad={showMore}
+            />
           </DetailSplit>
         </ResizablePanel>
-        {dock && dockOpen && (
+        {dock && (
           <>
-            <ResizableHandle className="cursor-row-resize" />
+            <ResizableHandle className={dockHidden ? "hidden" : undefined} />
             <ResizablePanel
               defaultSize={DOCK_DEFAULT_HEIGHT}
               minSize={DOCK_MIN_HEIGHT}
-              className="flex min-h-0 flex-col"
+              className={dockHidden ? "hidden" : "flex min-h-0 flex-col"}
             >
               <SandboxDock
-                key={docked._id}
-                instance={docked}
+                state={dock}
+                instances={instances}
                 projectId={projectId}
                 observability={observability}
-                tab={dock.tab}
-                onTab={(tab) => setDock({ id: dock.id, tab: tab })}
-                onClose={() => setDock(null)}
+                onActivate={(key) => setDock({ ...dock, active: key })}
+                onNewShell={(instanceId) =>
+                  setDock(openDockShell(dock, instanceId))
+                }
+                onCloseSession={(key) => {
+                  const next = closeDockSession(dock, key);
+                  setDock(next);
+                  if (!next && dockOpener.current?.isConnected) {
+                    dockOpener.current.focus();
+                  }
+                }}
+                onHide={hideDock}
               />
             </ResizablePanel>
           </>
@@ -474,15 +564,19 @@ export function SandboxInstancesTable({
       </ResizablePanelGroup>
 
       {error && !confirming && (
-        <p className="px-3 py-2 text-xs text-destructive">{error}</p>
+        <p role="alert" className="px-3 py-2 text-sm text-destructive">
+          {error}
+        </p>
       )}
+
+      {addDialog}
 
       {confirming && (
         <ConfirmDialog
           title={`Suspend ${confirming.name}?`}
           description="Suspending frees the sandbox's compute. Running processes stop, anything in flight on it is dropped, and it comes back reset. Files on the workspace disk are kept."
           verb="Suspend"
-          pending={pendingId === confirming._id}
+          pending={pendingIds.has(confirming._id)}
           error={error}
           onConfirm={() => toggle(confirming, false)}
           onClose={() => setConfirming(null)}
@@ -492,12 +586,12 @@ export function SandboxInstancesTable({
   );
 }
 
-/** A cloud instance: its facts, a trace link on hover, and the running switch. */
 function InstanceRow({
   row,
   projectId,
   now,
   selected,
+  shells,
   canToggle,
   onSelect,
   onToggle,
@@ -506,6 +600,7 @@ function InstanceRow({
   projectId: Id<"projects">;
   now: number;
   selected: boolean;
+  shells: number;
   canToggle: boolean;
   onSelect: () => void;
   onToggle: (next: boolean) => void;
@@ -513,8 +608,10 @@ function InstanceRow({
   const searchParams = useSearchParams();
   const { instance, agent } = row;
   const running = instance.status === "running";
+  const suspendable = SUSPEND_SANDBOX_PROVIDERS.has(instance.provider);
   const toggleable =
     canToggle &&
+    suspendable &&
     controllable(instance) &&
     (instance.status === "running" || instance.status === "suspended");
   const traceId = instance.lastUsedTraceId ?? instance.createdByTraceId;
@@ -530,7 +627,7 @@ function InstanceRow({
         </StatusWord>
         {instance.errorMessage && (
           <div
-            className="max-w-56 truncate text-2xs text-muted-foreground"
+            className="max-w-56 truncate text-xs text-muted-foreground"
             title={instance.errorMessage}
           >
             {instance.errorMessage}
@@ -566,7 +663,7 @@ function InstanceRow({
         <span className="inline-flex items-center gap-2">
           {relativeTime(instance.lastUsedAt, now)}
           {traceId && (
-            <span className="opacity-0 group-hover/row:opacity-100">
+            <span className="opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100">
               <TraceLink
                 href={dashboardHref(projectId, searchParams.get("stage"), {
                   tab: "tracing",
@@ -582,20 +679,31 @@ function InstanceRow({
       <DataTableCell muted className="tabular-nums">
         {relativeTime(instance.createdAt, now)}
       </DataTableCell>
-      <DataTableCell align="right" onClick={(event) => event.stopPropagation()}>
+      <DataTableCell align="right" muted className="tabular-nums">
+        {shells > 0 ? shells : "—"}
+      </DataTableCell>
+      <DataTableCell
+        align="right"
+        className={suspendable ? undefined : "cursor-help"}
+        title={
+          suspendable
+            ? undefined
+            : `${formatProvider(instance.provider)} sandboxes can't be suspended. They stop after their idle window; Terminate stops one now.`
+        }
+        onClick={(event) => event.stopPropagation()}
+      >
         <Switch
           checked={running}
           disabled={!toggleable}
-          className="cursor-pointer"
+          className={toggleable ? "cursor-pointer" : "cursor-not-allowed"}
           onCheckedChange={onToggle}
-          aria-label={running ? "Suspend" : "Resume"}
+          aria-label={`${instance.name} running`}
         />
       </DataTableCell>
     </DataTableRow>
   );
 }
 
-/** A computer: its reported size and when it was seen; it has no agent, trace or switch. */
 function MachineRow({
   row,
   now,
@@ -631,11 +739,41 @@ function MachineRow({
       <DataTableCell align="right" muted>
         —
       </DataTableCell>
+      <DataTableCell align="right" muted>
+        —
+      </DataTableCell>
     </DataTableRow>
   );
 }
 
-/** Whether a `field:value` token matches the row. A computer has no agent. */
+function NotStartedRow({
+  row,
+}: {
+  row: Extract<TableRow, { kind: "sandbox" }>;
+}): React.JSX.Element {
+  return (
+    <DataTableRow>
+      <DataTableCell className="max-w-56 truncate font-medium">
+        {row.sandbox.name}
+      </DataTableCell>
+      <DataTableCell>
+        <StatusWord tone="ended">{row.status}</StatusWord>
+      </DataTableCell>
+      <DataTableCell>{formatProvider(row.sandbox.provider)}</DataTableCell>
+      <DataTableCell muted>—</DataTableCell>
+      <DataTableCell muted>—</DataTableCell>
+      <DataTableCell muted>—</DataTableCell>
+      <DataTableCell muted>—</DataTableCell>
+      <DataTableCell align="right" muted>
+        —
+      </DataTableCell>
+      <DataTableCell align="right" muted>
+        —
+      </DataTableCell>
+    </DataTableRow>
+  );
+}
+
 function matchesField(row: TableRow, field: Field, value: string): boolean {
   if (field === "provider") return providerOf(row).toLowerCase() === value;
   if (field === "status") return row.status.toLowerCase() === value;
@@ -643,17 +781,51 @@ function matchesField(row: TableRow, field: Field, value: string): boolean {
   return row.agent?.name.toLowerCase() === value;
 }
 
-function providerOf(row: TableRow): string {
-  return row.kind === "machine"
-    ? formatProvider("machine")
-    : formatProvider(row.instance.provider);
+function freeName(configured: ConfiguredSandbox[]): string {
+  const taken = new Set(configured.map((sandbox) => sandbox.name));
+  let index = configured.length + 1;
+  while (taken.has(`Sandbox ${index}`)) index += 1;
+
+  return `Sandbox ${index}`;
 }
 
-/** The free text a row answers to: name, ids, conversation and trace. */
+// A connected computer already has its connection row; "not started" means no instance is listed.
+function notStarted(
+  configured: ConfiguredSandbox[],
+  instances: Instance[],
+  machines: MachineConnection[],
+): ConfiguredSandbox[] {
+  const started = new Set<string>(
+    instances.flatMap((instance) => instance.sandboxConfigId ?? []),
+  );
+  const connected = new Set(machines.map((machine) => machine.name));
+
+  return configured.filter(
+    (sandbox) =>
+      !started.has(sandbox.id) &&
+      !(sandbox.provider === "machine" && connected.has(sandbox.name)),
+  );
+}
+
+function providerOf(row: TableRow): string {
+  if (row.kind === "machine") return formatProvider("machine");
+
+  return formatProvider(
+    row.kind === "instance" ? row.instance.provider : row.sandbox.provider,
+  );
+}
+
+function rowName(row: TableRow): string {
+  if (row.kind === "machine") return row.machine.name;
+
+  return row.kind === "instance" ? row.instance.name : row.sandbox.name;
+}
+
 function searchText(row: TableRow): string {
   if (row.kind === "machine") {
     return `${row.machine.name} ${row.machine.hostname ?? ""}`;
   }
+  if (row.kind === "sandbox") return row.sandbox.name;
   const instance = row.instance;
 
   return `${instance.name} ${instance.externalId} ${instance.conversationKey ?? ""} ${instance.lastUsedTraceId ?? ""}`;

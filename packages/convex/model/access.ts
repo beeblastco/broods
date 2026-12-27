@@ -1,49 +1,47 @@
-/**
- * What a member may see and do in the dashboard. Owners and admins hold every
- * dashboard permission by tier. A member holds none until a custom role
- * grants some: the role's policies are the same documents core's OPA
- * evaluates for agents, read here with the same order (a deny wins, then an
- * allow, then nothing). A policy or a rule scoped to a project or a stage
- * counts only there, and only an enforce-mode policy counts at all.
- */
+// A member's role policies are the documents core's OPA evaluates for agents, read in the
+// same order: a deny wins, then an allow, then nothing. Only enforce-mode policies count.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import type { Infer } from "convex/values";
+import { apiActionForRequest, type ApiResourceType } from "./apiAuthorization";
 import { ClientError } from "./clientError";
 import { getOrgMembership, orgIdOf, type OrgRole } from "./ownership/org";
 import {
+  API_POLICY_ACTIONS,
   DASHBOARD_POLICY_ACTIONS,
+  type rolePrincipalValidator,
   type DashboardPolicyAction,
+  type PolicyCondition,
   type PolicyDocument,
   type PolicyEffect,
   type PolicyRule,
-} from "./policyRules";
+} from "./policyDocument";
+
+// What has no policy action (deploys, keys, roles, projects) stays with owners and admins.
+export const ADMIN_ONLY_REFUSAL =
+  "Only an org owner or admin can do this from the CLI or MCP. Ask one, or use the dashboard.";
 
 type Ctx = QueryCtx | MutationCtx;
 
-/** Where an action happens; a rule on a project or stage counts only there. */
 export interface DashboardScope {
   projectId?: Id<"projects">;
   stageId?: Id<"stages">;
 }
 
-/** A policy as the evaluator reads it: its document, and the project or stage the row belongs to. */
 export interface ScopedPolicy extends DashboardScope {
   document: PolicyDocument;
 }
 
-/** A member's tier in the org and the policies their role grants. */
 export interface MemberAccess {
   tier: OrgRole;
   policies: readonly ScopedPolicy[];
 }
 
-/** The permissions a tier holds before any role: admins everything, members nothing gated. */
 export function tierPermissions(tier: OrgRole): DashboardPolicyAction[] {
   return tier === "member" ? [] : [...DASHBOARD_POLICY_ACTIONS];
 }
 
-/** Whether the enforce-mode policies allow one action in one scope: a matching deny wins, else a matching allow. */
 export function policiesAllow(
   policies: readonly ScopedPolicy[],
   action: string,
@@ -52,7 +50,74 @@ export function policiesAllow(
   return ruleVerdict(policies, action, scope) === "allow";
 }
 
-/** The tier's permissions plus what the policies allow in the scope. */
+// A member passes only where the role allows all it can reach. Without a resolved `scope`,
+// only org-wide, unconditional allows count; a deny that may touch the request refuses.
+export function memberGrants(
+  policies: readonly ScopedPolicy[],
+  action: string,
+  scope: DashboardScope | null,
+  resource: { id?: string },
+): boolean {
+  let allowed = false;
+  for (const policy of policies) {
+    if (policy.document.mode !== "enforce") continue;
+    for (const rule of policy.document.rules) {
+      if (!rule.actions.includes(action)) continue;
+      if (rule.effect === "deny") {
+        if (denyReaches(policy, rule, scope, resource)) return false;
+      } else if (allowCovers(policy, rule, scope, resource)) {
+        allowed = true;
+      }
+    }
+  }
+
+  return allowed;
+}
+
+// A below-admin `bcli_` login's config-plane request, judged by its role's live policies.
+export function memberDenial(
+  policies: readonly ScopedPolicy[],
+  method: string,
+  resource: { type: ApiResourceType; id?: string },
+  scope: DashboardScope | null = null,
+): string | null {
+  const action = apiActionForRequest(method, resource.type);
+
+  return memberGrants(policies, action, scope, resource)
+    ? null
+    : `Your role does not allow ${action}`;
+}
+
+// One document `authorize` can judge, pinned to `scope`: every deny holds everywhere, and an
+// allow counts when org-wide and unconditional, or when it holds in `scope`.
+export function memberRolePrincipal(
+  accountId: Id<"accounts">,
+  roleId: string,
+  policies: readonly ScopedPolicy[],
+  scope: DashboardScope | null,
+): Infer<typeof rolePrincipalValidator> {
+  const rules = policies
+    .filter((policy) => policy.document.mode === "enforce")
+    .flatMap((policy) =>
+      policy.document.rules.filter(
+        (rule) =>
+          rule.effect === "deny" ||
+          orgWideUnconditional(policy, rule) ||
+          (scope !== null &&
+            scopeHolds(policy, scope) &&
+            ruleApplies(rule, scope)),
+      ),
+    );
+
+  return {
+    accountId: accountId,
+    roleId: roleId,
+    policy: { version: 1, mode: "enforce", rules: rules },
+    ...(scope?.projectId ? { projectId: scope.projectId } : {}),
+    ...(scope?.stageId ? { stageId: scope.stageId } : {}),
+  };
+}
+
 export function dashboardPermissions(
   access: MemberAccess,
   scope: DashboardScope = {},
@@ -62,7 +127,6 @@ export function dashboardPermissions(
   );
 }
 
-/** One member's tier and policies in one org; null when they are not a member. */
 export async function memberAccess(
   ctx: Ctx,
   orgId: Id<"orgs">,
@@ -93,7 +157,6 @@ export async function hasDashboardPermission(
   return access !== null && policiesAllowOrTier(access, action, scope);
 }
 
-/** Throws the error the dashboard shows when the member may not do this. */
 export async function requireDashboardPermission(
   ctx: Ctx,
   orgId: Id<"orgs">,
@@ -106,14 +169,8 @@ export async function requireDashboardPermission(
   }
 }
 
-/**
- * A caller hands out no permission they lack, in any scope the policies name:
- * what the policies would grant a member is compared with what the caller
- * holds, org-wide and in each project and stage a policy or rule points at,
- * the caller's own included.
- * Otherwise `access:write` or `members:write` would be a way up. `before` is
- * what the policies granted until now, so an edit answers only for what it adds.
- */
+// No grant beyond the caller's reach, or `access:write` / `members:write` is a way up.
+// `before` is what the policies granted until now: an edit answers only for what it adds.
 export async function assertGrantsWithinReach(
   ctx: Ctx,
   orgId: Id<"orgs">,
@@ -123,22 +180,20 @@ export async function assertGrantsWithinReach(
 ): Promise<void> {
   const access = await memberAccess(ctx, orgId, caller);
   if (!access) throw new ClientError("No permission for this", "unauthorized");
-  // The scopes `before` and the caller's own policies name count too: a deny
-  // scoped to one project is where the caller lacks what an org-wide grant
-  // or a dropped deny would hand over.
+  // The caller's own scoped denies mark where an org-wide grant would hand over what they lack.
   for (const scope of await scopesNamed(ctx, [
     ...policies,
     ...before,
     ...access.policies,
   ])) {
-    const held = [
-      ...dashboardPermissions(access, scope),
-      ...dashboardPermissions({ tier: "member", policies: before }, scope),
-    ];
-    const beyond = dashboardPermissions(
+    const held = new Set([
+      ...grantableHeld(access, scope),
+      ...grantableHeld({ tier: "member", policies: before }, scope),
+    ]);
+    const beyond = grantableHeld(
       { tier: "member", policies: policies },
       scope,
-    ).filter((permission) => !held.includes(permission));
+    ).filter((permission) => !held.has(permission));
     if (beyond.length > 0) {
       throw new ClientError(
         `That grants ${beyond.join(", ")}, which you do not hold`,
@@ -147,7 +202,6 @@ export async function assertGrantsWithinReach(
   }
 }
 
-/** The first org role that holds the policy, or null when none does. */
 export async function roleHoldingPolicy(
   ctx: Ctx,
   policy: Doc<"agentPolicies">,
@@ -160,7 +214,6 @@ export async function roleHoldingPolicy(
   return roles.find((role) => role.policyIds.includes(policy._id)) ?? null;
 }
 
-/** Every custom role in the org. */
 export async function orgRoles(
   ctx: Ctx,
   orgId: Id<"orgs">,
@@ -171,7 +224,6 @@ export async function orgRoles(
     .collect();
 }
 
-/** The policies that still exist and are active, with the scope their row carries. */
 export async function activePolicies(
   ctx: Ctx,
   policyIds: readonly Id<"agentPolicies">[],
@@ -188,7 +240,6 @@ export async function activePolicies(
     }));
 }
 
-/** Whether the tier holds the action, or the policies allow it in the scope. Without a rule on `keys:read`, a granted `keys:write` reads, so a writer sees the list. */
 export function policiesAllowOrTier(
   access: MemberAccess,
   action: DashboardPolicyAction,
@@ -198,16 +249,14 @@ export function policiesAllowOrTier(
   const verdict = ruleVerdict(access.policies, action, scope);
   if (verdict) return verdict === "allow";
 
+  // With no rule on `keys:read`, a granted `keys:write` reads too: a writer sees the list.
   return (
     action === "keys:read" &&
     policiesAllow(access.policies, "keys:write", scope)
   );
 }
 
-/**
- * The org, plus every project and stage the policies or their rules name, each
- * once. A stage carries its project, as the stage's own checks evaluate it.
- */
+// A stage scope carries its project, as the stage's own checks evaluate it.
 async function scopesNamed(
   ctx: Ctx,
   policies: readonly ScopedPolicy[],
@@ -232,7 +281,6 @@ async function scopesNamed(
   return [...scopes.values()];
 }
 
-/** The id an equals-condition on `attribute` names, read as the table's id. */
 function idCondition<T extends "projects" | "stages">(
   ctx: Ctx,
   rule: PolicyRule,
@@ -249,7 +297,6 @@ function idCondition<T extends "projects" | "stages">(
     : undefined;
 }
 
-/** What the rules on one action say in one scope: a matching deny, else a matching allow, else nothing. */
 function ruleVerdict(
   policies: readonly ScopedPolicy[],
   action: string,
@@ -270,7 +317,71 @@ function ruleVerdict(
   return verdict;
 }
 
-/** A policy row made for one project or stage applies only there. */
+function orgWideUnconditional(policy: ScopedPolicy, rule: PolicyRule): boolean {
+  return (
+    !policy.projectId && !policy.stageId && (rule.conditions ?? []).length === 0
+  );
+}
+
+function allowCovers(
+  policy: ScopedPolicy,
+  rule: PolicyRule,
+  scope: DashboardScope | null,
+  resource: { id?: string },
+): boolean {
+  const ids = rule.resources?.resourceIds;
+  const coversResource =
+    ids === undefined ||
+    ids.includes("*") ||
+    (resource.id !== undefined && ids.includes(resource.id));
+  if (!coversResource) return false;
+  if (scope === null) return orgWideUnconditional(policy, rule);
+
+  return scopeHolds(policy, scope) && ruleApplies(rule, scope);
+}
+
+function denyReaches(
+  policy: ScopedPolicy,
+  rule: PolicyRule,
+  scope: DashboardScope | null,
+  resource: { id?: string },
+): boolean {
+  if (scope === null) return true;
+  if (!scopeHolds(policy, scope)) return false;
+  // A condition on anything but the project or stage has no value here, so it reaches.
+  const conditions = rule.conditions ?? [];
+  if (conditions.length > 0) {
+    return !conditions.every(isScopeCondition) || ruleApplies(rule, scope);
+  }
+  const ids = rule.resources?.resourceIds;
+
+  return (
+    ids === undefined ||
+    ids.includes("*") ||
+    resource.id === undefined ||
+    ids.includes(resource.id)
+  );
+}
+
+// The CLI and /mcp honor a member's API actions: granting one needs it held, as a dashboard one.
+function grantableHeld(access: MemberAccess, scope: DashboardScope): string[] {
+  return [
+    ...dashboardPermissions(access, scope),
+    ...API_POLICY_ACTIONS.filter(
+      (action) =>
+        access.tier !== "member" ||
+        policiesAllow(access.policies, action, scope),
+    ),
+  ];
+}
+
+function isScopeCondition(condition: PolicyCondition): boolean {
+  return (
+    condition.operator === "equals" &&
+    (condition.attribute === "project.id" || condition.attribute === "stage.id")
+  );
+}
+
 function scopeHolds(policy: DashboardScope, scope: DashboardScope): boolean {
   return (
     (!policy.projectId || policy.projectId === scope.projectId) &&
@@ -278,11 +389,7 @@ function scopeHolds(policy: DashboardScope, scope: DashboardScope): boolean {
   );
 }
 
-/**
- * A rule with no conditions applies everywhere; `project.id` and `stage.id`
- * equals-conditions pin it to that scope. Any other condition names an
- * attribute the dashboard has no value for, so the rule does not apply here.
- */
+// Any other condition names an attribute the dashboard has no value for: the rule never applies.
 function ruleApplies(rule: PolicyRule, scope: DashboardScope): boolean {
   return (rule.conditions ?? []).every((condition) => {
     if (condition.operator !== "equals") return false;

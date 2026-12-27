@@ -62,6 +62,11 @@ bun bench/bundles.ts --check dashboard|cli   # payload budgets, run where each i
   baseline's, since a different arch shifts the paths unevenly and the ratio
   cannot cancel that.
 
+A case that would fail is measured once more in a fresh process, and the faster
+number is graded. One process can run a single case far slower than the next
+one does, with a low spread, so its samples alone do not show it. A real
+regression is slow both times.
+
 A case whose own spread exceeds `noiseCeilingPct` reports as `NOISY` and never
 fails on drift; it still fails the ceiling when even its fastest sample is over
 it. Widen the case's sample, do not widen its threshold. A case whose runtime
@@ -87,6 +92,17 @@ the suite the same way. Only the ceilings catch that; keep them honest.
   ratio is a median and a mixed file bends it.
 - A `FASTER` result is a prompt to re-record, so the next regression is measured
   against the gain rather than the old number.
+- A case whose delta sits near its allowance on green runs, at a low spread, has
+  a stale baseline: features crept in under the allowance one PR at a time.
+  Find the PRs that added the cost first and name them in the re-baseline PR;
+  only cost that is wanted gets absorbed. Then re-baseline from recent runner
+  numbers (measured divided by the run's machine ratio, median over many runs),
+  not by widening its allowance.
+- When green runs show a machine ratio far from 1, the baselines come from another
+  host class. Refresh every case at once from the plain median over many runs.
+  Dividing by the ratio would keep the old host's scale, and since a case must
+  also be slower by the raw clock, a slow host's scale hides regressions. First
+  name the cases that got slower by the adjusted clock, as above.
 - `bundle-budgets.json` follows the same rules for payload sizes, with a 10%
   growth allowance and a 1.5x ceiling.
 

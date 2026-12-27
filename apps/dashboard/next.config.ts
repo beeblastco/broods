@@ -1,49 +1,53 @@
 import type { NextConfig } from "next";
-
-const isDev = process.env.NODE_ENV === "development";
-// `https:` and `wss:` cover hosted backends; a plain-http Convex or gateway
-// (the local stack, a self-hosted LAN) is allowed by its exact origin.
-const httpBackendSources = [
-  process.env.NEXT_PUBLIC_CONVEX_URL,
-  process.env.NEXT_PUBLIC_BROODS_BASE_URL,
-].flatMap((url): string[] => {
-  if (!url) return [];
-  const { host, protocol } = new URL(url);
-
-  return protocol === "http:" ? [`http://${host}`, `ws://${host}`] : [];
-});
-const contentSecurityPolicy = [
-  "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' blob: data: https:",
-  "font-src 'self' data:",
-  ["connect-src 'self' https: wss:", ...httpBackendSources].join(" "),
-  "frame-src 'self' https://checkout.stripe.com https://js.stripe.com",
-  "object-src 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-  "frame-ancestors 'none'",
-].join("; ");
+import {
+  assetOrigin,
+  contentSecurityPolicy,
+} from "./app/lib/contentSecurityPolicy";
+import { MCP_BUNDLE_PACKAGES } from "./app/lib/mcpBundlePackages";
 
 const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
-  // esbuild ships platform binaries; bundling it into the /api/mcp/bundle
-  // route crashes Turbopack. Load it from node_modules at runtime instead.
+  assetPrefix: assetOrigin,
+  env: {
+    DASHBOARD_ASSET_ORIGIN: assetOrigin ?? "",
+    DASHBOARD_BUILD_ID: crypto.randomUUID(),
+  },
+  // CDN chunk errors keep their stack, not "Script error."; the CDN must then send
+  // Access-Control-Allow-Origin on every chunk, or the page loads unstyled.
+  crossOrigin: "anonymous",
+  // esbuild ships platform binaries: bundling it into /api/mcp/bundle crashes Turbopack.
   serverExternalPackages: ["esbuild"],
+  // esbuild reads these from disk at request time, so the build cannot trace them itself.
+  outputFileTracingIncludes: {
+    "/api/mcp/bundle": [
+      `./node_modules/{${MCP_BUNDLE_PACKAGES.join(",")}}/**/*.{js,cjs,mjs,json}`,
+      "./node_modules/esbuild/{package.json,lib/main.js}",
+      "./esbuild-limited.sh",
+      "../../node_modules/.bun/@modelcontextprotocol+{core,server}@*/**/*.{js,cjs,mjs,json}",
+    ],
+  },
+  // Agent rules live in the root AGENTS.md; otherwise `next dev` writes one here.
+  agentRules: false,
   experimental: {
+    agentUpgrade: false,
     optimizePackageImports: ["@base-ui/react", "@xyflow/react", "lucide-react"],
   },
   headers: async function () {
     return [
       {
-        source: "/:path*",
+        // The complement of the proxy matcher; the proxy sets a nonce policy everywhere else.
+        source: "/:path(_next/.*|assets/.*|favicon\\.ico.*)",
         headers: [
           {
             key: "Content-Security-Policy",
-            value: contentSecurityPolicy,
+            value: contentSecurityPolicy(),
           },
+        ],
+      },
+      {
+        source: "/:path*",
+        headers: [
           {
             key: "X-Content-Type-Options",
             value: "nosniff",
@@ -53,15 +57,13 @@ const nextConfig: NextConfig = {
             value: "DENY",
           },
           {
-            // View state rides in the URL (search text, ids): send other
-            // sites the origin only, and nothing on an https→http downgrade.
+            // View state (search text, ids) rides in the URL.
             key: "Referrer-Policy",
             value: "strict-origin-when-cross-origin",
           },
           {
             key: "Permissions-Policy",
-            value:
-              "camera=(), microphone=(), geolocation=(), browsing-topics=()",
+            value: "camera=(), microphone=(), geolocation=()",
           },
         ],
       },

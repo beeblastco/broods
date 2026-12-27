@@ -1,14 +1,12 @@
-/**
- * Workspace config CRUD scoped to an account. Mirrors sandboxConfigs.ts, but the
- * config object holds no secrets and is stored in plaintext. The doc _id is the
- * public workspaceId; every mutation revalidates ownership against the
- * caller-supplied accountId. Also mints an R2 workspace's scoped credentials,
- * since only Convex can decrypt the env vars its keys reference.
- */
+// Like sandboxConfigs.ts, but a workspace config holds no secrets, so it is stored in plaintext.
 
 import { v, type Infer } from "convex/values";
 import { paginationOptsValidator, type PaginationResult } from "convex/server";
-import { internalMutation, internalQuery } from "../_generated/server";
+import {
+  internalMutation,
+  internalQuery,
+  type QueryCtx,
+} from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { loadValuesForAccount } from "../account/envVars";
 import { ACCOUNT_ENV_REF_PATTERN } from "../model/envRefs";
@@ -39,26 +37,6 @@ const storageRuleViolation = v.object({
   name: v.string(),
   bucket: v.optional(v.string()),
   reason: v.string(),
-});
-
-/**
- * Look up a workspace config by the public string id. The validator accepts
- * `v.string()` (not `v.id`) so unknown ids resolve to `null` instead of throwing.
- */
-export const getById = internalQuery({
-  args: {
-    accountId: v.id("accounts"),
-    workspaceId: v.string(),
-  },
-  returns: v.union(workspaceConfigDoc, v.null()),
-  handler: async (ctx, args): Promise<Doc<"workspaceConfigs"> | null> => {
-    const normalized = ctx.db.normalizeId("workspaceConfigs", args.workspaceId);
-    if (!normalized) return null;
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) return null;
-
-    return doc;
-  },
 });
 
 export const list = internalQuery({
@@ -96,10 +74,7 @@ export const listPage = internalQuery({
   },
 });
 
-/**
- * One page of stored workspaces that today's config rules refuse. Rows written
- * before a rule existed are never rewritten, they fail to resolve.
- */
+// Stored rows are never rewritten when a rule lands; a row it refuses fails to resolve.
 export const listStorageRuleViolations = internalQuery({
   args: { paginationOpts: paginationOptsValidator },
   returns: v.object({
@@ -186,23 +161,18 @@ export const update = internalMutation({
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
     const { accountId, workspaceId, ...patch } = args;
-    const normalized = ctx.db.normalizeId("workspaceConfigs", workspaceId);
-    if (!normalized) {
-      throw new ClientError(
-        "Workspace config does not belong to the supplied accountId",
-      );
-    }
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== accountId) {
+    const doc = await ownedWorkspace(ctx, accountId, workspaceId);
+    if (!doc) {
       throw new ClientError(
         "Workspace config does not belong to the supplied accountId",
       );
     }
 
-    await ctx.db.patch(normalized, {
+    await ctx.db.patch(doc._id, {
       ...(patch.name !== undefined && { name: patch.name }),
+      // Routes clear with an empty string: an undefined argument never arrives.
       ...(patch.description !== undefined && {
-        description: patch.description,
+        description: patch.description || undefined,
       }),
       ...(patch.config !== undefined && {
         config: patch.config,
@@ -222,31 +192,21 @@ export const remove = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args): Promise<null> => {
-    const normalized = ctx.db.normalizeId("workspaceConfigs", args.workspaceId);
-    if (!normalized) {
-      throw new ClientError(
-        "Workspace config does not belong to the supplied accountId",
-      );
-    }
-    const doc = await ctx.db.get(normalized);
-    if (!doc || doc.accountId !== args.accountId) {
+    const doc = await ownedWorkspace(ctx, args.accountId, args.workspaceId);
+    if (!doc) {
       throw new ClientError(
         "Workspace config does not belong to the supplied accountId",
       );
     }
 
-    await ctx.db.delete(normalized);
+    await ctx.db.delete(doc._id);
 
     return null;
   },
 });
 
-/**
- * Scoped one-hour credentials for an R2 workspace, for core's sandbox mounts
- * and harness reads and for the Convex file actions. `prefix` may narrow the
- * workspace prefix (a partitioned folder), never leave it. A mutation, not a
- * query: a cached query result would hand back expired credentials.
- */
+// Minted here because only Convex can decrypt the env vars the R2 keys reference.
+// A mutation, not a query: a cached query result would hand back expired credentials.
 export const r2Credentials = internalMutation({
   args: {
     accountId: v.string(),
@@ -260,10 +220,12 @@ export const r2Credentials = internalMutation({
     expiration: v.string(),
   }),
   handler: async (ctx, args): Promise<R2Credentials> => {
-    const id = ctx.db.normalizeId("workspaceConfigs", args.workspaceId);
-    const workspace = id ? await ctx.db.get(id) : null;
-    if (!workspace || workspace.accountId !== args.accountId)
-      throw new Error("Workspace not found");
+    const workspace = await ownedWorkspace(
+      ctx,
+      args.accountId,
+      args.workspaceId,
+    );
+    if (!workspace) throw new Error("Workspace not found");
     const storage = normalizeWorkspaceConfig(workspace.config).storage;
     const auth = workspaceStorageOwnAuth(storage);
     if (auth?.type !== "r2" || !storage.bucket || !storage.endpoint)
@@ -305,3 +267,15 @@ export const r2Credentials = internalMutation({
     });
   },
 });
+
+// The id is a string, so an unknown or malformed one reads as not owned instead of throwing.
+async function ownedWorkspace(
+  ctx: QueryCtx,
+  accountId: string,
+  workspaceId: string,
+): Promise<Doc<"workspaceConfigs"> | null> {
+  const id = ctx.db.normalizeId("workspaceConfigs", workspaceId);
+  const doc = id ? await ctx.db.get(id) : null;
+
+  return doc?.accountId === accountId ? doc : null;
+}

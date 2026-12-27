@@ -2,11 +2,11 @@
 
 import {
   AuthKitProvider,
-  useAccessToken,
   useAuth as useAuthKit,
 } from "@workos-inc/authkit-nextjs/components";
 import type { ComponentProps, ReactNode } from "react";
 import { createContext, useCallback, useContext, useMemo } from "react";
+import { renewToken } from "@/app/lib/renewToken";
 
 export interface SessionUser {
   email: string;
@@ -16,22 +16,19 @@ export interface SessionUser {
   profilePictureUrl: string | null;
 }
 
-/**
- * The signed-in user, from WorkOS or a self-hosted stack's admin key. Shaped
- * so `ConvexProviderWithAuth` takes `useSession` as its `useAuth` directly.
- */
+// Shaped so `ConvexProviderWithAuth` takes `useSession` as its `useAuth` directly.
 interface Session {
-  /** A token Convex accepts, or null when signed out. */
   fetchAccessToken: (options: {
     forceRefreshToken: boolean;
   }) => Promise<string | null>;
   isAuthenticated: boolean;
   isLoading: boolean;
+  /** Signed in with an install's admin key, so there is no plan to show or upgrade. */
+  selfHosted: boolean;
   signOut: () => void;
   user: SessionUser | null;
 }
 
-/** Which sign-in the root layout resolved: WorkOS AuthKit, or the self-hosted admin. */
 export type InitialSession =
   | {
       initialAuth: ComponentProps<typeof AuthKitProvider>["initialAuth"];
@@ -44,7 +41,6 @@ export type InitialSession =
 
 const SessionContext = createContext<Session | null>(null);
 
-/** Provides the session for `initial`'s kind to `useSession`. */
 export function SessionProvider({
   children,
   initial,
@@ -59,13 +55,15 @@ export function SessionProvider({
   }
 
   return (
-    <AuthKitProvider initialAuth={initial.initialAuth}>
+    <AuthKitProvider
+      initialAuth={initial.initialAuth}
+      onSessionExpired={reloadIfSignedOut}
+    >
       <WorkOSSession>{children}</WorkOSSession>
     </AuthKitProvider>
   );
 }
 
-/** The session `SessionProvider` holds; the app reads the user, Convex the token. */
 export function useSession(): Session {
   const session = useContext(SessionContext);
   if (!session) throw new Error("useSession needs a SessionProvider");
@@ -73,9 +71,7 @@ export function useSession(): Session {
   return session;
 }
 
-// The layout hands over a short-lived Convex token, so Convex authenticates
-// with no round trip; a forced refresh, before it expires, asks
-// /auth/session for the next one, and null once signed out signs the app out.
+// The layout's short-lived token lets Convex authenticate with no round trip.
 function SelfHostSession({
   children,
   session,
@@ -89,15 +85,12 @@ function SelfHostSession({
         forceRefreshToken,
       }): Promise<string | null> => {
         if (!session) return null;
-        if (!forceRefreshToken) return session.token;
-        const response = await fetch("/auth/session", { cache: "no-store" });
-        if (!response.ok) return null;
-        const { token }: { token: string | null } = await response.json();
 
-        return token;
+        return forceRefreshToken ? await renewToken() : session.token;
       },
       isAuthenticated: session !== null,
       isLoading: false,
+      selfHosted: true,
       signOut: (): void => void signOutSelfHost(),
       user: session?.user ?? null,
     }),
@@ -115,14 +108,12 @@ async function signOutSelfHost(): Promise<void> {
   window.location.assign("/auth/key");
 }
 
-// AuthKit's user and access token, under AuthKitProvider, as a Session.
 function WorkOSSession({
   children,
 }: {
   children: ReactNode;
 }): React.JSX.Element {
-  const { loading, signOut, user } = useAuthKit();
-  const { getAccessToken, refresh } = useAccessToken();
+  const { loading, user } = useAuthKit();
   const fetchAccessToken = useCallback(
     async ({
       forceRefreshToken,
@@ -130,30 +121,41 @@ function WorkOSSession({
       forceRefreshToken: boolean;
     }): Promise<string | null> => {
       if (!user) return null;
-      try {
-        return (
-          (forceRefreshToken ? await refresh() : await getAccessToken()) ?? null
-        );
-      } catch (error) {
-        console.error("Failed to get access token:", error);
 
-        return null;
-      }
+      return forceRefreshToken ? await renewToken() : takeEagerToken();
     },
-    [getAccessToken, refresh, user],
+    [user],
   );
   const value = useMemo(
     (): Session => ({
       fetchAccessToken: fetchAccessToken,
       isAuthenticated: !!user,
       isLoading: loading ?? false,
-      signOut: (): void => void signOut(),
+      selfHosted: false,
+      signOut: (): void => window.location.assign("/auth/sign-out"),
       user: user,
     }),
-    [fetchAccessToken, loading, signOut, user],
+    [fetchAccessToken, loading, user],
   );
 
   return (
     <SessionContext.Provider value={value}>{children}</SessionContext.Provider>
   );
+}
+
+// The proxy's `eagerAuth` cookie, read once: it holds the token this document was served with.
+function takeEagerToken(): string | null {
+  const token = /(?:^|; )workos-access-token=([^;]+)/.exec(document.cookie);
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `workos-access-token=; SameSite=Lax; Max-Age=0${secure}`;
+
+  return token ? token[1] : null;
+}
+
+// Authkit calls this when its check on tab focus gets no answer: signed out elsewhere, or only
+// offline, where a reload would replace the page with the browser's error.
+function reloadIfSignedOut(): void {
+  void renewToken().then((token): void => {
+    if (token === null) window.location.reload();
+  });
 }

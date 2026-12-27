@@ -1,14 +1,10 @@
-/**
- * Cron CRUD (`/v1/crons*`) plus the run history at `/v1/crons/{id}/runs`.
- * Table writes and schedule registration happen together in agent/crons.
- */
-
+import { serviceEnv, serviceHeaders } from "../../model/serviceBridge";
 import { type ActionCtx } from "../../_generated/server";
 import { internal } from "../../_generated/api";
 import type { Id } from "../../_generated/dataModel";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
-import { isPlainObject } from "../../model/objects";
 import type { RolePrincipal } from "../../model/apiAuthorization";
+import { isOneTimeSchedule } from "../../model/cronRules";
 import { toCronResponse, toCronRunResponse } from "../../model/responses";
 import {
   json,
@@ -18,10 +14,6 @@ import {
   writeAudit,
 } from "./shared";
 
-/**
- * List/create on the collection, get/patch/delete by id. Mirrors core's former
- * handleCronRoute contract.
- */
 export async function handleCronRoute(
   ctx: ActionCtx,
   req: Request,
@@ -31,18 +23,52 @@ export async function handleCronRoute(
   runs: boolean,
   role: RolePrincipal | undefined,
 ): Promise<Response> {
+  if (runs && cronId && req.method === "POST") {
+    const job = await ctx.runQuery(internal.agent.crons.getById, {
+      accountId: accountId,
+      cronId: cronId,
+    });
+    if (!job) return jsonError(404, "Cron job not found");
+    if (isOneTimeSchedule(job.scheduleExpression))
+      return jsonError(400, "Only recurring jobs can run on demand");
+    const service = serviceEnv();
+    const response = await fetch(service.url + "/v1/cron-runs", {
+      method: "POST",
+      headers: serviceHeaders(accountId, service.secret),
+      body: JSON.stringify({
+        kind: "cron",
+        accountId: accountId,
+        cronId: job._id,
+        manual: true,
+      }),
+    });
+    // Core's body already carries the API error shape, e.g. 403 invocation_denied.
+    if (!response.ok)
+      return new Response(await response.text(), {
+        status: response.status,
+        headers: refusalHeaders(response.headers),
+      });
+    await writeAudit(ctx, {
+      accountId: accountId,
+      actor: actor,
+      action: "run",
+      resource: { kind: "cron", id: job._id, name: job.name },
+      summary: "Cron job run on demand",
+      detailsJson: auditDetailsJson({ cronId: job._id }),
+    });
+
+    return json({ accepted: true });
+  }
   if (runs && cronId)
     return await handleCronRunsRoute(ctx, req, accountId, cronId);
   if (!cronId)
     return await handleCronCollectionRoute(ctx, req, accountId, actor);
 
   if (req.method === "GET") {
-    const record = await ctx
-      .runQuery(internal.agent.crons.getById, {
-        accountId: accountId,
-        cronId: cronId as Id<"crons">,
-      })
-      .catch(() => null);
+    const record = await ctx.runQuery(internal.agent.crons.getById, {
+      accountId: accountId,
+      cronId: cronId,
+    });
 
     return record
       ? json(toCronResponse(record))
@@ -52,12 +78,10 @@ export async function handleCronRoute(
     return await patchCronRoute(ctx, req, accountId, actor, cronId, role);
   }
   if (req.method === "DELETE") {
-    const existing = await ctx
-      .runQuery(internal.agent.crons.getById, {
-        accountId: accountId,
-        cronId: cronId as Id<"crons">,
-      })
-      .catch(() => null);
+    const existing = await ctx.runQuery(internal.agent.crons.getById, {
+      accountId: accountId,
+      cronId: cronId,
+    });
     const deleted = await ctx.runMutation(internal.agent.crons.remove, {
       accountId: accountId,
       cronId: cronId,
@@ -108,22 +132,13 @@ async function handleCronCollectionRoute(
       accountId: accountId,
       input: await req.json(),
     });
-    const cronRecord = isPlainObject(cron) ? cron : {};
     await writeAudit(ctx, {
       accountId: accountId,
       actor: actor,
       action: "created",
-      resource: {
-        kind: "cron",
-        id:
-          typeof cronRecord.cronId === "string" ? cronRecord.cronId : undefined,
-        name: typeof cronRecord.name === "string" ? cronRecord.name : undefined,
-      },
+      resource: { kind: "cron", id: cron.cronId, name: cron.name },
       summary: "Cron job created",
-      detailsJson:
-        typeof cronRecord.cronId === "string"
-          ? auditDetailsJson({ cronId: cronRecord.cronId })
-          : undefined,
+      detailsJson: auditDetailsJson({ cronId: cron.cronId }),
     });
 
     return json(cron, 201);
@@ -138,7 +153,7 @@ async function handleCronRunsRoute(
   accountId: Id<"accounts">,
   cronId: string,
 ): Promise<Response> {
-  if (req.method !== "GET") return methodNotAllowed(["GET"]);
+  if (req.method !== "GET") return methodNotAllowed(["GET", "POST"]);
   const ownedCronId = cronId as Id<"crons">;
 
   // A cron id that is not a real id reads as an empty list, not a 500.
@@ -180,20 +195,25 @@ async function patchCronRoute(
       : {}),
   });
   if (cron) {
-    const cronRecord = isPlainObject(cron) ? cron : {};
     await writeAudit(ctx, {
       accountId: accountId,
       actor: actor,
       action: "updated",
-      resource: {
-        kind: "cron",
-        id: typeof cronRecord.cronId === "string" ? cronRecord.cronId : cronId,
-        name: typeof cronRecord.name === "string" ? cronRecord.name : undefined,
-      },
+      resource: { kind: "cron", id: cron.cronId, name: cron.name },
       summary: "Cron job updated",
       detailsJson: auditDetailsJson({ cronId: cronId }),
     });
   }
 
   return cron ? json(cron) : jsonError(404, "Cron job not found");
+}
+
+// A plan refusal's wait headers tell the client when to retry.
+function refusalHeaders(source: Headers): Headers {
+  const headers = new Headers({ "content-type": "application/json" });
+  for (const [name, value] of source)
+    if (name === "retry-after" || name.startsWith("ratelimit"))
+      headers.set(name, value);
+
+  return headers;
 }

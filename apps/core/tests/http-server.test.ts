@@ -1,11 +1,4 @@
-/**
- * server.ts keeps its logic in exported functions rather than inside the
- * `import.meta.main` block: CoreRequest synthesis, path routing, waitUntil
- * draining, and the router that dispatches between the handlers. These tests
- * cover them without starting a server.
- */
-
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, jest } from "bun:test";
 import type { CoreRequest, RequestContext } from "../src/shared/http.ts";
 import { drainInFlight, waitUntil } from "../src/shared/in-flight.ts";
 import {
@@ -31,7 +24,7 @@ async function buildCoreRequest(
     ...(input.body !== undefined ? { body: input.body } : {}),
   });
 
-  return toCoreRequest(request, url, socketAddress);
+  return toCoreRequest(request, url, socketAddress, await request.text());
 }
 
 describe("toCoreRequest", () => {
@@ -52,7 +45,6 @@ describe("toCoreRequest", () => {
     expect(request.query.get("limit")).toBe("2");
     expect(request.query.get("q")).toBe("a b");
     expect(request.method).toBe("POST");
-    // Rightmost XFF entry (the proxy-appended peer), not the spoofable leftmost.
     expect(request.clientIp).toBe("10.0.0.1");
     expect(request.headers["x-custom-header"]).toBe("Value-Kept");
     expect(request.headers["content-type"]).toBe("application/json");
@@ -60,7 +52,6 @@ describe("toCoreRequest", () => {
   });
 
   it("derives clientIp from the rightmost X-Forwarded-For entry (proxy-appended, unspoofable)", async () => {
-    // Client prepends spoofed entries; traefik appends the real peer last.
     const request = await buildCoreRequest({
       method: "POST",
       headers: { "x-forwarded-for": "1.1.1.1, 2.2.2.2, 203.0.113.7" },
@@ -73,26 +64,6 @@ describe("toCoreRequest", () => {
     const request = await buildCoreRequest({}, "192.0.2.4");
     expect(request.clientIp).toBe("192.0.2.4");
   });
-
-  it("splits the Cookie header into the cookies array", async () => {
-    const request = await buildCoreRequest({
-      method: "POST",
-      headers: { Cookie: "session=abc; theme=dark" },
-      body: "{}",
-    });
-    expect(request.cookies).toEqual(["session=abc", "theme=dark"]);
-  });
-
-  it("passes UTF-8 request bodies through as text and uses empty string when bodyless", async () => {
-    const withBody = await buildCoreRequest({
-      method: "POST",
-      body: "hello\nworld",
-    });
-    expect(withBody.body).toBe("hello\nworld");
-
-    const bodyless = await buildCoreRequest({ url: "http://127.0.0.1/status" });
-    expect(bodyless.body).toBe("");
-  });
 });
 
 describe("routesToAccountManage", () => {
@@ -101,16 +72,16 @@ describe("routesToAccountManage", () => {
     expect(routesToAccountManage("DELETE", "/v1/accounts/acct_1")).toBe(true);
     expect(routesToAccountManage("DELETE", "/v1/account")).toBe(true);
     expect(routesToAccountManage("POST", "/v1/sandboxes/sbx/exec")).toBe(true);
+    expect(
+      routesToAccountManage("POST", "/v1/sandboxes/sbx/machine/recheck"),
+    ).toBe(true);
     expect(routesToAccountManage("POST", "/v1/sandboxes/sbx/terminate")).toBe(
       true,
     );
   });
 
   it("routes config-plane CRUD paths and invocations to the harness", () => {
-    // Account metadata/rotation plus agent, skills, tools, workspace files,
-    // cron, policy, workspace, and sandbox config CRUD are Convex config-plane
-    // routes (gateway-forwarded); a core hit falls through to the harness 404
-    // path. Invocations are harness-owned.
+    // Convex owns config-plane CRUD (gateway-forwarded); a core hit falls to the harness 404.
     const configPlanePaths = [
       "/v1/agents",
       "/v1/agents/my-agent",
@@ -159,22 +130,24 @@ describe("waitUntil drain", () => {
     );
     waitUntil(Promise.reject(new Error("boom")));
 
-    const drained = drainInFlight().then(() => "drained" as const);
-    const raced = await Promise.race([
-      drained,
-      Bun.sleep(50).then(() => "pending" as const),
-    ]);
-    expect(raced).toBe("pending");
-    expect(afterDone).toBe(false);
-
+    let drained = false;
+    const drain = drainInFlight().then((): void => {
+      drained = true;
+    });
+    // Work settles on microtasks: one macrotask turn resolves any drain not waiting on `release`.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const early = { drained: drained, afterDone: afterDone };
+    // Released first so a failed assert cannot leave the promise for later drains to wait on.
     release();
-    await drained;
+    await drain;
+    expect(early).toEqual({ drained: false, afterDone: false });
     expect(afterDone).toBe(true);
   });
 });
 
 describe("createRoute", () => {
   const REQUEST_BUDGET_MS = 60_000;
+  const SIGNED_IN = "Bearer known";
 
   function routeWith(overrides: Partial<CoreRouteHandlers> = {}): {
     route: ReturnType<typeof createRoute>;
@@ -201,6 +174,9 @@ describe("createRoute", () => {
 
           return new Response("harness");
         },
+        isSignedIn: async (request) =>
+          request.headers.authorization === SIGNED_IN,
+        readiness: async () => ({ convex: "ok" }),
         routesToMedia: () => false,
         ...overrides,
       },
@@ -216,6 +192,21 @@ describe("createRoute", () => {
     const response = await route(new Request("http://core/healthz"), undefined);
 
     expect(await response.json()).toEqual({ status: "ok" });
+    expect(calls).toEqual([]);
+  });
+
+  it("answers readiness with 503 naming the check that is down", async () => {
+    const { route, calls } = routeWith({
+      readiness: async () => ({ nats: "down", convex: "ok" }),
+    });
+
+    const response = await route(new Request("http://core/readyz"), undefined);
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      checks: { nats: "down", convex: "ok" },
+      status: "degraded",
+    });
     expect(calls).toEqual([]);
   });
 
@@ -280,6 +271,181 @@ describe("createRoute", () => {
 
     expect(response.headers.get("x-request-id")).toBeTruthy();
     expect(response.headers.get("x-request-id")).not.toBe("not a valid id");
+  });
+
+  it("refuses a large body past the in-flight budget, admits a small one, and recovers", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { route, calls } = routeWith({
+      harnessHandler: async (request) => {
+        calls.push("harness");
+        if (request.body.length > 64 * 1024) await gate;
+
+        return new Response("harness");
+      },
+    });
+    const post = (bytes: number): Promise<Response> =>
+      route(
+        new Request("http://127.0.0.1/v1/webhooks/acct/slack", {
+          method: "POST",
+          headers: { authorization: SIGNED_IN },
+          body: "x".repeat(bytes),
+        }),
+        undefined,
+      );
+    // The server takes 10 MiB a request: nine of those and one more leave 16 KiB of budget.
+    const mib = 1024 * 1024;
+    const held = [
+      ...Array.from({ length: 9 }, () => post(10 * mib)),
+      post(6 * mib - 16 * 1024),
+    ];
+    while (calls.length < held.length) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    const refused = await post(10 * mib);
+    const small = await post(32 * 1024);
+    const early = {
+      refused: refused.status,
+      small: small.status,
+      calls: calls.length,
+    };
+    // Released first so a failed assert cannot leave the held posts pending.
+    release();
+    await Promise.all(held);
+
+    expect(early).toEqual({ refused: 503, small: 200, calls: 11 });
+    expect(refused.headers.get("retry-after")).toBe("5");
+    expect((await post(10 * mib)).status).toBe(200);
+  });
+
+  it("keeps the signed-in callers' budget when stalled bodies come without a valid credential", async () => {
+    const { route, calls } = routeWith();
+    const mib = 1024 * 1024;
+    const uploads: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const stalled = Array.from({ length: 32 }, (_, i) =>
+      route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: i % 2 ? { authorization: "Bearer made-up" } : {},
+          body: new ReadableStream<Uint8Array>({
+            start: function (controller): void {
+              uploads.push(controller);
+              controller.enqueue(new Uint8Array(4 * mib));
+            },
+          }),
+        }),
+        undefined,
+      ),
+    );
+    await Bun.sleep(20);
+    const post = (bytes: number, authorization?: string): Promise<Response> =>
+      route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: authorization ? { authorization: authorization } : {},
+          body: "x".repeat(bytes),
+        }),
+        undefined,
+      );
+    const signedIn = await post(10 * mib, SIGNED_IN);
+    const madeUp = await post(mib, "Bearer made-up");
+    const webhook = await post(32 * 1024);
+    // Closed first so a failed assert cannot leave the uploads pending.
+    for (const upload of uploads)
+      try {
+        upload.close();
+      } catch {
+        // Refused, so core already cancelled it.
+      }
+    const answers = await Promise.all(stalled);
+
+    expect([signedIn.status, madeUp.status, webhook.status]).toEqual([
+      200, 503, 200,
+    ]);
+    expect(answers.filter(({ status }) => status === 503).length).toBe(24);
+    expect(calls.length).toBe(10);
+    expect((await post(10 * mib)).status).toBe(200);
+  });
+
+  it("answers a large body as one without a login when its credential cannot be checked", async () => {
+    const { route } = routeWith({
+      isSignedIn: async () => {
+        throw new Error("convex is away");
+      },
+    });
+
+    const response = await route(
+      new Request("http://127.0.0.1/v1/runs", {
+        method: "POST",
+        headers: { authorization: SIGNED_IN },
+        body: "x".repeat(1024 * 1024),
+      }),
+      undefined,
+    );
+
+    expect(response.status).toBe(200);
+  });
+
+  it("refuses a body that is still arriving at the read deadline", async () => {
+    jest.useFakeTimers();
+    try {
+      const { route, calls } = routeWith();
+      const response = route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          body: new ReadableStream<Uint8Array>({
+            start: function (controller): void {
+              controller.enqueue(new TextEncoder().encode("{"));
+            },
+          }),
+        }),
+        undefined,
+      );
+      await Promise.resolve();
+      jest.advanceTimersByTime(60_000);
+
+      expect((await response).status).toBe(408);
+      expect(calls).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("refuses a large body whose credential is still being checked at the read deadline", async () => {
+    jest.useFakeTimers();
+    try {
+      const checks: string[] = [];
+      const { route, calls } = routeWith({
+        isSignedIn: async (request) => {
+          checks.push(request.path);
+
+          return await new Promise<boolean>(() => {});
+        },
+      });
+      const response = route(
+        new Request("http://127.0.0.1/v1/runs", {
+          method: "POST",
+          headers: { authorization: SIGNED_IN },
+          // Past the budget of callers without a login, which must not turn the 408 into a 503.
+          body: new ReadableStream<Uint8Array>({
+            start: function (controller): void {
+              controller.enqueue(new Uint8Array(33 * 1024 * 1024));
+            },
+          }),
+        }),
+        undefined,
+      );
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      expect(checks).toEqual(["/v1/runs"]);
+      jest.advanceTimersByTime(60_000);
+
+      expect((await response).status).toBe(408);
+      expect(calls).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("turns a handler failure into a stamped 500 envelope", async () => {

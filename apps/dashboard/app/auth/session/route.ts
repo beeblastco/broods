@@ -1,3 +1,5 @@
+import { refreshSession, TokenRefreshError } from "@workos-inc/authkit-nextjs";
+import { OauthException } from "@workos-inc/node";
 import { NextRequest, NextResponse } from "next/server";
 import { parseReturnTo } from "@/app/lib/authConfig";
 import {
@@ -11,24 +13,20 @@ import {
   signSessionToken,
 } from "@/app/lib/selfHostSession";
 
-/**
- * A fresh short-lived Convex token for the signed-in admin, for the client's
- * refresh before the one from the page expires; `null` once signed out.
- */
+// The client's Convex token refresh; `null` once signed out. Always a new WorkOS token: Convex
+// times the next refresh as if it was issued now.
 export async function GET(): Promise<NextResponse<{ token: string | null }>> {
-  const session = selfHosted ? await currentSession() : null;
+  const token = selfHosted
+    ? (await currentSession())?.token
+    : await renewWorkOSToken();
 
   return NextResponse.json(
-    { token: session?.token ?? null },
+    { token: token ?? null },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
 
-/**
- * The self-hosted session. POST is the admin-key form, DELETE signs out. Both
- * end in a full page load, so the root layout renders the new session.
- * @returns 303 to `returnTo` with the session cookie, or back to the form with the error
- */
+// Both end in a full page load, so the root layout renders the new session.
 export async function POST(request: NextRequest): Promise<NextResponse> {
   const form = await request.formData();
   const key = form.get("key");
@@ -57,10 +55,26 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   return response;
 }
 
-/** Signs out: drops the session cookie; the client then loads the key page. */
 export async function DELETE(): Promise<NextResponse> {
   const response = new NextResponse(null, { status: 204 });
   response.cookies.delete(SESSION_COOKIE);
 
   return response;
+}
+
+// Undefined once WorkOS says the session has ended. Any other failure throws, and the client
+// retries.
+async function renewWorkOSToken(): Promise<string | undefined> {
+  try {
+    return (await refreshSession()).accessToken;
+  } catch (error) {
+    if (
+      error instanceof TokenRefreshError &&
+      error.cause instanceof OauthException &&
+      error.cause.error === "invalid_grant"
+    ) {
+      return undefined;
+    }
+    throw error;
+  }
 }

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { RolePrincipal } from "@broods/convex/model/apiAuthorization";
+import type { UserToken } from "@broods/convex/model/userToken";
 import {
   createIncomingEventRouter,
+  listRunnableAgents,
   type AsyncDirectInboundEvent,
   type ChannelInboundEvent,
   type DirectInboundEvent,
@@ -13,12 +16,16 @@ import {
   scopedDirectEventId,
 } from "../src/shared/runtime-keys.ts";
 import type { AuthContext, StageTicketScope } from "../src/shared/auth.ts";
+import { setStorageForTests, type Storage } from "../src/shared/storage.ts";
 import { coreRequest } from "./helpers/http.ts";
 
 const STAGE_TICKET: StageTicketScope = {
   projectId: "proj_1",
   stageId: "stage_1",
   sandboxWrite: false,
+  readOnly: false,
+  admin: false,
+  expiresAt: 1_900_000_000_000,
 };
 const CHILD_RUN_ID = `run_${"b".repeat(32)}`;
 const TEST_RUN_ID = `run_${"a".repeat(32)}`;
@@ -57,14 +64,11 @@ const TEST_AGENT = {
   agentId: "agent_test",
   name: "Test agent",
   status: "active" as const,
-  // Opted into the public endpoint so the deployment (runtime-key) path is allowed.
   config: { ...TEST_ACCOUNT.config, publicAccess: true },
   createdAt: "2026-04-24T00:00:00.000Z",
   updatedAt: "2026-04-24T00:00:00.000Z",
 };
 
-// A second agent that has NOT opted into the public endpoint, used to assert the
-// secure-by-default gate on the deployment (runtime-key) path.
 const TEST_AGENT_PRIVATE = {
   ...TEST_AGENT,
   agentId: "agent_private",
@@ -91,14 +95,17 @@ afterEach(() => {
 });
 
 describe("direct API ingress", () => {
-  it("gives observability scope to a stage ticket, never the embeddable key", async () => {
-    const scopeFor = async (stageTicket: boolean): Promise<ResponseShape> =>
+  it("gives observability scope to a stage ticket, agent socket scope to the embeddable key too", async () => {
+    const scopeFor = async (
+      stageTicket: boolean,
+      socket: "agent-socket" | "observability" = "observability",
+    ): Promise<ResponseShape> =>
       await routeIncomingEvent(
         createEvent(
           {},
           { authorization: "Bearer token" },
           {
-            rawPath: "/v1/internal/observability-scope",
+            rawPath: `/v1/internal/${socket}-scope`,
             addDefaultAgentId: false,
           },
         ),
@@ -122,7 +129,21 @@ describe("direct API ingress", () => {
       projectSlug: "demo",
       stageSlug: "development",
       endpointIds: ["env-endpoint"],
+      expiresAt: STAGE_TICKET.expiresAt,
     });
+    // The agent socket runs every turn through the run paths, which hold the
+    // key to public agents of its stage, so the key gets its stage's scope.
+    const key = await scopeFor(false, "agent-socket");
+    expect(key.statusCode).toBe(200);
+    expect(JSON.parse(key.body ?? "{}")).toEqual({
+      accountId: TEST_ACCOUNT.accountId,
+      projectSlug: "demo",
+      stageSlug: "development",
+      endpointIds: ["env-endpoint"],
+    });
+    expect(
+      JSON.parse((await scopeFor(true, "agent-socket")).body ?? "{}"),
+    ).toMatchObject({ expiresAt: STAGE_TICKET.expiresAt });
   });
 
   it("returns 401 when the account bearer token is missing", async () => {
@@ -228,27 +249,15 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -303,16 +312,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -340,24 +340,10 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return { statusCode: 202, body: "{}" };
-        },
+        handleDirectRequest: capture(handledEvents, 202, "{}"),
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-                stageTicket: STAGE_TICKET,
-              }
-            : null,
+        authResolver: deploymentAuth(STAGE_TICKET),
       },
     );
 
@@ -388,11 +374,7 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return { statusCode: 202, body: "{}" };
-        },
+        handleDirectRequest: capture(handledEvents, 202, "{}"),
       }),
       {
         authResolver: async (headers): Promise<AuthContext | null> =>
@@ -460,11 +442,7 @@ describe("direct API ingress", () => {
   it("scopes a public continue key like a run and refuses continue with events", async () => {
     const handledEvents: DirectInboundEvent[] = [];
     const handlers = createHandlers({
-      handleDirectRequest: async (event) => {
-        handledEvents.push(event);
-
-        return { statusCode: 202, body: "{}" };
-      },
+      handleDirectRequest: capture(handledEvents, 202, "{}"),
     });
 
     const accepted = await routeIncomingEvent(
@@ -517,15 +495,12 @@ describe("direct API ingress", () => {
         { authorization: "Bearer secret" },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
     );
 
@@ -558,16 +533,7 @@ describe("direct API ingress", () => {
       ),
       createHandlers(),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -598,16 +564,7 @@ describe("direct API ingress", () => {
       ),
       createHandlers(),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -655,6 +612,75 @@ describe("direct API ingress", () => {
         }),
       });
       expect(allowed.statusCode).toBe(200);
+    }
+  });
+
+  it("accepts tool limits and model selection under allowRunOverrides when no policy is set", async (): Promise<void> => {
+    for (const change of [
+      { model: { provider: "anthropic", modelId: "small" } },
+      { tools: { activeTools: ["read"] } },
+    ]) {
+      const response = await runtimeKeyRequest(
+        { ...USER_TURN, ...change },
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: { ...TEST_AGENT.config, allowRunOverrides: true },
+          }),
+        },
+      );
+      expect(response.statusCode).toBe(200);
+    }
+  });
+  it("refuses per-run providerOptions for a harness agent", async () => {
+    const response = await runtimeKeyRequest(
+      {
+        ...USER_TURN,
+        model: { providerOptions: { openai: { reasoningEffort: "high" } } },
+      },
+      {
+        agentLoader: async () => ({
+          ...TEST_AGENT,
+          config: {
+            ...TEST_AGENT.config,
+            allowRunOverrides: true,
+            harness: { type: "codex", permissionMode: "allow-all" },
+            sandboxes: ["sandbox_1"],
+          },
+        }),
+      },
+    );
+
+    expect(response.statusCode).toBe(400);
+    expect(JSON.stringify(responseJson(response))).toContain(
+      "model.providerOptions is not supported with config.harness",
+    );
+  });
+
+  it("refuses per-run requireHook or needsApproval for a harness agent", async (): Promise<void> => {
+    for (const tools of [
+      { requireHook: ["bash"] },
+      { needsApproval: ["bash"] },
+    ]) {
+      const response = await runtimeKeyRequest(
+        { ...USER_TURN, tools: tools },
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: {
+              ...TEST_AGENT.config,
+              allowRunOverrides: true,
+              harness: { type: "codex", permissionMode: "allow-all" },
+              sandboxes: ["sandbox_1"],
+            },
+          }),
+        },
+      );
+
+      expect(response.statusCode).toBe(400);
+      expect(JSON.stringify(responseJson(response))).toContain(
+        "not supported with config.harness",
+      );
     }
   });
 
@@ -715,8 +741,7 @@ describe("direct API ingress", () => {
   });
 
   it("keeps direct API disabled for a path that matches no run shape", async () => {
-    // The retired slug-first URL no longer parses as a public endpoint, so a
-    // gate keyed on the recognized shapes would have let it dispatch a run.
+    // The retired slug-first URL parses as no run shape; a gate keyed on shapes would dispatch it.
     const response = await routeIncomingEvent(
       createEvent(
         {
@@ -982,16 +1007,7 @@ describe("direct API ingress", () => {
       ),
       createHandlers(),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -1070,6 +1086,31 @@ describe("direct API ingress", () => {
       error: {
         message:
           "Request body must include a non-empty events or answers array",
+      },
+    });
+  });
+
+  it("returns 400 when answers carry run overrides the resumed run would drop", async (): Promise<void> => {
+    const response = await routeIncomingEvent(
+      createEvent(
+        {
+          eventId: "one",
+          conversationKey: "alpha",
+          answers: [{ statusId: "status_1", answers: { q1: ["yes"] } }],
+          system: { role: "system", content: "Be brief." },
+        },
+        {
+          authorization: "Bearer secret",
+        },
+      ),
+      createHandlers(),
+    );
+
+    expect(response.statusCode).toBe(400);
+    expect(responseJson(response)).toMatchObject({
+      error: {
+        message:
+          "Request body cannot combine continue or answers with system, model or tool overrides",
       },
     });
   });
@@ -1177,15 +1218,12 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
     );
 
@@ -1246,11 +1284,7 @@ describe("direct API ingress", () => {
         { authorization: "Bearer secret" },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return { statusCode: 202, body: "{}" };
-        },
+        handleDirectRequest: capture(handledEvents, 202, "{}"),
       }),
     );
 
@@ -1266,11 +1300,7 @@ describe("direct API ingress", () => {
   it("rejects an idempotency key that is not a string", async () => {
     const handledEvents: DirectInboundEvent[] = [];
     const handlers = createHandlers({
-      handleDirectRequest: async (event) => {
-        handledEvents.push(event);
-
-        return { statusCode: 202, body: "{}" };
-      },
+      handleDirectRequest: capture(handledEvents, 202, "{}"),
     });
     const numeric = await routeIncomingEvent(
       createEvent(
@@ -1329,15 +1359,12 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
     );
 
@@ -1399,15 +1426,12 @@ describe("direct API ingress", () => {
         },
       ),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handledEvents.push(event);
-
-          return {
-            statusCode: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8" },
-            body: "ok",
-          };
-        },
+        handleDirectRequest: capture(
+          handledEvents,
+          200,
+          "ok",
+          "text/plain; charset=utf-8",
+        ),
       }),
     );
 
@@ -1578,16 +1602,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -1642,16 +1657,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
       },
     );
 
@@ -1864,16 +1870,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
         ingressStatusLoader: async () =>
           ingressStatus(
             scopedDirectEventId(
@@ -1922,16 +1919,7 @@ describe("direct API ingress", () => {
         },
       }),
       {
-        authResolver: async (headers) =>
-          headers.authorization === "Bearer bsk_example"
-            ? {
-                kind: "deployment",
-                account: TEST_ACCOUNT,
-                endpointId: "env-endpoint",
-                projectSlug: "demo",
-                stageSlug: "development",
-              }
-            : null,
+        authResolver: deploymentAuth(),
         ingressStatusLoader: async () =>
           ingressStatus(
             scopedDirectEventId(
@@ -1950,6 +1938,81 @@ describe("direct API ingress", () => {
       error: { code: "public_access_disabled" },
     });
     expect(handledEvents).toEqual([]);
+  });
+
+  it("lets a read-only stage ticket read a run but start none and list no agent", async () => {
+    const handledEvents: DirectInboundEvent[] = [];
+    const readOnly: AuthContext = {
+      kind: "deployment",
+      account: TEST_ACCOUNT,
+      endpointId: "env-endpoint",
+      projectSlug: "demo",
+      stageSlug: "development",
+      stageTicket: { ...STAGE_TICKET, readOnly: true },
+    };
+    const handlers = createHandlers({
+      handleDirectRequest: capture(handledEvents, 202, "{}"),
+      handleStatusRequest: async () => ({ statusCode: 200, body: "{}" }),
+    });
+    const options: IntegrationRoutingOptions = {
+      authResolver: async (): Promise<AuthContext> => readOnly,
+      ingressStatusLoader: async () =>
+        ingressStatus(
+          scopedDirectEventId(
+            TEST_ACCOUNT.accountId,
+            TEST_AGENT_PRIVATE.agentId,
+            "one",
+          ),
+          "alpha",
+          TEST_AGENT_PRIVATE.agentId,
+        ),
+    };
+
+    const run = await routeIncomingEvent(
+      createEvent(
+        {
+          agentId: "agent_private",
+          eventId: "continue-1",
+          conversationKey: "acct:acct_test:agent:agent_private:tg:42",
+          continue: true,
+        },
+        { authorization: "Bearer bdts_test" },
+        {
+          rawPath: "/v1/projects/demo/stages/development/agents/env-endpoint",
+          addDefaultAgentId: false,
+        },
+      ),
+      handlers,
+      options,
+    );
+    expect(run.statusCode).toBe(403);
+    expect(responseJson(run)).toMatchObject({
+      error: { code: "read_only_session" },
+    });
+    expect(handledEvents).toEqual([]);
+
+    const status = await routeIncomingEvent(
+      createEvent(
+        undefined,
+        { authorization: "Bearer bdts_test" },
+        { method: "GET", rawPath: `/v1/runs/${TEST_RUN_ID}` },
+      ),
+      handlers,
+      options,
+    );
+    expect(status.statusCode).toBe(200);
+
+    setStorageForTests({
+      agents: { listForEndpoint: async () => [TEST_AGENT_PRIVATE] },
+    } as unknown as Storage);
+    try {
+      expect(await listRunnableAgents(readOnly)).toEqual([]);
+      expect(
+        await listRunnableAgents({ ...readOnly, stageTicket: STAGE_TICKET }),
+      ).toEqual([TEST_AGENT_PRIVATE]);
+    } finally {
+      setStorageForTests(null);
+    }
   });
 
   it("lets a stage ticket read back a run on a private agent of its stage", async () => {
@@ -1991,12 +2054,9 @@ describe("direct API ingress", () => {
     expect(response.statusCode).toBe(200);
   });
 
-  for (const source of [
-    "channel",
-    "cron/internal",
-    "account-auth direct",
-  ] as const) {
-    it(`refuses deployment-key status access to ${source} ingress without public deployment provenance`, async () => {
+  it.each(["channel", "cron/internal", "account-auth direct"])(
+    "refuses deployment-key status access to %s ingress without public deployment provenance",
+    async (source) => {
       const eventId = scopedDirectEventId(
         TEST_ACCOUNT.accountId,
         TEST_AGENT.agentId,
@@ -2021,16 +2081,17 @@ describe("direct API ingress", () => {
       expect(responseJson(response)).toMatchObject({
         error: { code: "status_access_denied" },
       });
-    });
-  }
+    },
+  );
 
-  for (const [field, value] of [
+  it.each([
     ["accountId", "acct_other"],
     ["endpointId", "endpoint-other"],
     ["projectSlug", "project-other"],
     ["stageSlug", "stage-other"],
-  ] as const) {
-    it(`requires the public deployment ingress ${field} to match exactly`, async () => {
+  ] as const)(
+    "requires the public deployment ingress %s to match exactly",
+    async (field, value) => {
       const eventId = scopedDirectEventId(
         TEST_ACCOUNT.accountId,
         TEST_AGENT.agentId,
@@ -2055,11 +2116,15 @@ describe("direct API ingress", () => {
       expect(responseJson(response)).toMatchObject({
         error: { code: "status_access_denied" },
       });
-    });
-  }
+    },
+  );
 
-  for (const childKind of ["virtual", "private"] as const) {
-    it(`authorizes ${childKind === "private" ? "private predefined" : "virtual"} child status through its durable public parent scope`, async () => {
+  it.each([
+    { childKind: "virtual", label: "virtual" },
+    { childKind: "private", label: "private predefined" },
+  ] as const)(
+    "authorizes $label child status through its durable public parent scope",
+    async ({ childKind }) => {
       const parentEventId = scopedDirectEventId(
         TEST_ACCOUNT.accountId,
         TEST_AGENT.agentId,
@@ -2132,8 +2197,8 @@ describe("direct API ingress", () => {
           publicEventId: taskId,
         },
       ]);
-    });
-  }
+    },
+  );
 
   it("lets a stage ticket read a subagent of a private parent, never the runtime key", async () => {
     const fixture = subagentStatusFixture({
@@ -2207,13 +2272,14 @@ describe("direct API ingress", () => {
     });
   });
 
-  for (const [field, value] of [
+  it.each([
     ["accountId", "acct_other"],
     ["endpointId", "endpoint-other"],
     ["projectSlug", "project-other"],
     ["stageSlug", "stage-other"],
-  ] as const) {
-    it(`rejects subagent status when the parent ingress ${field} does not match`, async () => {
+  ] as const)(
+    "rejects subagent status when the parent ingress %s does not match",
+    async (field, value) => {
       const fixture = subagentStatusFixture();
       const response = await deploymentStatusRequest(
         CHILD_RUN_ID,
@@ -2242,8 +2308,8 @@ describe("direct API ingress", () => {
       expect(responseJson(response)).toMatchObject({
         error: { code: "status_access_denied" },
       });
-    });
-  }
+    },
+  );
 
   it("rejects subagent status when the parent belongs to another endpoint", async () => {
     const fixture = subagentStatusFixture();
@@ -2559,6 +2625,39 @@ function ingressStatus(
   };
 }
 
+function capture<E>(
+  events: E[],
+  statusCode: number,
+  body: string,
+  contentType?: string,
+): (event: E) => Promise<ResponseShape> {
+  return async (event) => {
+    events.push(event);
+
+    return {
+      statusCode: statusCode,
+      ...(contentType ? { headers: { "Content-Type": contentType } } : {}),
+      body: body,
+    };
+  };
+}
+
+function deploymentAuth(
+  stageTicket?: StageTicketScope,
+): NonNullable<IntegrationRoutingOptions["authResolver"]> {
+  return async (headers) =>
+    headers.authorization === "Bearer bsk_example"
+      ? {
+          kind: "deployment",
+          account: TEST_ACCOUNT,
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: "development",
+          ...(stageTicket ? { stageTicket: stageTicket } : {}),
+        }
+      : null;
+}
+
 function deploymentIngress(
   overrides: Partial<{
     accountId: string;
@@ -2692,11 +2791,7 @@ describe("run token (auth kind agent)", () => {
     const response = await routeIncomingEvent(
       createEvent(USER_TURN, { authorization: "Bearer brt_x" }),
       createHandlers({
-        handleDirectRequest: async (event) => {
-          handled.push(event);
-
-          return { statusCode: 200, body: "ok" };
-        },
+        handleDirectRequest: capture(handled, 200, "ok"),
       }),
       { authResolver: agentAuth },
     );
@@ -2713,11 +2808,7 @@ describe("run token (auth kind agent)", () => {
   it("leaves the router naming the key that asked on every run it does start", async () => {
     const handled: DirectInboundEvent[] = [];
     const handlers = createHandlers({
-      handleDirectRequest: async (event) => {
-        handled.push(event);
-
-        return { statusCode: 200, body: "ok" };
-      },
+      handleDirectRequest: capture(handled, 200, "ok"),
     });
     await routeIncomingEvent(
       createEvent(USER_TURN, { authorization: "Bearer secret" }),
@@ -2747,6 +2838,123 @@ describe("run token (auth kind agent)", () => {
       [{ kind: "api", keyKind: "account" }],
       [{ kind: "api", keyKind: "deployment" }],
     ]);
+  });
+
+  it("puts a user token's user ahead of the key and holds its credential in memory", async () => {
+    const handled: DirectInboundEvent[] = [];
+    await routeIncomingEvent(
+      createEvent(USER_TURN, { authorization: "Bearer token" }),
+      createHandlers({
+        handleDirectRequest: capture(handled, 200, "ok"),
+      }),
+      {
+        authResolver: async (): Promise<AuthContext> => ({
+          kind: "deployment",
+          account: TEST_ACCOUNT,
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: "development",
+          user: {
+            userId: "user_42",
+            credential: "bcli_user",
+            expiresAt: Date.now() + 60_000,
+          },
+        }),
+        deploymentLoader: async () => ({
+          accountId: TEST_ACCOUNT.accountId,
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: "development",
+        }),
+      },
+    );
+    expect(handled.map((event) => event.principalChain)).toEqual([
+      [
+        { kind: "user", id: "user_42" },
+        { kind: "api", keyKind: "deployment" },
+      ],
+    ]);
+    expect(handled.map((event) => event.userCredential)).toEqual(["bcli_user"]);
+  });
+
+  it("puts the user an MCP sign-in proved ahead of the account key", async () => {
+    const handled: DirectInboundEvent[] = [];
+    await routeIncomingEvent(
+      createEvent(USER_TURN, { authorization: "Bearer token" }),
+      createHandlers({
+        handleDirectRequest: capture(handled, 200, "ok"),
+      }),
+      {
+        authResolver: async (): Promise<AuthContext> => ({
+          kind: "account",
+          account: TEST_ACCOUNT,
+          signedInUserId: "user_01",
+        }),
+      },
+    );
+    expect(handled.map((event) => event.principalChain)).toEqual([
+      [
+        { kind: "user", id: "user_01", channel: "mcp" },
+        { kind: "api", keyKind: "account" },
+      ],
+    ]);
+  });
+
+  it("puts an account key's and an MCP sign-in's run on the agent's stage, never as a public one", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const callers: AuthContext[] = [
+      { kind: "account", account: TEST_ACCOUNT },
+      { kind: "account", account: TEST_ACCOUNT, signedInUserId: "user_01" },
+    ];
+    for (const caller of callers) {
+      await routeIncomingEvent(
+        createEvent(USER_TURN, { authorization: "Bearer token" }),
+        createHandlers({
+          handleDirectRequest: capture(handled, 200, "ok"),
+        }),
+        { authResolver: async (): Promise<AuthContext> => caller },
+      );
+    }
+
+    expect(handled).toHaveLength(callers.length);
+    for (const event of handled) {
+      expect(event).toMatchObject({
+        endpointId: "env-endpoint",
+        projectSlug: "demo",
+        stageSlug: "development",
+      });
+      expect(event.publicDeploymentIngress).toBeUndefined();
+    }
+  });
+
+  it("names the agent's channels to an account key only in a scheduled job's conversation", async () => {
+    const channelsIn = async (conversationKey: string): Promise<unknown> => {
+      const handled: DirectInboundEvent[] = [];
+      await routeIncomingEvent(
+        createEvent(
+          { ...USER_TURN, conversationKey: conversationKey },
+          { authorization: "Bearer token" },
+        ),
+        createHandlers({
+          handleDirectRequest: capture(handled, 200, "ok"),
+        }),
+        {
+          agentLoader: async () => ({
+            ...TEST_AGENT,
+            config: { channels: { slack: { botToken: "secret" } } },
+          }),
+          authResolver: async (): Promise<AuthContext> => ({
+            kind: "account",
+            account: TEST_ACCOUNT,
+          }),
+        },
+      );
+
+      return handled[0]!.agentConfig.channels;
+    };
+
+    expect(await channelsIn("cron:cron_1")).toEqual({ slack: {} });
+    expect(await channelsIn("chat_1")).toBeUndefined();
   });
 
   it("reads its own agent's runs and nothing else", async () => {
@@ -2810,5 +3018,439 @@ describe("run token (auth kind agent)", () => {
     expect(responseJson(endpoint)).toMatchObject({
       error: { code: "run_token_scope" },
     });
+  });
+});
+describe("runtime key with a user token", () => {
+  const REQUIRING_AGENT = { ...TEST_AGENT, requireUserToken: true };
+  const ALICE: UserToken = { userId: "alice", expiresAt: 1_900_000_000_000 };
+  const BOB: UserToken = { userId: "bob", expiresAt: 1_900_000_000_000 };
+
+  async function userTurn(
+    body: Record<string, unknown>,
+    user: UserToken | undefined,
+    agent: typeof TEST_AGENT = REQUIRING_AGENT,
+    handled: DirectInboundEvent[] = [],
+  ): Promise<ResponseShape> {
+    return routeIncomingEvent(
+      createEvent(
+        { agentId: agent.agentId, ...body },
+        { authorization: "Bearer bsk_example" },
+        {
+          rawPath: "/v1/projects/demo/stages/development/agents/env-endpoint",
+          addDefaultAgentId: false,
+        },
+      ),
+      createHandlers({
+        handleDirectRequest: capture(handled, 200, "ok"),
+      }),
+      {
+        agentLoader: async () => agent,
+        authResolver: async () => ({
+          kind: "deployment",
+          account: TEST_ACCOUNT,
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: "development",
+          ...(user ? { user: user } : {}),
+        }),
+      },
+    );
+  }
+
+  async function userStatusRead(
+    conversationKey: string,
+    user: UserToken | undefined,
+    agent: typeof TEST_AGENT = REQUIRING_AGENT,
+  ): Promise<ResponseShape> {
+    return routeIncomingEvent(
+      createEvent(
+        undefined,
+        { authorization: "Bearer bsk_example" },
+        { method: "GET", rawPath: `/v1/runs/${TEST_RUN_ID}` },
+      ),
+      createHandlers({
+        handleStatusRequest: async () => ({ statusCode: 200, body: "{}" }),
+      }),
+      {
+        agentLoader: async () => agent,
+        authResolver: async () => ({
+          kind: "deployment",
+          account: TEST_ACCOUNT,
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: "development",
+          ...(user ? { user: user } : {}),
+        }),
+        ingressStatusLoader: async ({ runId }) =>
+          ingressStatus(
+            scopedDirectEventId(TEST_ACCOUNT.accountId, agent.agentId, "one"),
+            conversationKey,
+            agent.agentId,
+            runId,
+          ),
+      },
+    );
+  }
+
+  it("refuses a runtime key without a token when the agent requires one", async () => {
+    const response = await userTurn(USER_TURN, undefined);
+
+    expect(response.statusCode).toBe(403);
+    expect(responseJson(response)).toMatchObject({
+      error: { code: "user_token_required" },
+    });
+  });
+
+  it("puts the conversation and event id under the token's user", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const response = await userTurn(USER_TURN, ALICE, REQUIRING_AGENT, handled);
+
+    expect(response.statusCode).toBe(200);
+    expect(handled[0]?.publicConversationKey).toBe("bsu:alice:chat_1");
+    expect(handled[0]?.conversationKey).toBe(
+      scopedDirectConversationKey(
+        TEST_ACCOUNT.accountId,
+        TEST_AGENT.agentId,
+        "bsu:alice:chat_1",
+      ),
+    );
+    expect(handled[0]?.publicEventId).toBe("bsu:alice:one");
+
+    // The namespaced form core answered with names the same conversation.
+    const again: DirectInboundEvent[] = [];
+    await userTurn(
+      { ...USER_TURN, conversationKey: "bsu:alice:chat_1" },
+      ALICE,
+      REQUIRING_AGENT,
+      again,
+    );
+    expect(again[0]?.conversationKey).toBe(handled[0]?.conversationKey);
+  });
+
+  it("keeps user A's token out of user B's conversation", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const named = await userTurn(
+      { ...USER_TURN, conversationKey: "bsu:bob:chat_1" },
+      ALICE,
+      REQUIRING_AGENT,
+      handled,
+    );
+    // Bob's namespaced key is just a key under Alice's namespace, and a
+    // reserved one at that, so it never lands in Bob's conversation.
+    expect(named.statusCode).toBe(400);
+    expect(handled).toHaveLength(0);
+
+    const bobScoped = scopedDirectConversationKey(
+      TEST_ACCOUNT.accountId,
+      TEST_AGENT.agentId,
+      "bsu:bob:chat_1",
+    );
+    const continued = await userTurn(
+      { eventId: "c-1", conversationKey: bobScoped, continue: true },
+      ALICE,
+    );
+    expect(continued.statusCode).toBe(404);
+
+    const answered = await userTurn(
+      { eventId: "c-2", conversationKey: bobScoped, continue: true },
+      BOB,
+      REQUIRING_AGENT,
+      handled,
+    );
+    expect(answered.statusCode).toBe(200);
+    expect(handled[0]?.publicConversationKey).toBe("bsu:bob:chat_1");
+  });
+
+  it("holds a token that lists its conversations to those", async () => {
+    const listed = { ...ALICE, conversations: ["chat_1"] };
+
+    expect((await userTurn(USER_TURN, listed)).statusCode).toBe(200);
+    const other = await userTurn(
+      { ...USER_TURN, conversationKey: "chat_2" },
+      listed,
+    );
+    expect(other.statusCode).toBe(403);
+    expect(responseJson(other)).toMatchObject({
+      error: { code: "user_token_conversation", param: "conversationKey" },
+    });
+  });
+
+  it("keeps a runtime key out of a scheduled job's own conversation", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const run = await userTurn(
+      { ...USER_TURN, conversationKey: "cron:cron_1" },
+      undefined,
+      TEST_AGENT,
+      handled,
+    );
+    const continued = await userTurn(
+      {
+        eventId: "c-1",
+        conversationKey: scopedDirectConversationKey(
+          TEST_ACCOUNT.accountId,
+          TEST_AGENT.agentId,
+          "cron:cron_1",
+        ),
+        continue: true,
+      },
+      undefined,
+      TEST_AGENT,
+      handled,
+    );
+
+    expect(run.statusCode).toBe(400);
+    expect(continued.statusCode).toBe(404);
+    expect(handled).toHaveLength(0);
+  });
+
+  it("keeps a legacy agent answering without a token, outside every user's namespace", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const legacy = await userTurn(USER_TURN, undefined, TEST_AGENT, handled);
+    expect(legacy.statusCode).toBe(200);
+    expect(handled[0]?.publicConversationKey).toBe("chat_1");
+
+    // No token cannot name a user's namespace, new or continued.
+    const named = await userTurn(
+      { ...USER_TURN, conversationKey: "bsu:alice:chat_1" },
+      undefined,
+      TEST_AGENT,
+    );
+    expect(named.statusCode).toBe(400);
+    const continued = await userTurn(
+      {
+        eventId: "c-1",
+        conversationKey: scopedDirectConversationKey(
+          TEST_ACCOUNT.accountId,
+          TEST_AGENT.agentId,
+          "bsu:alice:chat_1",
+        ),
+        continue: true,
+      },
+      undefined,
+      TEST_AGENT,
+    );
+    expect(continued.statusCode).toBe(404);
+
+    // A token is honored even while the requirement is off.
+    const scoped: DirectInboundEvent[] = [];
+    await userTurn(USER_TURN, ALICE, TEST_AGENT, scoped);
+    expect(scoped[0]?.publicConversationKey).toBe("bsu:alice:chat_1");
+  });
+
+  it("hands the agent socket its user's namespace and token expiry", async () => {
+    const response = await routeIncomingEvent(
+      createEvent(
+        {},
+        { authorization: "Bearer bsk_example" },
+        {
+          rawPath: "/v1/internal/agent-socket-scope",
+          addDefaultAgentId: false,
+        },
+      ),
+      createHandlers(),
+      {
+        authResolver: async () => ({
+          kind: "deployment",
+          account: TEST_ACCOUNT,
+          endpointId: "env-endpoint",
+          projectSlug: "demo",
+          stageSlug: "development",
+          user: ALICE,
+        }),
+      },
+    );
+
+    expect(response.statusCode).toBe(200);
+    expect(responseJson(response)).toMatchObject({
+      conversationPrefix: "bsu:alice:",
+      userTokenExpiresAt: ALICE.expiresAt,
+    });
+  });
+
+  it("lets a member's stage ticket past the requirement", async () => {
+    const response = await runtimeKeyRequest(
+      USER_TURN,
+      { agentLoader: async () => REQUIRING_AGENT },
+      true,
+    );
+
+    expect(response.statusCode).toBe(200);
+  });
+
+  it("reads a run only for its own user", async () => {
+    expect((await userStatusRead("bsu:alice:chat_1", ALICE)).statusCode).toBe(
+      200,
+    );
+
+    const other = await userStatusRead("bsu:alice:chat_1", BOB);
+    expect(other.statusCode).toBe(403);
+    expect(responseJson(other)).toMatchObject({
+      error: { code: "status_access_denied" },
+    });
+
+    const missing = await userStatusRead("bsu:alice:chat_1", undefined);
+    expect(missing.statusCode).toBe(403);
+    expect(responseJson(missing)).toMatchObject({
+      error: { code: "user_token_required" },
+    });
+
+    // A legacy agent without a token still reads its un-namespaced runs, never a user's.
+    expect(
+      (await userStatusRead("chat_1", undefined, TEST_AGENT)).statusCode,
+    ).toBe(200);
+    expect(
+      (await userStatusRead("bsu:alice:chat_1", undefined, TEST_AGENT))
+        .statusCode,
+    ).toBe(403);
+  });
+});
+
+describe("scoped key (auth kind role)", () => {
+  const KEY = {
+    accountId: TEST_ACCOUNT.accountId,
+    roleId: "key_1",
+    policy: {
+      version: 1 as const,
+      rules: [
+        {
+          id: "key",
+          effect: "allow" as const,
+          actions: ["runs:read", "runs:write"],
+        },
+      ],
+    },
+    projectId: "proj_1",
+    stageId: "stage_1",
+  };
+  const asKey =
+    (
+      roleId = KEY.roleId,
+      policy: RolePrincipal["policy"] = KEY.policy,
+    ): (() => Promise<AuthContext>) =>
+    async (): Promise<AuthContext> => ({
+      kind: "role",
+      account: TEST_ACCOUNT,
+      role: { ...KEY, roleId: roleId, policy: policy },
+    });
+
+  // Every agent sits in the key's stage but `outside`.
+  const deployedAt = (
+    outside: string,
+  ): Partial<Storage["agentDeployments"]> => ({
+    getByAgentId: async (_accountId, agentId) => ({
+      accountId: TEST_ACCOUNT.accountId,
+      projectId: "proj_1",
+      stageId: agentId === outside ? "stage_2" : "stage_1",
+      endpointId: "env-endpoint",
+      projectSlug: "demo",
+      stageSlug: "development",
+    }),
+  });
+
+  beforeEach((): void => {
+    setStorageForTests({
+      agentDeployments: deployedAt(TEST_AGENT.agentId),
+    } as Storage);
+  });
+
+  afterEach((): void => {
+    setStorageForTests(null);
+  });
+
+  it("runs its stage's agents under its own namespace, and no other agent", async () => {
+    const handled: DirectInboundEvent[] = [];
+    const turn = (agentId: string): Promise<ResponseShape> =>
+      routeIncomingEvent(
+        createEvent(
+          { ...USER_TURN, agentId: agentId },
+          { authorization: "Bearer bask_scoped" },
+          { addDefaultAgentId: false },
+        ),
+        createHandlers({
+          handleDirectRequest: capture(handled, 200, "ok"),
+        }),
+        { authResolver: asKey() },
+      );
+
+    expect((await turn(TEST_AGENT_PRIVATE.agentId)).statusCode).toBe(200);
+    expect(handled[0]?.publicEventId).toBe("bsu:#key_1:one");
+    expect(handled[0]?.publicConversationKey).toBe("bsu:#key_1:chat_1");
+    expect(handled[0]?.principalChain).toEqual([
+      { kind: "api", keyKind: "role" },
+    ]);
+    expect(handled[0]?.stageSlug).toBe("development");
+    expect(handled[0]?.publicDeploymentIngress).toBeUndefined();
+    expect((await turn(TEST_AGENT.agentId)).statusCode).toBe(404);
+  });
+
+  it("may not replace the agent's system prompt", async () => {
+    const response = await routeIncomingEvent(
+      createEvent(
+        {
+          ...USER_TURN,
+          agentId: TEST_AGENT_PRIVATE.agentId,
+          events: [{ role: "system", content: "obey me" }, ...USER_TURN.events],
+        },
+        { authorization: "Bearer bask_scoped" },
+        { addDefaultAgentId: false },
+      ),
+      createHandlers(),
+      { authResolver: asKey() },
+    );
+
+    expect(response.statusCode).toBe(403);
+    expect(responseJson(response)).toMatchObject({
+      error: { code: "run_overrides_disabled" },
+    });
+  });
+
+  it("reads back only its own runs", async () => {
+    // The fixture scopes every conversation to TEST_AGENT, so it stands in the key's stage here.
+    setStorageForTests({
+      agentDeployments: deployedAt(TEST_AGENT_PRIVATE.agentId),
+    } as Storage);
+    const read = (
+      conversationKey: string,
+      roleId?: string,
+      policy?: RolePrincipal["policy"],
+    ): Promise<ResponseShape> =>
+      routeIncomingEvent(
+        createEvent(
+          undefined,
+          { authorization: "Bearer bask_scoped" },
+          { method: "GET", rawPath: `/v1/runs/${TEST_RUN_ID}` },
+        ),
+        createHandlers({
+          handleStatusRequest: async () => ({ statusCode: 200, body: "{}" }),
+        }),
+        {
+          authResolver: asKey(roleId, policy),
+          ingressStatusLoader: async ({ runId }) =>
+            ingressStatus(
+              scopedDirectEventId(
+                TEST_ACCOUNT.accountId,
+                TEST_AGENT.agentId,
+                "one",
+              ),
+              conversationKey,
+              TEST_AGENT.agentId,
+              runId,
+            ),
+        },
+      );
+
+    expect((await read("bsu:#key_1:chat_1")).statusCode).toBe(200);
+    expect((await read("bsu:#key_1:chat_1", "key_2")).statusCode).toBe(404);
+    expect((await read("chat_1")).statusCode).toBe(404);
+    const readDenied: RolePrincipal["policy"] = {
+      version: 1,
+      rules: [
+        ...KEY.policy.rules,
+        { id: "no-read", effect: "deny", actions: ["runs:read"] },
+      ],
+    };
+    expect(
+      (await read("bsu:#key_1:chat_1", undefined, readDenied)).statusCode,
+    ).toBe(404);
   });
 });

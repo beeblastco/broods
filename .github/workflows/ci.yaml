@@ -1,15 +1,16 @@
-# CI for community / OSS builds (PRs + pushes to dev).
-# Validates the core SST app (Convex path), SDK/Convex types, gateway, and
-# dashboard before branch deployment workflows are allowed to become the first
-# place cross-workspace failures appear.
+# CI for pull requests and pushes to dev: lint, types and tests for every
+# workspace and the core compile, plus the secrets scan, dependency audit,
+# benchmarks, local stack and dashboard suites.
 
 name: CI
 
 on:
-  # No path filter on pull requests: `validate` and `app-surfaces` are required
-  # checks on `dev`, and a workflow a path filter skips never reports them, so a
-  # docs-only pull request would wait forever on a check that cannot arrive.
+  # No path filter here: `validate` and `app-surfaces` are required checks on
+  # `dev`, and a workflow a path filter skips never reports them. The `changes`
+  # job skips single jobs instead, which GitHub reports as passed.
   pull_request:
+  # The merge queue tests a pull request on top of the dev it will land on.
+  merge_group:
   # dev only: a branch push is already tested by its pull request. No path
   # filter either: promote.yaml waits on these checks on dev's head, so a
   # docs-only head that skipped them would stall the promote.
@@ -28,70 +29,86 @@ concurrency:
 permissions: {}
 
 env:
-  # The isolate runner's native addon, pinned like apps/core/Dockerfile.
-  ISOLATED_VM_VERSION: 7.0.0
+  # The isolate runner's native addon, pinned like apps/core/Dockerfile and validate.yaml.
+  ISOLATED_VM_VERSION: 7.0.3
 
 jobs:
-  validate:
+  changes:
+    # Which jobs a pull request to dev can skip. Only "false" skips, so a push, a
+    # failure here or another base (a stacked pull request) runs everything.
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
-    env:
-      AWS_REGION: ${{ vars.DEV_AWS_REGION || 'us-east-1' }}
-      # sst.config.ts reads these at runtime (no in-source defaults).
-      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
-      PROJECT_NAME: ${{ vars.PROJECT_NAME }}
-      PROJECT_OWNER_EMAIL: ${{ vars.PROJECT_OWNER_EMAIL }}
+    outputs:
+      app: ${{ steps.app.outputs.changed }}
+      docs: ${{ steps.docs.outputs.changed }}
+      performance: ${{ steps.performance.outputs.changed }}
+      stack: ${{ steps.stack.outputs.changed }}
+      verify: ${{ steps.verify.outputs.changed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version-file: .bun-version
+          # The merge commit and its base parent, enough to diff the pull request.
+          fetch-depth: 2
+          persist-credentials: false
 
-      - name: Install dependencies
-        # Skip workspace postinstall (`sst install`). This validation job does
-        # not deploy infrastructure, and `bun run check` / `bun run build`
-        # regenerate the prompt artifacts they need.
-        run: bun install --ignore-scripts --frozen-lockfile
-
-      - name: Lint, format check and typecheck
-        run: bun run check
-
-      - name: Read the Node version
-        id: node
-        run: echo "version=$(node -v)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache the isolated-vm build
-        id: ivm-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      - id: app
+        if: github.base_ref == 'dev'
+        uses: ./.github/actions/changed
         with:
-          path: /tmp/broods-ivm/node_modules
-          key: isolated-vm-${{ env.ISOLATED_VM_VERSION }}-node-${{ steps.node.outputs.version }}-${{ runner.os }}
+          paths: >-
+            .github/workflows/ci.yaml apps/dashboard bench/bundles.ts
+            bench/bundle-budgets.json packages/broods packages/convex
 
-      - name: Prepare isolate runner
-        # The real isolated-vm tests in apps/core/tests/isolate-executor.test.ts
-        # skip unless BROODS_TEST_ISOLATE_RUNNER_PATH points at a runner with the
-        # native addon built (Bun cannot load it; the tests spawn node).
+      - id: docs
+        if: github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: .github/workflows/ci.yaml apps/docs
+
+      - id: performance
+        if: github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/ci.yaml apps/cloudflare-sandbox apps/cloudflare-worker apps/core
+            apps/gateway bench packages/ai-sdk-sandbox packages/broods packages/convex
+
+      - id: stack
+        if: github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/ci.yaml apps/cloudflare-sandbox apps/cloudflare-worker apps/core apps/dashboard
+            apps/edge apps/gateway bench/fixtures packages/ai-sdk-sandbox packages/broods packages/convex scripts
+
+      # `stack` without the dashboard, which local:verify never starts.
+      - id: verify
+        if: github.base_ref == 'dev'
+        uses: ./.github/actions/changed
+        with:
+          paths: >-
+            .github/workflows/ci.yaml apps/cloudflare-sandbox apps/cloudflare-worker apps/core
+            apps/edge apps/gateway bench/fixtures packages/ai-sdk-sandbox packages/broods packages/convex scripts
+
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/validate.yaml
+
+  # The required check on `dev`: one name for every job in validate.yaml. `always()`, because
+  # GitHub counts a skipped required check as passed.
+  validate:
+    needs: checks
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every validate job
         env:
-          IVM_CACHE_HIT: ${{ steps.ivm-cache.outputs.cache-hit }}
-        run: |
-          mkdir -p /tmp/broods-ivm
-          # Whole directory, not a file list: the runner imports its siblings, and
-          # naming them here means a new one silently fails every isolate test.
-          cp apps/core/src/harness/isolate/runner/*.mjs /tmp/broods-ivm/
-          if [[ "$IVM_CACHE_HIT" != "true" ]]; then
-            npm install --prefix /tmp/broods-ivm "isolated-vm@$ISOLATED_VM_VERSION"
-          fi
-          echo "BROODS_TEST_ISOLATE_RUNNER_PATH=/tmp/broods-ivm/runner.mjs" >> "$GITHUB_ENV"
-
-      - name: Run unit tests
-        run: bun run test
-
-      - name: Build Lambda binaries
-        run: bun run build
+          RESULT: ${{ needs.checks.result }}
+        run: test "$RESULT" = success
 
   secrets-scan:
     # The hard gate: the pre-commit scan skips when gitleaks is not installed.
@@ -133,11 +150,35 @@ jobs:
           fi
           /tmp/gitleaks/gitleaks git --no-banner --redact --log-opts="$range" .
 
+  dependency-audit:
+    # Fails on a high/critical advisory in bun.lock without a reviewed, unexpired
+    # exception in scripts/audit-gate.ts. Its own job: the result also moves when
+    # an advisory is published or the registry is down, and that must not stop
+    # lint, types and tests in `validate` from reporting.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Check dependency advisories
+        run: bun run deps:audit
+
   performance:
     # Deterministic CPU-only benchmarks over the per-request, per-turn and
     # per-line hot paths. Absolute product ceilings block on any runner; drift
     # against bench/baselines.json blocks only once those baselines have been
     # recorded on this runner class (see bench/README.md).
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.performance != 'false' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -145,18 +186,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
       - name: Install dependencies
-        run: bun install --ignore-scripts --frozen-lockfile
+        uses: ./.github/actions/bun-install
 
-      - name: Test the regression gate
-        # The gate's own grading rules. A gate that silently stops failing is
-        # worse than no gate, so it is tested before it is trusted.
-        run: bun run bench:test
+      - name: Set up Node for isolated-vm 7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "26"
 
       - name: Read the Node version
         id: node
@@ -199,7 +235,7 @@ jobs:
 
       - name: Upload benchmark results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: benchmark-${{ github.run_id }}
           path: |
@@ -211,52 +247,253 @@ jobs:
     # Convex and Traefik in docker plus core and gateway, driven through the
     # Traefik edge by scripts/local-verify. Pull requests only, so one push
     # runs it once. Traefik's access log lands in the uploaded logs.
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.verify != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
-    env:
-      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
       - name: Install dependencies
-        run: bun install --ignore-scripts --frozen-lockfile
+        uses: ./.github/actions/bun-install
 
       - name: Start the local stack
         run: bun run local:up
 
+      - name: Generated Convex API is current
+        # local:up deploys packages/convex, which regenerates _generated. The
+        # API is static (convex.json codegen.staticApi): core and the dashboard
+        # type every call from it, so a validator changed without
+        # `bun run --filter @broods/convex codegen` fails here.
+        run: git diff --exit-code -- packages/convex/_generated
+
       - name: Verify through the edge
-        run: bun run local:verify
+        # Keyless, so model cases stop at the provider call; real-model.yaml
+        # runs them with the key (same setup steps: change both).
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: bun run local:verify -- --shard="$SHARD"
+
+      - name: Upload stack logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: local-stack-${{ matrix.shard }}-${{ github.run_id }}
+          path: |
+            ~/.broods-local/*/logs/
+            ~/.broods-local/*/perf.jsonl
+            ~/.broods-local/*/convex-calls.jsonl
+          # The stack's state dir is hidden, and upload-artifact skips
+          # everything under a dot directory unless told otherwise.
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+  local-stack-perf:
+    # The same stack with the model answered in process: Convex calls per turn,
+    # harness turns, and the dashboard specs that need the pull request's Convex.
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.stack != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install dependencies
+        uses: ./.github/actions/bun-install
 
       - name: Perf report
-        # Restarts core with the model answered in process. More Convex calls
+        # Starts core with the model answered in process. More Convex calls
         # per turn than scripts/local-verify/perf-baseline.json fails the job;
         # timing drift only warns, since runners differ.
         run: |
           bun run local:up -- --perf
           bun run local:perf
 
+      - name: Harness turn perf
+        # No harness runs on the local stack, so this drives real Pi turns in
+        # process on convex-test. Fails when history stops surviving a resume
+        # or the checkpoint grows; the table goes to the job summary.
+        run: |
+          set -o pipefail
+          bun run harness:perf | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: playwright-${{ runner.os }}-
+
+      - name: Restore the dashboard build cache
+        # dashboard-perf saves it; two jobs cannot save one key.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: apps/dashboard/.next/cache
+          key: dashboard-next-${{ hashFiles('bun.lock') }}-${{ github.sha }}
+          restore-keys: dashboard-next-${{ hashFiles('bun.lock') }}-
+
+      - name: Dashboard specs that need this pull request's Convex
+        # The @rollout specs: the signed-in suite skips them, because the dev backend
+        # only has these functions after the merge.
+        run: |
+          set -o pipefail
+          (cd apps/dashboard && bunx playwright install chromium)
+          url=$(bun run local:up -- --perf --dashboard | tee /dev/stderr | sed -n 's/.*E2E_BASE_URL=//p')
+          test -n "$url"
+          cd apps/dashboard
+          export E2E_ADMIN_KEY=$(bun ../../scripts/local-stack.ts status --key | tail -1) E2E_BASE_URL=$url
+          bunx playwright test --project=app --grep @rollout
+
       - name: Upload stack logs
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: local-stack-${{ github.run_id }}
+          name: local-stack-perf-${{ github.run_id }}
           path: |
             ~/.broods-local/*/logs/
             ~/.broods-local/*/perf.jsonl
             ~/.broods-local/*/convex-calls.jsonl
+          # The stack's state dir is hidden, and upload-artifact skips
+          # everything under a dot directory unless told otherwise.
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 14
 
-  app-surfaces:
+  dashboard-perf:
+    # The dashboard's numbers on a production build of the pull request, on a
+    # stack of its own so nothing else runs beside the timings.
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.stack != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install dependencies
+        uses: ./.github/actions/bun-install
+
+      - name: Cache Chromium
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: playwright-${{ runner.os }}-
+
+      - name: Cache the dashboard build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: apps/dashboard/.next/cache
+          key: dashboard-next-${{ hashFiles('bun.lock') }}-${{ github.sha }}
+          restore-keys: dashboard-next-${{ hashFiles('bun.lock') }}-
+
+      - name: Dashboard perf against the baseline
+        # A production build on the stack's fixed fixture, graded against
+        # apps/dashboard/e2e/perf/baseline.json: a blocking number over its
+        # allowance fails the job, a timing one only warns. The table is in
+        # the job summary; the run's numbers are uploaded for a re-baseline.
+        run: |
+          set -o pipefail
+          (cd apps/dashboard && bunx playwright install chromium)
+          url=$(bun run local:up -- --perf --dashboard | tee /dev/stderr | sed -n 's/.*E2E_BASE_URL=//p')
+          test -n "$url"
+          cd apps/dashboard
+          export E2E_ADMIN_KEY=$(bun ../../scripts/local-stack.ts status --key | tail -1) E2E_BASE_URL=$url
+          bunx playwright test --project=perf
+
+      - name: Upload dashboard perf numbers
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dashboard-perf-${{ github.run_id }}
+          path: apps/dashboard/test-results/perf-baseline.json
+          if-no-files-found: ignore
+
+      - name: Upload stack logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dashboard-perf-logs-${{ github.run_id }}
+          path: |
+            ~/.broods-local/*/logs/
+            ~/.broods-local/*/perf.jsonl
+            ~/.broods-local/*/convex-calls.jsonl
+          # The stack's state dir is hidden, and upload-artifact skips
+          # everything under a dot directory unless told otherwise.
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # validate runs every workspace's types, lint and unit tests. These jobs
+  # build the dashboard and run its browser suites.
+  dashboard-ui:
+    # Real layout of the pieces that broke in the wild (select popup, onboarding
+    # card, canvas controls), driven on a local next dev against the /ui-gallery
+    # fixture. No Convex or WorkOS involved.
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies
+        uses: ./.github/actions/bun-install
+
+      - name: Cache Chromium
+        # Playwright's browser downloads, keyed on the lock that pins its
+        # version; the install below is a no-op on a hit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: playwright-${{ runner.os }}-
+
+      - name: Install Chromium
+        # No --with-deps: that runs apt, which fails whenever a mirror is off,
+        # and the ubuntu-24.04 image already ships Chromium's libraries.
+        run: cd apps/dashboard && bunx playwright install chromium
+
+      - name: Browser-test the dashboard fixtures
+        # Fully parallel, so a shard is a third of the tests and not of the files.
+        working-directory: apps/dashboard
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: bun run test:ui --fully-parallel --shard="$SHARD"
+
+      - name: Upload traces of a failed run
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dashboard-ui-${{ matrix.shard }}-${{ github.run_id }}
+          path: apps/dashboard/test-results
+          if-no-files-found: ignore
+
+  dashboard-app:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -268,7 +505,7 @@ jobs:
     env:
       NEXT_PUBLIC_CONVEX_URL: ${{ vars.NEXT_PUBLIC_CONVEX_URL || 'https://example.convex.cloud' }}
       NEXT_PUBLIC_WORKOS_REDIRECT_URI: http://localhost:3000/auth/callback
-      NEXT_PUBLIC_BROODS_BASE_URL: https://gateway.broods.app
+      NEXT_PUBLIC_BROODS_BASE_URL: ${{ vars.NEXT_PUBLIC_BROODS_BASE_URL || 'https://gateway.broods.app' }}
       WORKOS_REDIRECT_URI: http://localhost:3000/auth/callback
     steps:
       - name: Checkout repository
@@ -277,33 +514,8 @@ jobs:
           # Nothing in this job pushes, so it needs no token left on disk.
           persist-credentials: false
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
       - name: Install dependencies
-        run: bun install --ignore-scripts --frozen-lockfile
-
-      # Types and lint for every workspace run once, in validate's `bun run
-      # check`, and the convex tests in its `bun run test`.
-      - name: Test gateway
-        run: bun run --filter @broods/gateway test
-
-      - name: Test edge routes
-        run: bun run --filter @broods/edge test
-
-      - name: Test discord forwarder
-        run: bun run --filter @broods/discord-forwarder test
-
-      - name: Test matrix forwarder
-        run: bun run --filter @broods/matrix-forwarder test
-
-      - name: Test Cloudflare MCP runtime
-        run: bun run --filter @broods/cloudflare-mcp test
-
-      - name: Test dashboard
-        run: bun run --filter @broods/dashboard test
+        uses: ./.github/actions/bun-install
 
       - name: Require the dashboard probe account
         # Pull requests from this repo only: a fork gets no secrets, and a
@@ -327,7 +539,7 @@ jobs:
           done
           if (( ${#missing[@]} )); then
             echo "Missing from the development environment: ${missing[*]} (NEXT_PUBLIC_CONVEX_URL is a variable; the E2E_* pair is the DASHBOARD_E2E_EMAIL / DASHBOARD_E2E_PASSWORD secrets)." >&2
-            echo "scripts/setup-dashboard-e2e.sh creates them; apps/dashboard/AGENTS.md, section Tests, explains each." >&2
+            echo "scripts/setup-dashboard-e2e.sh creates them and says what each one is for." >&2
             exit 1
           fi
 
@@ -337,16 +549,19 @@ jobs:
       - name: Check dashboard bundle budget
         run: bun bench/bundles.ts --check dashboard
 
-      - name: Install Chromium for the dashboard fixtures
+      - name: Cache Chromium
+        # Playwright's browser downloads, keyed on the lock that pins its
+        # version; the install below is a no-op on a hit.
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: playwright-${{ runner.os }}-
+
+      - name: Install Chromium
         # No --with-deps: that runs apt, which fails whenever a mirror is off,
         # and the ubuntu-24.04 image already ships Chromium's libraries.
         run: cd apps/dashboard && bunx playwright install chromium
-
-      - name: Browser-test the dashboard fixtures
-        # Real layout of the pieces that broke in the wild (select popup,
-        # onboarding card, canvas controls), driven on a local next dev
-        # against the /ui-gallery fixture. No Convex or WorkOS involved.
-        run: bun run --filter @broods/dashboard test:ui
 
       - name: Browser-test the signed-in dashboard
         # The build this job just made, served the way the image serves it
@@ -355,6 +570,9 @@ jobs:
         if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
         env:
           E2E_SERVER_COMMAND: bun .next/standalone/apps/dashboard/server.js
+          # A failure's page snapshot records form values, the typed probe
+          # password included, and the uploaded artifact is public.
+          PLAYWRIGHT_NO_COPY_PROMPT: "1"
           WORKOS_API_KEY: ${{ secrets.WORKOS_API_KEY }}
           WORKOS_CLIENT_ID: ${{ secrets.WORKOS_CLIENT_ID }}
           WORKOS_COOKIE_PASSWORD: ${{ secrets.WORKOS_COOKIE_PASSWORD }}
@@ -366,25 +584,40 @@ jobs:
           cp -r .next/static .next/standalone/apps/dashboard/.next/static
           cp -r public .next/standalone/apps/dashboard/public
           # @rollout tests need Convex functions this build calls that the dev
-          # backend only has after the merge; e2e-dashboard.yaml runs them
+          # backend only has after the merge, and the perf project is graded
+          # against its baseline: local-stack-perf and dashboard-perf run them.
+          # @post-rollout tests time the shared dev backend or a CSS
+          # transition and flaked here. e2e-dashboard.yaml runs all of them
           # after the rollout.
-          bunx playwright test --project=app --project=perf --grep-invert @rollout
+          bunx playwright test --project=app --grep-invert "@rollout|@post-rollout"
 
       - name: Upload traces of a failed signed-in run
         if: ${{ failure() && github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork && github.actor != 'dependabot[bot]' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: dashboard-e2e-${{ github.run_id }}
           path: apps/dashboard/test-results
           if-no-files-found: ignore
 
+  # The required check on `dev`: one name for the dashboard jobs, skipped only when they are.
+  # `always()`, because GitHub counts a skipped required check as passed.
+  app-surfaces:
+    needs: [changes, dashboard-ui, dashboard-app]
+    if: ${{ always() && needs.changes.outputs.app != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every dashboard job
+        env:
+          APP: ${{ needs.dashboard-app.result }}
+          UI: ${{ needs.dashboard-ui.result }}
+        run: test "$APP $UI" = "success success"
+
   docs:
     # Builds the docs on a pull request that touches them or the dependencies,
     # so a broken link (`onBrokenLinks: "throw"`) or a duplicated Docusaurus
     # package fails here and not in the promote to main.
-    # Not a required check: on a pull request without docs changes it skips
-    # the build and still reports.
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.docs != 'false' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -392,29 +625,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # The merge commit and its base parent, enough to diff the pull request.
-          fetch-depth: 2
           persist-credentials: false
 
-      - name: Check for docs changes
-        id: changed
-        run: |
-          if git diff --quiet HEAD^1 HEAD -- apps/docs package.json bun.lock .bun-version; then
-            echo "docs=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "docs=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Setup Bun
-        if: steps.changed.outputs.docs == 'true'
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
       - name: Install dependencies
-        if: steps.changed.outputs.docs == 'true'
-        run: bun install --ignore-scripts --frozen-lockfile
+        uses: ./.github/actions/bun-install
 
       - name: Build docs
-        if: steps.changed.outputs.docs == 'true'
         run: bun run docs:build

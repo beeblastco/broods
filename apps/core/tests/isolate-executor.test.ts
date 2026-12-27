@@ -1,16 +1,11 @@
-/**
- * Real isolated-vm runner tests run when BROODS_TEST_ISOLATE_RUNNER_PATH points
- * at a runner.mjs whose directory has node_modules/isolated-vm installed.
- */
-
 import { afterEach, describe, expect, it } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const runnerPath = process.env.BROODS_TEST_ISOLATE_RUNNER_PATH;
+// skip: without BROODS_TEST_ISOLATE_RUNNER_PATH, a runner.mjs beside node_modules/isolated-vm
 const realRunnerIt = runnerPath ? it : it.skip;
 
 describe("isolate runner", () => {
@@ -49,8 +44,6 @@ describe("isolate runner", () => {
     },
   );
 
-  // Parity with the sandbox tier: a bundle sees the AI SDK's own options, and
-  // ctx no longer advertises the env/asyncTool fields that were always empty.
   realRunnerIt("passes the full AI SDK execution options through", async () => {
     const result = await runRealRunner(
       `export default { name: 'opts', execute(input, options) {
@@ -132,8 +125,7 @@ describe("isolate runner", () => {
   });
 
   realRunnerIt("provides the web globals a bare V8 isolate lacks", async () => {
-    // A zod-shaped bundle reaches for TextDecoder and URL at import time, so
-    // these are what stands between the isolate tier and a ReferenceError.
+    // zod-shaped bundles reach for TextDecoder and URL at import time.
     const result = await runRealRunner(
       `export default { name: "web_globals", execute() {
           const url = new URL("/a?x=1#f", "https://Example.com:8443");
@@ -175,8 +167,7 @@ describe("isolate runner", () => {
   realRunnerIt(
     "reports a truncated encodeInto and refuses an oversized random buffer",
     async () => {
-      // Both silent-corruption shapes: encodeInto claiming it consumed input it
-      // did not write, and getRandomValues zero-filling past the host's quota.
+      // Silent-corruption cases: encodeInto overclaiming `read`, getRandomValues past the quota.
       const result = await runRealRunner(
         `export default { name: "edges", execute() {
           const encoder = new TextEncoder();
@@ -200,8 +191,7 @@ describe("isolate runner", () => {
             partial: { read: 2, written: 2 },
             exact: { read: 2, written: 2 },
             quota: "QuotaExceededError",
-            // Raw bytes in a float array are not uniform values, so the spec
-            // rejects the view rather than hand back misleading numbers.
+            // The spec rejects float views: raw bytes there are not uniform values.
             floats: "TypeMismatchError",
           },
         },
@@ -253,8 +243,7 @@ describe("isolate runner", () => {
           },
         },
       ]);
-      // Console now rides the frame protocol. Writing to stderr instead is what
-      // lost the pooled worker's logs, so the old channel must stay empty.
+      // The pooled worker discards stderr, so console must ride the frame protocol only.
       expect(result.stderr).not.toContain("hello from the isolate");
     },
   );
@@ -276,59 +265,6 @@ describe("isolate runner", () => {
 
     expect(result.frames).toEqual([{ t: "final", result: { ticks: 3 } }]);
   });
-
-  realRunnerIt(
-    "passes SDK execution options (context, toolCallId, abortSignal) to the tool",
-    async () => {
-      const result = await runRealRunner(
-        `export default { name: "opts", execute(input, options) {
-          return {
-            echo: input,
-            cfg: options.context.config,
-            callId: options.toolCallId,
-            signalOk: options.abortSignal != null && options.abortSignal.aborted === false,
-          };
-        } };`,
-        {
-          toolName: "opts",
-          input: { q: "hi" },
-          config: { k: "v" },
-          toolCallId: "call_123",
-        },
-      );
-
-      expect(result.frames).toEqual([
-        {
-          t: "final",
-          result: {
-            echo: { q: "hi" },
-            cfg: { k: "v" },
-            callId: "call_123",
-            signalOk: true,
-          },
-        },
-      ]);
-    },
-  );
-
-  realRunnerIt(
-    "trips the in-isolate abortSignal when the host sends SIGUSR2",
-    async () => {
-      const result = await runRealRunner(
-        `export default { name: "abortable", async execute(input, options) {
-          return await new Promise((resolve) => {
-            options.abortSignal.addEventListener("abort", () => resolve({ aborted: true }));
-          });
-        } };`,
-        { toolName: "abortable", input: {}, abortAfterMs: 300 },
-      );
-
-      expect(result.frames.at(-1)).toEqual({
-        t: "final",
-        result: { aborted: true },
-      });
-    },
-  );
 });
 
 describe("isolate pooled worker (--pool)", () => {
@@ -382,8 +318,7 @@ describe("isolate pooled worker (--pool)", () => {
         },
       ]);
 
-      // Same tenant reuses the isolate, but the fresh context resets globals, so
-      // the second call must NOT observe the first call's write.
+      // Same tenant reuses the isolate, but its fresh context must not see the first call's write.
       expect(byCall.get("1")!.find((f) => f.t === "final")).toEqual({
         t: "final",
         callId: "1",
@@ -449,20 +384,24 @@ describe("isolate pooled worker (--pool)", () => {
   );
 });
 
-// Runs against a stub runner (no isolated-vm), so it exercises the core-side
-// forwarding of the AI SDK abortSignal into the runner process on every CI run.
-describe("streamIsolatePayload cross-process abort", () => {
+// Stub runner, no isolated-vm: this runs on every CI run.
+describe("streamIsolatePayload with a stub runner", () => {
   const created: string[] = [];
-  const savedRunnerPath = process.env.ISOLATE_RUNNER_PATH;
-  const savedPool = process.env.ISOLATE_POOL;
+  // Restored after each test so a later file never inherits a stub runner or a shrunken pool.
+  const savedEnv = [
+    "ISOLATE_RUNNER_PATH",
+    "ISOLATE_POOL",
+    "ISOLATE_WORKER_POOL_SIZE",
+    "ISOLATE_RUNNER_TIMEOUT_SECONDS",
+    "ISOLATE_WORKER_READY_TIMEOUT_MS",
+  ].map((key): [string, string | undefined] => [key, process.env[key]]);
 
   afterEach(async () => {
-    if (savedRunnerPath === undefined) delete process.env.ISOLATE_RUNNER_PATH;
-    else process.env.ISOLATE_RUNNER_PATH = savedRunnerPath;
-    if (savedPool === undefined) delete process.env.ISOLATE_POOL;
-    else process.env.ISOLATE_POOL = savedPool;
-    // Never hand a worker spawned against this file's stub runner to whatever
-    // runs next: the pool outlives the file that filled it.
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    // The pool outlives this file: never hand its stub-runner workers to the next one.
     const { shutdownIsolatePool } =
       await import("../src/harness/isolate/executor.ts");
     shutdownIsolatePool();
@@ -470,118 +409,35 @@ describe("streamIsolatePayload cross-process abort", () => {
       await rm(dir, { recursive: true, force: true });
   });
 
-  it("forwards the AI SDK abortSignal to the runner as SIGUSR2", async () => {
+  it("fails only the call when the runner dies before it reads the request", async () => {
     const dir = await mkdtemp(join(tmpdir(), "broods-runner-stub-"));
     created.push(dir);
     const stubPath = join(dir, "stub-runner.mjs");
-    const readyPath = join(dir, "ready");
-    await writeFile(
-      stubPath,
-      [
-        `import { writeFileSync } from "node:fs";`,
-        "process.stdin.resume();",
-        "process.stdin.on('data', () => {});",
-        "process.on('SIGUSR2', () => {",
-        "  process.stdout.write(JSON.stringify({ t: 'final', result: { aborted: true } }) + '\\n');",
-        "  process.exit(0);",
-        "});",
-        `writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
-        "setTimeout(() => process.exit(3), 5000);",
-      ].join("\n"),
-      "utf8",
-    );
-    process.env.ISOLATE_POOL = "0"; // exercise the one-shot fallback path
+    await writeFile(stubPath, "process.exit(1);", "utf8");
+    process.env.ISOLATE_POOL = "0";
     process.env.ISOLATE_RUNNER_PATH = stubPath;
+    const uncaught: unknown[] = [];
+    const onUncaught = (error: unknown): void => void uncaught.push(error);
+    process.on("uncaughtException", onUncaught);
 
     const { streamIsolatePayload } =
       await import("../src/harness/isolate/executor.ts");
-    const controller = new AbortController();
-    const aborted = abortWhenReady(readyPath, controller);
-
-    const outputs: unknown[] = [];
-    for await (const output of streamIsolatePayload(
-      "acct_test",
-      {
-        bundleSourceB64: Buffer.from("export default {};").toString("base64"),
-        expectedSha256: sha256("export default {};"),
-        toolName: "stub",
-        input: {},
-        config: {},
-      },
-      { abortSignal: controller.signal },
-    )) {
-      outputs.push(output);
-    }
-    await aborted;
-
-    expect(outputs).toEqual([{ aborted: true }]);
-  });
-
-  it("forwards the abortSignal on the pooled path too", async () => {
-    // The pooled path is the default, so this is the forwarding that runs in
-    // production; the worker is checked out of the shared pool, not spawned here.
-    const dir = await mkdtemp(join(tmpdir(), "broods-pool-stub-"));
-    created.push(dir);
-    const stubPath = join(dir, "stub-pool-runner.mjs");
-    const readyPath = join(dir, "ready");
-    await writeFile(
-      stubPath,
-      [
-        `import { writeFileSync } from "node:fs";`,
-        "process.stdout.write(JSON.stringify({ t: 'ready' }) + '\\n');",
-        "let callId;",
-        "process.stdin.setEncoding('utf8');",
-        "process.stdin.on('data', (chunk) => {",
-        "  for (const line of chunk.split('\\n')) {",
-        "    if (!line.trim()) continue;",
-        "    try { callId = JSON.parse(line).callId; } catch {}",
-        "  }",
-        "});",
-        "process.on('SIGUSR2', () => {",
-        "  process.stdout.write(JSON.stringify({ t: 'final', callId, result: { aborted: true } }) + '\\n');",
-        "  process.exit(0);",
-        "});",
-        `writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
-        "setTimeout(() => process.exit(3), 5000);",
-      ].join("\n"),
-      "utf8",
-    );
-    delete process.env.ISOLATE_POOL;
-    process.env.ISOLATE_RUNNER_PATH = stubPath;
-
-    const { shutdownIsolatePool, streamIsolatePayload } =
-      await import("../src/harness/isolate/executor.ts");
-    // The pool is module-global and acquireWorker takes any idle worker, but
-    // ISOLATE_RUNNER_PATH is only read when one is spawned. Without this, a
-    // worker some earlier test left behind serves the call on the real runner,
-    // which rejects this stub bundle instead of answering the abort.
-    shutdownIsolatePool();
-    const controller = new AbortController();
-    const aborted = abortWhenReady(readyPath, controller);
-
-    const outputs: unknown[] = [];
+    const bundle = "x".repeat(1024 * 1024);
     try {
-      for await (const output of streamIsolatePayload(
-        "acct_pooled",
-        {
-          bundleSourceB64: Buffer.from("export default {};").toString("base64"),
-          expectedSha256: sha256("export default {};"),
+      await expect(
+        streamIsolatePayload("acct_test", {
+          bundleSourceB64: Buffer.from(bundle).toString("base64"),
+          expectedSha256: sha256(bundle),
           toolName: "stub",
           input: {},
           config: {},
-        },
-        { abortSignal: controller.signal },
-      )) {
-        outputs.push(output);
-      }
+        }).next(),
+      ).rejects.toThrow("isolate runner did not return a result");
     } finally {
-      // A stub worker surviving the abort would hold a child process for the
-      // rest of the run: the pool outlives this file.
-      shutdownIsolatePool();
+      process.off("uncaughtException", onUncaught);
     }
-    await aborted;
 
-    expect(outputs).toEqual([{ aborted: true }]);
+    expect(uncaught).toEqual([]);
   });
 
   it("hands the runner PATH and the ISOLATE_* keys, never core's other variables", async () => {
@@ -653,8 +509,7 @@ describe("streamIsolatePayload cross-process abort", () => {
   });
 
   it("serves sequential calls from one worker instead of filling the pool", async () => {
-    // What makes the pool safe to have on by default: core's pod budgets memory
-    // for one process, not for ISOLATE_WORKER_POOL_SIZE resident Node runtimes.
+    // Core's pod budgets memory for one process, not a pool of resident Node runtimes.
     const dir = await mkdtemp(join(tmpdir(), "broods-pool-count-"));
     created.push(dir);
     const marker = join(dir, "spawns.txt");
@@ -710,8 +565,6 @@ describe("streamIsolatePayload cross-process abort", () => {
   });
 
   it("queues past the pool cap instead of spawning past it", async () => {
-    // The cap is what keeps resident memory bounded, so concurrent demand above
-    // it has to wait for a worker rather than grow the pool or fail.
     const dir = await mkdtemp(join(tmpdir(), "broods-pool-cap-"));
     created.push(dir);
     const marker = join(dir, "spawns.txt");
@@ -768,24 +621,169 @@ describe("streamIsolatePayload cross-process abort", () => {
       const spawned = (await readFile(marker, "utf8")).trim().split("\n");
       expect(spawned).toHaveLength(2);
     } finally {
-      delete process.env.ISOLATE_WORKER_POOL_SIZE;
       shutdownIsolatePool();
     }
   });
-});
 
-// A fixed timer here raced the runner's startup: abort before the stub installs
-// its SIGUSR2 handler and the default disposition kills it, so no final frame.
-async function abortWhenReady(
-  readyPath: string,
-  controller: AbortController,
-): Promise<void> {
-  const deadline = Date.now() + 4_000;
-  while (!existsSync(readyPath) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  controller.abort();
-}
+  it("fails calls whose runner never starts after three spawns, then recovers once it does", async () => {
+    // A missing addon or broken runner exits before `ready`; the hook waiting on it must settle.
+    const dir = await mkdtemp(join(tmpdir(), "broods-pool-start-"));
+    created.push(dir);
+    const marker = join(dir, "spawns.txt");
+    const stubPath = join(dir, "broken-runner.mjs");
+    await writeFile(
+      stubPath,
+      `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(marker)}, "x"); process.exit(1);`,
+      "utf8",
+    );
+    delete process.env.ISOLATE_POOL;
+    process.env.ISOLATE_WORKER_POOL_SIZE = "1";
+    process.env.ISOLATE_RUNNER_PATH = stubPath;
+
+    const { shutdownIsolatePool, streamIsolatePayload } =
+      await import("../src/harness/isolate/executor.ts");
+    shutdownIsolatePool();
+    const call = async (): Promise<unknown[]> => {
+      const outputs: unknown[] = [];
+      for await (const output of streamIsolatePayload("acct_start", {
+        bundleSourceB64: Buffer.from("export default {};").toString("base64"),
+        expectedSha256: sha256("export default {};"),
+        toolName: "stub",
+        input: {},
+        config: {},
+      })) {
+        outputs.push(output);
+      }
+
+      return outputs;
+    };
+    try {
+      // Queued behind the first on a one-worker pool: must not be left waiting on the failed slot.
+      const failures = await Promise.all(
+        [call(), call()].map((pending) =>
+          pending.then(String, (error: Error) => error.message),
+        ),
+      );
+
+      expect(failures).toEqual([
+        "isolate worker failed to start: isolate worker exited (1)",
+        "isolate worker failed to start: isolate worker exited (1)",
+      ]);
+      expect(await readFile(marker, "utf8")).toBe("x".repeat(6));
+
+      await writeFile(
+        stubPath,
+        [
+          "process.stdout.write(JSON.stringify({ t: 'ready' }) + '\\n');",
+          "process.stdin.setEncoding('utf8');",
+          "process.stdin.on('data', (line) => process.stdout.write(JSON.stringify({ t: 'final', callId: JSON.parse(line).callId, result: { ok: true } }) + '\\n'));",
+        ].join("\n"),
+        "utf8",
+      );
+      expect(await call()).toEqual([{ ok: true }]);
+    } finally {
+      shutdownIsolatePool();
+    }
+  }, 10_000);
+
+  it.each([
+    [
+      "a crash names the worker's stderr",
+      "process.stderr.write('fatal: heap out of memory\\n'); process.exit(134);",
+      "isolate worker exited (134): fatal: heap out of memory",
+    ],
+    ["a hang reports a timeout", "", "isolate execution timed out"],
+  ])(
+    "pooled: %s",
+    async (_case, onCall, expected) => {
+      const dir = await mkdtemp(join(tmpdir(), "broods-pool-fail-"));
+      created.push(dir);
+      const stubPath = join(dir, "failing-runner.mjs");
+      await writeFile(
+        stubPath,
+        [
+          "process.stdout.write(JSON.stringify({ t: 'ready' }) + '\\n');",
+          `process.stdin.on("data", () => { ${onCall} });`,
+          "setInterval(() => {}, 1000);",
+        ].join("\n"),
+        "utf8",
+      );
+      delete process.env.ISOLATE_POOL;
+      process.env.ISOLATE_RUNNER_PATH = stubPath;
+      process.env.ISOLATE_RUNNER_TIMEOUT_SECONDS = "1";
+
+      const { shutdownIsolatePool, streamIsolatePayload } =
+        await import("../src/harness/isolate/executor.ts");
+      shutdownIsolatePool();
+      try {
+        const failure = await (async (): Promise<string> => {
+          for await (const output of streamIsolatePayload("acct_fail", {
+            bundleSourceB64:
+              Buffer.from("export default {};").toString("base64"),
+            expectedSha256: sha256("export default {};"),
+            toolName: "stub",
+            input: {},
+            config: {},
+          })) {
+            return String(output);
+          }
+
+          return "no output";
+        })().catch((error: Error) => error.message);
+
+        expect(failure).toBe(expected);
+      } finally {
+        shutdownIsolatePool();
+      }
+    },
+    10_000,
+  );
+
+  it("gives up on a runner that never says ready after its start deadline, not the run timeout", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "broods-pool-hang-"));
+    created.push(dir);
+    const marker = join(dir, "spawns.txt");
+    const stubPath = join(dir, "silent-runner.mjs");
+    await writeFile(
+      stubPath,
+      `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(marker)}, "x"); setInterval(() => {}, 1000);`,
+      "utf8",
+    );
+    delete process.env.ISOLATE_POOL;
+    process.env.ISOLATE_RUNNER_PATH = stubPath;
+    process.env.ISOLATE_RUNNER_TIMEOUT_SECONDS = "60";
+    process.env.ISOLATE_WORKER_READY_TIMEOUT_MS = "1000";
+
+    const { shutdownIsolatePool, streamIsolatePayload } =
+      await import("../src/harness/isolate/executor.ts");
+    shutdownIsolatePool();
+    try {
+      const started = performance.now();
+      const failure = await (async (): Promise<string> => {
+        for await (const output of streamIsolatePayload("acct_hang", {
+          bundleSourceB64: Buffer.from("export default {};").toString("base64"),
+          expectedSha256: sha256("export default {};"),
+          toolName: "stub",
+          input: {},
+          config: {},
+        })) {
+          return String(output);
+        }
+
+        return "no output";
+      })().catch((error: Error) => error.message);
+
+      expect(failure).toBe(
+        "isolate worker failed to start: isolate worker did not become ready",
+      );
+      expect(await readFile(marker, "utf8")).toBe("xxx");
+      // Three 1 s start deadlines plus 300 ms backoff is about 3.3 s, far under a 60 s run timeout.
+      expect(performance.now() - started).toBeLessThan(10_000);
+    } finally {
+      shutdownIsolatePool();
+    }
+  }, 15_000);
+});
 
 async function runPoolRunner(
   requests: Array<{
@@ -886,7 +884,6 @@ async function runRealRunner(
     toolCallId?: string;
     messages?: unknown[];
     experimentalContext?: unknown;
-    abortAfterMs?: number;
   },
 ): Promise<{ frames: unknown[]; exitCode: number | null; stderr: string }> {
   const expectedSha256 = options.expectedSha256 ?? sha256(source);
@@ -923,13 +920,6 @@ async function runRealRunner(
         : {}),
     }) + "\n",
   );
-  if (options.abortAfterMs !== undefined) {
-    setTimeout(() => {
-      try {
-        child.kill("SIGUSR2");
-      } catch {}
-    }, options.abortAfterMs);
-  }
   const exitCode = await new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
     child.once("exit", (code) => resolve(code));

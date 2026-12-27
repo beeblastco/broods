@@ -1,15 +1,13 @@
-/**
- * HTTP route registration: AuthKit, the Stripe webhook, the CLI routes, and the
- * config-plane routes the gateway forwards here.
- */
-
 import { processEvent } from "@convex-dev/stripe";
-import { httpRouter } from "convex/server";
+import { httpRouter, ROUTABLE_HTTP_METHODS } from "convex/server";
 import Stripe from "stripe";
-import { components, internal } from "./_generated/api";
+import { components } from "./_generated/api";
 import { httpAction, type ActionCtx } from "./_generated/server";
 import { authKit } from "./auth";
-import { exchange as cliAuthExchange } from "./cli/auth";
+import {
+  exchange as cliAuthExchange,
+  revoke as cliAuthRevoke,
+} from "./cli/auth";
 import { handle as cliHttp } from "./cli/http";
 import {
   httpHandle as cliProjectsHttp,
@@ -17,15 +15,19 @@ import {
 } from "./cli/projects";
 import {
   httpHandle as cliStagesHttp,
+  observabilitySessionHttpHandle as cliObservabilitySessionHttp,
   sessionHttpHandle as cliStageSessionHttp,
 } from "./cli/stages";
 import { handle as configHttp } from "./config/http";
+import { cli as githubCli, webhook as githubWebhook } from "./github";
+import { methodNotAllowed } from "./model/httpJson";
+import { resolveRequestId, withRequestId } from "./model/requestId";
 import { authProvider } from "./model/selfHostAuth";
+import { reconcileSubscription } from "./stripe";
 
 const http = httpRouter();
 
-// A self-hosted stack has no WorkOS, and its AuthKit holds a placeholder
-// webhook secret anyone could sign with, so the webhook is not mounted.
+// Self-hosted AuthKit holds a placeholder webhook secret anyone could sign with.
 if (authProvider() === "workos") authKit.registerRoutes(http);
 
 http.route({
@@ -35,271 +37,94 @@ http.route({
 });
 
 http.route({
-  pathPrefix: "/v1/account/projects/",
+  path: "/github/webhook",
   method: "POST",
-  handler: cliHttp,
+  handler: githubWebhook,
 });
 
-http.route({
-  path: "/v1/account/auth/exchange",
-  method: "POST",
-  handler: cliAuthExchange,
-});
+// A path ending in "/" is a prefix; the loop below mounts every other method on it.
+for (const [path, methods, handler] of [
+  ["/v1/account/github", ["GET"], githubCli],
+  ["/v1/account/github/repos", ["GET"], githubCli],
+  ["/v1/account/github/link", ["POST", "DELETE"], githubCli],
+  ["/v1/account/github/connect", ["POST"], githubCli],
+  ["/v1/account/projects/", ["POST"], cliHttp],
+  ["/v1/account/auth/exchange", ["POST"], cliAuthExchange],
+  ["/v1/account/auth/token", ["DELETE"], cliAuthRevoke],
+  ["/v1/account/onboarding", ["GET", "POST"], cliOnboardingHttp],
+  ["/v1/account/projects", ["GET", "POST", "DELETE"], cliProjectsHttp],
+  ["/v1/account/stages", ["GET", "POST", "DELETE"], cliStagesHttp],
+  ["/v1/account/stage-session", ["POST"], cliStageSessionHttp],
+  ["/v1/account/observability-session", ["POST"], cliObservabilitySessionHttp],
+  ["/v1/account", ["GET", "PATCH"], configHttp],
+  ["/v1/account/connections", ["GET"], configHttp],
+  ["/v1/account/connections/", ["GET"], configHttp],
+  ["/v1/account/rotate-secret", ["POST"], configHttp],
+  ["/v1/account/keys", ["POST"], configHttp],
+  ["/v1/account/storage-trust", ["GET"], configHttp],
+  ["/v1/account/assume-role", ["POST"], configHttp],
+  ["/v1/roles", ["GET", "POST"], configHttp],
+  ["/v1/roles/", ["GET"], configHttp],
+  ["/v1/accounts", ["GET"], configHttp],
+  ["/v1/accounts/", ["GET"], configHttp],
+  ["/v1/agents", ["GET", "POST"], configHttp],
+  ["/v1/agents/", ["GET"], configHttp],
+  ["/v1/channels", ["GET", "POST"], configHttp],
+  ["/v1/channels/", ["GET"], configHttp],
+  ["/v1/env", ["GET"], configHttp],
+  ["/v1/env/", ["PUT"], configHttp],
+  ["/v1/skills", ["GET", "POST"], configHttp],
+  ["/v1/skills/", ["GET"], configHttp],
+  ["/v1/mcp", ["GET", "POST"], configHttp],
+  ["/v1/mcp/", ["POST"], configHttp],
+  ["/v1/hooks", ["GET", "POST"], configHttp],
+  ["/v1/hooks/", ["GET"], configHttp],
+  ["/v1/workspaces", ["GET", "POST"], configHttp],
+  ["/v1/workspaces/", ["GET"], configHttp],
+  // Unauthenticated by design: the path token is the credential. Convex serves HEAD here too.
+  ["/v1/downloads/", ["GET"], configHttp],
+  ["/v1/sandboxes", ["GET", "POST"], configHttp],
+  ["/v1/sandboxes/", ["GET"], configHttp],
+  ["/v1/machines", ["GET"], configHttp],
+  ["/v1/machines/", ["PUT"], configHttp],
+  ["/v1/policies", ["GET", "POST"], configHttp],
+  ["/v1/policies/", ["GET"], configHttp],
+  ["/v1/crons", ["GET", "POST"], configHttp],
+  ["/v1/crons/", ["GET"], configHttp],
+  ["/v1/audit", ["GET"], configHttp],
+  ["/v1/usage", ["GET"], configHttp],
+  ["/v1/audit/", ["GET"], configHttp],
+] as const) {
+  for (const method of methods) {
+    if (path.endsWith("/"))
+      http.route({ pathPrefix: path, method: method, handler: handler });
+    else http.route({ path: path, method: method, handler: handler });
+  }
+}
 
-http.route({
-  path: "/v1/account/onboarding",
-  method: "GET",
-  handler: cliOnboardingHttp,
-});
-
-http.route({
-  path: "/v1/account/onboarding",
-  method: "POST",
-  handler: cliOnboardingHttp,
-});
-
-// Bare `/v1/account/projects` only: the `/v1/account/projects/` prefix routes
-// below carry a project name and belong to the project-key handler.
-http.route({
-  path: "/v1/account/projects",
-  method: "GET",
-  handler: cliProjectsHttp,
-});
-
-http.route({
-  path: "/v1/account/projects",
-  method: "DELETE",
-  handler: cliProjectsHttp,
-});
-
-http.route({
-  path: "/v1/account/stages",
-  method: "GET",
-  handler: cliStagesHttp,
-});
-
-http.route({
-  path: "/v1/account/stages",
-  method: "POST",
-  handler: cliStagesHttp,
-});
-
-http.route({
-  path: "/v1/account/stage-session",
-  method: "POST",
-  handler: cliStageSessionHttp,
-});
-
-http.route({
-  pathPrefix: "/v1/account/projects/",
-  method: "GET",
-  handler: cliHttp,
-});
-
-http.route({
-  pathPrefix: "/v1/account/projects/",
-  method: "PUT",
-  handler: cliHttp,
-});
-
-http.route({
-  pathPrefix: "/v1/account/projects/",
-  method: "DELETE",
-  handler: cliHttp,
-});
-
-// Public config-plane surface: account metadata/rotation, connections,
-// agents, skills, mcp, hooks, workspace files, crons, workspaces, sandbox configs,
-// and policies, forwarded here by the gateway.
-http.route({ path: "/v1/account", method: "GET", handler: configHttp });
-http.route({ path: "/v1/account", method: "PATCH", handler: configHttp });
-http.route({
-  path: "/v1/account/connections",
-  method: "GET",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/account/connections/",
-  method: "GET",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/account/connections/",
-  method: "PUT",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/account/connections/",
-  method: "DELETE",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/account/connections/",
-  method: "POST",
-  handler: configHttp,
-});
-http.route({
-  path: "/v1/account/rotate-secret",
-  method: "POST",
-  handler: configHttp,
-});
-http.route({
-  path: "/v1/account/assume-role",
-  method: "POST",
-  handler: configHttp,
-});
-http.route({ path: "/v1/roles", method: "GET", handler: configHttp });
-http.route({ path: "/v1/roles", method: "POST", handler: configHttp });
-http.route({ pathPrefix: "/v1/roles/", method: "GET", handler: configHttp });
-http.route({ pathPrefix: "/v1/roles/", method: "PATCH", handler: configHttp });
-http.route({ pathPrefix: "/v1/roles/", method: "DELETE", handler: configHttp });
-http.route({ path: "/v1/accounts", method: "GET", handler: configHttp });
-http.route({
-  pathPrefix: "/v1/accounts/",
-  method: "GET",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/accounts/",
-  method: "PATCH",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/accounts/",
-  method: "POST",
-  handler: configHttp,
-});
-http.route({ path: "/v1/agents", method: "GET", handler: configHttp });
-http.route({ path: "/v1/agents", method: "POST", handler: configHttp });
-http.route({ pathPrefix: "/v1/agents/", method: "GET", handler: configHttp });
-http.route({ pathPrefix: "/v1/agents/", method: "PATCH", handler: configHttp });
-http.route({
-  pathPrefix: "/v1/agents/",
-  method: "DELETE",
-  handler: configHttp,
-});
-http.route({ path: "/v1/channels", method: "GET", handler: configHttp });
-http.route({ path: "/v1/channels", method: "POST", handler: configHttp });
-http.route({ pathPrefix: "/v1/channels/", method: "GET", handler: configHttp });
-http.route({
-  pathPrefix: "/v1/channels/",
-  method: "PATCH",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/channels/",
-  method: "DELETE",
-  handler: configHttp,
-});
-http.route({ path: "/v1/env", method: "GET", handler: configHttp });
-http.route({ pathPrefix: "/v1/env/", method: "PUT", handler: configHttp });
-http.route({ pathPrefix: "/v1/env/", method: "DELETE", handler: configHttp });
-http.route({ path: "/v1/skills", method: "GET", handler: configHttp });
-http.route({ path: "/v1/skills", method: "POST", handler: configHttp });
-http.route({ pathPrefix: "/v1/skills/", method: "GET", handler: configHttp });
-http.route({ pathPrefix: "/v1/skills/", method: "PUT", handler: configHttp });
-http.route({
-  pathPrefix: "/v1/skills/",
-  method: "DELETE",
-  handler: configHttp,
-});
-http.route({ path: "/v1/mcp", method: "GET", handler: configHttp });
-http.route({ path: "/v1/mcp", method: "POST", handler: configHttp });
-// The POST prefix is what /v1/mcp/uploads matches; path: "/v1/mcp" does not.
-http.route({
-  pathPrefix: "/v1/mcp/",
-  method: "POST",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/mcp/",
-  method: "GET",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/mcp/",
-  method: "PATCH",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/mcp/",
-  method: "DELETE",
-  handler: configHttp,
-});
-http.route({ path: "/v1/hooks", method: "GET", handler: configHttp });
-http.route({ path: "/v1/hooks", method: "POST", handler: configHttp });
-http.route({ pathPrefix: "/v1/hooks/", method: "GET", handler: configHttp });
-http.route({ pathPrefix: "/v1/hooks/", method: "PATCH", handler: configHttp });
-http.route({ pathPrefix: "/v1/hooks/", method: "DELETE", handler: configHttp });
-http.route({ path: "/v1/workspaces", method: "GET", handler: configHttp });
-http.route({ path: "/v1/workspaces", method: "POST", handler: configHttp });
-http.route({
-  pathPrefix: "/v1/workspaces/",
-  method: "GET",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/workspaces/",
-  method: "POST",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/workspaces/",
-  method: "PATCH",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/workspaces/",
-  method: "DELETE",
-  handler: configHttp,
-});
-// Redeeming a workspace download link. GET only, and unauthenticated by design:
-// the token in the path is the credential. Convex serves HEAD off this route.
-http.route({
-  pathPrefix: "/v1/downloads/",
-  method: "GET",
-  handler: configHttp,
-});
-http.route({ path: "/v1/sandboxes", method: "GET", handler: configHttp });
-http.route({ path: "/v1/sandboxes", method: "POST", handler: configHttp });
-http.route({
-  pathPrefix: "/v1/sandboxes/",
-  method: "GET",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/sandboxes/",
-  method: "PATCH",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/sandboxes/",
-  method: "DELETE",
-  handler: configHttp,
-});
-http.route({ path: "/v1/policies", method: "GET", handler: configHttp });
-http.route({ path: "/v1/policies", method: "POST", handler: configHttp });
-http.route({ pathPrefix: "/v1/policies/", method: "GET", handler: configHttp });
-http.route({
-  pathPrefix: "/v1/policies/",
-  method: "PATCH",
-  handler: configHttp,
-});
-http.route({
-  pathPrefix: "/v1/policies/",
-  method: "DELETE",
-  handler: configHttp,
-});
-http.route({ path: "/v1/crons", method: "GET", handler: configHttp });
-http.route({ path: "/v1/crons", method: "POST", handler: configHttp });
-http.route({ pathPrefix: "/v1/crons/", method: "GET", handler: configHttp });
-http.route({ pathPrefix: "/v1/crons/", method: "PATCH", handler: configHttp });
-http.route({ pathPrefix: "/v1/crons/", method: "DELETE", handler: configHttp });
-// The audit ledger: list, verify, and the one webhook sink per account.
-http.route({ path: "/v1/audit", method: "GET", handler: configHttp });
-http.route({ pathPrefix: "/v1/audit/", method: "GET", handler: configHttp });
-http.route({ pathPrefix: "/v1/audit/", method: "PUT", handler: configHttp });
-http.route({ pathPrefix: "/v1/audit/", method: "DELETE", handler: configHttp });
+// The router answers an unmounted method with a plain 404, so mount the rest of each path as a 405.
+for (const [path, mounted] of http.exactRoutes) {
+  const allowed = [...mounted.keys()];
+  const refuse = httpAction(async (_ctx, req) =>
+    withRequestId(
+      methodNotAllowed(allowed),
+      resolveRequestId(req.headers.get("x-request-id")),
+    ),
+  );
+  for (const method of ROUTABLE_HTTP_METHODS) {
+    if (!allowed.includes(method))
+      http.route({ path: path, method: method, handler: refuse });
+  }
+}
+// A prefix holds several routes, and its handler knows which methods each one takes.
+for (const [pathPrefix, handler] of [...http.prefixRoutes.values()].flatMap(
+  (prefixes) => [...prefixes],
+)) {
+  for (const method of ROUTABLE_HTTP_METHODS) {
+    if (!http.prefixRoutes.get(method)?.has(pathPrefix))
+      http.route({ pathPrefix: pathPrefix, method: method, handler: handler });
+  }
+}
 
 export default http;
 
@@ -341,25 +166,17 @@ async function handleStripeWebhook(
     return Response.json({ received: true });
   }
 
+  // Every branch is idempotent, so redeliveries need no record of handled event ids.
   try {
-    await processEvent(ctx, components.stripe, event, stripe);
-
-    if (event.type === "checkout.session.completed") {
-      await linkCheckoutToUser(ctx, stripe, event.data.object);
-    }
-    // Plan sync needs no checkout case: Stripe also sends
-    // customer.subscription.created for the subscription a checkout starts.
+    // A checkout also sends customer.subscription.created, so it needs no case of its own.
     if (
       event.type === "customer.subscription.created" ||
       event.type === "customer.subscription.updated" ||
       event.type === "customer.subscription.deleted"
     ) {
-      const authId = event.data.object.metadata.userId;
-      if (authId) {
-        await ctx.runMutation(internal.stripe.syncPlanInternal, {
-          authId: authId,
-        });
-      }
+      await reconcileSubscription(ctx, stripe, event.data.object.id);
+    } else {
+      await processEvent(ctx, components.stripe, event, stripe);
     }
   } catch (error) {
     console.error("Stripe webhook processing failed", error);
@@ -368,57 +185,4 @@ async function handleStripeWebhook(
   }
 
   return Response.json({ received: true });
-}
-
-/**
- * Link a Payment Link checkout to the Broods user in `client_reference_id` by
- * stamping `metadata.userId` on its subscription and customer. The
- * customer.subscription.updated that follows files the subscription under the
- * user and syncs the plan. API checkouts set the metadata up front and carry
- * no `client_reference_id`, so they skip this.
- */
-async function linkCheckoutToUser(
-  ctx: ActionCtx,
-  stripe: Stripe,
-  session: Stripe.Checkout.Session,
-): Promise<void> {
-  const authId = session.client_reference_id;
-  const subscriptionId = stripeId(session.subscription);
-  const customerId = stripeId(session.customer);
-  if (session.mode !== "subscription" || !authId) return;
-  if (!subscriptionId || !customerId) return;
-
-  const liveIds = await ctx.runQuery(
-    internal.stripe.getLiveSubscriptionIdsInternal,
-    { authId: authId },
-  );
-  if (liveIds === null) {
-    console.warn(`Checkout ${session.id} names unknown user ${authId}`);
-
-    return;
-  }
-  const otherIds = liveIds.filter((id) => id !== subscriptionId);
-  if (otherIds.length > 0) {
-    console.warn(
-      `User ${authId} paid ${subscriptionId} while ${otherIds.join(", ")} is still live`,
-    );
-  }
-
-  await stripe.subscriptions.update(subscriptionId, {
-    metadata: { userId: authId },
-  });
-  await stripe.customers.update(customerId, { metadata: { userId: authId } });
-  // customer.updated does not copy `metadata.userId` onto the component's
-  // customer row (only customer.created does), so file it here. The portal
-  // finds the customer by that key.
-  await ctx.runMutation(components.stripe.public.createOrUpdateCustomer, {
-    stripeCustomerId: customerId,
-    email: session.customer_details?.email ?? undefined,
-    metadata: { userId: authId },
-  });
-}
-
-/** The id of an expandable Stripe field, whether or not it was expanded. */
-function stripeId(field: string | { id: string } | null): string | null {
-  return typeof field === "string" ? field : (field?.id ?? null);
 }

@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
+import { connect, type AddressInfo } from "node:net";
+import { pipeline } from "node:stream";
 import { NatsError as NatsTcpError } from "nats";
 import {
   Empty,
@@ -12,46 +16,44 @@ import {
   TERMINAL_TICKET_TTL_MS,
   type TerminalTicket,
 } from "../../core/src/shared/terminal-ticket.ts";
-import { MACHINE_MAX_FRAME_BYTES } from "../../core/src/shared/machine-socket.ts";
+import {
+  MACHINE_CLOSE,
+  MACHINE_MAX_FRAME_BYTES,
+} from "../../core/src/shared/machine-socket.ts";
+import { publicHostAddress } from "../../core/src/shared/http.ts";
+import { natsNames } from "../../core/src/shared/nats.ts";
+import type { RateLimiter } from "./rate-limiter.ts";
 import { VIA_GATEWAY_HEADER } from "../../../packages/convex/model/serviceBridge.ts";
 
 export const MAX_PENDING_TERMINAL_BYTES = 64 * 1024;
 // Two of the largest machine frames, so one still in flight never trips it.
 const MAX_UPSTREAM_BUFFERED_BYTES = 2 * MACHINE_MAX_FRAME_BYTES;
-// JetStream's error code for a KV create on a key that already holds a value.
 const KV_KEY_EXISTS = 10071;
-const SPENT_TICKET_BUCKET = "TERMINAL_TICKETS_SPENT";
+const PINNED_PROXY_UNUSED_MS = 30_000;
 
 export type TerminalGatewayData = {
   kind: "terminal";
-  /** Null when the ticket did not verify: the socket is closed on open with `TERMINAL_TICKET_REJECTED`. */
   ticket: TerminalTicket | null;
 };
 
-/** A `broods machine` daemon, relayed to core, which checks its bearer. */
 export type MachineGatewayData = {
   kind: "machine";
-  ticket: Pick<TerminalTicket, "url" | "authorization" | "authorizationHeader">;
+  authFailureLimiter: RateLimiter;
+  ip: string;
+  ticket: Pick<
+    TerminalTicket,
+    "url" | "authorization" | "authorizationHeader" | "customHost"
+  >;
 };
 
 export type RelayGatewayData = MachineGatewayData | TerminalGatewayData;
 
-/**
- * Where the gateway records used terminal tickets. It spends a ticket before
- * the upgrade and releases it when the upgrade fails.
- */
 export interface SpentTickets {
-  /** True when this call spent the ticket, false when it was already spent. */
   spend(token: string): Promise<boolean>;
-  /** Makes a ticket whose socket never opened usable again. */
   release(token: string): Promise<void>;
 }
 
-/**
- * Application close code for a ticket the gateway could not open. A refused
- * HTTP upgrade reaches the browser as a bare 1006 with no reason, so the
- * rejection is delivered on the socket instead, where the client can read it.
- */
+// A refused HTTP upgrade reaches the browser as a bare 1006, so the rejection rides the socket.
 export const TERMINAL_TICKET_REJECTED = {
   code: 4401,
   reason: "Invalid, expired or already used terminal ticket",
@@ -82,20 +84,33 @@ export function openTerminalTicketWithSecrets(
   return null;
 }
 
-/**
- * Spent terminal tickets in a JetStream KV bucket, shared by every gateway
- * replica and kept across restarts, so a ticket copied out of a log cannot open
- * a second shell. Keys live as long as a ticket can, then NATS drops them.
- */
+// Shared by replicas and kept across restarts, so a ticket copied from a log opens one shell.
 export function natsSpentTickets(
   connection: () => Promise<NatsConnection>,
 ): SpentTickets {
+  let cachedConn: NatsConnection | null = null;
+  let cachedBucketName: string | null = null;
+  let cachedKv: Promise<KV> | null = null;
+
   async function bucket(): Promise<KV> {
-    return (await connection()).jetstream().views.kv(SPENT_TICKET_BUCKET, {
+    const conn = await connection();
+    const bucketName = natsNames().spentTicketBucket;
+    if (cachedKv && cachedConn === conn && cachedBucketName === bucketName) {
+      return cachedKv;
+    }
+    const opening = conn.jetstream().views.kv(bucketName, {
       history: 1,
       storage: StorageType.File,
       ttl: TERMINAL_TICKET_TTL_MS,
     });
+    cachedConn = conn;
+    cachedBucketName = bucketName;
+    cachedKv = opening;
+    opening.catch(() => {
+      if (cachedKv === opening) cachedKv = null;
+    });
+
+    return opening;
   }
 
   return {
@@ -105,8 +120,7 @@ export function natsSpentTickets(
 
         return true;
       } catch (error: unknown) {
-        // `connectNats` dials `nats://` with the TCP client, whose errors are
-        // their own class.
+        // `connectNats` dials `nats://` with the TCP client, whose errors are their own class.
         if (
           (error instanceof NatsError || error instanceof NatsTcpError) &&
           error.api_error?.err_code === KV_KEY_EXISTS
@@ -125,8 +139,7 @@ export function natsSpentTickets(
 export function isSessionInitFrame(frame: string): boolean {
   if (!frame.startsWith("{")) return false;
 
-  // Parsed here, not with utils.ts `parseJson`: core's machine relay test
-  // compiles this file under core's tsconfig, which utils.ts does not pass.
+  // Not utils.ts `parseJson`: core's machine relay test compiles this file under core's tsconfig.
   try {
     const parsed: unknown = JSON.parse(frame);
 
@@ -158,7 +171,26 @@ export function openTerminalUpstream(
     pendingBytes: 0,
   };
   terminalState.set(socket, state);
+  if (!ticket.customHost) {
+    connectUpstream(socket, state, ticket);
 
+    return;
+  }
+  pinnedProxy(new URL(ticket.url)).then(
+    (proxy): void => {
+      if (terminalState.get(socket) === state)
+        connectUpstream(socket, state, ticket, proxy);
+    },
+    (): void => socket.close(1011, "failed to reach the sandbox terminal"),
+  );
+}
+
+function connectUpstream(
+  socket: Bun.ServerWebSocket<RelayGatewayData>,
+  state: TerminalSocketState,
+  ticket: MachineGatewayData["ticket"],
+  proxy?: string,
+): void {
   let upstream: WebSocket;
   try {
     upstream = new WebSocket(ticket.url, {
@@ -168,6 +200,7 @@ export function openTerminalUpstream(
           ? { [VIA_GATEWAY_HEADER]: "1" }
           : {}),
       },
+      ...(proxy ? { proxy: proxy } : {}),
     } as unknown as string[]);
   } catch {
     socket.close(1011, "failed to reach the sandbox terminal");
@@ -186,9 +219,10 @@ export function openTerminalUpstream(
 
   let firstFrame = true;
   upstream.onmessage = (event): void => {
+    const isFirstFrame = firstFrame;
+    firstFrame = false;
     if (socket.readyState !== WebSocket.OPEN) return;
-    if (firstFrame) {
-      firstFrame = false;
+    if (isFirstFrame) {
       if (typeof event.data === "string" && isSessionInitFrame(event.data))
         return;
     }
@@ -205,19 +239,28 @@ export function openTerminalUpstream(
   };
 
   upstream.onclose = (event): void => {
-    if (socket.readyState !== WebSocket.OPEN) return;
-    // A daemon reads core's close code to decide whether to reconnect.
-    if (socket.data.kind === "machine") {
-      socket.close(relayCloseCode(event.code), event.reason);
-    } else {
-      socket.close(1000, "terminal session ended");
+    // Core judges the daemon's bearer after the upgrade: a 4401 before any frame is a failed login.
+    if (
+      socket.data.kind === "machine" &&
+      firstFrame &&
+      event.code === MACHINE_CLOSE.unauthorized.code
+    ) {
+      socket.data.authFailureLimiter.allow(socket.data.ip);
     }
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (
+      socket.data.kind !== "machine" &&
+      (event.code === 1000 || event.code === 1005)
+    ) {
+      socket.close(1000, "terminal session ended");
+
+      return;
+    }
+    socket.close(relayCloseCode(event.code), event.reason);
   };
 
   upstream.onerror = (): void => {
-    // An error arrives with the close that follows it, and a daemon decides
-    // whether to reconnect from that close code, so leave machine sockets to
-    // `onclose` rather than closing them with one it does not read.
+    // A close follows, and a daemon picks reconnect from its code: leave machine sockets to it.
     if (socket.readyState !== WebSocket.OPEN || socket.data.kind === "machine")
       return;
     socket.close(1011, "sandbox terminal transport error");
@@ -236,7 +279,6 @@ export function relayTerminalInput(
       ? rawMessage
       : (new Uint8Array(rawMessage) as Uint8Array<ArrayBuffer>);
   if (state.upstream && state.upstream.readyState === WebSocket.OPEN) {
-    // An upstream that stopped draining would otherwise buffer without end.
     if (state.upstream.bufferedAmount > MAX_UPSTREAM_BUFFERED_BYTES) {
       socket.close(1009, "terminal upstream is not draining");
 
@@ -274,13 +316,33 @@ export function cleanupTerminalSocket(
   }
 }
 
+// Bun's WebSocket cannot be told which address to dial, only which proxy: this one-use loopback
+// hop dials the checked address, and TLS still verifies the name end to end.
+async function pinnedProxy(url: URL): Promise<string> {
+  const { address } = await publicHostAddress(url.hostname);
+  const hop = createServer();
+  hop.once("connect", (_request, client, head): void => {
+    hop.close();
+    const upstream = connect(Number(url.port || 443), address, (): void => {
+      client.write("HTTP/1.1 200 OK\r\n\r\n");
+    });
+    upstream.write(head);
+    pipeline(client, upstream, client, (): void => {});
+  });
+  hop.listen(0, "127.0.0.1").unref();
+  await once(hop, "listening");
+  // A browser that left before the dial never uses the hop.
+  setTimeout((): void => void hop.close(), PINNED_PROXY_UNUSED_MS).unref();
+
+  return `http://127.0.0.1:${(hop.address() as AddressInfo).port}`;
+}
+
 // A close frame can only carry 1000 or 4000-4999; the daemon retries on 1011.
 function relayCloseCode(code: number): number {
   return code === 1000 || (code >= 4000 && code <= 4999) ? code : 1011;
 }
 
-// A sealed ticket holds characters a KV key cannot, and the bucket should not
-// hold the ticket itself, so the key is its SHA-256.
+// A sealed ticket holds characters a KV key cannot, and the bucket must not hold the ticket.
 function spentTicketKey(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }

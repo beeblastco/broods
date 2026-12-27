@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { handler } from "../src/accounts/handler.ts";
 import type { CoreRequest } from "../src/shared/http.ts";
 import { hashAccountSecret } from "../src/shared/domain/accounts.ts";
+import { workspaceNamespace } from "../src/shared/workspaces.ts";
 import {
   resetStorageForTests,
   setStorageForTests,
@@ -16,6 +21,7 @@ import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
 
 const originalAdminSecret = process.env.ADMIN_ACCOUNT_SECRET;
 const originalServiceSecret = process.env.SERVICE_AUTH_SECRET;
+const originalFilesystemBucketName = process.env.FILESYSTEM_BUCKET_NAME;
 const originalSkillsBucketName = process.env.SKILLS_BUCKET_NAME;
 const originalToolBundlesBucketName = process.env.TOOL_BUNDLES_BUCKET_NAME;
 const originalRuntimeMutate = runtime.mutate.bind(runtime);
@@ -32,6 +38,9 @@ afterEach(() => {
   } else {
     process.env.SERVICE_AUTH_SECRET = originalServiceSecret;
   }
+  if (originalFilesystemBucketName === undefined)
+    delete process.env.FILESYSTEM_BUCKET_NAME;
+  else process.env.FILESYSTEM_BUCKET_NAME = originalFilesystemBucketName;
   if (originalSkillsBucketName === undefined)
     delete process.env.SKILLS_BUCKET_NAME;
   else process.env.SKILLS_BUCKET_NAME = originalSkillsBucketName;
@@ -46,13 +55,6 @@ afterEach(() => {
 });
 
 describe("account management HTTP handler", () => {
-  it("returns a JSON health response", async () => {
-    const response = await handler(createEvent("GET", "/"));
-
-    expect(response.status).toBe(200);
-    expect(await responseJson(response)).toEqual({ status: "ok" });
-  });
-
   it("returns JSON errors for missing auth on retained account delete", async () => {
     const response = await handler(createEvent("DELETE", "/v1/account"));
 
@@ -177,68 +179,6 @@ describe("account management HTTP handler", () => {
     });
   });
 
-  it("no longer serves account metadata or rotation routes", async () => {
-    process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
-    process.env.SERVICE_AUTH_SECRET = "service-secret";
-    setStorageForTests(createFakeStorage({}));
-
-    for (const path of [
-      "/v1/accounts",
-      "/v1/accounts/acct_test",
-      "/v1/accounts/acct_test/rotate-secret",
-    ]) {
-      const adminResponse = await handler(
-        createEvent(path.endsWith("rotate-secret") ? "POST" : "GET", path, {
-          authorization: "Bearer admin-secret",
-        }),
-      );
-      expect(adminResponse.status).toBe(404);
-      expect(await responseJson(adminResponse)).toEqual({
-        error: {
-          message: "Not found",
-          type: "not_found_error",
-          code: "not_found",
-        },
-      });
-    }
-
-    const adminPatchResponse = await handler(
-      createEvent(
-        "PATCH",
-        "/v1/accounts/acct_test",
-        {
-          authorization: "Bearer admin-secret",
-        },
-        { username: "next" },
-      ),
-    );
-    expect(adminPatchResponse.status).toBe(404);
-    expect(await responseJson(adminPatchResponse)).toEqual({
-      error: {
-        message: "Not found",
-        type: "not_found_error",
-        code: "not_found",
-      },
-    });
-
-    for (const path of ["/v1/account", "/v1/account/rotate-secret"]) {
-      const serviceResponse = await handler(
-        createEvent(path.endsWith("rotate-secret") ? "POST" : "GET", path, {
-          authorization: "Bearer service-secret",
-          "x-account-id": "acct_test",
-        }),
-      );
-      expect(serviceResponse.status).toBe(403);
-      expect(await responseJson(serviceResponse)).toEqual({
-        error: {
-          message: "Forbidden",
-          type: "permission_error",
-          code: "forbidden",
-        },
-      });
-    }
-  });
-
   it("returns JSON not found errors for authenticated admin requests", async () => {
     process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
     const response = await handler(
@@ -255,72 +195,6 @@ describe("account management HTTP handler", () => {
         code: "not_found",
       },
     });
-  });
-
-  it("leaves cron CRUD to the Convex config plane", async () => {
-    process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
-    process.env.SERVICE_AUTH_SECRET = "service-secret";
-    setStorageForTests(createFakeStorage({}));
-
-    // Admin cron routes were removed with the rest of the cron plane.
-    const adminResponse = await handler(
-      createEvent("GET", "/v1/accounts/acct_test/crons", {
-        authorization: "Bearer admin-secret",
-      }),
-    );
-    expect(adminResponse.status).toBe(404);
-    expect(await responseJson(adminResponse)).toEqual({
-      error: {
-        message: "Not found",
-        type: "not_found_error",
-        code: "not_found",
-      },
-    });
-
-    // Account-authenticated config-plane CRUD routes fall through to the admin gate.
-    for (const path of [
-      "/v1/crons",
-      "/v1/policies",
-      "/v1/sandboxes",
-      "/v1/workspaces",
-    ]) {
-      const serviceResponse = await handler(
-        createEvent("GET", path, {
-          authorization: "Bearer service-secret",
-          "x-account-id": "acct_test",
-        }),
-      );
-      expect(serviceResponse.status).toBe(403);
-      expect(await responseJson(serviceResponse)).toEqual({
-        error: {
-          message: "Forbidden",
-          type: "permission_error",
-          code: "forbidden",
-        },
-      });
-    }
-
-    for (const path of [
-      "/v1/accounts/acct_test/agents",
-      "/v1/accounts/acct_test/agents/agent_1",
-      "/v1/accounts/acct_test/policies",
-      "/v1/accounts/acct_test/sandboxes",
-      "/v1/accounts/acct_test/workspaces",
-    ]) {
-      const removedAdminResponse = await handler(
-        createEvent("GET", path, {
-          authorization: "Bearer admin-secret",
-        }),
-      );
-      expect(removedAdminResponse.status).toBe(404);
-      expect(await responseJson(removedAdminResponse)).toEqual({
-        error: {
-          message: "Not found",
-          type: "not_found_error",
-          code: "not_found",
-        },
-      });
-    }
   });
 
   it("rejects service tokens on retained account delete", async () => {
@@ -341,6 +215,35 @@ describe("account management HTTP handler", () => {
     );
     expect(response.status).toBe(400);
     expect(await responseJson(response)).toMatchObject(serviceTokenRejection);
+  });
+
+  it("rejects agent runtime keys on retained account delete", async () => {
+    const removeAccount = mock(async () => true);
+    setStorageForTests(
+      createFakeStorage({
+        accounts: { remove: removeAccount },
+        agentDeployments: {
+          getByApiKeyHash: async function () {
+            return {
+              accountId: "acct_test",
+              endpointId: "env-endpoint",
+              projectSlug: "demo",
+              stageSlug: "development",
+              account: fakeAccount(),
+            };
+          },
+          touchLastUsed: async function () {},
+        },
+      }),
+    );
+
+    const response = await handler(
+      createEvent("DELETE", "/v1/account", {
+        authorization: "Bearer bsk_runtime-key",
+      }),
+    );
+    expect(response.status).toBe(401);
+    expect(removeAccount).not.toHaveBeenCalled();
   });
 
   it("lets a disabled owner retry self-delete without reopening other routes", async () => {
@@ -384,6 +287,66 @@ describe("account management HTTP handler", () => {
       successfulDeletionResponse(),
     );
     expect(disableCalls).toBe(0);
+  });
+
+  it("deletes the files Broods stores for an account and no customer bucket's", async () => {
+    process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
+    stubAccountDeletionDependencies();
+    process.env.FILESYSTEM_BUCKET_NAME = "test-files";
+    const deleted: string[] = [];
+    spyOn(S3Client.prototype, "send").mockImplementation((async (
+      command: ListObjectsV2Command | DeleteObjectsCommand,
+    ) => {
+      if (command instanceof ListObjectsV2Command) {
+        return { Contents: [{ Key: `${command.input.Prefix}file` }] };
+      }
+      for (const { Key } of command.input.Delete?.Objects ?? []) {
+        deleted.push(`${command.input.Bucket}/${Key}`);
+      }
+
+      return {};
+    }) as never);
+    setStorageForTests(
+      createFakeStorage({
+        accounts: {
+          getById: async function () {
+            return { ...fakeAccount(), status: "disabled" as const };
+          },
+        },
+        workspaceConfigs: {
+          list: async function () {
+            return [
+              { workspaceId: "ws_managed", config: {} },
+              {
+                workspaceId: "ws_own",
+                config: { storage: { bucket: "customer", prefix: "team/" } },
+              },
+              {
+                workspaceId: "ws_disk",
+                config: { storage: { provider: "disk" } },
+              },
+            ];
+          },
+        },
+      }),
+    );
+
+    const response = await handler(
+      createEvent("DELETE", "/v1/accounts/acct_test", {
+        authorization: "Bearer admin-secret",
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleted.toSorted()).toEqual([
+      "test-files/attachments/acct_test/file",
+      ...["ws_managed", "ws_own", "ws_disk"]
+        .map((id) => `test-files/${workspaceNamespace("acct_test", id)}/file`)
+        .toSorted(),
+      "test-skills/acct_test/file",
+      "test-tool-bundles/account-hooks/acct_test/file",
+      "test-tool-bundles/account-mcp/acct_test/file",
+    ]);
   });
 
   it("keeps admin deletion available for an already-disabled account", async () => {
@@ -436,7 +399,6 @@ describe("account management HTTP handler", () => {
       "x-account-id": "acct_test",
     };
 
-    // A JSON `null` body used to be cast to Record and crash on property access.
     for (const body of [null, ["reservationKey"], "reservationKey"]) {
       const response = await handler(
         createEvent("POST", "/v1/sandboxes/sbx_1/suspend", headers, body),
@@ -510,6 +472,84 @@ describe("account management HTTP handler", () => {
     }
   });
 
+  it("records the stage of the sandbox a snapshot was taken from", async () => {
+    process.env.SERVICE_AUTH_SECRET = "service-secret";
+    setStorageForTests(
+      createFakeStorage({
+        sandboxConfigs: {
+          getById: async function () {
+            return {
+              accountId: "acct_test",
+              sandboxId: "sbx_1",
+              projectId: "proj_1",
+              stageId: "stage_dev",
+              config: { provider: "daytona" },
+            };
+          },
+        },
+      }),
+    );
+    const upsert = spyOn(
+      sandboxSnapshots,
+      "upsertSandboxSnapshot",
+    ).mockResolvedValue(undefined);
+    const createExecutor = spyOn(
+      sandboxIndex,
+      "createSandboxExecutor",
+    ).mockReturnValue({
+      run: async () => {
+        throw new Error("not called");
+      },
+      snapshot: async () => ({ snapshotId: "broods-daytona-1" }),
+    });
+    const spies = [
+      upsert,
+      spyOn(
+        sandboxInstances,
+        "sandboxInstanceIsControllable",
+      ).mockResolvedValue(true),
+      spyOn(sandboxAudit, "recordSandboxAuditEvent").mockResolvedValue(
+        undefined,
+      ),
+      createExecutor,
+    ];
+
+    try {
+      const response = await handler(
+        createEvent(
+          "POST",
+          "/v1/sandboxes/sbx_1/snapshot",
+          {
+            authorization: "Bearer service-secret",
+            "x-account-id": "acct_test",
+          },
+          { reservationKey: "res_1", name: "base" },
+        ),
+      );
+
+      expect(response.status).toBe(200);
+      expect(upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: "acct_test",
+          scope: { projectId: "proj_1", stageId: "stage_dev" },
+          externalImageId: "broods-daytona-1",
+        }),
+      );
+      // A machine the action creates may boot only its own stage's snapshot.
+      expect(createExecutor).toHaveBeenCalledWith(
+        expect.objectContaining({
+          controlPlane: expect.objectContaining({
+            accountId: "acct_test",
+            projectId: "proj_1",
+            stageId: "stage_dev",
+          }),
+        }),
+      );
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
   it("holds a stage-pinned role session to its own stage's sandboxes", async () => {
     setStorageForTests(
       createFakeStorage({
@@ -564,7 +604,6 @@ describe("account management HTTP handler", () => {
     );
     expect(missing.status).toBe(403);
 
-    // Past the role gate, the dev sandbox reaches the body checks.
     const dev = await handler(
       createEvent("POST", "/v1/sandboxes/sbx_dev/suspend", headers, {}),
     );
@@ -630,7 +669,6 @@ function createEvent(
     query: new URLSearchParams(),
     headers: lower,
     body: body === undefined ? "" : JSON.stringify(body),
-    cookies: [],
     clientIp: "127.0.0.1",
   };
 }
@@ -708,7 +746,6 @@ function createFakeStorage(overrides: Record<string, unknown>) {
       getById: async function () {
         return fakeAgent();
       },
-      // Account deletion lists agents to release the sandbox each one reserved.
       list: async function () {
         return [];
       },

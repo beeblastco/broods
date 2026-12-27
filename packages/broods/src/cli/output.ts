@@ -1,8 +1,4 @@
-/**
- * Minimal terminal formatting for the CLI.
- */
-
-import type { DiffEntry } from "../sync.ts";
+import type { CliHandChanges, CliStageDeploy, DiffEntry } from "../sync.ts";
 
 const RESET = "\x1b[0m";
 const DIM = "\x1b[2m";
@@ -15,10 +11,11 @@ const CYAN = "\x1b[36m";
 const LABEL_BG_GREEN = "\x1b[42m\x1b[30m\x1b[1m";
 const LABEL_BG_YELLOW = "\x1b[43m\x1b[30m\x1b[1m";
 
+let quiet = false;
+
 export interface FormatOptions {
   color?: boolean;
-  now?: Date;
-  /** Stream the text is written to, which decides whether it is a terminal. */
+  /** The stream whose TTY decides color. */
   stream?: "stdout" | "stderr";
 }
 
@@ -28,26 +25,16 @@ export interface DeploymentTarget {
   dashboardUrl: string;
 }
 
-/**
- * Where the next command acts, read from `.env.local`, the shell and the stored
- * login only. Help prints it, so it must never cost a network call.
- */
+// Local state only: help prints it, so it must never cost a network call.
 export interface HelpContext {
   loggedIn: boolean;
-  /** Org name stored with the login; unknown for a BROODS_TOKEN login. */
   org?: string;
-  /** Unset until `broods dev` or `--project` picks one. */
   project?: string;
-  /** Folder name `broods dev` would suggest when no project is set. */
   projectGuess: string;
   server: string;
   stage: string;
 }
 
-/**
- * One row of a picker or listing, marked with `*` and highlighted when it is the
- * entry already in use, the one an empty answer keeps.
- */
 export function formatChoiceRow(
   text: string,
   current: boolean,
@@ -58,7 +45,6 @@ export function formatChoiceRow(
   return current ? paint(row, `${BOLD}${CYAN}`, shouldUseColor(options)) : row;
 }
 
-/** The `org / project / stage / server` block at the top of bare `broods`. */
 export function formatContext(
   context: HelpContext,
   options: FormatOptions = {},
@@ -85,18 +71,14 @@ export function formatDeploymentTarget(
   options: FormatOptions = {},
 ): string {
   const color = shouldUseColor(options);
-  // `dev` syncs whatever stage BROODS_STAGE/--stage resolves to, so the banner
-  // has to name that stage. A green badge is reserved for Development; anything
-  // else gets a yellow one so syncing Production never looks routine.
+  // Green only for Development, so syncing Production never looks routine.
   const stageLabel = stageDisplayName(target.stage);
   const development = stageLabel === "Development";
   const bar = paint("▌", development ? GREEN : YELLOW, color);
   const label = color
     ? `${development ? LABEL_BG_GREEN : LABEL_BG_YELLOW} ${stageLabel} ${RESET}`
     : `[${stageLabel}]`;
-  const dashboardText = color
-    ? paint("dashboard", UNDERLINE, color)
-    : "dashboard";
+  const dashboardText = paint("dashboard", UNDERLINE, color);
   const deepLink = `${target.dashboardUrl}?project=${encodeURIComponent(target.project)}&stage=${encodeURIComponent(target.stage)}`;
   const url = paint(deepLink, `${DIM}${UNDERLINE}`, color);
 
@@ -113,7 +95,7 @@ export function formatDiffEntries(
 ): string[] {
   const color = shouldUseColor(options);
 
-  return entries.map((entry) => {
+  return entries.map((entry): string => {
     const marker = formatDiffMarker(entry.operation, color);
     if (entry.operation === "rename" && entry.previousName) {
       return `  ${marker} ${entry.kind}:${entry.previousName} -> ${entry.name}`;
@@ -123,63 +105,110 @@ export function formatDiffEntries(
   });
 }
 
-/**
- * One-line summary of the env vars `dev` pushed from `.env.local` to the cloud
- * stage, e.g. `▌ ↑ Synced 2 env var(s) from .env.local: OPENAI_API_KEY, …`.
- */
-export function formatEnvSync(
-  names: string[],
-  options: FormatOptions = {},
-): string {
-  const color = shouldUseColor(options);
-  const bar = paint("▌", GREEN, color);
-  const arrow = paint("↑", GREEN, color);
+const DEPLOY_FROM: Record<CliStageDeploy["origin"], string> = {
+  apply: "Apply",
+  cli: "laptop",
+  github: "CI",
+};
 
-  return `${bar} ${arrow} Synced ${names.length} env var(s) from .env.local: ${names.join(", ")}`;
+/** What `broods deploys` prints: one line per deploy, then what it changed or why it failed. */
+export function formatDeploys(
+  deploys: readonly CliStageDeploy[],
+  now: number,
+): string {
+  const rows = deploys.map((deploy): string[] => [
+    `#${deploy.number}`,
+    deploy.status,
+    formatAgo(now - deploy.createdAt),
+    deploy.by,
+    DEPLOY_FROM[deploy.origin],
+    deploy.commitSha
+      ? `${deploy.commitSha.slice(0, 7)}${deploy.dirty ? "+" : ""}`
+      : "-",
+    deploy.title ?? "",
+  ]);
+  const widths = [0, 1, 2, 3, 4, 5].map((column): number =>
+    Math.max(...rows.map((row): number => row[column]!.length)),
+  );
+
+  return deploys
+    .flatMap((deploy, index): string[] => [
+      rows[index]!.map((cell, column): string =>
+        cell.padEnd(widths[column] ?? 0),
+      )
+        .join("  ")
+        .trimEnd(),
+      ...(deploy.error ? [`    ${deploy.error.split("\n")[0]}`] : []),
+      ...deploy.changes.map(
+        (entry): string =>
+          `    ${entry.change} ${entry.kind} ${entry.name}${entry.fields?.length ? ` (${entry.fields.join(", ")})` : ""}`,
+      ),
+    ])
+    .join("\n");
 }
 
-/** `✖ message`, red mark on the first line only so a trailing help page stays plain. */
-export function formatError(
-  message: string,
-  options: FormatOptions = {},
+/** The refusal `deploy` prints; `declared` holds the `kind:name` of everything the code defines. */
+export function formatHandChanges(
+  target: string,
+  hand: CliHandChanges,
+  declared: ReadonlySet<string>,
+  now: number,
 ): string {
-  return `${paint("✖", RED, shouldUseColor(options))} ${message}`;
+  const rows = hand.changes.map((entry): string[] => [
+    entry.change,
+    entry.kind,
+    entry.name,
+    `${entry.by}, ${formatAgo(now - entry.at)}`,
+    !declared.has(`${entry.kind}:${entry.name}`)
+      ? ""
+      : entry.change === "removed"
+        ? "code owns this: deploy creates it again"
+        : "code owns this: deploy puts the code's version back",
+  ]);
+  const widths = [0, 1, 2, 3].map((column): number =>
+    Math.max(...rows.map((row): number => row[column]!.length)),
+  );
+  const since =
+    hand.syncedAt === null ? "" : ` (${formatAgo(now - hand.syncedAt)})`;
+
+  const unchecked =
+    hand.unchecked === "old"
+      ? "The last deploy is older than the account keeps its audit records, so older changes are not listed."
+      : hand.unchecked === "busy"
+        ? "The account changed too much since the last deploy to read every change."
+        : null;
+
+  return [
+    rows.length > 0
+      ? `Deploy stopped: ${target} was changed by hand since the last deploy${since}.`
+      : `Deploy stopped: ${target} could not be checked for changes made by hand since the last deploy${since}.`,
+    "",
+    ...rows.map((row): string =>
+      `  ${row.map((cell, column): string => cell.padEnd(widths[column] ?? 0)).join("   ")}`.trimEnd(),
+    ),
+    ...(rows.length > 0 && unchecked ? [""] : []),
+    ...(unchecked ? [`  ${unchecked}`] : []),
+    "",
+    "Nothing was deployed.",
+    "  To keep a change to something code owns, copy it into broods/ first.",
+    "  To go ahead, run the same command again with --overwrite.",
+  ].join("\n");
 }
 
-/** Suggested commands, name then a dimmed reason, aligned in one column. */
 export function formatNext(
   entries: readonly (readonly [string, string])[],
   options: FormatOptions = {},
 ): string[] {
   const color = shouldUseColor(options);
-  const width = Math.max(...entries.map(([command]) => command.length)) + 2;
+  const width =
+    Math.max(...entries.map(([command]): number => command.length)) + 2;
 
   return entries.map(
-    ([command, reason]) =>
+    ([command, reason]): string =>
       `  ${command.padEnd(width)}${paint(reason, DIM, color)}`,
   );
 }
 
-export function formatReadyLine(
-  durationMs: number,
-  options: FormatOptions = {},
-): string {
-  const time = (options.now ?? new Date()).toTimeString().slice(0, 8);
-
-  return `${paint("✔", GREEN, shouldUseColor(options))} ${time} Resources ready! (${formatDuration(durationMs)})`;
-}
-
-export function formatSuccess(
-  message: string,
-  options: FormatOptions = {},
-): string {
-  return `${paint("✔", GREEN, shouldUseColor(options))} ${message}`;
-}
-
-/**
- * What a command page acts on right now, e.g. `now  my-app → production`.
- * `options.note` explains a target that differs from the selected stage.
- */
 export function formatTarget(
   project: string,
   stage: string,
@@ -209,23 +238,75 @@ export function printDiffEntries(entries: DiffEntry[]): void {
 }
 
 export function printEnvSync(names: string[]): void {
-  console.error(formatEnvSync(names));
+  const color = shouldUseColor({});
+  const bar = paint("▌", GREEN, color);
+  const arrow = paint("↑", GREEN, color);
+  console.error(
+    `${bar} ${arrow} Synced ${names.length} env var(s) from .env.local: ${names.join(", ")}`,
+  );
 }
 
+// Straight to stderr, so --quiet never hides it.
 export function printError(message: string): void {
-  console.error(formatError(message, { stream: "stderr" }));
+  const mark = paint("✖", RED, shouldUseColor({ stream: "stderr" }));
+  process.stderr.write(`${mark} ${message}\n`);
 }
 
 export function printReadyLine(durationMs: number): void {
-  console.error(formatReadyLine(durationMs));
+  const time = new Date().toTimeString().slice(0, 8);
+  console.error(
+    `${paint("✔", GREEN, shouldUseColor({}))} ${time} Resources ready! (${formatDuration(durationMs)})`,
+  );
 }
 
 export function printSuccess(message: string): void {
-  console.log(formatSuccess(message, { stream: "stdout" }));
+  console.log(
+    `${paint("✔", GREEN, shouldUseColor({ stream: "stdout" }))} ${message}`,
+  );
 }
 
 export function printWarning(message: string): void {
+  if (quiet) return;
   console.log(formatWarning(message, { stream: "stdout" }));
+}
+
+// --quiet: results on stdout and errors stay; notices, warnings and progress on stderr go.
+export function silenceNotices(): void {
+  quiet = true;
+  console.error = (): void => {};
+  console.warn = (): void => {};
+}
+
+// --verbose: each HTTP request's method, path, status and time on stderr. Queries and
+// download tokens are left out, since both can carry credentials.
+export function traceRequests(): void {
+  const original = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ): Promise<Response> => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      const method =
+        init?.method ?? (input instanceof Request ? input.method : "GET");
+      const path = url.pathname.replace(/^(\/v1\/downloads\/).+/, "$1…");
+      const started = performance.now();
+      const line = (outcome: string): boolean =>
+        process.stderr.write(
+          `${method} ${url.origin}${path} ${outcome} ${Math.round(performance.now() - started)}ms\n`,
+        );
+      try {
+        const response = await original(input, init);
+        line(String(response.status));
+
+        return response;
+      } catch (error) {
+        line("failed");
+        throw error;
+      }
+    },
+    original,
+  );
 }
 
 function formatDiffMarker(
@@ -239,7 +320,18 @@ function formatDiffMarker(
   return `[${paint("-", RED, color)}]`;
 }
 
-function formatDuration(ms: number): string {
+function formatAgo(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+
+  return days === 1 ? "yesterday" : `${days} days ago`;
+}
+
+export function formatDuration(ms: number): string {
   if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
 
   return `${Math.max(ms, 0).toFixed(1)}ms`;
@@ -249,7 +341,6 @@ function paint(value: string, style: string, color: boolean): string {
   return color ? `${style}${value}${RESET}` : value;
 }
 
-// Green for development, yellow for anything else, matching the dev banner.
 function paintStage(stage: string, color: boolean): string {
   const development = stageDisplayName(stage) === "Development";
 
@@ -266,10 +357,7 @@ function shouldUseColor(options: FormatOptions): boolean {
   return stream.isTTY && process.env.TERM !== "dumb";
 }
 
-/**
- * The stage name as the backend stores it: `development` and `production` are
- * reserved and always canonicalize, every other name is kept verbatim.
- */
+// The backend canonicalizes the reserved `development` and `production`; others stay verbatim.
 function stageDisplayName(stage: string): string {
   const normalized = stage.trim().toLowerCase();
   if (normalized === "development") return "Development";

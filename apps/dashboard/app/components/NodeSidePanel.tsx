@@ -1,13 +1,13 @@
 "use client";
 
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
+import { CodeManagedLock } from "@/app/components/CodeManagedLock";
 import { IconTooltip } from "@/app/components/IconTooltip";
 import { useShortcut } from "@/app/components/ShortcutProvider";
 import type { NodeType } from "@/app/components/canvas/nodeTemplates";
-import type { BaseNodeData } from "@/app/components/node/BaseNode";
 import {
-  agentStatusConfig,
-  statusConfig,
+  NodeStatusLabel,
+  type BaseNodeData,
 } from "@/app/components/node/BaseNode";
 import {
   CONFIG_TAB_BRANCHES,
@@ -30,23 +30,19 @@ import { McpDetailsTab } from "@/app/components/side-panel/McpDetailsTab";
 import { PoliciesTab } from "@/app/components/side-panel/PoliciesTab";
 import { McpTab } from "@/app/components/side-panel/McpTab";
 import { WorkspaceFilesTab } from "@/app/components/side-panel/WorkspaceFilesTab";
-import { Badge } from "@/app/components/ui/badge";
 import { Button } from "@/app/components/ui/button";
-import { Input } from "@/app/components/ui/input";
 import { Separator } from "@/app/components/ui/separator";
-import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
 import {
   Tabs,
   TabsContent,
   TabsList,
   TabsTrigger,
 } from "@/app/components/ui/tabs";
-import {
-  useAgentHealth,
-  type AgentHealthStatus,
-} from "@/app/hooks/useAgentHealth";
+import { useGatewayHealth } from "@/app/hooks/useGatewayHealth";
 import { useConnectedAgentConfig } from "@/app/hooks/useConnectedAgentConfig";
+import { useMachineConnection } from "@/app/hooks/useMachineConnection";
 import { useNodeOwnership } from "@/app/hooks/useNodeOwnership";
+import { useNow } from "@/app/hooks/useNow";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
@@ -54,42 +50,38 @@ import {
   applyModelReasoning,
   fromNestedAgentConfig,
   readAgentBranch,
-  readAgentPolicies,
   toNestedAgentConfig,
   type FlatAgentConfig,
 } from "@/app/lib/agentConfigCodec";
 import { applyAgentConfigUpdate } from "@/app/lib/agentConfigOptimistic";
+import { machineState } from "@/app/lib/machineConnection";
+import {
+  agentReadiness,
+  enabledMemberStatus,
+  mcpMemberStatus,
+  nodeStatus,
+  sandboxLiveStatus,
+  sandboxMemberStatus,
+  type StatusLabel,
+} from "@/app/lib/memberStatus";
 import { includesSkillRef } from "@/app/lib/skillRefs";
 import { reportPerf } from "@/app/lib/perfReport";
-import { isPlainObject } from "@/app/lib/utils";
+import { SCROLL_NEAREST } from "@/app/lib/scrollNearest";
+import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { providerApiKeyEnvName } from "@broods/convex/model/modelProviders";
 import type { Node } from "@xyflow/react";
 import { useMutation, useQuery } from "convex/react";
-import { X } from "lucide-react";
+import { ArrowLeft, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useParams } from "next/navigation";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-const nodeStatusBadgeVariant: Record<
-  "running" | "idle" | "error",
-  "success" | "secondary" | "destructive"
-> = {
-  running: "success",
-  idle: "secondary",
-  error: "destructive",
-};
-
-const healthBadgeVariant: Record<
-  AgentHealthStatus,
-  "success" | "warning" | "secondary" | "destructive"
-> = {
-  healthy: "success",
-  deploying: "warning",
-  idle: "secondary",
-  unhealthy: "destructive",
-};
+// The back arrow is hidden from md up, where focus() does nothing and the canvas stays reachable.
+function focusWhenShown(element: HTMLButtonElement | null): void {
+  element?.focus();
+}
 
 const loadAgentTestTab = () =>
   import("@/app/components/side-panel/TestTab").then((mod) => mod.TestTab);
@@ -102,7 +94,7 @@ const loadMcpToolsTab = () =>
 const TestTab = dynamic(loadAgentTestTab, {
   loading: () => (
     <div className="flex flex-1 items-center justify-center p-4">
-      <p className="text-center text-xs text-muted-foreground">
+      <p className="text-center text-sm text-muted-foreground">
         Loading test tab…
       </p>
     </div>
@@ -112,25 +104,18 @@ const TestTab = dynamic(loadAgentTestTab, {
 const McpToolsTab = dynamic(loadMcpToolsTab, {
   loading: () => (
     <div className="flex flex-1 items-center justify-center p-4">
-      <p className="text-center text-xs text-muted-foreground">
+      <p className="text-center text-sm text-muted-foreground">
         Loading tools…
       </p>
     </div>
   ),
 });
 
-/** A tab this node shows; `warms` preloads a dynamic tab on hover. */
 interface PanelTab {
   label: string;
   value: string;
   warms?: boolean;
 }
-
-type HeaderStatusBadge = {
-  text: string;
-  color: string;
-  variant: "success" | "warning" | "secondary" | "destructive";
-};
 
 const PANEL_TITLES: Record<NodeType, string> = {
   agent: "Agent",
@@ -147,15 +132,17 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   onRequestDelete,
   onUpdateNodeLabel,
   onUpdateNodeData,
+  closing = false,
 }: {
   node: Node | null;
-  /** `performance.now()` of the click that selected this node, for the open-latency mark. */
+  /** `performance.now()` of the selecting click. */
   selectedAt: number;
   onClose: () => void;
-  /** Hands the delete to the canvas, which confirms it without this panel. */
   onRequestDelete: (nodeId: string) => void;
   onUpdateNodeLabel: (nodeId: string, label: string) => void;
   onUpdateNodeData: (nodeId: string, patch: Partial<BaseNodeData>) => void;
+  /** True while the panel fades out with its last node, which it still renders. */
+  closing?: boolean;
 }): React.JSX.Element {
   const nodeData = node?.data as BaseNodeData | undefined;
   const nodeType = (node?.type ?? "agent") as NodeType;
@@ -164,7 +151,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const isWorkspace = nodeType === "workspace";
   const isSandbox = nodeType === "sandbox";
   const isSkill = nodeType === "skill";
-  const { stageId } = useStage();
+  const { stageArgs, stageId } = useStage();
   const params = useParams<{ projectId: string }>();
   const projectId = params.projectId as Id<"projects"> | undefined;
   const agentConfigId = nodeData?.agentConfigId as
@@ -174,9 +161,8 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const resourceId = nodeData?.resourceId;
   const canQueryMcpStatus = isMcp && !!projectId && !!stageId && !!nodeId;
 
-  // Time from the canvas click to this panel being on screen, mostly its own
-  // dynamic import. Keyed on the click stamp so reselecting a node re-measures.
   const measuredSelection = useRef(0);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- perf beacon, click to commit
   useEffect((): void => {
     if (!nodeId || !selectedAt || measuredSelection.current === selectedAt)
       return;
@@ -187,16 +173,24 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     });
   }, [nodeId, nodeType, selectedAt]);
 
-  const healthStatus = useAgentHealth(isAgent ? agentConfigId : undefined);
+  const gatewayUp = useGatewayHealth(isAgent && agentConfigId !== undefined);
+  // The canvas holds the same subscription, so this costs no second query.
+  const agentBadges = useQuery(
+    api.agent.config.canvasBadges,
+    isAgent ? stageArgs : "skip",
+  );
+  const readiness = isAgent
+    ? agentReadiness({
+        agentBadges: agentBadges,
+        agentConfigId: agentConfigId,
+        gatewayUp: gatewayUp,
+      })
+    : undefined;
 
-  // Connected agent config for skill nodes, so the header status badge mirrors
-  // the same Enabled/Disabled state shown on the node card.
   const { agentConfig: connectedAgentConfig } = useConnectedAgentConfig(
     isSkill ? nodeId : undefined,
   );
 
-  // Read the canvas's single graph traversal rather than walking the edges
-  // again here; BaseNode reads the same map for its unwired badge.
   const infraAnalysis = useInfraAnalysis();
   const isConnectedToAgent =
     nodeType === "agent" ||
@@ -209,18 +203,13 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     api.agent.config.update,
   ).withOptimisticUpdate(applyAgentConfigUpdate);
   const ensureDeployment = useMutation(api.agent.deployments.ensureForStage);
-  const rotateDeployment = useMutation(api.agent.deployments.rotate);
 
-  // The stage's runtime key (shared by every agent in it). The agent
-  // itself is selected per request by its Agent ID. Created on demand here or on
-  // the first `broods deploy`.
-  const activeDeployment =
-    useQuery(
-      api.agent.deployments.getForStage,
-      isAgent && projectId && stageId
-        ? { projectId: projectId, stageId: stageId }
-        : "skip",
-    ) ?? undefined;
+  const activeDeployment = useQuery(
+    api.agent.deployments.getForStage,
+    isAgent && projectId && stageId
+      ? { projectId: projectId, stageId: stageId }
+      : "skip",
+  );
   const stageSession = useStageSession(
     projectId,
     isAgent && projectId && stageId ? stageId : null,
@@ -242,46 +231,35 @@ export const NodeSidePanel = memo(function NodeSidePanel({
   const [isSaving, setIsSaving] = useState(false);
 
   const [isSavingKey, setIsSavingKey] = useState(false);
-  const [deploymentApiKey, setDeploymentApiKey] = useState<string | undefined>(
-    undefined,
-  );
+  // Opening the panel or switching node starts a new opening; an older key reply never shows.
+  const [opening, setOpening] = useState(0);
+  const [generatedKey, setGeneratedKey] = useState<
+    { opening: number; key: string } | undefined
+  >(undefined);
+  const deploymentApiKey =
+    generatedKey?.opening === opening ? generatedKey.key : undefined;
   const [activeTab, setActiveTab] = useState("details");
 
-  // Sync the editable name and reset panel state when the selected node, its
-  // config, or its deployment changes. Handled during render (each guarded by
-  // the previously-synced value) instead of in effects to avoid cascading
-  // re-renders. See https://react.dev/learn/you-might-not-need-an-effect.
-
-  // Editable name follows the agent config (agents) or canvas label (others).
-  // `undefined` sentinel forces the initial sync since nameSource is never undefined.
+  // nameSource is never undefined, so the first render syncs the name too.
   const nameSource = isAgent ? (agentConfig ?? null) : (nodeData ?? null);
   const [syncedNameSource, setSyncedNameSource] = useState<unknown>(undefined);
   if (nameSource !== syncedNameSource) {
     setSyncedNameSource(nameSource);
     if (isAgent && agentConfig) {
       setEditName(agentConfig.name);
-    } else if (!isAgent && nodeData) {
+    } else if (nodeData) {
       setEditName(nodeData.label);
     }
   }
 
-  const [tabSyncedNodeId, setTabSyncedNodeId] = useState(node?.id);
-  if (node?.id !== tabSyncedNodeId) {
-    setTabSyncedNodeId(node?.id);
-    setActiveTab("details");
+  const openNodeId = closing ? undefined : node?.id;
+  const [tabSyncedNodeId, setTabSyncedNodeId] = useState(openNodeId);
+  if (openNodeId !== tabSyncedNodeId) {
+    setTabSyncedNodeId(openNodeId);
+    if (openNodeId !== undefined) setActiveTab("details");
+    setOpening(opening + 1);
+    setGeneratedKey(undefined);
   }
-
-  // Clear a freshly generated key when the active deployment changes. The
-  // authoritative stored key is recovered reactively from Convex below.
-  const deploymentKeySync = activeDeployment?.endpointId ?? "";
-  const [syncedDeploymentKey, setSyncedDeploymentKey] =
-    useState(deploymentKeySync);
-  if (deploymentKeySync !== syncedDeploymentKey) {
-    setSyncedDeploymentKey(deploymentKeySync);
-    setDeploymentApiKey(undefined);
-  }
-  const resolvedDeploymentApiKey =
-    deploymentApiKey ?? stageSession ?? undefined;
 
   const nameChanged = isAgent
     ? agentConfig && editName.trim() !== agentConfig.name
@@ -297,98 +275,32 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
     return inferProviderFromModelId(agentConfig.modelId ?? "");
   }, [agentConfig]);
-  const headerStatus = useMemo<HeaderStatusBadge | null>(() => {
-    if (isAgent) {
-      const config = agentStatusConfig[healthStatus];
-
-      return {
-        text: config.text,
-        color: config.color,
-        variant: healthBadgeVariant[healthStatus],
-      };
-    }
-
-    if (isMcp) {
-      if (!canQueryMcpStatus || mcpServer === undefined) {
-        return {
-          text: "Loading",
-          color: "bg-muted-foreground",
-          variant: "secondary",
-        };
-      }
-
-      const isServerEnabled = !!mcpServer && mcpServer.disabled !== true;
-
-      return {
-        text: isServerEnabled ? "Enabled" : "Disabled",
-        color: isServerEnabled ? "bg-success" : "bg-muted-foreground",
-        variant: isServerEnabled ? "success" : "secondary",
-      };
-    }
-
-    if (!isConnectedToAgent) {
-      return {
-        text: "Unconnected",
-        color: "bg-destructive",
-        variant: "destructive",
-      };
-    }
-
-    if (isWorkspace) {
-      const workspaceStatus = nodeData?.status ?? "idle";
-
-      return {
-        text: statusConfig[workspaceStatus].text,
-        color: statusConfig[workspaceStatus].color,
-        variant: nodeStatusBadgeVariant[workspaceStatus],
-      };
-    }
-
-    if (isSandbox) {
-      const sandboxStatus = nodeData?.status ?? "idle";
-
-      return {
-        text: statusConfig[sandboxStatus].text,
-        color: statusConfig[sandboxStatus].color,
-        variant: nodeStatusBadgeVariant[sandboxStatus],
-      };
-    }
-
-    if (isSkill) {
+  const isMachine = isSandbox && nodeData?.config?.provider === "machine";
+  const headerStatus = useMemo<StatusLabel | null>(() => {
+    let live: StatusLabel | undefined;
+    if (isSkill && connectedAgentConfig) {
       const skills = readAgentBranch<{ enabled?: boolean; allowed?: string[] }>(
-        connectedAgentConfig as FlatAgentConfig | undefined,
+        connectedAgentConfig as FlatAgentConfig,
         "skills",
       );
       const path = (nodeData?.label ?? "").trim();
-      const enabled =
-        skills.enabled === true && includesSkillRef(skills.allowed, path);
-
-      return {
-        text: enabled ? "Enabled" : "Disabled",
-        color: enabled ? "bg-success" : "bg-destructive",
-        variant: enabled ? "success" : "secondary",
-      };
+      live = enabledMemberStatus(
+        skills.enabled === true && includesSkillRef(skills.allowed, path),
+      );
     }
 
-    const nodeStatus = nodeData?.status ?? "idle";
-
-    return {
-      text: statusConfig[nodeStatus].text,
-      color: statusConfig[nodeStatus].color,
-      variant: nodeStatusBadgeVariant[nodeStatus],
-    };
+    return nodeStatus({
+      agentReadiness: readiness,
+      connectedToAgent: isConnectedToAgent,
+      live: live,
+      nodeType: nodeType,
+    });
   }, [
-    isAgent,
-    healthStatus,
-    isMcp,
-    canQueryMcpStatus,
-    mcpServer,
+    readiness,
     isConnectedToAgent,
-    isWorkspace,
-    isSandbox,
     isSkill,
     connectedAgentConfig,
-    nodeData?.status,
+    nodeType,
     nodeData?.label,
   ]);
 
@@ -412,8 +324,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
       if (!agentConfigId || !agentConfig) return;
 
       const edited = (value as Record<string, unknown>) ?? {};
-      // Preserve all existing branches (tools, skills, workspace, etc.);
-      // only replace the branches the Config tab exposes.
       const base = toNestedAgentConfig(agentConfig) as Record<string, unknown>;
       const merged: Record<string, unknown> = { ...base };
       for (const branch of CONFIG_TAB_BRANCHES) {
@@ -456,8 +366,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     const currentProvider = readAgentBranch<
       Partial<Record<AgentProvider, Record<string, unknown>>>
     >(agentConfig, "provider");
-    // A provider picked here without a key yet reads the same `${NAME}` stage
-    // variable a newly created agent does.
+    // No key yet: read the `${NAME}` stage variable, as a newly created agent does.
     const keyVariable = providerApiKeyEnvName(next.provider);
     const nextProviderConfig = {
       ...currentProvider,
@@ -472,7 +381,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     const patch = fromNestedAgentConfig({
       ...base,
       model: {
-        ...(isPlainObject(base.model) ? base.model : {}),
+        ...parseOr(configObject, base.model, {}),
         provider: next.provider,
         modelId: next.modelId,
       },
@@ -487,9 +396,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     });
   }
 
-  // Warn when a dashboard-owned node is named the same as a code-managed resource
-  // of the same kind: the next `broods deploy` resolves by (stage,
-  // name) and would adopt + overwrite this resource with the code definition.
   const cliManagedNames = useQuery(
     api.canvas.cliManagedResourceNames,
     (isAgent || isWorkspace || isSandbox) && projectId && stageId
@@ -522,56 +428,33 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     [agentConfigId, updateConfig],
   );
 
-  // Mint the stage's runtime key on demand, or rotate it. Both return the
-  // plaintext once; we remember it locally so the panel can reveal/copy it until
-  // the key is rotated again. `rotate` also lands here via `handleRotateKey`.
-  const ensureRuntimeKey = useCallback(
-    async (rotate: boolean) => {
-      // Returns whether the key was actually minted. The caller needs to tell a
-      // real rotation apart from this early return, or a no-op reads as success
-      // and the user redeploys with a key that never changed.
-      if (!isAgent || !projectId || !stageId) return false;
+  // The plaintext comes back once: keep it so the panel can show it until the panel closes.
+  const handleGenerateKey = useCallback(async (): Promise<boolean> => {
+    if (!isAgent || !projectId || !stageId) return false;
 
-      setIsSavingKey(true);
-      try {
-        const result = rotate
-          ? await rotateDeployment({
-              projectId: projectId,
-              stageId: stageId,
-            })
-          : await ensureDeployment({
-              projectId: projectId,
-              stageId: stageId,
-            });
-        if (result?.rawApiKey) {
-          setDeploymentApiKey(result.rawApiKey);
-        }
-
-        return true;
-      } finally {
-        setIsSavingKey(false);
+    const forOpening = opening;
+    setIsSavingKey(true);
+    try {
+      const result = await ensureDeployment({
+        projectId: projectId,
+        stageId: stageId,
+      });
+      if (result?.rawApiKey) {
+        setGeneratedKey({ opening: forOpening, key: result.rawApiKey });
       }
-    },
-    [isAgent, projectId, stageId, ensureDeployment, rotateDeployment],
-  );
-  const handleGenerateKey = useCallback(
-    () => ensureRuntimeKey(false),
-    [ensureRuntimeKey],
-  );
-  const handleRotateKey = useCallback(
-    () => ensureRuntimeKey(true),
-    [ensureRuntimeKey],
-  );
+
+      return true;
+    } finally {
+      setIsSavingKey(false);
+    }
+  }, [isAgent, projectId, stageId, opening, ensureDeployment]);
 
   const handleUpdateToolConfig = useCallback(
     async (toolName: string, config: Record<string, unknown> | null) => {
       if (!agentConfigId || !agentConfig) return;
 
-      const currentExtra =
-        (agentConfig.extraConfig as Record<string, unknown>) ?? {};
-      const currentTools =
-        (currentExtra.tools as Record<string, unknown>) ?? {};
-      const nextTools = { ...currentTools };
+      const currentExtra = agentConfig.extraConfig ?? {};
+      const nextTools = { ...currentExtra.tools };
       if (config === null) {
         delete nextTools[toolName];
       } else {
@@ -588,8 +471,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     [agentConfigId, agentConfig, updateConfig],
   );
 
-  // One top-level extraConfig entry, such as the public-endpoint opt-in (issue #65)
-  // or the browser switch, so it rides through the codec to the harness.
   const handleUpdateExtraEntry = useCallback(
     async (
       key: "publicAccess" | "browser",
@@ -597,8 +478,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     ): Promise<void> => {
       if (!agentConfigId || !agentConfig) return;
 
-      const currentExtra =
-        (agentConfig.extraConfig as Record<string, unknown>) ?? {};
+      const currentExtra = agentConfig.extraConfig ?? {};
       await updateConfig({
         configId: agentConfigId,
         extraConfig: { ...currentExtra, [key]: value },
@@ -611,8 +491,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     async (policies: string[] | null) => {
       if (!agentConfigId || !agentConfig) return;
 
-      const currentExtra =
-        (agentConfig.extraConfig as Record<string, unknown>) ?? {};
+      const currentExtra = agentConfig.extraConfig ?? {};
       await updateConfig({
         configId: agentConfigId,
         extraConfig: {
@@ -624,17 +503,13 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     [agentConfigId, agentConfig, updateConfig],
   );
 
-  // Reasoning config. Maps the budget/effort knobs to the selected provider's
-  // Vercel AI SDK providerOptions (model.providerOptions.<provider>.*), the only
-  // reasoning shape the core accepts. See applyModelReasoning in the config codec.
   const handleUpdateModelReasoning = useCallback(
     async (next: { budgetTokens?: number; effort?: string }) => {
       if (!agentConfigId || !agentConfig) return;
 
-      const currentExtra =
-        (agentConfig.extraConfig as Record<string, unknown>) ?? {};
+      const currentExtra = agentConfig.extraConfig ?? {};
       const nextModel = applyModelReasoning(
-        (currentExtra.model as Record<string, unknown>) ?? {},
+        currentExtra.model ?? {},
         selectedProvider,
         next,
       );
@@ -653,11 +528,8 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     async (kind: string, config: Record<string, unknown> | null) => {
       if (!agentConfigId || !agentConfig) return;
 
-      const currentExtra =
-        (agentConfig.extraConfig as Record<string, unknown>) ?? {};
-      const currentChannels =
-        (currentExtra.channels as Record<string, unknown>) ?? {};
-      const nextChannels = { ...currentChannels };
+      const currentExtra = agentConfig.extraConfig ?? {};
+      const nextChannels = { ...currentExtra.channels };
       if (config === null) {
         delete nextChannels[kind];
       } else {
@@ -675,9 +547,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     [agentConfigId, agentConfig, updateConfig],
   );
 
-  // Warmed from the tab trigger only. Preloading on open cost every panel view
-  // the test bundle (Streamdown, Mermaid, KaTeX, Shiki) whether or not the tab
-  // was ever used; intent to open it lands early enough to hide the fetch.
+  // Tab intent only: warming on open fetches the heavy chat bundle for every panel view.
   const warmTestTab = useCallback(() => {
     if (isAgent) {
       void loadAgentTestTab();
@@ -690,8 +560,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     }
   }, [isAgent, isMcp]);
 
-  // One list drives the triggers and the number keys, so `3` always lands on
-  // the third tab this node actually has.
   const visibleTabs = useMemo((): readonly PanelTab[] => {
     const hasSkillFiles =
       isSkill && (nodeData?.config?.skillSource ?? "") === "files";
@@ -717,26 +585,65 @@ export const NodeSidePanel = memo(function NodeSidePanel({
     const tab = visibleTabs[Number(event.key) - 1];
     if (tab) setActiveTab(tab.value);
   });
+  const tabRowRef = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- DOM scroll of the tab row
+  useEffect(() => {
+    tabRowRef.current
+      ?.querySelector('[aria-selected="true"]')
+      ?.scrollIntoView(SCROLL_NEAREST);
+  }, [activeTab]);
 
   return (
     <div className="flex h-full w-full flex-col border-l border-border bg-card">
       <div className="flex items-center justify-between px-4 py-3">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-medium text-foreground">
-            {PANEL_TITLES[nodeType] ?? "Node"}
+        <div className="flex min-w-0 items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="cursor-pointer md:hidden"
+            aria-label="Back to canvas"
+            ref={focusWhenShown}
+            onClick={onClose}
+          >
+            <ArrowLeft className="size-4" />
+          </Button>
+          <h2 className="truncate text-base font-semibold text-foreground">
+            {(isAgent && agentConfig?.name) ||
+              nodeData?.label ||
+              (PANEL_TITLES[nodeType] ?? "Node")}
           </h2>
-          {headerStatus && (
-            <Badge variant={headerStatus.variant} className="text-3xs">
-              <span className={`size-1.5 rounded-full ${headerStatus.color}`} />
-              {headerStatus.text}
-            </Badge>
+          {nodeData?.label && (
+            <span className="shrink-0 text-xs text-muted-foreground">
+              {PANEL_TITLES[nodeType]}
+            </span>
+          )}
+          {codeOwner && <CodeManagedLock owner={codeOwner} />}
+          {isMachine && nodeData ? (
+            <MachineStatus
+              connectedToAgent={isConnectedToAgent}
+              data={nodeData}
+            />
+          ) : nodeType === "sandbox" && nodeData ? (
+            <SandboxStatus
+              connectedToAgent={isConnectedToAgent}
+              data={nodeData}
+            />
+          ) : isMcp ? (
+            mcpServer !== undefined && (
+              <McpStatus
+                connectedToAgent={isConnectedToAgent}
+                server={mcpServer}
+              />
+            )
+          ) : (
+            headerStatus && <NodeStatusLabel status={headerStatus} />
           )}
         </div>
         <IconTooltip label="Close panel">
           <Button
             variant="ghost"
             size="icon-xs"
-            className="cursor-pointer"
+            className="cursor-pointer max-md:hidden"
             onClick={onClose}
           >
             <X className="size-4" />
@@ -746,12 +653,11 @@ export const NodeSidePanel = memo(function NodeSidePanel({
 
       <Separator />
 
-      {isCodeManaged && (
+      {isAgent && agentConfigId && agentConfig === null && (
         <div className="border-b border-warning/30 bg-warning/10 px-4 py-2.5">
           <p className="text-sm text-warning">
-            {codeOwner === "api"
-              ? "Managed through the account API, edits re-sync on every API write, delete is locked."
-              : "Managed by broods packages, edits sync on deploy, delete is locked."}
+            This agent&apos;s configuration is gone. Deploy the agent again, or
+            delete the node in Settings.
           </p>
         </div>
       )}
@@ -771,118 +677,129 @@ export const NodeSidePanel = memo(function NodeSidePanel({
           onValueChange={setActiveTab}
           className="flex flex-1 flex-col overflow-hidden"
         >
-          <TabsList variant="line" className="w-full shrink-0 px-4 pt-2">
-            {visibleTabs.map((tab) => (
-              <TabsTrigger
-                key={tab.value}
-                value={tab.value}
-                onMouseEnter={tab.warms ? warmTestTab : undefined}
-                onFocus={tab.warms ? warmTestTab : undefined}
-                onPointerDown={tab.warms ? warmTestTab : undefined}
-              >
-                {tab.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
+          {/* Scrolls when the tabs overflow; pb-0.5 keeps the line underline inside it. */}
+          <div
+            ref={tabRowRef}
+            className="-mb-0.5 shrink-0 overflow-x-auto pb-0.5"
+          >
+            <TabsList
+              variant="line"
+              className="w-full min-w-max justify-start px-2 pt-2"
+            >
+              {visibleTabs.map((tab) => (
+                <TabsTrigger
+                  key={tab.value}
+                  value={tab.value}
+                  onMouseEnter={tab.warms ? warmTestTab : undefined}
+                  onFocus={tab.warms ? warmTestTab : undefined}
+                  onPointerDown={tab.warms ? warmTestTab : undefined}
+                >
+                  {tab.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </div>
 
-          {/* Details tab */}
           <TabsContent
             value="details"
-            className="flex flex-col overflow-y-auto"
+            className="flex flex-col overflow-hidden"
             render={<fieldset disabled={!canWrite} />}
           >
-            {isAgent ? (
-              <DetailsTab
-                key={`${agentConfigId ?? "agent-details"}-${selectedProvider}-${agentConfig?.modelId ?? ""}`}
-                agentConfig={agentConfig}
-                projectId={projectId}
-                stageId={stageId}
-                activeDeployment={activeDeployment}
-                deploymentApiKey={resolvedDeploymentApiKey}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                onUpdateOutputFormat={handleUpdateOutputFormat}
-                onGenerateKey={handleGenerateKey}
-                onRotateKey={handleRotateKey}
-                isSavingKey={isSavingKey}
-                selectedProvider={selectedProvider}
-                onSaveModelSettings={handleSaveModelSettings}
-                onUpdateToolConfig={handleUpdateToolConfig}
-                onUpdateChannelConfig={handleUpdateChannelConfig}
-                onUpdateModelReasoning={handleUpdateModelReasoning}
-                onUpdatePublicAccess={(enabled) =>
-                  handleUpdateExtraEntry("publicAccess", enabled)
-                }
-                onUpdateBrowser={(enabled) =>
-                  handleUpdateExtraEntry(
-                    "browser",
-                    enabled ? { enabled: true } : undefined,
-                  )
-                }
-              />
-            ) : isMcp && node ? (
-              <McpDetailsTab
-                projectId={projectId}
-                stageId={stageId}
-                nodeId={node.id}
-                nodeLabel={editName || nodeData.label}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                nameChanged={!!nameChanged}
-                isSavingName={isSaving}
-              />
-            ) : nodeType === "workspace" && node ? (
-              <WorkspaceResourceDetailsTab
-                data={nodeData}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                onUpdateNodeData={(patch): void =>
-                  onUpdateNodeData(node.id, patch)
-                }
-              />
-            ) : nodeType === "sandbox" && node ? (
-              <SandboxResourceDetailsTab
-                data={nodeData}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                managedByCode={isCodeManaged}
-                onUpdateNodeData={(patch): void =>
-                  onUpdateNodeData(node.id, patch)
-                }
-              />
-            ) : nodeType === "skill" && node ? (
-              <SkillDetailsTab
-                nodeId={node.id}
-                nodeConfig={nodeData?.config}
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                onUpdateNodeConfig={(patch): void =>
-                  onUpdateNodeData(node.id, {
-                    config: { ...nodeData?.config, ...patch },
-                  })
-                }
-                onUpdateSkillPath={(p): void => {
-                  setEditName(p);
-                  onUpdateNodeLabel(node.id, p);
-                }}
-              />
-            ) : (
-              <ServiceDetailsTab
-                editName={editName}
-                setEditName={setEditName}
-                onSaveName={handleSaveName}
-                nameChanged={!!nameChanged}
-                isSaving={isSaving}
-              />
-            )}
+            <div className="flex min-h-0 flex-1 flex-col fade-block overflow-y-auto">
+              {isAgent ? (
+                <DetailsTab
+                  key={agentConfigId ?? "agent-details"}
+                  agentConfig={agentConfig}
+                  locked={isCodeManaged}
+                  projectId={projectId}
+                  stageId={stageId}
+                  activeDeployment={activeDeployment}
+                  deploymentApiKey={deploymentApiKey}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  onUpdateOutputFormat={handleUpdateOutputFormat}
+                  onGenerateKey={handleGenerateKey}
+                  isSavingKey={isSavingKey}
+                  selectedProvider={selectedProvider}
+                  modelKeyMissing={
+                    agentConfigId
+                      ? agentBadges?.[agentConfigId]?.modelKeyMissing
+                      : undefined
+                  }
+                  onSaveModelSettings={handleSaveModelSettings}
+                  onUpdateToolConfig={handleUpdateToolConfig}
+                  onUpdateChannelConfig={handleUpdateChannelConfig}
+                  onUpdateModelReasoning={handleUpdateModelReasoning}
+                  onUpdatePublicAccess={(enabled) =>
+                    handleUpdateExtraEntry("publicAccess", enabled)
+                  }
+                  onUpdateBrowser={(enabled) =>
+                    handleUpdateExtraEntry(
+                      "browser",
+                      enabled ? { enabled: true } : undefined,
+                    )
+                  }
+                />
+              ) : isMcp && node ? (
+                <McpDetailsTab
+                  locked={isCodeManaged}
+                  projectId={projectId}
+                  stageId={stageId}
+                  nodeId={node.id}
+                  nodeLabel={editName || nodeData.label}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  nameChanged={!!nameChanged}
+                  isSavingName={isSaving}
+                />
+              ) : isWorkspace && node ? (
+                <WorkspaceResourceDetailsTab
+                  key={node.id}
+                  data={nodeData}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  managedByCode={isCodeManaged}
+                  onUpdateNodeData={(patch): void =>
+                    onUpdateNodeData(node.id, patch)
+                  }
+                />
+              ) : isSandbox && node ? (
+                <SandboxResourceDetailsTab
+                  key={node.id}
+                  data={nodeData}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  managedByCode={isCodeManaged}
+                  onUpdateNodeData={(patch): void =>
+                    onUpdateNodeData(node.id, patch)
+                  }
+                />
+              ) : isSkill && node ? (
+                <SkillDetailsTab
+                  key={node.id}
+                  nodeId={node.id}
+                  nodeConfig={nodeData?.config}
+                  editName={editName}
+                  setEditName={setEditName}
+                  onSaveName={handleSaveName}
+                  onUpdateNodeConfig={(patch): void =>
+                    onUpdateNodeData(node.id, {
+                      config: { ...nodeData?.config, ...patch },
+                    })
+                  }
+                  onUpdateSkillPath={(p): void => {
+                    setEditName(p);
+                    onUpdateNodeLabel(node.id, p);
+                  }}
+                />
+              ) : null}
+            </div>
           </TabsContent>
 
-          {/* Files tab for workspace nodes */}
           {isWorkspace && node && (
             <TabsContent
               value="files"
@@ -896,7 +813,6 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             </TabsContent>
           )}
 
-          {/* Files tab for skill nodes */}
           {isSkill && node && (
             <TabsContent
               value="files"
@@ -914,13 +830,16 @@ export const NodeSidePanel = memo(function NodeSidePanel({
             </TabsContent>
           )}
 
-          {/* Config tab for agent and tool */}
           {isAgent && (
             <TabsContent
               value="config"
               className="flex flex-col overflow-hidden"
             >
-              <ConfigTab agentConfig={agentConfig} onSave={handleSaveConfig} />
+              <ConfigTab
+                agentConfig={agentConfig}
+                locked={isCodeManaged}
+                onSave={handleSaveConfig}
+              />
             </TabsContent>
           )}
           {isMcp && node && (
@@ -929,10 +848,14 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               className="flex flex-col overflow-hidden"
             >
               <McpTab
+                key={node.id}
+                locked={isCodeManaged}
                 projectId={projectId}
                 stageId={stageId}
                 nodeId={node.id}
                 nodeLabel={editName || nodeData.label}
+                nodeConfig={nodeData.config}
+                server={mcpServer}
               />
             </TabsContent>
           )}
@@ -944,6 +867,7 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               <ResourceConfigTab
                 nodeType={isWorkspace ? "workspace" : "sandbox"}
                 data={nodeData}
+                managedByCode={isCodeManaged}
                 onUpdateNodeData={(patch): void =>
                   onUpdateNodeData(node.id, patch)
                 }
@@ -965,9 +889,11 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               className="flex flex-col overflow-hidden"
             >
               <McpToolsTab
+                key={node.id}
                 projectId={projectId}
                 stageId={stageId}
                 nodeId={node.id}
+                server={mcpServer}
               />
             </TabsContent>
           )}
@@ -977,7 +903,8 @@ export const NodeSidePanel = memo(function NodeSidePanel({
               className="flex flex-col overflow-y-auto"
             >
               <PoliciesTab
-                assignedPolicyIds={readAgentPolicies(agentConfig?.extraConfig)}
+                assignedPolicyIds={agentConfig?.extraConfig?.policies ?? []}
+                locked={isCodeManaged}
                 onUpdatePolicyConfig={
                   canWrite ? handleUpdatePolicyConfig : undefined
                 }
@@ -991,25 +918,27 @@ export const NodeSidePanel = memo(function NodeSidePanel({
                 activeDeployment={activeDeployment}
                 // Ticket first: core limits the permanent key's run overrides.
                 deploymentApiKey={stageSession ?? deploymentApiKey}
-                agentId={agentConfigId ?? ""}
+                agentId={agentConfig?.agentId ?? ""}
                 nodeColor={nodeData?.properties?.color}
+                stageId={stageId}
               />
             </TabsContent>
           )}
 
-          {/* Settings tab, all node types, admins only */}
           {canWrite && (
             <TabsContent
               value="settings"
-              className="flex flex-col overflow-y-auto"
+              className="flex flex-col overflow-hidden"
             >
-              <SettingsTab
-                nodeType={nodeType}
-                onDelete={() => node && onRequestDelete(node.id)}
-                managedByCode={isCodeManaged}
-                codeOwner={codeOwner}
-                deleteLocked={isCodeManaged || isOwnershipLoading}
-              />
+              <div className="flex min-h-0 flex-1 flex-col fade-block overflow-y-auto">
+                <SettingsTab
+                  nodeType={nodeType}
+                  onDelete={() => node && onRequestDelete(node.id)}
+                  managedByCode={isCodeManaged}
+                  codeOwner={codeOwner}
+                  deleteLocked={isCodeManaged || isOwnershipLoading}
+                />
+              </div>
             </TabsContent>
           )}
         </Tabs>
@@ -1042,46 +971,79 @@ function inferProviderFromModelId(modelId: string): AgentProvider {
   return "openai";
 }
 
-/** Simple details tab for non-agent nodes showing only an editable name. */
-function ServiceDetailsTab({
-  editName,
-  setEditName,
-  onSaveName,
-  nameChanged,
-  isSaving,
+// Its own component, so only a computer's panel runs the clock, as its canvas card does.
+function MachineStatus({
+  connectedToAgent,
+  data,
 }: {
-  editName: string;
-  setEditName: (name: string) => void;
-  onSaveName: () => void;
-  nameChanged: boolean;
-  isSaving: boolean;
-}): React.JSX.Element {
-  return (
-    <div className="flex flex-1 flex-col gap-5 p-4">
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Name</SectionHeader>
-        <div className="flex items-center gap-2">
-          <Input
-            value={editName}
-            onChange={(e) => setEditName(e.target.value)}
-            className="h-8 text-sm"
-            onKeyDown={(e) => {
-              if (e.key === "Enter") onSaveName();
-            }}
-          />
-          {nameChanged && (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-8 shrink-0 text-xs"
-              disabled={!editName.trim() || isSaving}
-              onClick={onSaveName}
-            >
-              Save
-            </Button>
-          )}
-        </div>
-      </div>
-    </div>
+  connectedToAgent: boolean;
+  data: BaseNodeData;
+}): React.JSX.Element | null {
+  const connection = useMachineConnection(data.label);
+  const now = useNow();
+  const state =
+    connection === undefined ? undefined : machineState(connection, now);
+  const status = nodeStatus({
+    connectedToAgent: connectedToAgent,
+    live: sandboxMemberStatus(state) ?? undefined,
+    nodeType: "sandbox",
+  });
+
+  return status && <NodeStatusLabel status={status} />;
+}
+
+// Its own component, as MachineStatus: only a cloud sandbox's panel reads its machines.
+function SandboxStatus({
+  connectedToAgent,
+  data,
+}: {
+  connectedToAgent: boolean;
+  data: BaseNodeData;
+}): React.JSX.Element | null {
+  const { stageArgs, stageId } = useStage();
+  const now = useNow();
+  const instances = useQuery(
+    api.sandbox.instances.listForActiveOrg,
+    stageArgs !== "skip" && stageId
+      ? { projectId: stageArgs.projectId, stageId: stageId }
+      : "skip",
   );
+  const status = nodeStatus({
+    connectedToAgent: connectedToAgent,
+    live:
+      (instances &&
+        sandboxLiveStatus(
+          instances.filter(
+            (instance) => instance.sandboxConfigId === data.resourceId,
+          ),
+          now,
+        )) ??
+      undefined,
+    nodeType: "sandbox",
+  });
+
+  return status && <NodeStatusLabel status={status} />;
+}
+
+// Its own component, as MachineStatus: only an MCP panel runs the clock.
+function McpStatus({
+  connectedToAgent,
+  server,
+}: {
+  connectedToAgent: boolean;
+  server: { disabled?: boolean; sandbox?: string | null } | null;
+}): React.JSX.Element | null {
+  const connection = useMachineConnection(server?.sandbox ?? "");
+  const now = useNow();
+  const machine =
+    server?.sandbox && connection !== undefined
+      ? machineState(connection, now)
+      : undefined;
+  const status = nodeStatus({
+    connectedToAgent: connectedToAgent,
+    live: mcpMemberStatus(server, machine),
+    nodeType: "mcp",
+  });
+
+  return status && <NodeStatusLabel status={status} />;
 }

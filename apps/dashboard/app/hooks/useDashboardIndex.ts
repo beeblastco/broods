@@ -1,13 +1,6 @@
 "use client";
 
-/**
- * Everything the palette and the copilot can find, as one list of rows.
- *
- * All of it comes from queries the dashboard already subscribes to, so opening
- * the palette costs no round trip: Convex serves the cached documents and the
- * rows re-rank as they change.
- */
-import { NAV_ITEMS, navHref } from "@/app/lib/navigation";
+import { NAV_ITEMS, navHref, tabHref } from "@/app/lib/navigation";
 import type { SearchItem } from "@/app/lib/paletteSearch";
 import { useStage } from "@/app/hooks/useStage";
 import { api } from "@broods/convex/_generated/api";
@@ -16,24 +9,41 @@ import { useQuery } from "convex/react";
 import { usePathname } from "next/navigation";
 import { useMemo } from "react";
 
+// Subscribes to nothing until `awake`: most pages never open the palette or the dock.
+// Outside a project the rows are the projects alone.
 export function useDashboardIndex(
-  projectId: Id<"projects"> | null,
+  openProjectId: Id<"projects"> | null,
+  awake: boolean,
 ): readonly SearchItem[] {
+  const projectId = awake ? openProjectId : null;
   const pathname = usePathname();
   const { stageId, stageArgs } = useStage();
   const projectArgs = projectId ? { projectId: projectId } : "skip";
 
-  const canvas = useQuery(api.canvas.getByProject, stageArgs);
+  const canvas = useQuery(
+    api.canvas.getByProject,
+    projectId ? stageArgs : "skip",
+  );
   const crons = useQuery(api.agent.crons.listForProject, projectArgs);
   const envVars = useQuery(
     api.environmentVariables.list,
     projectId && stageId ? { projectId: projectId, stageId: stageId } : "skip",
   );
-  const projects = useQuery(api.project.list, {});
-  const stages = useQuery(api.stage.list, projectArgs);
+  const projects = useQuery(api.dashboardReads.projects, awake ? {} : "skip");
+  const stages = useQuery(api.dashboardReads.stages, projectArgs);
 
   return useMemo(() => {
-    if (!projectId) return [];
+    const projectItems = (projects ?? [])
+      .filter((project) => project._id !== projectId)
+      .map((project): SearchItem => ({
+        detail: "project",
+        group: "Projects",
+        id: `project:${project._id}`,
+        keywords: ["project", project.slug],
+        target: { href: `/${project._id}`, type: "navigate" },
+        title: project.name,
+      }));
+    if (!projectId) return projectItems;
     const items: SearchItem[] = [];
 
     for (const item of NAV_ITEMS) {
@@ -47,6 +57,22 @@ export function useDashboardIndex(
         },
         title: item.label,
       });
+      for (const tab of item.tabs) {
+        items.push({
+          detail: item.label,
+          group: "Go to",
+          id: `page:${item.segment}:${tab.id}`,
+          target: {
+            href: tabHref(
+              `/${projectId}${item.segment}`,
+              tab.id,
+              stageId ? `stage=${stageId}` : "",
+            ),
+            type: "navigate",
+          },
+          title: tab.label,
+        });
+      }
     }
 
     for (const node of canvas?.nodes ?? []) {
@@ -83,14 +109,17 @@ export function useDashboardIndex(
         id: `env:${envVar._id}`,
         keywords: ["environment", "variable", "secret"],
         target: {
-          href: navHref(projectId, "/settings", stageId),
+          href: tabHref(
+            `/${projectId}/settings`,
+            "variables",
+            stageId ? `stage=${stageId}` : "",
+          ),
           type: "navigate",
         },
         title: envVar.name,
       });
     }
 
-    // Switching stage keeps you on the page you are on; only the param moves.
     for (const stage of stages ?? []) {
       items.push({
         detail: stage.kind,
@@ -102,18 +131,6 @@ export function useDashboardIndex(
       });
     }
 
-    for (const project of projects ?? []) {
-      if (project._id === projectId) continue;
-      items.push({
-        detail: "project",
-        group: "Projects",
-        id: `project:${project._id}`,
-        keywords: ["project", project.slug],
-        target: { href: `/${project._id}`, type: "navigate" },
-        title: project.name,
-      });
-    }
-
-    return items;
+    return [...items, ...projectItems];
   }, [canvas, crons, envVars, pathname, projectId, projects, stageId, stages]);
 }

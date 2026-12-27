@@ -1,33 +1,63 @@
 "use client";
 
-import { useSignedIn } from "@/app/hooks/useSignedIn";
-import { CreateProjectDialog } from "@/app/components/CreateProjectDialog";
+import {
+  DataTable,
+  DataTableBody,
+  DataTableHead,
+  DataTableHeader,
+} from "@/app/components/DataTable";
+import { EmptyState } from "@/app/components/EmptyState";
+import { LazyCreateProjectDialog } from "@/app/components/LazyCreateProjectDialog";
+import { ListTitle } from "@/app/components/ListTitle";
+import { ProjectRow } from "@/app/components/ProjectRow";
+import type { RunHour } from "@/app/components/RunStrip";
+import { SearchInput } from "@/app/components/SearchInput";
+import { useShortcut } from "@/app/components/ShortcutProvider";
+import { Toolbar } from "@/app/components/Toolbar";
 import { Button } from "@/app/components/ui/button";
+import { useNow } from "@/app/hooks/useNow";
+import { useOptionalQuery } from "@/app/hooks/useOptionalQuery";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
-import { FULL_ROUTE_PREFETCH } from "@/app/lib/prefetch";
+import { useRunWindow } from "@/app/hooks/useRunWindow";
+import { useSignedIn } from "@/app/hooks/useSignedIn";
+import { toErrorMessage } from "@/app/lib/errors";
+import { formatAge } from "@/app/lib/formatTime";
+import { applyProjectRename } from "@/app/lib/projectOptimistic";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc } from "@broods/convex/_generated/dataModel";
-import { useQuery } from "convex/react";
-import { Folder, Plus } from "lucide-react";
-import { useRouter } from "next/navigation";
-import { useCallback, useState } from "react";
+import { useMutation, useQuery } from "convex/react";
+import { Plus } from "lucide-react";
+import { useState } from "react";
+
+const NO_FIELDS: readonly never[] = [];
+const NO_PROJECTS: Doc<"projects">[] = [];
+const NO_STAGES: readonly never[] = [];
 
 export default function ProjectsPage(): React.JSX.Element {
   const { canWrite } = useOrgRole();
-  const projects = useQuery(api.project.list, useSignedIn() ? {} : "skip") as
-    | Doc<"projects">[]
-    | undefined;
-  const router = useRouter();
+  const signedIn = useSignedIn();
+  const projects = useQuery(
+    api.dashboardReads.projects,
+    signedIn ? {} : "skip",
+  );
+  const runsSince = useRunWindow();
+  const projectRuns = useOptionalQuery(
+    api.logs.fetchProjectRuns,
+    signedIn ? { since: runsSince } : "skip",
+  );
+  const rename = useMutation(api.project.update).withOptimisticUpdate(
+    applyProjectRename,
+  );
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
+  const shown = (projects ?? NO_PROJECTS).filter((project) =>
+    projectText(project).includes(needle),
+  );
+  const now = useNow();
   const [dialogOpen, setDialogOpen] = useState(false);
 
-  const openProject = useCallback(
-    (id: string) => router.push(`/${id}`),
-    [router],
-  );
-  const prefetchProject = useCallback(
-    (id: string) => router.prefetch(`/${id}`, FULL_ROUTE_PREFETCH),
-    [router],
-  );
+  useShortcut("table.create", () => canWrite && setDialogOpen(true));
 
   if (projects === undefined) {
     return (
@@ -38,75 +68,118 @@ export default function ProjectsPage(): React.JSX.Element {
   }
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-6xl px-6 py-10">
-        <div className="mb-8 flex items-center justify-between gap-4">
-          <div>
-            <h1 className="text-xl font-semibold text-foreground">Projects</h1>
-            <p className="text-sm text-muted-foreground">
-              Select a project to open, or create a new one.
-            </p>
-          </div>
-          {canWrite && (
-            <Button
-              className="cursor-pointer"
-              onClick={() => setDialogOpen(true)}
-            >
-              <Plus className="size-4" />
-              New Project
-            </Button>
-          )}
-        </div>
-
-        {projects.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-4 rounded-lg border border-dashed border-border py-20 text-center">
-            <Folder className="size-8 text-muted-foreground" />
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium text-foreground">
-                No projects yet
-              </p>
-              <p className="max-w-sm text-sm text-muted-foreground">
-                A project holds your agents, stages, and project keys.
-              </p>
-            </div>
-            {canWrite && (
-              <Button
-                className="cursor-pointer"
-                onClick={() => setDialogOpen(true)}
-              >
-                <Plus className="size-4" />
-                Create your first project
-              </Button>
-            )}
-          </div>
-        ) : (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {projects.map((project) => (
-              <button
-                key={project._id}
-                type="button"
-                aria-label={`Open ${project.name}`}
-                onClick={() => openProject(project._id)}
-                onMouseEnter={() => prefetchProject(project._id)}
-                onFocus={() => prefetchProject(project._id)}
-                className="flex cursor-pointer flex-col items-start gap-2 rounded-lg border border-border bg-card p-4 text-left transition-all hover:ring-2 hover:ring-primary/50"
-              >
-                <div className="flex w-full items-center gap-2">
-                  <Folder className="size-4 shrink-0 text-muted-foreground" />
-                  <span className="truncate text-sm font-medium text-foreground">
-                    {project.name}
-                  </span>
-                </div>
-                <p className="line-clamp-2 text-xs text-muted-foreground">
-                  {project.description || "No description"}
-                </p>
-              </button>
-            ))}
-          </div>
+    <section className="flex h-full flex-col overflow-y-auto">
+      <ListTitle
+        page
+        title="Projects"
+        description="Every project in this organization."
+      />
+      <Toolbar>
+        <SearchInput
+          value={query}
+          onChange={setQuery}
+          fields={NO_FIELDS}
+          placeholder="Search projects"
+        />
+        {canWrite && (
+          <Button
+            size="sm"
+            className="cursor-pointer"
+            onClick={() => setDialogOpen(true)}
+          >
+            <Plus />
+            New project
+          </Button>
         )}
-      </div>
+      </Toolbar>
+      {renameError && (
+        <p role="alert" className="px-4 py-2 text-xs text-destructive">
+          {renameError}
+        </p>
+      )}
+      {projects.length === 0 ? (
+        <EmptyState
+          title="No projects yet"
+          detail="A project holds your agents, stages, and project keys."
+        />
+      ) : shown.length === 0 ? (
+        <EmptyState title="No projects match your search." />
+      ) : (
+        <DataTable>
+          <DataTableHeader>
+            <tr>
+              <DataTableHead>Project</DataTableHead>
+              <DataTableHead>Stages</DataTableHead>
+              <DataTableHead>Runs, 24h</DataTableHead>
+              <DataTableHead align="right">Updated</DataTableHead>
+            </tr>
+          </DataTableHeader>
+          <DataTableBody>
+            {shown.map((project) => (
+              <LiveProjectRow
+                key={project._id}
+                project={project}
+                runs={
+                  projectRuns?.find((runs) => runs.projectId === project._id)
+                    ?.hours
+                }
+                runsSince={runsSince}
+                updated={formatAge(project.updatedAt, now, true)}
+                canWrite={canWrite}
+                onRename={async (name): Promise<void> => {
+                  setRenameError(null);
+                  try {
+                    await rename({ name: name, projectId: project._id });
+                  } catch (error) {
+                    setRenameError(toErrorMessage(error));
+                  }
+                }}
+              />
+            ))}
+          </DataTableBody>
+        </DataTable>
+      )}
 
-      <CreateProjectDialog open={dialogOpen} onOpenChange={setDialogOpen} />
-    </div>
+      <LazyCreateProjectDialog open={dialogOpen} onOpenChange={setDialogOpen} />
+    </section>
   );
+}
+
+// The stage list is the same query the project's own pages read, so opening one finds it loaded.
+function LiveProjectRow({
+  project,
+  runs,
+  runsSince,
+  updated,
+  canWrite,
+  onRename,
+}: {
+  project: Doc<"projects">;
+  runs: readonly RunHour[] | undefined;
+  runsSince: number;
+  updated: string;
+  canWrite: boolean;
+  onRename: (name: string) => Promise<unknown>;
+}): React.JSX.Element {
+  const stages = useQuery(api.dashboardReads.stages, {
+    projectId: project._id,
+  });
+
+  return (
+    <ProjectRow
+      name={project.name}
+      description={project.description}
+      href={`/${project._id}`}
+      stages={stages ?? NO_STAGES}
+      runs={runs}
+      runsSince={runsSince}
+      updated={updated}
+      canWrite={canWrite}
+      onRename={onRename}
+    />
+  );
+}
+
+function projectText(project: Doc<"projects">): string {
+  return `${project.name} ${project.description ?? ""}`.toLowerCase();
 }

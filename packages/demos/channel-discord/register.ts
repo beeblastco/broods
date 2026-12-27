@@ -9,6 +9,10 @@ const route = guildId
 const commands = [
   { name: "new", description: "Clear conversation context and start fresh" },
   { name: "clear", description: "Clear conversation context and start fresh" },
+  {
+    name: "compact",
+    description: "Compact conversation context into a summary",
+  },
   { name: "help", description: "Show available commands" },
 ];
 const response = await fetch(`https://discord.com/api/v10${route}`, {

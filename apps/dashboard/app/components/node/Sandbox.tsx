@@ -1,31 +1,31 @@
 "use client";
 
-/**
- * Sandbox node representing a standalone broods sandboxConfig record. A machine
- * sandbox shows its daemon's connection in place of the idle pill. Marked
- * "default" when it is first in the agent's `sandboxes`, or "workspace only"
- * when it only backs a workspace: a chip inside a frame, or a card when it is
- * the only one of its kind.
- */
-import { useCanvasFrames } from "@/app/components/canvas/CanvasFramesContext";
+import {
+  useCanvasFrames,
+  useSandboxInstances,
+} from "@/app/components/canvas/CanvasFramesContext";
 import { useInfraAnalysis } from "@/app/components/canvas/InfraAnalysisContext";
 import {
   BaseNode,
   isNetworkOn,
   type BaseNodeData,
 } from "@/app/components/node/BaseNode";
-import {
-  ResourceChip,
-  type ChipStatus,
-} from "@/app/components/node/ResourceChip";
+import { ResourceChip } from "@/app/components/node/ResourceChip";
 import { useNow } from "@/app/hooks/useNow";
 import { MACHINE_LABEL, machineStateByName } from "@/app/lib/machineConnection";
-import { sandboxMemberStatus } from "@/app/lib/memberStatus";
+import { SANDBOX_PROVIDER_OPTIONS } from "@/app/lib/sandboxProviderOptions";
+import { formatDateTime } from "@/app/lib/formatTime";
+import {
+  lastUsedLabel,
+  LIVE_SANDBOX_STATUSES,
+  sandboxLiveStatus,
+  sandboxMemberStatus,
+  type MemberStatus,
+} from "@/app/lib/memberStatus";
 import type { NodeProps } from "@xyflow/react";
 import { Box, Monitor } from "lucide-react";
 import { useMemo } from "react";
 
-/** What a sandbox no agent lists says in place of its number. */
 const WORKSPACE_ONLY_NOTE = "workspace only";
 
 export function SandboxNode({
@@ -35,6 +35,14 @@ export function SandboxNode({
 }: NodeProps): React.JSX.Element {
   const nodeData = data as BaseNodeData;
   const { sandboxOrderNumbers, workspaceOnlySandboxIds } = useCanvasFrames();
+  const instancesBySandbox = useSandboxInstances();
+  const instances = instancesBySandbox?.get(nodeData.resourceId ?? "") ?? [];
+  // A card whose machine row says running re-reads the clock, to see it pass its idle timeout.
+  const now = useNow(
+    instances.some((instance) => LIVE_SANDBOX_STATUSES.has(instance.status))
+      ? undefined
+      : null,
+  );
   const featureRows = useMemo(() => {
     if (nodeData.config?.persistent !== true) {
       return undefined;
@@ -52,17 +60,24 @@ export function SandboxNode({
       />
     );
   }
-  const status = sandboxMemberStatus(nodeData, undefined);
+  const liveStatus = instancesBySandbox
+    ? sandboxLiveStatus(instances, now)
+    : undefined;
   if (parentId !== undefined) {
     return (
       <SandboxChip
         id={id}
         data={nodeData}
         icon={<Box className="size-3.5" />}
-        status={{ color: status.color, text: status.label }}
+        // A chip has no empty line to fill: it speaks only once a machine exists.
+        status={(instances.length > 0 && liveStatus) || undefined}
       />
     );
   }
+  const lastUsedAt = Math.max(
+    0,
+    ...instances.map((instance) => instance.lastUsedAt),
+  );
 
   return (
     <BaseNode
@@ -70,12 +85,15 @@ export function SandboxNode({
       nodeType="sandbox"
       data={nodeData}
       icon={<Box className="size-3.5" />}
-      subtitle={orderSubtitle(
+      subtitle={providerLabel(nodeData)}
+      featureRows={featureRows}
+      liveStatus={liveStatus ?? undefined}
+      statusEnd={lastUsedAt > 0 ? <LastUsed at={lastUsedAt} /> : undefined}
+      note={orderSubtitle(
         null,
         sandboxOrderNumbers.get(id),
         workspaceOnlySandboxIds.has(id),
       )}
-      featureRows={featureRows}
       showSideHandles={true}
     />
   );
@@ -95,7 +113,7 @@ function MachineSandboxNode({
     useCanvasFrames();
   const now = useNow();
   const state = machineStateByName(machineConnections, data.label, now);
-  const status = sandboxMemberStatus(data, state);
+  const status = sandboxMemberStatus(state);
 
   if (framed) {
     return (
@@ -103,7 +121,7 @@ function MachineSandboxNode({
         id={id}
         data={data}
         icon={<Monitor className="size-3.5" />}
-        status={{ color: status.color, text: status.label }}
+        status={status ?? undefined}
       />
     );
   }
@@ -113,19 +131,30 @@ function MachineSandboxNode({
       id={id}
       nodeType="sandbox"
       data={data}
-      icon={<Box className="size-3.5" />}
+      icon={<Monitor className="size-3.5" />}
       subtitle={orderSubtitle(
         MACHINE_LABEL,
         sandboxOrderNumbers.get(id),
         workspaceOnlySandboxIds.has(id),
       )}
-      liveStatus={state && status}
+      liveStatus={status ?? undefined}
       showSideHandles={true}
     />
   );
 }
 
-/** The line an open chip shows under its name: its card's subtitle and features. */
+// Its own component, so a card with no running machine redraws only this line on a tick.
+function LastUsed({ at }: { at: number }): React.JSX.Element {
+  return (
+    <span
+      title={`Last used ${formatDateTime(at)}`}
+      className="shrink-0 cursor-help text-xs leading-4 text-muted-foreground tabular-nums"
+    >
+      {lastUsedLabel(at, useNow())}
+    </span>
+  );
+}
+
 function chipDetails(
   subtitle: string | undefined,
   persistent: boolean,
@@ -137,27 +166,27 @@ function chipDetails(
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
-/**
- * What a chip adds after its status: "default" for the first sandbox, and for
- * an unnumbered one how many agents share it, or that it only backs a workspace.
- */
 function chipNote(
   orderNumber: number | undefined,
   sharedCount: number,
   workspaceOnly: boolean,
-): string {
-  if (orderNumber === 1) return " · default";
-  if (orderNumber !== undefined) return "";
-  if (sharedCount > 1) return ` · shared ×${sharedCount}`;
+): string | undefined {
+  if (orderNumber === 1) return "default";
+  if (orderNumber !== undefined) return undefined;
+  if (sharedCount > 1) return `shared ×${sharedCount}`;
 
-  return workspaceOnly ? ` · ${WORKSPACE_ONLY_NOTE}` : "";
+  return workspaceOnly ? WORKSPACE_ONLY_NOTE : undefined;
 }
 
-/**
- * A card's subtitle: where it runs, then "default" when it is first in
- * `sandboxes`, or "workspace only" when no agent lists it. The place itself is
- * not printed; inside a frame the chip order carries it.
- */
+function providerLabel(data: BaseNodeData): string | undefined {
+  const provider = data.config?.provider;
+
+  return (
+    SANDBOX_PROVIDER_OPTIONS.find((option) => option.value === provider)
+      ?.label ?? (typeof provider === "string" ? provider : undefined)
+  );
+}
+
 function orderSubtitle(
   where: string | null,
   orderNumber: number | undefined,
@@ -173,11 +202,8 @@ function orderSubtitle(
 }
 
 /**
- * A chip placed by its agents' order: the frame stacks members in that order,
- * so the top one is the default and only it says so. A shared sandbox whose
- * agents order it differently has no one place, so it says how many agents
- * share it instead, and one that only backs a workspace says that. Where it
- * runs stays off the line, since the frame header already names it.
+ * The frame stacks members in their agents' order, so only the top chip says "default". A
+ * shared sandbox its agents order differently has no one place: it says how many share it.
  */
 function SandboxChip({
   id,
@@ -188,18 +214,18 @@ function SandboxChip({
   id: string;
   data: BaseNodeData;
   icon: React.ReactNode;
-  status: ChipStatus;
+  status?: MemberStatus;
 }): React.JSX.Element {
   const { expandedMemberId, sandboxOrderNumbers, workspaceOnlySandboxIds } =
     useCanvasFrames();
   const orderNumber = sandboxOrderNumbers.get(id);
   const sharedCount = useInfraAnalysis().agentRefCounts[id] ?? 0;
   const workspaceOnly = workspaceOnlySandboxIds.has(id);
-  // Open, the note moves to the line under the name, where a card keeps it.
   const expanded = expandedMemberId === id;
   const note = expanded
-    ? ""
+    ? undefined
     : chipNote(orderNumber, sharedCount, workspaceOnly);
+  const text = [status?.label, note].filter(Boolean).join(" · ");
 
   return (
     <ResourceChip
@@ -211,9 +237,15 @@ function SandboxChip({
       icon={icon}
       label={data.label}
       mountable={true}
-      networkOn={isNetworkOn("sandbox", data)}
+      networkOn={
+        data.config?.provider === "machine"
+          ? undefined
+          : isNetworkOn("sandbox", data)
+      }
+      nodeId={id}
       nodeType="sandbox"
-      status={{ color: status.color, text: `${status.text}${note}` }}
+      managedBy={data.managedBy}
+      status={text ? { color: status?.color, text: text } : undefined}
     />
   );
 }

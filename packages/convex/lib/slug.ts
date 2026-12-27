@@ -2,13 +2,9 @@ import type { Id } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { ClientError } from "../model/clientError";
 
-/**
- * A custom stage name is an identifier, not a label: it rides the public
- * runtime URL, the WebSocket paths and the Loki/Tempo labels as-is.
- */
+// An identifier, not a label: it rides the runtime URL, WebSocket paths and Loki/Tempo labels.
 export const STAGE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
-/** Trim a custom stage name and refuse anything that is not already a slug. */
 export function assertStageName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) throw new ClientError("Stage name is required.");
@@ -32,33 +28,43 @@ export function slugifyName(name: string, fallback = "project"): string {
   return slug.length > 0 ? slug : fallback;
 }
 
-/** The org is the namespace a project slug is unique in. */
+export async function uniqueOrgSlug(
+  ctx: QueryCtx,
+  baseName: string,
+): Promise<string> {
+  return await firstFreeSlug(
+    slugifyName(baseName),
+    async (candidate) =>
+      (await ctx.db
+        .query("orgs")
+        .withIndex("by_slug", (q) => q.eq("slug", candidate))
+        .first()) !== null,
+  );
+}
+
 export async function uniqueProjectSlug(
   ctx: QueryCtx,
   orgId: Id<"orgs">,
   baseName: string,
 ): Promise<string> {
-  const baseSlug = slugifyName(baseName);
-  let suffix = 0;
-
-  for (;;) {
-    const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix}`;
-    if (!(await slugTaken(ctx, orgId, candidate))) return candidate;
-    suffix += 1;
-  }
+  return await firstFreeSlug(
+    slugifyName(baseName),
+    async (candidate) =>
+      (await ctx.db
+        .query("projects")
+        .withIndex("by_orgId_and_slug", (q) =>
+          q.eq("orgId", orgId).eq("slug", candidate),
+        )
+        .first()) !== null,
+  );
 }
 
-async function slugTaken(
-  ctx: QueryCtx,
-  orgId: Id<"orgs">,
-  slug: string,
-): Promise<boolean> {
-  const sibling = await ctx.db
-    .query("projects")
-    .withIndex("by_orgId_and_slug", (q) =>
-      q.eq("orgId", orgId).eq("slug", slug),
-    )
-    .first();
-
-  return sibling !== null;
+async function firstFreeSlug(
+  baseSlug: string,
+  isTaken: (candidate: string) => Promise<boolean>,
+): Promise<string> {
+  for (let suffix = 0; ; suffix++) {
+    const candidate = suffix === 0 ? baseSlug : `${baseSlug}-${suffix}`;
+    if (!(await isTaken(candidate))) return candidate;
+  }
 }

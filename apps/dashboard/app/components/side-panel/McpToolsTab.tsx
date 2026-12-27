@@ -6,48 +6,42 @@ import { Textarea } from "@/app/components/ui/textarea";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
 import { toErrorMessage } from "@/app/lib/errors";
 import { api } from "@broods/convex/_generated/api";
-import type { Id } from "@broods/convex/_generated/dataModel";
+import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useAction } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { ChevronRight, Play, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 
-interface RemoteTool {
-  name: string;
-  description?: string;
-  inputSchema?: unknown;
-  outputSchema?: unknown;
-}
-
-interface RunResult {
-  isError: boolean;
-  text: string;
-  durationMs: number;
-}
+type RemoteTool = FunctionReturnType<typeof api.mcp.listTools>[number];
+type RunResult = FunctionReturnType<typeof api.mcp.callTool>;
 
 export function McpToolsTab({
   projectId,
   stageId,
   nodeId,
+  server,
 }: {
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null;
   nodeId: string;
+  server: Doc<"mcp"> | null | undefined;
 }): React.JSX.Element {
+  const saved = !!server;
   const listTools = useAction(api.mcp.listTools);
 
   const [tools, setTools] = useState<RemoteTool[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
-  // Loading is derived: a refresh clears both states in its event handler.
   const isListing = tools === null && listError === null;
 
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- lists tools via a Convex action
   useEffect(() => {
-    if (!projectId || !stageId) return;
+    if (!projectId || !stageId || !saved) return;
 
     let cancelled = false;
     listTools({ projectId: projectId, stageId: stageId, nodeId: nodeId })
       .then((listing) => {
-        if (!cancelled) setTools(listing as RemoteTool[]);
+        if (!cancelled) setTools(listing);
       })
       .catch((error: unknown) => {
         if (!cancelled) setListError(toErrorMessage(error));
@@ -56,20 +50,29 @@ export function McpToolsTab({
     return (): void => {
       cancelled = true;
     };
-  }, [projectId, stageId, nodeId, refreshToken, listTools]);
+  }, [projectId, stageId, nodeId, saved, refreshToken, listTools]);
 
   if (!projectId || !stageId) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Select a stage before exploring this server.
+        </p>
+      </div>
+    );
+  }
+  if (server === null) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-4">
+        <p className="text-center text-sm text-muted-foreground">
+          No tools yet. Save the server on the Server tab first.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-3 fade-block overflow-y-auto p-4">
       <div className="flex items-center justify-between">
         <SectionHeader>
           {tools ? `Tools (${tools.length})` : "Tools"}
@@ -77,7 +80,7 @@ export function McpToolsTab({
         <Button
           size="sm"
           variant="outline"
-          className="h-7 text-xs"
+          className="h-7"
           disabled={isListing}
           onClick={() => {
             setTools(null);
@@ -90,10 +93,14 @@ export function McpToolsTab({
         </Button>
       </div>
 
-      {listError && <p className="text-xs text-destructive">{listError}</p>}
+      {listError && (
+        <p role="alert" className="text-sm text-destructive">
+          {listError}
+        </p>
+      )}
 
       {tools?.length === 0 && !isListing && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           The server lists no tools. Save it from the Server tab first.
         </p>
       )}
@@ -132,9 +139,8 @@ function ToolRow({
   const [result, setResult] = useState<RunResult | null>(null);
 
   async function handleRun(): Promise<void> {
-    let parsedInput: unknown;
     try {
-      parsedInput = JSON.parse(inputJson);
+      JSON.parse(inputJson);
     } catch {
       setRunError("Input must be valid JSON.");
 
@@ -145,14 +151,15 @@ function ToolRow({
     setRunError(null);
     setResult(null);
     try {
-      const response = await callTool({
-        projectId: projectId,
-        stageId: stageId,
-        nodeId: nodeId,
-        toolName: tool.name,
-        input: parsedInput,
-      });
-      setResult(toRunResult(response));
+      setResult(
+        await callTool({
+          projectId: projectId,
+          stageId: stageId,
+          nodeId: nodeId,
+          toolName: tool.name,
+          inputJson: inputJson,
+        }),
+      );
     } catch (error) {
       setRunError(toErrorMessage(error));
     } finally {
@@ -170,17 +177,17 @@ function ToolRow({
         <ChevronRight
           className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${isOpen ? "rotate-90" : ""}`}
         />
-        <code className="text-xs font-medium text-foreground">{tool.name}</code>
-        <span className="truncate text-xs text-muted-foreground">
+        <code className="text-sm font-medium text-foreground">{tool.name}</code>
+        <span className="truncate text-sm text-muted-foreground">
           {tool.description ?? ""}
         </span>
       </button>
 
       {isOpen && (
         <div className="flex flex-col gap-2 border-t border-border/70 p-3">
-          <SectionHeader>Input Schema</SectionHeader>
-          <pre className="max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-2xs text-foreground">
-            {JSON.stringify(tool.inputSchema ?? {}, null, 2)}
+          <SectionHeader>Input schema</SectionHeader>
+          <pre className="max-h-40 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-mono text-foreground">
+            {tool.inputSchemaJson}
           </pre>
 
           <SectionHeader>Try it (JSON arguments)</SectionHeader>
@@ -192,13 +199,17 @@ function ToolRow({
             className="resize-y"
           />
 
-          {runError && <p className="text-xs text-destructive">{runError}</p>}
+          {runError && (
+            <p role="alert" className="text-sm text-destructive">
+              {runError}
+            </p>
+          )}
 
           <div className="flex items-center gap-2">
             {canWrite && (
               <Button
                 size="sm"
-                className="h-7 cursor-pointer text-xs"
+                className="h-7 cursor-pointer"
                 disabled={isRunning}
                 onClick={handleRun}
               >
@@ -207,7 +218,7 @@ function ToolRow({
               </Button>
             )}
             {result && (
-              <span className="text-2xs text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {Math.round(result.durationMs)} ms
               </span>
             )}
@@ -215,7 +226,7 @@ function ToolRow({
 
           {result && (
             <pre
-              className={`max-h-56 overflow-auto rounded-md border p-2 font-mono text-xs whitespace-pre-wrap wrap-break-word ${
+              className={`max-h-56 overflow-auto rounded-md border p-2 font-mono text-sm whitespace-pre-wrap wrap-break-word ${
                 result.isError
                   ? "border-destructive/50 bg-destructive/10 text-destructive"
                   : "border-border bg-muted/40 text-foreground"
@@ -228,29 +239,4 @@ function ToolRow({
       )}
     </div>
   );
-}
-
-function toRunResult(response: {
-  result: unknown;
-  durationMs: number;
-}): RunResult {
-  const raw = response.result as {
-    isError?: boolean;
-    content?: Array<{ type?: string; text?: string }>;
-    structuredContent?: unknown;
-  };
-  const text =
-    raw.structuredContent !== undefined
-      ? JSON.stringify(raw.structuredContent, null, 2)
-      : (raw.content ?? [])
-          .map((block) =>
-            typeof block.text === "string" ? block.text : `[${block.type}]`,
-          )
-          .join("\n");
-
-  return {
-    isError: raw.isError === true,
-    text: text || "(empty result)",
-    durationMs: response.durationMs,
-  };
 }

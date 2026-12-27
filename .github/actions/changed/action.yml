@@ -1,0 +1,30 @@
+# Tells a pull request job whether anything it depends on changed. Check out with fetch-depth 2
+# first: HEAD^1 of the merge commit is the base branch. A failed diff counts as changed.
+name: Changed paths
+description: Compare the pull request with its base branch over a list of paths.
+
+inputs:
+  paths:
+    description: Git pathspecs separated by spaces, added to the files every job depends on.
+    required: true
+
+outputs:
+  changed:
+    description: "true when one of the paths changed, else false."
+    value: ${{ steps.diff.outputs.changed }}
+
+runs:
+  using: composite
+  steps:
+    - id: diff
+      shell: bash
+      env:
+        PATHS: ${{ inputs.paths }}
+      run: |
+        read -ra paths <<< "$PATHS"
+        shared=(package.json bun.lock .bun-version tsconfig.base.json patches .github/actions)
+        if git diff --quiet HEAD^1 HEAD -- "${shared[@]}" "${paths[@]}"; then
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+        fi

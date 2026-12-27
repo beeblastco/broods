@@ -1,9 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { openGallery } from "../lib/gallery";
 
-// The last onboarding step holds the install commands. A long line used to
-// widen the card past its own border and push the footer with it; the block
-// must scroll inside its edges instead.
 test("the onboarding card keeps its command block inside its edges", async ({
   page,
 }) => {
@@ -17,18 +14,27 @@ test("the onboarding card keeps its command block inside its edges", async ({
   const command = dialog.locator("pre");
   await expect(command).toContainText("npm install -g broods");
 
+  await expect(command).toContainText(
+    `broods login --dashboard-url ${new URL(page.url()).origin}`,
+  );
+
   const dialogBox = (await dialog.boundingBox())!;
   const commandBox = (await command.boundingBox())!;
+  const copyBox = (await dialog
+    .getByRole("button", { name: "Copy commands" })
+    .boundingBox())!;
   const doneBox = (await dialog
     .getByRole("button", { name: "Done" })
     .boundingBox())!;
   expect(commandBox.x + commandBox.width).toBeLessThanOrEqual(
     dialogBox.x + dialogBox.width,
   );
+  expect(copyBox.x, "Copy sits beside the commands").toBeGreaterThanOrEqual(
+    commandBox.x + commandBox.width,
+  );
   expect(doneBox.x + doneBox.width).toBeLessThanOrEqual(
     dialogBox.x + dialogBox.width,
   );
-  // Whatever overflows scrolls inside the block instead of clipping.
   const clips = await command.evaluate(
     (element) =>
       element.scrollWidth > element.clientWidth &&

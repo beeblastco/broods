@@ -1,7 +1,7 @@
 "use client";
 
-/** Three-step first-login onboarding dialog: welcome, one-time account key, first CLI project. */
 import { CopyButton } from "@/app/components/CopyButton";
+import { ExternalLink } from "@/app/components/ExternalLink";
 import { Button } from "@/app/components/ui/button";
 import {
   Dialog,
@@ -12,30 +12,28 @@ import {
 } from "@/app/components/ui/dialog";
 import { Input } from "@/app/components/ui/input";
 import { cn } from "@/app/lib/utils";
-import { ArrowUpRight, Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { type ReactNode, useState } from "react";
 
-// The starter agent reads env("OPENAI_API_KEY"); `broods dev` pushes it from
-// .env.local, as in the docs quickstart.
-const CLI_COMMANDS = [
+// The starter agent reads env("OPENAI_API_KEY"); `broods dev` pushes it from .env.local.
+const SETUP_COMMANDS = [
   "npm install -g broods && mkdir broods-demo && cd broods-demo",
   `echo 'OPENAI_API_KEY="sk-..."' >> .env.local`,
-  "broods dev",
 ];
 
 interface Props {
-  /** The one-time plaintext account key to hand over on step two. */
   secret: string;
-  /** Called when the user finishes the flow; the caller clears the secret and routes to /projects. */
+  // The CLI signs in to the managed service unless it is told where this dashboard is.
+  selfHosted: boolean;
   onDone: () => void;
 }
 
-/**
- * Modal onboarding flow shown once after first-login provisioning. It cannot be
- * dismissed by Escape or outside clicks: step two holds the unrecoverable
- * one-time secret, so the only way out is forward.
- */
-export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
+/** Not dismissable: step two holds the one-time secret, so the only way out is forward. */
+export function OnboardingDialog({
+  secret,
+  selfHosted,
+  onDone,
+}: Props): React.JSX.Element {
   const [step, setStep] = useState(0);
   const [revealed, setRevealed] = useState(false);
   const masked = "•".repeat(Math.min(secret.length, 44));
@@ -63,10 +61,7 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
           <DialogDescription>{descriptions[step]}</DialogDescription>
         </DialogHeader>
 
-        <div
-          key={step}
-          className="min-h-36 min-w-0 animate-in fade-in slide-in-from-right-2 duration-200 motion-reduce:animate-none"
-        >
+        <div key={step} className="min-h-36 min-w-0 motion-panel">
           {step === 0 && (
             <div className="grid gap-3 text-sm leading-relaxed text-muted-foreground">
               <p>
@@ -88,7 +83,7 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
                 <Input
                   readOnly
                   value={revealed ? secret : masked}
-                  className="h-9 font-mono text-xs"
+                  className="h-9 font-mono"
                 />
                 <Button
                   variant="outline"
@@ -105,34 +100,42 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
                 </Button>
                 <CopyButton value={secret} label="key" />
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="text-sm leading-relaxed text-muted-foreground">
                 This key authenticates the API, so you can create agents, crons,
                 and workspaces from your own code.
               </p>
               <div className="flex items-center gap-4">
-                <DocsLink href="https://docs.broods.app/reference/sdk">
+                <ExternalLink href="https://docs.broods.app/reference/sdk">
                   Use it from the SDK
-                </DocsLink>
-                <DocsLink href="https://docs.broods.app/api-reference">
+                </ExternalLink>
+                <ExternalLink href="https://docs.broods.app/api-reference">
                   API reference
-                </DocsLink>
+                </ExternalLink>
               </div>
             </div>
           )}
 
           {step === 2 && (
             <div className="grid gap-3">
-              <CommandBlock commands={CLI_COMMANDS} />
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <CommandBlock
+                commands={[
+                  ...SETUP_COMMANDS,
+                  ...(selfHosted
+                    ? [`broods login --dashboard-url ${window.location.origin}`]
+                    : []),
+                  "broods dev",
+                ]}
+              />
+              <p className="text-sm leading-relaxed text-muted-foreground">
                 Put your OpenAI key in place of <Mono>sk-...</Mono>. On Bun,
                 swap the first step for <Mono>bun add -g broods</Mono>. The CLI
                 walks you through login and scaffolding, then keeps your config
                 in sync while it runs. Once it&apos;s up,{" "}
                 <Mono>broods-demo</Mono> appears on your projects page.
               </p>
-              <DocsLink href="https://docs.broods.app/quickstart">
+              <ExternalLink href="https://docs.broods.app/quickstart">
                 Full quickstart
-              </DocsLink>
+              </ExternalLink>
             </div>
           )}
         </div>
@@ -170,13 +173,11 @@ export function OnboardingDialog({ secret, onDone }: Props): React.JSX.Element {
   );
 }
 
-/** A shell command block, one prompt per line, with a corner control that copies them all. */
 function CommandBlock({ commands }: { commands: string[] }): React.JSX.Element {
   return (
-    // min-w-0: as a grid item this would otherwise grow to the command's
-    // intrinsic width and push the whole card past its edge.
-    <div className="relative min-w-0">
-      <pre className="overflow-x-auto rounded-md border bg-muted/50 px-3 py-2.5 pr-12 font-mono text-xs leading-relaxed text-foreground">
+    // min-w-0: a grid item otherwise grows to the command's width and overflows the card.
+    <div className="flex min-w-0 items-start gap-1">
+      <pre className="min-w-0 flex-1 overflow-x-auto rounded-md border bg-muted/50 px-3 py-2.5 font-mono text-mono leading-relaxed text-foreground">
         {commands.map((command) => (
           <div key={command}>
             <span className="select-none text-muted-foreground">$ </span>
@@ -184,34 +185,11 @@ function CommandBlock({ commands }: { commands: string[] }): React.JSX.Element {
           </div>
         ))}
       </pre>
-      <div className="absolute right-1.5 top-1.5">
-        <CopyButton value={commands.join("\n")} label="commands" />
-      </div>
+      <CopyButton value={commands.join("\n")} label="commands" />
     </div>
   );
 }
 
-function DocsLink({
-  href,
-  children,
-}: {
-  href: string;
-  children: ReactNode;
-}): React.JSX.Element {
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noreferrer"
-      className="inline-flex cursor-pointer items-center gap-0.5 text-xs font-medium text-foreground underline decoration-muted-foreground/60 underline-offset-4 transition-colors hover:decoration-foreground"
-    >
-      {children}
-      <ArrowUpRight className="size-3" />
-    </a>
-  );
-}
-
-/** Honeycomb progress: one hex cell per step, filled for the current, dimmed for the done, hollow for the rest. */
 function HexSteps({
   step,
   count,
@@ -241,10 +219,9 @@ function HexSteps({
   );
 }
 
-/** Inline `<code>` styling for prose mentions of commands and names. */
 function Mono({ children }: { children: ReactNode }): React.JSX.Element {
   return (
-    <code className="rounded bg-muted px-1 py-0.5 font-mono text-2xs text-foreground">
+    <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-foreground">
       {children}
     </code>
   );

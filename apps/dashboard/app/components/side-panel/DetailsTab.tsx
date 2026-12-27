@@ -1,21 +1,17 @@
 "use client";
 
+import { PageLink } from "@/app/components/EmptyState";
+import { DetailRows } from "@/app/components/DetailSections";
 import { CopyButton } from "@/app/components/CopyButton";
 import { ChannelsSection } from "@/app/components/side-panel/ChannelsSection";
 import {
+  CodeSetLock,
+  CodeSetRow,
   ExpandBlock,
   ToggleRow,
 } from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/app/components/ui/dialog";
 import { Input } from "@/app/components/ui/input";
 import {
   Select,
@@ -28,33 +24,27 @@ import { Separator } from "@/app/components/ui/separator";
 import { Switch } from "@/app/components/ui/switch";
 import { Textarea } from "@/app/components/ui/textarea";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
-import { ACCOUNT_ENV_PLACEHOLDER_PATTERN } from "@broods/convex/model/envRefs";
+import type { ModelKeyGap } from "@broods/convex/model/agentConfigCodec";
 import {
   ACCOUNT_MODEL_PROVIDER_NAMES,
   MODEL_PROVIDERS,
-  providerApiKeyEnvName,
   type AccountModelProviderName,
 } from "@broods/convex/model/modelProviders";
 import {
   readAgentBranch,
   readModelReasoning,
-  type FlatAgentConfig,
 } from "@/app/lib/agentConfigCodec";
 import { resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
 import { toErrorMessage } from "@/app/lib/errors";
-import { isPlainObject } from "@/app/lib/utils";
+import { configObject, parseOr } from "@broods/convex/model/storedJson";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
-import { useQuery } from "convex/react";
-import { Eye, EyeOff, KeyRound, RefreshCw, Wifi } from "lucide-react";
+import { useMutation, useQuery } from "convex/react";
+import { Eye, EyeOff, KeyRound } from "lucide-react";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
-/**
- * Public (hash-free) view of a stage's runtime deployment, as returned by
- * `agentDeployments.getForStage`. The key is stage-wide; the agent is
- * selected per request by its Agent ID.
- */
+/** `agentDeployments.getForStage` minus the key hash. One key per stage, not per agent. */
 export type StageDeployment = {
   _id: Id<"agentDeployments">;
   endpointId: string;
@@ -64,14 +54,9 @@ export type StageDeployment = {
   updatedAt: number;
 };
 
-type OutputFormatConfig = {
-  type?: string;
-  schema?: unknown;
-  name?: string;
-  description?: string;
-};
-
 export type AgentProvider = AccountModelProviderName;
+
+type SaveSection = "name" | "model" | "reasoning" | "access" | "tools";
 
 const providerOptions: Array<{ value: AgentProvider; label: string }> =
   ACCOUNT_MODEL_PROVIDER_NAMES.map((name) => ({
@@ -98,8 +83,10 @@ const DEFAULT_OUTPUT_SCHEMA: Record<string, unknown> = {
   required: ["answer"],
 };
 
+/** `locked`: a code-managed agent; each field its deploy writes reads as code-set. */
 export function DetailsTab({
   agentConfig,
+  locked,
   projectId,
   stageId,
   activeDeployment,
@@ -109,9 +96,9 @@ export function DetailsTab({
   onSaveName,
   onUpdateOutputFormat,
   onGenerateKey,
-  onRotateKey,
   isSavingKey,
   selectedProvider,
+  modelKeyMissing,
   onSaveModelSettings,
   onUpdateToolConfig,
   onUpdateChannelConfig,
@@ -120,18 +107,19 @@ export function DetailsTab({
   onUpdateBrowser,
 }: {
   agentConfig: Doc<"agentConfigs"> | null | undefined;
+  locked: boolean;
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null | undefined;
-  activeDeployment: StageDeployment | undefined;
+  activeDeployment: StageDeployment | null | undefined;
   deploymentApiKey?: string;
   editName: string;
   setEditName: (name: string) => void;
-  onSaveName: () => void;
+  onSaveName: () => Promise<void>;
   onUpdateOutputFormat?: (outputFormat: Record<string, unknown> | null) => void;
   onGenerateKey?: () => Promise<boolean>;
-  onRotateKey?: () => Promise<boolean>;
   isSavingKey?: boolean;
   selectedProvider: AgentProvider;
+  modelKeyMissing: ModelKeyGap | null | undefined;
   onSaveModelSettings?: (next: {
     provider: AgentProvider;
     modelId: string;
@@ -154,14 +142,14 @@ export function DetailsTab({
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
   const [showApiKey, setShowApiKey] = useState(false);
-  const [rotateOpen, setRotateOpen] = useState(false);
-  const [rotateError, setRotateError] = useState<string | null>(null);
-  // Reveal a freshly generated/rotated key the moment it arrives (render-time
-  // sync, not an effect); hide again once the plaintext is cleared.
+  const [saveError, setSaveError] = useState<{
+    section: SaveSection;
+    message: string;
+  } | null>(null);
   const [syncedApiKey, setSyncedApiKey] = useState(deploymentApiKey);
   if (deploymentApiKey !== syncedApiKey) {
     setSyncedApiKey(deploymentApiKey);
-    setShowApiKey(Boolean(deploymentApiKey));
+    setShowApiKey(false);
   }
   const [outputSchemaText, setOutputSchemaText] = useState("");
   const [hasEditedOutputSchema, setHasEditedOutputSchema] = useState(false);
@@ -174,26 +162,28 @@ export function DetailsTab({
   const [editCustomBaseUrl, setEditCustomBaseUrl] = useState(
     readCustomBaseUrl(agentConfig),
   );
+  const storedModel = `${selectedProvider}:${agentConfig?.modelId ?? ""}`;
+  const [syncedModel, setSyncedModel] = useState(storedModel);
+  if (storedModel !== syncedModel) {
+    setSyncedModel(storedModel);
+    setEditProvider(selectedProvider);
+    setEditModelId(agentConfig?.modelId ?? "");
+    setEditCustomBaseUrl(readCustomBaseUrl(agentConfig));
+  }
   const schemaFileInputRef = useRef<HTMLInputElement | null>(null);
+  const fieldId = useId();
 
-  // Built-in tool configs derived from agentConfig (reads extraConfig.tools, falls back to flat columns)
   const allTools = agentConfig
-    ? (readAgentBranch(
-        agentConfig as unknown as FlatAgentConfig,
-        "tools",
-      ) as Record<string, unknown>)
+    ? (readAgentBranch(agentConfig, "tools") as Record<string, unknown>)
     : {};
-  const googleSearchCfg = isPlainObject(allTools.googleSearch)
-    ? (allTools.googleSearch as Record<string, unknown>)
-    : { enabled: agentConfig?.searchToolEnabled };
+  const googleSearchCfg: Record<string, unknown> = parseOr(
+    configObject,
+    allTools.googleSearch,
+  ) ?? { enabled: agentConfig?.searchToolEnabled };
   const googleSearchEnabled = googleSearchCfg.enabled === true;
 
-  // Reasoning lives under model.providerOptions.<provider>.* (Vercel AI SDK shape).
   const modelBranch = agentConfig
-    ? (readAgentBranch(
-        agentConfig as unknown as FlatAgentConfig,
-        "model",
-      ) as Record<string, unknown>)
+    ? (readAgentBranch(agentConfig, "model") as Record<string, unknown>)
     : {};
   const { budgetTokens: reasoningBudget, effort: reasoningEffortValue } =
     readModelReasoning(modelBranch);
@@ -203,6 +193,14 @@ export function DetailsTab({
   const [reasoningBudgetText, setReasoningBudgetText] = useState(() =>
     reasoningBudget !== undefined ? String(reasoningBudget) : "",
   );
+  const [syncedReasoningBudget, setSyncedReasoningBudget] =
+    useState(reasoningBudget);
+  if (!Object.is(reasoningBudget, syncedReasoningBudget)) {
+    setSyncedReasoningBudget(reasoningBudget);
+    setReasoningBudgetText(
+      reasoningBudget !== undefined ? String(reasoningBudget) : "",
+    );
+  }
 
   const coreEndpoint = resolveCoreEndpoint();
   const scopePrefix =
@@ -218,50 +216,20 @@ export function DetailsTab({
       ? `${coreEndpoint.websocketBaseUrl}/v1${scopePrefix}/agents/${activeDeployment.endpointId}/ws`
       : "";
 
-  // Per-agent public-endpoint opt-in (issue #65). Stored as a top-level scalar
-  // in extraConfig; off by default so the agent is secured until enabled.
-  const publicAccess =
-    (agentConfig?.extraConfig as Record<string, unknown> | undefined)
-      ?.publicAccess === true;
-  // The `browse` tool switch, `config.browser.enabled` in extraConfig.
+  const publicAccess = agentConfig?.extraConfig?.publicAccess === true;
   const browserEnabled =
     readAgentBranch<{ enabled?: boolean }>(agentConfig, "browser").enabled ===
     true;
 
-  const outputFormat =
-    agentConfig?.outputFormat && isPlainObject(agentConfig.outputFormat)
-      ? (agentConfig.outputFormat as OutputFormatConfig)
-      : undefined;
+  const outputFormat = agentConfig?.outputFormat;
   const outputFormatEnabled = outputFormat !== undefined;
-  const schemaFromConfigText = isPlainObject(outputFormat?.schema)
-    ? JSON.stringify(outputFormat.schema, null, 2)
+  const configSchema = parseOr(configObject, outputFormat?.schema);
+  const schemaFromConfigText = configSchema
+    ? JSON.stringify(configSchema, null, 2)
     : "";
   const displayOutputSchemaText = hasEditedOutputSchema
     ? outputSchemaText
     : schemaFromConfigText;
-  // The provider key is a `${NAME}` ref to a stage variable (or, before one is
-  // written, the default name); warn until the stage has that variable.
-  const stageVariables = useQuery(
-    api.environmentVariables.list,
-    projectId && stageId ? { projectId: projectId, stageId: stageId } : "skip",
-  );
-  const apiKey = agentConfig
-    ? readAgentBranch<Record<string, { apiKey?: unknown } | undefined>>(
-        agentConfig as unknown as FlatAgentConfig,
-        "provider",
-      )[editProvider]?.apiKey
-    : undefined;
-  const keyVariable =
-    apiKey === undefined
-      ? (providerApiKeyEnvName(editProvider) ?? undefined)
-      : typeof apiKey === "string"
-        ? ACCOUNT_ENV_PLACEHOLDER_PATTERN.exec(apiKey)?.[1]
-        : undefined;
-  const keyVariableMissing =
-    keyVariable !== undefined &&
-    stageVariables !== undefined &&
-    !stageVariables.some((variable) => variable.name === keyVariable);
-
   function buildOutputFormatPayload(
     schema: Record<string, unknown>,
   ): Record<string, unknown> {
@@ -288,8 +256,8 @@ export function DetailsTab({
 
   function parseSchemaText(input: string): Record<string, unknown> | null {
     try {
-      const parsed = JSON.parse(input);
-      if (!isPlainObject(parsed)) {
+      const parsed = parseOr(configObject, JSON.parse(input));
+      if (!parsed) {
         setOutputSchemaError("Schema must be a JSON object.");
 
         return null;
@@ -314,9 +282,7 @@ export function DetailsTab({
       return;
     }
 
-    const existingSchema = isPlainObject(outputFormat?.schema)
-      ? (outputFormat.schema as Record<string, unknown>)
-      : undefined;
+    const existingSchema = parseOr(configObject, outputFormat?.schema);
     setOutputSchemaError(null);
 
     if (existingSchema) {
@@ -360,7 +326,6 @@ export function DetailsTab({
     reader.readAsText(file);
   }
 
-  /** Auto-saves provider/model/base-URL settings; no-ops when required values are empty. */
   function saveModel(
     provider: AgentProvider,
     modelId: string,
@@ -375,45 +340,69 @@ export function DetailsTab({
       return;
     }
 
-    void onSaveModelSettings?.({
-      provider: provider,
-      modelId: trimmed,
-      ...(provider === "custom" ? { customBaseUrl: trimmedBaseUrl } : {}),
+    save(
+      "model",
+      onSaveModelSettings?.({
+        provider: provider,
+        modelId: trimmed,
+        ...(provider === "custom" ? { customBaseUrl: trimmedBaseUrl } : {}),
+      }),
+    );
+  }
+
+  function save(
+    section: SaveSection,
+    write: Promise<unknown> | undefined,
+  ): void {
+    setSaveError(null);
+    write?.catch((err: unknown): void => {
+      setSaveError({ section: section, message: toErrorMessage(err) });
     });
+  }
+
+  function saveErrorFor(section: SaveSection): React.JSX.Element | null {
+    return saveError?.section === section ? (
+      <p role="alert" className="text-sm text-destructive">
+        {saveError.message}
+      </p>
+    ) : null;
   }
 
   return (
     <div className="flex flex-1 flex-col gap-5 p-4">
-      {/* Editable name, auto-saves on blur or Enter */}
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Name</SectionHeader>
+      <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+        <SectionHeader locked={locked}>Name</SectionHeader>
         <Input
+          aria-label="Name"
           value={editName}
           onChange={(e) => setEditName(e.target.value)}
-          className="h-8 text-sm"
-          onBlur={onSaveName}
+          disabled={locked}
+          className="h-8"
+          onBlur={() => save("name", onSaveName())}
           onKeyDown={(e) => {
-            if (e.key === "Enter") onSaveName();
+            if (e.key === "Enter" && !e.nativeEvent.isComposing)
+              save("name", onSaveName());
           }}
         />
-      </div>
+        {saveErrorFor("name")}
+      </CodeSetRow>
 
-      {/* Agent info */}
       {agentConfig && (
         <>
           {agentConfig.description && (
-            <div className="flex flex-col gap-1.5">
-              <SectionHeader>Description</SectionHeader>
-              <p className="text-xs text-foreground">
+            <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+              <SectionHeader locked={locked}>Description</SectionHeader>
+              <p className="text-sm text-foreground">
                 {agentConfig.description}
               </p>
-            </div>
+            </CodeSetRow>
           )}
-          <div className="flex flex-col gap-2">
-            <SectionHeader>Provider & Model</SectionHeader>
+          <CodeSetRow locked={locked} className="flex flex-col gap-2">
+            <SectionHeader locked={locked}>Provider & model</SectionHeader>
             <Select
               items={providerOptions}
               value={editProvider}
+              disabled={locked}
               onValueChange={(value) => {
                 if (value === null) return;
                 const nextProvider = value as AgentProvider;
@@ -421,7 +410,11 @@ export function DetailsTab({
                 saveModel(nextProvider, editModelId, editCustomBaseUrl);
               }}
             >
-              <SelectTrigger className="h-8 w-full cursor-pointer text-xs">
+              <SelectTrigger
+                aria-label="Provider"
+                size="sm"
+                className="w-full cursor-pointer"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -438,79 +431,87 @@ export function DetailsTab({
             <Input
               value={editModelId}
               onChange={(event) => setEditModelId(event.target.value)}
-              className="h-8 text-xs"
+              disabled={locked}
+              className="h-8"
               placeholder="Model ID"
+              aria-label="Model ID"
+              spellCheck={false}
+              autoCapitalize="none"
+              autoCorrect="off"
               onBlur={() => saveModel(editProvider, editModelId)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") saveModel(editProvider, editModelId);
+                if (event.key === "Enter" && !event.nativeEvent.isComposing)
+                  saveModel(editProvider, editModelId);
               }}
             />
             {editProvider === "custom" && (
               <Input
                 value={editCustomBaseUrl}
                 onChange={(event) => setEditCustomBaseUrl(event.target.value)}
-                className="h-8 text-xs"
+                disabled={locked}
+                className="h-8"
                 placeholder="https://api.example.com/v1"
                 onBlur={() =>
                   saveModel(editProvider, editModelId, editCustomBaseUrl)
                 }
                 onKeyDown={(event) => {
-                  if (event.key === "Enter")
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing)
                     saveModel(editProvider, editModelId, editCustomBaseUrl);
                 }}
               />
             )}
-            {keyVariableMissing && (
-              <p className="text-xs text-destructive">
-                Set <code>{keyVariable}</code> in{" "}
-                <Link
-                  href={`/${projectId}/settings?tab=variables&stage=${stageId}`}
-                  className="cursor-pointer underline underline-offset-4"
-                >
-                  Environment variables
-                </Link>{" "}
-                before running the agent.
-              </p>
+            {modelKeyMissing && (
+              <ModelKeyHint
+                gap={modelKeyMissing}
+                variablesHref={`/${projectId}/settings?tab=variables&stage=${stageId}`}
+              />
             )}
-          </div>
+            {saveErrorFor("model")}
+          </CodeSetRow>
 
-          {/* Reasoning: budget tokens (Anthropic/MiniMax/Google) + effort (OpenAI/Anthropic),
-                        written to model.providerOptions.<provider> for the selected provider. */}
           {onUpdateModelReasoning && (
             <div className="flex flex-col gap-2">
               <ToggleRow
                 label="Reasoning"
                 description="Thinking / extended reasoning"
                 checked={reasoningEnabled}
+                locked={locked}
                 onCheckedChange={(next) => {
                   if (next) {
-                    // Seed a provider-appropriate default so the toggle has effect:
                     // OpenAI reasons by effort, the others by a thinking-token budget.
                     if (selectedProvider === "openai") {
-                      void onUpdateModelReasoning({ effort: "medium" });
+                      save(
+                        "reasoning",
+                        onUpdateModelReasoning({ effort: "medium" }),
+                      );
                     } else {
                       setReasoningBudgetText("4096");
-                      void onUpdateModelReasoning({ budgetTokens: 4096 });
+                      save(
+                        "reasoning",
+                        onUpdateModelReasoning({ budgetTokens: 4096 }),
+                      );
                     }
                   } else {
                     setReasoningBudgetText("");
-                    void onUpdateModelReasoning({});
+                    save("reasoning", onUpdateModelReasoning({}));
                   }
                 }}
               />
               {reasoningEnabled && (
                 <ExpandBlock>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-2xs text-muted-foreground">
-                      Budget tokens{" "}
-                      <span className="text-muted-foreground">
-                        (Anthropic / MiniMax / Google)
-                      </span>
+                  <CodeSetRow
+                    locked={locked}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <span className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
+                      Budget tokens (Anthropic / MiniMax / Google)
+                      {locked && <CodeSetLock />}
                     </span>
                     <Input
                       type="number"
                       min={0}
-                      className="h-7 w-24 text-xs"
+                      disabled={locked}
+                      className="h-8 w-24"
                       placeholder="4096"
                       value={reasoningBudgetText}
                       onChange={(e) => setReasoningBudgetText(e.target.value)}
@@ -518,35 +519,47 @@ export function DetailsTab({
                         const n = parseInt(reasoningBudgetText, 10);
                         const budget =
                           Number.isFinite(n) && n > 0 ? n : undefined;
-                        void onUpdateModelReasoning({
-                          budgetTokens: budget,
-                          effort: reasoningEffort || undefined,
-                        });
+                        save(
+                          "reasoning",
+                          onUpdateModelReasoning({
+                            budgetTokens: budget,
+                            effort: reasoningEffort || undefined,
+                          }),
+                        );
                       }}
                     />
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-2xs text-muted-foreground">
-                      Effort{" "}
-                      <span className="text-muted-foreground">
-                        (OpenAI / Anthropic)
-                      </span>
+                  </CodeSetRow>
+                  <CodeSetRow
+                    locked={locked}
+                    className="flex items-center justify-between gap-3"
+                  >
+                    <span className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
+                      Effort (OpenAI / Anthropic)
+                      {locked && <CodeSetLock />}
                     </span>
                     <Select
                       items={REASONING_EFFORT_LABELS}
                       value={reasoningEffort || "none"}
+                      disabled={locked}
                       onValueChange={(v) => {
                         const effort = !v || v === "none" ? undefined : v;
                         const n = parseInt(reasoningBudgetText, 10);
                         const budget =
                           Number.isFinite(n) && n > 0 ? n : undefined;
-                        void onUpdateModelReasoning({
-                          budgetTokens: budget,
-                          effort: effort,
-                        });
+                        save(
+                          "reasoning",
+                          onUpdateModelReasoning({
+                            budgetTokens: budget,
+                            effort: effort,
+                          }),
+                        );
                       }}
                     >
-                      <SelectTrigger className="h-7 w-28 cursor-pointer text-xs">
+                      <SelectTrigger
+                        aria-label="Reasoning effort"
+                        size="sm"
+                        className="w-28 cursor-pointer"
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -559,13 +572,14 @@ export function DetailsTab({
                         )}
                       </SelectContent>
                     </Select>
-                  </div>
-                  <p className="text-2xs text-muted-foreground">
+                  </CodeSetRow>
+                  <p className="text-sm text-muted-foreground">
                     Set budget for Anthropic/MiniMax/Google, effort for OpenAI.
                     Anthropic honors either.
                   </p>
                 </ExpandBlock>
               )}
+              {saveErrorFor("reasoning")}
             </div>
           )}
         </>
@@ -573,7 +587,6 @@ export function DetailsTab({
 
       <Separator />
 
-      {/* Public access controls */}
       <div className="flex flex-col gap-3">
         <SectionHeader>Public API</SectionHeader>
         {onUpdatePublicAccess && (
@@ -581,24 +594,31 @@ export function DetailsTab({
             label="Public access"
             description="Reachable over HTTP/SSE and WebSocket with the runtime key"
             checked={publicAccess}
-            onCheckedChange={(next) => void onUpdatePublicAccess(next)}
+            locked={locked}
+            onCheckedChange={(next) =>
+              save("access", onUpdatePublicAccess(next))
+            }
           />
         )}
-        <div className="rounded-lg border border-border/70 bg-muted/20 p-3">
-          <p className="text-2xs text-muted-foreground">
-            {publicAccess
-              ? "This agent is reachable over HTTP/SSE and WebSocket with the stage's runtime key. Select the agent per request with its Agent ID below."
-              : "Secured by default. This agent is not publicly accessible. Reach it through an internal endpoint or a channel webhook, or enable public access above."}
-          </p>
-        </div>
+        {saveErrorFor("access")}
+        {publicAccess && agentConfig && (
+          <UserTokenToggle configId={agentConfig._id} canWrite={canWrite} />
+        )}
+        <p className="text-sm text-muted-foreground">
+          {publicAccess
+            ? "This agent is reachable over HTTP/SSE and WebSocket with the stage's runtime key. Select the agent per request with its Agent ID below."
+            : "Secured by default. Endpoint URLs stay hidden and public requests are refused. Reach this agent through an internal endpoint or a channel webhook, or enable public access above."}
+        </p>
 
-        {!activeDeployment ? (
+        {activeDeployment === undefined ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : activeDeployment === null ? (
           <div className="flex flex-col gap-2 rounded-md border border-dashed border-border/70 bg-muted/40 p-3">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+            <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
               <KeyRound className="size-3.5" />
               No runtime key yet
             </span>
-            <p className="text-2xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Generate the stage&apos;s key to reveal the endpoint URLs.{" "}
               <code>broods deploy</code> also mints it automatically.
             </p>
@@ -606,9 +626,9 @@ export function DetailsTab({
               <Button
                 size="sm"
                 variant="outline"
-                className="h-8 w-fit cursor-pointer text-xs"
+                className="h-8 w-fit cursor-pointer"
                 disabled={isSavingKey}
-                onClick={() => void onGenerateKey?.()}
+                onClick={() => save("access", onGenerateKey?.())}
               >
                 {isSavingKey ? "Generating…" : "Generate runtime key"}
               </Button>
@@ -616,83 +636,45 @@ export function DetailsTab({
           </div>
         ) : (
           <div className="flex flex-col gap-2.5">
-            {!publicAccess ? (
-              <p className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
-                Endpoint URLs are hidden while public access is off. Requests to
-                this agent over the public endpoint are refused until you enable
-                public access above.
-              </p>
-            ) : !coreEndpoint.ok ? (
-              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
+            {!publicAccess ? null : !coreEndpoint.ok ? (
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-sm text-destructive">
                 {coreEndpoint.message}
               </p>
             ) : (
-              <>
-                <div className="flex flex-col gap-1.5">
-                  <SectionHeader>Endpoint URL (HTTP/SSE)</SectionHeader>
-                  <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                    <code className="flex-1 text-xs text-foreground break-all">
-                      {endpointUrl}
-                    </code>
-                    <CopyButton value={endpointUrl} label="endpoint URL" />
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <span className="inline-flex items-center gap-1 text-2xs uppercase tracking-wider text-muted-foreground">
-                    <Wifi className="size-3" />
-                    WebSocket URL
-                  </span>
-                  <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                    <code className="flex-1 text-xs text-foreground break-all">
-                      {websocketUrl}
-                    </code>
-                    <CopyButton value={websocketUrl} label="WebSocket URL" />
-                  </div>
-                </div>
-              </>
+              <DetailRows
+                rows={[
+                  {
+                    key: "endpoint",
+                    label: "HTTP/SSE URL",
+                    value: endpointUrl,
+                  },
+                  {
+                    key: "websocket",
+                    label: "WebSocket URL",
+                    value: websocketUrl,
+                  },
+                ]}
+              />
             )}
 
-            {agentConfig?.agentId && (
-              <div className="flex flex-col gap-1.5">
-                <SectionHeader>Agent ID</SectionHeader>
-                <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                  <code className="flex-1 text-xs text-foreground break-all">
-                    {agentConfig.agentId}
-                  </code>
-                  <CopyButton
-                    value={agentConfig.agentId as string}
-                    label="agent ID"
-                  />
-                </div>
-                <span className="text-2xs text-muted-foreground">
-                  Pass this as <code>agentId</code> in the invoke payload.
-                </span>
-              </div>
-            )}
+            {typeof agentConfig?.agentId === "string" &&
+              agentConfig.agentId && (
+                <DetailRows
+                  rows={[
+                    {
+                      key: "agent",
+                      label: "Agent ID",
+                      value: agentConfig.agentId,
+                    },
+                  ]}
+                />
+              )}
 
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <SectionHeader>Runtime Key</SectionHeader>
-                {canWrite && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    tone="muted"
-                    className="h-6 cursor-pointer text-2xs"
-                    disabled={isSavingKey}
-                    onClick={() => setRotateOpen(true)}
-                  >
-                    <RefreshCw
-                      className={`size-3 ${isSavingKey ? "animate-spin" : ""}`}
-                    />
-                    Rotate
-                  </Button>
-                )}
-              </div>
-              {deploymentApiKey ? (
+              <SectionHeader>Runtime key</SectionHeader>
+              {deploymentApiKey && (
                 <div className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-2.5 py-1.5">
-                  <code className="flex-1 text-xs text-foreground break-all">
+                  <code className="flex-1 text-sm text-foreground break-all">
                     {showApiKey ? deploymentApiKey : "\u2022".repeat(20)}
                   </code>
                   <Button
@@ -713,33 +695,38 @@ export function DetailsTab({
                   </Button>
                   <CopyButton value={deploymentApiKey} label="runtime key" />
                 </div>
-              ) : (
-                <p className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
-                  Loading the encrypted runtime key…
-                </p>
               )}
+              <p className="text-sm text-muted-foreground">
+                {deploymentApiKey
+                  ? "Copy it now. "
+                  : "Shared by the stage’s agents. "}
+                See or rotate it on{" "}
+                <PageLink href={`/${projectId}/dashboard?tab=api-key`}>
+                  Runtime key
+                </PageLink>
+                .
+              </p>
             </div>
           </div>
         )}
       </div>
 
-      {/* Built-in Tools */}
       {agentConfig && onUpdateToolConfig && (
         <>
           <Separator />
           <div className="flex flex-col gap-3">
-            <SectionHeader>Provider Tools</SectionHeader>
+            <SectionHeader>Provider tools</SectionHeader>
 
             {onUpdateBrowser && (
               <ToggleRow
                 label="Web browsing"
                 description="Read pages and take screenshots. Needs a first sandbox on Lambda with the Obscura image and internet."
                 checked={browserEnabled}
-                onCheckedChange={(next) => void onUpdateBrowser(next)}
+                locked={locked}
+                onCheckedChange={(next) => save("tools", onUpdateBrowser(next))}
               />
             )}
 
-            {/* Google Search */}
             <ToggleRow
               label="Google Search"
               description={
@@ -749,11 +736,15 @@ export function DetailsTab({
               }
               checked={googleSearchEnabled}
               disabled={selectedProvider !== "google"}
+              locked={locked}
               onCheckedChange={(next) =>
-                void onUpdateToolConfig("googleSearch", {
-                  ...googleSearchCfg,
-                  enabled: next,
-                })
+                save(
+                  "tools",
+                  onUpdateToolConfig("googleSearch", {
+                    ...googleSearchCfg,
+                    enabled: next,
+                  }),
+                )
               }
             />
             {googleSearchEnabled && selectedProvider === "google" && (
@@ -761,177 +752,229 @@ export function DetailsTab({
                 <ToggleRow
                   label="Needs approval"
                   checked={googleSearchCfg.needsApproval === true}
+                  locked={locked}
                   onCheckedChange={(next) =>
-                    void onUpdateToolConfig("googleSearch", {
-                      ...googleSearchCfg,
-                      needsApproval: next,
-                    })
+                    save(
+                      "tools",
+                      onUpdateToolConfig("googleSearch", {
+                        ...googleSearchCfg,
+                        needsApproval: next,
+                      }),
+                    )
                   }
                 />
               </ExpandBlock>
             )}
+            {saveErrorFor("tools")}
           </div>
         </>
       )}
 
-      {/* Output format schema */}
       {agentConfig && (
         <>
           <Separator />
           <div className="flex flex-col gap-3">
-            <SectionHeader>Output Format</SectionHeader>
-            <div className="flex items-center justify-between">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-xs font-medium text-foreground">
-                  Structured Output
-                </span>
-                <span className="text-2xs text-muted-foreground">
-                  Import a JSON schema or write one manually
-                </span>
-              </div>
-              <Switch
-                checked={outputFormatEnabled}
-                onCheckedChange={(checked) => handleToggleOutputFormat(checked)}
-              />
-            </div>
-
-            {outputFormatEnabled && (
-              <div className="ml-1 flex flex-col gap-2.5 border-l-2 border-border pl-3">
-                <input
-                  ref={schemaFileInputRef}
-                  type="file"
-                  accept="application/json,.json"
-                  className="hidden"
-                  onChange={(e) => {
-                    handleImportSchemaFile(e.target.files?.[0]);
-                    e.currentTarget.value = "";
-                  }}
-                />
-                {canWrite && (
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 cursor-pointer text-2xs"
-                      onClick={() => schemaFileInputRef.current?.click()}
-                    >
-                      Import Schema
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 cursor-pointer text-2xs"
-                      onClick={handleApplySchema}
-                    >
-                      Save Schema
-                    </Button>
-                  </div>
-                )}
-                <Textarea
-                  value={displayOutputSchemaText}
-                  onChange={(e) => {
-                    setHasEditedOutputSchema(true);
-                    setOutputSchemaText(e.target.value);
-                    setOutputSchemaError(null);
-                  }}
-                  placeholder={
-                    '{\n  "type": "object",\n  "additionalProperties": true,\n  "properties": {\n    "answer": { "type": "string" }\n  },\n  "required": ["answer"]\n}'
+            <SectionHeader>Output format</SectionHeader>
+            <CodeSetRow locked={locked} className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <div className="flex flex-col gap-0.5">
+                  <span
+                    id={`${fieldId}-output-label`}
+                    className="flex items-center gap-1 text-sm font-medium text-foreground"
+                  >
+                    Structured output
+                    {locked && <CodeSetLock />}
+                  </span>
+                  <span
+                    id={`${fieldId}-output-description`}
+                    className="text-sm text-muted-foreground"
+                  >
+                    Import a JSON schema or write one manually
+                  </span>
+                </div>
+                <Switch
+                  aria-labelledby={`${fieldId}-output-label`}
+                  aria-describedby={`${fieldId}-output-description`}
+                  checked={outputFormatEnabled}
+                  onCheckedChange={(checked) =>
+                    handleToggleOutputFormat(checked)
                   }
-                  spellCheck={false}
-                  className="min-h-36 resize-y font-mono text-xs"
+                  disabled={locked}
+                  className={locked ? "cursor-not-allowed" : "cursor-pointer"}
                 />
-                {outputSchemaError && (
-                  <p className="text-xs text-destructive">
-                    {outputSchemaError}
-                  </p>
-                )}
               </div>
-            )}
+
+              {outputFormatEnabled && (
+                <div className="ml-1 flex flex-col gap-2.5 border-l-2 border-border pl-3">
+                  <input
+                    ref={schemaFileInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleImportSchemaFile(e.target.files?.[0]);
+                      e.currentTarget.value = "";
+                    }}
+                  />
+                  {canWrite && !locked && (
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 cursor-pointer"
+                        onClick={() => schemaFileInputRef.current?.click()}
+                      >
+                        Import schema
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 cursor-pointer"
+                        onClick={handleApplySchema}
+                      >
+                        Save schema
+                      </Button>
+                    </div>
+                  )}
+                  <Textarea
+                    value={displayOutputSchemaText}
+                    onChange={(e) => {
+                      setHasEditedOutputSchema(true);
+                      setOutputSchemaText(e.target.value);
+                      setOutputSchemaError(null);
+                    }}
+                    placeholder={
+                      '{\n  "type": "object",\n  "additionalProperties": true,\n  "properties": {\n    "answer": { "type": "string" }\n  },\n  "required": ["answer"]\n}'
+                    }
+                    spellCheck={false}
+                    readOnly={locked}
+                    aria-label="Output schema"
+                    aria-invalid={outputSchemaError !== null}
+                    aria-describedby={
+                      outputSchemaError !== null
+                        ? `${fieldId}-output-error`
+                        : undefined
+                    }
+                    className="min-h-36 resize-y font-mono"
+                  />
+                  {outputSchemaError && (
+                    <p
+                      id={`${fieldId}-output-error`}
+                      role="alert"
+                      className="text-sm text-destructive"
+                    >
+                      {outputSchemaError}
+                    </p>
+                  )}
+                </div>
+              )}
+            </CodeSetRow>
           </div>
         </>
       )}
 
-      {/* Channels: inbound webhook integrations on the agent's `channels` branch */}
       {agentConfig && onUpdateChannelConfig && (
         <>
           <Separator />
           <ChannelsSection
             agentConfig={agentConfig}
+            locked={locked}
             onUpdateChannel={onUpdateChannelConfig}
           />
         </>
       )}
-
-      <Dialog
-        open={rotateOpen}
-        onOpenChange={(open) => {
-          setRotateOpen(open);
-          if (!open) setRotateError(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Rotate the runtime key?</DialogTitle>
-            <DialogDescription>
-              This key is stage-wide. Every agent, channel webhook, and SDK
-              client authenticating with the current key stops working the
-              moment it is rotated, until you redeploy them with the new one.
-              The old key cannot be recovered.
-            </DialogDescription>
-          </DialogHeader>
-          {rotateError && (
-            <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
-              {rotateError}
-            </p>
-          )}
-          <DialogFooter showCloseButton>
-            <Button
-              variant="destructive"
-              className="cursor-pointer disabled:cursor-not-allowed"
-              disabled={isSavingKey}
-              onClick={async () => {
-                setRotateError(null);
-                try {
-                  // Close only on a confirmed rotation. A rejected mutation or
-                  // an unconfigured stage must not read as success. The
-                  // user would redeploy against a key that never changed.
-                  const rotated = await onRotateKey?.();
-                  if (rotated === false) {
-                    setRotateError(
-                      "This stage is not ready to issue a key yet. Save the agent first, then rotate.",
-                    );
-
-                    return;
-                  }
-                  setRotateOpen(false);
-                } catch (err) {
-                  setRotateError(toErrorMessage(err));
-                }
-              }}
-            >
-              {isSavingKey ? "Rotating…" : "Rotate key"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
+  );
+}
+
+// Same answer as the card's "No model key", from the badges query.
+function ModelKeyHint({
+  gap,
+  variablesHref,
+}: {
+  gap: ModelKeyGap;
+  variablesHref: string;
+}): React.JSX.Element {
+  if (gap.names.length === 0) {
+    return (
+      <p className="text-sm text-warning">
+        The config sets no <code>apiKey</code> for this provider, so the agent
+        cannot run.
+      </p>
+    );
+  }
+  const names = gap.names.map((name, index) => (
+    <span key={name}>
+      {index > 0 && ", "}
+      <code>{name}</code>
+    </span>
+  ));
+
+  return gap.scope === "account" ? (
+    <p className="text-sm text-warning">
+      Set {names} as an account env var (<code>PUT /v1/env</code>) before
+      running the agent.
+    </p>
+  ) : (
+    <p className="text-sm text-warning">
+      Set {names} in{" "}
+      <Link
+        href={variablesHref}
+        className="cursor-pointer underline underline-offset-2"
+      >
+        Environment variables
+      </Link>{" "}
+      before running the agent.
+    </p>
   );
 }
 
 function readCustomBaseUrl(
   agentConfig: Doc<"agentConfigs"> | null | undefined,
 ): string {
-  const extraConfig = isPlainObject(agentConfig?.extraConfig)
-    ? agentConfig.extraConfig
-    : {};
-  const provider = isPlainObject(extraConfig.provider)
-    ? extraConfig.provider
-    : {};
-  const custom = isPlainObject(provider.custom) ? provider.custom : {};
+  const custom = agentConfig?.extraConfig?.provider?.custom ?? {};
   const value =
     typeof custom.base_url === "string" ? custom.base_url : custom.baseURL;
 
   return typeof value === "string" ? value : "";
+}
+
+function UserTokenToggle({
+  configId,
+  canWrite,
+}: {
+  configId: Id<"agentConfigs">;
+  canWrite: boolean;
+}): React.JSX.Element | null {
+  const required = useQuery(api.agent.config.userTokenRequirement, {
+    configId: configId,
+  });
+  const setRequired = useMutation(api.agent.config.setRequireUserToken);
+  const [error, setError] = useState<string | null>(null);
+  if (required === undefined || required === null) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <ToggleRow
+        label="Require user token"
+        description="Runtime-key callers must send a signed user token"
+        checked={required}
+        disabled={!canWrite}
+        onCheckedChange={(next) => {
+          setError(null);
+          setRequired({ configId: configId, required: next }).catch(
+            (err: unknown) => {
+              setError(toErrorMessage(err));
+            },
+          );
+        }}
+      />
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  );
 }

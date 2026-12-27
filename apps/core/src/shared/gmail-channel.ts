@@ -1,12 +1,6 @@
-/**
- * Gmail channel adapter, for one mailbox an agent reads and answers. A Gmail
- * watch publishes mailbox changes to a Pub/Sub topic whose push subscription
- * POSTs here with a Google-signed token. A notification only says the mailbox
- * changed, so `parse` lists the inbox mail received since shortly before it was
- * published, and the event claim drops the messages an earlier notification
- * already admitted. Replies are threaded drafts a person sends from Gmail,
- * unless `autoSend` is set. Convex `channel/gmail.ts` keeps the watch alive.
- */
+// A watch notification only says the mailbox changed, so `parse` lists the inbox mail since
+// shortly before it was published and the event claim drops what an earlier one admitted.
+// Replies are drafts a person sends unless `autoSend` is set.
 
 import {
   createGmailDraft,

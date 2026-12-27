@@ -1,5 +1,4 @@
 /// <reference types="vite/client" />
-/** `config.mcp` is keyed by mcp row id at rest, never by server name (#331). */
 
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -14,6 +13,7 @@ import {
   redactConfigSecrets,
 } from "../model/configValues";
 import schema from "../schema";
+import { seedOwnerAccount } from "./ownerAccount.fixture";
 
 const modules = import.meta.glob("../**/*.ts");
 
@@ -35,42 +35,10 @@ const mcpResource = {
 const t = (): TestConvex<typeof schema> => convexTest(schema, modules);
 type T = ReturnType<typeof t>;
 
-/** Seeds the org, account and owner membership a CLI sync writes against. */
 async function seedAccount(tt: T): Promise<Id<"accounts">> {
-  return await tt.run(async (ctx) => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
-      ownerAuthId: "auth_owner@example.com",
-      plan: "free" as const,
-      createdAt: now,
-    });
-    const userId = await ctx.db.insert("users", {
-      authId: "auth_owner@example.com",
-      email: "owner@example.com",
-      name: "Owner",
-      plan: "free" as const,
-    });
-    await ctx.db.insert("orgMembers", {
-      orgId: orgId,
-      userId: userId,
-      role: "owner" as const,
-      createdAt: now,
-    });
-
-    return await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "beeblast-dev",
-      secretHash: SECRET_HASH,
-      status: "active" as const,
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
+  return await seedOwnerAccount(tt, SECRET_HASH, "auth_owner@example.com");
 }
 
-/** The synced mcp row plus the CLI's name → id record for the stage. */
 async function seedMcpServer(
   tt: T,
   accountId: Id<"accounts">,
@@ -119,11 +87,7 @@ function agentResource(mcp: Record<string, unknown>): CliManifestResource {
 function storedMcpServers(tt: T): Promise<Record<string, unknown>> {
   return tt.run(async (ctx) => {
     const config = await ctx.db.query("agentConfigs").first();
-    const extra = config?.extraConfig as
-      | { mcp?: Record<string, unknown> }
-      | undefined;
-
-    return extra?.mcp ?? {};
+    return config?.extraConfig?.mcp ?? {};
   });
 }
 
@@ -141,7 +105,6 @@ const syncMcpServers = (
     },
   });
 
-/** The `config.mcp` core decrypts for a run, with every `${NAME}` resolved. */
 function runtimeMcpServers(
   tt: T,
   accountId: Id<"accounts">,
@@ -163,7 +126,6 @@ function runtimeMcpServers(
 }
 
 describe("cli sync rewrites config.mcp names to mcp row ids", () => {
-  // Agent config is written encrypted; the sync throws without a secret.
   beforeEach(() => {
     vi.stubEnv("ACCOUNT_CONFIG_ENCRYPTION_SECRET", "test-config-secret");
   });
@@ -178,8 +140,7 @@ describe("cli sync rewrites config.mcp names to mcp row ids", () => {
 
     await syncMcpServers(tt, { [SERVER_NAME]: { enabled: true } });
 
-    // A name left in place fails normalizeMcpConfig at the next write,
-    // and the harness would never resolve the row.
+    // A leftover name fails normalizeMcpConfig on the next write, and no run resolves it.
     expect(await storedMcpServers(tt)).toEqual({
       [serverId]: { enabled: true },
     });
@@ -244,13 +205,14 @@ describe("cli sync resolves an mcp server's secret headers per agent", () => {
     vi.unstubAllEnvs();
   });
 
-  // The CLI copies a server's headers into each agent that connects it.
   test("bakes a ${NAME} header into the runtime config only", async () => {
     const tt = t();
     const accountId = await seedAccount(tt);
     const serverId = await seedMcpServer(tt, accountId, TOKEN_HEADER);
     await tt.mutation(internal.cli.sync.setEnvBySecretHash, {
       secretHash: SECRET_HASH,
+      actorKind: "cli",
+      actorId: "auth_test",
       project: PROJECT,
       stage: STAGE,
       name: "SEARCH_TOKEN",

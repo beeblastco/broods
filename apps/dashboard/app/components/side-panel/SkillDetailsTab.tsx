@@ -1,11 +1,7 @@
 "use client";
 
-/**
- * Skill card Details tab. A source picker (Files / GitHub / JSON) on first open,
- * then source-specific configuration. Agent skills config (enabled + allowed) is
- * always shown at the bottom once a source is chosen.
- */
 import { ToggleRow } from "@/app/components/side-panel/ConfigControls";
+import { SecretInput } from "@/app/components/SecretInput";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
@@ -25,18 +21,11 @@ import {
 } from "@/app/lib/skillsCredentials";
 import { api } from "@broods/convex/_generated/api";
 import { useAction } from "convex/react";
-import {
-  Eye,
-  EyeOff,
-  FolderOpen,
-  GitBranch,
-  RotateCcw,
-  Sparkles,
-} from "lucide-react";
-import { useMemo, useState } from "react";
+import { FolderOpen, GitBranch, RotateCcw, Sparkles } from "lucide-react";
+import type { SkillSource } from "@/app/lib/serviceCode";
+import { useId, useMemo, useState } from "react";
 import { toErrorMessage } from "@/app/lib/errors";
-
-type SkillSource = "files" | "github" | "json";
+import { isValidSkillName } from "@broods/convex/model/skillRules";
 
 type SkillsSlice = {
   enabled?: boolean;
@@ -73,8 +62,7 @@ export function SkillDetailsTab({
   const skillSource = nodeConfig?.skillSource as SkillSource | undefined;
   const disabled = !agentConfig;
   const path = editName.trim();
-  // This skill is "active" only when the agent's skills master is on AND this path is allowed.
-  // That is the condition the canvas node badge renders, so the toggle and node stay in step.
+  // The canvas badge's condition too, so the toggle and the card never disagree.
   const isActive =
     skills.enabled === true &&
     path.length > 0 &&
@@ -88,11 +76,7 @@ export function SkillDetailsTab({
     onUpdateNodeConfig({ skillSource: undefined });
   }
 
-  /**
-   * Single per-skill activation toggle: enabling adds this path to `skills.allowed` and flips the
-   * `skills.enabled` master on in one write; disabling just removes the path. Writing the whole
-   * branch keeps the master and allow-list consistent so the node badge never lags the panel.
-   */
+  // One write for the master switch and the allow-list, so the card's badge never lags.
   function setActive(next: boolean): void {
     const allowedSet = new Set(
       next ? (skills.allowed ?? []) : withoutSkillRef(skills.allowed, path),
@@ -120,16 +104,12 @@ export function SkillDetailsTab({
     );
   }
 
-  function handleSuccess(returnedPath: string): void {
-    onUpdateSkillPath(returnedPath);
-  }
-
   if (!skillSource) {
     return (
-      <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-4">
+      <div className="flex flex-1 flex-col gap-4 fade-block overflow-y-auto p-4">
         <div className="flex flex-col gap-1">
           <SectionHeader>How do you want to add this skill?</SectionHeader>
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Choose a source for this skill node.
           </p>
         </div>
@@ -159,14 +139,13 @@ export function SkillDetailsTab({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
-      {/* Source-specific configuration */}
+    <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       {skillSource === "files" && (
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between">
             <SectionHeader>File upload</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -175,10 +154,10 @@ export function SkillDetailsTab({
             </button>
           </div>
           <div className="rounded-lg border border-dashed border-border bg-muted/20 px-3 py-4 text-center">
-            <p className="text-xs font-medium text-foreground/80">
+            <p className="text-sm font-medium text-foreground/80">
               Upload skill files in the Files tab
             </p>
-            <p className="mt-1 text-2xs text-muted-foreground">
+            <p className="mt-1 text-sm text-muted-foreground">
               Switch to the{" "}
               <span className="font-medium text-foreground/60">Files</span> tab
               to upload your skill bundle. Add a{" "}
@@ -189,7 +168,7 @@ export function SkillDetailsTab({
           {path && (
             <>
               <SectionHeader>Skill path</SectionHeader>
-              <p className="text-2xs text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 Set after publishing. Format:{" "}
                 <code className="rounded bg-muted px-1">
                   accountId/skill-name
@@ -199,11 +178,12 @@ export function SkillDetailsTab({
               <Input
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="h-8 font-mono text-xs"
+                className="h-8 font-mono"
                 placeholder="acct_abc/support-flow"
                 onBlur={onSaveName}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") onSaveName();
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                    onSaveName();
                 }}
               />
             </>
@@ -216,7 +196,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>Import from GitHub</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -227,11 +207,11 @@ export function SkillDetailsTab({
 
           {path && (
             <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
-              <code className="flex-1 text-xs text-foreground">{path}</code>
+              <code className="flex-1 text-sm text-foreground">{path}</code>
             </div>
           )}
 
-          <GithubForm onSuccess={handleSuccess} />
+          <GithubForm onSuccess={onUpdateSkillPath} />
         </div>
       )}
 
@@ -240,7 +220,7 @@ export function SkillDetailsTab({
           <div className="flex items-center justify-between">
             <SectionHeader>Quick create</SectionHeader>
             <button
-              className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-foreground"
+              className="flex cursor-pointer items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
               onClick={resetSource}
               title="Change source type"
             >
@@ -251,22 +231,21 @@ export function SkillDetailsTab({
 
           {path && (
             <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-2.5 py-1.5">
-              <code className="flex-1 text-xs text-foreground">{path}</code>
+              <code className="flex-1 text-sm text-foreground">{path}</code>
             </div>
           )}
 
           <JsonForm
             existingPath={path || undefined}
-            onSuccess={handleSuccess}
+            onSuccess={onUpdateSkillPath}
           />
         </div>
       )}
 
       <Separator />
 
-      {/* Agent skills config, common to all sources */}
       {disabled && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Wire this skill to an agent to configure it.
         </p>
       )}
@@ -281,7 +260,7 @@ export function SkillDetailsTab({
           onCheckedChange={setActive}
         />
         {!disabled && !path && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Set the skill path above before enabling.
           </p>
         )}
@@ -317,6 +296,7 @@ function GithubForm({
         githubUrl: trimmedUrl,
       });
       onSuccess(result.path);
+      setStatus({ type: "idle" });
     } catch (err) {
       const msg = toErrorMessage(err);
       if (msg.includes("Invalid Bearer token") || msg.includes("401")) {
@@ -331,7 +311,7 @@ function GithubForm({
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <SectionHeader>GitHub URL</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Format:{" "}
           <code className="rounded bg-muted px-1">
             https://github.com/&#123;owner&#125;/&#123;repo&#125;/tree/&#123;ref&#125;/&#123;path&#125;
@@ -340,23 +320,33 @@ function GithubForm({
         <Input
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          className="h-8 font-mono text-xs"
+          className="h-8 font-mono"
           placeholder="https://github.com/owner/repo/tree/main/skill"
         />
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Account key</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Your account key (starts with{" "}
           <code className="rounded bg-muted px-1">bask_</code>). Saved in
           session only.
         </p>
-        <TokenInput value={token} onChange={setToken} />
+        <SecretInput
+          noun="key"
+          aria-label="Account key"
+          value={token}
+          placeholder="bask_…"
+          className="h-7 flex-1 font-mono"
+          onChange={(e) => setToken(e.target.value)}
+        />
       </div>
 
       {status.type === "error" && (
-        <p className="rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive">
+        <p
+          role="alert"
+          className="rounded-md bg-destructive/10 px-2 py-1.5 text-sm text-destructive"
+        >
           {status.message}
         </p>
       )}
@@ -364,7 +354,7 @@ function GithubForm({
       {canWrite && (
         <Button
           size="sm"
-          className="h-8 cursor-pointer text-xs"
+          className="h-8 cursor-pointer"
           disabled={!url.trim() || !token.trim() || status.type === "busy"}
           onClick={() => void handleImport()}
         >
@@ -384,7 +374,9 @@ function JsonForm({
 }): React.JSX.Element {
   const { canWrite } = useOrgRole();
   const createFromJson = useAction(api.skillsPublic.createFromJson);
-  const [name, setName] = useState("");
+  const existingName = existingPath?.split("/").pop() ?? "";
+  const published = isValidSkillName(existingName);
+  const [name, setName] = useState(published ? existingName : "");
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
   const [token, setToken] = useState(() => getSkillsBearerToken() ?? "");
@@ -393,15 +385,16 @@ function JsonForm({
     message?: string;
   }>({ type: "idle" });
 
-  const nameValid =
-    /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$/.test(name) || /^[a-z0-9]$/.test(name);
+  const nameValid = published || isValidSkillName(name);
+  const nameInvalid = name !== "" && !nameValid;
+  const nameErrorId = useId();
   const canSubmit =
     nameValid &&
     description.trim() &&
     content.trim() &&
     token.trim() &&
     status.type !== "busy";
-  const isUpdate = !!existingPath || status.type === "success";
+  const isUpdate = published || status.type === "success";
 
   async function handleSubmit(): Promise<void> {
     if (!canSubmit) return;
@@ -430,7 +423,7 @@ function JsonForm({
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Skill name</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Lowercase letters, numbers, and hyphens. Max 64 characters.
         </p>
         <Input
@@ -438,17 +431,20 @@ function JsonForm({
           onChange={(e) =>
             setName(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))
           }
-          className="h-8 font-mono text-xs"
+          className="h-8 font-mono"
           placeholder="support-flow"
           disabled={isUpdate}
+          aria-label="Skill name"
+          aria-invalid={nameInvalid}
+          aria-describedby={nameInvalid ? nameErrorId : undefined}
         />
-        {name && !nameValid && (
-          <p className="text-2xs text-destructive">
-            Must start and end with a letter or number.
+        {nameInvalid && (
+          <p id={nameErrorId} className="text-sm text-destructive">
+            Max 64 characters, without the words claude or anthropic.
           </p>
         )}
         {isUpdate && (
-          <p className="text-2xs text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Name cannot be changed after creation. Use &ldquo;Change&rdquo; to
             start over.
           </p>
@@ -461,39 +457,49 @@ function JsonForm({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           placeholder="What this skill does and when the agent should use it."
-          className="h-16 resize-none text-xs"
+          className="h-16 resize-none"
         />
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Instructions (SKILL.md)</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Markdown content that tells the agent how to apply this skill.
         </p>
         <Textarea
           value={content}
           onChange={(e) => setContent(e.target.value)}
-          placeholder="# My Skill&#10;&#10;When the user asks about X, you should..."
-          className="min-h-25 resize-y font-mono text-xs"
+          placeholder="# My Skill&#10;&#10;When the user asks about X, you should…"
+          className="min-h-25 resize-y font-mono"
         />
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Account key</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Your account key. Saved in session only.
         </p>
-        <TokenInput value={token} onChange={setToken} />
+        <SecretInput
+          noun="key"
+          aria-label="Account key"
+          value={token}
+          placeholder="bask_…"
+          className="h-7 flex-1 font-mono"
+          onChange={(e) => setToken(e.target.value)}
+        />
       </div>
 
       {status.type === "error" && (
-        <p className="rounded-md bg-destructive/10 px-2 py-1.5 text-2xs text-destructive">
+        <p
+          role="alert"
+          className="rounded-md bg-destructive/10 px-2 py-1.5 text-sm text-destructive"
+        >
           {status.message}
         </p>
       )}
 
       {status.type === "success" && status.message && (
-        <p className="rounded-md bg-success/10 px-2 py-1.5 text-2xs text-success">
+        <p className="rounded-md bg-success/10 px-2 py-1.5 text-sm text-success">
           {status.message}
         </p>
       )}
@@ -501,7 +507,7 @@ function JsonForm({
       {canWrite && (
         <Button
           size="sm"
-          className="h-8 cursor-pointer text-xs"
+          className="h-8 cursor-pointer"
           disabled={!canSubmit}
           onClick={() => void handleSubmit()}
         >
@@ -534,41 +540,9 @@ function SourceCard({
     >
       <div className="flex items-center gap-2">
         <span className="text-muted-foreground">{icon}</span>
-        <span className="text-xs font-medium text-foreground">{title}</span>
+        <span className="text-sm font-medium text-foreground">{title}</span>
       </div>
-      <p className="text-2xs text-muted-foreground">{description}</p>
+      <p className="text-sm text-muted-foreground">{description}</p>
     </button>
-  );
-}
-
-function TokenInput({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-}): React.JSX.Element {
-  const [show, setShow] = useState(false);
-
-  return (
-    <div className="flex items-center gap-1.5">
-      <Input
-        type={show ? "text" : "password"}
-        value={value}
-        placeholder="bask_…"
-        className="h-7 flex-1 font-mono text-2xs"
-        onChange={(e) => onChange(e.target.value)}
-      />
-      <Button
-        size="icon-xs"
-        variant="ghost"
-        className="cursor-pointer"
-        type="button"
-        onClick={() => setShow((v) => !v)}
-        aria-label={show ? "Hide key" : "Show key"}
-      >
-        {show ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-      </Button>
-    </div>
   );
 }

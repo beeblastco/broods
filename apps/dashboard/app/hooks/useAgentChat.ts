@@ -1,18 +1,17 @@
 "use client";
 
-/**
- * Streaming chat hook for testing a deployed agent via the core service API.
- * Both transports carry the same AI SDK UI message chunks, SSE over HTTP and
- * one frame per chunk over the WebSocket, parsed into UIMessages the same way.
- */
-import { agentEndpointPath, resolveCoreEndpoint } from "@/app/lib/coreEndpoint";
-import type { UIMessage } from "ai";
 import {
-  parseJsonEventStream,
-  readUIMessageStream,
-  uiMessageChunkSchema,
-} from "ai";
-import { useCallback, useEffect, useRef, useState } from "react";
+  agentEndpointPath,
+  resolveCoreEndpoint,
+  type CoreEndpoint,
+} from "@/app/lib/coreEndpoint";
+import type { DockAnswer, DockTracePart } from "@/app/lib/dockTrace";
+import { STREAM_COMMIT_MS } from "@/app/lib/perfReport";
+import { startTransition, useCallback, useEffect, useState } from "react";
+import {
+  readSseStream,
+  type AgentStreamPart,
+} from "../../../../packages/broods/src/stream";
 import type {
   PendingQuestion,
   QuestionAnswer,
@@ -21,392 +20,331 @@ import type {
 } from "../../../../packages/broods/src/websocket-contracts";
 
 const WEBSOCKET_CONNECT_TIMEOUT_MS = 2000;
+const EMPTY_CHAT: ChatSnapshot = {
+  error: null,
+  messages: [],
+  pendingQuestions: [],
+  status: "ready",
+};
+
+// One chat per agent for the browser session: closing the panel keeps it, and its turn runs on.
+const CHATS = new Map<string, ChatEntry>();
+// Tool outputs can hold screenshots, so only the most recent idle chats stay in memory.
+const MAX_CHATS = 20;
 
 type ChatStatus = "ready" | "streaming" | "error";
 
-/** What `useAgentChat` hands its caller: the transcript plus its controls. */
-export interface AgentChat {
-  messages: UIMessage[];
-  status: ChatStatus;
+export interface ChatMessage {
+  /** When the answer text began after its last step, or the turn ended: the trace folds. */
+  answeredAt?: number;
+  id: string;
+  role: "assistant" | "user";
+  startedAt?: number;
+  /** This turn's task id: Tracing's `task:` search finds its run by it. */
+  taskId?: string;
+  text: string;
+  /** Reasoning and tool steps, in stream order. */
+  trace: readonly DockTracePart[];
+}
+
+interface ChatSnapshot {
   error: Error | null;
-  /** Open `ask_questions` prompts; answer them to resume the run. */
+  messages: readonly ChatMessage[];
   pendingQuestions: PendingQuestion[];
-  sendMessage: (text: string) => Promise<void>;
+  status: ChatStatus;
+}
+
+interface ChatEntry {
+  controller: AbortController | null;
+  // `urgent` false: a stream update, rendered as a transition so React yields between blocks.
+  listeners: Set<(urgent: boolean) => void>;
+  sessionId?: string;
+  snapshot: ChatSnapshot;
+}
+
+interface ChatTarget {
+  agentId: string;
+  apiKey: string;
+  endpointId: string;
+  projectSlug?: string;
+  stageSlug?: string;
+}
+
+export interface AgentChat extends ChatSnapshot {
   answerQuestions: (answers: QuestionAnswer[]) => Promise<void>;
   resetChat: () => void;
+  sendMessage: (text: string) => Promise<void>;
 }
 
 type WsServerMessage =
   | { type: "meta"; sessionId: string; taskId: string }
   | Extract<WebSocketStreamMessage, { type: "question-request" }>
-  | { type: "continuation_delta"; delta: string }
-  | {
-      type: "subagent_delta";
-      sessionId: string;
-      taskId: string;
-      agentName?: string;
-      delta: string;
-    }
-  | {
-      type: "subagent_activity";
-      sessionId: string;
-      taskId: string;
-      agentName?: string;
-      phase: "started" | "tool_call" | "tool_result";
-      toolNames?: string[];
-    }
-  | { type: "subagent_result"; output: string; taskId?: string }
   | { type: "done" }
   | { type: "error"; error: string; status?: number };
-
-type SubagentPanelEvent = {
-  phase: "started" | "tool_call" | "tool_result";
-  text: string;
-  toolNames?: string[];
-};
-
-type SubagentPanelPart = {
-  type: "subagent-panel";
-  taskId: string;
-  sessionId: string;
-  agentName?: string;
-  status: "running" | "completed";
-  events: SubagentPanelEvent[];
-  text: string;
-};
-
-type WebSocketStreamResult = {
-  stream: ReadableStream<Uint8Array>;
-};
 
 type HttpStreamResult = {
   stream: ReadableStream<Uint8Array>;
   sessionId?: string;
+  taskId: string;
 };
 
-/**
- * Streams chat messages from the core service and maintains conversation state.
- * @param endpointId Deployment endpoint ID
- * @param apiKey API key for bearer authentication
- * @param projectSlug Optional project slug for the URL path prefix
- * @param stageSlug Optional stage slug for the URL path prefix
- */
-export function useAgentChat({
-  endpointId,
-  agentId,
-  apiKey,
-  projectSlug,
-  stageSlug,
-  webSocketEnabled,
-}: {
-  endpointId: string;
-  agentId: string;
-  apiKey: string;
-  projectSlug?: string;
-  stageSlug?: string;
-  webSocketEnabled: boolean;
-}): AgentChat {
-  const [messages, setMessages] = useState<UIMessage[]>([]);
-  const [status, setStatus] = useState<ChatStatus>("ready");
-  const [error, setError] = useState<Error | null>(null);
-  const [pendingQuestions, setPendingQuestions] = useState<PendingQuestion[]>(
-    [],
-  );
-  const sessionIdRef = useRef<string | undefined>(undefined);
-  const abortRef = useRef<AbortController | null>(null);
-  const messagesRef = useRef<UIMessage[]>([]);
-  const mainAssistantMessageIdRef = useRef<string | null>(null);
-  const continuationMessageIdRef = useRef<string | null>(null);
-  const subagentMessageIdsRef = useRef<Record<string, string>>({});
-  const coreEndpoint = resolveCoreEndpoint();
-  const coreEndpointOk = coreEndpoint.ok;
-  const coreEndpointMessage = coreEndpoint.ok ? "" : coreEndpoint.message;
-  const baseUrl = coreEndpoint.ok ? coreEndpoint.httpBaseUrl : "";
-  const websocketBaseUrl = coreEndpoint.ok ? coreEndpoint.websocketBaseUrl : "";
+export function useAgentChat(target: ChatTarget): AgentChat {
+  const entry = chatEntry(`${target.endpointId}/${target.agentId}`);
+  const [view, setView] = useState({ entry: entry, snapshot: entry.snapshot });
+  if (view.entry !== entry) {
+    setView({ entry: entry, snapshot: entry.snapshot });
+  }
+  const snapshot = view.entry === entry ? view.snapshot : entry.snapshot;
 
+  // oxlint-disable-next-line broods/no-unreasoned-state-sync -- subscribes to the chat store
   useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
-
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
+    const sync = (): void =>
+      setView((prev) =>
+        prev.entry === entry && prev.snapshot === entry.snapshot
+          ? prev
+          : { entry: entry, snapshot: entry.snapshot },
+      );
+    const listener = (urgent: boolean): void => {
+      if (urgent) sync();
+      else startTransition(sync);
     };
-  }, []);
+    entry.listeners.add(listener);
+    sync();
 
-  // One turn on the wire: the user's text, or `answers` to the open questions
-  // with `userText` as their transcript line.
-  const runTurn = useCallback(
-    async (userText: string, answers?: QuestionAnswer[]): Promise<void> => {
-      const userMessage: UIMessage = {
-        id: crypto.randomUUID(),
-        role: "user",
-        parts: [{ type: "text", text: userText }],
-      };
-      setMessages((prev) => [...prev, userMessage]);
-      setStatus("streaming");
-      setError(null);
-      setPendingQuestions([]);
+    return () => {
+      entry.listeners.delete(listener);
+    };
+  }, [entry]);
 
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-      mainAssistantMessageIdRef.current = null;
-      continuationMessageIdRef.current = null;
-      subagentMessageIdsRef.current = {};
-
-      try {
-        if (!coreEndpointOk) {
-          throw new Error(coreEndpointMessage);
-        }
-
-        let streamBody: ReadableStream<Uint8Array> | null = null;
-        if (
-          webSocketEnabled &&
-          typeof window !== "undefined" &&
-          "WebSocket" in window
-        ) {
-          try {
-            const wsResult = await startWebSocketSseStream({
-              endpointId: endpointId,
-              agentId: agentId,
-              apiKey: apiKey,
-              websocketBaseUrl: websocketBaseUrl,
-              projectSlug: projectSlug,
-              stageSlug: stageSlug,
-              message: userText,
-              answers: answers,
-              sessionId: sessionIdRef.current,
-              signal: controller.signal,
-              onMeta: ({ sessionId }) => {
-                sessionIdRef.current = sessionId;
-              },
-              onQuestions: setPendingQuestions,
-              onContinuationDelta: (delta) => {
-                setMessages((prev) => {
-                  const next = appendAssistantTextDelta({
-                    previousMessages: prev,
-                    messageId: continuationMessageIdRef.current,
-                    delta: delta,
-                  });
-                  continuationMessageIdRef.current = next.messageId;
-                  messagesRef.current = next.messages;
-
-                  return next.messages;
-                });
-              },
-              onSubagentDelta: ({ taskId, sessionId, delta, agentName }) => {
-                setMessages((prev) => {
-                  const currentMessageId =
-                    subagentMessageIdsRef.current[taskId] ?? null;
-                  const next = upsertSubagentPanel({
-                    previousMessages: prev,
-                    messageId: currentMessageId,
-                    taskId: taskId,
-                    sessionId: sessionId,
-                    delta: delta,
-                    agentName: agentName,
-                  });
-                  subagentMessageIdsRef.current[taskId] = next.messageId;
-                  messagesRef.current = next.messages;
-
-                  return next.messages;
-                });
-              },
-              onSubagentActivity: ({
-                taskId,
-                sessionId,
-                agentName,
-                phase,
-                toolNames,
-              }) => {
-                setMessages((prev) => {
-                  const currentMessageId =
-                    subagentMessageIdsRef.current[taskId] ?? null;
-                  const next = upsertSubagentPanel({
-                    previousMessages: prev,
-                    messageId: currentMessageId,
-                    taskId: taskId,
-                    sessionId: sessionId,
-                    agentName: agentName,
-                    activityEvent: {
-                      phase: phase,
-                      toolNames: toolNames,
-                    },
-                  });
-                  subagentMessageIdsRef.current[taskId] = next.messageId;
-                  messagesRef.current = next.messages;
-
-                  return next.messages;
-                });
-              },
-              onSubagentResult: (output, resultTaskId) => {
-                setMessages((prev) => {
-                  const tracked = Object.keys(subagentMessageIdsRef.current);
-                  // Target the task the wire names; without one (older
-                  // servers) fall back to every tracked panel, but attach the
-                  // output only when a single panel is tracked. Copying one
-                  // subagent's result into another's panel misattributes it.
-                  const taskIds =
-                    resultTaskId && tracked.includes(resultTaskId)
-                      ? [resultTaskId]
-                      : tracked;
-                  if (taskIds.length === 0) {
-                    return prev;
-                  }
-
-                  let nextMessages = prev;
-                  for (const taskId of taskIds) {
-                    const next = upsertSubagentPanel({
-                      previousMessages: nextMessages,
-                      messageId: subagentMessageIdsRef.current[taskId] ?? null,
-                      taskId: taskId,
-                      sessionId: sessionIdRef.current ?? "",
-                      markCompleted: true,
-                      completedOutput:
-                        taskIds.length === 1 ? output : undefined,
-                    });
-                    subagentMessageIdsRef.current[taskId] = next.messageId;
-                    nextMessages = next.messages;
-                  }
-                  messagesRef.current = nextMessages;
-
-                  return nextMessages;
-                });
-              },
-            });
-            streamBody = wsResult.stream;
-          } catch (error) {
-            if ((error as Error).name === "AbortError") {
-              throw error;
-            }
-          }
-        }
-
-        if (!streamBody) {
-          // Core answers `answers` over HTTP with JSON, not a stream to follow.
-          if (answers) {
-            throw new Error("Answering a question needs the WebSocket stream.");
-          }
-          const httpResult = await startHttpSseStream({
-            endpointId: endpointId,
-            agentId: agentId,
-            apiKey: apiKey,
-            baseUrl: baseUrl,
-            projectSlug: projectSlug,
-            stageSlug: stageSlug,
-            message: userText,
-            sessionId: sessionIdRef.current,
-            signal: controller.signal,
-          });
-          streamBody = httpResult.stream;
-          if (httpResult.sessionId) {
-            sessionIdRef.current = httpResult.sessionId;
-          }
-        }
-
-        const chunkStream = parseJsonEventStream({
-          stream: streamBody,
-          schema: uiMessageChunkSchema,
-        }).pipeThrough(
-          new TransformStream({
-            transform: function (result, transformController) {
-              if (result.success) {
-                transformController.enqueue(result.value);
-              }
-            },
-          }),
-        );
-
-        const messageStream = readUIMessageStream({
-          stream: chunkStream,
-          terminateOnError: true,
-        });
-
-        for await (const assistantMessage of messageStream) {
-          setMessages((prev) => {
-            const next = upsertMainAssistantMessage({
-              previousMessages: prev,
-              messageId: mainAssistantMessageIdRef.current,
-              assistantMessage: assistantMessage,
-            });
-            mainAssistantMessageIdRef.current = next.messageId;
-            messagesRef.current = next.messages;
-
-            return next.messages;
-          });
-        }
-
-        setStatus("ready");
-      } catch (err) {
-        if ((err as Error).name === "AbortError") return;
-        const message =
-          err instanceof TypeError && err.message === "Failed to fetch"
-            ? `Cannot reach the agent service at ${baseUrl}. Is it running?`
-            : err instanceof Error && err.message.includes("WebSocket")
-              ? err.message
-              : err instanceof Error
-                ? err.message
-                : String(err);
-        setError(new Error(message));
-        setStatus("error");
-      }
-    },
-    [
-      endpointId,
-      agentId,
-      apiKey,
-      projectSlug,
-      stageSlug,
-      coreEndpointOk,
-      coreEndpointMessage,
-      baseUrl,
-      websocketBaseUrl,
-      webSocketEnabled,
-    ],
+  const { agentId, apiKey, endpointId, projectSlug, stageSlug } = target;
+  const send = useCallback(
+    (userText: string, answers?: QuestionAnswer[]): Promise<void> =>
+      runTurn(
+        entry,
+        {
+          agentId: agentId,
+          apiKey: apiKey,
+          endpointId: endpointId,
+          projectSlug: projectSlug,
+          stageSlug: stageSlug,
+        },
+        userText,
+        answers,
+      ),
+    [entry, agentId, apiKey, endpointId, projectSlug, stageSlug],
   );
 
   const sendMessage = useCallback(
     async (text: string): Promise<void> => {
       const trimmed = text.trim();
       if (!trimmed) return;
-      await runTurn(trimmed);
+      await send(trimmed);
     },
-    [runTurn],
+    [send],
   );
 
   const answerQuestions = useCallback(
     async (answers: QuestionAnswer[]): Promise<void> => {
       if (answers.length === 0) return;
-      await runTurn(answerTranscript(pendingQuestions, answers), answers);
+      await send(
+        answerTranscript(entry.snapshot.pendingQuestions, answers),
+        answers,
+      );
     },
-    [runTurn, pendingQuestions],
+    [entry, send],
   );
 
   const resetChat = useCallback((): void => {
-    abortRef.current?.abort();
-    setMessages([]);
-    setStatus("ready");
-    setError(null);
-    setPendingQuestions([]);
-    sessionIdRef.current = undefined;
-    mainAssistantMessageIdRef.current = null;
-    continuationMessageIdRef.current = null;
-    subagentMessageIdsRef.current = {};
-  }, []);
+    entry.controller?.abort();
+    entry.sessionId = undefined;
+    patchChat(entry, () => EMPTY_CHAT);
+  }, [entry]);
 
   return {
-    messages: messages,
-    status: status,
-    error: error,
-    pendingQuestions: pendingQuestions,
-    sendMessage: sendMessage,
+    ...snapshot,
     answerQuestions: answerQuestions,
     resetChat: resetChat,
+    sendMessage: sendMessage,
   };
 }
 
-/** The transcript line for an answer turn: one `header: choice` per question. */
+/** Folds core's SSE body (AI SDK stream parts) into the reply, reporting each visible change. */
+export async function readAgentAnswer(
+  body: ReadableStream<Uint8Array>,
+  onAnswer: (answer: DockAnswer) => void,
+): Promise<DockAnswer> {
+  const { answerStep } = await loadTrace();
+  let answer: DockAnswer = { text: "", trace: [] };
+  for await (const data of readSseStream(body)) {
+    const part = JSON.parse(data) as AgentStreamPart;
+    if (part.type === "error") {
+      throw new Error(
+        typeof part.error === "string" ? part.error : "The agent run failed.",
+      );
+    }
+    if (part.type === "structured-output") continue;
+    const next = answerStep(answer, part, Date.now());
+    if (next.text === answer.text && next.trace === answer.trace) continue;
+    answer = next;
+    if (answer.text.trim() || answer.trace.length > 0) onAnswer(answer);
+  }
+
+  return answer;
+}
+
+/** Starts loading the stream fold on intent to send, so its chunk is not parsed mid-stream. */
+export function warmAgentChat(): void {
+  void loadTrace();
+}
+
+// With `answers`, `userText` is only their transcript line.
+async function runTurn(
+  entry: ChatEntry,
+  target: ChatTarget,
+  userText: string,
+  answers?: QuestionAnswer[],
+): Promise<void> {
+  entry.controller?.abort();
+  const controller = new AbortController();
+  entry.controller = controller;
+  const replyId = crypto.randomUUID();
+  const startedAt = Date.now();
+  patchChat(entry, (chat) => ({
+    error: null,
+    messages: [
+      ...chat.messages,
+      { id: crypto.randomUUID(), role: "user", text: userText, trace: [] },
+    ],
+    pendingQuestions: [],
+    status: "streaming",
+  }));
+
+  // A model streams far more parts than a reader can see: hold the latest answer and commit it
+  // once per window. The stream's end commits at once.
+  let answer: DockAnswer | null = null;
+  let answeredAt: number | undefined;
+  let changed = false;
+  // An answer resumes the asking turn's task under an id the trace never shows, so it links there.
+  let taskId: string | undefined = answers
+    ? entry.snapshot.messages.findLast((m) => m.role === "assistant")?.taskId
+    : undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const commit = (urgent: boolean): void => {
+    timer = undefined;
+    // An aborted turn's transcript now belongs to a reset or a newer turn.
+    if (!answer || !changed || controller.signal.aborted) return;
+    changed = false;
+    const reply: ChatMessage = {
+      answeredAt: answeredAt,
+      id: replyId,
+      role: "assistant",
+      startedAt: startedAt,
+      taskId: taskId,
+      text: answer.text,
+      trace: answer.trace,
+    };
+    patchChat(
+      entry,
+      (chat) => ({ messages: withReply(chat.messages, reply) }),
+      urgent,
+    );
+  };
+
+  const core = resolveCoreEndpoint();
+  try {
+    if (!core.ok) throw new Error(core.message);
+    const body = await openAgentStream(
+      entry,
+      target,
+      core,
+      userText,
+      answers,
+      controller.signal,
+      (id) => {
+        if (!answers) taskId = id;
+      },
+    );
+    try {
+      await readAgentAnswer(body, (next) => {
+        // Text after a new step means the agent went back to work: the answer starts again.
+        answeredAt =
+          next.text.trim() && next.trace.length === answer?.trace.length
+            ? (answeredAt ?? Date.now())
+            : undefined;
+        answer = next;
+        changed = true;
+        timer ??= setTimeout(() => commit(false), STREAM_COMMIT_MS);
+      });
+    } finally {
+      clearTimeout(timer);
+      if (answeredAt === undefined) {
+        answeredAt = Date.now();
+        changed = true;
+      }
+      commit(true);
+    }
+    // An aborted turn's status now belongs to a reset or a newer turn.
+    if (!controller.signal.aborted)
+      patchChat(entry, () => ({ status: "ready" }));
+  } catch (err) {
+    if (controller.signal.aborted) return;
+    const message =
+      err instanceof TypeError && err.message === "Failed to fetch" && core.ok
+        ? `Cannot reach the agent service at ${core.httpBaseUrl}. Is it running?`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    patchChat(entry, () => ({ error: new Error(message), status: "error" }));
+  }
+}
+
+// The WebSocket first; core answers `answers` over HTTP with JSON, not a stream to follow.
+async function openAgentStream(
+  entry: ChatEntry,
+  target: ChatTarget,
+  core: Extract<CoreEndpoint, { ok: true }>,
+  userText: string,
+  answers: QuestionAnswer[] | undefined,
+  signal: AbortSignal,
+  onTask: (taskId: string) => void,
+): Promise<ReadableStream<Uint8Array>> {
+  if (typeof window !== "undefined" && "WebSocket" in window) {
+    try {
+      return await startWebSocketSseStream({
+        ...target,
+        websocketBaseUrl: core.websocketBaseUrl,
+        message: userText,
+        answers: answers,
+        sessionId: entry.sessionId,
+        signal: signal,
+        onMeta: ({ sessionId, taskId }) => {
+          entry.sessionId = sessionId;
+          onTask(taskId);
+        },
+        onQuestions: (questions) => {
+          patchChat(entry, () => ({ pendingQuestions: questions }));
+        },
+      });
+    } catch (error) {
+      if ((error as Error).name === "AbortError") throw error;
+    }
+  }
+  if (answers) {
+    throw new Error("Answering a question needs the WebSocket stream.");
+  }
+  const result = await startHttpSseStream({
+    ...target,
+    baseUrl: core.httpBaseUrl,
+    message: userText,
+    sessionId: entry.sessionId,
+    signal: signal,
+  });
+  if (result.sessionId) entry.sessionId = result.sessionId;
+  onTask(result.taskId);
+
+  return result.stream;
+}
+
 function answerTranscript(
   pending: PendingQuestion[],
   answers: QuestionAnswer[],
@@ -456,6 +394,7 @@ async function startHttpSseStream(options: {
     stageSlug: stageSlug,
   })}`;
   const conversationKey = sessionId || `chat-${crypto.randomUUID()}`;
+  const eventId = `evt-${crypto.randomUUID()}`;
 
   const response = await fetch(endpointUrl, {
     method: "POST",
@@ -465,7 +404,7 @@ async function startHttpSseStream(options: {
     },
     body: JSON.stringify({
       agentId: agentId,
-      eventId: `evt-${crypto.randomUUID()}`,
+      eventId: eventId,
       conversationKey: conversationKey,
       events: [
         {
@@ -494,7 +433,8 @@ async function startHttpSseStream(options: {
 
   return {
     stream: response.body,
-    sessionId: response.headers.get("X-Session-Id") ?? conversationKey,
+    sessionId: conversationKey,
+    taskId: eventId,
   };
 }
 
@@ -511,22 +451,7 @@ async function startWebSocketSseStream(options: {
   signal: AbortSignal;
   onMeta: (meta: { sessionId: string; taskId: string }) => void;
   onQuestions: (questions: PendingQuestion[]) => void;
-  onContinuationDelta: (delta: string) => void;
-  onSubagentDelta: (event: {
-    sessionId: string;
-    taskId: string;
-    agentName?: string;
-    delta: string;
-  }) => void;
-  onSubagentActivity: (event: {
-    sessionId: string;
-    taskId: string;
-    agentName?: string;
-    phase: "started" | "tool_call" | "tool_result";
-    toolNames?: string[];
-  }) => void;
-  onSubagentResult: (output: string, taskId?: string) => void;
-}): Promise<WebSocketStreamResult> {
+}): Promise<ReadableStream<Uint8Array>> {
   const {
     endpointId,
     agentId,
@@ -540,10 +465,6 @@ async function startWebSocketSseStream(options: {
     signal,
     onMeta,
     onQuestions,
-    onContinuationDelta,
-    onSubagentDelta,
-    onSubagentActivity,
-    onSubagentResult,
   } = options;
 
   const wsUrl = `${websocketBaseUrl}${agentEndpointPath({
@@ -552,8 +473,8 @@ async function startWebSocketSseStream(options: {
     stageSlug: stageSlug,
   })}/ws`;
 
-  // The credential rides the subprotocol list, never the URL, so it stays out
-  // of access logs; the gateway selects `broods.v1` to complete the handshake.
+  // The token rides the subprotocol list, never the URL, to stay out of access logs; the
+  // gateway selects `broods.v1` to complete the handshake.
   const socket = new WebSocket(wsUrl, ["broods.v1", `broods.token.${apiKey}`]);
   const encoder = new TextEncoder();
 
@@ -566,17 +487,13 @@ async function startWebSocketSseStream(options: {
     start: function (controller) {
       streamController = controller;
     },
+    // A browser WebSocket ignores close() once it is closing or closed.
     cancel: function () {
-      if (
-        socket.readyState === WebSocket.OPEN ||
-        socket.readyState === WebSocket.CONNECTING
-      ) {
-        socket.close(1000, "cancelled");
-      }
+      socket.close(1000, "cancelled");
     },
   });
 
-  return await new Promise<WebSocketStreamResult>((resolve, reject) => {
+  return await new Promise<ReadableStream<Uint8Array>>((resolve, reject) => {
     const fail = (error: Error): void => {
       if (!settled) {
         settled = true;
@@ -586,12 +503,7 @@ async function startWebSocketSseStream(options: {
         streamController = null;
       }
 
-      if (
-        socket.readyState === WebSocket.OPEN ||
-        socket.readyState === WebSocket.CONNECTING
-      ) {
-        socket.close(1011, error.message);
-      }
+      socket.close(1000, "error");
     };
 
     const finishStream = (): void => {
@@ -599,21 +511,14 @@ async function startWebSocketSseStream(options: {
         streamController.close();
         streamController = null;
       }
-      if (socket.readyState === WebSocket.OPEN) {
-        socket.close(1000, "done");
-      }
+      socket.close(1000, "done");
     };
 
     const onAbort = (): void => {
       if (socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: "cancel" }));
       }
-      if (
-        socket.readyState === WebSocket.OPEN ||
-        socket.readyState === WebSocket.CONNECTING
-      ) {
-        socket.close(1000, "aborted");
-      }
+      socket.close(1000, "aborted");
       if (streamController) {
         streamController.error(new DOMException("Aborted", "AbortError"));
         streamController = null;
@@ -649,9 +554,7 @@ async function startWebSocketSseStream(options: {
 
       if (!settled) {
         settled = true;
-        resolve({
-          stream: stream,
-        });
+        resolve(stream);
       }
     };
 
@@ -687,41 +590,6 @@ async function startWebSocketSseStream(options: {
         return;
       }
 
-      if (payload.type === "subagent_result") {
-        onSubagentResult(payload.output, payload.taskId);
-
-        return;
-      }
-
-      if (payload.type === "continuation_delta") {
-        onContinuationDelta(payload.delta);
-
-        return;
-      }
-
-      if (payload.type === "subagent_delta") {
-        onSubagentDelta({
-          sessionId: payload.sessionId,
-          taskId: payload.taskId,
-          agentName: payload.agentName,
-          delta: payload.delta,
-        });
-
-        return;
-      }
-
-      if (payload.type === "subagent_activity") {
-        onSubagentActivity({
-          sessionId: payload.sessionId,
-          taskId: payload.taskId,
-          agentName: payload.agentName,
-          phase: payload.phase,
-          toolNames: payload.toolNames,
-        });
-
-        return;
-      }
-
       if (payload.type === "done") {
         finishStream();
 
@@ -734,9 +602,8 @@ async function startWebSocketSseStream(options: {
         return;
       }
 
-      // Anything else is an AI SDK stream part, the chunk the HTTP body carries
-      // as SSE. The chunk schema downstream drops what it does not know, such
-      // as the gateway's ack and status frames.
+      // Anything else is an AI SDK stream part, re-framed as the HTTP body's SSE; the fold
+      // downstream skips what it does not draw, such as the gateway's ack and status frames.
       streamController?.enqueue(
         encoder.encode(`data: ${JSON.stringify(payload)}\n\n`),
       );
@@ -770,224 +637,44 @@ async function startWebSocketSseStream(options: {
   });
 }
 
-function isSubagentPanelPart(value: unknown): value is SubagentPanelPart {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    (value as { type?: unknown }).type === "subagent-panel" &&
-    typeof (value as { taskId?: unknown }).taskId === "string"
-  );
+function chatEntry(key: string): ChatEntry {
+  const held = CHATS.get(key);
+  if (held) return held;
+  const entry: ChatEntry = {
+    controller: null,
+    listeners: new Set(),
+    snapshot: EMPTY_CHAT,
+  };
+  for (const [oldKey, old] of CHATS) {
+    if (CHATS.size < MAX_CHATS) break;
+    if (old.listeners.size === 0 && old.snapshot.status !== "streaming") {
+      CHATS.delete(oldKey);
+    }
+  }
+  CHATS.set(key, entry);
+
+  return entry;
 }
 
-function appendAssistantTextDelta(options: {
-  previousMessages: UIMessage[];
-  messageId: string | null;
-  delta: string;
-}): { messages: UIMessage[]; messageId: string } {
-  if (!options.delta) {
-    return {
-      messages: options.previousMessages,
-      messageId: options.messageId ?? crypto.randomUUID(),
-    };
-  }
-
-  if (options.messageId) {
-    const index = options.previousMessages.findIndex(
-      (message) => message.id === options.messageId,
-    );
-    if (index >= 0) {
-      const existing = options.previousMessages[index];
-      const currentText = existing.parts
-        .filter((part) => part.type === "text")
-        .map((part) => ("text" in part ? part.text : ""))
-        .join("");
-      const nextMessages = [...options.previousMessages];
-      nextMessages[index] = {
-        ...existing,
-        parts: [{ type: "text", text: `${currentText}${options.delta}` }],
-      };
-
-      return {
-        messages: nextMessages,
-        messageId: options.messageId,
-      };
-    }
-  }
-
-  const newMessageId = options.messageId ?? crypto.randomUUID();
-
-  return {
-    messages: [
-      ...options.previousMessages,
-      {
-        id: newMessageId,
-        role: "assistant",
-        parts: [{ type: "text", text: options.delta }],
-      },
-    ],
-    messageId: newMessageId,
-  };
+// Lazy: the trace helpers bring zod, so they load on intent to send, not with the tab.
+function loadTrace(): Promise<typeof import("@/app/lib/dockTrace")> {
+  return import("@/app/lib/dockTrace");
 }
 
-function formatSubagentActivityText(event: {
-  phase: "started" | "tool_call" | "tool_result";
-  toolNames?: string[];
-}): string | null {
-  if (event.phase === "started") {
-    return null;
-  }
-
-  const toolNames = Array.isArray(event.toolNames)
-    ? event.toolNames.filter(
-        (name) => typeof name === "string" && name.trim().length > 0,
-      )
-    : [];
-  const formattedTools =
-    toolNames.length > 0 ? ` (${toolNames.join(", ")})` : "";
-
-  if (event.phase === "tool_call") {
-    return `Using tools${formattedTools}`;
-  }
-
-  return `Received tool results${formattedTools}`;
+function patchChat(
+  entry: ChatEntry,
+  patch: (chat: ChatSnapshot) => Partial<ChatSnapshot>,
+  urgent = true,
+): void {
+  entry.snapshot = { ...entry.snapshot, ...patch(entry.snapshot) };
+  for (const listener of entry.listeners) listener(urgent);
 }
 
-function upsertMainAssistantMessage(options: {
-  previousMessages: UIMessage[];
-  messageId: string | null;
-  assistantMessage: UIMessage;
-}): { messages: UIMessage[]; messageId: string } {
-  const requestedId = options.messageId;
-  const assistantId =
-    typeof options.assistantMessage.id === "string" &&
-    options.assistantMessage.id.length > 0
-      ? options.assistantMessage.id
-      : null;
-  const resolvedId = assistantId ?? requestedId ?? crypto.randomUUID();
-
-  const existingIndex = options.previousMessages.findIndex((message) => {
-    if (assistantId && message.id === assistantId) {
-      return true;
-    }
-    if (requestedId && message.id === requestedId) {
-      return true;
-    }
-
-    return false;
-  });
-
-  const normalizedMessage: UIMessage = {
-    ...options.assistantMessage,
-    id: resolvedId,
-  };
-
-  if (existingIndex >= 0) {
-    const nextMessages = [...options.previousMessages];
-    nextMessages[existingIndex] = normalizedMessage;
-
-    return {
-      messages: nextMessages,
-      messageId: resolvedId,
-    };
-  }
-
-  return {
-    messages: [...options.previousMessages, normalizedMessage],
-    messageId: resolvedId,
-  };
-}
-
-function upsertSubagentPanel(options: {
-  previousMessages: UIMessage[];
-  messageId: string | null;
-  taskId: string;
-  sessionId: string;
-  agentName?: string;
-  delta?: string;
-  activityEvent?: {
-    phase: "started" | "tool_call" | "tool_result";
-    toolNames?: string[];
-  };
-  markCompleted?: boolean;
-  completedOutput?: string;
-}): { messages: UIMessage[]; messageId: string } {
-  const updatePanel = (part: SubagentPanelPart): SubagentPanelPart => {
-    const nextEvents = [...part.events];
-    if (options.activityEvent) {
-      const activityText = formatSubagentActivityText(options.activityEvent);
-      if (activityText) {
-        nextEvents.push({
-          phase: options.activityEvent.phase,
-          text: activityText,
-          toolNames: options.activityEvent.toolNames,
-        });
-      }
-    }
-
-    let nextText = part.text;
-    if (options.delta && options.delta.length > 0) {
-      nextText += options.delta;
-    }
-    if (options.completedOutput && nextText.trim().length === 0) {
-      nextText = options.completedOutput;
-    }
-
-    return {
-      ...part,
-      sessionId: options.sessionId || part.sessionId,
-      agentName: options.agentName ?? part.agentName,
-      status: options.markCompleted ? "completed" : part.status,
-      events: nextEvents,
-      text: nextText,
-    };
-  };
-
-  const existingIndex = options.messageId
-    ? options.previousMessages.findIndex(
-        (message) => message.id === options.messageId,
-      )
-    : -1;
-
-  if (existingIndex >= 0) {
-    const existingMessage = options.previousMessages[existingIndex];
-    const existingPanel = existingMessage.parts.find((part) =>
-      isSubagentPanelPart(part),
-    );
-    if (existingPanel) {
-      const nextMessages = [...options.previousMessages];
-      nextMessages[existingIndex] = {
-        ...existingMessage,
-        parts: [
-          updatePanel(existingPanel) as unknown as UIMessage["parts"][number],
-        ],
-      } as UIMessage;
-
-      return {
-        messages: nextMessages,
-        messageId: options.messageId ?? crypto.randomUUID(),
-      };
-    }
-  }
-
-  const newMessageId = crypto.randomUUID();
-  const initialPanel: SubagentPanelPart = updatePanel({
-    type: "subagent-panel",
-    taskId: options.taskId,
-    sessionId: options.sessionId,
-    agentName: options.agentName,
-    status: options.markCompleted ? "completed" : "running",
-    events: [],
-    text: "",
-  });
-
-  const nextMessage = {
-    id: newMessageId,
-    role: "assistant",
-    parts: [initialPanel as unknown],
-  } as unknown as UIMessage;
-
-  return {
-    messages: [...options.previousMessages, nextMessage],
-    messageId: newMessageId,
-  };
+function withReply(
+  messages: readonly ChatMessage[],
+  reply: ChatMessage,
+): readonly ChatMessage[] {
+  return messages.at(-1)?.id === reply.id
+    ? [...messages.slice(0, -1), reply]
+    : [...messages, reply];
 }

@@ -1,31 +1,55 @@
 "use client";
 
-import { DataTableFooter } from "@/app/components/DataTable";
+import { useCallback } from "react";
 import { Button } from "@/app/components/ui/button";
 
-/**
- * The footer under a paged list: how many rows show of how many are held,
- * and a button for the next page while older rows remain.
- */
+// Ask for the next page a little before the list end scrolls into view.
+const END_MARGIN = "0px 0px 200px 0px";
+
+/** The end of a paged list. While `more` exists it holds one fixed-height line, so a page
+ * landing never shifts the scroll. It calls `onLoad` once per arming while in view and `canLoad`;
+ * a new `onLoad` or a `canLoad` flip re-arms it, so pass an `onLoad` that changes each page. */
 export function LoadMore({
-  shown,
-  total,
-  noun,
-  pageSize,
-  remaining,
+  more,
+  canLoad,
+  failed = false,
+  loading = false,
+  label,
   onLoad,
 }: {
-  shown: number;
-  total: number;
-  /** The rows' name, singular and plural: `["line", "lines"]`. */
-  noun: [string, string];
-  pageSize: number;
-  remaining: number;
+  more: boolean;
+  canLoad: boolean;
+  failed?: boolean;
+  loading?: boolean;
+  label: string;
   onLoad: () => void;
-}): React.JSX.Element {
+}): React.JSX.Element | null {
+  const watchEnd = useCallback(
+    (el: HTMLDivElement | null): (() => void) | undefined => {
+      if (!el || !canLoad) return undefined;
+      // A new observer reports at once, so each finished page re-checks the end is still in view.
+      const observer = new IntersectionObserver(
+        (entries): void => {
+          if (!entries.some((entry) => entry.isIntersecting)) return;
+          observer.disconnect();
+          onLoad();
+        },
+        { root: scrollParent(el), rootMargin: END_MARGIN },
+      );
+      observer.observe(el);
+
+      return () => observer.disconnect();
+    },
+    [canLoad, onLoad],
+  );
+  if (!more) return null;
+
   return (
-    <DataTableFooter shown={shown} total={total} noun={noun}>
-      {remaining > 0 && (
+    <div
+      ref={watchEnd}
+      className="flex h-8 shrink-0 items-center justify-center px-3 text-sm text-muted-foreground"
+    >
+      {failed ? (
         <Button
           type="button"
           variant="ghost"
@@ -34,10 +58,19 @@ export function LoadMore({
           onClick={onLoad}
           className="cursor-pointer"
         >
-          Load {Math.min(pageSize, remaining)} more ·{" "}
-          {remaining.toLocaleString()} older
+          Retry
         </Button>
+      ) : (
+        <output>{(canLoad || loading) && label}</output>
       )}
-    </DataTableFooter>
+    </div>
   );
+}
+
+function scrollParent(el: HTMLElement): HTMLElement | null {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) return node;
+  }
+
+  return null;
 }

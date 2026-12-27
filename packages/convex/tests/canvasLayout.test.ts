@@ -21,8 +21,8 @@ import {
   NODE_HEIGHT,
   NODE_WIDTH,
   SERVICE_TOP,
+  SNAP_GRID,
   tidyCanvasLayout,
-  workspaceStateText,
   type LayoutEdge,
   type LayoutNode,
   type LayoutPosition,
@@ -54,7 +54,6 @@ function edge(source: string, target: string, kind?: string): LayoutEdge {
   };
 }
 
-/** Every box on the board: one per frame, one per card no frame holds. */
 function boardBoxes(
   nodes: readonly LayoutNode[],
   edges: readonly LayoutEdge[],
@@ -77,7 +76,6 @@ function boardBoxes(
   return boxes;
 }
 
-/** Every pair of boxes on the board that intersect. */
 function overlappingPairs(boxes: Map<string, LayoutRect>): string[] {
   const entries = [...boxes.entries()];
   const clashes: string[] = [];
@@ -136,7 +134,6 @@ describe("tidyCanvasLayout", () => {
   });
 
   it("orders an agent's services into typed columns", () => {
-    // mcp, sandbox for `support`: the mcp column sits left of the sandbox column.
     expect(positions.get("m1")!.x).toBeLessThan(positions.get("s1")!.x);
   });
 
@@ -150,8 +147,7 @@ describe("tidyCanvasLayout", () => {
   });
 
   it("keeps a sub-agent next to its parent", () => {
-    // `triage` sorts after `support` by label anyway, so assert the sub-agent
-    // link survives a reversed label order too.
+    // `triage` sorts after `support` anyway: the link must survive a reversed label order.
     const reversed = tidyCanvasLayout(
       [
         node("a1", "agent", "zulu"),
@@ -166,7 +162,7 @@ describe("tidyCanvasLayout", () => {
     expect(reversed.get("a1")!.x).toBeLessThan(reversed.get("a2")!.x);
   });
 
-  it("is deterministic and puts every frame and lone card on the dot grid", () => {
+  it("is deterministic, keeps rows on the dot grid and one gap between neighbours", () => {
     const second = tidyCanvasLayout(
       [...nodes].reverse(),
       [...edges].reverse(),
@@ -176,10 +172,61 @@ describe("tidyCanvasLayout", () => {
     for (const [id, position] of positions) {
       expect(second.get(id)).toEqual(position);
     }
-    for (const box of boardBoxes(nodes, edges, positions).values()) {
-      expect(box.x % GRID).toBe(0);
-      expect(box.y % GRID).toBe(0);
+    const boxes = [...boardBoxes(nodes, edges, positions).values()];
+    for (const box of boxes) expect(box.y % GRID).toBe(0);
+    // Several buses share a stretch here, so the first service row sits below SERVICE_TOP.
+    const serviceTop = Math.min(
+      ...boxes.filter((box) => box.y > 0).map((box) => box.y),
+    );
+    expect(serviceTop).toBeGreaterThanOrEqual(SERVICE_TOP);
+    const row = boxes
+      .filter((box) => box.y === serviceTop)
+      .sort((a, b) => a.x - b.x);
+    const gaps = row
+      .slice(1)
+      .map((box, index) => box.x - row[index].x - row[index].width);
+    expect(row.length).toBeGreaterThan(2);
+    expect(new Set(gaps)).toEqual(new Set([gaps[0]]));
+    // A later drop or frame edit snaps, so a tidy spot must already be a snap point.
+    for (const position of positions.values()) {
+      expect(findFreePosition(position, [])).toEqual(position);
     }
+  });
+
+  it("centres a card over a frame-wide column, in line with its chips", () => {
+    const laid = tidyCanvasLayout(
+      [
+        node("a1", "agent", "support"),
+        node("s1", "sandbox", "alpha"),
+        node("s2", "sandbox", "bravo"),
+      ],
+      [edge("a1", "s1"), edge("a1", "s2")],
+      NO_SERVERS,
+    );
+
+    expect(laid.get("a1")!.x).toBe(laid.get("s1")!.x);
+  });
+
+  it("puts a mounted workspace on the row of the sandbox it mounts", () => {
+    const mounted = [
+      node("a1", "agent", "support", { sandboxOrder: ["s2", "s1"] }),
+      node("s1", "sandbox", "alpha"),
+      node("s2", "sandbox", "bravo"),
+      node("w1", "workspace", "alpha-files"),
+      node("w2", "workspace", "bravo-files"),
+    ];
+    const laid = tidyCanvasLayout(
+      mounted,
+      [
+        ...["s1", "s2", "w1", "w2"].map((id) => edge("a1", id)),
+        edge("s1", "w1", "mount"),
+        edge("s2", "w2", "mount"),
+      ],
+      NO_SERVERS,
+    );
+
+    expect(laid.get("w1")!.y).toBe(laid.get("s1")!.y);
+    expect(laid.get("w2")!.y).toBe(laid.get("s2")!.y);
   });
 
   it("fills each frame's slots in member order", () => {
@@ -253,11 +300,9 @@ describe("tidyCanvasLayout", () => {
   });
 
   it("moves a sandbox nothing links out from between a computer and its workspaces", () => {
-    // Mac first, a server running on it and a workspace mounted on it: the
-    // unlinked cloud sandbox must not sit between them.
     const laid = tidyCanvasLayout(
       [
-        node("a1", "agent", "tracy", { sandboxOrder: ["mac", "cloud"] }),
+        node("a1", "agent", "support", { sandboxOrder: ["mac", "cloud"] }),
         node("mac", "sandbox", "mac", { config: { provider: "machine" } }),
         node("cloud", "sandbox", "cloud"),
         node("tool", "mcp", "tool"),
@@ -337,8 +382,6 @@ describe("tidyCanvasLayout", () => {
   });
 
   it("stacks every card at one height, whatever its rows say", () => {
-    // Unwired workspaces park in one column. A long name and a state line used
-    // to grow the card; now both truncate, so the stack step never changes.
     const long = "a-workspace-name-that-would-wrap";
     const laid = tidyCanvasLayout(
       [node("w1", "workspace", long), node("w2", "workspace", `${long}-too`)],
@@ -350,11 +393,10 @@ describe("tidyCanvasLayout", () => {
   });
 
   it("keeps a mounted pair together: beside its agent, or in the shared block", () => {
-    // `tracy` reaches `browser-sandbox` only through the workspace that mounts
-    // it, so the sandbox belongs in tracy's cluster, not the unwired lane.
+    // `support` reaches the sandbox only through the workspace mounting it: its cluster.
     const cluster = tidyCanvasLayout(
       [
-        node("a1", "agent", "tracy"),
+        node("a1", "agent", "support"),
         node("s1", "sandbox", "browser-sandbox"),
         node("s2", "sandbox", "internal-sandbox"),
         node("w1", "workspace", "browser-workspace"),
@@ -362,8 +404,7 @@ describe("tidyCanvasLayout", () => {
       [edge("a1", "s2"), edge("a1", "w1"), edge("s1", "w1", "mount")],
       NO_SERVERS,
     );
-    // A sandbox mounted into a workspace two agents reach is reached by both,
-    // so the pair drops to the shared lane side by side.
+    // Mounted into a workspace two agents reach, the pair drops to the shared lane.
     const shared = tidyCanvasLayout(
       [
         node("a1", "agent", "support"),
@@ -380,9 +421,8 @@ describe("tidyCanvasLayout", () => {
       NO_SERVERS,
     );
 
-    // Both sandboxes share tracy's cloud frame in the first column; the one
-    // tracy lists comes first, the mounted one takes the next slot. The lone
-    // workspace is a card in the next column, level with the frame.
+    // One cloud frame, the listed sandbox before the mounted one; the lone workspace is a
+    // card in the next column, level with the frame.
     const frameTop = cluster.get("s2")!.y - FRAME_HEADER_HEIGHT;
     expect(cluster.get("s2")!.x).toBe(FRAME_PADDING);
     expect(frameTop).toBeGreaterThanOrEqual(SERVICE_TOP);
@@ -399,7 +439,7 @@ describe("tidyCanvasLayout", () => {
 
   it("keeps a group of one as a card on its cell", () => {
     const laid = tidyCanvasLayout(
-      [node("a1", "agent", "tracy"), node("s1", "sandbox", "internal")],
+      [node("a1", "agent", "support"), node("s1", "sandbox", "internal")],
       [edge("a1", "s1")],
       NO_SERVERS,
     );
@@ -409,10 +449,9 @@ describe("tidyCanvasLayout", () => {
   });
 
   it("leaves room for every lane: under the agent and in the gutters", () => {
-    // Seven edges out of one agent, two frames stacked under it and a
-    // service deep in a column, so buses pile up and gutters carry lanes.
+    // Seven edges, two stacked frames and a deep service: buses pile up, gutters carry lanes.
     const many = [
-      node("a1", "agent", "tracy"),
+      node("a1", "agent", "support"),
       node("m1", "mcp", "github"),
       node("m2", "mcp", "linear"),
       node("s1", "sandbox", "cloud-a"),
@@ -448,14 +487,12 @@ describe("tidyCanvasLayout", () => {
         handlePoint(boxes.get(id)!, "top"),
         route,
       );
-      // Every segment stays out of every box but the two the edge joins.
       expect(crossedBoxIds(points, boxes, new Set(["a1", id])), id).toEqual([]);
     }
   });
 
   it("grows the gap under the agents until every bus fits", () => {
-    // Three agents reach one service after the middle one, so all three buses
-    // cross the same stretch and need three lanes.
+    // All three reach one service after the middle one, so three buses share a stretch.
     const agents = ["a", "b", "c"];
     const laid = tidyCanvasLayout(
       [
@@ -515,34 +552,18 @@ describe("tidyCanvasLayout", () => {
   });
 });
 
-describe("workspaceStateText", () => {
-  it("names one sandbox, and counts several", () => {
-    expect(workspaceStateText("inherited", ["cloud"])).toBe(
-      "cloud · inherited",
-    );
-    expect(workspaceStateText("inherited", ["cloud", "coder"])).toBe(
-      "2 sandboxes · inherited",
-    );
-    expect(workspaceStateText("readonly", [])).toBe("read-only");
-  });
-});
-
 describe("findFreePosition", () => {
-  it("keeps the requested spot when nothing is in the way", () => {
-    expect(findFreePosition({ x: 240, y: 96 }, [])).toEqual({ x: 240, y: 96 });
-  });
-
-  it("snaps the requested spot to the nearest background dot", () => {
-    expect(findFreePosition({ x: 251, y: 91 }, [])).toEqual({ x: 240, y: 96 });
+  it("snaps the requested spot to the nearest 8 across and dot row down", () => {
+    expect(findFreePosition({ x: 251, y: 91 }, [])).toEqual({ x: 248, y: 96 });
   });
 
   it("steps down the dot grid to the first row that clears a taken spot", () => {
     const occupied = [card({ x: 240, y: 96 })];
 
-    // Five 24px steps: the first offset past the card height plus margin.
-    expect(findFreePosition({ x: 244, y: 98 }, occupied)).toEqual({
+    // Six 24px steps: the first offset past the card height plus margin.
+    expect(findFreePosition({ x: 242, y: 98 }, occupied)).toEqual({
       x: 240,
-      y: 216,
+      y: 240,
     });
   });
 
@@ -552,8 +573,8 @@ describe("findFreePosition", () => {
       card(taken),
     ]);
 
-    expect(placed.x % GRID).toBe(0);
-    expect(placed.y % GRID).toBe(0);
+    expect(placed.x % SNAP_GRID[0]).toBe(0);
+    expect(placed.y % SNAP_GRID[1]).toBe(0);
     expect(
       Math.abs(placed.x - taken.x) > NODE_WIDTH ||
         Math.abs(placed.y - taken.y) > NODE_HEIGHT,

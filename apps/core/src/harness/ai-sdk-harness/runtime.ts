@@ -1,11 +1,9 @@
-/**
- * HarnessAgent construction over Broods-owned persistent sandboxes.
- */
-
 import {
   HarnessAgent,
+  type BuiltinToolApprovalPolicy,
   type HarnessAgentAdapter,
   type HarnessAgentPermissionMode,
+  type HarnessAgentSettings,
   type HarnessAgentSkill,
   type HarnessAgentToolApprovalConfiguration,
   type HarnessDiagnostic,
@@ -21,9 +19,10 @@ import type { SandboxExecutorConfig } from "../sandbox/types.ts";
 import type { SandboxRunMetadata } from "../../shared/sandbox-sizes.ts";
 import {
   createAiSdkHarnessAdapter,
-  createConfiguredAiSdkHarnessAdapter,
+  createConfiguredAiSdkHarness,
   type AiSdkHarnessSettings,
   type AiSdkHarnessType,
+  type ConfiguredHarness,
 } from "./adapters/index.ts";
 import { requireHarnessModelId } from "./provider.ts";
 import {
@@ -33,27 +32,27 @@ import {
   type AiSdkHarnessSandbox,
 } from "./sandbox.ts";
 
-/**
- * The harness pauses the turn on this builtin and waits for the host to answer
- * through `pendingToolResults`, which core does not drive. Core asks people
- * through its own `ask_questions` tool, so the native prompt stays off.
- */
+// The harness pauses on this builtin for a `pendingToolResults` answer core never sends;
+// core asks through its own `ask_questions` tool instead.
 const HARNESS_QUESTION_TOOL_NAME = "askUserQuestions";
 
-interface HarnessAgentCommonOptions {
+const WORKDIR_FILES = "$WORKDIR/**" as const;
+
+/** The callbacks a run hangs on its agent: a harness-v2 `stream()` call takes none. */
+export type HarnessStepCallbacks = Pick<
+  HarnessAgentSettings,
+  "onStepEnd" | "onStepStart" | "onToolExecutionEnd" | "onToolExecutionStart"
+>;
+
+interface HarnessAgentCommonOptions extends ConfiguredHarness {
   activeTools?: string[];
-  adapter: HarnessAgentAdapter;
   bridgePort?: number;
+  callbacks?: HarnessStepCallbacks;
   debug?: AgentHarnessDebugConfig;
   id?: string;
   inactiveTools?: string[];
   instructions?: string;
-  /** The invoking run's identity, mirrored onto the reserved sandbox. */
   metadata?: SandboxRunMetadata;
-  /**
-   * Model the harness runtime selects for every turn. `@ai-sdk/harness` 1.0.104
-   * dropped the per-adapter `model` setting, so it rides on the agent instead.
-   */
   model?: string;
   onUsage?: (usage: SandboxUsage) => void;
   permissionMode?: HarnessAgentPermissionMode;
@@ -64,6 +63,9 @@ interface HarnessAgentCommonOptions {
   tools?: ToolSet;
   type: AiSdkHarnessType;
 }
+
+type HarnessV2Settings = NonNullable<ConfiguredHarness["agentSettings"]> &
+  Pick<HarnessAgentSettings, "builtinToolApprovalPolicy" | "getSandboxSession">;
 
 type HarnessToolFiltering =
   | { activeTools: string[]; inactiveTools?: never }
@@ -101,12 +103,11 @@ export interface AiSdkHarnessRuntime {
 
 export interface ConfiguredHarnessAgentOptions {
   agentConfig: AgentConfig;
+  callbacks?: HarnessStepCallbacks;
   compute: SandboxExecutorConfig;
   id?: string;
   instructions: string;
-  /** The invoking run's identity, mirrored onto the reserved sandbox. */
   metadata?: SandboxRunMetadata;
-  /** Receives the machine's CPU, memory and disk once it is acquired. */
   onUsage?: (usage: SandboxUsage) => void;
   reservationKey: string;
   /** Other conversations reserve the same machine, so a session ending leaves it running. */
@@ -116,7 +117,6 @@ export interface ConfiguredHarnessAgentOptions {
   tools: ToolSet;
 }
 
-/** Builds the harness agent and its machine from an agent config; the run loop in `harness.ts` calls it for agents with `config.harness`. */
 export function createConfiguredHarnessAgent(
   options: ConfiguredHarnessAgentOptions,
 ): AiSdkHarnessRuntime {
@@ -126,9 +126,14 @@ export function createConfiguredHarnessAgent(
   }
   const compute = requireAiSdkHarnessCompute(options.compute);
   const model = requireHarnessModelId(options.agentConfig);
+  const { adapter, agentSettings } = createConfiguredAiSdkHarness(
+    options.agentConfig,
+  );
   const common = {
     ...resolveHarnessToolFiltering(options.agentConfig),
-    adapter: createConfiguredAiSdkHarnessAdapter(options.agentConfig),
+    adapter: adapter,
+    agentSettings: agentSettings,
+    callbacks: options.callbacks,
     debug: harness.debug,
     id: options.id,
     instructions: options.instructions,
@@ -150,7 +155,6 @@ export function createConfiguredHarnessAgent(
   });
 }
 
-/** Builds a harness agent on a MicroVM from raw adapter settings; only tests call it. */
 export function createMicrovmHarnessAgent(
   options: MicrovmHarnessAgentOptions,
 ): AiSdkHarnessRuntime {
@@ -160,7 +164,6 @@ export function createMicrovmHarnessAgent(
   });
 }
 
-/** Builds a harness agent on a Workdir sandbox from raw adapter settings; only tests call it. */
 export function createWorkdirHarnessAgent(
   options: WorkdirHarnessAgentOptions,
 ): AiSdkHarnessRuntime {
@@ -170,11 +173,7 @@ export function createWorkdirHarnessAgent(
   });
 }
 
-/** Constructs the `HarnessAgent` on a reserved sandbox, dropping tools the adapter already ships and its native question prompt. */
-function createHarnessAgent(
-  options: HarnessAgentCommonOptions,
-  sandbox: AiSdkHarnessSandbox["sandbox"],
-): HarnessAgent {
+function createHarnessAgent(options: HarnessAgentCommonOptions): HarnessAgent {
   if (
     options.type === "codex" &&
     options.permissionMode !== undefined &&
@@ -188,19 +187,25 @@ function createHarnessAgent(
   );
   const filtering = withoutHarnessQuestionPrompt(options);
 
+  const isV2 = options.adapter.specificationVersion === "harness-v2";
   const settings = {
     harness: options.adapter,
-    sandbox: sandbox,
+    ...options.callbacks,
     ...(options.debug !== undefined ? { debug: options.debug } : {}),
     ...(options.id !== undefined ? { id: options.id } : {}),
     ...(options.instructions !== undefined
       ? { instructions: options.instructions }
       : {}),
     ...(options.model !== undefined ? { model: options.model } : {}),
-    onLog: logHarnessDiagnostic,
-    ...(options.permissionMode !== undefined
-      ? { permissionMode: options.permissionMode }
-      : {}),
+    // Harness-v2 warns on every use of it, so there only an agent with `debug` pays for that.
+    ...(isV2 && options.debug === undefined
+      ? {}
+      : { onLog: logHarnessDiagnostic }),
+    ...(isV2
+      ? harnessV2Settings(options)
+      : options.permissionMode !== undefined
+        ? { permissionMode: options.permissionMode }
+        : {}),
     ...(options.skills !== undefined ? { skills: options.skills } : {}),
     ...(options.toolApproval !== undefined
       ? { toolApproval: options.toolApproval }
@@ -228,7 +233,6 @@ function createHarnessAgent(
   return new HarnessAgent<HarnessAgentAdapter, ToolSet>(settings);
 }
 
-/** Shared tail of every agent factory here: reserves the sandbox, then builds the agent on it. */
 function createHarnessRuntime(
   options: HarnessAgentCommonOptions & {
     compute: AiSdkHarnessCompute;
@@ -237,13 +241,14 @@ function createHarnessRuntime(
   const provisioned = createAiSdkHarnessSandbox({
     bridgePort: options.bridgePort,
     compute: options.compute,
+    harnessV2: options.adapter.specificationVersion === "harness-v2",
     metadata: options.metadata,
     onUsage: options.onUsage,
     reservationKey: options.reservationKey,
     shared: options.shared,
     type: options.type,
   });
-  const agent = createHarnessAgent(options, provisioned.sandbox);
+  const agent = createHarnessAgent(options);
 
   return {
     agent: agent,
@@ -253,7 +258,53 @@ function createHarnessRuntime(
   };
 }
 
-/** The agent's `onLog` hook: forwards harness diagnostics to core logs at their own level. */
+// Harness-v2 names what each permission mode lets a builtin do without asking.
+function builtinToolApprovalPolicy(
+  permissionMode: HarnessAgentPermissionMode | undefined,
+): BuiltinToolApprovalPolicy {
+  if (permissionMode === undefined || permissionMode === "allow-all") {
+    return { status: "approved" };
+  }
+  const reads = {
+    status: "user-approval" as const,
+    rules: [{ path: WORKDIR_FILES, status: "approved" as const }],
+  };
+  if (permissionMode === "allow-reads") {
+    return { status: "user-approval", overrides: { fileReads: reads } };
+  }
+
+  return {
+    status: "user-approval",
+    overrides: {
+      fileReads: reads,
+      // The last match decides, so an agent never edits its own instructions unasked.
+      fileEdits: {
+        status: "user-approval",
+        rules: [
+          ...reads.rules,
+          { path: "/**/AGENTS.md", status: "user-approval" },
+          { path: "/**/.agents/**", status: "user-approval" },
+        ],
+      },
+    },
+  };
+}
+
+function harnessV2Settings(
+  options: HarnessAgentCommonOptions,
+): HarnessV2Settings {
+  return {
+    ...options.agentSettings,
+    builtinToolApprovalPolicy: builtinToolApprovalPolicy(
+      options.permissionMode,
+    ),
+    // Core opens every session on a sandbox it already holds, so nothing is left to resolve.
+    getSandboxSession: async ({ sandboxId }): Promise<never> => {
+      throw new Error(`Harness sandbox ${sandboxId} is not open`);
+    },
+  };
+}
+
 function logHarnessDiagnostic(diagnostic: HarnessDiagnostic): void {
   const data = {
     eventType: "harness.diagnostic",
@@ -276,29 +327,34 @@ function logHarnessDiagnostic(diagnostic: HarnessDiagnostic): void {
   }
 }
 
-/** Turns `harness.activeTools`, `harness.inactiveTools` and `denyTools` into one allow or deny list for `createConfiguredHarnessAgent`. */
+// A run's tool limits reach the harness builtins too; hooks and approvals cannot gate them.
 function resolveHarnessToolFiltering(
   agentConfig: AgentConfig,
 ): HarnessToolFiltering {
-  const activeTools = agentConfig.harness?.activeTools;
-  const inactiveTools = [
+  const limits = agentConfig.runTools;
+  if (limits?.requireHook?.length || limits?.needsApproval?.length)
+    throw new Error(
+      "A harness agent cannot take requireHook or needsApproval run limits",
+    );
+  const denied = new Set([
     ...(agentConfig.harness?.inactiveTools ?? []),
     ...(agentConfig.denyTools ?? []),
-  ];
+    ...(limits?.denyTools ?? []),
+  ]);
+  const configured = agentConfig.harness?.activeTools;
+  const activeTools =
+    configured && limits?.activeTools
+      ? configured.filter((name) => limits.activeTools?.includes(name))
+      : (configured ?? limits?.activeTools);
   if (activeTools) {
-    const denied = new Set(agentConfig.denyTools ?? []);
-
     return {
       activeTools: activeTools.filter((toolName) => !denied.has(toolName)),
     };
   }
 
-  return inactiveTools.length > 0
-    ? { inactiveTools: [...new Set(inactiveTools)] }
-    : {};
+  return denied.size > 0 ? { inactiveTools: [...denied] } : {};
 }
 
-/** Drops core tools whose names the adapter already ships as builtins, so `createHarnessAgent` registers each name once. */
 function withoutHarnessBuiltinTools(
   tools: ToolSet,
   harness: HarnessAgentAdapter,
@@ -310,7 +366,6 @@ function withoutHarnessBuiltinTools(
   );
 }
 
-/** Adds the adapter's native question tool to the filtering so `createHarnessAgent` never exposes it. */
 function withoutHarnessQuestionPrompt(
   options: HarnessAgentCommonOptions,
 ): HarnessToolFiltering {

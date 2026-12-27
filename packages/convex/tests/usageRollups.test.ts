@@ -1,12 +1,16 @@
 /// <reference types="vite/client" />
+import type { FunctionArgs } from "convex/server";
 import { convexTest } from "convex-test";
 import { expect, test } from "vitest";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import {
+  collectAgentRunHours,
   collectUsageRollups,
   collectUsageTasks,
+  monthCostForEndpoints,
   parseModelKeys,
+  sumRunHours,
   usageGrainForBinSeconds,
 } from "../logs";
 import schema from "../schema";
@@ -22,10 +26,24 @@ const DAY_MS = 24 * HOUR_MS;
 
 const t = () => convexTest(schema, modules);
 type T = ReturnType<typeof t>;
+type TaskUsageItem = FunctionArgs<
+  typeof internal.usage.recordTaskUsageBatch
+>["items"][number];
 
-// fetchUsageStats itself needs the WorkOS AuthKit component that convex-test
-// does not register here (see projectScope.test.ts), so the reader test hits
-// the exported grain-selection and row-collection helpers it delegates to.
+// fetchUsageStats needs the WorkOS component convex-test does not register, so the reader
+// test hits the grain-selection and row-collection helpers it delegates to.
+
+async function recordTask(
+  tt: T,
+  usage: TaskUsageItem & { accountId: Id<"accounts"> },
+): Promise<null> {
+  const { accountId, ...item } = usage;
+
+  return await tt.mutation(internal.usage.recordTaskUsageBatch, {
+    accountId: accountId,
+    items: [item],
+  });
+}
 
 async function seedAccount(tt: T): Promise<Id<"accounts">> {
   return await tt.run(async (ctx) => {
@@ -73,18 +91,14 @@ function taskUsageArgs(
   };
 }
 
-test("recordTaskUsage folds each sample into 5m, hour, and day buckets", async () => {
+test("recordTaskUsageBatch folds each sample into 5m, hour, and day buckets", async () => {
   const tt = t();
   const accountId = await seedAccount(tt);
 
-  await tt.mutation(
-    internal.usage.recordTaskUsage,
-    taskUsageArgs(accountId, "task-1", FINISHED_AT),
-  );
-  // Same hour, different 5-minute window: must open a second 5m bucket but
-  // accumulate into the existing hour and day buckets.
-  await tt.mutation(
-    internal.usage.recordTaskUsage,
+  await recordTask(tt, taskUsageArgs(accountId, "task-1", FINISHED_AT));
+  // Same hour, new 5-minute window: a second 5m bucket, but the same hour and day buckets.
+  await recordTask(
+    tt,
     taskUsageArgs(accountId, "task-2", FINISHED_AT + 10 * 60 * 1000),
   );
 
@@ -116,6 +130,92 @@ test("recordTaskUsage folds each sample into 5m, hour, and day buckets", async (
       invocations: 2,
     },
   ]);
+});
+
+test("a waiting pass bills usage and only the final outcome counts", async (): Promise<void> => {
+  const tt = t();
+  const accountId = await seedAccount(tt);
+  const scope = { accountId: accountId, endpointId: ENDPOINT_ID };
+  for (const status of ["completed", "failed"] as const) {
+    await recordTask(tt, {
+      ...taskUsageArgs(accountId, `${status}#waiting`, FINISHED_AT),
+      waiting: true,
+    });
+    const final = {
+      ...taskUsageArgs(accountId, `${status}#final`, FINISHED_AT + HOUR_MS),
+      status: status,
+    };
+    await recordTask(tt, final);
+    await recordTask(tt, final);
+  }
+  const rows = await tt.run(
+    async (ctx) =>
+      await collectAgentRunHours(ctx, scope, FINISHED_AT - HOUR_MS),
+  );
+  expect(sumRunHours(rows)).toEqual([
+    {
+      start: (Math.floor(FINISHED_AT / HOUR_MS) + 1) * HOUR_MS,
+      completed: 1,
+      failed: 1,
+    },
+  ]);
+  expect(
+    await tt.run(async (ctx) => await ctx.db.query("taskUsage").collect()),
+  ).toHaveLength(4);
+});
+
+test("recordTaskUsageBatch counts finished runs per agent per hour, once per task", async () => {
+  const tt = t();
+  const accountId = await seedAccount(tt);
+  const record = async (
+    taskId: string,
+    finishedAt: number,
+    fields: {
+      agentId?: string;
+      status?: "completed" | "failed";
+      stepCount?: number;
+    } = {},
+  ): Promise<null> =>
+    await recordTask(tt, {
+      ...taskUsageArgs(accountId, taskId, finishedAt),
+      ...fields,
+    });
+
+  await record("task-1", FINISHED_AT);
+  await record("task-1", FINISHED_AT);
+  await record("task-2", FINISHED_AT + 60_000, { status: "failed" });
+  await record("task-3", FINISHED_AT + HOUR_MS);
+  await record("task-4", FINISHED_AT, { agentId: "agent-2" });
+  await record("compact", FINISHED_AT, { stepCount: 0 });
+  await record("old", FINISHED_AT - 25 * HOUR_MS);
+
+  const hour = Math.floor(FINISHED_AT / HOUR_MS) * HOUR_MS;
+  const endpoint = { accountId: accountId, endpointId: ENDPOINT_ID };
+  const rows = await tt.run(
+    async (ctx) => await collectAgentRunHours(ctx, endpoint, hour),
+  );
+  expect(
+    await tt.run(
+      async (ctx) =>
+        await collectAgentRunHours(ctx, endpoint, hour - 25 * HOUR_MS),
+    ),
+  ).toHaveLength(1);
+  const own = rows.filter((row) => row.agentId === "agent-1");
+
+  expect(sumRunHours(own)).toEqual([
+    { start: hour, completed: 1, failed: 1 },
+    { start: hour + HOUR_MS, completed: 1, failed: 0 },
+  ]);
+  expect(sumRunHours(rows)[0]).toEqual({
+    start: hour,
+    completed: 2,
+    failed: 1,
+  });
+  expect(
+    await tt.run(
+      async (ctx) => await collectAgentRunHours(ctx, endpoint, hour + HOUR_MS),
+    ),
+  ).toHaveLength(1);
 });
 
 test("each range reads only its own grain", async () => {
@@ -158,18 +258,41 @@ test("each range reads only its own grain", async () => {
     });
   });
 
+  const december = await tt.run(
+    async (ctx) =>
+      await monthCostForEndpoints(
+        ctx,
+        [{ accountId: accountId, endpointId: ENDPOINT_ID }],
+        Date.UTC(2025, 11, 31),
+      ),
+  );
+  expect(december.unpricedModels).toEqual([]);
+  expect(december.days).toEqual([]);
+
   // The 30d range displays 24h bins, so it must select the day grain.
   const grain = usageGrainForBinSeconds(24 * 60 * 60);
   expect(grain).toBe("day");
 
   const startMs = FINISHED_AT - 30 * DAY_MS;
   const dayRows = await tt.run(
-    async (ctx) => await collectUsageRollups(ctx, ENDPOINT_ID, grain, startMs),
+    async (ctx) =>
+      await collectUsageRollups(
+        ctx,
+        { accountId: accountId, endpointId: ENDPOINT_ID },
+        grain,
+        startMs,
+      ),
   );
   expect(dayRows.map((row) => row.grain)).toEqual(["day"]);
 
   const fiveMinuteRows = await tt.run(
-    async (ctx) => await collectUsageRollups(ctx, ENDPOINT_ID, "5m", startMs),
+    async (ctx) =>
+      await collectUsageRollups(
+        ctx,
+        { accountId: accountId, endpointId: ENDPOINT_ID },
+        "5m",
+        startMs,
+      ),
   );
   expect(fiveMinuteRows.map((row) => row.grain)).toEqual(["5m"]);
 });
@@ -185,7 +308,7 @@ test("collectUsageTasks reads only tasks that finished inside the bin", async ()
     ["last#t2", binEnd - 1],
     ["after#t3", binEnd],
   ] as const) {
-    await tt.mutation(internal.usage.recordTaskUsage, {
+    await recordTask(tt, {
       ...taskUsageArgs(accountId, taskId, finishedAt),
       inputPreview: `prompt for ${taskId}`,
     });
@@ -193,7 +316,13 @@ test("collectUsageTasks reads only tasks that finished inside the bin", async ()
 
   const rows = await tt.run(
     async (ctx) =>
-      await collectUsageTasks(ctx, ENDPOINT_ID, binStart, binEnd, 10),
+      await collectUsageTasks(
+        ctx,
+        { accountId: accountId, endpointId: ENDPOINT_ID },
+        binStart,
+        binEnd,
+        10,
+      ),
   );
   expect(rows.map((row) => row.taskId)).toEqual(["first#t1", "last#t2"]);
   expect(rows[0].inputPreview).toBe("prompt for first#t1");
@@ -208,7 +337,7 @@ test("collectUsageTasks for one model skips other models before the limit", asyn
     ["other#t1", "other-model"],
     ["kept#t2", "claude-test"],
   ] as const) {
-    await tt.mutation(internal.usage.recordTaskUsage, {
+    await recordTask(tt, {
       ...taskUsageArgs(accountId, taskId, binStart + 1),
       modelId: modelId,
     });
@@ -218,7 +347,7 @@ test("collectUsageTasks for one model skips other models before the limit", asyn
     async (ctx) =>
       await collectUsageTasks(
         ctx,
-        ENDPOINT_ID,
+        { accountId: accountId, endpointId: ENDPOINT_ID },
         binStart,
         binStart + HOUR_MS,
         1,
@@ -243,5 +372,84 @@ test("parseModelKeys scans each model once and skips keys without a provider", (
   ).toEqual([
     { modelProvider: "anthropic", modelId: "claude-sonnet-5" },
     { modelProvider: "vercel", modelId: "openai/gpt-5.4" },
+  ]);
+});
+
+test("recordTaskUsageBatch aggregates rollups and deduplicates repeated taskIds", async () => {
+  const tt = t();
+  const accountId = await seedAccount(tt);
+  const { accountId: _a1, ...item1 } = taskUsageArgs(
+    accountId,
+    "batch-1",
+    FINISHED_AT,
+  );
+  const { accountId: _a2, ...item2 } = taskUsageArgs(
+    accountId,
+    "batch-2",
+    FINISHED_AT + 10 * 60 * 1000,
+  );
+  const nextHourAt = FINISHED_AT + HOUR_MS;
+  const { accountId: _a3, ...item3 } = taskUsageArgs(
+    accountId,
+    "batch-3",
+    nextHourAt,
+  );
+
+  await tt.mutation(internal.usage.recordTaskUsageBatch, {
+    accountId: accountId,
+    items: [item1, item1, item2, item3],
+  });
+  await tt.mutation(internal.usage.recordTaskUsageBatch, {
+    accountId: accountId,
+    items: [item2],
+  });
+
+  const tasks = await tt.run(
+    async (ctx) => await ctx.db.query("taskUsage").collect(),
+  );
+  const rollups = await tt.run(
+    async (ctx) => await ctx.db.query("usageRollups").collect(),
+  );
+  const agentRunHours = await tt.run(
+    async (ctx) => await ctx.db.query("agentRunHours").collect(),
+  );
+  expect(tasks.map((row) => row.taskId).sort()).toEqual([
+    "batch-1",
+    "batch-2",
+    "batch-3",
+  ]);
+  expect(
+    rollups
+      .filter((row) => row.grain === "hour")
+      .sort((a, b) => a.bucketStart - b.bucketStart),
+  ).toMatchObject([
+    {
+      bucketStart: Math.floor(FINISHED_AT / HOUR_MS) * HOUR_MS,
+      inputTokens: 200,
+      totalTokens: 274,
+      invocations: 2,
+      modelCalls: 6,
+    },
+    {
+      bucketStart: Math.floor(nextHourAt / HOUR_MS) * HOUR_MS,
+      inputTokens: 100,
+      totalTokens: 137,
+      invocations: 1,
+      modelCalls: 3,
+    },
+  ]);
+  expect(
+    agentRunHours.sort((a, b) => a.bucketStart - b.bucketStart),
+  ).toMatchObject([
+    {
+      bucketStart: Math.floor(FINISHED_AT / HOUR_MS) * HOUR_MS,
+      completed: 2,
+      failed: 0,
+    },
+    {
+      bucketStart: Math.floor(nextHourAt / HOUR_MS) * HOUR_MS,
+      completed: 1,
+      failed: 0,
+    },
   ]);
 });

@@ -3,52 +3,56 @@ import type {
   ObservabilityLogEntry,
   ObservabilitySpanRow,
 } from "../../../../packages/broods/src/observability-contracts";
+import {
+  answerObservabilitySocket,
+  NOW_MS,
+  TRACE_NOT_FOUND,
+} from "../lib/observabilitySocket";
 
-/** A loaded page of tasks: more than Tracing's first page of 50 holds. */
+// Tracing's first page holds 50: the target is its last row.
 const TASKS = 60;
-
-/** The task View trace opens: the last row on Tracing's first page. */
 const TARGET_TASK = 50;
+const OLD_TASK = 200;
+const LIVE_TASK = 300;
 
-const NOW_MS = Date.parse("2026-09-15T10:00:00Z");
+test.beforeEach(async ({ page }) => {
+  await answerObservabilitySocket(page, {
+    logs: logEntries(),
+    traces: spanRows(),
+    byId: [spanRow(OLD_TASK, NOW_MS - 3 * 86_400_000)],
+  });
+});
 
 test("View trace opens Tracing on the task without sliding the page", async ({
   page,
 }) => {
-  await answerObservabilitySocket(page);
   await page.goto("/ui-gallery?tab=monitoring");
 
-  // The newest log belongs to the target task, so opening it needs no scroll.
   const targetLog = page.getByRole("cell", { name: `run ${TARGET_TASK}` });
   await targetLog.waitFor();
-  await page.getByRole("textbox", { name: "Search" }).fill("run");
+  await page.getByRole("searchbox", { name: "Search" }).fill("run");
   await expect(page).toHaveURL(/q=run/);
   await targetLog.click();
   expect(await shiftedOutsidePanels(page)).toEqual([]);
 
   await page.getByRole("button", { name: "View trace" }).click();
 
-  // The logs' search stays behind; only the trace travels.
   await expect(page).toHaveURL(
     new RegExp(`\\?tab=tracing&trace=${traceId(TARGET_TASK)}`),
   );
   expect(page.url()).not.toContain("q=");
   await expect(page.locator(`#task-${traceId(TARGET_TASK)}`)).toBeInViewport();
-  // Only the list's own pane may scroll to the task. Anything else holding
-  // a scroll offset is the page sliding, with empty space left below it.
   expect(await shiftedOutsidePanels(page)).toEqual([]);
 });
 
 test("a Tracing link opens its search, range and task, and ignores a bad param", async ({
   page,
 }) => {
-  await answerObservabilitySocket(page);
-  // The fixture's tasks are weeks old, so only the 30 day range lists them.
   await page.goto(
     `/ui-gallery?tab=tracing&q=task&range=30d&trace=${traceId(5)}&from=abc`,
   );
 
-  await expect(page.getByRole("textbox", { name: "Search" })).toHaveValue(
+  await expect(page.getByRole("searchbox", { name: "Search" })).toHaveValue(
     "task",
   );
   await expect(
@@ -59,15 +63,108 @@ test("a Tracing link opens its search, range and task, and ignores a bad param",
     "true",
   );
 
-  // Picking another task moves the link with it.
   await page.locator(`#task-${traceId(7)}`).click();
   await expect(page).toHaveURL(new RegExp(`trace=${traceId(7)}`));
 });
 
+test("a link to a run older than the default hour opens that run", async ({
+  page,
+}) => {
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(OLD_TASK)}`);
+
+  await expect(page.locator(`#task-${traceId(OLD_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.getByText("is not available")).toHaveCount(0);
+});
+
+test("a link to a run still going opens it from the live rows", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: spanRows(),
+    live: [{ ...spanRow(LIVE_TASK, NOW_MS - 5_000), status: "running" }],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(LIVE_TASK)}`);
+
+  await expect(page.locator(`#task-${traceId(LIVE_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await expect(page.getByText("is not available")).toHaveCount(0);
+});
+
+test("a link to a run whose root is not stored yet says so", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: spanRows(),
+    byId: [
+      { ...spanRow(LIVE_TASK, NOW_MS), name: "model.step", kind: "model.step" },
+    ],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(LIVE_TASK)}`);
+
+  await expect(
+    page.getByText("Its run is still going, or it stopped"),
+  ).toBeVisible();
+});
+
+test("a linked trace leaves the list loading its older runs", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    traces: [spanRow(1, NOW_MS - 60_000)],
+    byId: [spanRow(2, NOW_MS - 120_000)],
+    older: [spanRow(3, NOW_MS - 180_000)],
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(2)}`);
+
+  await expect(page.locator(`#task-${traceId(2)}`)).toBeVisible();
+  await expect(page.locator(`#task-${traceId(3)}`)).toBeVisible();
+});
+
+test("refreshing during a lookup by id asks for the trace again", async ({
+  page,
+}) => {
+  await answerObservabilitySocket(page, {
+    byId: [spanRow(OLD_TASK, NOW_MS - 3 * 86_400_000)],
+    stallLookup: true,
+  });
+  await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(OLD_TASK)}`);
+  // The list itself is loaded, so this wait is the lookup's.
+  await expect(page.locator('[data-history-state="loaded"]')).toBeVisible();
+  await expect(page.getByText("Loading traces")).toBeVisible();
+  await page.getByTitle("Refresh traces").click();
+
+  await expect(page.locator(`#task-${traceId(OLD_TASK)}`)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+});
+
+for (const [listed, traces] of [
+  ["a full", spanRows()],
+  ["an empty", []],
+] as const) {
+  test(`a link to a trace the stage does not have says so once over ${listed} list`, async ({
+    page,
+  }) => {
+    await answerObservabilitySocket(page, { traces: [...traces] });
+    await page.goto(`/ui-gallery?tab=tracing&trace=${traceId(999)}`);
+
+    await expect(page.getByText("is not available")).toBeVisible();
+    await expect(page.getByText(TRACE_NOT_FOUND)).toHaveCount(1);
+
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    await expect(page.getByText(TRACE_NOT_FOUND)).toHaveCount(0);
+  });
+}
+
 test("a log line the search hides drops its strip marker and panel", async ({
   page,
 }) => {
-  await answerObservabilitySocket(page);
   await page.goto("/ui-gallery?tab=monitoring");
   const marker = page.locator("span.w-px.bg-destructive");
 
@@ -75,37 +172,16 @@ test("a log line the search hides drops its strip marker and panel", async ({
   await expect(marker).toHaveCount(1);
   await expect(page.getByRole("button", { name: "View trace" })).toBeVisible();
 
-  await page.getByRole("textbox", { name: "Search" }).fill("level:error ");
+  await page.getByRole("searchbox", { name: "Search" }).fill("level:error ");
   await expect(page.getByRole("cell", { name: "run 13" })).toHaveCount(0);
   await expect(marker).toHaveCount(0);
   await expect(page.getByRole("button", { name: "View trace" })).toHaveCount(0);
 });
 
-/** Serve every observability subscription from the fixture data below. */
-async function answerObservabilitySocket(page: Page): Promise<void> {
-  await page.routeWebSocket(/\/observability\/ws$/, (socket) => {
-    socket.onMessage((raw) => {
-      const message = JSON.parse(String(raw)) as {
-        type: string;
-        stream: string;
-      };
-      if (message.type !== "subscribe") return;
-      socket.send(JSON.stringify({ type: "ready" }));
-      socket.send(
-        JSON.stringify({
-          type: "backfill",
-          stream: message.stream,
-          entries: message.stream === "logs" ? logEntries() : spanRows(),
-        }),
-      );
-    });
-  });
-}
-
 function logEntries(): ObservabilityLogEntry[] {
   return Array.from({ length: TASKS }, (_, index) => {
     const task = index + 1;
-    // The target's log is the newest line, first in the table.
+    // Newest, so it is the table's first row and opening it needs no scroll.
     const age = task === TARGET_TASK ? 0 : task;
 
     return {
@@ -119,7 +195,6 @@ function logEntries(): ObservabilityLogEntry[] {
   });
 }
 
-/** Every element outside a scroll pane that holds a scroll offset. */
 async function shiftedOutsidePanels(page: Page): Promise<string[]> {
   return await page.evaluate(() =>
     [...document.querySelectorAll<HTMLElement>("*")]
@@ -135,26 +210,26 @@ async function shiftedOutsidePanels(page: Page): Promise<string[]> {
   );
 }
 
-function spanRows(): ObservabilitySpanRow[] {
-  return Array.from({ length: TASKS }, (_, index) => {
-    const task = index + 1;
-    const start = NOW_MS - task * 60_000;
-
-    return {
-      traceId: traceId(task),
-      spanId: task.toString(16).padStart(16, "0"),
-      name: "agent.task",
-      kind: "task",
-      startTimeMs: start,
-      endTimeMs: start + 2_000,
-      durationMs: 2_000,
-      status: "ok",
-      attributes: { "task.input": `task ${task}` },
-    };
-  });
+function spanRow(task: number, start: number): ObservabilitySpanRow {
+  return {
+    traceId: traceId(task),
+    spanId: task.toString(16).padStart(16, "0"),
+    name: "agent.task",
+    kind: "task",
+    startTimeMs: start,
+    endTimeMs: start + 2_000,
+    durationMs: 2_000,
+    status: "ok",
+    attributes: { "task.input": `task ${task}` },
+  };
 }
 
-/** A W3C trace id, never the all-zero sentinel. */
+function spanRows(): ObservabilitySpanRow[] {
+  return Array.from({ length: TASKS }, (_, index) =>
+    spanRow(index + 1, NOW_MS - (index + 1) * 60_000),
+  );
+}
+
 function traceId(task: number): string {
   return task.toString(16).padStart(32, "0");
 }

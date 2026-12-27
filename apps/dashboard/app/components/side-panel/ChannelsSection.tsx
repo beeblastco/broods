@@ -1,11 +1,11 @@
 "use client";
 
-/**
- * Agent Details-tab channels editor. Channels are inbound webhook triggers the agent replies
- * to; this renders a schema-driven form for the broods channel kinds so adding a
- * field/kind is a data change, not new UI. Secrets accept `${ENV}` placeholders.
- */
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
+import { SecretInput } from "@/app/components/SecretInput";
+import {
+  CodeSetLock,
+  CodeSetRow,
+} from "@/app/components/side-panel/ConfigControls";
 import { SectionHeader } from "@/app/components/side-panel/SectionHeader";
 import { Button } from "@/app/components/ui/button";
 import { Input } from "@/app/components/ui/input";
@@ -13,11 +13,11 @@ import {
   readAgentBranch,
   type FlatAgentConfig,
 } from "@/app/lib/agentConfigCodec";
+import { toErrorMessage } from "@/app/lib/errors";
 import type { Doc } from "@broods/convex/_generated/dataModel";
-import { Eye, EyeOff, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 
-/** How a single channel field is entered and serialized. */
 type FieldType = "text" | "secret" | "stringList";
 
 type ChannelField = {
@@ -34,7 +34,7 @@ type ChannelKind = { kind: string; label: string; fields: ChannelField[] };
 
 type ChannelConfig = Record<string, unknown>;
 
-/** The broods channel kinds and their config fields (source of truth: agent-config.ts). */
+// Mirrors the channel schemas in agent-config.ts, which are the source of truth.
 const CHANNELS: ChannelKind[] = [
   {
     kind: "telegram",
@@ -301,49 +301,6 @@ const CHANNELS: ChannelKind[] = [
     ],
   },
   {
-    kind: "matrix",
-    label: "Matrix",
-    fields: [
-      {
-        key: "apiUrl",
-        label: "Homeserver URL",
-        type: "text",
-        required: true,
-        placeholder: "https://matrix.org",
-      },
-      {
-        key: "botToken",
-        label: "Access token",
-        type: "secret",
-        required: true,
-      },
-      {
-        key: "botName",
-        label: "Reply name",
-        type: "text",
-        placeholder: "Shown on the agent's replies",
-      },
-      {
-        key: "mentionText",
-        label: "Mention text (answer only when addressed)",
-        type: "text",
-        placeholder: "@my-agent",
-      },
-      {
-        key: "allowedChannelIds",
-        label: "Allowed room IDs",
-        type: "stringList",
-        placeholder: "!abc:matrix.org, *",
-      },
-      {
-        key: "allowedUserIds",
-        label: "Allowed user IDs",
-        type: "stringList",
-        placeholder: "@alice:matrix.org, …",
-      },
-    ],
-  },
-  {
     kind: "pancake",
     label: "Pancake",
     fields: [
@@ -579,11 +536,14 @@ const CHANNELS: ChannelKind[] = [
   },
 ];
 
+/** `locked`: a code-managed agent, whose deploy writes its channels. */
 export function ChannelsSection({
   agentConfig,
+  locked,
   onUpdateChannel,
 }: {
   agentConfig: Doc<"agentConfigs"> | null | undefined;
+  locked: boolean;
   onUpdateChannel: (
     kind: string,
     config: ChannelConfig | null,
@@ -605,6 +565,14 @@ export function ChannelsSection({
     null,
   );
   const [isDeletingChannel, setIsDeletingChannel] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  function save(kind: string, config: ChannelConfig): void {
+    setSaveError(null);
+    onUpdateChannel(kind, config).catch((err: unknown): void => {
+      setSaveError(toErrorMessage(err));
+    });
+  }
 
   function commitField(kind: string, field: ChannelField, raw: string): void {
     const current = (channels[kind] as ChannelConfig | undefined) ?? {};
@@ -613,7 +581,7 @@ export function ChannelsSection({
       field.path ?? [field.key],
       parseFieldValue(field.type, raw),
     );
-    void onUpdateChannel(kind, next);
+    save(kind, next);
   }
 
   async function handleDeleteChannel(): Promise<void> {
@@ -631,7 +599,7 @@ export function ChannelsSection({
     <>
       <div className="flex flex-col gap-3">
         <SectionHeader>Channels</SectionHeader>
-        <p className="text-2xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           Inbound triggers the agent replies on. Secrets accept{" "}
           <code className="rounded bg-muted px-1">${"{ENV}"}</code>{" "}
           placeholders.
@@ -643,17 +611,19 @@ export function ChannelsSection({
             className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
           >
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-foreground">
+              <span className="text-sm font-medium text-foreground">
                 {channel.label}
               </span>
-              <button
-                className="flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground hover:text-destructive"
-                onClick={() => setDeletingChannel(channel)}
-                title={`Remove ${channel.label}`}
-              >
-                <Trash2 className="size-3" />
-                Remove
-              </button>
+              {!locked && (
+                <button
+                  className="flex cursor-pointer items-center gap-1 text-sm text-muted-foreground hover:text-destructive"
+                  onClick={() => setDeletingChannel(channel)}
+                  title={`Remove ${channel.label}`}
+                >
+                  <Trash2 className="size-3" />
+                  Remove
+                </button>
+              )}
             </div>
             {channel.fields.map((field) => {
               const stored = formatFieldValue(
@@ -665,30 +635,56 @@ export function ChannelsSection({
               );
 
               return (
-                <div key={field.key} className="flex flex-col gap-1">
-                  <span className="text-2xs text-muted-foreground">
-                    {field.label}
-                    {field.required && (
-                      <span className="text-destructive"> *</span>
-                    )}
+                <CodeSetRow
+                  key={field.key}
+                  locked={locked}
+                  className="flex flex-col gap-1"
+                >
+                  <span className="flex items-center gap-1 text-sm font-medium text-muted-foreground">
+                    <span>
+                      {field.label}
+                      {field.required && (
+                        <span className="text-destructive"> *</span>
+                      )}
+                    </span>
+                    {locked && <CodeSetLock />}
                   </span>
                   {field.type === "secret" ? (
-                    <SecretField
-                      defaultValue={stored}
-                      placeholder={field.placeholder}
-                      onCommit={(v) => commitField(channel.kind, field, v)}
-                    />
-                  ) : (
-                    <Input
+                    <SecretInput
+                      noun={field.label.toLowerCase()}
+                      aria-label={field.label}
                       defaultValue={stored}
                       key={stored}
-                      placeholder={field.placeholder}
-                      className="h-7 text-2xs"
+                      disabled={locked}
+                      placeholder={
+                        field.placeholder ?? "${ENV_NAME} or literal"
+                      }
+                      className="h-8 flex-1 font-mono"
                       onBlur={(e) =>
                         commitField(channel.kind, field, e.target.value)
                       }
                       onKeyDown={(e) => {
-                        if (e.key === "Enter")
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                          commitField(
+                            channel.kind,
+                            field,
+                            e.currentTarget.value,
+                          );
+                      }}
+                    />
+                  ) : (
+                    <Input
+                      aria-label={field.label}
+                      defaultValue={stored}
+                      key={stored}
+                      disabled={locked}
+                      placeholder={field.placeholder}
+                      className="h-8"
+                      onBlur={(e) =>
+                        commitField(channel.kind, field, e.target.value)
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing)
                           commitField(
                             channel.kind,
                             field,
@@ -697,27 +693,32 @@ export function ChannelsSection({
                       }}
                     />
                   )}
-                </div>
+                </CodeSetRow>
               );
             })}
           </div>
         ))}
 
-        {available.length > 0 && (
+        {available.length > 0 && !locked && (
           <div className="flex flex-wrap gap-1.5">
             {available.map((channel) => (
               <Button
                 key={channel.kind}
                 size="sm"
                 variant="outline"
-                className="h-7 cursor-pointer text-2xs"
-                onClick={() => void onUpdateChannel(channel.kind, {})}
+                className="h-8 cursor-pointer"
+                onClick={() => save(channel.kind, {})}
               >
                 <Plus className="size-3" />
                 {channel.label}
               </Button>
             ))}
           </div>
+        )}
+        {saveError && (
+          <p role="alert" className="text-sm text-destructive">
+            {saveError}
+          </p>
         )}
       </div>
 
@@ -738,7 +739,6 @@ export function ChannelsSection({
   );
 }
 
-/** Render a stored value as the field's input text; values of another type render empty. */
 function formatFieldValue(type: FieldType, value: unknown): string {
   if (type === "stringList" && Array.isArray(value)) {
     return value
@@ -751,7 +751,6 @@ function formatFieldValue(type: FieldType, value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-/** Serialize a raw input string to the field's stored type, or `undefined` when empty. */
 function parseFieldValue(type: FieldType, raw: string): unknown {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
@@ -772,7 +771,7 @@ function readAt(config: ChannelConfig, path: string[]): unknown {
   );
 }
 
-/** Immutably set or delete a (possibly nested) value, pruning empty branches on delete. */
+/** `undefined` deletes the value and prunes the branches it leaves empty. */
 function writeAt(
   config: ChannelConfig,
   path: string[],
@@ -791,42 +790,4 @@ function writeAt(
   else next[head] = child;
 
   return next;
-}
-
-function SecretField({
-  defaultValue,
-  placeholder,
-  onCommit,
-}: {
-  defaultValue: string;
-  placeholder?: string;
-  onCommit: (v: string) => void;
-}): React.JSX.Element {
-  const [show, setShow] = useState(false);
-
-  return (
-    <div className="flex items-center gap-1.5">
-      <Input
-        type={show ? "text" : "password"}
-        defaultValue={defaultValue}
-        key={defaultValue}
-        placeholder={placeholder ?? "${ENV_NAME} or literal"}
-        className="h-7 flex-1 font-mono text-2xs"
-        onBlur={(e) => onCommit(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") onCommit((e.target as HTMLInputElement).value);
-        }}
-      />
-      <Button
-        size="icon-xs"
-        variant="ghost"
-        type="button"
-        className="cursor-pointer"
-        onClick={() => setShow((v) => !v)}
-        aria-label={show ? "Hide" : "Show"}
-      >
-        {show ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-      </Button>
-    </div>
-  );
 }

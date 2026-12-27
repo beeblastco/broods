@@ -1,9 +1,4 @@
 /// <reference types="vite/client" />
-/**
- * The manifest PUT claims the stage's next revision. A PUT sent with the
- * revision it read is refused once another sync claimed one, before it writes
- * anything; overlapping PUTs must be refused even when they send no revision.
- */
 
 import cronsComponent from "@convex-dev/crons/test";
 import { convexTest, type TestConvex } from "convex-test";
@@ -12,6 +7,7 @@ import { internal } from "../_generated/api";
 import type { CliManifest, GeneratedIds } from "../cli/types";
 import { sha256Hex } from "../model/accountSecrets";
 import schema from "../schema";
+import { seedOwnerAccount } from "./ownerAccount.fixture";
 
 const preparation = vi.hoisted(
   (): {
@@ -94,6 +90,47 @@ describe("manifest revision", () => {
     await expectRevision(await put(tt, ["triage"], 0), 1);
     await expectRevision(await put(tt, ["triage"], 1), 2);
     await expectRevision(await get(tt), 2);
+  });
+
+  test("a sync lists no hand changes of its own, and the next one clears a real one", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const handChanges = async (): Promise<string[]> => {
+      const response = await tt.fetch(
+        `/v1/account/projects/${PROJECT}/stages/${STAGE}/hand-changes`,
+        { method: "GET", headers: { Authorization: `Bearer ${SECRET}` } },
+      );
+      const body = (await response.json()) as {
+        changes: Array<{ change: string; kind: string; name: string }>;
+      };
+
+      return body.changes.map(
+        (entry) => `${entry.change} ${entry.kind} ${entry.name}`,
+      );
+    };
+
+    await put(tt, ["triage"], 0);
+    await put(tt, ["triage", "support"], 1);
+    expect(await handChanges()).toEqual([]);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await tt.run(async (ctx) => {
+      const agent = await ctx.db.query("agentConfigs").first();
+      await ctx.db.insert("sandboxConfigs", {
+        accountId: (await ctx.db.query("accounts").first())!._id,
+        projectId: agent!.projectId,
+        stageId: agent!.stageId,
+        name: "builder",
+        managedBy: "dashboard",
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+    });
+    expect(await handChanges()).toEqual(["added sandbox builder"]);
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await put(tt, ["triage", "support"], 2);
+    expect(await handChanges()).toEqual([]);
   });
 
   test("a stale sync is refused and leaves the other session's agent", async (): Promise<void> => {
@@ -210,6 +247,7 @@ describe("manifest revision", () => {
             platform: "slack",
             externalId: "CROUNDTRIP",
             agents: ["triage"],
+            policies: ["tools"],
           },
         },
         {
@@ -248,6 +286,13 @@ describe("manifest revision", () => {
       expect.arrayContaining(manifest.resources),
     );
     expect(remote.manifest.resources).toHaveLength(manifest.resources.length);
+    await tt.run(async (ctx): Promise<void> => {
+      const policy = await ctx.db.query("agentPolicies").unique();
+      const record = await ctx.db.query("channelRecords").unique();
+      expect(record!.config).toMatchObject({
+        policies: [policy!._id],
+      });
+    });
     const repeated = await send();
     expect(repeated.status).toBe(200);
     const again: RemoteManifest = await repeated.json();
@@ -270,6 +315,84 @@ describe("manifest revision", () => {
     expect(await agentNames(tt)).toEqual(["triage"]);
     preparation.failDeployment = false;
     await expectRevision(await put(tt, ["support"], 1), 2);
+  });
+
+  test("a cron moved to another agent is retargeted, not duplicated, when its old agent is dropped", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const cronRows = async (): Promise<
+      Array<{
+        id: string;
+        agent: string | undefined;
+        timezone: string | undefined;
+        conversationKey: string | undefined;
+      }>
+    > =>
+      await tt.run(async (ctx) => {
+        const agents = await ctx.db.query("agents").collect();
+
+        return (await ctx.db.query("crons").collect()).map((row) => ({
+          id: row._id,
+          agent: agents.find((agent) => agent._id === row.agentId)?.name,
+          timezone: row.timezone,
+          conversationKey: row.conversationKey,
+        }));
+      });
+
+    const first = await putCron(tt, ["intake", "tracy"], "intake", {
+      timezone: "Europe/Amsterdam",
+      conversationKey: "tg:1",
+    });
+    expect(first.status).toBe(200);
+    const [before] = await cronRows();
+    expect(before).toMatchObject({
+      agent: "intake",
+      timezone: "Europe/Amsterdam",
+      conversationKey: "tg:1",
+    });
+
+    expect((await putCron(tt, ["tracy"], "tracy")).status).toBe(200);
+    expect(await cronRows()).toEqual([
+      {
+        id: before!.id,
+        agent: "tracy",
+        timezone: undefined,
+        conversationKey: undefined,
+      },
+    ]);
+  });
+
+  test("a schedule an undeclared agent made at runtime is not taken over by a declared namesake", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    await putCron(tt, ["intake", "tracy"], "intake");
+    const runtime = await tt.run(async (ctx) => {
+      const row = (await ctx.db.query("crons").first())!;
+      await ctx.db.patch(row._id, { managedBy: undefined });
+
+      return await ctx.db.get(row._id);
+    });
+
+    expect((await putCron(tt, ["tracy"], "tracy")).status).toBe(200);
+    const rows = await tt.run(
+      async (ctx) => await ctx.db.query("crons").collect(),
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row._id === runtime!._id)).toEqual(runtime);
+  });
+
+  test("a moved one-time job is refused, not fired, when its new timezone puts it in the past", async (): Promise<void> => {
+    const tt = t();
+    await seedAccount(tt);
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString().slice(0, 19);
+    const at = { scheduleExpression: `at(${hourAgo})` };
+    const first = await putCron(tt, ["intake", "tracy"], "intake", {
+      ...at,
+      timezone: "Pacific/Honolulu",
+    });
+    expect(first.status).toBe(200);
+
+    expect((await putCron(tt, ["tracy"], "tracy", at)).status).toBe(400);
   });
 
   test("a sync without a revision applies after the previous sync finishes", async (): Promise<void> => {
@@ -307,7 +430,6 @@ async function get(tt: T): Promise<Response> {
   );
 }
 
-/** PUTs one agent per name, with `revision` when the caller read one. */
 async function put(
   tt: T,
   agents: string[],
@@ -357,37 +479,61 @@ async function put(
   );
 }
 
+async function putCron(
+  tt: T,
+  agents: string[],
+  owner: string,
+  overrides: {
+    timezone?: string;
+    conversationKey?: string;
+    scheduleExpression?: string;
+  } = {},
+): Promise<Response> {
+  return await tt.fetch(
+    `/v1/account/projects/${PROJECT}/stages/${STAGE}/manifest`,
+    {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${SECRET}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        manifest: {
+          version: 1,
+          project: PROJECT,
+          stage: STAGE,
+          resources: [
+            ...agents.map((name) => ({
+              kind: "agent",
+              name: name,
+              config: {
+                model: { provider: "custom", modelId: "Qwen3.6-27B" },
+                agent: { system: `You are ${name}.` },
+              },
+            })),
+            {
+              kind: "cron",
+              name: "mail",
+              config: {
+                name: "mail",
+                agentId: owner,
+                events: [
+                  { role: "user", content: [{ type: "text", text: "Mail." }] },
+                ],
+                scheduleExpression: "rate(1 hour)",
+                ...overrides,
+              },
+            },
+          ],
+        },
+        prune: false,
+      }),
+    },
+  );
+}
+
 async function seedAccount(tt: T): Promise<void> {
   const secretHash = await sha256Hex(SECRET);
 
-  await tt.run(async (ctx) => {
-    const now = Date.now();
-    const orgId = await ctx.db.insert("orgs", {
-      name: "beeblast",
-      slug: "beeblast",
-      ownerAuthId: "auth_owner",
-      plan: "free",
-      createdAt: now,
-    });
-    const userId = await ctx.db.insert("users", {
-      authId: "auth_owner",
-      email: "owner@example.com",
-      name: "Owner",
-      plan: "free",
-    });
-    await ctx.db.insert("orgMembers", {
-      orgId: orgId,
-      userId: userId,
-      role: "owner",
-      createdAt: now,
-    });
-    await ctx.db.insert("accounts", {
-      orgId: orgId,
-      username: "beeblast-dev",
-      secretHash: secretHash,
-      status: "active",
-      createdAt: now,
-      updatedAt: now,
-    });
-  });
+  await seedOwnerAccount(tt, secretHash, "auth_owner");
 }

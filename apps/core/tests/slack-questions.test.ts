@@ -2,6 +2,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { createHmac } from "node:crypto";
 import type { ChannelRequest } from "../src/shared/channels.ts";
 import { createSlackChannel } from "../src/shared/slack-channel.ts";
+import { stubPublicDns } from "./helpers/http.ts";
 
 const SIGNING_SECRET = "signing-secret";
 const STATUS_ID = "async_tool_2f1c9a9e-8d2f-4a7b-9c3d-0e1f2a3b4c5d";
@@ -126,7 +127,7 @@ describe("slack ask_questions", () => {
       userId: "U1",
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe("https://hooks.slack.com/actions/T1/1/abc");
+    expect(calls[0]!.url).toBe("https://93.184.216.34/actions/T1/1/abc");
     expect(calls[0]!.body).toMatchObject({ replace_original: true });
     expect(JSON.stringify(calls[0]!.body)).toContain("*prod*");
   });
@@ -204,8 +205,7 @@ function blockActionsRequest(payload: Record<string, unknown>): ChannelRequest {
   };
 }
 
-// Web API calls are form encoded with JSON-encoded blocks; response_url
-// calls are JSON.
+// Web API calls are form encoded with JSON-encoded blocks; response_url calls are JSON.
 function slackBody(raw: string): unknown {
   if (raw.startsWith("{")) return JSON.parse(raw);
   const params = Object.fromEntries(new URLSearchParams(raw));
@@ -214,8 +214,7 @@ function slackBody(raw: string): unknown {
   return { ...params, ...(blocks ? { blocks: blocks } : {}) };
 }
 
-// Captures every Slack call made while `run` executes, including the
-// fire-and-forget answer update, which a timer tick lets land.
+// A timer tick lets the fire-and-forget answer update land before the calls return.
 async function withSlackApi(run: () => Promise<void>): Promise<SlackCall[]> {
   const calls: SlackCall[] = [];
   const respond = async (
@@ -232,6 +231,7 @@ async function withSlackApi(run: () => Promise<void>): Promise<SlackCall[]> {
       headers: { "content-type": "application/json" },
     });
   };
+  const restoreDns = stubPublicDns();
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(respond, { preconnect: (): void => {} }),
   );
@@ -240,6 +240,7 @@ async function withSlackApi(run: () => Promise<void>): Promise<SlackCall[]> {
     await new Promise((resolve) => setTimeout(resolve, 0));
   } finally {
     fetchSpy.mockRestore();
+    restoreDns();
   }
 
   return calls;

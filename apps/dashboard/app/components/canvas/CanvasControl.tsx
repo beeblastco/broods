@@ -7,19 +7,17 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/app/components/ui/tooltip";
+import { cn } from "@/app/lib/utils";
 import { useReactFlow } from "@xyflow/react";
+import { History } from "lucide-react";
 import type { ReactNode } from "react";
 
-/**
- * How the canvas frames the whole architecture, on first paint and on every
- * press of the fit-view control. ReactFlow reads a bare `padding` number as a
- * fraction of the viewport, so 0.1 leaves a tenth of the frame as margin and
- * the architecture fills the rest. `maxZoom` caps how far a one-node stage
- * blows its card up.
- */
+// A bare `padding` is a fraction of the viewport; `maxZoom` stops a one-node stage blowing up.
 export const FIT_VIEW_OPTIONS = { maxZoom: 1.5, padding: 0.1 } as const;
 
-/** Top-left corners of the four cells in the tidy icon's 2x2 grid. */
+// Below React Flow's 0.5 floor: a wide architecture still fits a narrow window whole.
+export const CANVAS_MIN_ZOOM = 0.2;
+
 const TIDY_ICON_CELLS = [
   { x: 1.5, y: 1.5 },
   { x: 8, y: 1.5 },
@@ -36,7 +34,7 @@ export function CanvasControls({
 
   return (
     <TooltipProvider>
-      <div className="flex flex-col rounded-lg border border-border bg-card/80 p-0.5 backdrop-blur-md">
+      <div className="flex flex-col rounded-lg border border-border bg-card p-0.5">
         <ControlButton label="Zoom in" onClick={() => zoomIn()}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path
@@ -76,7 +74,6 @@ export function CanvasControls({
           label="Tidy up: re-lay out every node by its wiring"
           onClick={onTidy}
         >
-          {/* Stroke is set once here; SVG presentation attributes inherit. */}
           <svg
             width="14"
             height="14"
@@ -102,7 +99,48 @@ export function CanvasControls({
   );
 }
 
-/** One icon control; the label is both its tooltip and its accessible name. */
+/** Its own box under the controls; the dot says the list holds a deploy not seen yet. */
+export function CanvasDeploysButton({
+  active,
+  news,
+  onClick,
+}: {
+  active: boolean;
+  news: "failed" | "new" | null;
+  onClick: () => void;
+}): React.JSX.Element {
+  return (
+    <TooltipProvider>
+      <div
+        data-active={active ? "" : undefined}
+        className="relative flex flex-col rounded-lg border border-border bg-card p-0.5 data-active:border-foreground/40"
+      >
+        <ControlButton
+          label={
+            news === "failed"
+              ? "Deploys: the last one failed"
+              : news === "new"
+                ? "Deploys: a new one"
+                : "Deploys"
+          }
+          onClick={onClick}
+        >
+          <History className="size-3.5" />
+        </ControlButton>
+        {news && (
+          <span
+            aria-hidden
+            className={cn(
+              "pointer-events-none absolute top-1 right-1 size-1.5 rounded-full",
+              news === "failed" ? "bg-destructive" : "bg-success",
+            )}
+          />
+        )}
+      </div>
+    </TooltipProvider>
+  );
+}
+
 function ControlButton({
   label,
   onClick,

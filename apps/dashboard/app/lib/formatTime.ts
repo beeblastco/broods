@@ -5,66 +5,75 @@ const CLOCK: Intl.DateTimeFormatOptions = {
   hour12: false,
 };
 
-// Built once: creating the formatter is the expensive part of a call, and a
-// streaming table formats every visible row on each render.
-const DATE_TIME = new Intl.DateTimeFormat([], {
-  month: "short",
-  day: "numeric",
-  ...CLOCK,
-});
-
-const DATE_TIME_MILLIS = new Intl.DateTimeFormat([], {
-  month: "short",
-  day: "numeric",
-  ...CLOCK,
-  fractionalSecondDigits: 3,
-});
-
+// Built once: a streaming table formats every visible row on each render.
+const DATE_TIME = datePair(CLOCK);
+const DATE_TIME_MILLIS = datePair({ ...CLOCK, fractionalSecondDigits: 3 });
 const TIME = new Intl.DateTimeFormat([], CLOCK);
+const DATE = datePair({});
 
-const DATE = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
+interface DatePair {
+  otherYear: Intl.DateTimeFormat;
+  thisYear: Intl.DateTimeFormat;
+}
 
-/** `Sep 2` in the viewer's zone, for when a record was created. */
+/**
+ * Time since `ms` in one short word ("7m", "3h", "2d"), and the date past a week.
+ * `withYear` is for places with room for it: a card or a task row has none.
+ */
+export function formatAge(ms: number, now: number, withYear = false): string {
+  const minutes = Math.floor(Math.max(0, now - ms) / 60_000);
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h`;
+  if (minutes < 7 * 24 * 60) return `${Math.floor(minutes / (24 * 60))}d`;
+
+  return withYear ? formatDate(ms) : DATE.thisYear.format(ms);
+}
+
 export function formatDate(ms: number): string {
-  return DATE.format(ms);
+  return formatDay(DATE, ms);
 }
 
-/** `Sep 14, 16:44:07` in the viewer's zone, so a row is locatable across days. */
 export function formatDateTime(ms: number): string {
-  return DATE_TIME.format(ms);
+  return formatDay(DATE_TIME, ms);
 }
 
-/** `Sep 14, 16:44:07.312`, for log lines that land in the same second. */
-export function formatDateTimeMillis(ms: number): string {
-  return DATE_TIME_MILLIS.format(ms);
+/** `withYear` is for places with room for it: a log row's time column has none. */
+export function formatDateTimeMillis(ms: number, withYear = false): string {
+  return withYear
+    ? formatDay(DATE_TIME_MILLIS, ms)
+    : DATE_TIME_MILLIS.thisYear.format(ms);
 }
 
-/** Wall-clock `HH:MM:SS` in the viewer's zone, for log and span rows. */
 export function formatTime(ms: number): string {
   return TIME.format(ms);
 }
 
-/**
- * A length of time as a span row or a run row prints it: `812ms`, `4.10s`,
- * `1m 33s`, `2h 5m`. A wait on a person runs minutes to days, where
- * seconds stop reading well.
- */
 export function formatDuration(ms: number): string {
-  if (ms >= 3_600_000) {
-    return `${Math.floor(ms / 3_600_000)}h ${Math.floor((ms % 3_600_000) / 60_000)}m`;
-  }
-  if (ms >= 60_000) {
-    return `${Math.floor(ms / 60_000)}m ${Math.floor((ms % 60_000) / 1000)}s`;
-  }
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`;
+  if (ms < 999.5) return `${Math.round(ms)}ms`;
+  if (ms < 9950) return `${(ms / 1000).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 
-  return `${Math.round(ms)}ms`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
 }
 
-/** A `datetime-local` input value as epoch ms, null when empty or unparseable. */
-export function toEpochMs(value: string): number | null {
-  if (!value) return null;
-  const ms = new Date(value).getTime();
+function datePair(time: Intl.DateTimeFormatOptions): DatePair {
+  const day: Intl.DateTimeFormatOptions = {
+    month: "short",
+    day: "numeric",
+    ...time,
+  };
 
-  return Number.isFinite(ms) ? ms : null;
+  return {
+    otherYear: new Intl.DateTimeFormat([], { year: "numeric", ...day }),
+    thisYear: new Intl.DateTimeFormat([], day),
+  };
+}
+
+function formatDay({ otherYear, thisYear }: DatePair, ms: number): string {
+  const sameYear = new Date(ms).getFullYear() === new Date().getFullYear();
+
+  return (sameYear ? thisYear : otherYear).format(ms);
 }

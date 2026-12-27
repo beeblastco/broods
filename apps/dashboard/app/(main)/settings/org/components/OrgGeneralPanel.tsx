@@ -1,16 +1,19 @@
 "use client";
 
+import { PLAN_CONFIGS } from "@/app/lib/pricing";
+import { AutoSaveField } from "@/app/components/AutoSaveField";
 import { Section } from "@/app/components/Section";
+import {
+  CopyValue,
+  SettingRow,
+  SettingRows,
+} from "@/app/components/SettingRow";
 import { Badge } from "@/app/components/ui/badge";
-import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
-import { Input } from "@/app/components/ui/input";
-import { Label } from "@/app/components/ui/label";
+import { useSession } from "@/app/lib/session";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc } from "@broods/convex/_generated/dataModel";
 import { useMutation } from "convex/react";
-import { useState } from "react";
-import { toErrorMessage } from "@/app/lib/errors";
 
 interface Props {
   org: Doc<"orgs">;
@@ -18,12 +21,14 @@ interface Props {
 
 export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
   const { canWrite } = useOrgRole();
+  // A self-hosted install has no plans.
+  const { selfHosted } = useSession();
   const updateOrg = useMutation(api.org.orgs.update).withOptimisticUpdate(
     (localStore, args) => {
-      const active = localStore.getQuery(api.org.orgs.getActive, {});
+      const active = localStore.getQuery(api.dashboardReads.activeOrg, {});
       if (active && active._id === args.orgId && args.name !== undefined) {
         localStore.setQuery(
-          api.org.orgs.getActive,
+          api.dashboardReads.activeOrg,
           {},
           { ...active, name: args.name },
         );
@@ -31,77 +36,26 @@ export function OrgGeneralPanel({ org }: Props): React.JSX.Element {
     },
   );
 
-  const [name, setName] = useState(org.name);
-  const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [saveNotice, setSaveNotice] = useState<string | null>(null);
-
-  const dirty = name.trim() !== org.name && name.trim().length > 0;
-
-  async function handleSave(): Promise<void> {
-    if (!dirty) return;
-    setSaving(true);
-    setSaveError(null);
-    setSaveNotice(null);
-    try {
-      await updateOrg({ orgId: org._id, name: name.trim() });
-      setSaveNotice("Saved.");
-    } catch (err) {
-      setSaveError(toErrorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   return (
-    <Section
-      title="Organization details"
-      description="Rename this organization or review its plan."
-    >
-      <div className="grid gap-4">
-        <div className="grid gap-1">
-          <Label htmlFor="org-name" variant="muted" className="text-xs">
-            Name
-          </Label>
-          <div className="flex items-center gap-2">
-            <Input
-              id="org-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="flex-1"
-              readOnly={!canWrite}
-            />
-            {canWrite && (
-              <Button
-                size="sm"
-                className="cursor-pointer"
-                disabled={!dirty || saving}
-                onClick={handleSave}
-              >
-                {saving ? "Saving..." : "Save"}
-              </Button>
-            )}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Slug: <code className="font-mono">{org.slug}</code>
-          </p>
-          {saveError && <p className="text-xs text-destructive">{saveError}</p>}
-          {saveNotice && (
-            <p className="text-xs text-muted-foreground">{saveNotice}</p>
-          )}
-        </div>
-
-        <div className="grid gap-1">
-          <Label variant="muted" className="text-xs">
-            Plan
-          </Label>
-          <div>
-            <Badge variant="secondary" className="text-xs uppercase">
-              {org.plan}
-            </Badge>
-          </div>
-        </div>
-      </div>
+    <Section title="General">
+      <SettingRows>
+        <AutoSaveField
+          id="org-name"
+          label="Name"
+          value={org.name}
+          readOnly={!canWrite}
+          validate={(next) => (next ? null : "Name is required.")}
+          onSave={(next) => updateOrg({ orgId: org._id, name: next })}
+        />
+        <SettingRow label="Slug">
+          <CopyValue value={org.slug} label="slug" />
+        </SettingRow>
+        {!selfHosted && (
+          <SettingRow label="Plan">
+            <Badge variant="secondary">{PLAN_CONFIGS[org.plan].label}</Badge>
+          </SettingRow>
+        )}
+      </SettingRows>
     </Section>
   );
 }

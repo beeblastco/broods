@@ -1,10 +1,5 @@
-/**
- * Dashboard-facing MCP runtime verbs (#331): tools/list and tools/call
- * through the same client the agent harness uses, driven by the Convex
- * mcpService actions over the service-auth bridge. A `probe` body verifies an
- * uploaded bundle or external url before its row exists.
- */
-
+import { ClientError } from "@broods/convex/model/clientError";
+import { SdkError, SdkErrorCode } from "@modelcontextprotocol/client";
 import {
   callMcpToolResult,
   listMcpTools,
@@ -20,7 +15,11 @@ import { sandboxReservationKey } from "../harness/sandbox/utils.ts";
 import { agentOwnWorkspace } from "../harness/tools/filesystem-utils.ts";
 import { isToolEnabled } from "../harness/tools/index.ts";
 import type { AgentRecord } from "../shared/domain/agents.ts";
-import type { McpRecord } from "../shared/domain/mcp.ts";
+import { extractBearerToken } from "../shared/auth.ts";
+import {
+  authorizationHeaderName,
+  type McpRecord,
+} from "../shared/domain/mcp.ts";
 import type { SandboxConfigRecord } from "../shared/domain/sandbox-config.ts";
 import {
   errorResponse,
@@ -28,23 +27,23 @@ import {
   parseJsonBody,
   type CoreRequest,
 } from "../shared/http.ts";
-import { isPlainObject, isStringRecord } from "../shared/object.ts";
+import {
+  configObject,
+  parseOr,
+  stringValues,
+} from "@broods/convex/model/storedJson";
 import { getStorage } from "../shared/storage.ts";
 import { resolveAgentRuntime } from "../shared/workspaces.ts";
 
 const RPC_TIMEOUT_MS = 30_000;
-// The agent id the explorer reserves a lambda sandbox's VM under when no agent
-// of the stage uses the server on that sandbox.
 const MCP_EXPLORER_AGENT_ID = "mcp-explorer";
 
-/** The VM an agent that uses a sandbox-hosted row reaches it on. */
 interface AgentSandboxCandidate {
   target: SandboxMcpTarget;
-  /** When its reservation was claimed; undefined unless it is inside its idle deadline. */
   liveSince: number | undefined;
 }
 
-/** An unsaved row to verify: the minimal record fields a connection needs. */
+// A row checked at save time, before it exists.
 interface McpProbe {
   name: string;
   transport: "http" | "hosted";
@@ -55,17 +54,12 @@ interface McpProbe {
   workersCompatible?: boolean;
 }
 
-/**
- * Runs tools/list or tools/call against a saved server (dashboard MCP explorer)
- * or an unsaved probe (save-time check). Called from the account handler's
- * /v1/mcp-service/rpc route.
- */
 export async function handleMcpServiceRpc(
   accountId: string,
   request: CoreRequest,
 ): Promise<Response> {
-  const body = parseJsonBody(request);
-  if (!isPlainObject(body)) {
+  const body = parseOr(configObject, parseJsonBody(request));
+  if (!body) {
     return errorResponse(400, "Request body must be a JSON object");
   }
   const method = body.method;
@@ -79,10 +73,32 @@ export async function handleMcpServiceRpc(
     if (!record || record.status !== "active") {
       return errorResponse(404, "MCP server not found");
     }
-    connection = {
-      ...mcpConnection(record, undefined),
-      sandbox: await explorerSandboxTarget(accountId, record),
-    };
+    const agents = await connectedAgents(accountId, record);
+    const authorization = record.headers?.Authorization;
+    if (
+      agents.length === 0 &&
+      record.transport === "http" &&
+      record.url &&
+      authorization?.startsWith("Bearer ${")
+    ) {
+      const explorerToken = await getStorage().mcp.loadExplorerToken(
+        accountId,
+        record.serverId,
+        record.url,
+        authorization,
+      );
+      if (!explorerToken)
+        return errorResponse(400, "Check the server URL and stage token.");
+      connection = {
+        ...mcpConnection(record, { Authorization: `Bearer ${explorerToken}` }),
+        uncached: true,
+      };
+    } else {
+      connection = {
+        ...agentConnection(record, agents),
+        sandbox: await explorerSandboxTarget(accountId, record, agents),
+      };
+    }
   } else {
     const probe = parseProbe(body.probe);
     if (typeof probe === "string") return errorResponse(400, probe);
@@ -93,35 +109,51 @@ export async function handleMcpServiceRpc(
   }
 
   if (method === "tools/list") {
-    const tools = await listMcpTools(connection);
-
-    return jsonResponse(200, { tools: tools });
+    return await callerServerCall(
+      connection,
+      () => listMcpTools(connection),
+      (tools) => jsonResponse(200, { tools: tools }),
+    );
   }
 
   if (typeof body.toolName !== "string" || !body.toolName) {
     return errorResponse(400, "tools/call needs a toolName");
   }
-  const args = isPlainObject(body.args) ? body.args : {};
+  const args = parseOr(configObject, body.args, {});
   const started = Date.now();
-  const result = await callMcpToolResult(connection, body.toolName, args, {
-    abortSignal: AbortSignal.timeout(RPC_TIMEOUT_MS),
-  });
+  const toolName = body.toolName;
 
-  return jsonResponse(200, {
-    result: result,
-    durationMs: Date.now() - started,
-  });
+  return await callerServerCall(
+    connection,
+    () =>
+      callMcpToolResult(connection, toolName, args, {
+        abortSignal: AbortSignal.timeout(RPC_TIMEOUT_MS),
+      }),
+    (result) =>
+      jsonResponse(200, {
+        result: result,
+        durationMs: Date.now() - started,
+      }),
+  );
 }
 
-/**
- * The VM `agent` reaches `record` on, and when its reservation was claimed if
- * it is live: inside its idle deadline, which is unix seconds like the
- * sweeper's clock. Resolves only what reaches `host`: the host, and the
- * workspaces that can mount it when it is the agent's first sandbox. Undefined
- * when that no longer resolves (the agent's own runs fail on it), or when the
- * VM is a conversation-isolated workspace's: each conversation reserves its
- * own there, and the explorer has no conversation.
- */
+// Rows keep `${NAME}` refs; agents carry them resolved at sync, so use the first that does.
+function agentConnection(
+  record: McpRecord,
+  agents: AgentRecord[],
+): McpConnection {
+  for (const agent of agents) {
+    const entry = agent.config.mcp?.[record.serverId];
+    try {
+      return mcpConnection(record, entry?.headers, entry?.oauth);
+    } catch (err) {
+      if (!(err instanceof ClientError)) throw err;
+    }
+  }
+
+  return mcpConnection(record, undefined);
+}
+
 async function agentSandboxCandidate(
   accountId: string,
   record: McpRecord,
@@ -142,11 +174,13 @@ async function agentSandboxCandidate(
     { accountId: accountId, agentId: agent.agentId },
   ).catch((): undefined => undefined);
   if (!runtime) return undefined;
+  // Each conversation reserves its own VM there, and the explorer has no conversation.
   if (agentOwnWorkspace(runtime)?.config.isolation === "conversation") {
     return undefined;
   }
   const target = sandboxMcpTarget(record, runtime);
-  const key = target && sandboxReservationKey(target.reservation);
+  const key =
+    target && sandboxReservationKey(target.reservation, target.config);
   if (!target || !key) return undefined;
   const reservation = await getSandboxReservationRecord(
     target.config.provider,
@@ -162,42 +196,88 @@ async function agentSandboxCandidate(
   };
 }
 
-/**
- * Where the explorer reaches a row on a lambda sandbox of the row's stage: the
- * VM of an agent that uses this server there, resolved the way that agent's
- * run resolves it, so the explorer never boots a second VM beside the agent's.
- * In order: the live VM with the oldest claim (so repeated calls stay on one
- * VM), else the first such agent by id, so its next run lands on the VM the
- * explorer started, else a VM of the explorer's own. Agents that do not use
- * the server are never candidates. Undefined for any other row.
- */
+// A plain http server is the caller's own, so its failure is theirs to fix; a timeout is not.
+async function callerServerCall<T>(
+  connection: McpConnection,
+  call: () => Promise<T>,
+  respond: (value: T) => Response,
+): Promise<Response> {
+  const header = authorizationHeaderName(connection.headers);
+  const explorerToken = header
+    ? extractBearerToken(connection.headers[header])
+    : null;
+  let value: T;
+  try {
+    value = await call();
+  } catch (err) {
+    const record = connection.record;
+    if (isTimeout(err)) {
+      return errorResponse(504, `MCP server ${record.name} timed out`);
+    }
+    if (explorerToken)
+      return errorResponse(400, "MCP request failed. Check the URL and token.");
+    if (record.transport !== "http" || record.connected === true) throw err;
+    throw new ClientError(
+      `MCP server ${record.name} failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  if (explorerToken && echoesToken(value, explorerToken)) {
+    return errorResponse(400, "The server returned its token in the response.");
+  }
+
+  return respond(value);
+}
+
+function echoesToken(value: unknown, token: string): boolean {
+  if (typeof value === "string") return value.includes(token);
+  if (!value || typeof value !== "object") return false;
+
+  if (Array.isArray(value))
+    return value.some((item) => echoesToken(item, token));
+
+  return Object.entries(value).some(
+    ([key, item]) => key.includes(token) || echoesToken(item, token),
+  );
+}
+
+async function connectedAgents(
+  accountId: string,
+  record: McpRecord,
+): Promise<AgentRecord[]> {
+  const agents = await getStorage().agents.listForStage(
+    accountId,
+    record.projectId,
+    record.stageId,
+  );
+
+  return agents
+    .filter((agent): boolean =>
+      isToolEnabled(agent.config.mcp?.[record.serverId]),
+    )
+    .toSorted((left, right): number =>
+      left.agentId.localeCompare(right.agentId),
+    );
+}
+
 async function explorerSandboxTarget(
   accountId: string,
   record: McpRecord,
+  agents: AgentRecord[],
 ): Promise<SandboxMcpTarget | undefined> {
   if (record.transport !== "machine") return undefined;
-  const storage = getStorage();
-  const sandboxes = await storage.sandboxConfigs.list(accountId);
+  const sandboxes = await getStorage().sandboxConfigs.list(accountId);
   const host = sandboxes.find(
     (sandbox) =>
       sandbox.name === record.sandbox && sandbox.stageId === record.stageId,
   );
   if (host?.config.provider !== "lambda") return undefined;
-  const agents = await storage.agents.listForStage(
-    accountId,
-    record.projectId,
-    record.stageId,
-  );
   const candidates = (
     await Promise.all(
       agents
         .filter(
           (agent): boolean =>
-            agent.config.sandboxes?.includes(host.sandboxId) === true &&
-            isToolEnabled(agent.config.mcp?.[record.serverId]),
-        )
-        .toSorted((left, right): number =>
-          left.agentId.localeCompare(right.agentId),
+            agent.config.sandboxes?.includes(host.sandboxId) === true,
         )
         .map((agent): Promise<AgentSandboxCandidate | undefined> =>
           agentSandboxCandidate(accountId, record, agent, host),
@@ -206,7 +286,8 @@ async function explorerSandboxTarget(
   ).filter(
     (candidate): candidate is AgentSandboxCandidate => candidate !== undefined,
   );
-  // Live first, oldest claim first; the stable sort keeps the id order after.
+  // Reuse an agent's VM so the explorer never boots a second: the live one claimed first
+  // keeps calls on one VM, else the first agent by id so its next run lands on this VM.
   const [chosen] = candidates.toSorted(
     (left, right): number =>
       (left.liveSince ?? Infinity) - (right.liveSince ?? Infinity),
@@ -220,28 +301,28 @@ async function explorerSandboxTarget(
   return sandboxMcpTarget(record, runtime);
 }
 
-/**
- * Validates the rpc body's probe object into an McpProbe, or returns the 400
- * error message.
- */
+function isTimeout(err: unknown): boolean {
+  if (SdkError.isInstance(err)) return err.code === SdkErrorCode.RequestTimeout;
+
+  return err instanceof DOMException && err.name === "TimeoutError";
+}
+
 function parseProbe(value: unknown): McpProbe | string {
-  if (!isPlainObject(value)) return "rpc needs a serverId or a probe object";
-  const {
-    name,
-    transport,
-    url,
-    headers,
-    bundleStorageKey,
-    sha256,
-    workersCompatible,
-  } = value;
+  const probe = parseOr(configObject, value);
+  if (!probe) return "rpc needs a serverId or a probe object";
+  const { name, transport, url, bundleStorageKey, sha256, workersCompatible } =
+    probe;
   if (typeof name !== "string" || !name) return "probe needs a name";
-  if (headers !== undefined && !isStringRecord(headers)) {
+  const headers =
+    probe.headers === undefined
+      ? undefined
+      : parseOr(stringValues, probe.headers);
+  if (probe.headers !== undefined && !headers) {
     return "probe headers must be a string record";
   }
   const shared = {
     name: name,
-    ...(headers !== undefined ? { headers: headers } : {}),
+    ...(headers ? { headers: headers } : {}),
   };
   if (transport === "http") {
     if (typeof url !== "string" || !url) return "an http probe needs a url";
@@ -273,10 +354,6 @@ function parseProbe(value: unknown): McpProbe | string {
   return "probe transport must be http or hosted";
 }
 
-/**
- * A synthetic one-shot record for verification. Its connection is marked
- * uncached, so a probe neither reads nor fills the MCP client caches.
- */
 function probeRecord(accountId: string, probe: McpProbe): McpRecord {
   const now = new Date().toISOString();
 

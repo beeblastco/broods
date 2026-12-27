@@ -1,24 +1,26 @@
+"use client";
+
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/app/components/ui/tooltip";
+import { CopyButton } from "@/app/components/CopyButton";
 import { Lock } from "lucide-react";
+import { useRouteIntent } from "@/app/hooks/useRouteIntent";
+import { useParams, useSearchParams } from "next/navigation";
 import type { ReactNode } from "react";
 
-/**
- * What an empty list says: one line, an optional second in muted text, and
- * at most one action. No card around it, so it reads the same inside a
- * table frame and on a bare page.
- */
 export function EmptyState({
   title,
   detail,
+  command,
   action,
   icon,
 }: {
   title: string;
-  detail?: string;
+  detail?: ReactNode;
+  command?: string;
   action?: ReactNode;
   icon?: ReactNode;
 }): React.JSX.Element {
@@ -26,13 +28,18 @@ export function EmptyState({
     <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
       {icon && <div className="text-muted-foreground">{icon}</div>}
       <p className="text-sm text-foreground">{title}</p>
-      {detail && <p className="text-xs text-muted-foreground">{detail}</p>}
+      {detail && <p className="text-sm text-muted-foreground">{detail}</p>}
+      {command && (
+        <div className="flex items-center gap-1 text-sm">
+          <code className="font-mono text-foreground">{command}</code>
+          <CopyButton value={command} label="command" />
+        </div>
+      )}
       {action && <div className="mt-2">{action}</div>}
     </div>
   );
 }
 
-/** A whole page or list the viewer may not see: one lock and the permission to ask for. */
 export function NoPermission({
   permission,
   scope,
@@ -49,26 +56,49 @@ export function NoPermission({
   );
 }
 
-/** A cell, field or value the viewer may not read: a lock with the reason on hover. */
 export function LockedValue({
   reason = "No permission",
   children,
 }: {
   reason?: string;
-  /** What shows beside the lock; the plain value when it may be seen but not changed. */
   children?: ReactNode;
 }): React.JSX.Element {
   return (
     <Tooltip>
-      <TooltipTrigger
-        render={
-          <span className="inline-flex cursor-default items-center gap-1.5 text-muted-foreground" />
-        }
-      >
-        <Lock className="size-3" aria-label={reason} />
-        {children ?? "No permission"}
+      <TooltipTrigger render={<span className="cursor-default" />}>
+        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+          <Lock className="size-3" aria-label={reason} />
+          {children ?? "No permission"}
+        </span>
       </TooltipTrigger>
       <TooltipContent>{reason}</TooltipContent>
     </Tooltip>
+  );
+}
+
+export function PageLink({
+  href,
+  children,
+}: {
+  href: string;
+  children: ReactNode;
+}): React.JSX.Element {
+  const { handlers } = useRouteIntent();
+  const { projectId } = useParams<{ projectId?: string }>();
+  const stage = useSearchParams().get("stage");
+  // A project link keeps the open stage, or it lands on the default one.
+  const target =
+    stage && projectId && href.startsWith(`/${projectId}`)
+      ? `${href}${href.includes("?") ? "&" : "?"}stage=${stage}`
+      : href;
+
+  return (
+    <a
+      href={target}
+      className="cursor-pointer text-foreground underline underline-offset-2"
+      {...handlers(target)}
+    >
+      {children}
+    </a>
   );
 }

@@ -1,10 +1,5 @@
 "use client";
 
-/**
- * Raw JSON editor for the connected agent's `skills` branch, matching the Agent
- * and Workspace cards' Config tabs so the whole slice (enabled, allowed) can be
- * edited in one place.
- */
 import { BranchEditor } from "@/app/components/side-panel/BranchEditor";
 import { useConnectedAgentConfig } from "@/app/hooks/useConnectedAgentConfig";
 import {
@@ -24,7 +19,7 @@ export function SkillConfigTab({
       agentConfig as FlatAgentConfig | undefined,
       "skills",
     ) as Record<string, unknown>;
-    // Strip stale keys from previous schema versions
+    // `publish` is a retired key: never show or save it.
     const clean = { ...raw };
     delete (clean as Record<string, unknown>).publish;
 
@@ -34,7 +29,7 @@ export function SkillConfigTab({
   if (!agentConfig) {
     return (
       <div className="flex flex-1 items-center justify-center p-4">
-        <p className="text-center text-xs text-muted-foreground">
+        <p className="text-center text-sm text-muted-foreground">
           Wire this skill to an agent to edit its configuration.
         </p>
       </div>
@@ -42,7 +37,7 @@ export function SkillConfigTab({
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4">
+    <div className="flex flex-1 flex-col gap-5 fade-block overflow-y-auto p-4">
       <BranchEditor
         title="Skills"
         value={skills}

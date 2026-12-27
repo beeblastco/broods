@@ -61,8 +61,9 @@ describe("gmail channel adapter", () => {
     expect(first?.eventId).toBe("gmail:m1");
     expect(first?.conversationKey).toBe(`gmail:${MAILBOX}:t1`);
     expect(first?.identity?.userId).toBe("alice@example.com");
-    expect(String(first?.content)).toContain("Subject: Re: plan\nDate:");
-    expect(String(first?.content)).toContain("First");
+    const text = typeof first?.content === "string" ? first.content : "";
+    expect(text).toContain("Subject: Re: plan\nDate:");
+    expect(text).toContain("First");
     expect(second?.eventId).toBe("gmail:m2");
     expect(listingQuery(calls)).toStartWith("in:inbox -from:me after:");
   });
@@ -334,7 +335,7 @@ function stubGoogle(messages: Record<string, string>[]): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = google(async (url, init): Promise<Response> => {
     calls.push({
-      body: String(init?.body ?? ""),
+      body: typeof init?.body === "string" ? init.body : "",
       method: init?.method ?? "GET",
       url: url,
     });

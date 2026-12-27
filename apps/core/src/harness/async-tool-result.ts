@@ -1,9 +1,20 @@
-/** Async tool result, callback, delivery, and observed state in Convex. */
-
+import type { PrincipalLink } from "../shared/domain/principal.ts";
+import type {
+  Handback,
+  HandbackMove,
+  SweptHandback,
+} from "@broods/convex/model/subagentResults";
 import type { JSONValue } from "ai";
 import type { ChannelIdentity } from "../shared/channels.ts";
+import { restoredKeys, storableValue } from "../shared/convex/keys.ts";
 import { runtime } from "../shared/convex/runtime.ts";
-import { redactWithRunSecrets, runSecretValues } from "../shared/log.ts";
+import { toErrorMessage } from "../shared/errors.ts";
+import {
+  logError,
+  redactWithRunSecrets,
+  runSecretValues,
+} from "../shared/log.ts";
+import type { JobWatchRecord } from "./job-watch.ts";
 import type { ReservedSandbox } from "./sandbox/types.ts";
 export type AsyncToolStatus = "processing" | "completed" | "failed";
 export type AsyncToolDelivery =
@@ -33,28 +44,31 @@ export interface AsyncToolResultRecord {
   response?: JSONValue;
   error?: string;
   delivery?: AsyncToolDelivery;
-  observed?: boolean;
-  // The machine a detached job launched on; Convex fails the settle if the
-  // reservation stops naming it. Vercel's id is a name shared by every
-  // replacement, so the fence never trips there.
+  principalChain?: PrincipalLink[];
+  handback?: Handback;
+  // The settle fails once the reservation stops naming this machine. Vercel reuses one id
+  // across replacements, so the fence never trips there.
   sandbox?: ReservedSandbox;
+  jobWatch?: JobWatchRecord & {
+    droppingLine?: boolean;
+    isRunClean?: boolean;
+    restingReservedUntil?: number;
+    shippedBytes: number;
+  };
   expiresAt: number;
 }
-/** Records the machine a background bash job launched on, so a replaced machine fails its settle. */
 export function bindAsyncToolResultSandbox(
   resultId: string,
   sandbox: ReservedSandbox,
+  jobWatch?: JobWatchRecord,
 ): Promise<null> {
   return runtime.mutate("bindAsyncToolResultSandbox", {
     resultId: resultId,
     sandbox: sandbox,
+    ...(jobWatch ? { jobWatch: jobWatch } : {}),
   });
 }
-/**
- * A row for a tool that settles on its own later (a background job, an open
- * question). Its parent event is unique to the row, derived from the turn that
- * started it, so settling it resumes the conversation alone.
- */
+// The parent event is unique to the row, so settling it resumes the conversation alone.
 export function createDetachedAsyncToolResult(options: {
   eventId: string;
   tag: string;
@@ -64,39 +78,35 @@ export function createDetachedAsyncToolResult(options: {
   toolCallId: string;
   input: unknown;
   delivery: AsyncToolDelivery;
+  // Who started the launching run: the resume this row causes keeps that requester.
+  principalChain?: PrincipalLink[] | undefined;
   completionToken?: string;
 }): Promise<boolean> {
   const { eventId, tag, ...row } = options;
 
   return runtime.mutate("createAsyncToolResult", {
     ...row,
-    input: redactWithRunSecrets(options.input),
+    input: storableValue(redactWithRunSecrets(options.input)),
     parentEventId: `${eventId}:${tag}:${options.resultId}`,
   });
 }
-/** Inserts a `processing` row for an async tool call; `AsyncToolCoordinator` calls it before the tool starts in the background. */
-export function createPendingAsyncToolResult(options: {
-  resultId: string;
-  parentEventId: string;
-  conversationKey: string;
-  toolName: string;
-  toolCallId: string;
-  input: unknown;
-  delivery?: AsyncToolDelivery;
-  completionToken?: string;
-}): Promise<boolean> {
-  return runtime.mutate("createAsyncToolResult", {
-    ...options,
-    input: redactWithRunSecrets(options.input),
-  });
+// The exact event that made the row: undoes `createDetachedAsyncToolResult`'s `:<tag>:<resultId>`.
+export function askingEventId(
+  row: Pick<AsyncToolResultRecord, "parentEventId" | "resultId">,
+): string {
+  const tagged = row.parentEventId.slice(0, -`:${row.resultId}`.length);
+
+  return tagged.slice(0, tagged.lastIndexOf(":"));
 }
 /** Reads one async tool row; the handler uses it for callbacks, answers and continuation runs. */
-export function getAsyncToolResult(
+export async function getAsyncToolResult(
   resultId: string,
 ): Promise<AsyncToolResultRecord | null> {
-  return runtime.query("getAsyncToolResult", { resultId: resultId });
+  const row = await runtime.query("getAsyncToolResult", { resultId: resultId });
+
+  return row && loadedAsyncToolResult(row);
 }
-/** Settles a still-processing row as completed; the coordinator and `async_status` call it. */
+/** Settles a still-processing row as completed; `async_status` calls it. */
 export async function markAsyncToolResultCompleted(options: {
   resultId: string;
   response?: JSONValue;
@@ -104,11 +114,10 @@ export async function markAsyncToolResultCompleted(options: {
   await runtime.mutate("updateAsyncToolResult", {
     resultId: options.resultId,
     status: "completed",
-    response: redactWithRunSecrets(options.response),
+    response: storableValue(redactWithRunSecrets(options.response)),
     onlyWhenProcessing: true,
   });
 }
-/** Settles a still-processing row as failed; the coordinator, tools and questions call it. */
 export async function markAsyncToolResultFailed(options: {
   resultId: string;
   error: string;
@@ -120,28 +129,56 @@ export async function markAsyncToolResultFailed(options: {
     onlyWhenProcessing: true,
   });
 }
-/** Marks a finished row observed so it is not delivered again; `async_status` calls it. */
-export async function markAsyncToolResultObserved(
-  resultId: string,
-): Promise<void> {
-  await runtime.mutate("observeAsyncToolResult", { resultId: resultId });
+export async function listOwedAsyncToolResults(options: {
+  handback: SweptHandback;
+  status: AsyncToolStatus;
+  updatedAfter: string;
+  updatedBefore: string;
+  cursor: string | null;
+}): Promise<{
+  page: AsyncToolResultRecord[];
+  cursor: string;
+  isDone: boolean;
+}> {
+  const owed = await runtime.query("listOwedAsyncToolResults", options);
+
+  return { ...owed, page: owed.page.map((row) => loadedAsyncToolResult(row)) };
 }
-/**
- * The event a person started, for a run that continues it: everything before the
- * first `:async-` segment of a detached or continuation event id. Traces use it to
- * group an answer's run with the run that asked.
- */
+// True when a queued continuation will deliver it: the caller must not hand it over itself.
+export async function markAsyncToolHandback(
+  resultId: string,
+  handback: HandbackMove,
+): Promise<void> {
+  try {
+    await runtime.mutate("markAsyncToolHandback", {
+      resultId: resultId,
+      handback: handback,
+    });
+  } catch (error) {
+    logError("Failed to record an async tool result's hand-back", {
+      resultId: resultId,
+      handback: handback,
+      error: toErrorMessage(error),
+    });
+  }
+}
+// Only these tags end the root: a person's own event id may start with `async-` too.
+const CONTINUATION_TAG = /:async-(?:bg|question|subagent|tools)(?::|$)/;
+
 export function rootEventId(eventId: string): string {
-  const index = eventId.indexOf(":async-");
+  const index = eventId.search(CONTINUATION_TAG);
 
   return index === -1 ? eventId : eventId.slice(0, index);
 }
-/**
- * Settles a still-processing row from outside the run, for background job
- * callbacks and question answers. Null when already settled. `secretValues`
- * are the run's own, from a caller that no run's context covers.
- */
-export function settleAsyncToolResultFromCallback(options: {
+// Root event, not parent: a detached row's parent event id already names the row.
+export function asyncToolContinuationEventId(
+  row: Pick<AsyncToolResultRecord, "parentEventId" | "resultId">,
+): string {
+  return `${rootEventId(row.parentEventId)}:async-tools:${row.resultId}`;
+}
+
+// A callback runs outside any run's context, so it passes the run's `secretValues` itself.
+export async function settleAsyncToolResultFromCallback(options: {
   resultId: string;
   status: "completed" | "failed";
   response?: JSONValue;
@@ -149,13 +186,16 @@ export function settleAsyncToolResultFromCallback(options: {
   secretValues?: readonly string[];
 }): Promise<AsyncToolResultRecord | null> {
   const secretValues = [...runSecretValues(), ...(options.secretValues ?? [])];
-
-  return runtime.mutate("updateAsyncToolResult", {
+  const row = await runtime.mutate("updateAsyncToolResult", {
     resultId: options.resultId,
     status: options.status,
     onlyWhenProcessing: true,
     ...(options.status === "completed"
-      ? { response: redactWithRunSecrets(options.response, secretValues) }
+      ? {
+          response: storableValue(
+            redactWithRunSecrets(options.response, secretValues),
+          ),
+        }
       : {
           error: redactWithRunSecrets(
             options.error ?? "Async tool call failed",
@@ -163,8 +203,21 @@ export function settleAsyncToolResultFromCallback(options: {
           ),
         }),
   });
+
+  return row && loadedAsyncToolResult(row);
 }
-/** Checks a callback's completion token against the row; the handler calls it before settling. */
+// Restores the `input` and `response` every writer stores by storableValue.
+export function loadedAsyncToolResult(
+  row: AsyncToolResultRecord,
+): AsyncToolResultRecord {
+  return {
+    ...row,
+    input: restoredKeys(row.input),
+    ...(row.response === undefined
+      ? {}
+      : { response: restoredKeys(row.response) }),
+  };
+}
 export function verifyAsyncToolCompletionToken(
   resultId: string,
   completionToken: string,

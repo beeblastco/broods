@@ -1,10 +1,15 @@
-/**
- * Status route compatibility tests: the durable ingress record merges with the
- * async agent result so approval-required and still-running async runs keep the
- * pre-ingress top-level polling contract.
- */
-
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { convexToJson, jsonToConvex, type Value } from "convex/values";
+import {
+  recordAsyncAgentResult,
+  type AsyncAgentOutcome,
+} from "../src/harness/async-agent-result.ts";
+import { turnSettlement } from "../src/harness/continuation.ts";
+import {
+  outcomeSettlement,
+  settleIngress,
+  takeNextIngress,
+} from "../src/harness/ingress.ts";
 import {
   hashAccountSecret,
   type AccountRecord,
@@ -30,6 +35,11 @@ const ACCOUNT: AccountRecord = {
 const RUN_ID = `run_${"a".repeat(32)}`;
 const SCOPED_EVENT_ID = "acct:acct_1:agent:agent_1:api:one";
 const SCOPED_CONVERSATION_KEY = "acct:acct_1:agent:agent_1:api:conversation-1";
+const OWNER = {
+  conversationKey: SCOPED_CONVERSATION_KEY,
+  ownerEventId: SCOPED_EVENT_ID,
+  ownerGeneration: 1,
+};
 const APPROVALS = [
   {
     approvalId: "approval-1",
@@ -39,7 +49,14 @@ const APPROVALS = [
   },
 ];
 
+interface StoredRun {
+  result: unknown;
+  row: Record<string, unknown>;
+}
+
 const originalQuery = runtime.query.bind(runtime);
+const originalMutate = runtime.mutate.bind(runtime);
+const writes: Record<string, unknown>[] = [];
 let ingressRow: Record<string, unknown> | null;
 let asyncRow: Record<string, unknown> | null;
 
@@ -57,6 +74,9 @@ beforeEach(() => {
   } as unknown as Storage);
   runtime.query = (async (name: string) => {
     if (name === "getIngressStatus") return ingressRow;
+    if (name === "getIngressStatusWithResult") {
+      return ingressRow ? { ingress: ingressRow, asyncResult: asyncRow } : null;
+    }
     if (name === "getAsyncAgentResult") return asyncRow;
 
     return null;
@@ -66,6 +86,8 @@ beforeEach(() => {
 afterEach(() => {
   resetStorageForTests();
   runtime.query = originalQuery;
+  runtime.mutate = originalMutate;
+  writes.length = 0;
 });
 
 function statusRequest(): Promise<Response> {
@@ -119,10 +141,114 @@ describe("status route ingress/async merge", () => {
     const response = await statusRequest();
     expect(response.status).toBe(200);
     const payload = await responseJson(response);
-    expect(payload.status).toBe("awaiting_approval");
-    expect(payload.approvals).toEqual(APPROVALS);
-    expect(payload.conversationKey).toBe("conversation-1");
+    expect(payload).toMatchObject({
+      status: "awaiting_approval",
+      approvals: APPROVALS,
+      conversationKey: "conversation-1",
+    });
   });
+
+  it.each<[string, (outcome: AsyncAgentOutcome) => Promise<StoredRun>]>([
+    [
+      "the run's settle",
+      async (outcome) => {
+        await settleIngress({
+          conversationKey: SCOPED_CONVERSATION_KEY,
+          ownerEventId: SCOPED_EVENT_ID,
+          ownerGeneration: 1,
+          ...outcomeSettlement(outcome),
+          asyncResult: { eventIds: [SCOPED_EVENT_ID], outcome: outcome },
+        });
+        const settled = writes[0] as {
+          result: unknown;
+          asyncResult: { outcome: Record<string, unknown> };
+        };
+
+        return { result: settled.result, row: settled.asyncResult.outcome };
+      },
+    ],
+    [
+      "the fallback row",
+      async (outcome) => {
+        await takeNextIngress(OWNER, outcomeSettlement(outcome));
+        await recordAsyncAgentResult(SCOPED_EVENT_ID, outcome);
+        const settled = writes[0] as { settle: { result: unknown } };
+
+        return { result: settled.settle.result, row: writes[1] ?? {} };
+      },
+    ],
+  ])(
+    "serves an approval input with keys Convex refuses, written by %s, as the model wrote it",
+    async (_, write) => {
+      const approvals = [
+        {
+          approvalId: "approval-1",
+          toolCallId: "call-1",
+          toolName: "kb__search",
+          input: { filters: { $eq: 1 }, "~tag": 1 },
+        },
+      ];
+      const outcome: AsyncAgentOutcome = {
+        status: "awaiting_approval",
+        approvals: approvals,
+      };
+      runtime.mutate = (async (_name: string, args: Value) => {
+        writes.push(wire(args) as Record<string, unknown>);
+
+        return null;
+      }) as never;
+      const stored = await write(outcome);
+      ingressRow = ingress({ result: stored.result });
+      asyncRow = {
+        ...stored.row,
+        eventId: SCOPED_EVENT_ID,
+        conversationKey: SCOPED_CONVERSATION_KEY,
+        createdAt: "2026-06-01T00:00:00.000Z",
+        updatedAt: "2026-06-01T00:00:01.000Z",
+        expiresAt: 1780000000,
+      };
+
+      const payload = await responseJson(await statusRequest());
+      expect(JSON.stringify(stored)).toContain('{"~":"[\\"$eq\\"]","~0":1}');
+      expect(payload).toMatchObject({
+        approvals: structuredClone(approvals),
+        result: structuredClone(outcome),
+      });
+    },
+  );
+
+  it.each([
+    ["an escaped shape inside", { data: { "~": '["a"]', "~0": 1 } }],
+    ["a refused key at its root", { $eq: 1 }],
+  ])(
+    "serves a completed response that reads as paused, with %s, as it was written",
+    async (_, fields) => {
+      const response = { status: "awaiting_approval", ...fields };
+      runtime.mutate = (async (_name: string, args: Value) => {
+        writes.push(wire(args) as Record<string, unknown>);
+
+        return null;
+      }) as never;
+      // Async and subagent runs settle by outcomeSettlement, direct runs by turnSettlement.
+      for (const settlement of [
+        outcomeSettlement({ status: "completed", response: response }),
+        turnSettlement({
+          didFail: false,
+          failureText: null,
+          finalResponse: response,
+          approvals: [],
+          questions: [],
+        }),
+      ]) {
+        writes.length = 0;
+        await settleIngress({ ...OWNER, ...settlement });
+        ingressRow = ingress({ result: writes[0]?.result });
+
+        const payload = await responseJson(await statusRequest());
+        expect(payload).toMatchObject({ result: structuredClone(response) });
+      }
+    },
+  );
 
   it("keeps polling alive while detached async tools are still running", async () => {
     ingressRow = ingress({
@@ -138,7 +264,7 @@ describe("status route ingress/async merge", () => {
     };
 
     const payload = await responseJson(await statusRequest());
-    expect(payload.status).toBe("processing");
+    expect(payload).toMatchObject({ status: "processing" });
   });
 
   it("returns the completed response once the async record settles", async () => {
@@ -154,8 +280,25 @@ describe("status route ingress/async merge", () => {
     };
 
     const payload = await responseJson(await statusRequest());
-    expect(payload.status).toBe("completed");
-    expect(payload.response).toEqual({ answer: "done" });
+    expect(payload).toMatchObject({
+      status: "completed",
+      response: { answer: "done" },
+    });
+  });
+
+  it("reports a dead run's expired envelope over the row it left processing", async () => {
+    ingressRow = ingress({ status: "expired" });
+    asyncRow = {
+      eventId: SCOPED_EVENT_ID,
+      conversationKey: SCOPED_CONVERSATION_KEY,
+      status: "processing",
+      createdAt: "2026-06-01T00:00:00.000Z",
+      updatedAt: "2026-06-01T00:00:01.000Z",
+      expiresAt: 1780000000,
+    };
+
+    const payload = await responseJson(await statusRequest());
+    expect(payload).toMatchObject({ status: "expired" });
   });
 
   it("serves pure ingress statuses unchanged when no async record exists", async () => {
@@ -163,8 +306,10 @@ describe("status route ingress/async merge", () => {
     asyncRow = null;
 
     const payload = await responseJson(await statusRequest());
-    expect(payload.status).toBe("queued");
-    expect(payload.requestedMode).toBe("reject");
+    expect(payload).toMatchObject({
+      status: "queued",
+      requestedMode: "reject",
+    });
   });
 
   it("names the agent the stored run belongs to", async () => {
@@ -172,7 +317,7 @@ describe("status route ingress/async merge", () => {
     asyncRow = null;
 
     const payload = await responseJson(await statusRequest());
-    expect(payload.agentId).toBe("agent_child");
+    expect(payload).toMatchObject({ agentId: "agent_child" });
   });
 
   it("returns 404 when the run id resolves to nothing", async () => {
@@ -183,3 +328,7 @@ describe("status route ingress/async merge", () => {
     expect(response.status).toBe(404);
   });
 });
+
+function wire(value: unknown): unknown {
+  return jsonToConvex(convexToJson(value as Value));
+}

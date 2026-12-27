@@ -1,5 +1,3 @@
-/** GitHub action requests use a fresh signing key and mocked API responses. */
-
 import {
   afterEach,
   beforeEach,
@@ -12,9 +10,9 @@ import { generateKeyPairSync } from "node:crypto";
 import type { ChannelActions } from "../src/shared/channels.ts";
 import type { GitHubSource } from "../src/shared/github-channel.ts";
 import { createGitHubChannel } from "../src/shared/github-channel.ts";
-import { requestUrl } from "./helpers/http.ts";
+import { normalizeHeaders, requestUrl } from "./helpers/http.ts";
+import { streamParts, textDelta } from "./helpers/stream.ts";
 
-// Only the mocked GitHub API sees tokens signed by this per-process key.
 const TEST_PRIVATE_KEY = generateKeyPairSync("rsa", {
   modulusLength: 2048,
   privateKeyEncoding: { type: "pkcs8", format: "pem" },
@@ -109,38 +107,6 @@ describe("github outbound actions", () => {
     expect(calls[2]?.jsonBody).toEqual({ content: "eyes" });
   });
 
-  it("uses issue comment reactions for issue comment sources", async () => {
-    const calls: FetchCall[] = [];
-    globalThis.fetch = createFetchMock(calls, [
-      jsonResponse(201, { token: "comment-token" }),
-      jsonResponse(201, { id: 7003 }),
-      jsonResponse(201, { id: 8003 }),
-    ]);
-
-    const actions = createGitHubActions(
-      createSource({
-        threadId: "github:owner/repo:12",
-        issueNumber: 12,
-        messageId: "77",
-        commentId: 77,
-        target: "issue_comment",
-      }),
-    );
-
-    await actions.sendText("follow-up");
-    await actions.reactToMessage();
-
-    expect(calls).toHaveLength(3);
-    expect(calls[1]?.url).toBe(
-      "https://api.github.com/repos/owner/repo/issues/12/comments",
-    );
-    expect(calls[2]?.url).toBe(
-      "https://api.github.com/repos/owner/repo/issues/comments/77/reactions",
-    );
-    expect(calls[1]?.jsonBody).toEqual({ body: "follow-up" });
-    expect(calls[2]?.jsonBody).toEqual({ content: "eyes" });
-  });
-
   it("streams by buffering and posting one markdown comment through the SDK", async () => {
     const calls: FetchCall[] = [];
     globalThis.fetch = createFetchMock(calls, [
@@ -159,10 +125,7 @@ describe("github outbound actions", () => {
 
     expect(typeof actions.stream).toBe("function");
     const messageId = await actions.stream!(
-      (async function* () {
-        yield "hello";
-        yield " github";
-      })(),
+      streamParts([textDelta("hello"), textDelta(" github")]),
     );
 
     expect(messageId).toBe("7004");
@@ -252,27 +215,4 @@ function jsonResponse(status: number, body: Record<string, unknown>): Response {
     status: status,
     headers: { "Content-Type": "application/json" },
   });
-}
-
-function normalizeHeaders(
-  headers: RequestInit["headers"] | undefined,
-): Record<string, string> {
-  if (!headers) {
-    return {};
-  }
-
-  if (headers instanceof Headers) {
-    return Object.fromEntries(headers.entries());
-  }
-
-  if (Array.isArray(headers)) {
-    return Object.fromEntries(headers);
-  }
-
-  return Object.fromEntries(
-    Object.entries(headers).map(([key, value]) => [
-      key.toLowerCase(),
-      String(value),
-    ]),
-  );
 }

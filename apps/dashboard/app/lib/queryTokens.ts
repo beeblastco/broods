@@ -1,8 +1,3 @@
-/**
- * The search box grammar every list shares: free words plus `field:value`
- * tokens, and the time range presets the toolbar offers next to it.
- */
-
 export const RANGE_PRESETS = [
   { id: "1h", ms: 60 * 60 * 1000 },
   { id: "3h", ms: 3 * 60 * 60 * 1000 },
@@ -13,16 +8,18 @@ export const RANGE_PRESETS = [
 
 export type RangePreset = (typeof RANGE_PRESETS)[number]["id"];
 
-/** Bins the volume strip draws across a time range. */
 export const VOLUME_BIN_COUNT = 48;
 
-/** Query input split into its tokens and the rejoined, lowercased free words. */
 export interface Query<F extends string> {
   fields: Array<{ field: F; value: string }>;
   text: string;
 }
 
-/** One bar of the volume strip: entries in the bin, and how many of them failed or warned. */
+export interface AgentName {
+  id: string;
+  name: string;
+}
+
 export interface VolumeBin {
   start: number;
   total: number;
@@ -30,17 +27,12 @@ export interface VolumeBin {
   warn: number;
 }
 
-/** A from/to window picked on the strip, in epoch ms. */
 export interface TimeWindow {
   from: number;
   to: number;
 }
 
-/**
- * Splits the search box into `field:value` tokens and free words. An unknown
- * field is a free word; a known field with no value yet is dropped while typing.
- * A value with spaces travels in quotes: `status:"not connected yet"`.
- */
+// An unknown field is a free word; a value with spaces is quoted: `status:"not connected yet"`.
 export function parseQuery<F extends string>(
   input: string,
   fields: readonly F[],
@@ -61,26 +53,92 @@ export function parseQuery<F extends string>(
   return parsed;
 }
 
-/** The words of the box, a quoted value kept whole with its quotes. */
+// Rows carry an agent's id, so an `agent:` value that is a name becomes that agent's id.
+export function agentIdsFor<F extends string>(
+  query: Query<F>,
+  agents: readonly AgentName[],
+): Query<F> {
+  return {
+    ...query,
+    fields: query.fields.map((entry) =>
+      entry.field === "agent"
+        ? {
+            field: entry.field,
+            value: (
+              agents.find((agent) => agent.name.toLowerCase() === entry.value)
+                ?.id ?? entry.value
+            ).toLowerCase(),
+          }
+        : entry,
+    ),
+  };
+}
+
+/** What an `agent:` token says to pick this agent: its name, or its id when the name would
+ * not read back as this agent (another agent shares it but for case, or it holds a quote). */
+export function agentTokenValue(
+  agent: AgentName,
+  agents: readonly AgentName[],
+): string {
+  return namedAgent(chipFor("agent", agent.name), agents)?.id === agent.id
+    ? agent.name
+    : agent.id;
+}
+
+/** The agent a search's one `agent:` token names in full, by name or by id. */
+export function namedAgent(
+  filter: string,
+  agents: readonly AgentName[],
+): AgentName | null {
+  const named = parseQuery(filter, ["agent"]).fields;
+  const value = named.length === 1 ? named[0]?.value : undefined;
+
+  return (
+    agents.find(
+      (agent) =>
+        agent.name.toLowerCase() === value || agent.id.toLowerCase() === value,
+    ) ?? null
+  );
+}
+
+/** The search with its `field:` tokens swapped for this value, or dropped for null. */
+export function withField(
+  filter: string,
+  field: string,
+  value: string | null,
+): string {
+  const tokens = splitTokens(filter);
+  const kept = tokens.filter(
+    (word) => !word.toLowerCase().startsWith(`${field}:`),
+  );
+  // First, since the search box stops making chips at the first free word.
+  const text = (value === null ? kept : [chipFor(field, value), ...kept]).join(
+    " ",
+  );
+  // A lone token gets the space that makes it a chip. Otherwise the search keeps its own
+  // ending, which an unfinished quote already carries inside its last token; a token
+  // taken from the end leaves the one before it finished.
+  const finished =
+    kept.length === 0
+      ? value !== null
+      : /\s$/.test(filter) || tokens.at(-1) !== kept.at(-1);
+
+  return finished && !/\s$/.test(text) ? `${text} ` : text;
+}
+
 export function splitTokens(input: string): string[] {
   return input.match(/[^\s"]*"[^"]*"?[^\s"]*|[^\s"]+/g) ?? [];
 }
 
-/** The chip for a field and value, quoted when the value has spaces. */
 export function chipFor(field: string, value: string): string {
   return /\s/.test(value) ? `${field}:"${value}"` : `${field}:${value}`;
 }
 
-/** The value without the quotes a chip carries. */
 export function unquote(value: string): string {
   return value.startsWith('"') ? value.slice(1).replace(/"$/, "") : value;
 }
 
-/**
- * The window a list filters by: the drag-picked one, else everything since
- * the preset's start. The open end is unbounded so a line that streams in
- * between clock ticks is never held back by a stale "now".
- */
+// Open ended, so a line streaming in between clock ticks is not held back by a stale `now`.
 export function effectiveWindow(
   selection: TimeWindow | null,
   preset: RangePreset,
@@ -91,16 +149,11 @@ export function effectiveWindow(
   );
 }
 
-/** The ms the preset reaches back from now. */
 export function rangeMs(preset: RangePreset): number {
   return RANGE_PRESETS.find((range) => range.id === preset)?.ms ?? 0;
 }
 
-/**
- * The search box as the input shows it: every finished `field:value` token
- * (one followed by a space) is a chip, and whatever follows the last chip is
- * the text still being typed. The chips keep their typed case.
- */
+// A token becomes a chip once a space follows it; chips keep their typed case.
 export function splitQueryChips(
   input: string,
   fields: readonly string[],
@@ -122,12 +175,7 @@ export function splitQueryChips(
   return { chips: chips, text: rest };
 }
 
-/**
- * Counts timestamps into equal bins across the window, newest bin last. A
- * point newer than the window's end joins the last bin, so a line that
- * streamed in after the window was cut still shows. `severity` says which
- * count a timestamp joins besides the total.
- */
+// A point past the window's end joins the last bin, so a line streamed in late still shows.
 export function volumeBins(
   points: Array<{ ts: number; severity: "error" | "warn" | "none" }>,
   window: TimeWindow,
@@ -153,7 +201,6 @@ export function volumeBins(
   return bins;
 }
 
-/** The known field a lowercased token names, or null for a free word. */
 function tokenField<F extends string>(
   token: string,
   fields: readonly F[],

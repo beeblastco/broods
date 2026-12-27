@@ -1,70 +1,46 @@
-/**
- * AWS Lambda entry for the hosted MCP runner. Resolves the uploaded bundle,
- * runs one batch of requests (#397) in a child Node process with a scrubbed
- * env and a fresh per-invocation TMPDIR, and streams the child's raw NDJSON
- * frames to core. The child stays warm keyed by tenantId + sha256 (#189),
- * bounded and retired on any batch-level failure. Core sets tenantId to
- * `accountId:agentId` (the accountId alone for an account-surface probe), so
- * two agents of one account never share a child. The function is shared by
- * default, so warm environments can serve several accounts. With
- * MCP_TENANT_ISOLATION it runs PER_TENANT: core invokes with that same
- * tenantId as the Lambda TenantId, and Lambda gives each tenant its own
- * execution environments. The child stays a containment layer, not a trust
- * boundary. Same-UID, so keep the execution role empty.
- *
- * Event: { mode: "mcp", toolName, tenantId, expectedSha256,
- * bundleUrl | bundleSourceB64, requests: [{ id, mcpRequest: { method,
- * headers, body } }] }. Core builds it in
- * apps/core/src/harness/mcp/hosted.ts (McpHostPayload); the two roll together.
- * Every `mcpRequest.headers` carries the calling agent as `X-Broods-Agent-Id`
- * and, when the requester is known, `X-Broods-Principal` (base64url JSON of
- * the delegation chain), so a bundle can authorize per agent. They ride each
- * request, not the batch: one batch is one agent, but its calls come from
- * different requesters.
- * Execution logic lives in child-runner.mjs; keep this file to spawn +
- * forward + clean up.
- */
+// Event: McpHostPayload from apps/core/src/harness/mcp/hosted.ts; the two roll together.
+// The child is containment, not a trust boundary: it shares our UID, so keep the role empty.
 
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmdirSync,
   rmSync,
   statSync,
+  unlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Hard bound on the whole invocation; the child self-aborts CHILD_GRACE_MS
-// earlier via TOOL_RUNNER_TIMEOUT_SECONDS so the request signal fires (letting
-// the run settle) before this SIGKILL. The Lambda's own timeout sits above both so
-// the handler always wins and returns a clean error frame.
+// A child aborts CHILD_GRACE_MS before this, except in a rerun; the Lambda timeout is above both.
 const RUN_TIMEOUT_MS = 30_000;
+const TIMED_OUT = "mcp server run timed out";
 const CHILD_GRACE_MS = 2_000;
-// Deliberately far below Lambda's 200 MB streamed ceiling: every forwarded byte
-// lands in core's memory and then in an agent's context, so this bounds a run.
+// Far below Lambda's 200 MB stream cap: every byte lands in core's memory and agent context.
 const OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024;
 
-// Reuse bounds (#189), env-overridable; MCP_CHILD_REUSE=0 is the kill switch
-// back to one process per invocation.
 const DEFAULT_MAX_CHILD_CALLS = 64;
 const DEFAULT_CHILD_IDLE_SECONDS = 300;
 
-// The child pins `t` first and `id` second on every frame, so a byte compare
-// on the line prefix spots a batch terminal without parsing a multi-megabyte
-// frame. An error with `error` as its second key has no id: the batch is dead.
+const IDLE_EXIT_CODE = 113;
+const NOT_STARTED = Symbol("not started");
+const FRAMES_FD = 4;
+const START_MARKER = 0x0a;
+
+// Matched on line prefixes so big frames are never parsed; an id-less error ends the batch.
 const END_PREFIX = Buffer.from('{"t":"end"', "latin1");
 const BATCH_ERROR_PREFIX = Buffer.from('{"t":"error","error"', "latin1");
 const TERMINAL_PREFIX_BYTES = BATCH_ERROR_PREFIX.length;
 
-// The one warm child this execution environment may hold. Lambda serializes
-// invocations per environment, so a single slot is the whole pool.
+// Lambda serializes invocations per environment, so one slot is the whole pool.
 let warm = null;
 
-// streamifyResponse is injected by the Node managed runtime. Falling back to the
-// identity wrapper keeps the module importable (and testable) off Lambda.
 const streamifyResponse =
   globalThis.awslambda?.streamifyResponse ?? ((fn) => fn);
 
@@ -78,24 +54,30 @@ export const handler = streamifyResponse(async (event, responseStream) => {
 
     return;
   }
-  const home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
+  let home = null;
   let state = null;
   try {
+    const deadline = Date.now() + RUN_TIMEOUT_MS;
     const key = reuseKey(event);
-    state = matchesWarm(key) ? warm : null;
-    if (warm && !state) retire(warm);
-    if (!state) {
+    let keep = NOT_STARTED;
+    if (matchesWarm(key)) {
+      state = warm;
+      home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
+      keep = await runRequest(state, event, home, responseStream, deadline);
+    }
+    if (keep === NOT_STARTED) {
+      if (warm) retire(warm);
+      if (home) rmSync(home, { recursive: true, force: true });
       reapStrays();
-      // Started before the spawn so the S3 round trip overlaps Node's startup,
-      // and done here rather than in the child because this process is warm
-      // across invocations and keeps its connection to S3; a fresh child would
-      // pay a TLS handshake every call.
+      emptyTmp();
+      if (Date.now() >= deadline) throw new Error(TIMED_OUT);
+      home = mkdtempSync(join(tmpdir(), "broods-mcp-"));
       const bundle = readBundleSource(event);
       bundle.catch(() => {});
       state = spawnChild(key, home, bundle);
+      keep = await runRequest(state, event, home, responseStream, deadline);
     }
-    const keep = await runRequest(state, event, home, responseStream);
-    if (keep && key !== null && state.dead !== true) {
+    if (keep && key !== null && !state.dead && !state.drained) {
       state.callsServed += 1;
       state.lastUsedAt = Date.now();
       warm = state;
@@ -109,18 +91,13 @@ export const handler = streamifyResponse(async (event, responseStream) => {
       error instanceof Error ? error.message : String(error),
     );
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    if (home) rmSync(home, { recursive: true, force: true });
   }
 });
 
 async function readBundleSource(event) {
-  if (typeof event.bundleSourceB64 === "string") {
-    return Buffer.from(event.bundleSourceB64, "base64");
-  }
   if (typeof event.bundleUrl !== "string") {
-    throw new Error(
-      "mcp runner event needs one of bundleSourceB64 or bundleUrl",
-    );
+    throw new Error("mcp runner event needs bundleUrl");
   }
   const response = await fetch(event.bundleUrl);
   if (!response.ok) {
@@ -132,69 +109,60 @@ async function readBundleSource(event) {
   return Buffer.from(await response.arrayBuffer());
 }
 
-// One invocation against one child: write the batch line, forward stdout
-// until the terminal frame line, settle. Resolves true only when the batch
-// ended on a clean `end` frame, so the child may serve another invocation.
-async function runRequest(state, event, home, responseStream) {
+async function runRequest(state, event, home, responseStream, deadline) {
   return await new Promise((resolve) => {
-    const child = state.child;
+    const { child, frames } = state;
+    state.stderr = "";
+    let started = false;
     let forwardedBytes = 0;
-    let stopReason;
     let terminal = null;
-    let drained = false;
     let settled = false;
-    // First bytes of the current stdout line, enough to spot a terminal frame.
     const linePrefix = Buffer.alloc(TERMINAL_PREFIX_BYTES);
     let linePrefixLen = 0;
     const finish = (error, keep) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      child.stdout.removeListener("data", onStdout);
-      child.stdout.removeListener("end", onStdoutEnd);
+      frames.removeListener("data", onFrames);
       state.onExit = null;
       if (error) endWithError(responseStream, error);
-      else responseStream.end();
-      resolve(keep === true && !error);
+      else if (keep !== NOT_STARTED) responseStream.end();
+      resolve(keep);
     };
-    // A dead child settles on both the exit and the last byte of stdout:
-    // "exit" alone can fire with output still buffered behind a backpressure
-    // pause; stdout's "end" alone can never arrive while a detached grandchild
-    // holds the pipe's write end open, which is what killGroup releases.
+    // Exit can beat buffered output, so a run waits for the frames to end, unless it was stopped:
+    // a detached grandchild that was handed the pipe holds it open.
     const settleDead = () => {
-      if (!state.dead || !drained) return;
+      if (!state.dead || !(state.drained || state.stopReason)) return;
       if (terminal !== null) {
-        // The frame made it out before the exit; deliver it as written.
         finish(undefined, false);
-      } else if (stopReason) {
-        finish(stopReason);
+      } else if (state.stopReason) {
+        finish(state.stopReason, false);
       } else if (forwardedBytes === 0) {
-        finish(
-          state.stderr.trim() ||
-            (state.exit?.signal
-              ? `signal ${state.exit.signal}`
-              : `exit ${state.exit?.code ?? "unknown"}`),
-        );
+        const reused = state.callsServed > 0;
+        if (reused && !started && state.exit?.code === IDLE_EXIT_CODE)
+          finish(undefined, NOT_STARTED);
+        else finish(deathReason(state), false);
       } else {
         finish(undefined, false);
       }
     };
-    // Abandon forwarding and let the pipe run dry: a paused stdout never
-    // reaches its end, so the run would never settle.
     const stopForwarding = (reason) => {
-      stopReason = reason;
-      child.stdout.resume();
+      if (settled) return;
+      state.stopReason ??= reason;
       killGroup(child);
+      settleDead();
     };
     const timeout = setTimeout(
-      () => stopForwarding("mcp server run timed out"),
-      RUN_TIMEOUT_MS,
+      () => stopForwarding(TIMED_OUT),
+      Math.max(0, deadline - Date.now()),
     );
 
-    const onStdout = (chunk) => {
-      if (stopReason || terminal !== null) return;
-      // Forward through the terminal frame's newline; later bytes in the same
-      // chunk are noise from the tenant's own stray writers and are dropped.
+    const onFrames = (data) => {
+      if (state.stopReason || terminal !== null) return;
+      const chunk =
+        !started && data[0] === START_MARKER ? data.subarray(1) : data;
+      started = true;
+      if (chunk.length === 0) return;
       let cut = chunk.length;
       let index = 0;
       while (index < chunk.length) {
@@ -231,8 +199,6 @@ async function runRequest(state, event, home, responseStream) {
 
         return;
       }
-      // Pause on a full response buffer so a chatty child cannot outrun the
-      // stream; the child's own stdout pipe then applies the backpressure.
       const flushed = responseStream.write(forwarded);
       if (terminal !== null) {
         finish(undefined, terminal === "end");
@@ -240,30 +206,22 @@ async function runRequest(state, event, home, responseStream) {
         return;
       }
       if (!flushed) {
-        child.stdout.pause();
-        responseStream.once("drain", () => child.stdout.resume());
+        frames.pause();
+        responseStream.once("drain", () => frames.resume());
       }
     };
-    const onStdoutEnd = () => {
-      drained = true;
-      settleDead();
-    };
-    child.stdout.on("data", onStdout);
-    child.stdout.once("end", onStdoutEnd);
+    frames.on("data", onFrames);
     state.onExit = () => settleDead();
     if (state.dead) {
-      drained = true;
+      state.drained = true;
       settleDead();
 
       return;
     }
 
-    // The request does not wait on the bundle fetch; stdin stays open for the
-    // next request.
     child.stdin.write(
       `${JSON.stringify({
         ...event,
-        bundleSourceB64: undefined,
         bundleUrl: undefined,
         home: home,
       })}\n`,
@@ -274,8 +232,6 @@ async function runRequest(state, event, home, responseStream) {
       void bundle.then(
         (bytes) => state.bundleStream.end(bytes),
         (error) => {
-          // The child is blocked on a pipe that will never arrive, so the same
-          // stop path a timeout takes is what settles the run on an error frame.
           stopForwarding(
             error instanceof Error ? error.message : String(error),
           );
@@ -285,24 +241,24 @@ async function runRequest(state, event, home, responseStream) {
   });
 }
 
-// Spawn the runner child, detached so killGroup can reap grandchildren on
-// retire. The fourth pipe carries the bundle bytes (child-runner.mjs BUNDLE_FD).
 function spawnChild(key, home, bundle) {
   const child = spawn(process.execPath, [childRunnerPath()], {
-    stdio: ["pipe", "pipe", "pipe", "pipe"],
+    stdio: ["pipe", "ignore", "pipe", "pipe", "pipe"],
     env: scrubbedEnv(home),
     detached: true,
   });
-  // `key` is fixed for the child's lifetime; null means one-shot, never kept.
   const state = {
     key: key,
     child: child,
     bundle: bundle,
     bundleStream: child.stdio[3],
+    frames: child.stdio[FRAMES_FD],
     callsServed: 0,
     lastUsedAt: Date.now(),
     stderr: "",
     dead: false,
+    drained: false,
+    stopReason: null,
     exit: null,
     onExit: null,
   };
@@ -321,28 +277,27 @@ function spawnChild(key, home, bundle) {
     state.dead = true;
     state.exit = { code: code, signal: signal };
     if (warm === state) warm = null;
-    // The child is gone, but anything it spawned is not. Reaping the group is
-    // also what lets a held-open stdout pipe end and the remaining bytes land.
     killGroup(child);
     state.onExit?.();
   });
-  // A child that exits before reading a pipe makes writes emit EPIPE; an
-  // unhandled stream error would crash the handler instead of returning a frame.
+  // Can come before `exit`, between two calls: matchesWarm must see it.
+  state.frames.once("end", () => {
+    state.drained = true;
+    state.onExit?.();
+  });
+  // EPIPE from a child that exited early must not crash the handler.
   child.stdin.on("error", () => {});
   state.bundleStream.on("error", () => {});
 
   return state;
 }
 
-// This process and every parent up to init, as /proc directory names.
 function ancestorPids() {
   const pids = new Set();
   let pid = String(process.pid);
   while (pid !== "0" && !pids.has(pid)) {
     pids.add(pid);
     try {
-      // The ppid follows the state field after comm's closing paren; comm
-      // itself can hold spaces.
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       pid = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] ?? "0";
     } catch {
@@ -361,8 +316,6 @@ function childRunnerPath() {
     : fileURLToPath(new URL("./child-runner.mjs", import.meta.url));
 }
 
-// The child's cooperative deadline: the smaller of our grace-adjusted bound and
-// any operator override, floored at 1s.
 function childTimeoutSeconds() {
   const graceBound = Math.floor((RUN_TIMEOUT_MS - CHILD_GRACE_MS) / 1000);
   const override = Number(process.env.TOOL_RUNNER_TIMEOUT_SECONDS);
@@ -374,15 +327,66 @@ function childTimeoutSeconds() {
   return String(Math.max(1, seconds));
 }
 
-// Handler-side failures speak the same NDJSON protocol as the child, so core has
-// exactly one frame format to parse whether the run died before or during output.
+function deathReason({ exit, stderr }) {
+  const logged = stderr.trim();
+  if (exit?.signal) {
+    const reason = `mcp server process was killed by ${exit.signal} before it answered, not by the time or output limit`;
+
+    return logged ? `${reason}: ${logged}` : reason;
+  }
+
+  return (
+    logged ||
+    `mcp server process exited with code ${exit?.code ?? "unknown"} before it answered`
+  );
+}
+
+// Empties the working directory against a hostile bundle: names are read as bytes and a folder
+// is renamed before it is entered (a name need not be UTF-8, chdir takes a string), the walk is
+// by chdir with its own stack (deeper than the path limit or call stack), and modes are reset.
+function emptyDir() {
+  const list = () =>
+    readdirSync(".", { withFileTypes: true, encoding: "buffer" });
+  const open = [{ entries: list() }];
+  for (;;) {
+    const entry = open.at(-1).entries.pop();
+    if (entry?.isDirectory()) {
+      const name = randomUUID();
+      renameSync(entry.name, name);
+      chmodSync(name, 0o700);
+      process.chdir(name);
+      open.push({ name: name, entries: list() });
+    } else if (entry) {
+      unlinkSync(entry.name);
+    } else {
+      const { name } = open.pop();
+      if (name === undefined) return;
+      process.chdir("..");
+      rmdirSync(name);
+    }
+  }
+}
+
+// /tmp outlives the child: what one account's bundle left is gone before the next child starts.
+// A failure refuses the call under a fixed message: the cause names another account's file.
+function emptyTmp() {
+  if (!process.env.LAMBDA_TASK_ROOT) return;
+  const cwd = process.cwd();
+  try {
+    process.chdir(tmpdir());
+    emptyDir();
+  } catch {
+    throw new Error("mcp runner could not empty its temp folder");
+  } finally {
+    process.chdir(cwd);
+  }
+}
+
 function endWithError(responseStream, error) {
   responseStream.write(`${JSON.stringify({ t: "error", error: error })}\n`);
   responseStream.end();
 }
 
-// SIGKILL the child's whole process group, not just the child. Falls back to the
-// child alone if the group is already gone (ESRCH) or was never detached.
 function killGroup(child) {
   try {
     process.kill(-child.pid, "SIGKILL");
@@ -400,10 +404,8 @@ function lineStartsWith(linePrefix, linePrefixLen, prefix) {
   );
 }
 
-// Only the exact tenantId + sha256 the child was spawned for, and never past
-// its call or idle bounds.
 function matchesWarm(key) {
-  if (!warm || warm.dead || warm.key !== key) return false;
+  if (!warm || warm.dead || warm.drained || warm.key !== key) return false;
   if (
     warm.callsServed >=
     positiveEnvInt("MCP_CHILD_MAX_CALLS", DEFAULT_MAX_CHILD_CALLS)
@@ -424,12 +426,11 @@ function positiveEnvInt(name, fallback) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
-// Kill every process of this UID that is not this handler or one of its
-// ancestors. A bundle can setsid() out of the group killGroup reaches, and the
-// survivor would share /proc with the next account's child in this warm
-// environment. Runs before each spawn, so a new child never starts next to one.
-// No-op off Linux. The function has no extensions; one would be killed here.
+// A bundle can setsid() out of killGroup's reach and live on beside the next account's child, so
+// every same-UID process but our ancestors dies before a spawn (a Lambda extension would too).
+// Only inside Lambda: anywhere else that UID owns the host's shell and everything else.
 function reapStrays() {
+  if (!process.env.LAMBDA_TASK_ROOT) return;
   let pids;
   try {
     pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
@@ -443,21 +444,16 @@ function reapStrays() {
     try {
       if (statSync(`/proc/${pid}`).uid !== uid) continue;
       process.kill(Number(pid), "SIGKILL");
-    } catch {
-      // Exited between the listing and the kill.
-    }
+    } catch {}
   }
 }
 
-// Dispose one child: clear the warm slot if it holds it, SIGKILL its group.
 function retire(state) {
   if (warm === state) warm = null;
   killGroup(state.child);
+  state.frames.destroy();
 }
 
-// Reuse needs the tenant identity in the key: without tenantId the call runs
-// in a one-shot child exactly as before. Core's batch key is the same string,
-// so a child only ever serves one agent's calls.
 function reuseKey(event) {
   if (process.env.MCP_CHILD_REUSE === "0") return null;
   if (
@@ -470,9 +466,7 @@ function reuseKey(event) {
   return `${event.tenantId}:${event.expectedSha256}`;
 }
 
-// A minimal, credential-free env. Explicitly no AWS_*/Lambda vars so user code
-// cannot reach the execution role; HOME/TMPDIR start at the first call's
-// scratch dir and every request line re-points them at its own fresh one.
+// No AWS_* or Lambda vars: user code must not reach the execution role.
 function scrubbedEnv(home) {
   return {
     PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",

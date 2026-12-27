@@ -1,12 +1,8 @@
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
+import { agentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { OptimisticLocalStore } from "convex/browser";
 
-/**
- * Shallow-merges an `agentConfig.update` patch onto the cached `getById` result
- * so node side-panel edits render instantly before the server round-trip. Mirrors
- * the mutation's own semantics of ignoring `undefined` fields.
- */
 export function applyAgentConfigUpdate(
   localStore: OptimisticLocalStore,
   args: { configId: Id<"agentConfigs"> } & Record<string, unknown>,
@@ -30,4 +26,18 @@ export function applyAgentConfigUpdate(
   }
 
   localStore.setQuery(api.agent.config.getById, { configId: configId }, next);
+
+  for (const { args: stageArgs, value } of localStore.getAllQueries(
+    api.agent.config.canvasBadges,
+  )) {
+    const badge = value?.[configId];
+    if (!badge) continue;
+    localStore.setQuery(api.agent.config.canvasBadges, stageArgs, {
+      ...value,
+      [configId]: {
+        ...agentCanvasBadge(next),
+        modelKeyMissing: badge.modelKeyMissing,
+      },
+    });
+  }
 }

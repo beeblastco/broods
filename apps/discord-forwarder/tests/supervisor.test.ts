@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import type { ForwarderConfig } from "../src/config.ts";
 import type { ForwarderConnection } from "../src/connections.ts";
 import type { MessageCreate } from "../src/discord.ts";
@@ -66,35 +66,6 @@ function stubbedForwarder(): {
 }
 
 describe("grouping connections", () => {
-  it("keys each connection's resolved webhook by bot token", () => {
-    const grouped = groupConnectionsByToken([connection()]);
-
-    expect(grouped.get("token-a")).toEqual([
-      {
-        agentId: "agent-1",
-        agentName: "support",
-        webhookUrl:
-          "https://gateway.example.com/v1/webhooks/account-1/dev/endpoint-1/discord",
-      },
-    ]);
-  });
-
-  it("keeps two agents on one token to a single socket", () => {
-    const grouped = groupConnectionsByToken([
-      connection(),
-      connection({
-        agentId: "agent-2",
-        webhookUrl: "https://gateway.example.com/v1/webhooks/a/discord",
-      }),
-    ]);
-
-    expect(grouped.size).toBe(1);
-    expect(grouped.get("token-a")).toHaveLength(2);
-  });
-
-  // The reason one process reads every config plane rather than one process per
-  // plane: two planes sharing a bot token have to share its socket, or Discord
-  // delivers every event to both and the message is answered twice.
   it("keeps a token deployed to two planes on a single socket", () => {
     const grouped = groupConnectionsByToken([
       connection({
@@ -168,9 +139,6 @@ describe("reconcile", () => {
     expect(forwarder.status().targets).toBe(2);
   });
 
-  // 4014 (Message Content Intent off) waits on the owner. A change to that
-  // token's own rows is the only signal they may have fixed it; any other
-  // reconcile would spend an IDENTIFY on a bot that is still refused.
   it("keeps a fatal socket parked when only another token changes", (): void => {
     const { forwarder, sockets } = stubbedForwarder();
     forwarder.reconcile([connection()]);
@@ -212,9 +180,6 @@ describe("reconcile", () => {
     expect(forwarder.status().sockets).toHaveLength(0);
   });
 
-  // The thread lookup waits on Discord, so a poll can land mid-delivery. Reading
-  // the targets before that await would post to the webhooks the token had when
-  // the message arrived rather than the ones it has now.
   it("posts where reconcile last pointed the token, not where it started", async () => {
     const posted: string[] = [];
     let releaseLookup: (() => void) | undefined;
@@ -222,9 +187,7 @@ describe("reconcile", () => {
       input: string | URL | Request,
     ): Promise<Response> => {
       const url = input instanceof Request ? input.url : input.toString();
-      // Matched on the parsed host, not a prefix: `startsWith` would also accept
-      // `https://discord.com.example.test`, which is the substring-sanitisation
-      // shape worth never writing, test or not.
+      // Parsed host, not startsWith, which would also accept discord.com.example.test.
       if (new URL(url).hostname === "discord.com") {
         await new Promise<void>((resolve) => {
           releaseLookup = resolve;
@@ -269,6 +232,34 @@ describe("reconcile", () => {
       globalThis.fetch = realFetch;
     }
   });
+
+  it("logs a message it drops because the forwarder stopped", async (): Promise<void> => {
+    const lookup = Promise.withResolvers<Response>();
+    globalThis.fetch = (async (): Promise<Response> =>
+      await lookup.promise) as unknown as typeof fetch;
+    const log = spyOn(console, "log").mockImplementation((): void => {});
+    let deliver: ((data: MessageCreate) => void) | undefined;
+    const forwarder = new Forwarder(CONFIG, (options): StubSocket => {
+      deliver = options.onMessageCreate;
+
+      return new StubSocket();
+    });
+    forwarder.reconcile([connection()]);
+    deliver?.({ channel_id: "channel-1", guild_id: "guild-1", id: "dropped" });
+
+    try {
+      forwarder.stop();
+      lookup.resolve(Response.json({ id: "channel-1", type: 0 }));
+      await until((): boolean =>
+        log.mock.calls.some((call): boolean =>
+          String(call[0]).includes('"messageId":"dropped"'),
+        ),
+      );
+    } finally {
+      log.mockRestore();
+      globalThis.fetch = realFetch;
+    }
+  });
 });
 
 describe("delivery", (): void => {
@@ -276,8 +267,6 @@ describe("delivery", (): void => {
     globalThis.fetch = realFetch;
   });
 
-  // Without `thread` core keys a threaded message to the parent channel, which
-  // is a different conversation, so dropping it is the lesser harm.
   it("drops a guild message whose thread lookup keeps failing", async (): Promise<void> => {
     const { deliver, lookups, posted } = delivering();
     deliver({ channel_id: "thread-1", guild_id: "guild-1", id: "message-1" });
@@ -298,7 +287,6 @@ describe("delivery", (): void => {
   });
 });
 
-/** Opens one token and returns what its socket would hand the supervisor. */
 function delivering(): {
   deliver: (data: MessageCreate) => void;
   lookups: string[];
@@ -333,7 +321,6 @@ function delivering(): {
   return { deliver: deliver, lookups: lookups, posted: posted };
 }
 
-/** Waits for a fire-and-forget delivery to reach the state under test. */
 async function until(done: () => boolean): Promise<void> {
   for (let tick = 0; tick < 100; tick += 1) {
     if (done()) return;

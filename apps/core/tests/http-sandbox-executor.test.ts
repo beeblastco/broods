@@ -1,11 +1,6 @@
-/**
- * The custom provider against a real TLS server on loopback rather than a
- * stubbed `fetch`: `HttpSandboxExecutor` connects through the pinned guard,
- * which resolves the name itself and opens the socket to the address it
- * validated, so there is no global for a stub to replace.
- */
+// A real TLS server: the pinned guard opens its own socket, so no fetch stub can stand in.
 
-import { describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import {
   HttpSandboxExecutor,
   type HttpSandboxExecutorSeams,
@@ -35,15 +30,17 @@ const OK_RESPONSE: SandboxExecResponse = {
 };
 
 describe("HttpSandboxExecutor", () => {
+  afterEach((): void => {
+    setSystemTime();
+  });
+
   it("posts the exec request with the bearer token and extra headers, and maps the answer", async () => {
     await withExecServer(OK_RESPONSE, async (endpoint, received) => {
       const executor = new HttpSandboxExecutor(
         config(endpoint, { token: "tok", headers: { "x-team": "ops" } }),
         seams(),
       );
-      const result = await executor.run(
-        run({ code: "echo hello", envVars: { FOO: "bar" } }),
-      );
+      const result = await executor.run(run({ code: "echo hello" }));
 
       expect(result).toEqual({
         ok: true,
@@ -68,7 +65,7 @@ describe("HttpSandboxExecutor", () => {
         runtime: "bash",
         code: "echo hello",
         timeout_ms: 5000,
-        env: { BASE: "1", FOO: "bar" },
+        env: { BASE: "1" },
       });
     });
   });
@@ -120,9 +117,36 @@ describe("HttpSandboxExecutor", () => {
         graceMs: 50,
       });
 
-      expect(executor.run(run({ timeoutSeconds: 0.1 }))).rejects.toThrow(
-        /timed out/,
-      );
+      await expect(
+        executor.run(run({ timeoutSeconds: 0.1 })),
+      ).rejects.toMatchObject({
+        name: "TimeoutError",
+        message: "timed out",
+      });
+    });
+  });
+
+  it("reports the same timeout when the socket's own timer fires first", async () => {
+    await withExecServer(null, async (endpoint) => {
+      const executor = new HttpSandboxExecutor(config(endpoint), {
+        graceMs: 50,
+        transport: {
+          ...loopbackTransport(),
+          // The deadline is already set, so a later clock leaves the socket a shorter wait.
+          lookup: async (): Promise<{ address: string; family: number }[]> => {
+            setSystemTime(Date.now() + 100);
+
+            return [{ address: "127.0.0.1", family: 4 }];
+          },
+        },
+      });
+
+      await expect(
+        executor.run(run({ timeoutSeconds: 0.1 })),
+      ).rejects.toMatchObject({
+        name: "TimeoutError",
+        message: "timed out",
+      });
     });
   });
 
@@ -130,7 +154,7 @@ describe("HttpSandboxExecutor", () => {
     await withExecServer(OK_RESPONSE, async (endpoint) => {
       const executor = new HttpSandboxExecutor(config(endpoint), seams());
 
-      expect(executor.run(run({ code: "fail" }))).rejects.toThrow(
+      await expect(executor.run(run({ code: "fail" }))).rejects.toThrow(
         "custom sandbox exec failed (401): bad token",
       );
     });
@@ -155,7 +179,7 @@ describe("HttpSandboxExecutor", () => {
     await withExecServer([], async (endpoint) => {
       const executor = new HttpSandboxExecutor(config(endpoint), seams());
 
-      expect(executor.run(run())).rejects.toThrow(
+      await expect(executor.run(run())).rejects.toThrow(
         "custom sandbox exec response must be a JSON object",
       );
     });
@@ -167,7 +191,7 @@ describe("HttpSandboxExecutor", () => {
       await withExecServer(answer, async (endpoint) => {
         const executor = new HttpSandboxExecutor(config(endpoint), seams());
 
-        expect(executor.run(run())).rejects.toThrow(
+        await expect(executor.run(run())).rejects.toThrow(
           "custom sandbox exec response is not a sandbox exec response",
         );
       });
@@ -183,7 +207,7 @@ describe("HttpSandboxExecutor", () => {
       },
     });
 
-    expect(executor.run(run())).rejects.toThrow(
+    await expect(executor.run(run())).rejects.toThrow(
       /blocked private or metadata address/,
     );
   });
@@ -200,7 +224,7 @@ describe("HttpSandboxExecutor", () => {
           seams(),
         );
 
-        expect(executor.run(run())).rejects.toThrow(
+        await expect(executor.run(run())).rejects.toThrow(
           "still carries a ${NAME} ref",
         );
       }
@@ -211,7 +235,7 @@ describe("HttpSandboxExecutor", () => {
   it("refuses a literal private endpoint before resolving anything", async () => {
     const executor = new HttpSandboxExecutor(config("https://10.0.0.8"));
 
-    expect(executor.run(run())).rejects.toThrow(
+    await expect(executor.run(run())).rejects.toThrow(
       "custom sandbox endpoint must not point to a private or internal address",
     );
   });
@@ -241,9 +265,8 @@ function seams(): HttpSandboxExecutorSeams {
   return { transport: loopbackTransport() };
 }
 
-// A null answer never responds, so the client deadline is what ends the call.
-// A request whose code is "fail" is answered 401, like a server refusing a token,
-// and "big-fail" 502 with a page-sized body, like a proxy in front of it.
+// A null answer never responds, so the client deadline ends the call. Code "fail" is
+// answered 401 and "big-fail" 502 with a page-sized body, like a proxy in front.
 async function withExecServer(
   answer: SandboxExecResponse | Record<string, unknown> | unknown[] | null,
   test: (endpoint: string, received: Received[]) => Promise<void>,

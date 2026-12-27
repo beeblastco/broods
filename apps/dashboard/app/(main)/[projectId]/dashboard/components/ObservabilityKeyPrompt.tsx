@@ -9,7 +9,6 @@ interface Props {
   onGenerate: () => void;
 }
 
-/** Shown on the Monitoring/Tracing tabs when a stage has no runtime key yet. */
 export function ObservabilityKeyPrompt({
   generating,
   error,
@@ -22,13 +21,14 @@ export function ObservabilityKeyPrompt({
       </div>
       <div className="flex flex-col gap-1">
         <p className="text-sm font-medium">Generate a runtime key</p>
-        <p className="max-w-sm text-xs text-muted-foreground">
+        <p className="max-w-sm text-sm text-muted-foreground">
           Logs and traces stream with this stage&apos;s runtime key. Generate
           one to view them.
         </p>
       </div>
 
       <Button
+        size="sm"
         className="cursor-pointer"
         disabled={generating}
         onClick={onGenerate}
@@ -37,7 +37,9 @@ export function ObservabilityKeyPrompt({
       </Button>
 
       {error ? (
-        <p className="max-w-sm text-xs text-destructive">{error}</p>
+        <p role="alert" className="max-w-sm text-sm text-destructive">
+          {error}
+        </p>
       ) : null}
     </div>
   );

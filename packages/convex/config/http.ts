@@ -1,20 +1,16 @@
-/**
- * Public config-plane HTTP surface: agents, skills, mcp, hooks, workspace
- * files, crons, workspaces, sandboxes, policies, and roles served straight
- * from Convex. Traefik routes these paths here (`apps/edge`); response shapes match
- * the retired core handlers so the public API contract is unchanged. Auth is
- * the account key, or a bsts_ role session checked against its
- * role's policy at this funnel. This file is the router; each resource
- * family's handlers live in `config/routes/`.
- */
+// Traefik (apps/edge) sends the public config-plane paths here; handlers live in config/routes/.
 
 import { httpAction, type ActionCtx } from "../_generated/server";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import {
+  ADMIN_ONLY_REFUSAL,
+  memberDenial,
+  memberRolePrincipal,
+} from "../model/access";
+import {
   roleDenial,
   rolePrincipal,
-  type ApiPrincipal,
   type ApiResource,
   type RolePrincipal,
 } from "../model/apiAuthorization";
@@ -32,6 +28,7 @@ import {
   parseAuditRoute,
   type AuditLeaf,
 } from "./routes/audit";
+import { handleUsageRoute } from "./routes/usage";
 import {
   handleAgentChannelDirectoryRoute,
   handleAgentConfigRoute,
@@ -47,12 +44,16 @@ import { handleHookRoute } from "./routes/hooks";
 import { handleMcpRoute, handleMcpUploadsRoute } from "./routes/mcp";
 import { handlePolicyConfigRoute } from "./routes/policies";
 import { handleAssumeRoleRoute, handleRoleRoute } from "./routes/roles";
+import { handleMachineRoute } from "./routes/machines";
 import { handleSandboxConfigRoute } from "./routes/sandboxes";
 import {
   auditActorForAuth,
   jsonError,
+  lentLoginRefusal,
+  observedLoginRefusal,
   requireAccount,
   runTokenRefusal,
+  type ConfigAuth,
 } from "./routes/shared";
 import { handleSkillRoute } from "./routes/skills";
 import {
@@ -79,9 +80,11 @@ type ConfigRoute =
   | { kind: "agentChannelDirectory"; agentId: string; channelType: string }
   | { kind: "env"; name?: string }
   | { kind: "audit"; leaf: AuditLeaf }
-  | { kind: "roles"; roleId?: string };
+  | { kind: "usage" }
+  | { kind: "roles"; roleId?: string }
+  | { kind: "machines"; sandboxId?: string };
 
-type ResourceRoute = Exclude<ConfigRoute, { kind: "roles" }>;
+type ResourceRoute = Exclude<ConfigRoute, { kind: "roles" | "machines" }>;
 
 export const handle = httpAction(async (ctx, req): Promise<Response> =>
   withRequestId(
@@ -94,17 +97,19 @@ async function handleConfigRequest(
   ctx: ActionCtx,
   req: Request,
 ): Promise<Response> {
-  // Only a role is scoped below the account, so every other caller already
-  // reads the resources a policy refusal would name.
   let readsPolicyReferences = true;
   try {
     const pathname = new URL(req.url).pathname;
 
-    const refusal = runTokenRefusal(req);
+    const refusal =
+      runTokenRefusal(req) ??
+      (managesCredentials(req.method, pathname)
+        ? await lentLoginRefusal(ctx, req)
+        : null) ??
+      (await observedLoginRefusal(ctx, req));
     if (refusal) return refusal;
 
-    // The exchange authenticates its own caller kinds (account key, CLI
-    // token, runtime key), so it runs before the shared bearer funnel.
+    // Authenticates its own caller kinds, so it runs before the shared bearer funnel.
     if (pathname === "/v1/account/assume-role") {
       return await handleAssumeRoleRoute(ctx, req);
     }
@@ -118,8 +123,7 @@ async function handleConfigRequest(
     const accountRoute = parseAccountRoute(pathname);
     if (accountRoute) return await handleAccountRoute(ctx, req, accountRoute);
 
-    // Redeeming a download token carries no Authorization header: the token in
-    // the path is the whole credential, so it runs before requireAccount.
+    // No Authorization header: the token in the path is the whole credential.
     const downloadToken = parseDownloadRoute(pathname);
     if (downloadToken)
       return await handleDownloadRedeemRoute(ctx, req, downloadToken);
@@ -131,8 +135,15 @@ async function handleConfigRequest(
     const route = parseRoute(pathname);
     if (!route) return jsonError(404, "Not found");
 
-    // Role management stays with the master credential: a session that could
-    // edit roles could grant itself anything.
+    // Roles and machines have no policy action, so a member's role cannot grant them.
+    if (
+      accountAuth.kind === "member" &&
+      (route.kind === "roles" || route.kind === "machines")
+    ) {
+      return jsonError(403, ADMIN_ONLY_REFUSAL);
+    }
+
+    // A session that could edit roles could grant itself anything.
     if (route.kind === "roles") {
       if (accountAuth.kind !== "account") {
         return jsonError(403, "Role management requires the account key");
@@ -141,26 +152,33 @@ async function handleConfigRequest(
       return await handleRoleRoute(ctx, req, account._id, actor, route.roleId);
     }
 
-    // Carried to the routes whose writes must not point at another stage.
-    let role: RolePrincipal | undefined;
-    if (accountAuth.kind === "role") {
-      role = accountAuth.role;
-      const principal = rolePrincipal(accountAuth.role);
-      readsPolicyReferences =
-        roleDenial(principal, "GET", { type: "agents" }) === null &&
-        roleDenial(principal, "GET", { type: "channels" }) === null;
-      const denial = roleDenial(
-        principal,
-        req.method,
-        await withStageScope(
-          ctx,
-          account._id,
-          principal,
-          apiResourceForRoute(route),
-        ),
+    // Registering a computer hands out a shell on it.
+    if (route.kind === "machines") {
+      if (accountAuth.kind !== "account") {
+        return jsonError(
+          403,
+          "Registering a computer requires the account key",
+        );
+      }
+
+      return await handleMachineRoute(
+        ctx,
+        req,
+        account._id,
+        actor,
+        route.sandboxId,
       );
-      if (denial) return jsonError(403, denial);
     }
+
+    const access = await routeAccess(
+      ctx,
+      account._id,
+      accountAuth,
+      req.method,
+      route,
+    );
+    readsPolicyReferences = access.readsPolicyReferences;
+    if (access.denial) return jsonError(403, access.denial);
 
     return await dispatchResourceRoute(
       ctx,
@@ -168,14 +186,12 @@ async function handleConfigRequest(
       account._id,
       actor,
       route,
-      role,
+      access.role,
     );
   } catch (err) {
     const clientError = clientErrorData(err);
     if (clientError) {
-      // The policy refusal names the agents and channel records that still
-      // list the policy. A role holding only policies:write may not read
-      // either, so it gets the refusal without the names.
+      // A role that cannot read agents or channels gets the refusal without their names.
       const message =
         !readsPolicyReferences &&
         clientError.message.startsWith(POLICY_STILL_REFERENCED)
@@ -191,7 +207,60 @@ async function handleConfigRequest(
   }
 }
 
-/** Build an `authorize()` resource, dropping an absent id. */
+// A role or member is judged per route. `role` rides to the routes whose writes check what
+// they name: env vars it may read, refs inside its stage.
+async function routeAccess(
+  ctx: ActionCtx,
+  accountId: Id<"accounts">,
+  auth: Extract<ConfigAuth, { kind: "account" | "member" | "role" }>,
+  method: string,
+  route: ResourceRoute,
+): Promise<{
+  denial: string | null;
+  role?: RolePrincipal;
+  readsPolicyReferences: boolean;
+}> {
+  if (auth.kind === "account") {
+    return { denial: null, readsPolicyReferences: true };
+  }
+  const resource = apiResourceForRoute(route);
+  if (auth.kind === "member") {
+    const { policies } = auth;
+    const scope = await resourceStageScope(ctx, accountId, resource);
+
+    return {
+      denial: memberDenial(policies, method, resource, scope),
+      role: memberRolePrincipal(
+        accountId,
+        auth.cliLogin.authId,
+        policies,
+        scope,
+      ),
+      readsPolicyReferences:
+        memberDenial(policies, "GET", { type: "agents" }) === null &&
+        memberDenial(policies, "GET", { type: "channels" }) === null,
+    };
+  }
+  const principal = rolePrincipal(auth.role);
+  const pinned =
+    principal.projectId !== undefined || principal.stageId !== undefined;
+  const scope = pinned
+    ? await resourceStageScope(ctx, accountId, resource)
+    : null;
+
+  return {
+    denial: roleDenial(
+      principal,
+      method,
+      scope ? { ...resource, ...scope } : resource,
+    ),
+    role: auth.role,
+    readsPolicyReferences:
+      roleDenial(principal, "GET", { type: "agents" }) === null &&
+      roleDenial(principal, "GET", { type: "channels" }) === null,
+  };
+}
+
 function apiResource(
   type: ApiResource["type"],
   id: string | undefined,
@@ -199,11 +268,6 @@ function apiResource(
   return { type: type, ...(id !== undefined ? { id: id } : {}) };
 }
 
-/**
- * Map a parsed route onto the config-plane resource it addresses, for the
- * role-session `authorize()` check. Workspace subresources authorize as their
- * workspace; the agent channel directory authorizes as its agent.
- */
 function apiResourceForRoute(route: ResourceRoute): ApiResource {
   switch (route.kind) {
     case "skills":
@@ -212,8 +276,7 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
       return apiResource("hooks", route.hookId);
     case "mcp":
       return apiResource("mcp", route.serverId);
-    // Minting an upload URL authorizes like a collection-level MCP write, not
-    // like an operation on a server named "uploads".
+    // A collection-level MCP write, not an operation on a server named "uploads".
     case "mcpBundleUpload":
       return apiResource("mcp", undefined);
     case "workspaceFiles":
@@ -235,33 +298,24 @@ function apiResourceForRoute(route: ResourceRoute): ApiResource {
       return apiResource("env", route.name);
     case "audit":
       return apiResource("audit", undefined);
+    case "usage":
+      return apiResource("account", undefined);
   }
 }
 
-/**
- * Attach the addressed resource's stage when the role is pinned to one, so
- * `authorize()` can hold the request to the pin. Collections and
- * account-scoped resources stay unscoped, which a pinned role is refused.
- */
-async function withStageScope(
+// Collections and account-scoped resources stay unscoped, which a stage-pinned role is refused.
+async function resourceStageScope(
   ctx: ActionCtx,
   accountId: Id<"accounts">,
-  principal: ApiPrincipal,
   resource: ApiResource,
-): Promise<ApiResource> {
-  if (principal.projectId === undefined && principal.stageId === undefined) {
-    return resource;
-  }
-  if (resource.id === undefined || !isStageScoped(resource.type)) {
-    return resource;
-  }
-  const scope = await ctx.runQuery(internal.account.roles.resourceScope, {
+): Promise<{ projectId: Id<"projects">; stageId: Id<"stages"> } | null> {
+  if (resource.id === undefined || !isStageScoped(resource.type)) return null;
+
+  return await ctx.runQuery(internal.account.roles.resourceScope, {
     accountId: accountId,
     type: resource.type,
     id: resource.id,
   });
-
-  return scope ? { ...resource, ...scope } : resource;
 }
 
 function isStageScoped(
@@ -387,10 +441,27 @@ async function dispatchResourceRoute(
       );
     case "audit":
       return await handleAuditRoute(ctx, req, accountId, actor, route.leaf);
+    case "usage":
+      return await handleUsageRoute(ctx, req, accountId);
   }
 }
 
-/** Match `/v1/agents/{id}/channels/{type}/directory` and `/v1/agents[/{id}]`. */
+// Mints a credential, changes who holds one, or changes the audit trail. Reads stay open.
+function managesCredentials(method: string, pathname: string): boolean {
+  return (
+    method !== "GET" &&
+    (pathname === "/v1/roles" ||
+      pathname.startsWith("/v1/roles/") ||
+      pathname.startsWith("/v1/machines/") ||
+      pathname === "/v1/account/assume-role" ||
+      pathname.startsWith("/v1/account/connections/") ||
+      pathname === "/v1/account" ||
+      pathname === "/v1/account/keys" ||
+      pathname.startsWith("/v1/audit/") ||
+      pathname.endsWith("/rotate-secret"))
+  );
+}
+
 function parseAgentRoute(pathname: string): ConfigRoute | null {
   const channelDirectory = pathname.match(
     /^\/v1\/agents\/([^/]+)\/channels\/([^/]+)\/directory$/,
@@ -413,10 +484,10 @@ function parseAgentRoute(pathname: string): ConfigRoute | null {
   return null;
 }
 
-/** Match the flat collection-or-item routes with no nested subresources. */
 function parseCollectionRoute(pathname: string): ConfigRoute | null {
   const audit = parseAuditRoute(pathname);
   if (audit) return { kind: "audit", leaf: audit };
+  if (pathname === "/v1/usage") return { kind: "usage" };
 
   const env = pathname.match(/^\/v1\/env(?:\/([^/]+))?$/);
   if (env)
@@ -463,6 +534,13 @@ function parseCollectionRoute(pathname: string): ConfigRoute | null {
       ...(policies[1] ? { policyId: decodeURIComponent(policies[1]) } : {}),
     };
 
+  const machines = pathname.match(/^\/v1\/machines(?:\/([^/]+))?$/);
+  if (machines)
+    return {
+      kind: "machines",
+      ...(machines[1] ? { sandboxId: decodeURIComponent(machines[1]) } : {}),
+    };
+
   const roles = pathname.match(/^\/v1\/roles(?:\/([^/]+))?$/);
   if (roles)
     return {
@@ -480,7 +558,6 @@ function parseCollectionRoute(pathname: string): ConfigRoute | null {
   return null;
 }
 
-/** Match `/v1/crons/{id}/runs` and `/v1/crons[/{id}]`. */
 function parseCronRoute(pathname: string): ConfigRoute | null {
   const cronRuns = pathname.match(/^\/v1\/crons\/([^/]+)\/runs$/);
   if (cronRuns?.[1])
@@ -501,10 +578,6 @@ function parseCronRoute(pathname: string): ConfigRoute | null {
   return null;
 }
 
-/**
- * @param pathname the request pathname
- * @returns the parsed route, or null when the path is not a config route
- */
 function parseRoute(pathname: string): ConfigRoute | null {
   return (
     parseCollectionRoute(pathname) ??
@@ -514,7 +587,6 @@ function parseRoute(pathname: string): ConfigRoute | null {
   );
 }
 
-/** Match workspace files, download links, and the workspace collection/item. */
 function parseWorkspaceRoute(pathname: string): ConfigRoute | null {
   const files = pathname.match(/^\/v1\/workspaces\/([^/]+)\/files$/);
   if (files?.[1])

@@ -11,6 +11,7 @@ import {
   CONNECTION_RADIUS,
 } from "@/app/components/canvas/Canvas";
 import {
+  CANVAS_MIN_ZOOM,
   CanvasControls,
   FIT_VIEW_OPTIONS,
 } from "@/app/components/canvas/CanvasControl";
@@ -18,6 +19,7 @@ import { CanvasDropPreview } from "@/app/components/canvas/CanvasDropPreview";
 import { CanvasNoticeStrip } from "@/app/components/canvas/CanvasNotice";
 import {
   CanvasFramesProvider,
+  type AgentRuns,
   type CanvasFramesValue,
 } from "@/app/components/canvas/CanvasFramesContext";
 import {
@@ -31,6 +33,7 @@ import {
   type CanvasRefusalHandle,
 } from "@/app/components/canvas/CanvasRefusal";
 import { DetailPanel, DetailSplit } from "@/app/components/DetailSplit";
+import { BaseNode } from "@/app/components/node/BaseNode";
 import { OnboardingDialog } from "@/app/components/OnboardingDialog";
 import { SpecsValue } from "@/app/(main)/[projectId]/sandbox/components/sandboxFormat";
 import { StatusDot } from "@/app/components/StatusDot";
@@ -48,7 +51,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/app/components/ui/select";
-import { Tabs, TabsList, TabsTrigger } from "@/app/components/ui/tabs";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/app/components/ui/tabs";
+import { useHydrated } from "@/app/hooks/useHydrated";
 import {
   applyCanvasDrop,
   canvasDropTarget,
@@ -74,7 +83,11 @@ import {
   connectionRefusal,
   type ConnectionGraph,
 } from "@/app/lib/canvasConnections";
-import { analyzeCanvasInfra } from "@/app/lib/canvasRuntimeRefs";
+import {
+  analyzeCanvasInfra,
+  type CanvasInfraAnalysis,
+} from "@/app/lib/canvasRuntimeRefs";
+import type { StageDeploy } from "@/app/lib/deploys";
 import type { MachineConnection } from "@/app/lib/machineConnection";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import {
@@ -89,28 +102,34 @@ import {
   ReactFlowProvider,
   type Edge,
   type Node,
+  type NodeProps,
 } from "@xyflow/react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import {
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useTheme } from "next-themes";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ObservabilityToolbar,
   type VolumePoint,
 } from "../(main)/[projectId]/dashboard/components/ObservabilityToolbar";
 import type { RangePreset, TimeWindow } from "@/app/lib/queryTokens";
-import { ObservabilityPageStandIn } from "./ObservabilityPageStandIn";
+import {
+  GALLERY_AGENTS,
+  ObservabilityPageStandIn,
+} from "./ObservabilityPageStandIn";
 import { SandboxInstancesStandIn } from "./SandboxInstancesStandIn";
 import { DataTableStandIn } from "./DataTableStandIn";
+import { MotionStandIn } from "./MotionStandIn";
 import { ShortcutsStandIn } from "./ShortcutsStandIn";
+import { DockApplyStandIn } from "./DockApplyStandIn";
+import { InlineEditStandIn } from "./InlineEditStandIn";
 import { UsageChartStandIn } from "./UsageChartStandIn";
+import { AllowanceStandIn } from "./AllowanceStandIn";
+import { ResourceLedgerStandIn, ResourcesStandIn } from "./ResourcesStandIn";
+import { CodeSetStandIn } from "./CodeSetStandIn";
+import { AddServiceStandIn } from "./AddServiceStandIn";
+import { WorkspaceFilesStandIn } from "./WorkspaceFilesStandIn";
 
-// The press-and-drag fixture's select, a level list like the side panel's.
 const LEVEL_OPTIONS = [
   { value: "all", label: "All levels" },
   { value: "ERROR", label: "ERROR" },
@@ -119,13 +138,10 @@ const LEVEL_OPTIONS = [
   { value: "DEBUG", label: "DEBUG" },
 ];
 
-// The toolbar fixture's search fields, the log panel's.
 const LOG_FIELDS = ["level", "source", "agent", "trace", "event"] as const;
 
-// A fixed clock, so the strip's bins land in the same place on every run.
 const FIXTURE_NOW = Date.UTC(2026, 8, 14, 12, 0, 0);
 
-// Entries across the last hour, one failure in the newest quarter.
 const VOLUME_POINTS: VolumePoint[] = Array.from({ length: 40 }, (_, i) => ({
   ts: FIXTURE_NOW - 60 * 60 * 1000 + i * 90 * 1000,
   severity: i === 36 ? "error" : i % 7 === 0 ? "warn" : "none",
@@ -133,20 +149,14 @@ const VOLUME_POINTS: VolumePoint[] = Array.from({ length: 40 }, (_, i) => ({
 
 const SAVE_STATES: CanvasSaveState[] = ["idle", "saving", "saved", "error"];
 
-/** No frame starts collapsed in the connection fixture. */
 const EMPTY_COLLAPSED: ReadonlySet<string> = new Set();
 
-// Enough rows for the stand-in table to scroll, so its head really sticks.
+// Enough rows to scroll, or the sticky head is never tested.
 const STAND_IN_ROWS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
 
-/** Side-panel tab labels, the row a press most often wanders off. */
 const PRESS_TABS = ["Details", "Config", "Settings"];
 
-/**
- * Six cards in two rows, the shape a small stage lands in after a tidy. Sized
- * explicitly so the bounds the canvas fits are the same on every machine, and
- * chosen so the fit zoom lands between ReactFlow's 0.5 floor and our 1.5 cap.
- */
+// Sized so the fit zoom lands between ReactFlow's 0.5 floor and our 1.5 cap on every machine.
 const FIT_NODES: Node[] = [0, 250, 500].flatMap((x) =>
   [0, 260].map((y) => ({
     id: `fit-${x}-${y}`,
@@ -157,27 +167,18 @@ const FIT_NODES: Node[] = [0, 250, 500].flatMap((x) =>
   })),
 );
 
-/**
- * Tracy's stage as the frames canvas draws it: a cloud sandbox alone as a
- * card and two computers framed, one connected and one offline; a mounted and
- * an inherited workspace framed, and two read-only ones shared with a coder
- * sub-agent; MCP servers on each transport, the url ones disabled;
- * a code-managed sub-agent link and a user-owned one after it. Laid out by
- * the same tidy layout the canvas button runs, so everything lands where a
- * real stage puts it.
- */
 const FRAME_MCP_SERVERS: StageMcpServer[] = [
   fixtureServer("github", "http", null, true),
   fixtureServer("linear", "http", null, true),
   fixtureServer("search", "hosted", null, false),
-  fixtureServer("blender", "machine", "kien-mac", false),
+  fixtureServer("blender", "machine", "laptop-mac", false),
 ];
 
 const FRAME_EDGES: Edge[] = [
   ...[
     "internal-sandbox",
-    "kien-mac",
-    "phicks-mac",
+    "laptop-mac",
+    "office-mac",
     "notes",
     "repos",
     "handbook",
@@ -186,7 +187,7 @@ const FRAME_EDGES: Edge[] = [
     "linear",
     "search",
     "blender",
-  ].map((target) => fixtureEdge("tracy", target)),
+  ].map((target) => fixtureEdge("support", target)),
   fixtureEdge("coder", "handbook"),
   fixtureEdge("coder", "playbook"),
   {
@@ -197,12 +198,11 @@ const FRAME_EDGES: Edge[] = [
     targetHandle: "left",
     type: "mount",
   },
-  // Code-managed: the canvas marks it undeletable when it loads it.
   {
     deletable: false,
-    id: "subagent:tracy-right-coder-left",
+    id: "subagent:support-right-coder-left",
     reconnectable: false,
-    source: "tracy",
+    source: "support",
     sourceHandle: "right",
     target: "coder",
     targetHandle: "left",
@@ -218,18 +218,60 @@ const FRAME_EDGES: Edge[] = [
   },
 ];
 
+const FRAME_DEPLOY: StageDeploy = {
+  id: "deploy" as Id<"stageDeploys">,
+  by: "GitHub Actions",
+  changes: [],
+  createdAt: FIXTURE_NOW,
+  number: 1,
+  origin: "github",
+  status: "live",
+};
+
+// Runs that failed, and runs that all worked.
+const FRAME_RUNS: Record<string, AgentRuns> = {
+  reviewer: {
+    hours: [{ start: 0, completed: 5, failed: 0 }],
+    lastFinishedAt: FIXTURE_NOW,
+  },
+  support: {
+    hours: [{ start: 0, completed: 38, failed: 3 }],
+    lastFinishedAt: FIXTURE_NOW,
+  },
+};
+
+const FRAME_NODE_TYPES = {
+  ...CANVAS_NODE_TYPES,
+  agent: (props: NodeProps): React.JSX.Element =>
+    props.id in FRAME_RUNS ? (
+      <BaseNode
+        id={props.id}
+        nodeType="agent"
+        data={{ label: props.id, managedBy: "cli" }}
+        icon={null}
+        agentReadiness="ready"
+        subtitle="claude-haiku-5-5"
+        featureRows={[{ key: "voice", label: "OpenAI" }]}
+        runs={FRAME_RUNS[props.id]}
+        showSideHandles
+      />
+    ) : (
+      <CANVAS_NODE_TYPES.agent {...props} />
+    ),
+};
+
 const FRAME_NODES: Node[] = applyTidyLayout(
   [
-    fixtureNode("tracy", "agent", {
-      sandboxOrder: ["internal-sandbox", "kien-mac", "phicks-mac"],
+    fixtureNode("support", "agent", {
+      sandboxOrder: ["internal-sandbox", "laptop-mac", "office-mac"],
     }),
     fixtureNode("coder", "agent"),
     fixtureNode("reviewer", "agent"),
     fixtureNode("internal-sandbox", "sandbox", {
       config: { provider: "sandbox" },
     }),
-    fixtureNode("kien-mac", "sandbox", { config: { provider: "machine" } }),
-    fixtureNode("phicks-mac", "sandbox", { config: { provider: "machine" } }),
+    fixtureNode("laptop-mac", "sandbox", { config: { provider: "machine" } }),
+    fixtureNode("office-mac", "sandbox", { config: { provider: "machine" } }),
     fixtureNode("notes", "workspace"),
     fixtureNode("repos", "workspace"),
     fixtureNode("handbook", "workspace", { readOnly: true }),
@@ -245,12 +287,73 @@ const FRAME_NODES: Node[] = applyTidyLayout(
 
 const FRAME_ANALYSIS = analyzeCanvasInfra(FRAME_NODES, FRAME_EDGES);
 
-/**
- * The connection fixture: `alpha` owns a two-chip computer frame, `beta` owns
- * nothing in it, and `fresh-box` is a sandbox nobody wired yet. Between them
- * they cover the two drags that were reported broken, an agent onto a brand
- * new card and a second agent onto a chip inside someone else's frame.
- */
+const ROW_MCP_SERVERS: StageMcpServer[] = [
+  ...["mail", "alerts", "crawl", "search-web"].map((id) =>
+    fixtureServer(id, "hosted", null, false),
+  ),
+  ...["analytics", "docs-kb", "issues"].map((id) =>
+    fixtureServer(id, "http", null, false),
+  ),
+];
+
+// Two agents, a card they share, a card of one, and five frames joined by mounts.
+const ROW_EDGES: Edge[] = [
+  ...[
+    "mail",
+    "crawl",
+    "search-web",
+    "analytics",
+    "docs-kb",
+    "issues",
+    "laptop-mac",
+    "office-mac",
+    "build-box",
+    "main-sandbox",
+    "main-workspace",
+    "browser-workspace",
+  ].map((target) => fixtureEdge("support", target)),
+  fixtureEdge("triage", "mail"),
+  fixtureEdge("triage", "alerts"),
+  ...["main", "browser"].map((name): Edge => ({
+    id: `mount:${name}-sandbox-right-${name}-workspace-left`,
+    source: `${name}-sandbox`,
+    sourceHandle: "right",
+    target: `${name}-workspace`,
+    targetHandle: "left",
+    type: "mount",
+  })),
+];
+
+const ROW_NODES: Node[] = applyTidyLayout(
+  [
+    fixtureNode("support", "agent", {
+      sandboxOrder: ["main-sandbox", "laptop-mac", "office-mac", "build-box"],
+    }),
+    fixtureNode("triage", "agent"),
+    ...[
+      "mail",
+      "alerts",
+      "crawl",
+      "search-web",
+      "analytics",
+      "docs-kb",
+      "issues",
+    ].map((id) => fixtureNode(id, "mcp")),
+    ...["laptop-mac", "office-mac", "build-box"].map((id) =>
+      fixtureNode(id, "sandbox", { config: { provider: "machine" } }),
+    ),
+    ...["main-sandbox", "browser-sandbox"].map((id) =>
+      fixtureNode(id, "sandbox", { config: { provider: "sandbox" } }),
+    ),
+    fixtureNode("main-workspace", "workspace"),
+    fixtureNode("browser-workspace", "workspace"),
+  ],
+  ROW_EDGES,
+  serversByNode(ROW_MCP_SERVERS),
+);
+
+const ROW_ANALYSIS = analyzeCanvasInfra(ROW_NODES, ROW_EDGES);
+
 const CONNECT_EDGES: Edge[] = [
   fixtureEdge("alpha", "box-one"),
   fixtureEdge("alpha", "box-two"),
@@ -270,23 +373,16 @@ const CONNECT_NODES: Node[] = applyTidyLayout(
 
 const CONNECT_ANALYSIS = analyzeCanvasInfra(CONNECT_NODES, CONNECT_EDGES);
 
-/**
- * The drag-to-group fixture: `tracy` owns a two-chip cloud frame, `notes` is a
- * workspace of its own, `other` owns the single sandbox `solo`, and `spare` is a
- * cloud sandbox nobody wired. Dragging `spare` onto the frame joins it at the
- * slot it is dropped on, and onto `solo` forms a new group from the two cards.
- * Dragging `notes` onto the frame is refused: no group holds both kinds.
- */
 const DROP_EDGES: Edge[] = [
-  fixtureEdge("tracy", "box-one"),
-  fixtureEdge("tracy", "box-two"),
-  fixtureEdge("tracy", "notes"),
+  fixtureEdge("support", "box-one"),
+  fixtureEdge("support", "box-two"),
+  fixtureEdge("support", "notes"),
   fixtureEdge("other", "solo"),
 ];
 
 const DROP_NODES: Node[] = applyTidyLayout(
   [
-    fixtureNode("tracy", "agent", { sandboxOrder: ["box-one", "box-two"] }),
+    fixtureNode("support", "agent", { sandboxOrder: ["box-one", "box-two"] }),
     fixtureNode("box-one", "sandbox"),
     fixtureNode("box-two", "sandbox"),
     fixtureNode("notes", "workspace"),
@@ -298,21 +394,12 @@ const DROP_NODES: Node[] = applyTidyLayout(
   serversByNode([]),
 );
 
-/** The url MCP frame starts collapsed, so the fixture shows both frame states. */
-const COLLAPSED_FIXTURE_FRAME = "frame:tracy:mcp:http";
+const COLLAPSED_FIXTURE_FRAME = "frame:support:mcp:http";
 
-// What a production client receives when a Convex action throws a plain Error.
 const CONVEX_SERVER_ERROR = new Error(
   "[CONVEX A(org/lifecycle:provision)] [Request ID: 4f1c9a2e7b3d0a51] Server Error\n  Called by client",
 );
 
-const subscribeNever = (): (() => void) => () => {};
-
-/**
- * Size cells: fully reported, reported without a disk, a row written before
- * sizes were verified (its specs are only the config's guess), and a computer
- * whose daemon reported none.
- */
 const SIZE_ROWS: Array<{
   provider: string;
   specs: Doc<"sandboxInstances">["specs"] | undefined;
@@ -332,7 +419,6 @@ const SIZE_ROWS: Array<{
   { provider: "machine", specs: undefined, verified: true },
 ];
 
-/** The account's ChatGPT plan, signed in; the gallery also renders none. */
 const CONNECTION_FIXTURES: Connection[] = [
   {
     type: "chatgpt",
@@ -355,13 +441,7 @@ export function UiGallery(): React.JSX.Element {
   const [saveState, setSaveState] = useState<CanvasSaveState>("idle");
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
-  // False in the server HTML, true once React owns the page: a spec waits on
-  // it so its first interaction lands on a listener, not on static markup.
-  const hydrated = useSyncExternalStore(
-    subscribeNever,
-    () => true,
-    () => false,
-  );
+  const hydrated = useHydrated();
   const dashboardTab = useSearchParams().get("tab");
 
   if (dashboardTab === "connections") {
@@ -392,21 +472,56 @@ export function UiGallery(): React.JSX.Element {
     );
   }
 
-  // The sandbox list with its panel and dock, with no provider behind it.
+  if (dashboardTab === "workspace-files") {
+    return (
+      <main
+        className="flex gap-10 p-8"
+        data-hydrated={hydrated ? "true" : undefined}
+      >
+        <section data-fixture="files-writer">
+          <WorkspaceFilesStandIn canWrite={true} />
+        </section>
+        <section data-fixture="files-member">
+          <WorkspaceFilesStandIn canWrite={false} />
+        </section>
+      </main>
+    );
+  }
+
+  if (dashboardTab === "resources") return <ResourcesStandIn />;
+
+  if (dashboardTab === "resource-ledger") return <ResourceLedgerStandIn />;
+
   if (dashboardTab === "sandbox") {
     return <SandboxInstancesStandIn />;
   }
 
-  // A trace link keeps the path and swaps ?tab=, so the dashboard stand-in
-  // answers the same parameter the dashboard page does.
   if (dashboardTab === "monitoring" || dashboardTab === "tracing") {
     return <ObservabilityPageStandIn tab={dashboardTab} />;
   }
 
-  // The keyboard surfaces own the whole viewport (the dock is a column beside
-  // the page), so they get their own stand-in rather than a section here.
   if (dashboardTab === "shortcuts") {
     return <ShortcutsStandIn />;
+  }
+
+  if (dashboardTab === "dock-apply") {
+    return <DockApplyStandIn />;
+  }
+
+  if (dashboardTab === "inline-edit") {
+    return <InlineEditStandIn />;
+  }
+
+  if (dashboardTab === "motion") {
+    return <MotionStandIn />;
+  }
+
+  if (dashboardTab === "code-set") {
+    return <CodeSetStandIn />;
+  }
+
+  if (dashboardTab === "add-service") {
+    return <AddServiceStandIn />;
   }
 
   return (
@@ -424,6 +539,7 @@ export function UiGallery(): React.JSX.Element {
           onSearchChange={setSearch}
           searchPlaceholder="Search logs · level: source: agent: trace: event:"
           searchFields={LOG_FIELDS}
+          agents={GALLERY_AGENTS}
           range={range}
           onRangeChange={setRange}
           window={timeWindow}
@@ -435,7 +551,7 @@ export function UiGallery(): React.JSX.Element {
           refreshTitle="Refresh"
           isError={false}
         />
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           query <span data-toolbar-query>{search}</span>
           {timeWindow && (
             <>
@@ -459,17 +575,27 @@ export function UiGallery(): React.JSX.Element {
         <UsageChartStandIn />
       </section>
 
+      <section data-fixture="allowance" className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Limits, one project</h2>
+        <AllowanceStandIn
+          view={{ scope: "project", projectId: "support-bot" }}
+        />
+      </section>
+
+      <section data-fixture="allowance-org" className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Limits, the organization</h2>
+        <AllowanceStandIn view={{ scope: "all" }} />
+      </section>
+
       <section data-fixture="canvas-controls" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Canvas controls</h2>
-        {/* Wide enough for a notice to centre without reaching the controls,
-            as the real canvas is. */}
+        {/* Wide enough that a centred notice clears the controls, as on the canvas. */}
         <div className="relative h-40 w-full max-w-md rounded-lg border border-border">
           <ReactFlowProvider>
             <div className="absolute top-2 left-2">
               <CanvasControls onTidy={() => {}} />
             </div>
           </ReactFlowProvider>
-          {/* The canvas's notice strip: top centre, clear of the controls. */}
           <div className="pointer-events-none absolute top-2 right-0 left-0 flex justify-center">
             <CanvasSaveStatus state={saveState} onRetry={() => {}} />
           </div>
@@ -492,8 +618,6 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="canvas-fit" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Canvas fit on open</h2>
-        {/* The real ReactFlow, fitted the way the Architecture page fits on its
-            first paint, so a spec can measure what the frame actually shows. */}
         <div className="h-80 w-[36rem] rounded-lg border border-border">
           <ReactFlow
             nodes={FIT_NODES}
@@ -507,7 +631,24 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="canvas-frames" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Canvas frames</h2>
-        <CanvasFramesFixture />
+        <CanvasFramesFixture
+          nodes={FRAME_NODES}
+          edges={FRAME_EDGES}
+          mcpServers={FRAME_MCP_SERVERS}
+          analysis={FRAME_ANALYSIS}
+          collapsedIds={[COLLAPSED_FIXTURE_FRAME]}
+        />
+      </section>
+
+      <section data-fixture="canvas-row" className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Canvas row of cards and frames</h2>
+        <CanvasFramesFixture
+          nodes={ROW_NODES}
+          edges={ROW_EDGES}
+          mcpServers={ROW_MCP_SERVERS}
+          analysis={ROW_ANALYSIS}
+          collapsedIds={[]}
+        />
       </section>
 
       <section data-fixture="canvas-connect" className="flex flex-col gap-2">
@@ -522,8 +663,6 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="canvas-node-menu" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Canvas card menu</h2>
-        {/* The frames stage above, read by the real menu builders: coder has a
-            code-managed link, handbook sits in a group. */}
         <div className="flex gap-2">
           <CanvasNodeMenuFixture nodeId="coder" />
           <CanvasNodeMenuFixture nodeId="handbook" />
@@ -532,9 +671,6 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="press-drag" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Press that wanders</h2>
-        {/* One of each control a press lands on, with the state it changes
-            rendered next to it, so a spec can press with a few pixels of
-            travel and assert the press still counted. */}
         <nav
           aria-label="Press row"
           className="flex flex-wrap items-center gap-3"
@@ -579,17 +715,37 @@ export function UiGallery(): React.JSX.Element {
             Architecture
           </Link>
         </nav>
-        <p className="text-xs text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           pressed <span data-press-count>{pressCount}</span>, tab{" "}
           <span data-press-tab>{pressTab}</span>, level{" "}
           <span data-press-level>{pressLevel}</span>
         </p>
       </section>
 
+      <section data-fixture="tab-panels" className="flex flex-col gap-2">
+        <h2 className="text-sm font-medium">Tab panels that scroll</h2>
+        <Tabs defaultValue={PRESS_TABS[0]} className="h-24">
+          <TabsList variant="line">
+            {PRESS_TABS.map((tab) => (
+              <TabsTrigger key={tab} value={tab}>
+                {tab}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+          {PRESS_TABS.map((tab) => (
+            <TabsContent
+              key={tab}
+              value={tab}
+              className="fade-block overflow-y-auto text-sm"
+            >
+              {tab} panel
+            </TabsContent>
+          ))}
+        </Tabs>
+      </section>
+
       <section data-fixture="detail-split" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Detail split</h2>
-        {/* The split every observability table sits in, at a fixed frame so a
-            spec can measure the panel's width and where the handle drags to. */}
         <Button
           size="sm"
           variant="outline"
@@ -598,20 +754,20 @@ export function UiGallery(): React.JSX.Element {
         >
           Open details
         </Button>
-        <div className="flex h-64 w-[64rem]">
+        <div className="flex h-64 w-full max-w-5xl">
           <DetailSplit
             detail={
               detailOpen && (
                 <DetailPanel
                   title="stand-in row 3"
                   meta={
-                    <div className="mt-0.5 text-2xs text-muted-foreground">
+                    <div className="mt-0.5 text-xs text-muted-foreground">
                       INFO · gateway
                     </div>
                   }
                   onClose={() => setDetailOpen(false)}
                 >
-                  <p className="text-xs">Detail body</p>
+                  <p className="text-sm">Detail body</p>
                 </DetailPanel>
               )
             }
@@ -623,8 +779,6 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="status-page" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Status page under the header</h2>
-        {/* The home route's setup failure and the project guard render it
-            below the header, so it has to fill that box, not the viewport. */}
         <div className="flex h-64 w-160 flex-col border border-border">
           <div className="h-10 shrink-0 border-b border-border" />
           <div data-status-frame className="min-h-0 flex-1">
@@ -640,8 +794,7 @@ export function UiGallery(): React.JSX.Element {
 
       <section data-fixture="sandbox-size" className="flex flex-col gap-2">
         <h2 className="text-sm font-medium">Sandbox size</h2>
-        {/* The instances table's Size cell, one row per SIZE_ROWS case. */}
-        <table className="w-fit text-xs whitespace-nowrap">
+        <table className="w-fit text-sm whitespace-nowrap">
           <tbody>
             {SIZE_ROWS.map((row) => (
               <tr
@@ -676,6 +829,7 @@ export function UiGallery(): React.JSX.Element {
         {onboardingOpen && (
           <OnboardingDialog
             secret="fixture-account-secret-not-a-real-credential"
+            selfHosted
             onDone={() => setOnboardingOpen(false)}
           />
         )}
@@ -684,16 +838,6 @@ export function UiGallery(): React.JSX.Element {
   );
 }
 
-/**
- * The real node and edge components on a static graph. Stage data comes from
- * the frames context instead of Convex, one machine connected and one offline.
- */
-/**
- * A connectable canvas: the same nodes, handles and validator the real one
- * uses, so a spec can drag an edge and find out whether it lands. Every edge
- * it accepts is listed under the canvas, since a refused drop leaves nothing
- * on screen to assert.
- */
 function CanvasConnectFixture(): React.JSX.Element {
   const [edges, setEdges] = useState<Edge[]>(CONNECT_EDGES);
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
@@ -711,6 +855,7 @@ function CanvasConnectFixture(): React.JSX.Element {
   );
   const frames = useMemo(
     (): CanvasFramesValue => ({
+      agentBadges: {},
       canWrite: true,
       expandedMemberId: expandedMemberId,
       machineConnections: [],
@@ -752,9 +897,9 @@ function CanvasConnectFixture(): React.JSX.Element {
             connectionRadius={CONNECTION_RADIUS}
             fitViewOptions={FIT_VIEW_OPTIONS}
             maxZoom={FIT_VIEW_OPTIONS.maxZoom}
+            minZoom={CANVAS_MIN_ZOOM}
             nodesDraggable={false}
-            // Fit once the nodes are measured. Fitting on mount reads them as
-            // zero-sized here and parks the graph outside the box.
+            // fitView on mount reads the nodes as zero-sized here; fit once they are measured.
             onInit={(instance) => {
               void instance.fitView(FIT_VIEW_OPTIONS);
             }}
@@ -794,7 +939,7 @@ function CanvasConnectFixture(): React.JSX.Element {
         </div>
         <output
           data-testid="connect-log"
-          className="text-2xs text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
           {edges.map((edge) => edge.id).join(" | ")}
         </output>
@@ -803,7 +948,6 @@ function CanvasConnectFixture(): React.JSX.Element {
   );
 }
 
-/** A right-click target that opens the card menu the canvas would, for one fixture node. */
 function CanvasNodeMenuFixture({
   nodeId,
 }: {
@@ -815,15 +959,14 @@ function CanvasNodeMenuFixture({
     <ContextMenu>
       <ContextMenuTrigger
         data-testid={`menu-target-${nodeId}`}
-        className="flex h-16 w-44 cursor-context-menu flex-col justify-center rounded-md border border-border px-3 text-xs"
+        className="flex h-16 w-44 cursor-context-menu flex-col justify-center rounded-md border border-border px-3 text-sm"
       >
         {nodeId}
-        <output className="text-2xs text-muted-foreground">{last}</output>
+        <output className="text-xs text-muted-foreground">{last}</output>
       </ContextMenuTrigger>
       <ContextMenuContent className="w-60">
         <CanvasNodeMenu
           nodeId={nodeId}
-          label={nodeId}
           links={nodeLinkActions(FRAME_NODES, FRAME_EDGES, nodeId)}
           groups={frameGroupActions(
             {
@@ -839,7 +982,7 @@ function CanvasNodeMenuFixture({
           onDelete={() => setLast("delete")}
           onMakeDefault={() => setLast("make-default")}
           onRemoveEdge={(edgeId) => setLast(`unlink ${edgeId}`)}
-          onRename={(_id, label) => setLast(`rename ${label}`)}
+          onRename={(id) => setLast(`rename ${id}`)}
           onSetMount={(_id, target) => setLast(`mount ${target.kind}`)}
           onSetUngrouped={(nodeIds) => setLast(`group ${nodeIds.join(",")}`)}
         />
@@ -848,17 +991,12 @@ function CanvasNodeMenuFixture({
   );
 }
 
-/**
- * The real drop rules under a real drag: `canvasDropTarget` while the card moves,
- * `applyCanvasDrop` when it lands, and the frame growing a slot in between. The
- * log names the group it joined and the slot it took, so a spec can read both.
- */
 function CanvasDropFixture(): React.JSX.Element {
   const [nodes, setNodes] = useState<Node[]>(DROP_NODES);
   const [edges, setEdges] = useState<Edge[]>(DROP_EDGES);
   const [drop, setDrop] = useState<CanvasDrop | null>(null);
   const [last, setLast] = useState("");
-  // Read on release, when the state the preview renders from is a render behind.
+  // Read on release, when the `drop` state is still a render behind.
   const dropRef = useRef<CanvasDrop | null>(null);
   const graph = useMemo(
     () =>
@@ -875,6 +1013,7 @@ function CanvasDropFixture(): React.JSX.Element {
   );
   const frames = useMemo(
     (): CanvasFramesValue => ({
+      agentBadges: {},
       canWrite: true,
       expandedMemberId: null,
       machineConnections: [],
@@ -905,7 +1044,7 @@ function CanvasDropFixture(): React.JSX.Element {
             connectionMode={ConnectionMode.Loose}
             fitViewOptions={FIT_VIEW_OPTIONS}
             maxZoom={FIT_VIEW_OPTIONS.maxZoom}
-            // Fit once the nodes are measured, as the connect fixture does.
+            minZoom={CANVAS_MIN_ZOOM}
             onInit={(instance) => {
               void instance.fitView(FIT_VIEW_OPTIONS);
             }}
@@ -969,7 +1108,7 @@ function CanvasDropFixture(): React.JSX.Element {
         </div>
         <output
           data-testid="drop-log"
-          className="text-2xs text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
           {last}
         </output>
@@ -978,36 +1117,59 @@ function CanvasDropFixture(): React.JSX.Element {
   );
 }
 
-function CanvasFramesFixture(): React.JSX.Element {
+function CanvasFramesFixture({
+  analysis,
+  collapsedIds,
+  edges,
+  mcpServers,
+  nodes,
+}: {
+  analysis: CanvasInfraAnalysis;
+  collapsedIds: readonly string[];
+  edges: Edge[];
+  mcpServers: StageMcpServer[];
+  nodes: Node[];
+}): React.JSX.Element {
+  const { resolvedTheme } = useTheme();
+  // The server has no theme: the hydrating render stays dark, as the server drew it.
+  const light = useHydrated() && resolvedTheme === "light";
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(
-    () => new Set([COLLAPSED_FIXTURE_FRAME]),
+    () => new Set(collapsedIds),
   );
-  // The canvas reads this off its selection; the fixture has no side panel, so
-  // it keeps the clicked chip itself.
   const [expandedMemberId, setExpandedMemberId] = useState<string | null>(null);
   const graph = useMemo(
     () =>
       buildFramedGraph(
-        FRAME_NODES,
-        FRAME_EDGES,
-        FRAME_MCP_SERVERS,
+        nodes,
+        edges,
+        mcpServers,
         collapsed,
         expandedMemberId,
         null,
       ),
-    [collapsed, expandedMemberId],
+    [collapsed, edges, expandedMemberId, mcpServers, nodes],
   );
   const frames = useMemo(
     (): CanvasFramesValue => ({
+      agentBadges: {},
       canWrite: true,
       expandedMemberId: expandedMemberId,
+      lastDeployOf: (kind, name) =>
+        [
+          "agent support",
+          "agent coder",
+          "agent reviewer",
+          "mcp search",
+        ].includes(`${kind} ${name}`)
+          ? FRAME_DEPLOY
+          : undefined,
       machineConnections: [
-        fixtureConnection("kien-mac", Date.now(), undefined),
-        fixtureConnection("phicks-mac", Date.now() - 3_600_000, Date.now()),
+        fixtureConnection("laptop-mac", Date.now(), undefined),
+        fixtureConnection("office-mac", Date.now() - 3_600_000, Date.now()),
       ],
-      mcpServers: serversByNode(FRAME_MCP_SERVERS),
+      mcpServers: serversByNode(mcpServers),
       mountTargetsOf: (workspaceId) =>
-        workspaceMountTargets(FRAME_NODES, FRAME_EDGES, workspaceId),
+        workspaceMountTargets(nodes, edges, workspaceId),
       onSetWorkspaceMount: () => undefined,
       onToggleFrame: (frameId) =>
         setCollapsed((current) => {
@@ -1016,30 +1178,27 @@ function CanvasFramesFixture(): React.JSX.Element {
 
           return next;
         }),
-      sandboxOrderNumbers: agreedSandboxOrderNumbers(FRAME_NODES, FRAME_EDGES),
-      workspaceOnlySandboxIds: workspaceOnlySandboxIds(
-        FRAME_NODES,
-        FRAME_EDGES,
-      ),
+      sandboxOrderNumbers: agreedSandboxOrderNumbers(nodes, edges),
+      workspaceOnlySandboxIds: workspaceOnlySandboxIds(nodes, edges),
     }),
-    [expandedMemberId],
+    [edges, expandedMemberId, mcpServers, nodes],
   );
 
   return (
-    <InfraAnalysisProvider value={FRAME_ANALYSIS}>
+    <InfraAnalysisProvider value={analysis}>
       <CanvasFramesProvider value={frames}>
         <div className="h-[30rem] w-[80rem] rounded-lg border border-border">
           <ReactFlow
             nodes={graph.nodes}
             edges={graph.edges}
-            nodeTypes={CANVAS_NODE_TYPES}
+            nodeTypes={FRAME_NODE_TYPES}
             edgeTypes={CANVAS_EDGE_TYPES}
-            colorMode="dark"
-            // Mount and runs-on edges end on source-type side handles, as on the canvas.
+            colorMode={light ? "light" : "dark"}
             connectionMode={ConnectionMode.Loose}
             fitView
             fitViewOptions={FIT_VIEW_OPTIONS}
             maxZoom={FIT_VIEW_OPTIONS.maxZoom}
+            minZoom={CANVAS_MIN_ZOOM}
             nodesDraggable={false}
             onNodeClick={(_event, node) =>
               setExpandedMemberId(node.type === "frame" ? null : node.id)
@@ -1048,8 +1207,8 @@ function CanvasFramesFixture(): React.JSX.Element {
             proOptions={{ hideAttribution: true }}
           >
             <Background
-              bgColor="#000"
-              color="rgba(255,255,255,0.3)"
+              bgColor="var(--canvas-bg)"
+              color="var(--canvas-grid)"
               gap={GRID}
               size={2}
             />
@@ -1060,7 +1219,6 @@ function CanvasFramesFixture(): React.JSX.Element {
   );
 }
 
-/** A machine daemon's connection row; offline when `disconnectedAt` is set. */
 function fixtureConnection(
   name: string,
   lastSeenAt: number,
@@ -1113,11 +1271,7 @@ function fixtureServer(
   };
 }
 
-/**
- * The piece of MonitoringPanel that broke the level select: a sticky, raised
- * table head right under the toolbar. Without page chrome like this below it,
- * a popup that fails to stack above the page still looks perfectly fine.
- */
+// A raised sticky head under the toolbar: without it, a popup that fails to stack looks fine.
 function LogTableStandIn(): React.JSX.Element {
   return (
     <div className="flex h-50 overflow-hidden rounded-lg border border-border bg-card">
@@ -1128,12 +1282,11 @@ function LogTableStandIn(): React.JSX.Element {
   );
 }
 
-/** The log table's shape, sticky head included, for any fixture that needs rows. */
 function StandInTable(): React.JSX.Element {
   return (
-    <table className="w-full table-fixed font-mono text-xs">
+    <table className="w-full table-fixed font-mono text-mono">
       <thead className="sticky top-0 z-10 border-b border-border bg-card/95">
-        <tr className="text-left text-2xs uppercase tracking-wide text-muted-foreground">
+        <tr className="text-left text-xs uppercase tracking-wide text-muted-foreground">
           <th className="px-3 py-2 font-medium">Time</th>
           <th className="px-3 py-2 font-medium">Level</th>
           <th className="px-3 py-2 font-medium">Service</th>

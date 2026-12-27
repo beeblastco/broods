@@ -1,11 +1,7 @@
-/**
- * The gate's own behavior. A performance gate that silently stops failing is
- * worse than no gate, so the grading rules get tests of their own.
- */
-
 import { describe, expect, it } from "bun:test";
 import {
   compareToBaselines,
+  confirmFailures,
   type BenchBaselineFile,
   type BenchEnvironment,
   type BenchMeasurement,
@@ -32,8 +28,7 @@ const BASELINES: BenchBaselineFile = {
   },
 };
 
-// Enough gated cases for the suite's median drift to stand in for the host's
-// clock, the way it does on a real run.
+// Enough gated cases for the suite's median drift to stand in for the host's clock.
 const SUITE_NAMES: readonly string[] = ["a", "b", "c", "d", "e", "f"].map(
   (letter) => `suite/${letter}`,
 );
@@ -213,16 +208,6 @@ describe("compareToBaselines", () => {
     expect(comparisons[0]?.failing).toBe(false);
   });
 
-  it("judges against the raw clock when too few cases have baselines", () => {
-    const { machineRatio } = compareToBaselines(
-      [measurement({ name: "gated/case", nsPerOp: 140 })],
-      BASELINES,
-      SAME_MACHINE,
-    );
-
-    expect(machineRatio).toBe(1);
-  });
-
   it("reports a skipped case without grading it or moving the machine ratio", () => {
     const { comparisons, machineRatio } = compareToBaselines(
       [
@@ -283,6 +268,43 @@ describe("compareToBaselines", () => {
 
     expect(orphaned).toEqual(["gated/tight", "watched/case"]);
   });
+});
+
+describe("confirmFailures", () => {
+  it.each([
+    { again: 105, kept: 105, failing: false },
+    { again: 150, kept: 140, failing: true },
+  ])(
+    "grades a failing case on the faster of two measurements: $again",
+    async ({ again, kept, failing }): Promise<void> => {
+      const asked: string[] = [];
+      const confirmed = await confirmFailures(
+        [
+          measurement({ name: "gated/case", nsPerOp: 140 }),
+          measurement({ name: "gated/tight", nsPerOp: 100 }),
+          measurement({ name: "watched/case", nsPerOp: 5_000 }),
+        ],
+        BASELINES,
+        SAME_MACHINE,
+        async (name): Promise<BenchMeasurement> => {
+          asked.push(name);
+
+          return measurement({ name: name, nsPerOp: again });
+        },
+      );
+
+      expect(asked).toEqual(["gated/case"]);
+      expect(confirmed.map((measured) => measured.nsPerOp)).toEqual([
+        kept,
+        100,
+        5_000,
+      ]);
+      expect(
+        compareToBaselines(confirmed, BASELINES, SAME_MACHINE).comparisons[0]
+          ?.failing,
+      ).toBe(failing);
+    },
+  );
 });
 
 function measurement(

@@ -1,6 +1,8 @@
 node_modules
 dist/
 .sst/
+sst-env.d.ts
+resource.enc
 .env*
 !.env.example
 secrets.env
@@ -16,19 +18,23 @@ kubeconfig*
 *.log
 .generated/
 
-na_tmp/
+# Written by scripts/jittest.ts, never committed
+.jittest/
+**/tests/jittest/
 .docusaurus/
 build/
-.docusaurus.d
 .next/
 .wrangler/
+wrangler.deploy.json
 .dev.vars*
 
 .claude/*
 !.claude/settings.json
 !.claude/skills
+!.claude/rules
+!.claude/hooks
 .agents/*
 !.agents/skills
-resource.enc
-# apps/matrix-forwarder local crypto stores: device keys, never commit them.
-.matrix-store/
+
+# Coverage written by CI test runs
+coverage/

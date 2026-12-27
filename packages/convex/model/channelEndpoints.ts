@@ -1,34 +1,22 @@
-/**
- * Single writer for the `channelEndpoints` projection: one small row per
- * (agent, channel, deployment) that configures a channel's credentials, so the
- * forwarder's standing `listConnections` subscription reads a few rows keyed by
- * platform instead of every deployment plus every agent's encrypted config
- * blob. Most channels project their bot token; Gmail projects what
- * `channel/gmail.ts` needs to start and renew its watch.
- *
- * Every seam that changes an agent's channels, its deployment, or its stage
- * calls `refreshAccountChannelEndpoints`; the hourly reconcile in
- * `channelConnections.ts` sweeps every account so a missed seam self-heals
- * instead of leaving a bot silently connected or absent.
- */
+// Single writer of the `channelEndpoints` projection the forwarders subscribe to. Every seam
+// that changes channels, deployments or stages refreshes it; `endpointReconcile.ts` heals misses.
+// Gmail projects what `channel/gmail.ts` needs to keep its watch; every other channel its token.
 
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import { accountCipherForWrite, hasEncryptionSecret } from "./accountKeys";
+import { sha256Hex } from "./accountSecrets";
 import type { AccountCipher } from "./envelope";
+import { stableJson } from "./objects";
 import { agentsInStage } from "./projectScope";
 
-/** The config fields a channel projects, all required; every other channel projects its bot token. */
-const PROJECTED_KEYS: Record<string, readonly string[] | undefined> = {
+// All required: a channel missing one is not projected.
+const PROJECTED_KEYS: Readonly<Record<string, readonly string[]>> = {
   gmail: ["clientId", "clientSecret", "mailbox", "refreshToken", "topicName"],
 };
 const BOT_TOKEN_KEYS = ["botToken"] as const;
 
-/** What a forwarder needs to connect as one channel: its secrets, and for Matrix the homeserver. */
-type ChannelCredentials = Pick<DesiredEndpoint, "apiUrl" | "secrets">;
-
-/** The slice of a decrypted agent config the projection reads. */
 interface ChannelsConfigView {
   channels?: Record<string, Record<string, unknown> | undefined>;
 }
@@ -36,14 +24,20 @@ interface ChannelsConfigView {
 interface DesiredEndpoint {
   agentId: string;
   agentName: string;
-  apiUrl?: string;
   endpointId: string;
   platform: string;
   secrets: Record<string, string>;
   webhookPath: string;
 }
 
-/** A projection row's decrypted secrets: `botToken`, or the fields in `PROJECTED_KEYS`. */
+type StoredAgentConfig = Pick<
+  Doc<"agents">,
+  "encryptedConfig" | "encryptionIv" | "encryptionTag"
+>;
+
+type WrittenAgent = StoredAgentConfig &
+  Pick<Doc<"agents">, "accountId" | "name">;
+
 export async function channelEndpointSecrets(
   row: Doc<"channelEndpoints">,
   cipher: AccountCipher,
@@ -61,14 +55,6 @@ export async function channelEndpointSecrets(
   return secrets;
 }
 
-/**
- * Recomputes every projection row for one account from the source tables and
- * diffs it against what is stored: unchanged rows are left untouched (a digest
- * comparison, because re-encrypting a token mints a fresh IV and would dirty
- * the row, and the forwarder's subscription, on every refresh), changed rows
- * are replaced, and rows no longer derivable are deleted. Safe to call from
- * any mutation seam; a refresh that derives nothing clears the account.
- */
 export async function refreshAccountChannelEndpoints(
   ctx: MutationCtx,
   accountId: Id<"accounts">,
@@ -89,6 +75,7 @@ export async function refreshAccountChannelEndpoints(
     const digest = await endpointDigest(entry);
     const current = existingByKey.get(endpointKey(entry));
     existingByKey.delete(endpointKey(entry));
+    // Re-encrypting mints a fresh IV, so rewriting an unchanged row would wake every forwarder.
     if (current?.digest === digest) continue;
     const encrypted = await cipher.encrypt(
       "channelEndpoints:tokenCiphertext",
@@ -98,7 +85,6 @@ export async function refreshAccountChannelEndpoints(
       accountId: accountId,
       agentId: entry.agentId,
       agentName: entry.agentName,
-      apiUrl: entry.apiUrl,
       digest: digest,
       endpointId: entry.endpointId,
       platform: entry.platform,
@@ -126,15 +112,27 @@ export async function refreshAccountChannelEndpoints(
   }
 }
 
-/**
- * The inbound webhook URL shape, which lives in three places by necessity: built
- * here, built for the generated resource file in `packages/broods/src/codegen.ts`,
- * and parsed by `matchWebhookPath` in `apps/core/src/harness/integrations.ts`.
- * Change one, change all three.
- *
- * Production keeps the bare path; every other stage is addressed through its own
- * `endpointId` so two stages of one account never contend for a delivery.
- */
+// For a write to one agent's row, with `before` null when the write creates it. The refresh reads
+// every deployed agent, so it runs only when this agent's part of the projection can differ.
+export async function refreshWrittenAgentChannelEndpoints(
+  ctx: MutationCtx,
+  before: WrittenAgent | null,
+  after: WrittenAgent,
+): Promise<void> {
+  if (!hasEncryptionSecret()) return;
+
+  if (!before || before.name === after.name) {
+    const cipher = await accountCipherForWrite(ctx, after.accountId);
+    const previous = before ? await storedChannels(before, cipher) : {};
+    const next = await storedChannels(after, cipher);
+    if (previous && next && stableJson(previous) === stableJson(next)) return;
+  }
+
+  await refreshAccountChannelEndpoints(ctx, after.accountId);
+}
+
+// Also built in `packages/broods/src/codegen.ts` and parsed by `matchWebhookPath` in
+// `apps/core/src/harness/integrations.ts`: change all three together.
 export function webhookPath(
   accountId: string,
   endpointId: string,
@@ -150,33 +148,32 @@ export function webhookPath(
   return `/v1/webhooks/${account}/dev/${encodeURIComponent(endpointId)}/${name}`;
 }
 
-/** Every channel with all its projected secrets in one agent's decrypted config, keyed by channel. */
-async function agentChannelCredentials(
+async function agentChannelSecrets(
   agent: Doc<"agents">,
   cipher: AccountCipher,
-): Promise<Map<string, ChannelCredentials>> {
-  const credentials = new Map<string, ChannelCredentials>();
-  if (!agent.encryptedConfig || !agent.encryptionIv || !agent.encryptionTag) {
-    return credentials;
+): Promise<Map<string, Record<string, string>>> {
+  const projected = new Map<string, Record<string, string>>();
+  const channels = await storedChannels(agent, cipher);
+  for (const [platform, channel] of Object.entries(channels ?? {})) {
+    const secrets = channel && projectedSecrets(platform, channel);
+    if (secrets) projected.set(platform, secrets);
   }
 
-  const config = (await cipher.decrypt("agents:encryptedConfig", {
-    ciphertext: agent.encryptedConfig,
-    iv: agent.encryptionIv,
-    tag: agent.encryptionTag,
-  })) as ChannelsConfigView | null;
-  for (const [platform, channel] of Object.entries(config?.channels ?? {})) {
-    if (!channel) continue;
-    const secrets = projectedSecrets(platform, channel);
-    if (!secrets) continue;
-    const apiUrl = channel.apiUrl;
-    credentials.set(platform, {
-      apiUrl: typeof apiUrl === "string" && apiUrl ? apiUrl : undefined,
-      secrets: secrets,
-    });
+  return projected;
+}
+
+function projectedSecrets(
+  platform: string,
+  channel: Record<string, unknown>,
+): Record<string, string> | null {
+  const secrets: Record<string, string> = {};
+  for (const key of PROJECTED_KEYS[platform] ?? BOT_TOKEN_KEYS) {
+    const value = channel[key];
+    if (typeof value !== "string" || !value) return null;
+    secrets[key] = value;
   }
 
-  return credentials;
+  return secrets;
 }
 
 async function desiredEndpoints(
@@ -201,12 +198,11 @@ async function desiredEndpoints(
       accountId,
     );
     for (const agent of agents) {
-      const credentials = await agentChannelCredentials(agent, cipher);
-      for (const [platform, { apiUrl, secrets }] of credentials) {
+      const projected = await agentChannelSecrets(agent, cipher);
+      for (const [platform, secrets] of projected) {
         const entry: DesiredEndpoint = {
           agentId: agent._id,
           agentName: agent.name,
-          apiUrl: apiUrl,
           endpointId: deployment.endpointId,
           platform: platform,
           secrets: secrets,
@@ -225,25 +221,17 @@ async function desiredEndpoints(
   return desired;
 }
 
-/** Stable content digest so an unchanged row is never rewritten. */
 async function endpointDigest(entry: DesiredEndpoint): Promise<string> {
   const value = JSON.stringify([
     entry.agentId,
     entry.agentName,
-    entry.apiUrl ?? null,
-    ...Object.values(entry.secrets),
+    entry.secrets,
     entry.endpointId,
     entry.platform,
     entry.webhookPath,
   ]);
-  const digest = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(value),
-  );
 
-  return [...new Uint8Array(digest)]
-    .map((byte): string => byte.toString(16).padStart(2, "0"))
-    .join("");
+  return await sha256Hex(value);
 }
 
 function endpointKey(entry: {
@@ -254,17 +242,19 @@ function endpointKey(entry: {
   return `${entry.agentId}\u0000${entry.platform}\u0000${entry.endpointId}`;
 }
 
-/** The channel's projected secrets, or null when any is missing or empty. */
-function projectedSecrets(
-  platform: string,
-  channel: Record<string, unknown>,
-): Record<string, string> | null {
-  const secrets: Record<string, string> = {};
-  for (const key of PROJECTED_KEYS[platform] ?? BOT_TOKEN_KEYS) {
-    const value = channel[key];
-    if (typeof value !== "string" || !value) return null;
-    secrets[key] = value;
+// Null when the config is missing or cannot be read, unlike a config without channels.
+async function storedChannels(
+  agent: StoredAgentConfig,
+  cipher: AccountCipher,
+): Promise<NonNullable<ChannelsConfigView["channels"]> | null> {
+  if (!agent.encryptedConfig || !agent.encryptionIv || !agent.encryptionTag) {
+    return null;
   }
+  const config = (await cipher.decrypt("agents:encryptedConfig", {
+    ciphertext: agent.encryptedConfig,
+    iv: agent.encryptionIv,
+    tag: agent.encryptionTag,
+  })) as ChannelsConfigView | null;
 
-  return secrets;
+  return config ? (config.channels ?? {}) : null;
 }

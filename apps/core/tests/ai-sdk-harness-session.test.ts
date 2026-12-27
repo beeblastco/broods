@@ -1,75 +1,345 @@
-import { describe, expect, it, mock } from "bun:test";
+import { describe, expect, it, jest, mock, spyOn } from "bun:test";
+import type { AiSdkHarnessRuntime } from "../src/harness/ai-sdk-harness/runtime.ts";
 import {
   harnessReservationKey,
   openAiSdkHarnessSession,
   parkAiSdkHarnessSession,
+  prepareHarnessTurn,
+  streamHarnessTurn,
+  type HarnessTurnStream,
+  type OpenedHarnessSession,
+  type PrepareHarnessTurnOptions,
 } from "../src/harness/ai-sdk-harness/session.ts";
+import type { HarnessCheckpoint } from "../src/harness/harness-checkpoint.ts";
+import { sandboxNeighbours } from "../src/harness/sandbox/live-status.ts";
 import { SandboxGoneError } from "../src/harness/sandbox/utils.ts";
+import type { StoredHarnessSession } from "../src/harness/session.ts";
 
-const CHECKPOINT = {
+const RESUME_STATE = {
   type: "resume-session",
-  harnessId: "codex",
+  harnessId: "opencode",
   specificationVersion: "harness-v1",
   data: { threadId: "thread-1" },
 } as const;
+const CHECKPOINT: HarnessCheckpoint = {
+  openApprovals: ["approval-1"],
+  state: { runId: "run-1", data: "log" } as never,
+};
 
 describe("openAiSdkHarnessSession", () => {
-  it("resumes the native session from the Broods checkpoint", async () => {
+  it("resumes the native session from the Broods checkpoint on the resumed machine", async () => {
+    const machine = { stop: mock(async (): Promise<void> => {}) };
     const createSession = mock(async () => ({ sessionId: "native-session" }));
+    const resumeSandbox = mock(async () => machine);
     const abortController = new AbortController();
 
-    await openAiSdkHarnessSession({
+    const opened = await openAiSdkHarnessSession({
       abortSignal: abortController.signal,
+      machine: "workdir:machine",
       agent: { createSession: createSession } as never,
+      sandbox: { resumeSession: resumeSandbox } as never,
       stored: {
         harnessType: "codex",
         sessionId: "native-session",
-        resumeState: CHECKPOINT,
+        checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
       },
       type: "codex",
     });
 
+    expect(resumeSandbox).toHaveBeenCalledWith({
+      sessionId: "native-session",
+      abortSignal: abortController.signal,
+    });
     expect(createSession).toHaveBeenCalledWith({
       sessionId: "native-session",
-      resumeFrom: CHECKPOINT,
+      resumeFrom: CHECKPOINT.state,
+      sandboxSession: machine,
       abortSignal: abortController.signal,
     });
+    expect(opened.sandboxSession).toBe(machine as never);
+    expect(opened.openApprovals).toEqual(["approval-1"]);
+    expect(machine.stop).not.toHaveBeenCalled();
   });
 
-  it("starts fresh when the stored session's machine was released", async () => {
-    const createSession = mock(async (options: { resumeFrom?: unknown }) => {
-      if (options.resumeFrom) {
-        throw new SandboxGoneError("no reserved workdir sandbox");
-      }
+  it("resumes a harness-v1 session from its resume state", async () => {
+    const createSession = mock(async () => ({ sessionId: "native-session" }));
 
-      return { sessionId: "fresh" };
+    await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: { resumeSession: async () => ({}) } as never,
+      stored: {
+        harnessType: "opencode",
+        sessionId: "native-session",
+        resumeState: RESUME_STATE,
+        machine: "workdir:machine",
+      },
+      type: "opencode",
     });
 
-    const session = await openAiSdkHarnessSession({
+    expect(createSession).toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: RESUME_STATE }),
+    );
+  });
+
+  // A core without this field ran the session on a machine under another key.
+  it("starts fresh from a row that names no machine, though this turn's machine is there", async () => {
+    const createSession = mock(async () => ({ sessionId: "fresh" }));
+    const resumeSandbox = mock(async () => ({}));
+
+    await openAiSdkHarnessSession({
       abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
       agent: { createSession: createSession } as never,
+      sandbox: {
+        createSession: async () => ({}),
+        resumeSession: resumeSandbox,
+      } as never,
       stored: {
         harnessType: "codex",
         sessionId: "native-session",
-        resumeState: CHECKPOINT,
+        checkpoint: CHECKPOINT,
       },
       type: "codex",
     });
 
-    expect(session).toMatchObject({ sessionId: "fresh" });
-    expect(createSession).toHaveBeenCalledTimes(2);
+    expect(resumeSandbox).not.toHaveBeenCalled();
+    expect(createSession).not.toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: expect.anything() }),
+    );
+  });
+
+  it("starts fresh from a row an older adapter version saved", async () => {
+    const createSession = mock(async () => ({ sessionId: "fresh" }));
+
+    await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: { createSession: async () => ({}) } as never,
+      stored: {
+        harnessType: "codex",
+        sessionId: "native-session",
+        resumeState: RESUME_STATE,
+      },
+      type: "codex",
+    });
+
+    expect(createSession).not.toHaveBeenCalledWith(
+      expect.objectContaining({ resumeFrom: expect.anything() }),
+    );
+  });
+
+  it("resumes the stored Pi session on a fresh machine when its own was released", async () => {
+    const fresh = { id: "fresh-machine" };
+    const createSandbox = mock(async () => fresh);
+    const createSession = mock(async () => ({ sessionId: "pi-session" }));
+
+    const opened = await openAiSdkHarnessSession({
+      abortSignal: new AbortController().signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: {
+        createSession: createSandbox,
+        resumeSession: async (): Promise<never> => {
+          throw new SandboxGoneError("no reserved MicroVM");
+        },
+      } as never,
+      stored: {
+        harnessType: "pi",
+        sessionId: "pi-session",
+        checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
+      },
+      type: "pi",
+    });
+
+    expect(createSandbox).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "pi-session" }),
+    );
+    expect(createSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionId: "pi-session",
+        resumeFrom: CHECKPOINT.state,
+        sandboxSession: fresh,
+      }),
+    );
+    expect(opened.openApprovals).toEqual(["approval-1"]);
+  });
+
+  it("starts fresh on a new machine when the stored session's machine was released", async () => {
+    const fresh = { id: "fresh-machine" };
+    const createSession = mock(async () => ({ sessionId: "fresh" }));
+    const createSandbox = mock(async () => fresh);
+    const abortController = new AbortController();
+
+    const opened = await openAiSdkHarnessSession({
+      abortSignal: abortController.signal,
+      machine: "workdir:machine",
+      agent: { createSession: createSession } as never,
+      sandbox: {
+        createSession: createSandbox,
+        resumeSession: async (): Promise<never> => {
+          throw new SandboxGoneError("no reserved workdir sandbox");
+        },
+      } as never,
+      stored: {
+        harnessType: "codex",
+        sessionId: "native-session",
+        checkpoint: CHECKPOINT,
+        machine: "workdir:machine",
+      },
+      type: "codex",
+    });
+
+    expect(opened.nativeSession).toMatchObject({ sessionId: "fresh" });
+    expect(opened.openApprovals).toEqual([]);
+    expect(createSession).toHaveBeenCalledTimes(1);
+    expect(createSession).toHaveBeenCalledWith({
+      sessionId: expect.any(String),
+      sandboxSession: fresh,
+      abortSignal: abortController.signal,
+    });
+    expect(createSandbox).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["codex", "claude-code", "opencode", "pi"] as const)(
+    "%s goes on after its agent moves to another sandbox config and back",
+    async (type): Promise<void> => {
+      const v2 = type !== "opencode";
+      // Each machine knows the sessions that ran on it, and no other.
+      const machines = new Map<string, Set<string>>();
+      let stored: StoredHarnessSession | null = null;
+      const turn = async (machine: string): Promise<string> => {
+        const open = async () => ({ id: machine, stop: async () => {} });
+        const opened = await openAiSdkHarnessSession({
+          abortSignal: new AbortController().signal,
+          agent: {
+            createSession: async (start: {
+              sessionId: string;
+              resumeFrom?: object;
+            }) => {
+              const known = machines.get(machine)!;
+              if (start.resumeFrom && type !== "pi")
+                if (!known.has(start.sessionId))
+                  throw new Error("no rollout found for thread id");
+              known.add(start.sessionId);
+
+              return {
+                sessionId: start.sessionId,
+                ...(v2 ? { runId: "run-1" } : {}),
+                stop: async () => RESUME_STATE,
+              };
+            },
+          } as never,
+          machine: machine,
+          sandbox: {
+            createSession: async () => {
+              if (!machines.has(machine)) machines.set(machine, new Set());
+
+              return await open();
+            },
+            resumeSession: async () => {
+              if (!machines.has(machine)) throw new SandboxGoneError("none");
+
+              return await open();
+            },
+          } as never,
+          stored: stored,
+          type: type,
+        });
+        await parkAiSdkHarnessSession({
+          ...opened,
+          agent: { exportCheckpoint: async () => CHECKPOINT.state } as never,
+          broodsSession: {
+            saveHarnessSession: async (state: StoredHarnessSession) => {
+              stored = state;
+            },
+          } as never,
+          machine: machine,
+          reservationKey: "conversation",
+          settled: true,
+          successful: true,
+          type: type,
+        });
+
+        return opened.nativeSession.sessionId;
+      };
+
+      const first = await turn("a");
+      expect(await turn("a")).toBe(first);
+      const moved = await turn("b");
+      const back = await turn("a");
+      // Pi's history is in its checkpoint and moves along; the others start again.
+      if (type === "pi") expect([moved, back]).toEqual([first, first]);
+      else expect(new Set([first, moved, back]).size).toBe(3);
+      expect(await turn("a")).toBe(back);
+    },
+  );
+
+  it("stops the resumed machine when the native session fails to resume on it", async () => {
+    const machine = { stop: mock(async (): Promise<void> => {}) };
+    const createSandbox = mock(async () => machine);
+
+    await expect(
+      openAiSdkHarnessSession({
+        abortSignal: new AbortController().signal,
+        machine: "workdir:machine",
+        agent: {
+          createSession: async (): Promise<never> => {
+            throw new Error("resume state rejected");
+          },
+        } as never,
+        sandbox: {
+          createSession: createSandbox,
+          resumeSession: async () => machine,
+        } as never,
+        stored: {
+          harnessType: "codex",
+          sessionId: "native-session",
+          checkpoint: CHECKPOINT,
+          machine: "workdir:machine",
+        },
+        type: "codex",
+      }),
+    ).rejects.toThrow("resume state rejected");
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+    expect(createSandbox).not.toHaveBeenCalled();
+  });
+
+  it("stops the machine it opened when the native session fails to start", async () => {
+    const machine = { stop: mock(async (): Promise<void> => {}) };
+
+    await expect(
+      openAiSdkHarnessSession({
+        abortSignal: new AbortController().signal,
+        machine: "workdir:machine",
+        agent: {
+          createSession: async (): Promise<never> => {
+            throw new Error("bootstrap failed");
+          },
+        } as never,
+        sandbox: { createSession: async () => machine } as never,
+        stored: null,
+        type: "codex",
+      }),
+    ).rejects.toThrow("bootstrap failed");
+    expect(machine.stop).toHaveBeenCalledTimes(1);
   });
 
   it("refuses to bind a conversation to another adapter", async () => {
     const createSession = mock(async () => ({ sessionId: "unused" }));
-    expect(
+    await expect(
       openAiSdkHarnessSession({
         abortSignal: new AbortController().signal,
+        machine: "workdir:machine",
         agent: { createSession: createSession } as never,
+        sandbox: {} as never,
         stored: {
           harnessType: "pi",
           sessionId: "native-session",
-          resumeState: {},
         },
         type: "codex",
       }),
@@ -110,7 +380,6 @@ describe("harnessReservationKey", () => {
     const stored = {
       harnessType: "pi" as const,
       sessionId: "s",
-      resumeState: {},
     };
 
     expect(
@@ -127,81 +396,537 @@ describe("harnessReservationKey", () => {
   });
 });
 
-describe("parkAiSdkHarnessSession", () => {
-  it("detaches successful Deep Agents sessions before saving", async () => {
-    const detach = mock(async () => CHECKPOINT);
-    const stop = mock(async () => CHECKPOINT);
-    const saveHarnessSession = mock(async () => {});
-    const broodsSession = {
-      assertCurrentOwner: async () => {},
-      saveHarnessSession: saveHarnessSession,
-    };
+describe("prepareHarnessTurn", () => {
+  it("stores the input, applies steering, then loads the stored session", async () => {
+    const calls: string[] = [];
+    const turn = await prepareHarnessTurn(turnOptions({ calls: calls }));
+    await turn.dispose();
 
-    await parkAiSdkHarnessSession({
-      broodsSession: broodsSession as never,
-      nativeSession: {
-        sessionId: "native-session",
-        detach: detach,
-        stop: stop,
+    expect(calls).toEqual(["flush", "steering", "load", "createAgent"]);
+    expect(turn.machine).toBe("lambda:machine-key");
+  });
+
+  it("stops its own lease monitor and destroys the session and its machine", async () => {
+    const destroy = mock(async (): Promise<void> => {});
+    const destroyMachine = mock(async (): Promise<void> => {});
+    const setTimer = spyOn(globalThis, "setInterval");
+    const clearTimer = spyOn(globalThis, "clearInterval");
+    try {
+      const turn = await prepareHarnessTurn(
+        turnOptions({
+          openSession: async (): Promise<OpenedHarnessSession> =>
+            ({
+              nativeSession: { destroy: destroy },
+              sandboxSession: { destroy: destroyMachine },
+            }) as never,
+        }),
+      );
+      const monitor = setTimer.mock.results.at(-1)?.value;
+      await turn.dispose();
+
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(destroyMachine).toHaveBeenCalledTimes(1);
+      expect(clearTimer).toHaveBeenCalledWith(monitor);
+    } finally {
+      setTimer.mockRestore();
+      clearTimer.mockRestore();
+    }
+  });
+
+  it("renews the lease while the session is still opening", async () => {
+    const calls: string[] = [];
+    let callsAtOpen: string[] = [];
+    jest.useFakeTimers();
+    try {
+      const turn = await prepareHarnessTurn(
+        turnOptions({
+          calls: calls,
+          openSession: async (): Promise<OpenedHarnessSession> => {
+            jest.advanceTimersByTime(1_500);
+            callsAtOpen = [...calls];
+
+            return openedSession();
+          },
+        }),
+      );
+      await turn.dispose();
+
+      expect(callsAtOpen).toContain("renew");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("holds a stop reported during the open until the session exists", async () => {
+    const abortController = new AbortController();
+    let abortedDuringOpen = true;
+    jest.useFakeTimers();
+    try {
+      const turn = await prepareHarnessTurn(
+        turnOptions({
+          abortController: abortController,
+          openSession: async (): Promise<OpenedHarnessSession> => {
+            jest.advanceTimersByTime(1_500);
+            await Promise.resolve();
+            abortedDuringOpen = abortController.signal.aborted;
+
+            return openedSession();
+          },
+          renew: async (): Promise<"stopped"> => "stopped",
+        }),
+      );
+      await turn.dispose();
+
+      expect(abortedDuringOpen).toBe(false);
+      expect(abortController.signal.aborted).toBe(true);
+      expect(abortController.signal.reason).toHaveProperty(
+        "message",
+        "stopped",
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("ignores a renewal that settles after the monitor stopped", async () => {
+    const abortController = new AbortController();
+    let settle: (renewal: "stale") => void = (): void => {};
+    jest.useFakeTimers();
+    try {
+      const turn = await prepareHarnessTurn(
+        turnOptions({
+          abortController: abortController,
+          renew: (): Promise<"stale"> =>
+            new Promise((resolve): void => {
+              settle = resolve;
+            }),
+        }),
+      );
+      jest.advanceTimersByTime(1_500);
+      turn.stopLeaseMonitor();
+      settle("stale");
+      await Promise.resolve();
+      await Promise.resolve();
+      await turn.dispose();
+
+      expect(abortController.signal.aborted).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("stops the lease monitor and leaves the occupancy release to the caller when the session fails to open", async () => {
+    const setTimer = spyOn(globalThis, "setInterval");
+    const clearTimer = spyOn(globalThis, "clearInterval");
+    let release: (() => void) | undefined;
+    try {
+      const failed = prepareHarnessTurn(
+        turnOptions({
+          onOccupied: (handed): void => {
+            release = handed;
+          },
+          openSession: async (): Promise<never> => {
+            throw new Error("machine down");
+          },
+        }),
+      );
+
+      await expect(failed).rejects.toThrow("machine down");
+      await failed.catch((): void => {});
+      const monitor = setTimer.mock.results.at(-1)?.value;
+      expect(monitor).toBeDefined();
+      expect(clearTimer).toHaveBeenCalledWith(monitor);
+      expect(sandboxNeighbours("machine-key", "other-event")).toHaveLength(1);
+      release?.();
+      expect(sandboxNeighbours("machine-key", "other-event")).toEqual([]);
+    } finally {
+      setTimer.mockRestore();
+      clearTimer.mockRestore();
+      release?.();
+    }
+  });
+
+  function openedSession(): OpenedHarnessSession {
+    const destroy = async (): Promise<void> => {};
+
+    return {
+      nativeSession: { destroy: destroy },
+      sandboxSession: { destroy: destroy },
+    } as never;
+  }
+
+  function turnOptions(
+    overrides: Partial<PrepareHarnessTurnOptions> & {
+      calls?: string[];
+      renew?: () => Promise<"renewed" | "stopped" | "stale">;
+    },
+  ): PrepareHarnessTurnOptions {
+    const {
+      calls = [],
+      renew = async (): Promise<"renewed"> => "renewed",
+      ...options
+    } = overrides;
+
+    return {
+      abortController: new AbortController(),
+      agentConfig: { harness: { type: "codex" } } as never,
+      agentReservationKey: undefined,
+      applySteering: async (): Promise<void> => {
+        calls.push("steering");
+      },
+      callbacks: {},
+      configuredApprovals: new Map(),
+      createAgent: (): AiSdkHarnessRuntime => {
+        calls.push("createAgent");
+
+        return { agent: {}, reservationKey: "machine-key" } as never;
+      },
+      isolated: false,
+      metadata: { traceId: "trace", taskId: "event" },
+      onOccupied: (release): void => release(),
+      openSession: async (): Promise<OpenedHarnessSession> => openedSession(),
+      sandbox: { name: "default", sandbox: { provider: "lambda" } } as never,
+      session: {
+        agentId: "agent",
+        conversationKey: "conversation",
+        eventId: "event",
+        environmentText: (): string => "<environment>",
+        flushPendingStoredEvents: async (): Promise<void> => {
+          calls.push("flush");
+        },
+        loadHarnessSession: async (): Promise<null> => {
+          calls.push("load");
+
+          return null;
+        },
+        loadHarnessSkills: async (): Promise<never[]> => [],
+        renewConversationLease: (): Promise<
+          "renewed" | "stopped" | "stale"
+        > => {
+          calls.push("renew");
+
+          return renew();
+        },
       } as never,
-      reservationKey: "acct:a:agent:b:sandbox",
-      successful: true,
-      type: "deepagents",
-    });
+      stopMessage: "stopped",
+      tools: {},
+      turnContext: { system: [] } as never,
+      ...options,
+    };
+  }
+});
 
-    expect(detach).toHaveBeenCalledTimes(1);
-    expect(stop).not.toHaveBeenCalled();
-    expect(saveHarnessSession).toHaveBeenCalledWith({
+describe("parkAiSdkHarnessSession", () => {
+  function parked(overrides: {
+    detach?: () => Promise<unknown>;
+    save?: () => Promise<void>;
+    stop?: () => Promise<unknown>;
+  }) {
+    const native = {
+      sessionId: "native-session",
+      destroy: mock(async (): Promise<void> => {}),
+      detach: mock(overrides.detach ?? (async () => RESUME_STATE)),
+      stop: mock(overrides.stop ?? (async () => RESUME_STATE)),
+    };
+    const machine = {
+      destroy: mock(async (): Promise<void> => {}),
+      stop: mock(async (): Promise<void> => {}),
+    };
+    const save = mock(overrides.save ?? (async (): Promise<void> => {}));
+
+    return {
+      native: native,
+      machine: machine,
+      save: save,
+      park: (turn: { successful: boolean; type: "deepagents" | "opencode" }) =>
+        parkAiSdkHarnessSession({
+          agent: {} as never,
+          broodsSession: { saveHarnessSession: save } as never,
+          nativeSession: native as never,
+          openApprovals: [],
+          settled: true,
+          sandboxSession: machine as never,
+          machine: "workdir:machine",
+          reservationKey: "acct:a:agent:b:sandbox",
+          ...turn,
+        }),
+    };
+  }
+
+  it("detaches successful Deep Agents sessions before saving and leaves the machine running", async () => {
+    const { native, machine, save, park } = parked({});
+    await park({ successful: true, type: "deepagents" });
+
+    expect(native.detach).toHaveBeenCalledTimes(1);
+    expect(native.stop).not.toHaveBeenCalled();
+    expect(machine.stop).not.toHaveBeenCalled();
+    expect(machine.destroy).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledWith({
       harnessType: "deepagents",
       sessionId: "native-session",
-      resumeState: CHECKPOINT,
+      resumeState: RESUME_STATE,
       reservationKey: "acct:a:agent:b:sandbox",
+      machine: "workdir:machine",
     });
   });
 
-  it("stops snapshot-backed adapters after successful turns", async () => {
-    const detach = mock(async () => CHECKPOINT);
-    const stop = mock(async () => CHECKPOINT);
+  it("stops snapshot-backed adapters and their machine after successful turns", async () => {
+    const { native, machine, park } = parked({});
+    await park({ successful: true, type: "opencode" });
 
-    await parkAiSdkHarnessSession({
-      broodsSession: {
-        assertCurrentOwner: async () => {},
-        saveHarnessSession: async () => {},
-      } as never,
-      nativeSession: {
-        sessionId: "native-session",
-        detach: detach,
-        stop: stop,
-      } as never,
-      reservationKey: "acct:a:agent:b:sandbox",
-      successful: true,
-      type: "codex",
-    });
-
-    expect(detach).not.toHaveBeenCalled();
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(native.detach).not.toHaveBeenCalled();
+    expect(native.stop).toHaveBeenCalledTimes(1);
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+    expect(machine.destroy).not.toHaveBeenCalled();
   });
 
   it("stops failed sessions instead of leaving live compute", async () => {
-    const detach = mock(async () => CHECKPOINT);
-    const stop = mock(async () => CHECKPOINT);
+    const { native, machine, park } = parked({});
+    await park({ successful: false, type: "deepagents" });
 
-    await parkAiSdkHarnessSession({
-      broodsSession: {
-        assertCurrentOwner: async () => {},
-        saveHarnessSession: async () => {},
-      } as never,
-      nativeSession: {
-        sessionId: "native-session",
-        detach: detach,
-        stop: stop,
-      } as never,
-      reservationKey: "acct:a:agent:b:sandbox",
-      successful: false,
-      type: "deepagents",
+    expect(native.detach).not.toHaveBeenCalled();
+    expect(native.stop).toHaveBeenCalledTimes(1);
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops the machine even when the native stop fails", async () => {
+    const { machine, save, park } = parked({
+      stop: async (): Promise<never> => {
+        throw new Error("stop failed");
+      },
     });
 
-    expect(detach).not.toHaveBeenCalled();
-    expect(stop).toHaveBeenCalledTimes(1);
+    await expect(park({ successful: true, type: "opencode" })).rejects.toThrow(
+      "stop failed",
+    );
+    expect(machine.stop).toHaveBeenCalledTimes(1);
+    expect(machine.destroy).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("destroys the session and its machine when the detach fails", async () => {
+    const { native, machine, park } = parked({
+      detach: async (): Promise<never> => {
+        throw new Error("detach failed");
+      },
+    });
+
+    await expect(
+      park({ successful: true, type: "deepagents" }),
+    ).rejects.toThrow("detach failed");
+    expect(native.destroy).toHaveBeenCalledTimes(1);
+    expect(machine.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a parked machine when the owner-fenced save is refused", async () => {
+    const { machine, park } = parked({
+      save: async (): Promise<never> => {
+        throw new Error("stale owner");
+      },
+    });
+
+    await expect(
+      park({ successful: true, type: "deepagents" }),
+    ).rejects.toThrow("stale owner");
+    expect(machine.destroy).not.toHaveBeenCalled();
+  });
+});
+
+describe("parkAiSdkHarnessSession on harness-v2", () => {
+  it.each([true, false])(
+    "saves only a settled turn: %p",
+    async (settled): Promise<void> => {
+      const stop = mock(async (): Promise<void> => {});
+      const save = mock(async (): Promise<void> => {});
+      const parked = parkAiSdkHarnessSession({
+        agent: { exportCheckpoint: async () => CHECKPOINT.state } as never,
+        broodsSession: { saveHarnessSession: save } as never,
+        nativeSession: { runId: "run-1", sessionId: "native-session" } as never,
+        openApprovals: CHECKPOINT.openApprovals,
+        machine: "workdir:machine",
+        reservationKey: "acct:a:agent:b:sandbox",
+        sandboxSession: { stop: stop } as never,
+        settled: settled,
+        successful: true,
+        type: "codex",
+      });
+
+      if (settled) {
+        await parked;
+        expect(save).toHaveBeenCalledWith({
+          harnessType: "codex",
+          sessionId: "native-session",
+          checkpoint: CHECKPOINT,
+          reservationKey: "acct:a:agent:b:sandbox",
+          machine: "workdir:machine",
+        });
+      } else {
+        await expect(parked).rejects.toThrow("did not end in time");
+        expect(save).not.toHaveBeenCalled();
+      }
+      expect(stop).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
+describe("streamHarnessTurn on harness-v2", () => {
+  const user = [{ role: "user" as const, content: "never mind" }];
+  const step = (type: string, isAutomatic?: boolean): unknown => ({
+    content: [
+      { type: type, approvalId: "approval-2", isAutomatic: isAutomatic },
+    ],
+  });
+
+  async function streamed(
+    openApprovals: string[],
+    steps: Promise<unknown>,
+    abortSignal: AbortSignal = new AbortController().signal,
+  ): Promise<{ calls: [string, unknown][]; turn: HarnessTurnStream }> {
+    const calls: [string, unknown][] = [];
+    const record =
+      (name: string, result?: unknown) =>
+      async (call: { messages?: unknown; prompt?: unknown }) => {
+        calls.push([name, call.messages ?? call.prompt]);
+
+        return result;
+      };
+    const turn = await streamHarnessTurn({
+      abortSignal: abortSignal,
+      agent: {
+        cancel: record("cancel"),
+        steer: record("steer"),
+        stream: record("stream", { steps: steps }),
+      } as never,
+      approvalAnswers: [],
+      messages: user,
+      nativeSession: { runId: "run-1" } as never,
+      openApprovals: openApprovals,
+    });
+
+    return { calls: calls, turn: turn };
+  }
+
+  it("denies the approvals a new message leaves unanswered, and never cancels their turn", async () => {
+    const { calls } = await streamed(["approval-1"], Promise.resolve([]));
+
+    expect(calls).toEqual([
+      ["steer", user],
+      [
+        "stream",
+        [
+          {
+            role: "tool",
+            content: [
+              {
+                type: "tool-approval-response",
+                approvalId: "approval-1",
+                approved: false,
+                reason: expect.any(String),
+              },
+            ],
+          },
+        ],
+      ],
+    ]);
+  });
+
+  it("cancels a turn a step limit left open", async () => {
+    const { calls } = await streamed([], Promise.resolve([]));
+
+    expect(calls).toEqual([
+      ["cancel", undefined],
+      ["stream", user],
+    ]);
+  });
+
+  it("reports the approvals the turn waits for, not those already answered", async () => {
+    const steps = Promise.resolve([step("tool-approval-request")]);
+    const { turn } = await streamed([], steps);
+    const automatic = await streamed(
+      [],
+      Promise.resolve([step("tool-approval-request", true)]),
+    );
+    await Bun.sleep(0);
+
+    expect(turn.openApprovals()).toEqual(["approval-2"]);
+    expect(await turn.settled()).toBe(true);
+    expect(automatic.turn.openApprovals()).toEqual([]);
+  });
+
+  it("does not settle a turn stopped while it waits for approval", async () => {
+    const steps = Promise.resolve([step("tool-approval-request")]);
+    const { turn } = await streamed([], steps, AbortSignal.abort());
+    await Bun.sleep(0);
+
+    expect(await turn.settled()).toBe(false);
+  });
+
+  it("cancels a stopped turn and settles once it ended", async () => {
+    const abort = new AbortController();
+    const ended = Promise.withResolvers<unknown>();
+    const { calls, turn } = await streamed([], ended.promise, abort.signal);
+    abort.abort(new Error("stopped"));
+    const settled = turn.settled();
+    const early = await Promise.race([settled, Bun.sleep(20).then(() => null)]);
+    ended.resolve([step("text")]);
+
+    expect(early).toBeNull();
+    expect(await settled).toBe(true);
+    expect(calls.map(([name]) => name)).toEqual(["cancel", "stream", "cancel"]);
+  });
+});
+
+describe("Session.saveHarnessSession", () => {
+  const state = {
+    harnessType: "opencode",
+    sessionId: "native-session",
+    resumeState: RESUME_STATE,
+    reservationKey: "acct:a:agent:b:sandbox",
+  } as const;
+
+  async function saved(options: {
+    ownerGeneration?: number;
+    persist?: boolean;
+  }): Promise<unknown[][]> {
+    const { Session } = await import("../src/harness/session.ts");
+    const { runtime } = await import("../src/shared/convex/runtime.ts");
+    const mutate = spyOn(runtime, "mutate").mockResolvedValue(null);
+    try {
+      await new Session({
+        eventId: "event",
+        conversationKey: "conversation",
+        accountId: "acct",
+        agentId: "agent",
+        agentConfig: {},
+        ...options,
+      }).saveHarnessSession(state);
+      return mutate.mock.calls;
+    } finally {
+      mutate.mockRestore();
+    }
+  }
+
+  it("writes the checkpoint under the run's owner fence", async () => {
+    expect(await saved({ ownerGeneration: 3 })).toEqual([
+      [
+        "saveHarnessSession",
+        {
+          conversationKey: "conversation",
+          ownerEventId: "event",
+          ownerGeneration: 3,
+          ...state,
+        },
+      ],
+    ]);
+  });
+
+  it("refuses a persisted checkpoint with no owner instead of writing it unfenced", async () => {
+    expect(await saved({}).catch(String)).toContain(
+      "Harness checkpoint needs a conversation owner",
+    );
+  });
+
+  it("keeps nothing for an ephemeral run", async () => {
+    expect(await saved({ persist: false })).toEqual([]);
   });
 });

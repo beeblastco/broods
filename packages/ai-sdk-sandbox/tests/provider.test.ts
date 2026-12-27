@@ -1,14 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
   HarnessCapabilityUnsupportedError,
   type HarnessV1NetworkPolicy,
 } from "@ai-sdk/harness";
 import type { Experimental_SandboxProcess } from "@ai-sdk/provider-utils";
 import {
   createBroodsSandbox,
-  type BroodsSandboxCommandOptions,
   type BroodsSandboxDriver,
   type BroodsSandboxDriverSession,
+  type BroodsSandboxSpawnOptions,
   type BroodsSandboxWriteFileOptions,
 } from "../src/index.ts";
 
@@ -63,7 +73,6 @@ describe("BroodsSandboxProvider", () => {
     const provider = createBroodsSandbox({
       driver: driver,
       providerId: "broods-test",
-      bridgePorts: [4_321, 4_322],
     });
     const signal = new AbortController().signal;
 
@@ -85,9 +94,7 @@ describe("BroodsSandboxProvider", () => {
       },
     });
 
-    expect(provider.specificationVersion).toBe("harness-sandbox-v1");
     expect(provider.providerId).toBe("broods-test");
-    expect(provider.bridgePorts).toEqual([4_321, 4_322]);
     expect(networkSession.id).toBe("sandbox-1");
     expect(networkSession.description).toBe("Fake Broods sandbox");
     expect(networkSession.defaultWorkingDirectory).toBe("/workspace");
@@ -98,13 +105,13 @@ describe("BroodsSandboxProvider", () => {
     }) as typeof networkSession;
     expect(leasedSession.defaultWorkingDirectory).toBe("/workspace");
     expect(leasedSession.ports).toEqual([4_322]);
-    expect(leasedSession.restricted().run({ command: "pwd" })).resolves.toEqual(
-      {
-        exitCode: 0,
-        stdout: "/workspace\n",
-        stderr: "",
-      },
-    );
+    await expect(
+      leasedSession.restricted().run({ command: "pwd" }),
+    ).resolves.toEqual({
+      exitCode: 0,
+      stdout: "/workspace\n",
+      stderr: "",
+    });
 
     expect(calls[0]).toEqual({
       operation: "createSession",
@@ -125,10 +132,7 @@ describe("BroodsSandboxProvider", () => {
       input: { command: "pwd", workingDirectory: "/workspace" },
     });
 
-    expect(
-      await networkSession.getPortUrl({ port: 4_321, protocol: "ws" }),
-    ).toBe("wss://sandbox.example.test:4321");
-    expect(
+    await expect(
       networkSession.getPortEndpoint({ port: 4_321, protocol: "ws" }),
     ).resolves.toEqual({ url: "wss://sandbox.example.test:4321" });
     const policy: HarnessV1NetworkPolicy = {
@@ -148,20 +152,16 @@ describe("BroodsSandboxProvider", () => {
   });
 
   test("maps command, process, and file operations without changing driver failures", async () => {
-    const commandCalls: BroodsSandboxCommandOptions[] = [];
     const writes: BroodsSandboxWriteFileOptions[] = [];
     const process = fakeProcess();
     const runFailure = new Error("command failed in driver");
     const session = fakeSession({
       runCommand: async function (options) {
-        commandCalls.push(options);
         if (options.command === "fail") throw runFailure;
 
         return { exitCode: 7, stdout: "out", stderr: "err" };
       },
-      spawnCommand: async function (options) {
-        commandCalls.push(options);
-
+      spawnCommand: async function () {
         return process;
       },
       readFile: async function ({ path }) {
@@ -212,7 +212,7 @@ describe("BroodsSandboxProvider", () => {
     expect(decoder.decode(writes[1]!.content)).toBe("hello world");
     expect(decoder.decode(writes[2]!.content)).toBe("héllo");
 
-    expect(sandbox.run({ command: "fail" })).rejects.toBe(runFailure);
+    await expect(sandbox.run({ command: "fail" })).rejects.toBe(runFailure);
   });
 
   test("aborts a stalled stream write and cancels its reader", async () => {
@@ -247,7 +247,7 @@ describe("BroodsSandboxProvider", () => {
     await Promise.resolve();
     controller.abort(failure);
 
-    expect(write).rejects.toBe(failure);
+    await expect(write).rejects.toBe(failure);
     expect(cancelReason).toBe(failure);
     expect(content.locked).toBe(false);
     expect(writes).toBe(0);
@@ -356,7 +356,7 @@ describe("BroodsSandboxProvider", () => {
       },
     });
 
-    expect(
+    await expect(
       provider.createSession({
         onFirstCreate: async () => {
           throw setupFailure;
@@ -416,18 +416,153 @@ describe("BroodsSandboxProvider", () => {
     });
     const sandbox = await provider.createSession();
 
-    expect(sandbox.getPortUrl({ port: 3_000 })).rejects.toBeInstanceOf(
-      HarnessCapabilityUnsupportedError,
-    );
-    expect(sandbox.getPortEndpoint({ port: 3_000 })).rejects.toBeInstanceOf(
-      HarnessCapabilityUnsupportedError,
-    );
+    await expect(
+      sandbox.getPortEndpoint({ port: 3_000 }),
+    ).rejects.toBeInstanceOf(HarnessCapabilityUnsupportedError);
     await Promise.all([
       sandbox.destroy?.(),
       sandbox.destroy?.(),
       sandbox.stop(),
     ]);
     expect(stops).toBe(1);
+  });
+
+  test("answers stat, listDirectory and deleteFile through POSIX sh, relative to the work dir", async () => {
+    const root = await mkdtemp(join(tmpdir(), "broods-sandbox-"));
+    try {
+      await mkdir(join(root, "dir"));
+      await writeFile(join(root, "dir", "a.txt"), "hello");
+      await writeFile(join(root, "dir", ".hidden"), "");
+      await writeFile(join(root, "dir", "two\nlines"), "");
+      await symlink(join(root, "dir", "a.txt"), join(root, "dir", "link"));
+      const sandbox = await shellSandbox(root);
+
+      expect(await sandbox.stat({ path: "dir/a.txt" })).toEqual({
+        type: "file",
+        size: 5,
+      });
+      expect(await sandbox.stat({ path: join(root, "dir") })).toEqual({
+        type: "directory",
+        size: 0,
+      });
+      expect(await sandbox.stat({ path: "nope" })).toBeNull();
+      const entries = await sandbox.listDirectory({ path: "dir" });
+      expect(
+        entries?.sort((left, right) => left.name.localeCompare(right.name)),
+      ).toEqual([
+        { name: ".hidden", type: "file" },
+        { name: "a.txt", type: "file" },
+        { name: "link", type: "symlink" },
+        { name: "two\nlines", type: "file" },
+      ]);
+      expect(await sandbox.listDirectory({ path: "nope" })).toBeNull();
+      await expect(
+        sandbox.listDirectory({ path: "dir/a.txt" }),
+      ).rejects.toThrow("not a directory");
+      await expect(sandbox.deleteFile({ path: "dir" })).rejects.toThrow(
+        "is a directory",
+      );
+      expect(await sandbox.deleteFile({ path: "dir/link" })).toBe(true);
+      expect(await sandbox.stat({ path: "dir/a.txt" })).not.toBeNull();
+      expect(await sandbox.deleteFile({ path: "dir/link" })).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("stat reports a file it cannot read, and fails loudly when stat itself fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "broods-sandbox-"));
+    try {
+      await writeFile(join(root, "locked.txt"), "hello");
+      await chmod(join(root, "locked.txt"), 0o000);
+      const sandbox = await shellSandbox(root);
+
+      expect(await sandbox.stat({ path: "locked.txt" })).toEqual({
+        type: "file",
+        size: 5,
+      });
+      const failing = await createBroodsSandbox({
+        driver: {
+          createSession: async () => ({
+            session: fakeSession({
+              runCommand: async () => ({
+                exitCode: 0,
+                stdout: "file \n",
+                stderr: "",
+              }),
+            }),
+            isFirstCreate: true,
+          }),
+        },
+      }).createSession();
+      await expect(failing.stat({ path: "x" })).rejects.toThrow("stat");
+    } finally {
+      await chmod(join(root, "locked.txt"), 0o600).catch(() => {});
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("gives a harness-v2 process its stdin, stable id and real credential", async () => {
+    const spawned: BroodsSandboxSpawnOptions[] = [];
+    const sandbox = await createBroodsSandbox({
+      driver: {
+        createSession: async () => ({
+          session: fakeSession({
+            spawnCommand: async function (options) {
+              spawned.push(options);
+
+              return { ...fakeProcess(), stdin: new WritableStream() };
+            },
+          }),
+          isFirstCreate: true,
+        }),
+      },
+      harnessV2: { sandboxId: "reservation-1" },
+    }).createSession();
+
+    await sandbox.addRequestTransformations!([
+      {
+        match: {
+          host: "api.example.test",
+          headers: [
+            {
+              key: { exact: "Authorization" },
+              value: { exact: "Bearer placeholder" },
+            },
+          ],
+        },
+        transform: { headers: { Authorization: "Bearer real-key" } },
+      },
+    ]);
+    const process = await sandbox.restricted().spawn({
+      command: "agent",
+      env: { API_KEY: "placeholder", MODE: "chat" },
+      stdin: true,
+    });
+
+    expect(sandbox.id).toBe("reservation-1");
+    expect(process.stdin).toBeInstanceOf(WritableStream);
+    expect(spawned).toEqual([
+      {
+        command: "agent",
+        env: { API_KEY: "real-key", MODE: "chat" },
+        stdin: true,
+      },
+    ]);
+  });
+
+  test("offers a harness-v1 adapter no credential brokering", async () => {
+    const sandbox = await createBroodsSandbox({
+      driver: {
+        createSession: async () => ({
+          session: fakeSession(),
+          isFirstCreate: true,
+        }),
+      },
+    }).createSession();
+
+    expect(sandbox.addRequestTransformations).toBeUndefined();
+    expect(sandbox.id).toBe("sandbox-1");
   });
 });
 
@@ -455,6 +590,35 @@ function fakeSession(
   Object.defineProperties(session, Object.getOwnPropertyDescriptors(overrides));
 
   return session;
+}
+
+async function shellSandbox(
+  root: string,
+): ReturnType<ReturnType<typeof createBroodsSandbox>["createSession"]> {
+  const session = fakeSession({
+    defaultWorkingDirectory: root,
+    runCommand: async function (options) {
+      const child = Bun.spawn(["/bin/sh", "-c", options.command], {
+        cwd: options.workingDirectory ?? root,
+        env: { ...process.env, ...options.env },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+
+      return { exitCode: exitCode, stdout: stdout, stderr: stderr };
+    },
+  });
+
+  return await createBroodsSandbox({
+    driver: {
+      createSession: async () => ({ session: session, isFirstCreate: true }),
+    },
+  }).createSession();
 }
 
 function fakeProcess(): Experimental_SandboxProcess {

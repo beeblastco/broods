@@ -1,22 +1,63 @@
 import { Buffer } from "node:buffer";
+import { isAbsolute, join } from "node:path/posix";
 import {
   HarnessCapabilityUnsupportedError,
   type HarnessV1PortEndpoint,
   type HarnessV1NetworkPolicy,
   type HarnessV1NetworkSandboxSession,
-  type HarnessV1SandboxProvider,
+  type HarnessV2NetworkSandboxSession,
+  type HarnessV2RequestTransformation,
 } from "@ai-sdk/harness";
 import {
   extractLines,
+  type Experimental_SandboxDirectoryEntry,
+  type Experimental_SandboxFileStat,
   type Experimental_SandboxProcess,
   type Experimental_SandboxSession,
+  type Experimental_SandboxSpawnOptions,
+  type Experimental_SandboxSpawnOptionsWithStdin,
+  type Experimental_SandboxSpawnOptionsWithoutStdin,
+  type Experimental_WritableSandboxProcess,
 } from "@ai-sdk/provider-utils";
+
+// The path rides an env var so no method shell-quotes it; POSIX sh, test, ls and rm only.
+const STAT_SCRIPT = `p=$BROODS_SANDBOX_PATH
+if [ ! -e "$p" ]; then echo missing
+elif [ -d "$p" ]; then echo directory 0
+elif [ -f "$p" ]; then line=$(ls -lnL -- "$p") || exit 1; set -- $line; echo file "$5"
+else echo other 0; fi`;
+// Names cannot hold "/", so "/" plus a newline ends each record even when a name has a newline.
+const LIST_DIRECTORY_SCRIPT = `p=$BROODS_SANDBOX_PATH
+if [ ! -e "$p" ]; then echo missing; exit 0; fi
+if [ ! -d "$p" ]; then echo "not a directory: $p" >&2; exit 20; fi
+echo ok
+for e in "$p"/* "$p"/.[!.]* "$p"/..?*; do
+  if [ ! -e "$e" ] && [ ! -L "$e" ]; then continue; fi
+  if [ -L "$e" ]; then t=symlink; elif [ -d "$e" ]; then t=directory
+  elif [ -f "$e" ]; then t=file; else t=other; fi
+  printf '%s %s/\n' "$t" "\${e##*/}"
+done`;
+const DELETE_FILE_SCRIPT = `p=$BROODS_SANDBOX_PATH
+if [ -d "$p" ] && [ ! -L "$p" ]; then echo "is a directory: $p" >&2; exit 21; fi
+if [ ! -e "$p" ] && [ ! -L "$p" ]; then echo missing; exit 0; fi
+rm -f -- "$p" && echo deleted`;
+
+const BEARER_PREFIX = /^Bearer /;
 
 export interface BroodsSandboxCommandOptions {
   command: string;
   workingDirectory?: string;
   env?: Record<string, string>;
   abortSignal?: AbortSignal;
+}
+
+export interface BroodsSandboxSpawnOptions extends BroodsSandboxCommandOptions {
+  /** Keep stdin open and return it as the process's `stdin`. */
+  stdin?: boolean;
+}
+
+export interface BroodsSandboxProcess extends Experimental_SandboxProcess {
+  readonly stdin?: WritableStream<Uint8Array>;
 }
 
 export interface BroodsSandboxFileOptions {
@@ -28,13 +69,6 @@ export interface BroodsSandboxWriteFileOptions extends BroodsSandboxFileOptions 
   content: Uint8Array;
 }
 
-/**
- * One live sandbox resource owned by an injected Broods driver.
- *
- * A future core-owned driver delegates provider credentials, reservation,
- * persistence, and cleanup to the existing sandbox runtime. This package only
- * adapts that resource to Harness v1.
- */
 export interface BroodsSandboxDriverSession {
   readonly id: string;
   readonly description: string;
@@ -46,8 +80,8 @@ export interface BroodsSandboxDriverSession {
     stderr: string;
   }>;
   spawnCommand(
-    options: BroodsSandboxCommandOptions,
-  ): PromiseLike<Experimental_SandboxProcess>;
+    options: BroodsSandboxSpawnOptions,
+  ): PromiseLike<BroodsSandboxProcess>;
   readFile(options: BroodsSandboxFileOptions): PromiseLike<Uint8Array | null>;
   writeFile(options: BroodsSandboxWriteFileOptions): PromiseLike<void>;
   getPortUrl?(options: {
@@ -59,12 +93,9 @@ export interface BroodsSandboxDriverSession {
     ports: ReadonlyArray<number>,
     options?: { abortSignal?: AbortSignal },
   ): PromiseLike<void>;
-  /** Stop compute while retaining any driver-owned resumable resource. */
+  /** Stop compute but keep any resumable resource. */
   stop(): PromiseLike<void>;
-  /**
-   * Permanently release the resource. When supplied, this must accept either a
-   * running or already-stopped resource. The adapter invokes it at most once.
-   */
+  /** Must accept a running or already-stopped resource; the adapter calls it at most once. */
   destroy?(): PromiseLike<void>;
 }
 
@@ -81,21 +112,10 @@ export interface BroodsSandboxDriverResumeOptions {
 
 export interface BroodsSandboxDriverCreateResult {
   readonly session: BroodsSandboxDriverSession;
-  /**
-   * Whether this is the first resource for the requested identity. Drivers
-   * must report `true` at most once per identity so Harness one-time setup is
-   * not repeated on a restored resource.
-   */
+  /** `true` at most once per identity, or Harness reruns one-time setup on a restored one. */
   readonly isFirstCreate: boolean;
 }
 
-/**
- * The only boundary a future core integration needs to implement.
- *
- * That implementation should adapt core's `createSandboxExecutor()` and reuse
- * its existing reservation and cleanup paths, not introduce another provider
- * registry or persistence layer.
- */
 export interface BroodsSandboxDriver {
   /** Rejecting after allocation must clean up that partial resource internally. */
   createSession(
@@ -109,9 +129,15 @@ export interface BroodsSandboxDriver {
 export interface BroodsSandboxProviderOptions {
   driver: BroodsSandboxDriver;
   providerId?: string;
-  /** Ports pre-allocated by a caller that supplies a shared sandbox resource. */
-  bridgePorts?: ReadonlyArray<number>;
+  /**
+   * Set for harness-v2 adapters, never for harness-v1 ones: a stable session id that outlives the
+   * machine, and the real credential in a process's env where the adapter put its placeholder.
+   */
+  harnessV2?: { sandboxId: string };
 }
+
+export type BroodsNetworkSession = HarnessV1NetworkSandboxSession &
+  HarnessV2NetworkSandboxSession;
 
 type CreateSessionOptions = {
   sessionId?: string;
@@ -123,28 +149,25 @@ type CreateSessionOptions = {
   ) => Promise<void>;
 };
 
-/** Create a stable Harness v1 provider backed by an injected Broods driver. */
 export function createBroodsSandbox(
   options: BroodsSandboxProviderOptions,
 ): BroodsSandboxProvider {
   return new BroodsSandboxProvider(options);
 }
 
-export class BroodsSandboxProvider implements HarnessV1SandboxProvider {
-  readonly specificationVersion = "harness-sandbox-v1" as const;
+export class BroodsSandboxProvider {
   readonly providerId: string;
-  readonly bridgePorts?: ReadonlyArray<number>;
   readonly resumeSession?: (
     options: BroodsSandboxDriverResumeOptions,
-  ) => Promise<HarnessV1NetworkSandboxSession>;
+  ) => Promise<BroodsNetworkSession>;
 
   readonly #driver: BroodsSandboxDriver;
+  readonly #harnessV2: BroodsSandboxProviderOptions["harnessV2"];
 
   constructor(options: BroodsSandboxProviderOptions) {
     this.#driver = options.driver;
+    this.#harnessV2 = options.harnessV2;
     this.providerId = options.providerId ?? "broods-sandbox";
-    if (options.bridgePorts?.length)
-      this.bridgePorts = [...options.bridgePorts];
 
     const resumeSession = options.driver.resumeSession?.bind(options.driver);
     if (resumeSession) {
@@ -152,40 +175,36 @@ export class BroodsSandboxProvider implements HarnessV1SandboxProvider {
         resumeOptions.abortSignal?.throwIfAborted();
         const driverSession = await resumeSession(resumeOptions);
 
-        return new BroodsNetworkSandboxSession(driverSession, this.providerId);
+        return new BroodsNetworkSandboxSession(
+          driverSession,
+          this.providerId,
+          this.#harnessV2,
+        );
       };
     }
   }
 
   readonly createSession = async (
     options: CreateSessionOptions = {},
-  ): Promise<HarnessV1NetworkSandboxSession> => {
+  ): Promise<BroodsNetworkSession> => {
     options.abortSignal?.throwIfAborted();
     const { session: driverSession, isFirstCreate } =
       await this.#driver.createSession({
-        ...(options.sessionId !== undefined
-          ? { sessionId: options.sessionId }
-          : {}),
-        ...(options.identity !== undefined
-          ? { identity: options.identity }
-          : {}),
-        ...(options.abortSignal !== undefined
-          ? { abortSignal: options.abortSignal }
-          : {}),
+        sessionId: options.sessionId,
+        identity: options.identity,
+        abortSignal: options.abortSignal,
       });
     const session = new BroodsNetworkSandboxSession(
       driverSession,
       this.providerId,
+      this.#harnessV2,
     );
 
     if (options.onFirstCreate && isFirstCreate) {
       try {
-        await options.onFirstCreate(
-          session.restricted(),
-          options.abortSignal !== undefined
-            ? { abortSignal: options.abortSignal }
-            : {},
-        );
+        await options.onFirstCreate(session.restricted(), {
+          abortSignal: options.abortSignal,
+        });
       } catch (setupError) {
         try {
           await session.destroy();
@@ -205,16 +224,49 @@ export class BroodsSandboxProvider implements HarnessV1SandboxProvider {
 }
 
 class BroodsSandboxSession implements Experimental_SandboxSession {
-  // Harness narrows leased ports with Object.create(session), so state must be
-  // safe to read through an inherited session object.
+  // Harness narrows leased ports with Object.create(session): state must read through it.
   protected readonly session: BroodsSandboxDriverSession;
+  protected readonly credentials: Map<string, string>;
 
-  constructor(session: BroodsSandboxDriverSession) {
+  constructor(
+    session: BroodsSandboxDriverSession,
+    credentials: Map<string, string>,
+  ) {
     this.session = session;
+    this.credentials = credentials;
   }
 
   get description(): string {
     return this.session.description;
+  }
+
+  async deleteFile(options: BroodsSandboxFileOptions): Promise<boolean> {
+    const stdout = await this.script(DELETE_FILE_SCRIPT, options);
+
+    return stdout.trim() === "deleted";
+  }
+
+  async listDirectory(
+    options: BroodsSandboxFileOptions,
+  ): Promise<Experimental_SandboxDirectoryEntry[] | null> {
+    const stdout = await this.script(LIST_DIRECTORY_SCRIPT, options);
+    if (stdout.trim() === "missing") return null;
+
+    return stdout
+      .slice(stdout.indexOf("\n") + 1)
+      .split("/\n")
+      .filter(Boolean)
+      .map((record): Experimental_SandboxDirectoryEntry => {
+        const space = record.indexOf(" ");
+
+        return {
+          name: record.slice(space + 1),
+          type: record.slice(
+            0,
+            space,
+          ) as Experimental_SandboxDirectoryEntry["type"],
+        };
+      });
   }
 
   async run(
@@ -222,15 +274,49 @@ class BroodsSandboxSession implements Experimental_SandboxSession {
   ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     options.abortSignal?.throwIfAborted();
 
-    return await this.session.runCommand(options);
+    return await this.session.runCommand(this.command(options));
   }
 
+  spawn(
+    options: Experimental_SandboxSpawnOptionsWithStdin,
+  ): Promise<Experimental_WritableSandboxProcess>;
+  spawn(
+    options: Experimental_SandboxSpawnOptionsWithoutStdin,
+  ): Promise<Experimental_SandboxProcess>;
+  spawn(
+    options: Experimental_SandboxSpawnOptions,
+  ): Promise<Experimental_SandboxProcess | Experimental_WritableSandboxProcess>;
   async spawn(
-    options: BroodsSandboxCommandOptions,
-  ): Promise<Experimental_SandboxProcess> {
+    options: Experimental_SandboxSpawnOptions,
+  ): Promise<BroodsSandboxProcess> {
     options.abortSignal?.throwIfAborted();
+    const env = Object.entries(options.env ?? {}).map(
+      ([name, value]): [string, string] => [
+        name,
+        this.credentials.get(value) ?? value,
+      ],
+    );
 
-    return await this.session.spawnCommand(options);
+    return await this.session.spawnCommand({
+      ...this.command(options),
+      ...(options.env ? { env: Object.fromEntries(env) } : {}),
+    });
+  }
+
+  async stat(
+    options: BroodsSandboxFileOptions,
+  ): Promise<Experimental_SandboxFileStat | null> {
+    const stdout = (await this.script(STAT_SCRIPT, options)).trim();
+    const [type, size] = stdout.split(" ");
+    if (type === "missing") return null;
+    if (!size || !Number.isSafeInteger(Number(size))) {
+      throw new Error(`sandbox stat of ${options.path} printed "${stdout}"`);
+    }
+
+    return {
+      type: type as Experimental_SandboxFileStat["type"],
+      size: Number(size),
+    };
   }
 
   async readFile(
@@ -247,10 +333,8 @@ class BroodsSandboxSession implements Experimental_SandboxSession {
     options.abortSignal?.throwIfAborted();
 
     return await this.session.readFile({
-      path: options.path,
-      ...(options.abortSignal !== undefined
-        ? { abortSignal: options.abortSignal }
-        : {}),
+      path: this.path(options.path),
+      abortSignal: options.abortSignal,
     });
   }
 
@@ -287,7 +371,10 @@ class BroodsSandboxSession implements Experimental_SandboxSession {
 
   async writeBinaryFile(options: BroodsSandboxWriteFileOptions): Promise<void> {
     options.abortSignal?.throwIfAborted();
-    await this.session.writeFile(options);
+    await this.session.writeFile({
+      ...options,
+      path: this.path(options.path),
+    });
   }
 
   async writeTextFile(
@@ -308,25 +395,75 @@ class BroodsSandboxSession implements Experimental_SandboxSession {
       abortSignal: options.abortSignal,
     });
   }
+
+  private command(
+    options: BroodsSandboxCommandOptions,
+  ): BroodsSandboxCommandOptions {
+    return options.workingDirectory === undefined
+      ? options
+      : { ...options, workingDirectory: this.path(options.workingDirectory) };
+  }
+
+  private path(path: string): string {
+    return isAbsolute(path)
+      ? path
+      : join(this.session.defaultWorkingDirectory, path);
+  }
+
+  private async script(
+    command: string,
+    options: BroodsSandboxFileOptions,
+  ): Promise<string> {
+    options.abortSignal?.throwIfAborted();
+    const result = await this.session.runCommand({
+      command: command,
+      env: { BROODS_SANDBOX_PATH: this.path(options.path) },
+      abortSignal: options.abortSignal,
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(
+        result.stderr.trim() || `sandbox command exited ${result.exitCode}`,
+      );
+    }
+
+    return result.stdout;
+  }
 }
 
 class BroodsNetworkSandboxSession
   extends BroodsSandboxSession
-  implements HarnessV1NetworkSandboxSession
+  implements BroodsNetworkSession
 {
   readonly #providerId: string;
+  readonly #sandboxId: string | undefined;
   #stopPromise: Promise<void> | undefined;
   #destroyPromise: Promise<void> | undefined;
 
+  readonly addRequestTransformations?: (
+    transformations: ReadonlyArray<HarnessV2RequestTransformation>,
+  ) => Promise<void>;
   readonly setNetworkPolicy?: (policy: HarnessV1NetworkPolicy) => Promise<void>;
   readonly setPorts?: (
     ports: ReadonlyArray<number>,
     options?: { abortSignal?: AbortSignal },
   ) => Promise<void>;
 
-  constructor(session: BroodsSandboxDriverSession, providerId: string) {
-    super(session);
+  constructor(
+    session: BroodsSandboxDriverSession,
+    providerId: string,
+    harnessV2: BroodsSandboxProviderOptions["harnessV2"],
+  ) {
+    super(session, new Map());
     this.#providerId = providerId;
+    this.#sandboxId = harnessV2?.sandboxId;
+
+    if (harnessV2) {
+      this.addRequestTransformations = async (transformations) => {
+        for (const transformation of transformations) {
+          this.#rememberCredential(transformation);
+        }
+      };
+    }
 
     if (session.setNetworkPolicy) {
       this.setNetworkPolicy = async (policy) => {
@@ -342,7 +479,7 @@ class BroodsNetworkSandboxSession
   }
 
   get id(): string {
-    return this.session.id;
+    return this.#sandboxId ?? this.session.id;
   }
 
   get defaultWorkingDirectory(): string {
@@ -353,10 +490,10 @@ class BroodsNetworkSandboxSession
     return [...this.session.ports];
   }
 
-  readonly getPortUrl = async (options: {
+  readonly getPortEndpoint = async (options: {
     port: number;
     protocol?: "http" | "https" | "ws";
-  }): Promise<string> => {
+  }): Promise<HarnessV1PortEndpoint> => {
     if (!this.session.getPortUrl) {
       throw new HarnessCapabilityUnsupportedError({
         harnessId: this.#providerId,
@@ -364,15 +501,13 @@ class BroodsNetworkSandboxSession
       });
     }
 
-    return await this.session.getPortUrl(options);
+    return { url: await this.session.getPortUrl(options) };
   };
 
-  readonly getPortEndpoint = async (options: {
+  readonly getPortUrl = async (options: {
     port: number;
     protocol?: "http" | "https" | "ws";
-  }): Promise<HarnessV1PortEndpoint> => {
-    return { url: await this.getPortUrl(options) };
-  };
+  }): Promise<string> => (await this.getPortEndpoint(options)).url;
 
   readonly stop = (): Promise<void> => {
     if (this.#destroyPromise) return this.#destroyPromise;
@@ -399,7 +534,19 @@ class BroodsNetworkSandboxSession
   };
 
   restricted(): Experimental_SandboxSession {
-    return new BroodsSandboxSession(this.session);
+    return new BroodsSandboxSession(this.session, this.credentials);
+  }
+
+  #rememberCredential(transformation: HarnessV2RequestTransformation): void {
+    for (const { key, value } of transformation.match.headers ?? []) {
+      if (!key || !value || !("exact" in key) || !("exact" in value)) continue;
+      const credential = transformation.transform.headers[key.exact];
+      if (credential === undefined) continue;
+      this.credentials.set(
+        value.exact.replace(BEARER_PREFIX, ""),
+        credential.replace(BEARER_PREFIX, ""),
+      );
+    }
   }
 }
 
@@ -429,17 +576,14 @@ async function collectStream(
         aborted = true;
         const reason =
           abortSignal.reason ?? new DOMException("Aborted", "AbortError");
+        // The abort reason must reach the caller even if cancel or unlock throws.
         try {
           const cancellation = reader.cancel(reason);
           void cancellation.catch(() => undefined);
-        } catch {
-          // Preserve the signal's abort reason even if stream cancellation fails.
-        }
+        } catch {}
         try {
           reader.releaseLock();
-        } catch {
-          // Preserve the signal's abort reason even if the reader cannot unlock.
-        }
+        } catch {}
         reject(reason);
       };
 
@@ -456,10 +600,8 @@ async function collectStream(
         ? await Promise.race([read, abortPromise])
         : await read;
       if (done) break;
-      if (value) {
-        chunks.push(value);
-        total += value.byteLength;
-      }
+      chunks.push(value);
+      total += value.byteLength;
     }
   } finally {
     if (abortSignal && onAbort)

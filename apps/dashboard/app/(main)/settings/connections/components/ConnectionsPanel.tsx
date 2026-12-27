@@ -1,5 +1,6 @@
 "use client";
 
+import { Private } from "@/app/components/Private";
 import { ChatGPTLogo } from "@/app/components/ChatGPTLogo";
 import { CopyRow } from "@/app/components/CopyButton";
 import { DeleteConfirmDialog } from "@/app/components/DeleteConfirmDialog";
@@ -25,7 +26,6 @@ import type { FunctionReturnType } from "convex/server";
 import { Trash2 } from "lucide-react";
 import { useState } from "react";
 
-/** Each type's mark; a new type fails the type check until it has one. */
 const LOGOS: Record<
   ConnectionType,
   (props: { className?: string }) => React.JSX.Element
@@ -37,24 +37,19 @@ export type Connection = FunctionReturnType<
   typeof api.account.connectionsPublic.list
 >[number];
 
-/** The account's connections from Convex, with disconnect behind a confirm. */
 export function ConnectionsPanel(): React.JSX.Element {
   const { canWrite } = useOrgRole();
   const connections = useQuery(api.account.connectionsPublic.list, {});
   const disconnect = useMutation(api.account.connectionsPublic.disconnect);
   const [removing, setRemoving] = useState<Connection | null>(null);
   const [isRemoving, setIsRemoving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   async function handleDisconnect(): Promise<void> {
     if (!removing) return;
     setIsRemoving(true);
-    setError(null);
     try {
       await disconnect({ type: removing.type });
       setRemoving(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Disconnect failed");
     } finally {
       setIsRemoving(false);
     }
@@ -67,7 +62,6 @@ export function ConnectionsPanel(): React.JSX.Element {
         canWrite={canWrite}
         onDisconnect={setRemoving}
       />
-      {error && <p className="text-xs text-destructive">{error}</p>}
 
       {removing && (
         <DeleteConfirmDialog
@@ -77,6 +71,7 @@ export function ConnectionsPanel(): React.JSX.Element {
           }}
           resourceName={CONNECTION_TYPES[removing.type].label}
           resourceType="connection"
+          verb="Disconnect"
           critical={false}
           onConfirm={handleDisconnect}
           isDeleting={isRemoving}
@@ -86,13 +81,12 @@ export function ConnectionsPanel(): React.JSX.Element {
   );
 }
 
-/** Every connection type as a row: signed in, or Connect. Data-free so the UI gallery can render it. */
+// Data-free so the UI gallery can render it.
 export function ConnectionsView({
   connections,
   canWrite,
   onDisconnect,
 }: {
-  /** Undefined while loading. */
   connections: Connection[] | undefined;
   canWrite: boolean;
   onDisconnect: (connection: Connection) => void;
@@ -107,7 +101,7 @@ export function ConnectionsView({
       title="Connections"
       description="External accounts your agents act through."
     >
-      <div className="grid divide-y rounded-md border">
+      <div className="grid divide-y rounded-2xl border">
         {CONNECTION_TYPE_NAMES.map((type): React.JSX.Element => {
           const meta = CONNECTION_TYPES[type];
           const Logo = LOGOS[type];
@@ -125,10 +119,17 @@ export function ConnectionsView({
                 <p className="truncate text-sm font-medium text-foreground">
                   {meta.label}
                 </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {connection
-                    ? `Signed in as ${connection.email ?? connection.clientId}`
-                    : meta.description}
+                <p className="truncate text-sm text-muted-foreground">
+                  {connection ? (
+                    <>
+                      Signed in as{" "}
+                      <Private>
+                        {connection.email ?? connection.clientId}
+                      </Private>
+                    </>
+                  ) : (
+                    meta.description
+                  )}
                 </p>
               </div>
               {/* Nothing while loading, so a connected type never flashes Connect. */}
@@ -149,7 +150,7 @@ export function ConnectionsView({
               ) : (
                 <Button
                   variant="outline"
-                  size="xs"
+                  size="sm"
                   className="cursor-pointer"
                   onClick={() => setConnecting(type)}
                 >
@@ -174,7 +175,6 @@ export function ConnectionsView({
   );
 }
 
-/** The command that signs a type in; the sign-in itself runs in the CLI's browser flow. */
 function ConnectDialogContent({
   type,
 }: {
@@ -194,7 +194,7 @@ function ConnectDialogContent({
       </DialogHeader>
       <CopyRow
         value={command}
-        className="flex w-full rounded-md bg-muted px-3 py-2 font-mono text-xs"
+        className="flex w-full rounded-md bg-muted px-3 py-2 font-mono text-mono"
       >
         <span className="flex-1 truncate">{command}</span>
       </CopyRow>

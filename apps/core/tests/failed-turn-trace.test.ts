@@ -1,9 +1,4 @@
-/**
- * A turn that dies before the agent loop opens its root span still leaves a
- * failed task on the trace id its log lines carry, so "View trace" finds it.
- */
-
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import {
   context as otelContextApi,
   SpanStatusCode,
@@ -14,7 +9,7 @@ import {
   InMemorySpanExporter,
   SimpleSpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
-import { recordFailedTurn } from "../src/harness/harness.ts";
+import { recordFailedTurn, runCompactCommand } from "../src/harness/harness.ts";
 import { Session } from "../src/harness/session.ts";
 import {
   runWithObservabilityScope,
@@ -43,15 +38,16 @@ it("records a failed task on the trace id the turn's logs carry", async () => {
     accountId: "acct_1",
     agentId: "agent_1",
     endpointId: "ep_1",
-    projectSlug: "tracy",
+    projectSlug: "support",
     stageSlug: "development",
+    intakeTraceId: TRACE_ID,
   });
   const startedAt = Date.now() - 250;
 
   await runWithObservabilityScope(async () => {
     setObservabilityContext({
       accountId: "acct_1",
-      project: "tracy",
+      project: "support",
       stage: "development",
       endpointId: "ep_1",
       agentId: "agent_1",
@@ -77,8 +73,61 @@ it("records a failed task on the trace id the turn's logs carry", async () => {
   });
   expect(span?.attributes).toMatchObject({
     account_id: "acct_1",
-    project: "tracy",
+    project: "support",
     stage: "development",
     "task.state": "failed",
   });
+});
+
+it("names a failed scheduled run by its schedule, minus the agent's secrets", async () => {
+  const session = new Session({
+    eventId: "event-2",
+    conversationKey: "acct:acct_1:agent:agent_1:cron:cron_1",
+    accountId: "acct_1",
+    agentId: "agent_1",
+    agentConfig: { envVars: { NOTIFY_TOKEN: "s3cret" } },
+    trigger: "cron",
+    schedule: {
+      name: "standup with s3cret",
+      expression: "cron(0 9 * * ? *)",
+      timezone: "Europe/Amsterdam",
+    },
+  });
+
+  await runWithObservabilityScope(async () => {
+    recordFailedTurn(session, Date.now() - 250, new Error("no model key"));
+  });
+
+  const [span] = exporter.getFinishedSpans();
+  expect(span?.name).toBe("agent.cron");
+  expect(span?.attributes).toMatchObject({
+    "cron.name": "standup with [redacted]",
+    "cron.schedule": "cron(0 9 * * ? *)",
+    "cron.timezone": "Europe/Amsterdam",
+  });
+});
+
+it("gives a message's own trace id to its first run only", async () => {
+  const session = new Session({
+    eventId: "event-3",
+    conversationKey: "acct:acct_1:agent:agent_1:telegram:chat",
+    accountId: "acct_1",
+    agentId: "agent_1",
+    intakeTraceId: TRACE_ID,
+  });
+  const compact = spyOn(session, "compactConversation").mockRejectedValue(
+    new Error("no model key"),
+  );
+
+  await runCompactCommand(session, "/compact", "").catch((): void => {});
+  await runCompactCommand(session, "/compact", "").catch((): void => {});
+
+  expect(compact).toHaveBeenCalledTimes(2);
+  const traceIds = exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "agent.task")
+    .map((span) => span.spanContext().traceId);
+  expect(traceIds).toHaveLength(2);
+  expect(traceIds[0]).toBe(TRACE_ID);
+  expect(traceIds[1]).not.toBe(TRACE_ID);
 });

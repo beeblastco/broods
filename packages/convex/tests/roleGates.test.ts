@@ -3,15 +3,11 @@ import { convexTest } from "convex-test";
 import { describe, expect, test } from "vitest";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import {
-  assertNotForeign,
-  handleEnvRoute,
-  stageCronByName,
-} from "../cli/httpRoutes";
+import { handleEnvRoute, stageCronByName } from "../cli/httpRoutes";
 import type { OrgRole } from "../model/ownership/org";
 import { getProjectForRole } from "../model/ownership/project";
 import { getOwnedStage } from "../model/ownership/stage";
-import { resolveActiveAccount } from "../org/orgs";
+import { resolveActiveAccount } from "../model/activeCaller";
 import { readCapped } from "../model/skills";
 import schema from "../schema";
 
@@ -236,17 +232,20 @@ describe("CLI tokens follow the current org membership", () => {
     ).toMatchObject({ accountId: accountId, authId: ADMIN_AUTH_ID });
   });
 
-  test("stops resolving once the user is demoted or removed", async () => {
+  test("demoted, it keeps only the member's role; removed, it stops resolving", async () => {
     const t = roleTest();
     const { accountId, orgId } = await seed(t);
     const tokenHash = await seedToken(t, accountId, orgId);
 
     await setAdminRole(t, "member");
+    await expect(
+      t.mutation(internal.cli.auth.resolveCliToken, { tokenHash: tokenHash }),
+    ).rejects.toThrow("Only an org owner or admin");
     expect(
-      await t.mutation(internal.cli.auth.resolveCliToken, {
+      await t.mutation(internal.cli.auth.resolveAccountLogin, {
         tokenHash: tokenHash,
       }),
-    ).toBeNull();
+    ).toMatchObject({ authId: ADMIN_AUTH_ID, memberPolicies: [] });
 
     await setAdminRole(t, null);
     expect(
@@ -260,7 +259,7 @@ describe("CLI tokens follow the current org membership", () => {
 describe("stage-scoped sync of account-wide resources", () => {
   test("lists which stage manages each external resource", async () => {
     const t = roleTest();
-    const { accountId, projectId, stageId, otherStageId } = await seed(t);
+    const { accountId, projectId, otherStageId } = await seed(t);
     await t.run(async (ctx) => {
       await ctx.db.insert("cliExternalResources", {
         accountId: accountId,
@@ -276,28 +275,17 @@ describe("stage-scoped sync of account-wide resources", () => {
 
     const rows = await t.query(
       internal.cli.sync.listExternalResourcesForAccount,
-      { accountId: accountId },
-    );
-    const foreign = new Set(
-      rows
-        .filter((row) => row.stageId !== stageId)
-        .map((row) => `${row.kind}:${row.name}`),
+      { accountId: accountId, project: "demo-app", stage: "development" },
     );
 
     expect(rows).toEqual([
       {
         kind: "skill",
         name: "release-notes",
-        stageId: otherStageId,
+        own: false,
         externalId: `${accountId}/release-notes`,
       },
     ]);
-    expect(() => assertNotForeign(foreign, "skill", "release-notes")).toThrow(
-      /managed by another stage/,
-    );
-    expect(() =>
-      assertNotForeign(foreign, "hook", "release-notes"),
-    ).not.toThrow();
   });
 
   test("a cron name is only reused for this stage's own agents", () => {

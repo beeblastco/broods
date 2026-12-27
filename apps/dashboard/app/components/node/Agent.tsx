@@ -1,78 +1,75 @@
 "use client";
 
+import {
+  useAgentRuns,
+  useCanvasFrames,
+} from "@/app/components/canvas/CanvasFramesContext";
 import { BaseNode, type BaseNodeData } from "@/app/components/node/BaseNode";
-import { useAgentHealth } from "@/app/hooks/useAgentHealth";
-import { api } from "@broods/convex/_generated/api";
+import { useGatewayHealth } from "@/app/hooks/useGatewayHealth";
+import { agentReadiness } from "@/app/lib/memberStatus";
 import type { Id } from "@broods/convex/_generated/dataModel";
+import {
+  agentProviderLabel,
+  type AgentVoice,
+} from "@broods/convex/model/modelProviders";
 import type { NodeProps } from "@xyflow/react";
-import { useQuery } from "convex/react";
+import { Mic } from "lucide-react";
 import { useMemo } from "react";
-
-/** Default color for agent nodes that were created before the color property existed. */
-const DEFAULT_AGENT_COLOR = "rgb(168, 85, 247)";
-
-type OutputFormatConfig = {
-  type?: string;
-  schema?: unknown;
-};
-
-function isStructuredOutputEnabled(outputFormat: unknown): boolean {
-  if (
-    !outputFormat ||
-    typeof outputFormat !== "object" ||
-    Array.isArray(outputFormat)
-  ) {
-    return false;
-  }
-
-  const { type } = outputFormat as OutputFormatConfig;
-
-  return (
-    type === undefined ||
-    type === "json_schema" ||
-    type === "object" ||
-    type === "array" ||
-    type === "choice" ||
-    type === "json"
-  );
-}
 
 export function AgentNode({ id, data }: NodeProps): React.JSX.Element {
   const nodeData = data as BaseNodeData;
   const agentConfigId = nodeData.agentConfigId as
     | Id<"agentConfigs">
     | undefined;
-  const healthStatus = useAgentHealth(agentConfigId);
-  const agentConfig = useQuery(
-    api.agent.config.getById,
-    agentConfigId ? { configId: agentConfigId } : "skip",
+  const gatewayUp = useGatewayHealth(agentConfigId !== undefined);
+  // Badges come from the canvas's one query; only the side panel reads the full config.
+  const { agentBadges } = useCanvasFrames();
+  const runsByAgent = useAgentRuns();
+  const readiness = agentReadiness({
+    agentBadges: agentBadges,
+    agentConfigId: agentConfigId,
+    gatewayUp: gatewayUp,
+  });
+  const badge = agentConfigId ? agentBadges?.[agentConfigId] : undefined;
+  const structuredOutput = badge?.structuredOutput === true;
+  const voice = (badge?.voice ?? null) as AgentVoice | null;
+  const voiceLabel = voice
+    ? voice.native
+      ? "native"
+      : agentProviderLabel(voice.provider)
+    : null;
+  const featureRows = useMemo(
+    () => [
+      ...(voiceLabel
+        ? [
+            {
+              key: "voice",
+              icon: <Mic className="inline size-3 align-[-2px]" />,
+              label: voiceLabel,
+            },
+          ]
+        : []),
+      ...(structuredOutput
+        ? [{ key: "structured-output", label: "structured output" }]
+        : []),
+    ],
+    [structuredOutput, voiceLabel],
   );
-  const featureRows = useMemo(() => {
-    if (!isStructuredOutputEnabled(agentConfig?.outputFormat)) {
-      return undefined;
-    }
-
-    return [{ key: "structured-output", label: "structured output" }];
-  }, [agentConfig?.outputFormat]);
-  // Surface the secure-by-default public-access opt-in so the node's globe can
-  // reflect it (green only when the agent is actually reachable publicly).
-  const publicAccess =
-    (agentConfig?.extraConfig as Record<string, unknown> | undefined)
-      ?.publicAccess === true;
-  const withColor: BaseNodeData = {
+  const withAccess: BaseNodeData = {
     ...nodeData,
-    config: { ...nodeData.config, publicAccess: publicAccess },
-    properties: nodeData.properties ?? { color: DEFAULT_AGENT_COLOR },
+    config: { ...nodeData.config, publicAccess: badge?.publicAccess === true },
   };
 
   return (
     <BaseNode
       id={id}
       nodeType="agent"
-      data={withColor}
+      data={withAccess}
       icon={null}
-      agentStatus={healthStatus}
+      agentReadiness={readiness}
+      subtitle={badge?.modelId ?? undefined}
       featureRows={featureRows}
+      runs={agentConfigId && runsByAgent?.get(agentConfigId)}
       showSideHandles={true}
     />
   );

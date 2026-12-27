@@ -9,38 +9,42 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/app/components/ui/dialog";
+import { type ReactNode, useRef } from "react";
 
-/**
- * One question before an action that cannot be taken back without a cost:
- * rotate a key, suspend a sandbox. The verb is the button; a typed phrase is
- * `DeleteConfirmDialog`'s job.
- */
 export function ConfirmDialog({
   title,
   description,
   verb,
+  variant = "destructive",
   pending,
   error,
   onConfirm,
   onClose,
 }: {
   title: string;
-  description: string;
-  /** The button's word, and with "…" the word while it runs. */
+  description: ReactNode;
   verb: string;
+  variant?: "default" | "destructive";
   pending: boolean;
   error: string | null;
   onConfirm: () => void;
   onClose: () => void;
 }): React.JSX.Element {
+  // Not the first tabbable: that can be a blurred name in the description.
+  const cancel = useRef<HTMLButtonElement>(null);
+
   return (
     <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" initialFocus={cancel}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        {error && <p className="text-xs text-destructive">{error}</p>}
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
         <DialogFooter>
           <Button
             variant="ghost"
@@ -48,11 +52,12 @@ export function ConfirmDialog({
             className="cursor-pointer"
             disabled={pending}
             onClick={onClose}
+            ref={cancel}
           >
             Cancel
           </Button>
           <Button
-            variant="destructive"
+            variant={variant}
             size="sm"
             className="cursor-pointer"
             disabled={pending}

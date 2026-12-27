@@ -1,5 +1,10 @@
 "use client";
 
+import { isCodeManagedOwner } from "@/app/components/canvas/edgeOwnership";
+import {
+  CodeSetLock,
+  CodeSetRow,
+} from "@/app/components/side-panel/ConfigControls";
 import { Button } from "@/app/components/ui/button";
 import { useOrgRole } from "@/app/hooks/useOrgRole";
 import { Input } from "@/app/components/ui/input";
@@ -21,6 +26,7 @@ import {
 import { toErrorMessage } from "@/app/lib/errors";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import { enabledMcpEntry } from "@broods/convex/model/envRefs";
 import { useAction, useQuery } from "convex/react";
 import { useState } from "react";
 
@@ -31,7 +37,9 @@ const RUNTIME_OPTIONS = [
 
 type McpRuntime = NonNullable<Doc<"mcp">["runtime"]>;
 
+/** `locked`: a code-managed server; its deploy writes the runtime, never Enabled. */
 export function McpDetailsTab({
+  locked,
   projectId,
   stageId,
   nodeId,
@@ -42,6 +50,7 @@ export function McpDetailsTab({
   nameChanged,
   isSavingName,
 }: {
+  locked: boolean;
   projectId: Id<"projects"> | undefined;
   stageId: Id<"stages"> | null;
   nodeId: string;
@@ -96,22 +105,23 @@ export function McpDetailsTab({
 
   return (
     <div className="flex flex-1 flex-col gap-5 p-4">
-      <div className="flex flex-col gap-1.5">
-        <SectionHeader>Name</SectionHeader>
+      <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+        <SectionHeader locked={locked}>Name</SectionHeader>
         <div className="flex items-center gap-2">
           <Input
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
-            className="h-8 text-sm"
+            disabled={locked}
+            className="h-8"
             onKeyDown={(e) => {
-              if (e.key === "Enter") onSaveName();
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) onSaveName();
             }}
           />
-          {nameChanged && canWrite && (
+          {nameChanged && canWrite && !locked && (
             <Button
               size="sm"
               variant="outline"
-              className="h-8 shrink-0 text-xs"
+              className="h-8 shrink-0"
               disabled={!editName.trim() || isSavingName}
               onClick={onSaveName}
             >
@@ -119,20 +129,20 @@ export function McpDetailsTab({
             </Button>
           )}
         </div>
-      </div>
+      </CodeSetRow>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>
           Server name (prefixes every tool as name__tool)
         </SectionHeader>
-        <code className="text-xs text-foreground">
+        <code className="text-sm text-foreground">
           {server?.name ?? "generated_on_save"}
         </code>
       </div>
 
       <div className="flex flex-col gap-1.5">
         <SectionHeader>Transport</SectionHeader>
-        <code className="text-xs text-foreground">
+        <code className="text-sm text-foreground">
           {transportLabel(server)}
         </code>
       </div>
@@ -140,6 +150,7 @@ export function McpDetailsTab({
       {server?.transport === "hosted" && (
         <RuntimeRow
           runtime={server.runtime}
+          locked={locked}
           disabled={isSavingStatus || !canWrite}
           onChange={(runtime): Promise<void> =>
             saveServer({ runtime: runtime })
@@ -150,7 +161,7 @@ export function McpDetailsTab({
       {server?.sha256 && (
         <div className="flex flex-col gap-1.5">
           <SectionHeader>Checksum</SectionHeader>
-          <code className="break-all text-xs text-foreground">
+          <code className="break-all text-sm text-foreground">
             {server.sha256}
           </code>
         </div>
@@ -158,8 +169,8 @@ export function McpDetailsTab({
 
       <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2">
         <div className="flex flex-col">
-          <span className="text-xs font-medium text-foreground">Enabled</span>
-          <span className="text-2xs text-muted-foreground">
+          <span className="text-sm font-medium text-foreground">Enabled</span>
+          <span className="text-sm text-muted-foreground">
             {isEnabled
               ? "Server can register tools on agent runs."
               : "Server is disabled."}
@@ -177,12 +188,15 @@ export function McpDetailsTab({
 
       <AgentWireRow nodeId={nodeId} server={server ?? null} />
 
-      {statusError && <p className="text-xs text-destructive">{statusError}</p>}
+      {statusError && (
+        <p role="alert" className="text-sm text-destructive">
+          {statusError}
+        </p>
+      )}
     </div>
   );
 }
 
-/** Agents opt in through their config's `mcp` branch. */
 function AgentWireRow({
   nodeId,
   server,
@@ -199,6 +213,8 @@ function AgentWireRow({
     "mcp",
   );
   const enabledOnAgent = !!server && branch[server._id]?.enabled === true;
+  // The agent's deploy writes its `mcp` list, so a code-managed agent's switch never saves.
+  const locked = isCodeManagedOwner(agentConfig?.managedBy);
 
   async function handleChange(nextEnabled: boolean): Promise<void> {
     if (!server) return;
@@ -208,7 +224,7 @@ function AgentWireRow({
     try {
       const next: Record<string, { enabled?: boolean }> = { ...branch };
       if (nextEnabled) {
-        next[server._id] = { enabled: true };
+        next[server._id] = enabledMcpEntry(server.headers);
       } else {
         delete next[server._id];
       }
@@ -225,12 +241,16 @@ function AgentWireRow({
 
   return (
     <>
-      <div className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2">
+      <div
+        data-code-set={locked || undefined}
+        className="flex items-center justify-between rounded-md border border-border bg-muted/40 px-3 py-2"
+      >
         <div className="flex flex-col">
-          <span className="text-xs font-medium text-foreground">
+          <span className="flex items-center gap-1 text-sm font-medium text-foreground">
             Enabled on connected agent
+            {locked && <CodeSetLock />}
           </span>
-          <span className="text-2xs text-muted-foreground">
+          <span className="text-sm text-muted-foreground">
             {agentConfig
               ? "Writes mcp into the wired agent's config."
               : "Wire this node to an agent first."}
@@ -239,11 +259,15 @@ function AgentWireRow({
         <Switch
           checked={enabledOnAgent}
           onCheckedChange={handleChange}
-          disabled={isSaving || !agentConfig || !server}
+          disabled={isSaving || !agentConfig || !server || locked}
           aria-label="Toggle server on the connected agent"
         />
       </div>
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-destructive">
+          {error}
+        </p>
+      )}
     </>
   );
 }
@@ -251,25 +275,27 @@ function AgentWireRow({
 /** Where a hosted server runs; "auto" picks Workers when its bundle can run there. */
 function RuntimeRow({
   runtime,
+  locked,
   disabled,
   onChange,
 }: {
   runtime: McpRuntime | undefined;
+  locked: boolean;
   disabled: boolean;
   onChange: (runtime: McpRuntime) => void;
 }): React.JSX.Element {
   return (
-    <div className="flex flex-col gap-1.5">
-      <SectionHeader>Runtime</SectionHeader>
+    <CodeSetRow locked={locked} className="flex flex-col gap-1.5">
+      <SectionHeader locked={locked}>Runtime</SectionHeader>
       <Select
         items={RUNTIME_OPTIONS}
         value={runtime ?? "auto"}
         onValueChange={(value): void => {
           if (value === "auto" || value === "lambda") onChange(value);
         }}
-        disabled={disabled}
+        disabled={disabled || locked}
       >
-        <SelectTrigger className="h-8 w-full text-xs" aria-label="Runtime">
+        <SelectTrigger size="sm" className="w-full" aria-label="Runtime">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -282,7 +308,7 @@ function RuntimeRow({
           </SelectGroup>
         </SelectContent>
       </Select>
-    </div>
+    </CodeSetRow>
   );
 }
 

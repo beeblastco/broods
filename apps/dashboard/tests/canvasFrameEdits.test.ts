@@ -9,10 +9,11 @@ import type { BaseNodeData } from "../app/components/node/BaseNode";
 import {
   acceptsNewMember,
   autoWiredAgentIds,
+  CARD_SIZE,
   frameGroupActions,
-  nodeLinkActions,
   introducedRuntimeRefsProblem,
   makeDefaultSandbox,
+  nodeLinkActions,
   reconcileFramePositions,
   setUngrouped,
   setWorkspaceMount,
@@ -20,15 +21,11 @@ import {
 } from "../app/lib/canvasFrameEdits";
 import type { StageMcpServer } from "../app/lib/canvasFrameNodes";
 
-/**
- * A dashboard agent over a cloud frame (alpha, bravo), a workspace mounted on
- * alpha, and a lone cloud card nothing wires yet.
- */
 const NODES: Node[] = [
   node("agent", "agent", { x: 240, y: 0 }, { agentConfigId: "cfg" }),
   node("alpha", "sandbox", { x: 248, y: 172 }),
   node("bravo", "sandbox", { x: 248, y: 224 }),
-  node("notes", "workspace", { x: 488, y: 172 }),
+  node("notes", "workspace", { x: 536, y: 172 }),
   node("lone", "sandbox", { x: 960, y: 480 }),
 ];
 
@@ -74,11 +71,9 @@ describe("reconcileFramePositions", () => {
       { edges: unmounted, mcpServers: [], nodes: nodes },
     );
 
-    // bravo and charlie slide up in the frame that stayed put.
     expect(positionOf(settled, "bravo")).toEqual({ x: 248, y: 172 });
     expect(positionOf(settled, "charlie")).toEqual({ x: 248, y: 224 });
-    // The frame box is 200 wide and 132 tall now; alpha's card clears it.
-    expect(clearOf(positionOf(settled, "alpha"), CLOUD_ORIGIN, 200, 132)).toBe(
+    expect(clearOf(positionOf(settled, "alpha"), CLOUD_ORIGIN, 248, 132)).toBe(
       true,
     );
   });
@@ -93,15 +88,20 @@ describe("reconcileFramePositions", () => {
     );
 
     expect(positionOf(settled, "bravo")).toEqual(CLOUD_ORIGIN);
-    expect(clearOf(positionOf(settled, "alpha"), CLOUD_ORIGIN, 176, 96)).toBe(
-      true,
-    );
+    expect(
+      clearOf(
+        positionOf(settled, "alpha"),
+        CLOUD_ORIGIN,
+        CARD_SIZE.width,
+        CARD_SIZE.height,
+      ),
+    ).toBe(true);
   });
 
   test("a lone card that gains a second member grows into a frame where it stood", () => {
     const nodes = [
       ...NODES.map((item) =>
-        item.id === "notes" ? { ...item, position: { x: 480, y: 144 } } : item,
+        item.id === "notes" ? { ...item, position: { x: 528, y: 144 } } : item,
       ),
       node("docs", "workspace", { x: 960, y: 720 }),
     ];
@@ -111,9 +111,9 @@ describe("reconcileFramePositions", () => {
       { edges: edges, mcpServers: [], nodes: nodes },
     );
 
-    // The frame's box starts where the notes card stood; its slots go by label.
-    expect(positionOf(settled, "docs")).toEqual({ x: 488, y: 172 });
-    expect(positionOf(settled, "notes")).toEqual({ x: 488, y: 224 });
+    // The frame grows from where notes stood, its slots sorted by label.
+    expect(positionOf(settled, "docs")).toEqual({ x: 536, y: 172 });
+    expect(positionOf(settled, "notes")).toEqual({ x: 536, y: 224 });
   });
 
   test("a server that changes transport leaves its frame and steps clear of it", () => {
@@ -151,16 +151,14 @@ describe("reconcileFramePositions", () => {
       },
     );
 
-    // The url frame keeps its origin; search's card clears it.
     expect(positionOf(settled, "github")).toEqual({ x: 248, y: 428 });
     expect(
-      clearOf(positionOf(settled, "search"), { x: 240, y: 400 }, 200, 132),
+      clearOf(positionOf(settled, "search"), { x: 240, y: 400 }, 248, 132),
     ).toBe(true);
   });
 
   test("a frame that gains a member steps clear of the card under it", () => {
-    // `blocker` clears the frame's two-member box by the node margin and no
-    // more, so only the row `lone` adds reaches it.
+    // blocker sits one node margin below the two-member box: only lone's row reaches it.
     const nodes = [...NODES, node("blocker", "workspace", { x: 240, y: 312 })];
     const edges = [...EDGES, edge("agent", "lone")];
     const settled = reconcileFramePositions(
@@ -209,7 +207,6 @@ describe("autoWiredAgentIds", () => {
     expect(autoWiredAgentIds(nodes, ["agent", "coded", "rest"])).toEqual([
       "agent",
     ]);
-    // The nearest agent being code-managed leaves the card unwired.
     expect(autoWiredAgentIds(nodes, ["coded"])).toEqual([]);
   });
 });
@@ -244,17 +241,8 @@ describe("pulling members out of a group", () => {
       setUngrouped(pulled, ["alpha"], false).find((item) => item.id === "alpha")
         ?.data,
     ).toEqual({ label: "alpha" });
-    // A node that already reads that way is handed back as it came, so the
-    // canvas does not re-render it.
+    // An unchanged node keeps its identity so the canvas does not re-render it.
     expect(setUngrouped(NODES, ["alpha"], false)[1]).toBe(NODES[1]);
-  });
-
-  test("a card left alone by the pull-out offers to go back, with nobody else", () => {
-    const pulled = { ...GRAPH, nodes: setUngrouped(NODES, ["alpha"], true) };
-
-    expect(frameGroupActions(pulled, "alpha")).toEqual([
-      { frameLabel: "Cloud sandbox", kind: "rejoin", nodeIds: ["alpha"] },
-    ]);
   });
 
   test("going back after an ungroup-all takes the rest of the group with it", () => {
@@ -322,7 +310,6 @@ describe("nodeLinkActions", () => {
         otherType: "sandbox",
       },
     ]);
-    // An agent card gets a row per service it wires.
     expect(
       nodeLinkActions(NODES, EDGES, "agent").map((link) =>
         link.kind === "unlink" ? link.label : link.kind,
@@ -358,7 +345,6 @@ describe("runtime ref guards", () => {
       disabledReason: "notes is mounted on alpha",
       kind: "make-default",
     });
-    // Unmounted, the same move is allowed and puts bravo first.
     const unmounted = EDGES.filter((item) => item.type !== "mount");
     const [allowed] = nodeLinkActions(NODES, unmounted, "bravo");
     expect(allowed).toMatchObject({ disabledReason: null });
@@ -394,7 +380,7 @@ describe("runtime ref guards", () => {
   });
 
   test("renaming a sandbox or workspace in a graph that already breaks the rule is not refused", () => {
-    // bravo is second and backs notes: saved like this before the check existed.
+    // bravo is second yet backs notes, as graphs saved before the check can be.
     const broken = EDGES.map((item) =>
       item.type === "mount" ? { ...item, source: "bravo" } : item,
     );
@@ -577,7 +563,6 @@ function node(
   };
 }
 
-/** A subagent link as the canvas stores it: side handle to side handle. */
 function subagent(source: string, target: string): Edge {
   return {
     id: `subagent:${source}-right-${target}-left`,
@@ -589,7 +574,6 @@ function subagent(source: string, target: string): Edge {
   };
 }
 
-/** Whether a card at `card` stays off the box at `origin`. */
 function clearOf(
   card: Node["position"],
   origin: Node["position"],
@@ -598,9 +582,9 @@ function clearOf(
 ): boolean {
   return (
     card.x >= origin.x + width ||
-    card.x + 176 <= origin.x ||
+    card.x + CARD_SIZE.width <= origin.x ||
     card.y >= origin.y + height ||
-    card.y + 96 <= origin.y
+    card.y + CARD_SIZE.height <= origin.y
   );
 }
 

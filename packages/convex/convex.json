@@ -1,5 +1,11 @@
 {
   "functions": ".",
+  "aiFiles": {
+    "enabled": false
+  },
+  "codegen": {
+    "staticApi": true
+  },
   "authKit": {
     "redirectUris": [
       "http://localhost:3000/auth/callback",
