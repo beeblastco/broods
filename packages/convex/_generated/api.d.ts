@@ -7454,6 +7454,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          resting?: boolean;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -7784,6 +7785,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          resting?: boolean;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -8149,6 +8151,7 @@ export declare const internal: {
             leaseExpiresAt: number;
             owner: string;
             project: string;
+            resting?: boolean;
             sandboxName: string;
             secretsHash: string;
             shippedBytes: number;
@@ -8228,6 +8231,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          resting?: boolean;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;
@@ -8392,6 +8396,7 @@ export declare const internal: {
           leaseExpiresAt: number;
           owner: string;
           project: string;
+          resting?: boolean;
           sandboxName: string;
           secretsHash: string;
           shippedBytes: number;

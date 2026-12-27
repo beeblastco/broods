@@ -777,6 +777,7 @@ export const bindAsyncToolResultSandbox = internalMutation({
         "droppingLine",
         "isRunClean",
         "leaseExpiresAt",
+        "resting",
         "shippedBytes",
       ),
     ),
@@ -879,6 +880,7 @@ export const checkpointJobWatches = internalMutation({
           shippedBytes: watch.shippedBytes,
           droppingLine: watch.droppingLine,
           isRunClean: watch.isRunClean,
+          resting: watch.resting,
           leaseExpiresAt: args.handOver ? 1 : Date.now() + JOB_WATCH_LEASE_MS,
         },
       });

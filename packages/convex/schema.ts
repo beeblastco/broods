@@ -1297,6 +1297,8 @@ export const jobWatchValidator = v.object({
   secretsHash: v.string(),
   // The launching run ended without sensitive content. Only then may another pod ship.
   isRunClean: v.optional(v.boolean()),
+  // The job was idle or its machine paused, so the next pod leaves the machine alone too.
+  resting: v.optional(v.boolean()),
   project: v.string(),
   stage: v.string(),
   sandboxName: v.string(),

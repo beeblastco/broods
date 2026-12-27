@@ -189,6 +189,7 @@ export function watchLaunchedJob(job: {
     canRedact: true,
     offset: 0,
     droppingLine: false,
+    resting: false,
   };
 
   return {
@@ -247,6 +248,7 @@ function addWatch(
     | "canRedact"
     | "offset"
     | "droppingLine"
+    | "resting"
   >,
 ): void {
   const now = Date.now();
@@ -263,7 +265,16 @@ function addWatch(
     nextAt: now,
     waitMs: READ_MIN_MS,
     reading: false,
-    resting: false,
+    // Rested on the pod before this one: a read now would restart the machine's idle time.
+    ...(watch.resting
+      ? {
+          quiet: {
+            cpuSeconds: 0,
+            outputBytes: watch.offset,
+            since: now - QUIET_MS,
+          },
+        }
+      : {}),
   });
 }
 
@@ -513,6 +524,7 @@ async function resumeWatch(row: AsyncToolResultRecord): Promise<void> {
     canRedact: canRedact,
     offset: row.jobWatch.shippedBytes,
     droppingLine: row.jobWatch.droppingLine === true,
+    resting: row.jobWatch.resting === true,
   });
 }
 

@@ -28,6 +28,9 @@ const CPU_TICKS_SCRIPT = [
   "echo $n",
 ].join("\n");
 
+// `kill -0` also finds a dead process that the machine's init never reaped.
+const JOB_ALIVE = `kill -0 "$j" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' "/proc/$j/status" 2>/dev/null`;
+
 export interface LaunchOptions {
   maxConcurrentJobs: number;
   callback?: SandboxJobCallback;
@@ -90,7 +93,8 @@ export function launchScript(
     `__token="$__CB_TOKEN"; unset __CB_TOKEN`,
     `echo $$ > ${f("pid")}`,
     `cd ${q(workDir)}`,
-    `{\n${code}\n} > ${f("log")} 2>&1`,
+    // A subshell: an `exit` in the job must not end the wrapper before it stores the exit code.
+    `(\n${code}\n) > ${f("log")} 2>&1`,
     `__rc=$?`,
     `echo $__rc > ${f("exit")}`,
     ...(options.callback
@@ -235,7 +239,7 @@ export function statusScript(jobsDir: string, jobId: string): string {
     `  stored=$(cat ${f("running")} 2>/dev/null);`,
     `  current=$(cat ${shellQuote(BOOT_ID_FILE)} 2>/dev/null);`,
     `  if [ -n "$current" ] && [ -n "$stored" ] && [ "$stored" != "$current" ]; then state="done 137";`,
-    `  elif [ -f ${f("pid")} ] && ! kill -0 "$(cat ${f("pid")})" 2>/dev/null; then state="done 137";`,
+    `  elif [ -f ${f("pid")} ] && { j=$(cat ${f("pid")}); ! { ${JOB_ALIVE}; }; }; then state="done 137";`,
     `  else state=running; fi;`,
     `fi;`,
     `if [ -s ${f("exit")} ]; then echo "done $(cat ${f("exit")})"; else echo "$state"; fi`,
@@ -253,7 +257,7 @@ export function liveJobCountScript(jobsDir: string): string {
     '  s=$(cat "$r" 2>/dev/null)',
     '  if [ -n "$b" ] && [ -n "$s" ] && [ "$s" != "$b" ]; then continue; fi',
     '  p="${r%.running}.pid"',
-    '  if [ ! -f "$p" ] || kill -0 "$(cat "$p")" 2>/dev/null; then n=$((n + 1)); fi',
+    `  if [ ! -f "$p" ] || { j=$(cat "$p"); ${JOB_ALIVE}; }; then n=$((n + 1)); fi`,
     "done",
     'echo "$n"',
   ].join("\n");

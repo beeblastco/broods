@@ -549,6 +549,31 @@ test.each([
   expect(settled[0]?.response?.logs).toContain(result);
 });
 
+test("a job taken over while idle keeps its machine alone until it is used", async () => {
+  const asked: ("job" | "machine")[] = [];
+  claimable = [claimedRow(6)];
+  claimable[0]!.jobWatch!.resting = true;
+  start(
+    async (request): Promise<SandboxJobRead> => {
+      asked.push(request.machineOnly ? "machine" : "job");
+
+      return request.machineOnly
+        ? { state: "running", chunk: Buffer.alloc(0) }
+        : runningRead("first\nsecond\n", request, 0.1);
+    },
+    [SECRET],
+  );
+  await until(() => asked.length > 0);
+  await skip(14 * 60_000);
+  await skip(31_000);
+  expect(new Set(asked)).toEqual(new Set(["machine"]));
+  expect(checkpoints.at(-1)?.watches[0]?.resting).toBe(true);
+
+  reservedUntil = 2;
+  await skip(20_000);
+  await until(() => lines.includes("second"));
+});
+
 function claimedRow(shippedBytes: number): AsyncToolResultRecord {
   return {
     resultId: "job_1",

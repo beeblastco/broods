@@ -725,7 +725,7 @@ private def statusScript (call : Json) : Prog Json := do
     "  stored=$(cat " ++ running2 ++ " 2>/dev/null);",
     "  current=$(cat " ++ boot ++ " 2>/dev/null);",
     "  if [ -n \"$current\" ] && [ -n \"$stored\" ] && [ \"$stored\" != \"$current\" ]; then state=\"done 137\";",
-    "  elif [ -f " ++ pid3 ++ " ] && ! kill -0 \"$(cat " ++ pid4 ++ ")\" 2>/dev/null; then state=\"done 137\";",
+    "  elif [ -f " ++ pid3 ++ " ] && { j=$(cat " ++ pid4 ++ "); ! { kill -0 \"$j\" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' \"/proc/$j/status\" 2>/dev/null; }; }; then state=\"done 137\";",
     "  else state=running; fi;",
     "fi;",
     "if [ -s " ++ exit2 ++ " ]; then echo \"done $(cat " ++ exit3 ++ ")\"; else echo \"$state\"; fi"])
@@ -765,7 +765,7 @@ private def launchScript (call : Json) : Prog Json := do
     else pure []
   let running ← f "running"
   let wrapper := String.intercalate "\n" (["__token=\"$__CB_TOKEN\"; unset __CB_TOKEN", "echo $$ > " ++ pid, "cd " ++ work,
-    "{\n" ++ str (Twin.callArg call 3) ++ "\n} > " ++ log ++ " 2>&1", "__rc=$?",
+    "(\n" ++ str (Twin.callArg call 3) ++ "\n) > " ++ log ++ " 2>&1", "__rc=$?",
     "echo $__rc > " ++ exit] ++ callback ++ ["rm -f " ++ running])
   let max := (field options "maxConcurrentJobs").compress
   let mkdir ← quoteVia "q" dir

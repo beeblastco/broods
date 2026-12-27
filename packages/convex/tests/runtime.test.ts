@@ -1190,13 +1190,13 @@ describe("runtime persistence", () => {
         secretsHash: "hash",
       },
     });
-    const claim = async (owner: string): Promise<(number | undefined)[]> =>
+    const claim = async (owner: string): Promise<unknown[][]> =>
       (
         await t.mutation(internal.runtime.claimJobWatches, {
           owner: owner,
           limit: 10,
         })
-      ).map((row) => row.jobWatch?.shippedBytes);
+      ).map((row) => [row.jobWatch?.shippedBytes, row.jobWatch?.resting]);
     const checkpoint = (
       owner: string,
       shippedBytes: number,
@@ -1230,8 +1230,8 @@ describe("runtime persistence", () => {
     });
     const [used] = await checkpoint("pod-a", 10, { resting: true });
     expect(used!.reservedUntil!).toBeGreaterThan(renewed!.reservedUntil!);
-    await checkpoint("pod-a", 20, { handOver: true });
-    expect(await claim("pod-b")).toEqual([20]);
+    await checkpoint("pod-a", 20, { handOver: true, resting: true });
+    expect(await claim("pod-b")).toEqual([[20, true]]);
     // The pod that lost it can neither move the position nor end the watch.
     expect(await checkpoint("pod-a", 5)).toEqual([]);
 
