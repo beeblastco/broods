@@ -225,6 +225,7 @@ export async function handleObservabilityMessage(
           msg.agentId,
           msg.range,
           sandboxId,
+          msg.dreams,
         );
       },
     );
@@ -247,6 +248,7 @@ export async function handleObservabilityMessage(
       ? undefined
       : openCursor(socket.data.cursorKey, msg.afterSeq),
     msg.range,
+    msg.dreams,
   );
 }
 
@@ -620,6 +622,7 @@ async function handleObservabilitySubscribe(
   agentId?: string,
   afterSeq?: number,
   range?: ObservabilityHistoryRange,
+  dreams?: boolean,
 ): Promise<void> {
   const state = obsState.get(socket);
   if (!state) return;
@@ -709,6 +712,7 @@ async function handleObservabilitySubscribe(
               agentId,
               range,
               sandboxId,
+              dreams,
               list,
             )
           : undefined,
@@ -727,6 +731,7 @@ async function sendBackfill(
   agentId: string | undefined,
   range?: ObservabilityHistoryRange,
   sandboxId?: string,
+  dreams?: boolean,
   list?: TraceList,
 ): Promise<void> {
   const state = obsState.get(socket);
@@ -785,6 +790,7 @@ async function sendBackfill(
         limit,
         agentId,
         range,
+        dreams,
       )) {
         // Here too, as a chunk without rows never gets to the checks below.
         if (isReplaced()) return;
@@ -963,6 +969,7 @@ export async function* fetchTempoBackfill(
   limit: number,
   agentId?: string,
   range?: ObservabilityHistoryRange,
+  dreams?: boolean,
 ): AsyncGenerator<{
   rows: ObservabilitySpanRow[];
   failures: number;
@@ -976,7 +983,8 @@ export async function* fetchTempoBackfill(
   url.searchParams.set(
     "tags",
     `account_id=${quoteLabel(scope.accountId)} project=${quoteLabel(scope.projectSlug)} stage=${quoteLabel(scope.stageSlug)}` +
-      (agentId ? ` agent_id=${quoteLabel(agentId)}` : ""),
+      (agentId ? ` agent_id=${quoteLabel(agentId)}` : "") +
+      (dreams ? ' task.kind="dream"' : ""),
   );
   url.searchParams.set("start", String(start));
   url.searchParams.set("end", String(end));

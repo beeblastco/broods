@@ -124,7 +124,7 @@ Your coding agent writes, tests and deploys with the CLI. You see what it did in
 
 ## Connect what you already use
 
-- **Channels:** Slack, Teams, Discord, Telegram, WhatsApp, GitHub, Linear, Google Chat, Messenger, Instagram, Twilio SMS, Zalo and Pancake.
+- **Channels:** Slack, Teams, Discord, Telegram, WhatsApp, GitHub, Linear, Notion, Google Chat, Messenger, Instagram, Twilio SMS, Zalo and Pancake.
 - **Sandboxes:** your computer, your server, AWS Lambda, Daytona, E2B, Vercel, Cloudflare and Firecracker (self-hosted).
 - **Harnesses:** Broods, Claude Code, Codex, OpenCode, Deep Agents and Pi.
 - **Models:** Anthropic, OpenAI, Google, Bedrock, OpenRouter and other AI SDK providers, with your own keys.

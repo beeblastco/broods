@@ -89,7 +89,8 @@ def handleObservabilitySubscribe (call : Json) : Prog Json := do
     return ← Prog.unsupported "the backfill may wait for the replaced one, and a pending promise is not recorded"
   if wantsHistory then
     Prog.spawn "sendBackfill"
-      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId, list]
+      [socket, scope, streamJson, backfill, minLevel, run, agentId, range, sandboxId,
+       Twin.callArg call 12, list]
   return undefinedResult
 
 /-- This file's twins. -/

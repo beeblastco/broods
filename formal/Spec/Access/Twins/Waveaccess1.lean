@@ -862,7 +862,7 @@ private def stageSessionAuth (call : Json) : Prog Json := do
        [("expiresAt", f ticket "expiresAt")]))])
 
 private def serviceAccount (headers : Json) : Prog Json := do
-  let accountId := orElse (f headers "x-account-id") (f headers "X-Account-Id")
+  let accountId := f headers "x-account-id"
   if !truth accountId then return Json.null
   let _ ← Prog.effect "getStorage"
   let account ← Prog.effect "getStorage().accounts.getById" [accountId]
@@ -930,7 +930,7 @@ private def observabilityMessage (call : Json) : Prog Json := do
      toJson (f parsed "liveOnly" == toJson true), orElse (f parsed "minLevel") (j "INFO"),
      Twin.callArg call 2, if truth (f parsed "allSandboxes") then j "*" else f parsed "sandboxId",
      toJson (f parsed "historyOnly" == toJson true),
-     f parsed "agentId", cursor, range]
+     f parsed "agentId", cursor, range, f parsed "dreams"]
   pure undef
 
 private def queryParams (search : String) : Json :=
