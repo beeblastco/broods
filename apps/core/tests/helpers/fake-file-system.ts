@@ -24,6 +24,8 @@ interface FakeDisk {
   tokensFrom?: number;
   /** Tells the disk from every other that has or had its id. */
   identity?: string;
+  /** When it was made; unset on one that a test put there. */
+  made?: number;
   /** The disk's `head_seq`, and the files it had when that was last asked for. */
   head?: { seq: number; files: Files };
   /** Its purge began: it is in the trash, and only a purge still reaches it. */
@@ -94,7 +96,14 @@ const BUCKET = [
 const QUERY_FIELDS: Record<string, readonly string[]> = {
   "GET /v1/disks": ["prefix", "usage"],
   "PUT ": ["mode", "uid", "gid"],
-  "DELETE ": ["fence", "purge", "if_seq", "if_identity", "files"],
+  "DELETE ": [
+    "fence",
+    "made_before",
+    "purge",
+    "if_seq",
+    "if_identity",
+    "files",
+  ],
   "GET diff": ["from", "to", "path", "cursor", "max_keys", "format"],
   "GET file": ["path", "at"],
   "HEAD file": ["path", "at"],
@@ -247,6 +256,7 @@ async function answer(
     if (fake.disks.has(body.new_disk) || fake.trash.has(body.new_disk))
       return refuse(409, `disk ${body.new_disk} already exists`);
     fake.disks.set(body.new_disk, new Map(held));
+    settingsOf(fake, body.new_disk).made = Date.now();
 
     return Response.json({ id: body.new_disk }, { status: 201 });
   }
@@ -376,6 +386,7 @@ async function diskRoute(
       label: body.label ?? disk.label,
       limits: body.limits ?? disk.limits,
       ack: there ? disk.ack : body.ack,
+      made: there ? disk.made : Date.now(),
       patterns: disk.patterns ?? (body.plain && patterns),
       import: disk.import,
     });
@@ -416,7 +427,9 @@ async function diskRoute(
     if (!files && !trashed) return missing();
     const fenced = fenceRefusal(fake, id, query);
     if (fenced) return fenced;
-    const { purging } = settingsOf(fake, id);
+    const { made = 0, purging } = settingsOf(fake, id);
+    if (made >= Number(query.get("made_before") ?? Infinity))
+      return coded(409, "changed", "the disk was made since");
     if (trashed && isBound && !purging)
       return coded(409, "trashed", "the disk is in the trash");
     if (trashed && !purge && (purging || !query.has("fence")))

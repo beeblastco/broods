@@ -262,6 +262,23 @@ test("a folder that was deleted and made again since a close looked at it stays"
   ]);
 });
 
+test("a workspace's delete that arrives late takes no folder that was made again since", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  const base = closing.namespace.slice(0, closing.namespace.indexOf("/"));
+  onFirst("DELETE", id, async (): Promise<void> => {
+    await closing.run();
+    await Bun.sleep(5);
+    await folderWith(closing.namespace, "new.md");
+  });
+
+  expect(await destroyFileSystemWorkspace(base, { fence: 1 })).toBe(0);
+
+  expect([...(fileSystem.disks.get(id) ?? new Map()).keys()]).toEqual([
+    "new.md",
+  ]);
+});
+
 test("a disk that the closed conversation's last run makes while its old files go is deleted too", async () => {
   const closing = closeIssue(undefined, () => latest);
   const { id } = await fileSystemDisk(closing.namespace);
