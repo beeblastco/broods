@@ -229,7 +229,7 @@ flowchart LR
 - One release serves every config plane. Plane `dev` reads its admin key from `CONVEX_DEPLOY_KEY_DEV`. Add a plane to the array, never a release per stage.
 - Convex decrypts and returns only the token and webhook path. The forwarder never holds `ACCOUNT_CONFIG_ENCRYPTION_SECRET`.
 - A plane that errors keeps its last answer, so a Convex blip closes no socket. `/healthz` never waits on Convex; `/readyz` is `503` until the first plane answers.
-- A webhook gets three tries when it times out, cannot be reached, or answers `408`, `429` or a `5xx`. Any other refusal loses the event on the first try.
+- A webhook gets three tries when the request fails (a timeout, a network error, a redirect) or it answers `408`, `429` or a `5xx`. Any other refusal loses the event on the first try.
 
 A Discord socket, from `apps/discord-forwarder/src/socket.ts`:
 
@@ -239,7 +239,7 @@ stateDiagram-v2
   connecting --> ready: READY or RESUMED
   connecting --> exhausted: no IDENTIFY left
   exhausted --> connecting: window has room
-  connecting --> backoff: closed, or not ready in 30 s
+  connecting --> backoff: other close, or not ready in 30 s
   ready --> backoff: socket closed
   backoff --> connecting: after backoff delay
   connecting --> fatal: close 4004, 4010 to 4014

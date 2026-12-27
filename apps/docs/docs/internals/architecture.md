@@ -18,7 +18,7 @@ flowchart LR
   C -->|"yes"| CVX
   C -->|"no"| W{"/v1/webhooks/*,<br/>GET or HEAD /v1/media/*, or<br/>GET /v1/mcp-connections/callback"}
   W -->|"yes, no per-address limit"| Core["core"]
-  W -->|"no"| V{"/v1, /v1/*, /mcp or<br/>/.well-known/oauth-protected-resource"}
+  W -->|"no"| V{"/v1, /v1/*, /mcp or<br/>/.well-known/oauth-protected-resource,<br/>with or without /mcp"}
   V -->|"yes"| Core
   V -->|"no"| X["404"]
 ```
