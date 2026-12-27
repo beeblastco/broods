@@ -325,13 +325,16 @@ private def directRoute (request handlers context auth preloaded : Json) : Prog 
        else []) ++
       [obj [("kind", .str "api"), ("keyKind", .str kind)]]
     let credential := get user "credential"
+    let runLimit := get user "monthlyRunLimit"
     let scope ←
       if isUndef deployment then pure []
       else do
         let ingress ← Prog.effect "publicDeploymentIngress" [deployment]
         pure [("publicDeploymentIngress", ingress)]
     let parsed := entries payload ++ [("principalChain", .arr chain.toArray)] ++
-      (if isUndef credential then [] else [("userCredential", credential)]) ++ scope
+      (if isUndef credential then [] else [("userCredential", credential)]) ++
+      (if isUndef runLimit then [] else
+        [("userRunLimit", obj [("userId", get user "userId"), ("limit", runLimit)])]) ++ scope
     if !live (get payload "background") then
       return ← returned "handlers.handleDirectRequest" [obj parsed]
     if isUndef (get handlers "handleAsyncRequest") then

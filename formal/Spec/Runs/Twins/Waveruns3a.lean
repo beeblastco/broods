@@ -617,6 +617,13 @@ private def refuse (status : Nat) (message code : String) : Prog Json :=
 private def orElse (value fallback : Json) : Json :=
   if undef value || value == .null then fallback else value
 
+/-- `toLocaleString("en-US")` of a whole number: a comma between groups of three digits. -/
+private def grouped (value : Nat) : String :=
+  if value < 1000 then toString value
+  else
+    let last := toString (value % 1000)
+    grouped (value / 1000) ++ "," ++ "".pushn '0' (3 - last.length) ++ last
+
 /-- `directAdmissionResponse`. -/
 def directAdmissionResponse (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
@@ -625,14 +632,15 @@ def directAdmissionResponse (call : Json) : Prog Json := do
     return ← refuse status message code
   if field admission "outcome" == "user_limit" then
     let limit := orElse (field (field event "userRunLimit") "limit") (toJson (0 : Nat))
+    let some count := limit.getNat?.toOption
+      | return ← Prog.unsupported "a limit that is not a whole number"
     let now ← Prog.effect "Date.now"
-    let shown ← Prog.effect "limit.toLocaleString" ["en-US"]
     let pace ← Prog.effect "monthPace" [now]
     let headers ← Prog.effect "rateLimitHeaders"
       [limit, Access.Js.floatJson ((number (field pace "endMs") - number now) / 1000.0)]
     return ← Prog.effect "errorResponse"
       [toJson (429 : Nat),
-       toJson s!"You have reached your limit of {text shown} messages this month. It resets on the first of next month (UTC).",
+       toJson s!"You have reached your limit of {grouped count} messages this month. It resets on the first of next month (UTC).",
        codeJson "user_run_limit", headers]
   let publicEventId ← Prog.effect "publicEventIdForScope"
     [field admission "eventId", field event "accountId", field event "agentId",

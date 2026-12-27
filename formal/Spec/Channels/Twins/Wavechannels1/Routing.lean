@@ -301,22 +301,33 @@ private def directResult
        (if jsTruthy system then [("ephemeralSystem", system)] else []) ++
        (if (items answers).isEmpty then [] else [("answers", answers)]))))
 
-/-- The agent, its deployment and whether a role may run it. -/
-private def loadAgent (context accountId agentId role : Json) :
+/-- Puts the loaded values, in order, into the places nothing was given for. -/
+private def fillLoaded : List (Option Json) → List Json → List Json
+  | some value :: given, loaded => value :: fillLoaded given loaded
+  | none :: given, value :: loaded => value :: fillLoaded given loaded
+  | _, _ => []
+
+/-- The agent, its deployment and whether a role may run it. A preloaded one, null included, is
+taken as it is; only the others are loaded. -/
+private def loadAgent (context accountId agentId role preloaded : Json) :
     Prog (Json × Json × Json) := do
-  let loaders : List (String × List Json) :=
-    [("context.agentLoader", [accountId, agentId]),
-     ("context.deploymentLoader", [accountId, agentId])] ++
-    (if jsTruthy role then [("roleMayRun", [role, agentId, Json.arr #[.str "runs:write"]])] else [])
-  let outcomes ← Prog.all loaders
+  let given := fun key =>
+    let value := get preloaded key
+    if missing value then none else some value
+  let slots : List (Option Json × String × List Json) :=
+    [(given "preloadedAgent", "context.agentLoader", [accountId, agentId]),
+     (given "preloadedDeployment", "context.deploymentLoader", [accountId, agentId]),
+     (if jsTruthy role then none else some (.bool true), "roleMayRun",
+       [role, agentId, Json.arr #[.str "runs:write"]])]
+  let loaders := slots.filterMap fun (value, call) => if value.isSome then none else some call
+  let outcomes ← if loaders.isEmpty then pure [] else Prog.all loaders
   let unwrap := fun (outcome : Outcome) =>
     match outcome with
     | .ok value => (pure value : Prog Json)
     | .threw error _ => Prog.fail error
     | .pending => Prog.unsupported "an unfinished loader"
-  match ← outcomes.mapM unwrap with
-  | agent :: deployment :: rest =>
-    return (agent, deployment, if jsTruthy role then rest.headD (.bool false) else .bool true)
+  match fillLoaded (slots.map (·.1)) (← outcomes.mapM unwrap) with
+  | [agent, deployment, roleRuns] => return (agent, deployment, roleRuns)
   | _ => Prog.unsupported "unexpected loader outcomes"
 
 /-- The invocation policy check: a refused run throws `invocation_denied`. -/
@@ -383,7 +394,9 @@ private def parseDirectPayload (call : Json) : Prog Json := do
   let context := Twin.callArg call 3
   let deploymentAuth := Twin.callArg call 4
   let role := Twin.callArg call 5
-  match Json.parse (text (Twin.callArg call 0)) with
+  let preloaded := Twin.callArg call 6
+  let parsedBody := get preloaded "parsedBody"
+  match if missing parsedBody then Json.parse (text (Twin.callArg call 0)) else .ok parsedBody with
   | .error _ => Prog.unsupported "the error text of an invalid JSON body comes from the engine"
   | .ok parsed =>
     let record ← Prog.effect "parseOr" [recordSchema, parsed]
@@ -397,7 +410,7 @@ private def parseDirectPayload (call : Json) : Prog Json := do
       return ← Prog.throwError "Error" "Request body must include agentId"
     let agentId ← Prog.effect "normalizeDirectIdentifier" [.str "agentId", get record "agentId"]
     let (agent, deployment, roleRuns) ←
-      loadAgent context (get account "accountId") agentId role
+      loadAgent context (get account "accountId") agentId role preloaded
     if !jsTruthy agent || !jsTruthy roleRuns then
       let error ← Prog.effect "new DirectNotFoundError" [.str "Agent not found"]
       return ← Prog.fail error
