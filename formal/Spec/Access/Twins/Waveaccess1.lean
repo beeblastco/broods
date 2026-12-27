@@ -666,8 +666,9 @@ private def drainPolls (socket : Json) (limit deadline : Float) : Nat → Prog J
 private def waitDrain (call : Json) : Prog Json := do
   let socket := Twin.callArg call 0
   let limit := if u (Twin.callArg call 1) then 524288.0 else n (Twin.callArg call 1)
+  let maxWait := if u (Twin.callArg call 2) then 5000.0 else n (Twin.callArg call 2)
   let now ← Prog.effect "Date.now"
-  drainPolls socket limit (n now + 5000.0) 1024
+  drainPolls socket limit (n now + maxWait) 1024
 
 private def openObsSocket (call : Json) : Prog Json := do
   let promise := Json.mkObj [("$opaque", j "Promise"), ("$fields", Json.mkObj [])]

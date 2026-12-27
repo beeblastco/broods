@@ -226,8 +226,9 @@ def releaseReplay (call : Json) : Prog Json := do
   Prog.setChanged "self.gate" gate Json.null
   return Twin.undefinedJson
 
-/-- `TraceTurns.replayed`: lets the closing message go out. -/
-def replayed (_call : Json) : Prog Json := do
+/-- `TraceTurns.replayed`: marks the replay as over and lets the closing message go out. -/
+def replayed (call : Json) : Prog Json := do
+  Prog.setChanged "self.replaying" (prop (Twin.self call) "replaying") (toJson false)
   discard <| Prog.effect "this.replayEnd.resolve"
   return Twin.undefinedJson
 

@@ -3183,6 +3183,82 @@ test.each([
   },
 );
 
+test.each([
+  {
+    name: "a replay row waits a minute for a slow client",
+    stallMs: 60_000,
+    rows: ["r1", "r2", "live"],
+    closes: [],
+  },
+  {
+    name: "a replay row the client never takes closes the socket, not the list",
+    stallMs: Infinity,
+    rows: ["r1"],
+    closes: [1011],
+  },
+  {
+    name: "a dropped row after the replay leaves the socket open",
+    stallMs: 20_000,
+    stallAt: "r2",
+    rows: ["r1", "r2", "live"],
+    closes: [],
+  },
+])("$name", async ({ stallMs, stallAt = "r1", rows, closes }) => {
+  const originalFetch = globalThis.fetch;
+  const originalTempoUrl = process.env.TEMPO_URL;
+  process.env.TEMPO_URL = "http://tempo.example";
+  globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const live = liveTraceStream(["r1", "r2"]);
+  const { socket, sent } = observabilitySocket();
+  const closed: Array<number | undefined> = [];
+  const liveRows = (): string[] =>
+    sent
+      .filter((message) => message.type === "span")
+      .map((message) => (message.entry as { traceId: string }).traceId);
+  const closers = (): number =>
+    sent.filter((message) => message.type === "backfill" && !message.more)
+      .length;
+  let stalledMs = 0;
+  // Each look at a stalled client is 10 s later.
+  socket.getBufferedAmount = (): number => {
+    if (liveRows().at(-1) !== stallAt || stalledMs >= stallMs) return 0;
+    if (stallAt === "r2" && closers() === 0) return 0;
+    stalledMs += 10_000;
+    setSystemTime(new Date(Date.now() + 10_000));
+
+    return 10 * 1024 * 1024;
+  };
+  socket.close = (code?: number): void => {
+    closed.push(code);
+    Object.assign(socket, { readyState: WebSocket.CLOSED });
+    cleanupObservabilitySocket(socket);
+  };
+
+  openObservabilitySocket(socket);
+  try {
+    await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
+      live.nats,
+    );
+    await waitForCondition(() => closed.length + closers() > 0, 300);
+    if (stallAt === "r2") live.publish("dropped");
+    live.publish("live");
+    await waitForCondition(
+      () => closed.length > 0 || liveRows().at(-1) === "live",
+      300,
+    );
+    expect(liveRows()).toEqual([...rows]);
+    expect(closed).toEqual([...closes]);
+    expect(closers()).toBe(closes.length === 0 ? 1 : 0);
+  } finally {
+    cleanupObservabilitySocket(socket);
+    setSystemTime();
+    globalThis.fetch = originalFetch;
+    process.env.TEMPO_URL = originalTempoUrl;
+  }
+});
+
 test("a quiet stage shows its running task without waiting for the history", async () => {
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
@@ -3299,6 +3375,11 @@ test("time spent opening NATS does not count as Tempo silence", async () => {
       "span",
       "backfill",
     ]);
+    cleanupObservabilitySocket(socket);
+    // Past the timeouts of the Tempo requests.
+    jest.advanceTimersByTime(20_000);
+    await settleMicrotasks();
+    expect(jest.getTimerCount()).toBe(0);
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;

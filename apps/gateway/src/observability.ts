@@ -131,7 +131,8 @@ const OBS_SMALL_REPLAY_ROWS = 50;
 // Live traces wait this long for Tempo's next rows; its own timeouts run to 15 s, and a run in
 // progress must not stay hidden for that.
 const OBS_HISTORY_SILENCE_MS = 1_000;
-// NATS can stall halfway through a replay; the history then closes without its end.
+// NATS or the client can stall halfway through a replay. A replay row waits this long for a slow
+// client, because dropping one makes the client load everything again.
 const OBS_REPLAY_MAX_WAIT_MS = 2 * 60 * 1000;
 // nats.js queues a whole replay, so a slow logs reader waits only while its queue is small: the
 // gateway pod has 512 MiB for every socket.
@@ -261,6 +262,7 @@ export async function relayNatsMessages(
   },
   stream: "logs" | "traces",
   state: Pick<ObservabilitySocketState, "logsMinLevel">,
+  turns?: Pick<TraceTurns, "replaying">,
 ): Promise<void> {
   const run = obsState.get(socket)?.runs[stream];
   // A cursor past a shed row would resume after it, so none goes out once one is shed.
@@ -284,7 +286,11 @@ export async function relayNatsMessages(
           (queued <= OBS_MAX_QUEUED_LOGS &&
             queued * msg.data.length <= OBS_MAX_QUEUED_LOG_BYTES)
         )
-          await waitForObsDrain(socket);
+          await waitForObsDrain(
+            socket,
+            OBS_SHED_BUFFERED_BYTES,
+            turns?.replaying ? OBS_REPLAY_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
+          );
         // A new subscribe or a close may have ended this one during the wait.
         if (obsState.get(socket)?.runs[stream] !== run) return;
 
@@ -295,6 +301,7 @@ export async function relayNatsMessages(
           ...(whole ? sealedSeq(socket, msg.seq) : {}),
         });
         whole &&= sent;
+        if (!sent && turns?.replaying) return closeReplayFailed(socket);
       } catch {
         continue;
       }
@@ -1155,6 +1162,7 @@ async function startLiveSubscription(
       turns ? inTurn(socket, messages, turns, pending, isCurrent) : messages,
       stream,
       state,
+      turns,
     );
 
     return {
@@ -1173,6 +1181,7 @@ async function startLiveSubscription(
 // Orders one traces subscribe: history rows as they come, the replay between and after them,
 // then the closer. A client takes a trace it has not seen by the closer as missing.
 class TraceTurns {
+  replaying = true;
   private readonly replayEnd = Promise.withResolvers<void>();
   private gate: { opened: Promise<void>; open: () => void } | null = null;
   private silence: ReturnType<typeof setTimeout> | undefined;
@@ -1207,11 +1216,13 @@ class TraceTurns {
 
   async finishReplay(): Promise<void> {
     this.releaseReplay();
-    setTimeout(this.replayEnd.resolve, OBS_REPLAY_MAX_WAIT_MS).unref();
+    const cap = setTimeout(this.replayEnd.resolve, OBS_REPLAY_MAX_WAIT_MS);
     await this.replayEnd.promise;
+    clearTimeout(cap);
   }
 
   replayed(): void {
+    this.replaying = false;
     this.replayEnd.resolve();
   }
 }
@@ -1223,14 +1234,13 @@ async function* inTurn(
   pending: number,
   isCurrent: () => boolean,
 ): AsyncGenerator<JsMsg> {
-  let replaying = pending > 0;
   let replay: AsyncIterable<JsMsg> = messages;
   if (pending > OBS_SMALL_REPLAY_ROWS) {
     const [ahead, held] = ReadableStream.from<JsMsg>(messages).tee();
     replay = held;
     void relayNatsMessages(
       socket,
-      runningTasks(ahead, (): boolean => replaying && isCurrent()),
+      runningTasks(ahead, (): boolean => turns.replaying && isCurrent()),
       "traces",
       { logsMinLevel: "INFO" },
     );
@@ -1241,16 +1251,17 @@ async function* inTurn(
       if (!isCurrent()) return;
       yield message;
       if (message.info.pending > 0) continue;
-      replaying = false;
       turns.replayed();
     }
   } finally {
-    if (replaying && isCurrent())
-      socket.close(
-        OBS_REPLAY_FAILED_CLOSE.code,
-        OBS_REPLAY_FAILED_CLOSE.reason,
-      );
+    if (turns.replaying && isCurrent()) closeReplayFailed(socket);
   }
+}
+
+function closeReplayFailed(
+  socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
+): void {
+  socket.close(OBS_REPLAY_FAILED_CLOSE.code, OBS_REPLAY_FAILED_CLOSE.reason);
 }
 
 // The rows that show a task in progress, without their cursor: the replay sends them again.
@@ -1390,8 +1401,9 @@ function cleanupObservabilityStream(
 async function waitForObsDrain(
   socket: Bun.ServerWebSocket<ObservabilityGatewayData>,
   maxBufferedBytes = OBS_SHED_BUFFERED_BYTES,
+  maxWaitMs = OBS_DRAIN_MAX_WAIT_MS,
 ): Promise<void> {
-  const deadline = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
+  const deadline = Date.now() + maxWaitMs;
   while (
     socket.readyState === WebSocket.OPEN &&
     socket.getBufferedAmount() > maxBufferedBytes &&
