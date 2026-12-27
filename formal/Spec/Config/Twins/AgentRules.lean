@@ -457,6 +457,11 @@ def channelsSchema : Schema :=
      ("linear", .nullish (channelSchema
         [("apiKey", optionalString), ("apiUrl", optUrl), ("userName", optionalString),
          ("webhookSecret", optionalString)])),
+     ("notion", .nullish (channelSchema
+        [("keywords", .optional nonEmptyStrings),
+         ("mentionMode", .optional (.enum ["mention", "all-comments", "keyword"] none)),
+         ("token", optionalString), ("userName", optionalString),
+         ("verificationToken", optionalString)])),
      ("slack", .nullish (channelSchema
         [("apiUrl", optUrl), ("botToken", optionalString), ("signingSecret", optionalString),
          ("reactionEmoji", optionalString)])),
@@ -690,6 +695,9 @@ def metaCredentialsProblem (config : Json) (path : String) (fields : List String
       (fields.find? (fun field => !has config field)).map fun missing =>
         s!"{path}.{missing} is required when {path}.{present} is set"
 
+def notionKeywordsMessage : String :=
+  "config.channels.notion.keywords must list at least one word when mentionMode is \"keyword\""
+
 /-- The Gmail rules of `assertCompleteChannels`: a sender allow list, one naming senders for
 `autoSend`, and the whole receiving set once the grant is there. -/
 def gmailProblem (gmail : Json) : Out :=
@@ -742,6 +750,16 @@ def completeChannelsProblem (channels : Json) : Out :=
           else .ok .null
       else .ok .null
     linearStep.bind fun _ =>
+      let notion := get channels "notion"
+      let notionStep : Out :=
+        if field? notion "mentionMode" == some (.str "keyword") then
+          match field? notion "keywords" with
+          | some (.arr words) =>
+            if words.isEmpty then .threw notionKeywordsMessage else .ok .null
+          | none | some .null => .threw notionKeywordsMessage
+          | _ => .unknown "notion.keywords is not a list"
+        else .ok .null
+      notionStep.bind fun _ =>
       let teamsStep : Out :=
         if has teams "appId" && field? teams "appType" != some (.str "MultiTenant") then
           match blankOrAbsent (field? teams "appTenantId") with

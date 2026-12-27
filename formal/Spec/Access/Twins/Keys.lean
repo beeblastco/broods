@@ -13,7 +13,7 @@ open Lean Js Crypto
 
 /-- `CHANNEL_CONVERSATION_PREFIXES`, in the order `unscopedChannelConversationKey` tries them. -/
 def channelPrefixes : List String :=
-  ["gchat:", "gh:", "gmail:", "linear:", "slack:", "teams:", "tg:", "twilio:", "discord:",
+  ["gchat:", "gh:", "gmail:", "linear:", "notion:", "slack:", "teams:", "tg:", "twilio:", "discord:",
     "pancake:", "zalo:", "instagram:", "messenger:", "whatsapp:"]
 
 /-- `hashScopedValue`: a 40-hex SHA-256 of the scope and value, split by a NUL. -/
@@ -51,6 +51,7 @@ def channelScope (unscoped : String) : String :=
     | some boundary => String.ofList (unscoped.toList.take boundary)
     | none => unscoped
   else if startsWith unscoped "linear:" then keepParts unscoped ":" 4 2
+  else if startsWith unscoped "notion:" then keepParts unscoped ":" 3 2
   else if startsWith unscoped "gh:" then keepParts unscoped ":" 2 2
   else unscoped
 

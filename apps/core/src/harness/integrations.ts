@@ -92,6 +92,7 @@ import {
   type CoreRequest,
 } from "../shared/http.ts";
 import { createLinearChannel } from "../shared/linear-channel.ts";
+import { createNotionChannel } from "../shared/notion-channel.ts";
 import {
   collectSecretValues,
   logDebug,
@@ -2060,6 +2061,7 @@ function createChannelRegistry(config: AgentConfig): ChannelRegistry {
   const githubChannel = createGitHubChannelFromConfig(config);
   const gmailChannel = createGmailChannelFromConfig(config);
   const linearChannel = createLinearChannelFromConfig(config);
+  const notionChannel = createNotionChannelFromConfig(config);
   const slackChannel = createSlackChannelFromConfig(config);
   const discordChannel = createDiscordChannelFromConfig(config);
   const pancakeChannel = createPancakeChannelFromConfig(config);
@@ -2077,6 +2079,7 @@ function createChannelRegistry(config: AgentConfig): ChannelRegistry {
       githubChannel,
       gmailChannel,
       linearChannel,
+      notionChannel,
       slackChannel,
       discordChannel,
       pancakeChannel,
@@ -3199,6 +3202,26 @@ function createLinearChannelFromConfig(
     apiUrl: channel.apiUrl,
     userName: channel.userName,
     webhookSecret: channel.webhookSecret,
+  });
+}
+
+// With no verificationToken yet, the connection takes only Notion's one-time handshake.
+function createNotionChannelFromConfig(
+  config: AgentConfig,
+): ChannelAdapter | null {
+  const channel = config.channels?.notion;
+  if (!channel?.token) {
+    return null;
+  }
+
+  return createNotionChannel({
+    allowedChannelIds: reachSet(channel.allowedChannelIds),
+    allowedUserIds: reachSet(channel.allowedUserIds),
+    keywords: channel.keywords,
+    mentionMode: channel.mentionMode,
+    token: channel.token,
+    userName: channel.userName,
+    verificationToken: channel.verificationToken,
   });
 }
 

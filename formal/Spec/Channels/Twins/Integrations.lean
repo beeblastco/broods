@@ -20,13 +20,13 @@ def userConversationPrefixText : String := "bsu:"
 
 /-- `RESERVED_CONVERSATION_PREFIXES` in `apps/core/src/shared/runtime-keys.ts:53`. -/
 def reservedConversationPrefixes : List String :=
-  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "gmail:", "linear:", "slack:",
+  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "gmail:", "linear:", "notion:", "slack:",
     "teams:", "tg:", "twilio:", "discord:", "pancake:", "zalo:", "instagram:", "messenger:",
     "whatsapp:"]
 
 /-- `RESERVED_EVENT_ID_PREFIXES` in `apps/core/src/shared/runtime-keys.ts:36`. -/
 def reservedEventIdPrefixes : List String :=
-  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "gmail:", "linear:", "slack:",
+  ["bsu:", "conversation-lease:", "acct:", "api:", "gchat:", "gh:", "gmail:", "linear:", "notion:", "slack:",
     "slack-command:", "teams:", "tg:", "twilio:", "discord:", "pancake:", "subagent~", "zalo:",
     "instagram:", "messenger:", "whatsapp:"]
 
@@ -488,6 +488,7 @@ def adapterGuards : List AdapterGuard :=
     { name := "gmail", required := ["clientId", "clientSecret", "refreshToken", "mailbox",
         "serviceAccountEmail", "subscription"] },
     { name := "linear", required := ["apiKey", "webhookSecret", "userName"] },
+    { name := "notion", required := ["token"] },
     { name := "slack", required := ["botToken", "signingSecret"] },
     { name := "discord", required := ["botToken", "publicKey"] },
     { name := "pancake", required := ["pageId", "pageAccessToken", "webhookSecret"] },
@@ -537,6 +538,7 @@ private def factoryTwins : List Spec.Twin :=
     factoryTwin "createGitHubChannelFromConfig" "github",
     factoryTwin "createGmailChannelFromConfig" "gmail",
     factoryTwin "createLinearChannelFromConfig" "linear",
+    factoryTwin "createNotionChannelFromConfig" "notion",
     factoryTwin "createSlackChannelFromConfig" "slack",
     factoryTwin "createDiscordChannelFromConfig" "discord",
     factoryTwin "createPancakeChannelFromConfig" "pancake",

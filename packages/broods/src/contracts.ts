@@ -16,6 +16,7 @@ import type {
   AgentInstagramChannelConfig,
   AgentLinearChannelConfig,
   AgentMessengerChannelConfig,
+  AgentNotionChannelConfig,
   AgentPancakeChannelConfig,
   AgentSlackChannelConfig,
   AgentTeamsChannelConfig,
@@ -50,6 +51,7 @@ export type { GoogleChatSource } from "../../../apps/core/src/shared/gchat-chann
 export type { GmailSource } from "../../../apps/core/src/shared/gmail-channel.ts";
 export type { GitHubSource } from "../../../apps/core/src/shared/github-channel.ts";
 export type { LinearSource } from "../../../apps/core/src/shared/linear-channel.ts";
+export type { NotionSource } from "../../../apps/core/src/shared/notion-channel.ts";
 export type { SlackSource } from "../../../apps/core/src/shared/slack-channel.ts";
 export type { DiscordSource } from "../../../apps/core/src/shared/discord-channel.ts";
 export type { PancakeSource } from "../../../apps/core/src/shared/pancake-channel.ts";
@@ -83,6 +85,7 @@ export type {
   AgentInstagramChannelConfig,
   AgentLinearChannelConfig,
   AgentMessengerChannelConfig,
+  AgentNotionChannelConfig,
   AgentPancakeChannelConfig,
   AgentSlackChannelConfig,
   AgentTeamsChannelConfig,

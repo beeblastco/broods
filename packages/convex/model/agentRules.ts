@@ -677,6 +677,14 @@ const LINEAR = channelSchema({
   userName: optionalString,
   webhookSecret: optionalString,
 });
+// Notion lets an integration comment but not be @-mentioned, so `userName` is plain text.
+const NOTION = channelSchema({
+  keywords: z.optional(nonEmptyStrings),
+  mentionMode: z.optional(z.enum(["mention", "all-comments", "keyword"])),
+  token: optionalString,
+  userName: optionalString,
+  verificationToken: optionalString,
+});
 const SLACK = channelSchema({
   apiUrl: z.optional(publicHttpsUrl),
   botToken: optionalString,
@@ -778,6 +786,7 @@ const CHANNELS = z.looseObject({
   github: z.nullish(GITHUB),
   gmail: z.nullish(GMAIL),
   linear: z.nullish(LINEAR),
+  notion: z.nullish(NOTION),
   slack: z.nullish(SLACK),
   discord: z.nullish(DISCORD),
   pancake: z.nullish(PANCAKE),
@@ -1216,7 +1225,7 @@ const GMAIL_RECEIVE_KEYS = [
 ] as const;
 
 function assertCompleteChannels(channels: AgentChannelsConfig): void {
-  const { gchat, gmail, linear, teams, instagram, messenger } = channels;
+  const { gchat, gmail, linear, notion, teams, instagram, messenger } = channels;
   if (
     gchat?.credentials !== undefined &&
     gchat.endpointUrl === undefined &&
@@ -1258,6 +1267,11 @@ function assertCompleteChannels(channels: AgentChannelsConfig): void {
         "config.channels.linear.webhookSecret is required when config.channels.linear.apiKey is set",
       );
     }
+  }
+  if (notion?.mentionMode === "keyword" && !notion.keywords?.length) {
+    throw new ClientError(
+      'config.channels.notion.keywords must list at least one word when mentionMode is "keyword"',
+    );
   }
   // A single-tenant bot signs in against its own tenant, so it cannot work without one.
   if (

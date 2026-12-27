@@ -13,7 +13,7 @@ open Lean Spec Spec.Channels.Wavechannels8a
 private def registryFactories : List String :=
   ["createTelegramChannelFromConfig", "createGoogleChatChannelFromConfig",
    "createGitHubChannelFromConfig", "createGmailChannelFromConfig", "createLinearChannelFromConfig",
-   "createSlackChannelFromConfig", "createDiscordChannelFromConfig",
+   "createNotionChannelFromConfig", "createSlackChannelFromConfig", "createDiscordChannelFromConfig",
    "createPancakeChannelFromConfig", "createTeamsChannelFromConfig",
    "createTwilioChannelFromConfig", "createZaloChannelFromConfig",
    "createInstagramChannelFromConfig", "createMessengerChannelFromConfig",

@@ -15,7 +15,7 @@ How core turns a provider webhook into an agent run and sends the reply back. Pe
 | `src/harness/channel-media.ts`      | Inbound attachment download, storage and model hand-off                             |
 | `src/shared/media-ticket.ts`        | Sealed `/v1/media/{ticket}` links                                                   |
 
-Slack, Telegram, Discord, GitHub, Linear, WhatsApp, Teams, Google Chat, Twilio, Messenger and Instagram use Chat SDK adapters (`@chat-adapter/*`) as transport only: verify, parse, post. Core never creates a `Chat` instance and builds a fresh adapter per request, so nothing kept in Chat state survives. That is why Linear takes a personal API key only (OAuth tokens are refreshed and cached in Chat state). Messenger and Instagram share Meta webhook handling in `meta-channel.ts`. Pancake and Zalo are Broods-native. Gmail uses only the primitives of `@chat-adapter/gmail` (`/api`, `/format`, `/webhook`), never its Chat adapter, which needs persistent Chat state: `gmail-channel.ts` verifies the Pub/Sub push, lists the inbox mail since shortly before it was published and leaves duplicates to the event claim. The Convex projection writer starts each mailbox's Gmail watch on deploy and `channel/gmail.ts` renews it daily.
+Slack, Telegram, Discord, GitHub, Linear, Notion, WhatsApp, Teams, Google Chat, Twilio, Messenger and Instagram use Chat SDK adapters (`@chat-adapter/*`) as transport only: verify, parse, post. Core never creates a `Chat` instance and builds a fresh adapter per request, so nothing kept in Chat state survives. That is why Linear takes a personal API key only (OAuth tokens are refreshed and cached in Chat state). Messenger and Instagram share Meta webhook handling in `meta-channel.ts`. Pancake and Zalo are Broods-native. Gmail uses only the primitives of `@chat-adapter/gmail` (`/api`, `/format`, `/webhook`), never its Chat adapter, which needs persistent Chat state: `gmail-channel.ts` verifies the Pub/Sub push, lists the inbox mail since shortly before it was published and leaves duplicates to the event claim. The Convex projection writer starts each mailbox's Gmail watch on deploy and `channel/gmail.ts` renews it daily.
 
 ## Inbound paths
 
@@ -155,7 +155,7 @@ Only Slack, Telegram and GitHub implement `stream()` (GitHub buffers and posts o
 
 Adapters do not implement these:
 
-- Commands. Channels in `INLINE_COMMAND_CHANNELS` (Discord, Google Chat, Instagram, Messenger, Slack, Teams, Telegram, Twilio, WhatsApp, Zalo) route `/command` text through `commands.ts`. GitHub, Linear and Pancake pass it to the agent.
+- Commands. Channels in `INLINE_COMMAND_CHANNELS` (Discord, Google Chat, Instagram, Messenger, Slack, Teams, Telegram, Twilio, WhatsApp, Zalo) route `/command` text through `commands.ts`. GitHub, Linear, Notion and Pancake pass it to the agent.
 - Typing and reaction never fail the turn.
 - Tools with `needsApproval` are denied on channel turns.
 - A failed turn replies with `formatChannelErrorText()`: the provider's reason, secrets redacted, plus the step that fixes it. `sendChannelFailure()` adds a Retry button where `sendReplyButtons` exists (Telegram), or `Reply "retry"` text.
@@ -192,17 +192,17 @@ sequenceDiagram
   end
 ```
 
-| Channel                                       | Pictures                          | Documents                         | Batch                   |
-| --------------------------------------------- | --------------------------------- | --------------------------------- | ----------------------- |
-| Telegram                                      | fetches the URL                   | fetches the URL                   | album of 2 to 10        |
-| Slack                                         | Block Kit image blocks            | uploads bytes (`files.uploadV2`)  | one message, one upload |
-| Discord                                       | uploads bytes                     | uploads bytes                     | one multipart message   |
-| Pancake                                       | uploads bytes (`upload_contents`) | uploads bytes                     | one per message         |
-| Zalo                                          | fetches the URL                   | none                              | one per message         |
-| WhatsApp                                      | uploads bytes, or links a URL     | uploads bytes, or links a URL     | one per message         |
-| Instagram                                     | uploads bytes, or fetches the URL | uploads bytes, or fetches the URL | one per message         |
-| Twilio                                        | fetches the URL (MMS)             | none                              | one per message         |
-| Teams, Google Chat, Messenger, GitHub, Linear | none                              | none                              | text links only         |
+| Channel                                               | Pictures                          | Documents                         | Batch                   |
+| ----------------------------------------------------- | --------------------------------- | --------------------------------- | ----------------------- |
+| Telegram                                              | fetches the URL                   | fetches the URL                   | album of 2 to 10        |
+| Slack                                                 | Block Kit image blocks            | uploads bytes (`files.uploadV2`)  | one message, one upload |
+| Discord                                               | uploads bytes                     | uploads bytes                     | one multipart message   |
+| Pancake                                               | uploads bytes (`upload_contents`) | uploads bytes                     | one per message         |
+| Zalo                                                  | fetches the URL                   | none                              | one per message         |
+| WhatsApp                                              | uploads bytes, or links a URL     | uploads bytes, or links a URL     | one per message         |
+| Instagram                                             | uploads bytes, or fetches the URL | uploads bytes, or fetches the URL | one per message         |
+| Twilio                                                | fetches the URL (MMS)             | none                              | one per message         |
+| Teams, Google Chat, Messenger, GitHub, Linear, Notion | none                              | none                              | text links only         |
 
 The link expires: the sealed ticket carries an expiry, `MEDIA_TICKET_TTL_SECONDS` (default 30 days) from sealing, and a pre-expiry `ml1` link is refused outright. Some providers re-fetch on every view and Zalo stores the URL itself, so an expired link 404s in old chat history; the route's cache headers let a provider CDN keep bytes it fetched in time, but only until the ticket expires. A conversation replayed past the expiry shows the model `[a linked file is no longer available]` in place of the file. Storage stays private and the sealed ticket is the only credential. Dropping a value from `MEDIA_TICKET_SECRET` stops every link sealed with it at the origin; a CDN copy fetched in time lives until the ticket would have expired. A copy fetched before the route bounded its cache lifetime (2026-11) keeps the old one-year `max-age`. A caption rides the first message only. Rejection reasons go to the log, not the chat.
 

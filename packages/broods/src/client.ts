@@ -100,6 +100,7 @@ export interface ChannelReference {
     | "github"
     | "gmail"
     | "linear"
+    | "notion"
     | "slack"
     | "discord"
     | "pancake"

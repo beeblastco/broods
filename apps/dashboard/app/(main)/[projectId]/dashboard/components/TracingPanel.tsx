@@ -380,6 +380,7 @@ const CHANNEL_PREFIXES: ReadonlyArray<{ label: string; prefix: string }> = [
   { prefix: "gh:", label: "GitHub" },
   { prefix: "gmail:", label: "Gmail" },
   { prefix: "linear:", label: "Linear" },
+  { prefix: "notion:", label: "Notion" },
   { prefix: "pancake:", label: "Pancake" },
   { prefix: "teams:", label: "Teams" },
   { prefix: "twilio:", label: "Twilio" },
