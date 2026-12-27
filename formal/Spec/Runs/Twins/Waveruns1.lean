@@ -1190,21 +1190,13 @@ private def senderFields (call : Json) : Prog Json := do
   return obj ((if truthy chain then [("principalChain", chain)] else []) ++
     (if truthy (field event "startedByUnknown") then [("startedByUnknown", .bool true)] else []))
 
-/-- The entries `senderFields` adds to an ingress candidate. -/
-private def senderEntries (event : Json) : Prog (List (String × Json)) := do
-  return (Access.Js.entries (← Prog.effect "senderFields" [event])).filter (·.1 != "$keys")
-
 private def admitInternalContinuation (call : Json) : Prog Json := do
   let event := Twin.callArg call 0
   let fence := Twin.callArg call 2
   let base := if undef fence then obj [] else fence
-  let sender ← senderEntries event
-  let admission ← Prog.effect "acceptIngress" [spread base (
-    (["accountId", "agentId", "eventId", "runId", "conversationKey", "events", "requestedMode",
-      "idempotencyKey"].map fun k => (k, field event k)) ++
-    [("delivery", Twin.callArg call 1), ("configRef", field event "configRef")] ++
-    (if truthy (field event "ephemeralSystem") then [("ephemeralSystem", field event "ephemeralSystem")] else []) ++
-    sender)]
+  let candidate ← Prog.effect "directIngressCandidate" [event, Twin.callArg call 1]
+  let admission ← Prog.effect "acceptIngress"
+    [spread base ((Access.Js.entries candidate).filter (·.1 != "$keys"))]
   let _ ← Prog.effect "dispatchRecoveredIngress" [event, admission]
   if field admission "outcome" != .str "owner" then
     return obj [("admission", admission), ("owned", .null)]
@@ -1260,7 +1252,9 @@ private def asyncToolRowRuntime (call : Json) : Prog Json := do
   let none_ := toJson ([] : List Json)
   if !truthy scope || !truthy agent then
     return obj [("secretValues", none_), ("workspaces", none_)]
-  let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+  let channelConfig ← Prog.effect "channelRunConfig" [row, scope]
+  let config ← if truthy channelConfig then pure channelConfig
+    else Prog.effect "toRuntimeAgentConfig" [field agent "config"]
   match ← Prog.attempt "resolveAgentRuntime" [config, obj [("accountId", field scope "accountId"),
       ("agentId", field scope "agentId")]] with
   | .ok runtime =>
@@ -1757,8 +1751,6 @@ def twins : List Twin := [
   plain "harness/async-tool-result" "askingEventId" askingEventId,
   plain "harness/async-tool-result" "rootEventId" rootEventId,
   traced "harness/async-tool-result" "settleAsyncToolResultFromCallback" settleAsyncToolResultFromCallback,
-  plain "harness/handler" "isAsyncWorkerInvocation" (invocation "direct-api-async-worker"),
-  plain "harness/handler" "isNatsWorkerInvocation" (invocation "nats-worker"),
   plain "harness/handler" "isCronInvocation" (invocation "cron"),
   plain "harness/handler" "hasRunnableDirectEvents" (fun a => toJson ((items (field (Twin.arg a 0) "events")).any runnable)),
   plain "harness/handler" "asyncResultEventIds" asyncResultEventIds,

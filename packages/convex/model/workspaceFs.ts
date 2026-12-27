@@ -171,6 +171,18 @@ export async function renameWorkspacePath(
   );
   if (!exact && descendants.length === 0)
     throw new ClientError("Workspace path not found", "not_found");
+  // Moving up into a parent can land on a file of the same move, and S3 cannot swap the two.
+  const sources = new Set(descendants.map((object) => object.key));
+  if (exact) sources.add(sourceKey);
+  const overlap = descendants.find(
+    ({ key }) =>
+      !key.endsWith("/") &&
+      sources.has(`${destinationKey}${key.slice(sourceKey.length)}`),
+  );
+  if (overlap)
+    throw new ClientError(
+      `${overlap.key.slice(target.prefix.length)} would overwrite another file in this move. Rename ${path} to an unused name first, then move it to ${newPath}`,
+    );
 
   if (exact) {
     await ensureS3DirectoryMarkers(

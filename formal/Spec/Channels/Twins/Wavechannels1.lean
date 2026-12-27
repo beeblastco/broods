@@ -227,15 +227,14 @@ private def buildStatusUrl (call : Json) : Prog Json := do
 
 private def withIngressClearLease (call : Json) : Prog Json := do
   let ctx := Twin.callArg call 0
-  let verb := text (Twin.callArg call 1)
   if ["accountId", "agentId", "eventId"].any (fun key => !jsTruthy (get ctx key)) then
-    return ← Prog.throwError "Error" (verb ++ " requires account, agent, and event scope")
+    return ← Prog.throwError "Error" "clear requires account, agent, and event scope"
   let generation ← Prog.effect "runtime.mutate" [.str "acquireIngressClear", Json.mkObj
     [("accountId", get ctx "accountId"), ("agentId", get ctx "agentId"),
       ("conversationKey", get ctx "conversationKey"), ("ownerEventId", get ctx "eventId"),
       ("leaseTtlMs", toJson (900000 : Nat))]]
   if generation == .null then
-    return .str ("Cannot " ++ verb ++ " while a turn or queued message is active. Try again after it finishes.")
+    return .str "Cannot clear while a turn or queued message is active. Try again after it finishes."
   let outcome ← Prog.attempt "run" [get ctx "eventId", generation]
   let _ ← Prog.effect "runtime.mutate" [.str "releaseIngressOwner", Json.mkObj
     [("conversationKey", get ctx "conversationKey"), ("ownerEventId", get ctx "eventId"),
