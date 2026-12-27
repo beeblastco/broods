@@ -252,6 +252,15 @@ interface MemoryEdit {
   line: string | undefined;
 }
 
+/** What becomes of one memory's index line, once its file was written or deleted. */
+interface IndexEdit {
+  /** The text the file was left with; undefined when it was deleted. */
+  left: string | undefined;
+  line: string | undefined;
+  /** Whether a line is the one this edit replaces, not one written since. */
+  replaces: (line: string) => boolean;
+}
+
 interface DreamModel {
   provider: string;
   id: string;
@@ -472,14 +481,21 @@ export async function undoDream(
     if (await isGone(namespace)) continue;
     isDone = true;
     const disk = await workspaceDisk(record.config.storage, namespace);
-    const lines = new Map<string, string | undefined>();
+    const lines = new Map<string, IndexEdit>();
     for (const { file, before, after, beforeLine } of group) {
+      const description = /^description: (.*)$/m.exec(after ?? "")?.[1];
       // Already back: an undo that failed halfway still owes this file its index line.
       if (
         (await readMemoryText(disk, file)) === before ||
         (await replaceMemory(disk, file, after, before))
       )
-        lines.set(file, beforeLine);
+        lines.set(file, {
+          left: before,
+          line: beforeLine,
+          replaces: (line): boolean =>
+            description !== undefined &&
+            line.endsWith(`](${file}) — ${JSON.parse(description)}`),
+        });
     }
     await rewriteIndex(disk, lines);
   }
@@ -578,7 +594,8 @@ export async function applyEdits(
   if (planned.size === 0) return;
   await saveUndo([...planned.values()].map((edit) => edit.file));
 
-  const lines = new Map<string, string | undefined>();
+  const readLines = new Set(memory.index?.split("\n"));
+  const lines = new Map<string, IndexEdit>();
   try {
     for (const { change, file, line } of planned.values()) {
       const removes = file.after === undefined;
@@ -588,7 +605,11 @@ export async function applyEdits(
         savesLanded &&= removes;
         continue;
       }
-      lines.set(file.file, line);
+      lines.set(file.file, {
+        left: file.after,
+        line: line,
+        replaces: (current): boolean => readLines.has(current),
+      });
       changes.push(change);
     }
   } finally {
@@ -627,10 +648,10 @@ async function dreamFolder(
 ): Promise<string> {
   const { config, namespace } = workspace;
   // Any other folder is made by its first memory; a conversation's is deleted when that closes.
+  const isConversation =
+    config.isolation === "conversation" && namespace.includes("/");
   const isClosed = async (): Promise<boolean> =>
-    config.isolation === "conversation" &&
-    namespace.includes("/") &&
-    (await isGone(namespace));
+    isConversation && (await isGone(namespace));
   if (await isClosed()) return "";
   const disk = await workspaceDisk(config.storage, namespace);
   // A file one of these chats may not read could reach the others through a merged memory.
@@ -660,6 +681,8 @@ async function dreamFolder(
 
   // Again, as the model may have taken minutes.
   if (await isClosed()) return "";
+  if (!isConversation && edits.save.length > 0 && !(await disk.mark()))
+    await disk.make();
   await applyEdits(
     disk,
     workspace,
@@ -1168,26 +1191,41 @@ async function rewriteFolders(
   };
 }
 
+// A file that no longer is as it was left was saved by someone else, who writes its line after it:
+// that line stays, as does one written since the lines were read. Asked after the index was read,
+// so a save that comes later changes the index too and this starts over.
 async function rewriteIndex(
   disk: FileSystemDisk,
-  lines: ReadonlyMap<string, string | undefined>,
+  edits: ReadonlyMap<string, IndexEdit>,
 ): Promise<void> {
-  if (lines.size === 0) return;
+  if (edits.size === 0) return;
   await disk.append(MEMORY_INDEX_PATH, "", true);
-  await rewriteMemoryIndex(disk, (body): string => {
-    const placed = new Set<string>();
-    const kept = (body.trimEnd() || MEMORY_INDEX_HEADER)
-      .split("\n")
-      .flatMap((line): string[] => {
-        const file = indexedFile(line);
-        if (file === undefined || !lines.has(file)) return [line];
-        const next = placed.has(file) ? undefined : lines.get(file);
-        placed.add(file);
+  await rewriteMemoryIndex(disk, async (body): Promise<string> => {
+    const missing = new Set<string>();
+    const saved = new Set<string>();
+    for (const [file, { left }] of edits) {
+      const text = await readMemoryText(disk, file);
+      if (text === undefined) missing.add(file);
+      if (text !== left) saved.add(file);
+    }
+    const lines = (body.trimEnd() || MEMORY_INDEX_HEADER).split("\n");
+    const isKept = (line: string): boolean => {
+      const file = indexedFile(line);
+      const edit = file === undefined ? undefined : edits.get(file);
 
-        return next === undefined ? [] : [next];
-      });
-    const added = [...lines].flatMap(([file, line]): string[] =>
-      line !== undefined && !placed.has(file) ? [line] : [],
+      return !edit || saved.has(file!) || !edit.replaces(line);
+    };
+    const placed = new Set(lines.filter(isKept).map(indexedFile));
+    const kept = lines.flatMap((line): string[] => {
+      if (isKept(line)) return [line];
+      const file = indexedFile(line)!;
+      const next = placed.has(file) ? undefined : edits.get(file)?.line;
+      placed.add(file);
+
+      return next === undefined ? [] : [next];
+    });
+    const added = [...edits].flatMap(([file, { line }]): string[] =>
+      line === undefined || placed.has(file) || missing.has(file) ? [] : [line],
     );
 
     return `${[...kept, ...added].join("\n")}\n`;

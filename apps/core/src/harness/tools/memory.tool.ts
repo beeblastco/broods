@@ -156,12 +156,12 @@ export function memoryIndexLine(
 // save in between makes it read again. Answers false when there is no index.
 export async function rewriteMemoryIndex(
   disk: FileSystemDisk,
-  change: (body: string) => string | null,
+  change: (body: string) => string | null | Promise<string | null>,
 ): Promise<boolean> {
   for (let attempt = 1; ; attempt++) {
     const index = await disk.readVersioned(MEMORY_INDEX_PATH);
     if (!index) return false;
-    const next = change(new TextDecoder().decode(index.bytes));
+    const next = await change(new TextDecoder().decode(index.bytes));
     if (next === null) return false;
     try {
       await disk.write(MEMORY_INDEX_PATH, next, {

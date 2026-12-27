@@ -84,6 +84,7 @@ await mock.module("../src/shared/convex/runtime.ts", () => ({
 
 const { applyEdits, chatTranscript, runDream, undoDream } =
   await import("../src/harness/dream.ts");
+const { memoryFileText } = await import("../src/harness/tools/memory.tool.ts");
 const { judgesWorkspacesByCaller } = await import("../src/harness/policy.ts");
 
 function put(file: string, text: string): void {
@@ -105,6 +106,18 @@ function changeBeforeWrite(file: string, text: string): void {
     if (isDone || !path.includes("if_version") || !path.includes(file)) return;
     isDone = true;
     put(file, text);
+  };
+}
+
+// Another save lands whole, file and index, after core changed its files and before it reads the
+// index.
+function saveBeforeIndex(file: string, text: string, index: string): void {
+  let isDone = false;
+  fake.before = (method, path): undefined => {
+    if (isDone || method !== "POST" || !path.includes("MEMORY.md")) return;
+    isDone = true;
+    put(file, text);
+    put("MEMORY.md", index);
   };
 }
 
@@ -512,12 +525,13 @@ describe("applyEdits", () => {
   const apply = async (
     edits: Parameters<typeof applyEdits>[3],
     allowed = true,
+    index?: string,
   ): Promise<DreamOutcome["changes"]> => {
     const changes: DreamOutcome["changes"] = [];
     await applyEdits(
       await fileSystemDisk(SHARED),
       WS,
-      memory,
+      { ...memory, index: index },
       edits,
       async () => allowed,
       async (files) => {
@@ -567,6 +581,32 @@ describe("applyEdits", () => {
     );
   });
 
+  it("keeps the index line of a memory saved again after the dream removed it", async () => {
+    const [removal] = merge.remove as [(typeof merge.remove)[number]];
+    const remove = { file: removal.file, note: removal.note };
+    const old = "# Memory Index\n- [Old](old.md) — other fact\n";
+    // Saved with a new line, and with the very line the dream read.
+    for (const index of [old.replace("other fact", "newer fact"), old]) {
+      put("old.md", "other fact");
+      put("MEMORY.md", old);
+      saveBeforeIndex("old.md", "saved again", index);
+
+      await apply({ save: [], remove: [remove] }, true, old);
+      expect(held("old.md")).toBe("saved again");
+      expect(held("MEMORY.md")).toBe(index);
+    }
+  });
+
+  it("keeps the newer index line of a memory saved again after the dream fixed it", async () => {
+    const old = "# Memory Index\n- [New](new.md) — one fact\n";
+    const newer = old.replace("one fact", "newer fact");
+    put("MEMORY.md", old);
+    saveBeforeIndex("new.md", "saved again", newer);
+
+    await apply({ save: merge.save, remove: [] }, true, old);
+    expect(held("MEMORY.md")).toBe(newer);
+  });
+
   it("keeps both memories when each is merged into the other", async () => {
     const [remove] = merge.remove as [(typeof merge.remove)[number]];
     const back = { ...remove, file: "new.md", mergedInto: "old.md" };
@@ -607,6 +647,44 @@ describe("applyEdits", () => {
       "memory/old.md",
     ]);
     expect(held("new.md")).toBe("one fact");
+  });
+});
+
+describe("undo of a memory the dream added", () => {
+  const added = memoryFileText({
+    slug: "a",
+    description: "the dream's",
+    type: "project",
+    originSessionId: "dream",
+    content: "x",
+  });
+  const undo = async (): Promise<boolean> =>
+    await undoDream(ACCOUNT, [{ ...WS, file: "a.md", after: added }]);
+  const dreamt = "# Memory Index\n- [A](a.md) — the dream's\n";
+
+  it("keeps the index line of a save that comes right after its delete", async () => {
+    for (const index of [dreamt.replace("dream's", "agent's"), dreamt]) {
+      put("a.md", added);
+      put("MEMORY.md", dreamt);
+      saveBeforeIndex("a.md", "saved again", index);
+
+      await undo();
+      expect(held("a.md")).toBe("saved again");
+      expect(held("MEMORY.md")).toBe(index);
+    }
+  });
+
+  it("drops the dream's index line, and keeps one a person rewrote since", async () => {
+    put("a.md", added);
+    put("MEMORY.md", dreamt);
+    await undo();
+    expect(held("MEMORY.md")).toBe("# Memory Index\n");
+
+    const rewritten = dreamt.replace("the dream's", "in my own words");
+    put("a.md", added);
+    put("MEMORY.md", rewritten);
+    await undo();
+    expect(held("MEMORY.md")).toBe(rewritten);
   });
 });
 
@@ -651,6 +729,36 @@ describe("a closed conversation's folder", () => {
     };
     expect(await night()).toMatchObject({ status: "completed", changes: [] });
     expect(prompts).toHaveLength(2);
+    expect(fake.disks.size).toBe(0);
+  });
+
+  it("is not made again when it closes during the dream's last save", async () => {
+    isolation = "conversation";
+    const id = await fileSystemDiskId(folder);
+    fake.disks.set(id, new Map());
+    let isClosed = false;
+    fake.before = (method, path): undefined => {
+      if (isClosed || method !== "POST" || !path.includes("returns.md")) return;
+      isClosed = true;
+      fake.disks.delete(id);
+    };
+    answer = (): string =>
+      JSON.stringify({
+        save: [
+          {
+            title: "Returns",
+            description: "30 days",
+            type: "project",
+            content: "Returns take 30 days.",
+            note: "Learned the return window.",
+          },
+        ],
+      });
+
+    const outcome = await dream([
+      chat("issue", [["user", "Returns take 30 days."]]),
+    ]);
+    expect(outcome.changes).toEqual([]);
     expect(fake.disks.size).toBe(0);
   });
 

@@ -431,7 +431,7 @@ sequenceDiagram
 ```
 
 - The model has no tools here. It returns edits and core applies them, only to names inside `memory/`.
-- One writer per folder in a dream, because two writers lose each other's facts. Two agents on one workspace each dream over it, and each write names the version it read, so the newer file stays. The index is read and written again when another save came between.
+- One writer per folder in a dream, because two writers lose each other's facts. Two agents on one workspace each dream over it, and each write names the version it read, so the newer file stays. The index is read and written again when another save came between. A line someone wrote since the dream read it stays, in an undo too.
 - A memory is removed only when every save of the same dream landed, since a merge moves its facts into one of them.
 - A dream does not bring back a closed conversation's folder: it skips a `conversation` folder that has no disk, and undo answers `409` when no folder it changed is left.
 - Core runs two dreams at once and answers `503` to the rest. The nightly sweep asks again every two minutes for 12 hours.

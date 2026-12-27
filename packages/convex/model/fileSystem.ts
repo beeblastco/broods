@@ -404,20 +404,18 @@ export class FileSystemDisk {
 
   /**
    * Adds bytes at the file's end under the file server's commit lock; `create` makes a missing
-   * file, and a missing disk.
+   * file, never a missing disk.
    */
   async append(
     path: string,
     body: Uint8Array | string,
     create = false,
   ): Promise<number> {
-    const post = (): Promise<Response> =>
-      this.#call(
-        "POST",
-        `/file?path=${encode(path)}&append=1${create ? "&create=1" : ""}`,
-        { body: typeof body === "string" ? body : new Blob([body.slice()]) },
-      );
-    const response = await (create ? this.#onMadeDisk(post) : post());
+    const response = await this.#call(
+      "POST",
+      `/file?path=${encode(path)}&append=1${create ? "&create=1" : ""}`,
+      { body: typeof body === "string" ? body : new Blob([body.slice()]) },
+    );
     await settled(response, "append");
 
     return ((await response.json()) as FileSystemAppended).size;
@@ -523,6 +521,11 @@ export class FileSystemDisk {
     await settled(response, "read");
 
     return response;
+  }
+
+  /** Makes a missing disk. A plain one by its keys, as `create` would make it a managed one. */
+  async make(): Promise<void> {
+    await (this.#reattach ? this.#reattach(this) : this.create());
   }
 
   /** The disk as it is now, for a purge of nothing newer; null when there is none. */
@@ -659,7 +662,15 @@ export class FileSystemDisk {
       this.#call("PUT", `/file?${query}`, {
         body: typeof body === "string" ? body : new Blob([body.slice()]),
       });
-    await settled(await this.#onMadeDisk(put), "write");
+    let response = await put();
+    if (response.status === 404) {
+      await response.body?.cancel();
+      // A disk made here would not hold the version that was read.
+      if (options.ifVersion !== undefined) throw new FileSystemChangedError();
+      await this.make();
+      response = await put();
+    }
+    await settled(response, "write");
   }
 
   /**
@@ -1163,16 +1174,6 @@ export class FileSystemDisk {
     await this.refuseUnreadImport(response);
 
     return response;
-  }
-
-  // A plain disk is made again only by its keys; a create here would make it a managed one.
-  async #onMadeDisk(write: () => Promise<Response>): Promise<Response> {
-    const response = await write();
-    if (response.status !== 404) return response;
-    await response.body?.cancel();
-    await (this.#reattach ? this.#reattach(this) : this.create());
-
-    return await write();
   }
 
   // A disk from before the pattern gets it before anyone reads it. Asked at every attach, as no
