@@ -76,6 +76,7 @@ The agent's model, instructions, tools, and what it can reach. See [Agents](../g
 | `policies`          | Policies that gate the agent. Each carries its own mode                                                                                                                      |
 | `publicAccess`      | Open the agent to the runtime key. Default `false`                                                                                                                           |
 | `allowRunOverrides` | Let runtime-key callers send `system`, `tools` and `model` overrides. Default `false`                                                                                        |
+| `dreaming`          | Learn from its chats every night and correct its [memory](../guides/memory-and-sessions.md#dreaming). Default `false`                                                        |
 
 ```ts
 import { defineAgent, env } from "broods";

@@ -583,7 +583,8 @@ def agentConfig : Schema :=
      ("browser", .nullish enabledSwitch),
      ("policies", .nullish nonEmptyStrings),
      ("publicAccess", optionalBoolean),
-     ("allowRunOverrides", optionalBoolean)]
+     ("allowRunOverrides", optionalBoolean),
+     ("dreaming", optionalBoolean)]
     none
 
 /-- `AGENT_RUNTIME_REFS`. -/
