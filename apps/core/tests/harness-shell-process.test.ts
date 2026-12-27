@@ -355,6 +355,76 @@ describe("harness shell process", () => {
     },
   );
 
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid")).each([
+    {
+      name: "the reply to the last look is cut",
+      command: "echo hello; echo oops >&2",
+      spoil: (_script: string, stdout: string): string =>
+        stdout.startsWith("done") ? stdout.slice(0, -6) : stdout,
+      break: "",
+    },
+    {
+      name: "the first bytes cannot be read",
+      command: "echo hello",
+      spoil: (_script: string, stdout: string): string => stdout,
+      break: "tail() { return 1; }",
+    },
+    {
+      name: "the rest of a large output cannot be read",
+      command: "seq 1 60000",
+      spoil: (script: string, stdout: string): string =>
+        isHarnessLook(script) ? stdout : stdout.replace(/\n.*/, "\n"),
+      break: "",
+    },
+  ])("fails a command that ended well when $name", async (row) => {
+    const process = await HarnessShellProcess.start({
+      executor: {
+        exec: async function (script) {
+          const isRead = script.includes("tail -c");
+          const result = await bash.exec(
+            isRead ? `${row.break}\n${script}` : script,
+          );
+
+          return isRead
+            ? { ...result, stdout: row.spoil(script, result.stdout) }
+            : result;
+        },
+      },
+      command: row.command,
+      workingDirectory: "/",
+    });
+
+    await expect(process.collect()).rejects.toThrow(
+      "Sandbox sent only a part of a command's output",
+    );
+  });
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "reads on when a reply was cut while the command still ran",
+    async () => {
+      let cut = 0;
+      const process = await HarnessShellProcess.start({
+        executor: {
+          exec: async function (script) {
+            const result = await bash.exec(script);
+            if (cut > 0 || !result.stdout.startsWith("running\n6\n"))
+              return result;
+            cut += 1;
+
+            return { ...result, stdout: result.stdout.slice(0, -6) };
+          },
+        },
+        command: "echo hello; sleep 0.5; echo end",
+        workingDirectory: "/",
+      });
+
+      expect((await process.collect()).stdout).toBe("hello\nend\n");
+      expect(cut).toBe(1);
+    },
+  );
+
   test("looks at a quiet command with one request, less often until core writes to it, closes its stdin or kills it", async () => {
     jest.useFakeTimers();
     try {

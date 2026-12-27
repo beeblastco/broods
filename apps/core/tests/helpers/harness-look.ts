@@ -12,12 +12,12 @@ export function isHarnessLook(command: string): boolean {
   return command.includes("echo unknown");
 }
 
-/** What a guest prints for a look at a fake process; a cancelled stream answers an empty line. */
+/** What a guest prints for a look at a fake process: state, both sizes, both streams. */
 export function harnessLookOutput(
   command: string,
   process: FakeHarnessProcess | undefined,
 ): string {
-  if (!process) return "unknown\n\n\n";
+  if (!process) return "unknown\n0\n0\n\n\n";
   const parts = command
     .split("\n")
     .slice(-2)
@@ -32,5 +32,7 @@ export function harnessLookOutput(
     });
   const state = process.running ? "running" : `done ${process.exitCode}`;
 
-  return `${[state, ...parts].join("\n")}\n`;
+  const sizes = [process.stdout.byteLength, process.stderr.byteLength];
+
+  return `${[state, ...sizes, ...parts].join("\n")}\n`;
 }

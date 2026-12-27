@@ -310,6 +310,12 @@ export class HarnessShellProcess {
         // The state comes before the bytes, so those of an ended command are complete. The exit
         // code lands before `.running` goes, so it is read last and never while empty.
         `if [ ! -s ${q(`${root}.exit`)} ] && [ -f ${q(`${root}.running`)} ] && { [ ! -f ${q(`${root}.pid`)} ] || kill -0 "$(cat ${q(`${root}.pid`)})" 2>/dev/null; }; then echo running; elif [ -s ${q(`${root}.exit`)} ]; then echo "done $(cat ${q(`${root}.exit`)})"; else echo unknown; fi`,
+        // The sizes come before the bytes, so a reply that lost some of them shows it.
+        ...spools.map((spool) =>
+          spool.cancelled
+            ? "echo 0"
+            : `if [ -f ${q(spool.path)} ]; then wc -c < ${q(spool.path)}; else echo 0; fi`,
+        ),
         ...spools.map((spool) =>
           spool.cancelled
             ? "echo"
@@ -320,13 +326,19 @@ export class HarnessShellProcess {
     if (result.exitCode !== 0) {
       throw shellProcessError("inspect command", result);
     }
-    const [status = "", ...encoded] = result.stdout.split("\n");
+    const [status = "", ...lines] = result.stdout.split("\n");
     const [state, code = ""] = status.trim().split(" ");
     const exitCode = Number.parseInt(code, 10);
-    const [stdout, stderr] = from.map((offset, index) => ({
-      bytes: new Uint8Array(Buffer.from(encoded[index] ?? "", "base64")),
-      from: offset,
-    })) as [SpoolPart, SpoolPart];
+    const [stdout, stderr] = from.map((offset, index) => {
+      const bytes = new Uint8Array(
+        Buffer.from(lines[index + from.length] ?? "", "base64"),
+      );
+      const size = Number.parseInt(lines[index] ?? "", 10);
+      if (state !== "running")
+        assertWhole(bytes, Math.min(size - offset, LOOK_STREAM_BYTES));
+
+      return { bytes: bytes, from: offset };
+    }) as [SpoolPart, SpoolPart];
     if (stdout.bytes.byteLength + stderr.bytes.byteLength > 0)
       this.#lastActiveAt = Date.now();
 
@@ -388,6 +400,12 @@ export async function readHarnessStream(
   return text + decoder.decode();
 }
 
+/** For the last reads of an ended command: bytes missing from an earlier one come with the next. */
+function assertWhole(bytes: Uint8Array, expected: number): void {
+  if (!(bytes.byteLength >= expected))
+    throw new Error("Sandbox sent only a part of a command's output");
+}
+
 function processFileStream(
   executor: HarnessShellExecutor,
   spool: ProcessSpool,
@@ -417,10 +435,16 @@ function processFileStream(
                 spool.path,
                 spool.offset,
               );
-              push(chunk?.bytes ?? new Uint8Array());
+              const bytes = chunk?.bytes ?? new Uint8Array();
+              const size = Number.parseInt(chunk?.stamp ?? "", 10);
+              if (state !== "running")
+                assertWhole(
+                  bytes,
+                  Math.min(size - spool.offset, FILE_CHUNK_BYTES),
+                );
+              push(bytes);
               full =
-                state !== "running" &&
-                chunk?.bytes.byteLength === FILE_CHUNK_BYTES;
+                state !== "running" && bytes.byteLength === FILE_CHUNK_BYTES;
             }
             if (state !== "running") {
               if (!spool.cancelled) controller.close();

@@ -173,7 +173,7 @@ describe("HarnessShellProcess", (): void => {
 
           return {
             exitCode: 0,
-            stdout: polls > 2 ? "done 0\n" : "running\n",
+            stdout: `${polls > 2 ? "done 0" : "running"}\n0\n0\n\n\n`,
             stderr: "",
           };
         }
