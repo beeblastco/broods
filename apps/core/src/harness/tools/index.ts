@@ -182,7 +182,10 @@ export async function createTools(
             context.session?.holdsSensitiveContent !== false,
           isRunOver: (): boolean =>
             context.session?.ownerGeneration !== undefined &&
-            !hasLiveOwner(context.session.conversationKey),
+            !hasLiveOwner(
+              context.session.conversationKey,
+              context.session.ownerGeneration,
+            ),
           ...(context.onDetachedResult
             ? { onDetachedResult: context.onDetachedResult }
             : {}),
