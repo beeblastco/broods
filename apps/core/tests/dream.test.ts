@@ -302,6 +302,7 @@ describe("a dream", () => {
       .getFinishedSpans()
       .find(({ name }) => name === "agent.dream");
     expect(root?.status.code).toBe(SpanStatusCode.ERROR);
+    expect(root?.attributes["task.input"]).toBe("Dream: did not finish");
     expect(outcome.status).toBe("failed");
     expect(outcome.inputTokens).toBe(20);
     expect(objects.size).toBe(0);

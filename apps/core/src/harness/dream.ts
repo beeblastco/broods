@@ -365,7 +365,7 @@ export async function runDream(
       });
       const serialize = (value: unknown): string =>
         redactSerialized(value, secretValues, TOOL_OUTPUT_CHARS);
-      const summary = dreamSummary(outcome.chatsRead, outcome.changes);
+      const summary = dreamSummary(status, outcome.chatsRead, outcome.changes);
       const { provider, id } = outcome.model ?? {
         provider: "unknown",
         id: "unknown",
@@ -616,7 +616,13 @@ async function dreamFolder(
   );
 }
 
-function dreamSummary(chatsRead: number, changes: DreamChanges): string {
+function dreamSummary(
+  status: DreamOutcome["status"],
+  chatsRead: number,
+  changes: DreamChanges,
+): string {
+  if (status === "failed" && changes.length === 0)
+    return "Dream: did not finish";
   const counts = Map.groupBy(changes, ({ kind }) => kind);
 
   return [
@@ -998,7 +1004,6 @@ async function rewriteFolders(
   let error: string | undefined;
 
   for (const folder of folders) {
-    const startedAt = Date.now();
     const changesBefore = changes.length;
     try {
       const [{ session }] = folder.chats as [DreamChat];
@@ -1029,6 +1034,7 @@ async function rewriteFolders(
       });
     }
     // A folder that failed halfway still shows what it wrote.
+    const writtenAt = Date.now();
     for (const { kind, note } of changes.slice(changesBefore)) {
       const text = redactSensitiveText(
         note,
@@ -1037,11 +1043,9 @@ async function rewriteFolders(
       spans.phase(
         `phase.dream.${kind}`,
         `${kind}: ${text}`,
-        startedAt,
-        Date.now(),
-        {
-          "dream.change": text,
-        },
+        writtenAt,
+        writtenAt,
+        { "dream.change": text },
       );
     }
   }

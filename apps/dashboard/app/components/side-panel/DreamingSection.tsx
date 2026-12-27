@@ -11,6 +11,7 @@ import {
   withField,
   type AgentName,
 } from "@/app/lib/queryTokens";
+import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
 import type { Doc, Id } from "@broods/convex/_generated/dataModel";
 import { useAction, useQuery } from "convex/react";
@@ -108,7 +109,10 @@ function LastDream({
         <Button
           size="sm"
           variant="outline"
-          className={undoing ? "cursor-not-allowed" : "cursor-pointer"}
+          className={cn(
+            "self-start",
+            undoing ? "cursor-not-allowed" : "cursor-pointer",
+          )}
           disabled={undoing}
           onClick={handleUndo}
         >
