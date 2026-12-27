@@ -1260,7 +1260,9 @@ private def asyncToolRowRuntime (call : Json) : Prog Json := do
   let none_ := toJson ([] : List Json)
   if !truthy scope || !truthy agent then
     return obj [("secretValues", none_), ("workspaces", none_)]
-  let config ← Prog.effect "toRuntimeAgentConfig" [field agent "config"]
+  let channelConfig ← Prog.effect "channelRunConfig" [row, scope]
+  let config ← if truthy channelConfig then pure channelConfig
+    else Prog.effect "toRuntimeAgentConfig" [field agent "config"]
   match ← Prog.attempt "resolveAgentRuntime" [config, obj [("accountId", field scope "accountId"),
       ("agentId", field scope "agentId")]] with
   | .ok runtime =>

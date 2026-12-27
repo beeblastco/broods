@@ -1,7 +1,10 @@
 "use client";
 
+import { EmptyState } from "@/app/components/EmptyState";
+import { lazyComponent } from "@/app/components/LazyComponent";
 import { useStage } from "@/app/hooks/useStage";
 import { useStageSession } from "@/app/hooks/useStageSession";
+import { chunk } from "@/app/lib/chunk";
 import { pickTab, SANDBOX_TABS } from "@/app/lib/navigation";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
@@ -10,13 +13,22 @@ import type { Id } from "@broods/convex/_generated/dataModel";
 import type { CanvasNode } from "@broods/convex/model/canvasShapes";
 import { useQuery } from "convex/react";
 import { useParams, useSearchParams } from "next/navigation";
+import { useMemo } from "react";
 import {
   type ConfiguredSandbox,
   SandboxInstancesTable,
 } from "./components/SandboxInstancesTable";
+import type { SandboxLogsPanel as SandboxLogsPanelType } from "./components/SandboxLogsPanel";
 import type { SandboxObservabilityScope } from "./components/SandboxLogTail";
 import { SandboxPolicyTable } from "./components/SandboxPolicyTable";
 import { SandboxSnapshotsTable } from "./components/SandboxSnapshotsTable";
+
+const SandboxLogsPanel = lazyComponent(
+  chunk((): Promise<typeof SandboxLogsPanelType> =>
+    import("./components/SandboxLogsPanel").then((mod) => mod.SandboxLogsPanel),
+  ),
+  LogsLoading,
+);
 
 export function SandboxPage(): React.JSX.Element {
   const params = useParams<{ projectId: string }>();
@@ -38,6 +50,10 @@ export function SandboxPage(): React.JSX.Element {
   const account = useQuery(api.dashboardReads.activeAccount, {});
   const observability = useObservabilityScope(projectId, activeStageId);
 
+  const agentNames = useMemo(
+    () => (agents ?? []).map(({ _id, name }) => ({ id: _id, name: name })),
+    [agents],
+  );
   const searchParams = useSearchParams();
   const tab = pickTab(SANDBOX_TABS, searchParams.get("tab"));
   const view = tab.id;
@@ -48,6 +64,25 @@ export function SandboxPage(): React.JSX.Element {
     if (snapshots) {
       table = (
         <SandboxSnapshotsTable projectId={projectId} snapshots={snapshots} />
+      );
+    }
+  } else if (view === "logs") {
+    if (observability === null) {
+      table = (
+        <EmptyState
+          title="Nothing deployed to this stage yet"
+          detail="Background jobs print here once an agent of this stage runs one."
+        />
+      );
+    } else if (observability && !observability.keyResolving) {
+      table = (
+        <SandboxLogsPanel
+          key={activeStageId}
+          agents={agentNames}
+          projectId={projectId}
+          scope={observability}
+          stageId={activeStageId}
+        />
       );
     }
   } else if (instances && layout !== undefined) {
@@ -68,7 +103,7 @@ export function SandboxPage(): React.JSX.Element {
           agents={agents ?? []}
           snapshots={snapshots}
           projectId={projectId}
-          observability={observability}
+          observability={observability ?? null}
         />
       );
     }
@@ -118,10 +153,11 @@ function configuredSandboxes(nodes: CanvasNode[]): ConfiguredSandbox[] {
 }
 
 // A stage session any member can mint, so the permanent runtime key never reaches this page.
+// Undefined while loading, null for a stage with no deployment.
 function useObservabilityScope(
   projectId: Id<"projects">,
   stageId: Id<"stages"> | null,
-): SandboxObservabilityScope | null {
+): (SandboxObservabilityScope & { keyResolving: boolean }) | null | undefined {
   const deployment = useQuery(
     api.agent.deployments.getForStage,
     stageId ? { projectId: projectId, stageId: stageId } : "skip",
@@ -133,6 +169,16 @@ function useObservabilityScope(
         projectSlug: deployment.projectSlug,
         stageSlug: deployment.stageSlug,
         apiKey: session ?? undefined,
+        keyResolving: session === undefined,
       }
-    : null;
+    : deployment;
+}
+
+// Where the page's own loading line sits, so the text does not move when the panel takes over.
+function LogsLoading(): React.JSX.Element {
+  return (
+    <p className="mx-auto w-full max-w-6xl px-6 pt-6 text-sm text-muted-foreground">
+      Loading…
+    </p>
+  );
 }

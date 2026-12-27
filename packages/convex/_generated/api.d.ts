@@ -7364,6 +7364,14 @@ export declare const internal: {
       "mutation",
       "internal",
       {
+        jobWatch?: {
+          owner: string;
+          project: string;
+          sandboxName: string;
+          secretsHash: string;
+          stage: string;
+          traceId?: string;
+        };
         resultId: string;
         sandbox: {
           externalId: string;
@@ -7382,6 +7390,23 @@ export declare const internal: {
       },
       null
     >;
+    checkpointJobWatches: FunctionReference<
+      "mutation",
+      "internal",
+      {
+        handOver?: boolean;
+        owner: string;
+        watches: Array<{
+          droppingLine?: boolean;
+          ended?: boolean;
+          isRunClean?: boolean;
+          resting?: boolean;
+          resultId: string;
+          shippedBytes: number;
+        }>;
+      },
+      Array<{ reservedUntil?: number; resultId: string }>
+    >;
     claimEvent: FunctionReference<
       "mutation",
       "internal",
@@ -7392,6 +7417,81 @@ export declare const internal: {
         ttlSeconds: number;
       },
       boolean
+    >;
+    claimJobWatches: FunctionReference<
+      "mutation",
+      "internal",
+      { limit: number; owner: string },
+      Array<{
+        _creationTime: number;
+        _id: Id<"runtimeAsyncToolResults">;
+        accountId: Id<"accounts">;
+        conversationKey: string;
+        createdAt: string;
+        delivery?:
+          | { kind: "async" }
+          | {
+              connectionId: string;
+              kind: "nats";
+              publicConversationKey: string;
+              publicEventId: string;
+            }
+          | {
+              channelName: string;
+              identity?: {
+                channelId?: string;
+                threadId?: string;
+                userId?: string;
+                userName?: string;
+                userRoles?: Array<string>;
+                workspaceRef?: string;
+              };
+              kind: "channel";
+              source: Record<string, any>;
+            };
+        error?: string;
+        expiresAt: number;
+        handback?: "pending" | "detached" | "stored";
+        input: any;
+        jobWatch?: {
+          droppingLine?: boolean;
+          isRunClean?: boolean;
+          leaseExpiresAt: number;
+          owner: string;
+          project: string;
+          sandboxName: string;
+          secretsHash: string;
+          shippedBytes: number;
+          stage: string;
+          traceId?: string;
+        };
+        parentEventId: string;
+        principalChain?: Array<
+          | { channel?: string; id: string; kind: "user"; name?: string }
+          | { keyKind: "account" | "deployment" | "cron" | "role"; kind: "api" }
+          | { agentId: string; kind: "agent" }
+        >;
+        response?: any;
+        resultId: string;
+        sandbox?: {
+          externalId: string;
+          provider:
+            | "sandbox"
+            | "lambda"
+            | "e2b"
+            | "daytona"
+            | "vercel"
+            | "cloudflare"
+            | "worker"
+            | "machine"
+            | "custom";
+          reservationKey: string;
+        };
+        status: "processing" | "completed" | "failed";
+        toolCallId: string;
+        toolName: string;
+        updatedAt: string;
+      }>
     >;
     claimSandboxReservation: FunctionReference<
       "mutation",
@@ -7683,6 +7783,18 @@ export declare const internal: {
         expiresAt: number;
         handback?: "pending" | "detached" | "stored";
         input: any;
+        jobWatch?: {
+          droppingLine?: boolean;
+          isRunClean?: boolean;
+          leaseExpiresAt: number;
+          owner: string;
+          project: string;
+          sandboxName: string;
+          secretsHash: string;
+          shippedBytes: number;
+          stage: string;
+          traceId?: string;
+        };
         parentEventId: string;
         principalChain?: Array<
           | { channel?: string; id: string; kind: "user"; name?: string }
@@ -8036,6 +8148,18 @@ export declare const internal: {
           expiresAt: number;
           handback?: "pending" | "detached" | "stored";
           input: any;
+          jobWatch?: {
+            droppingLine?: boolean;
+            isRunClean?: boolean;
+            leaseExpiresAt: number;
+            owner: string;
+            project: string;
+            sandboxName: string;
+            secretsHash: string;
+            shippedBytes: number;
+            stage: string;
+            traceId?: string;
+          };
           parentEventId: string;
           principalChain?: Array<
             | { channel?: string; id: string; kind: "user"; name?: string }
@@ -8103,6 +8227,18 @@ export declare const internal: {
         expiresAt: number;
         handback?: "pending" | "detached" | "stored";
         input: any;
+        jobWatch?: {
+          droppingLine?: boolean;
+          isRunClean?: boolean;
+          leaseExpiresAt: number;
+          owner: string;
+          project: string;
+          sandboxName: string;
+          secretsHash: string;
+          shippedBytes: number;
+          stage: string;
+          traceId?: string;
+        };
         parentEventId: string;
         principalChain?: Array<
           | { channel?: string; id: string; kind: "user"; name?: string }
@@ -8255,6 +8391,18 @@ export declare const internal: {
         expiresAt: number;
         handback?: "pending" | "detached" | "stored";
         input: any;
+        jobWatch?: {
+          droppingLine?: boolean;
+          isRunClean?: boolean;
+          leaseExpiresAt: number;
+          owner: string;
+          project: string;
+          sandboxName: string;
+          secretsHash: string;
+          shippedBytes: number;
+          stage: string;
+          traceId?: string;
+        };
         parentEventId: string;
         principalChain?: Array<
           | { channel?: string; id: string; kind: "user"; name?: string }
