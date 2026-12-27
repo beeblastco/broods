@@ -12,6 +12,8 @@ const HELD_RESULT = /async_tool_(resume|read|child)hold_[0-9a-f-]{36}/;
 const DELIVERED = "CRASHPAYLOAD-";
 // `ASYNC_STATUS:<ms>:<id>` reads a result after <ms>; `SUBAGENT:<agentId>:<prompt>` delegates.
 const STATUS_READ = /ASYNC_STATUS:(\d+):(async_tool_[\w-]+)/;
+// `BACKGROUND_BASH:<base64 command>` starts it as a background job.
+const BACKGROUND_BASH = /BACKGROUND_BASH:([A-Za-z0-9+/=]+)/;
 const SUBAGENT_RUN = /SUBAGENT:([\w-]+):(ASYNC_STATUS:\d+:async_tool_[\w-]+)/;
 const ANSWER_WRITES = new Set(["runtime:updateAsyncAgentResult"]);
 const HISTORY_WRITES = new Set([
@@ -192,6 +194,12 @@ function toolCall(
   const read = STATUS_READ.exec(last);
   if (tools.has("async_status") && read) {
     return { name: "async_status", input: { statusId: read[2] } };
+  }
+  const job = BACKGROUND_BASH.exec(last)?.[1];
+  if (tools.has("bash") && job) {
+    const command = Buffer.from(job, "base64").toString("utf8");
+
+    return { name: "bash", input: { command: command, background: true } };
   }
   if (tools.has("bash") && last.includes("RUN_BASH")) {
     return { name: "bash", input: { command: "hostname" } };

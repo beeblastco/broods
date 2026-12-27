@@ -6,6 +6,7 @@ import type { MutationCtx } from "../_generated/server";
 import { accountCipherForWrite, hasEncryptionSecret } from "./accountKeys";
 import { sha256Hex } from "./accountSecrets";
 import type { AccountCipher } from "./envelope";
+import { stableJson } from "./objects";
 import { agentsInStage } from "./projectScope";
 
 interface ChannelsConfigView {
@@ -20,6 +21,14 @@ interface DesiredEndpoint {
   platform: string;
   webhookPath: string;
 }
+
+type StoredAgentConfig = Pick<
+  Doc<"agents">,
+  "encryptedConfig" | "encryptionIv" | "encryptionTag"
+>;
+
+type WrittenAgent = StoredAgentConfig &
+  Pick<Doc<"agents">, "accountId" | "name">;
 
 export async function channelEndpointBotToken(
   row: Doc<"channelEndpoints">,
@@ -84,6 +93,25 @@ export async function refreshAccountChannelEndpoints(
   }
 }
 
+// For a write to one agent's row, with `before` null when the write creates it. The refresh reads
+// every deployed agent, so it runs only when this agent's part of the projection can differ.
+export async function refreshWrittenAgentChannelEndpoints(
+  ctx: MutationCtx,
+  before: WrittenAgent | null,
+  after: WrittenAgent,
+): Promise<void> {
+  if (!hasEncryptionSecret()) return;
+
+  if (!before || before.name === after.name) {
+    const cipher = await accountCipherForWrite(ctx, after.accountId);
+    const previous = before ? await storedChannels(before, cipher) : {};
+    const next = await storedChannels(after, cipher);
+    if (previous && next && stableJson(previous) === stableJson(next)) return;
+  }
+
+  await refreshAccountChannelEndpoints(ctx, after.accountId);
+}
+
 // Also built in `packages/broods/src/codegen.ts` and parsed by `matchWebhookPath` in
 // `apps/core/src/harness/integrations.ts`: change all three together.
 export function webhookPath(
@@ -106,16 +134,8 @@ async function agentChannelBotTokens(
   cipher: AccountCipher,
 ): Promise<Map<string, string>> {
   const botTokens = new Map<string, string>();
-  if (!agent.encryptedConfig || !agent.encryptionIv || !agent.encryptionTag) {
-    return botTokens;
-  }
-
-  const config = (await cipher.decrypt("agents:encryptedConfig", {
-    ciphertext: agent.encryptedConfig,
-    iv: agent.encryptionIv,
-    tag: agent.encryptionTag,
-  })) as ChannelsConfigView | null;
-  for (const [platform, channel] of Object.entries(config?.channels ?? {})) {
+  const channels = await storedChannels(agent, cipher);
+  for (const [platform, channel] of Object.entries(channels ?? {})) {
     const botToken = channel?.botToken;
     if (typeof botToken !== "string" || !botToken) continue;
     botTokens.set(platform, botToken);
@@ -188,4 +208,21 @@ function endpointKey(entry: {
   platform: string;
 }): string {
   return `${entry.agentId}\u0000${entry.platform}\u0000${entry.endpointId}`;
+}
+
+// Null when the config is missing or cannot be read, unlike a config without channels.
+async function storedChannels(
+  agent: StoredAgentConfig,
+  cipher: AccountCipher,
+): Promise<NonNullable<ChannelsConfigView["channels"]> | null> {
+  if (!agent.encryptedConfig || !agent.encryptionIv || !agent.encryptionTag) {
+    return null;
+  }
+  const config = (await cipher.decrypt("agents:encryptedConfig", {
+    ciphertext: agent.encryptedConfig,
+    iv: agent.encryptionIv,
+    tag: agent.encryptionTag,
+  })) as ChannelsConfigView | null;
+
+  return config ? (config.channels ?? {}) : null;
 }
