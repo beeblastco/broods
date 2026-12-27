@@ -173,7 +173,9 @@ export async function renameWorkspacePath(
   );
   if (!exact && descendants.length === 0)
     throw new ClientError("Workspace path not found", "not_found");
-  const etags = (objects: S3ObjectInfo[]): Array<[string, string?]> =>
+  const etags = (
+    objects: S3ObjectInfo[],
+  ): Array<[string, string | undefined]> =>
     objects.map((object) => [object.key, object.etag]);
   const sources = new Map(etags(descendants));
   const taken = new Map(
