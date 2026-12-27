@@ -2140,7 +2140,7 @@ describe("createSandboxExecutor", () => {
       }[kind]!;
       let calls = 0;
       globalThis.fetch = guestFetch(async (_url, init) => {
-        if (!JSON.parse(String(init?.body)).code.includes(wanted)) {
+        if (!JSON.parse(requestBodyText(init?.body)).code.includes(wanted)) {
           return Response.json(microvmExecPayload);
         }
         calls += 1;
