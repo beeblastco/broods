@@ -1190,13 +1190,16 @@ describe("runtime persistence", () => {
         secretsHash: "hash",
       },
     });
-    const claim = async (owner: string): Promise<(number | undefined)[]> =>
+    const claim = async (owner: string): Promise<unknown[][]> =>
       (
         await t.mutation(internal.runtime.claimJobWatches, {
           owner: owner,
           limit: 10,
         })
-      ).map((row) => row.jobWatch?.shippedBytes);
+      ).map((row) => [
+        row.jobWatch?.shippedBytes,
+        row.jobWatch?.restingReservedUntil,
+      ]);
     const checkpoint = (
       owner: string,
       shippedBytes: number,
@@ -1230,8 +1233,18 @@ describe("runtime persistence", () => {
     });
     const [used] = await checkpoint("pod-a", 10, { resting: true });
     expect(used!.reservedUntil!).toBeGreaterThan(renewed!.reservedUntil!);
-    await checkpoint("pod-a", 20, { handOver: true });
-    expect(await claim("pod-b")).toEqual([20]);
+    // Used after the last checkpoint: the next pod still gets the expiry seen before that.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await t.mutation(internal.runtime.saveSandboxReservation, {
+      ...sandbox,
+      accountId: accountId,
+    });
+    await checkpoint("pod-a", 20, { handOver: true, resting: true });
+    expect(await claim("pod-b")).toEqual([[20, used!.reservedUntil]]);
+    // It began to rest after its last checkpoint: a use since then would be missed.
+    await checkpoint("pod-b", 20);
+    await checkpoint("pod-b", 20, { handOver: true, resting: true });
+    expect(await claim("pod-b")).toEqual([[20, undefined]]);
     // The pod that lost it can neither move the position nor end the watch.
     expect(await checkpoint("pod-a", 5)).toEqual([]);
 

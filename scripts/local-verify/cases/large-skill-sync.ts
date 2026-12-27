@@ -81,7 +81,8 @@ export async function largeSkillSync(context: VerifyContext): Promise<void> {
   );
 }
 
-function skillResource(
+/** A skill of `totalBytes` as the CLI declares it, with each file's size and hash. */
+export function skillResource(
   name: string,
   totalBytes: number,
 ): CliManifest["resources"][number] {

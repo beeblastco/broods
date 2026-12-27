@@ -377,7 +377,7 @@ private def liveJobCountScript (call : Json) : Prog Json := do
      "  s=$(cat \"$r\" 2>/dev/null)",
      "  if [ -n \"$b\" ] && [ -n \"$s\" ] && [ \"$s\" != \"$b\" ]; then continue; fi",
      "  p=\"${r%.running}.pid\"",
-     "  if [ ! -f \"$p\" ] || kill -0 \"$(cat \"$p\")\" 2>/dev/null; then n=$((n + 1)); fi",
+     "  if [ ! -f \"$p\" ] || { j=$(cat \"$p\"); kill -0 \"$j\" 2>/dev/null && ! grep -q '^State:[[:space:]]*Z' \"/proc/$j/status\" 2>/dev/null; }; then n=$((n + 1)); fi",
      "done",
      "echo \"$n\""]))
 

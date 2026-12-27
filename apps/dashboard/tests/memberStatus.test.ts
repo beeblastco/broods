@@ -1,13 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
+import { formatAge } from "../app/lib/formatTime";
 import {
   AGENT_READINESS_STATUS,
   agentReadiness,
   enabledMemberStatus,
   failedRunsLabel,
+  lastRunLabel,
+  lastUsedLabel,
   mcpMemberStatus,
   nodeStatus,
+  type SandboxMachine,
+  sandboxLiveStatus,
   sandboxMemberStatus,
   summarizeMembers,
   workspaceMemberStatus,
@@ -106,6 +111,73 @@ describe("agentReadiness", () => {
         gatewayUp: true,
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("sandboxLiveStatus", () => {
+  const now = Date.UTC(2026, 11, 27, 12);
+  const machines = (
+    ...statuses: SandboxMachine["status"][]
+  ): SandboxMachine[] =>
+    statuses.map((status) => ({ lastUsedAt: now - 60_000, status: status }));
+
+  test("running machines speak first, then failed ones", () => {
+    expect(
+      sandboxLiveStatus(
+        machines("suspended", "running", "error", "running"),
+        now,
+      ),
+    ).toEqual({ color: "bg-success", label: "2 running", level: "ok" });
+    expect(sandboxLiveStatus(machines("suspended", "error"), now)).toEqual({
+      color: "bg-destructive",
+      label: "1 failed",
+      level: "error",
+    });
+    expect(
+      sandboxLiveStatus(machines("suspending", "suspended"), now),
+    ).toMatchObject({ label: "1 running" });
+  });
+
+  test("suspended machines and ones being removed say nothing", () => {
+    expect(sandboxLiveStatus(machines("suspended", "suspended"), now)).toBe(
+      null,
+    );
+    expect(sandboxLiveStatus(machines("terminating"), now)).toBe(null);
+  });
+
+  test("a machine past its idle timeout no longer counts as running, whatever its row says", () => {
+    const minute = 60_000;
+    const idle = { lastUsedAt: now - 16 * minute, status: "running" as const };
+
+    expect(sandboxLiveStatus([idle], now)).toBe(null);
+    expect(
+      sandboxLiveStatus([{ ...idle, idleTimeoutSeconds: 3600 }], now),
+    ).toMatchObject({ label: "1 running" });
+    expect(
+      sandboxLiveStatus(
+        [{ ...idle, idleTimeoutSeconds: 300, lastUsedAt: now - 6 * minute }],
+        now,
+      ),
+    ).toBe(null);
+  });
+
+  test("a sandbox with no machine has not started", () => {
+    expect(sandboxLiveStatus([], now)).toMatchObject({
+      label: "Not started",
+      level: "idle",
+    });
+  });
+
+  test("the last-used line reads as the last-run line does", () => {
+    const now = Date.UTC(2026, 11, 27, 12);
+
+    expect(lastUsedLabel(now - 2 * 60_000, now)).toBe("used 2m ago");
+    expect(lastUsedLabel(now - 20_000, now)).toBe("used just now");
+    const lastWeek = now - 240 * 60 * 60_000;
+
+    expect(lastUsedLabel(lastWeek, now)).toBe(
+      `used ${formatAge(lastWeek, now)}`,
+    );
   });
 });
 
@@ -246,13 +318,25 @@ describe("nodeStatus", () => {
   });
 });
 
+describe("lastRunLabel", () => {
+  test("says how long ago, and says so when nothing ran", () => {
+    const now = Date.UTC(2026, 8, 14, 12);
+    const hour = 60 * 60_000;
+
+    expect(lastRunLabel(null, now)).toBe("No runs in 24h");
+    expect(lastRunLabel(now - 20_000, now)).toBe("Last run just now");
+    expect(lastRunLabel(now - 3 * hour, now)).toBe("Last run 3h ago");
+  });
+});
+
 describe("failedRunsLabel", () => {
   test("names the total while it fits beside the status, and drops it when it would not", () => {
     const healthy = "Healthy".length;
+    const configMissing = "Config missing".length;
 
     expect(failedRunsLabel(3, 41, healthy)).toBe("3 of 41 failed");
-    expect(failedRunsLabel(12, 99, healthy)).toBe("12 of 99 failed");
-    expect(failedRunsLabel(12, 340, healthy)).toBe("12 failed");
-    expect(failedRunsLabel(3, 41, "Config missing".length)).toBe("3 failed");
+    expect(failedRunsLabel(120, 1300, healthy)).toBe("120 of 1300 failed");
+    expect(failedRunsLabel(3, 41, configMissing)).toBe("3 of 41 failed");
+    expect(failedRunsLabel(12, 340, configMissing)).toBe("12 failed");
   });
 });
