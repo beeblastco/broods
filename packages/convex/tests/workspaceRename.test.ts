@@ -1,4 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
+import { copyS3Object, ensureS3DirectoryMarkers } from "../model/s3";
 import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 
@@ -26,7 +27,7 @@ vi.mock("../model/s3", () => ({
       .map((key) => ({ key: key, etag: objects.get(key) })),
   ),
   headS3Object: vi.fn(async (_bucket: string, key: string) =>
-    objects.has(key) ? { ETag: objects.get(key) } : null,
+    objects.has(key) ? { ETag: `"${objects.get(key)}"` } : null,
   ),
 }));
 
@@ -36,6 +37,7 @@ const ROOT = `${await workspaceNamespace(REF.accountId, REF.workspaceId)}/`;
 beforeEach(() => {
   vi.stubEnv("FILESYSTEM_BUCKET_NAME", "managed-workspace-bucket");
   objects.clear();
+  vi.mocked(ensureS3DirectoryMarkers).mockClear();
 });
 
 test.each<{
@@ -84,7 +86,19 @@ test.each<{
     name: "a folder up while it holds a folder of its own name",
     files: { "a/b/x.txt": "outer", "a/b/b/y.txt": "inner" },
     move: ["a/b", "a"],
-    message: "a/b/b/y.txt would land inside a/b again",
+    message: "Rename a/b/b first",
+  },
+  {
+    name: "a file into a folder whose name is a file",
+    files: { "x.txt": "new", notes: "old" },
+    move: ["x.txt", "notes/x.txt"],
+    message: "notes already exists",
+  },
+  {
+    name: "a folder two levels below a file",
+    files: { "a/x.txt": "new", b: "old" },
+    move: ["a", "b/c/d"],
+    message: "b already exists",
   },
 ])("moving $name is refused and changes nothing", async (row) => {
   fill(row.files);
@@ -132,6 +146,52 @@ test.each([
       Object.fromEntries(names.map((name) => [`${row.to}/${name}`, name])),
     );
   }
+});
+
+test.each(["a/y.txt", "b/y.txt"])(
+  "an equal file is kept when %s is edited during the move",
+  async (edited) => {
+    fill({ "a/x.txt": "x", "a/y.txt": "y", "b/y.txt": "y" });
+    vi.mocked(copyS3Object).mockImplementationOnce(async () => {
+      fill({ [edited]: "edited" });
+    });
+
+    await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
+      "a/y.txt or its copy changed during the move",
+    );
+
+    expect(files()).toMatchObject({ "a/y.txt": expect.any(String) });
+    expect(files()[edited]).toBe("edited");
+  },
+);
+
+test("a file already copied is only deleted", async () => {
+  fill({ x: "same", y: "same" });
+
+  await renameWorkspacePath(REF, "x", "y");
+
+  expect(files()).toEqual({ y: "same" });
+});
+
+test("a file can take the name of the folder it leaves empty", async () => {
+  fill({ "a/b": "file" });
+
+  await renameWorkspacePath(REF, "a/b", "a");
+
+  expect(files()).toEqual({ a: "file" });
+});
+
+test("folder markers are written once for each folder that has none", async () => {
+  fill({ "a/x/1": "1", "a/x/2": "2", "a/y/1": "3", "a/y/2": "4", "b/y/": "" });
+
+  await renameWorkspacePath(REF, "a", "b");
+
+  expect(ensureS3DirectoryMarkers).toHaveBeenCalledTimes(1);
+  expect(ensureS3DirectoryMarkers).toHaveBeenCalledWith(
+    "managed-workspace-bucket",
+    `${ROOT}b/x/1`,
+    undefined,
+  );
 });
 
 test("a folder joins one that holds other files", async () => {

@@ -164,9 +164,14 @@ export async function renameWorkspacePath(
   const target = await resolveTarget(ref);
   const sourceKey = `${target.prefix}${path}`;
   const destinationKey = `${target.prefix}${newPath}`;
-  const [sources, taken] = await Promise.all([
+  const [sources, taken, filesAbove] = await Promise.all([
     etagsAt(target, sourceKey),
     etagsAt(target, destinationKey),
+    Promise.all(
+      foldersOf(destinationKey, target.prefix).map(async (key) =>
+        (await headS3Object(target.bucket, key, target.access)) ? key : null,
+      ),
+    ),
   ]);
   if (sources.size === 0)
     throw new ClientError("Workspace path not found", "not_found");
@@ -179,22 +184,30 @@ export async function renameWorkspacePath(
   const returning = moves.find(({ to }) =>
     `${to}/`.startsWith(`${sourceKey}/`),
   );
-  if (returning)
+  if (returning) {
+    const [name] = returning.from.slice(sourceKey.length + 1).split("/");
     throw new ClientError(
-      `${returning.from.slice(target.prefix.length)} would land inside ${path} again, so nothing was moved. Rename it first`,
+      `${path}/${name} would land inside ${path} again. Rename ${path}/${name} first`,
       "conflict",
     );
-  const blocker = findBlocker(moves, taken, destinationKey);
+  }
+  const blocker =
+    filesAbove.find((key) => key !== null) ??
+    findBlocker(moves, taken, destinationKey);
   if (blocker !== undefined)
     throw new ClientError(
-      `${blocker.slice(target.prefix.length)} already exists, so nothing was moved`,
+      `${blocker.slice(target.prefix.length)} already exists, so this move changed nothing`,
       "conflict",
     );
 
   // Each source goes right after its own copy, so running a cut off move again finishes it.
-  for (const { from, to } of moves) {
+  const markedFolders = new Set(taken.keys());
+  for (const { from, to, etag } of moves) {
     if (!taken.has(to)) {
-      await ensureS3DirectoryMarkers(target.bucket, to, target.access);
+      const folder = to.slice(0, to.lastIndexOf("/", to.length - 2) + 1);
+      if (!markedFolders.has(folder))
+        await ensureS3DirectoryMarkers(target.bucket, to, target.access);
+      markedFolders.add(folder);
       await copyS3Object(
         target.bucket,
         from,
@@ -203,6 +216,17 @@ export async function renameWorkspacePath(
         {},
         target.access,
       );
+    } else if (!to.endsWith("/")) {
+      const now = await Promise.all(
+        [from, to].map((key) =>
+          headS3Object(target.bucket, key, target.access),
+        ),
+      );
+      if (now.some((file) => bareEtag(file?.ETag) !== etag))
+        throw new ClientError(
+          `${from.slice(target.prefix.length)} or its copy changed during the move. Run it again`,
+          "conflict",
+        );
     }
     await deleteS3Object(target.bucket, from, target.access);
   }
@@ -288,6 +312,11 @@ export async function workspaceFileDownloadUrl(
   return await getS3ObjectUrl(target.bucket, key, {}, target.access);
 }
 
+// As `listS3Prefix` gives them: S3 sends ETags in quotes.
+function bareEtag(etag: string | undefined): string | undefined {
+  return etag?.replace(/^"|"$/g, "");
+}
+
 /** The file at `key` and everything in the folder of that name, each with its ETag. */
 async function etagsAt(
   target: WorkspaceFsTarget,
@@ -298,19 +327,22 @@ async function etagsAt(
     listS3Prefix(target.bucket, `${key}/`, target.access),
   ]);
   const etags = new Map(below.map((object) => [object.key, object.etag]));
-  if (file) etags.set(key, file.ETag);
+  if (file) etags.set(key, bareEtag(file.ETag));
 
   return etags;
 }
 
 /** The first taken path a move would overwrite, or need as a folder where a file is, or reverse. */
 function findBlocker(
-  moves: { to: string; etag: string | undefined }[],
+  moves: { from: string; to: string; etag: string | undefined }[],
   taken: Map<string, string | undefined>,
   root: string,
 ): string | undefined {
+  const leaving = new Set(moves.map(({ from }) => from));
   const takenFolders = new Set(
-    [...taken.keys()].flatMap((key) => foldersOf(key, root)),
+    [...taken.keys()]
+      .filter((key) => !leaving.has(key))
+      .flatMap((key) => foldersOf(key, root)),
   );
   for (const { to, etag } of moves) {
     const file = foldersOf(to, root).find((folder) => taken.has(folder));
