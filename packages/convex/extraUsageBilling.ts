@@ -178,6 +178,25 @@ export const dueOwners = internalQuery({
   },
 });
 
+// The invoice the owner must pay first to lift the pause.
+export const oldestUnpaid = internalQuery({
+  args: { ownerAuthId: v.string() },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, args): Promise<string | null> => {
+    const unpaid = await ctx.db
+      .query("extraUsageCharges")
+      .withIndex("by_ownerAuthId_and_status", (q) =>
+        q.eq("ownerAuthId", args.ownerAuthId).eq("status", "failed"),
+      )
+      .collect();
+    const [oldest] = unpaid.sort(
+      (a, b) => a.month.localeCompare(b.month) || a.sequence - b.sequence,
+    );
+
+    return oldest?.stripeInvoiceId ?? null;
+  },
+});
+
 export const open = internalMutation({
   args: {
     ownerAuthId: v.string(),

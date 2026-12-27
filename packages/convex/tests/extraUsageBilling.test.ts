@@ -92,6 +92,10 @@ vi.mock("stripe", async (importOriginal) => {
             (invoice) => invoice.customer === params.customer,
           ),
         }),
+        retrieve: async (id: string) => ({
+          id: id,
+          hosted_invoice_url: `https://invoice.test/${id}`,
+        }),
         finalizeInvoice: async (id: string, params: unknown) => {
           if (stripe.failNext === "finalize") {
             stripe.failNext = null;
@@ -676,7 +680,7 @@ test("the Billing page is told the extra per resource, the early charge and its 
     earlyChargeCents: 5_000,
     charges: [{ cents: 6_000, day: "2027-02-10", status: "invoiced" }],
     closesOn: "2027-03-02",
-    unpaidCents: 0,
+    unpaid: [],
   });
   expect(extra?.quantities.egressGb).toBe(700);
   expect(extra?.quantities.sandboxHours).toBeCloseTo(3.2);
@@ -736,14 +740,14 @@ test("an unpaid charge and the charges' days are shown to the owner, not to a me
   expect(owner).toMatchObject({
     state: "paused",
     charges: [{ cents: 150, day: "2027-03-02", status: "failed" }],
-    unpaidCents: 150,
+    unpaid: [{ month: "2027-02", cents: 150 }],
   });
   expect(owner?.cents.egressGb).toBe(150);
   expect(member).toMatchObject({
     state: "paused",
     cents: { sandboxHours: 0, hostedMcpHours: 0, storageGb: 0, egressGb: 0 },
     charges: [],
-    unpaidCents: 0,
+    unpaid: [],
   });
 });
 
@@ -791,6 +795,40 @@ test("an owner listed as unlimited is never charged, and their page shows extra 
   expect(await charges(t)).toEqual([]);
 });
 
+test("the owner gets the page of the oldest unpaid invoice, and nobody else gets one", async () => {
+  const t = await billingTest();
+  const { accountId } = await seedOrg(t, PAYER, "pro", "A");
+  await recordAt(t, FEB_10, accountId, { egressGb: INCLUDED_EGRESS + 15 });
+  await sweepAt(t, MAR_2);
+  await recordAt(t, MAR_2, accountId, { egressGb: INCLUDED_EGRESS + 600 });
+  await sweepAt(t, MAR_2);
+  const [february, march] = await charges(t);
+  await deliver(
+    t,
+    "invoice.payment_failed",
+    march?._id,
+    march?.stripeInvoiceId,
+  );
+
+  const onlyMarch = await t.action(api.stripe.extraUsageInvoiceUrl, {});
+  await deliver(
+    t,
+    "invoice.payment_failed",
+    february?._id,
+    february?.stripeInvoiceId,
+  );
+  const oldestFirst = await t.action(api.stripe.extraUsageInvoiceUrl, {});
+  caller.authId = "auth_other";
+
+  expect(onlyMarch.url).toBe(`https://invoice.test/${march?.stripeInvoiceId}`);
+  expect(oldestFirst.url).toBe(
+    `https://invoice.test/${february?.stripeInvoiceId}`,
+  );
+  await expect(t.action(api.stripe.extraUsageInvoiceUrl, {})).rejects.toThrow(
+    "No extra usage invoice is unpaid",
+  );
+});
+
 test("an invoice of another kind changes no charge", async () => {
   const t = await billingTest();
   const { accountId } = await seedOrg(t, PAYER, "pro", "A");
@@ -830,6 +868,7 @@ async function deliver(
   t: T,
   type: string,
   chargeId: string | undefined,
+  invoiceId = "in_1",
 ): Promise<void> {
   const payload = JSON.stringify({
     id: `evt_${type}_${Math.random()}`,
@@ -837,7 +876,7 @@ async function deliver(
     type: type,
     data: {
       object: {
-        id: "in_1",
+        id: invoiceId,
         object: "invoice",
         customer: CUSTOMER_ID,
         status: type === "invoice.paid" ? "paid" : "open",

@@ -41,7 +41,8 @@ export interface ExtraUsageView {
     status: Doc<"extraUsageCharges">["status"];
   }>;
   closesOn: string;
-  unpaidCents: number;
+  /** Months with a failed payment, oldest first. */
+  unpaid: Array<{ month: string; cents: number }>;
 }
 
 interface MonthExtra {
@@ -99,10 +100,14 @@ export async function extraUsageView(
       status: charge.status,
     })),
     closesOn: closeDay(month),
-    unpaidCents: unpaid.reduce(
-      (sum, charge) => sum + sumCents(charge.cents),
-      0,
-    ),
+    unpaid: [...new Set(unpaid.map((charge) => charge.month))]
+      .sort()
+      .map((unpaidMonth) => ({
+        month: unpaidMonth,
+        cents: unpaid
+          .filter((charge) => charge.month === unpaidMonth)
+          .reduce((sum, charge) => sum + sumCents(charge.cents), 0),
+      })),
   };
 }
 

@@ -239,7 +239,7 @@ export declare const api: {
             storageGb: number;
           };
           state: "off" | "on" | "paused";
-          unpaidCents: number;
+          unpaid: Array<{ cents: number; month: string }>;
         } | null
       >;
       getForActiveOrg: FunctionReference<
@@ -2524,6 +2524,12 @@ export declare const api: {
       "action",
       "public",
       { returnUrl: string },
+      { url: string }
+    >;
+    extraUsageInvoiceUrl: FunctionReference<
+      "action",
+      "public",
+      {},
       { url: string }
     >;
     getBillingInfo: FunctionReference<
@@ -7190,6 +7196,12 @@ export declare const internal: {
       "internal",
       { chargeId: Id<"extraUsageCharges"> },
       null
+    >;
+    oldestUnpaid: FunctionReference<
+      "query",
+      "internal",
+      { ownerAuthId: string },
+      null | string
     >;
     open: FunctionReference<
       "mutation",

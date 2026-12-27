@@ -93,7 +93,7 @@ const extraUsageViewValidator = v.object({
     }),
   ),
   closesOn: v.string(),
-  unpaidCents: v.number(),
+  unpaid: v.array(v.object({ month: v.string(), cents: v.number() })),
 });
 
 const budgetUsageValidator = v.object({
@@ -194,7 +194,7 @@ export const extraUsageForActiveOrg = query({
 
     return active.role === "owner"
       ? view
-      : { ...view, cents: NO_EXTRA_USAGE, charges: [], unpaidCents: 0 };
+      : { ...view, cents: NO_EXTRA_USAGE, charges: [], unpaid: [] };
   },
 });
 
