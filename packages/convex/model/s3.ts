@@ -34,9 +34,9 @@ export interface S3ObjectInfo {
   etag?: string;
 }
 
-/** An ETag without the quotes S3 sends it in. */
+/** An ETag without its quotes, and without the mark of a weak one: a store can send both forms. */
 export function bareETag(etag: string | undefined): string | undefined {
-  return etag?.replace(/^"|"$/g, "");
+  return etag?.replace(/^(W\/)?"|"$/g, "");
 }
 
 /** The copy keeps the source's content type and POSIX metadata, as S3 does by default. */
