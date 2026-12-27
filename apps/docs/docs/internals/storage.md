@@ -302,13 +302,18 @@ Going back deletes nothing, but hides files both ways: the old version shows the
      rows "$1" && { [ ! -s "$1.all" ] ||
        { jq -cs "map($2)[]" "$1.all" > "$1.jsonl" && npx convex import --table "$1" --replace -y "$1.jsonl"; }; }
    }
-   rewrite workspaceConfigs 'if .deletedAt then error("in the trash: " + ._id) else del(.forkedFrom, .deletedAt, .trashedDisks) end' &&
+   rewrite workspaceConfigs 'if .deletedAt then error("in the trash: " + ._id) else del(.deletedAt, .fence, .forkedFrom, .pending, .trashedDisks) end' &&
      rewrite sandboxReservations 'del(.mountRoot, .mountSub, .unsavedSince)' &&
      rewrite workspaceDownloadTokens 'select(.kind == null)' &&
-     rewrite runtimeHarnessSessions 'del(.machine)' && echo "all four are rewritten"
+     rewrite runtimeAsyncToolResults 'del(.jobWatch)' && echo "all four are rewritten"
    ```
 
 5. Point core back at the old sandbox images, `MICROVM_IMAGE_IDENTIFIER` and `MICROVM_IMAGE_VERSION` first: the new ones refuse the old mount. Keep `$first` from the first cutover for the next step 8. Only after `all four are rewritten`, deploy the old Convex, then the old core.
+
+Two kinds of config pass the old schema, but the old version does not run them as they are:
+
+- A workspace whose own bucket is on `gcs` or `azure`, or has the auth type `keys` or `anonymous`: the old version refuses every use of it, and no canvas with its card saves. Its files stay in the bucket. Take the card off the canvas, or delete the workspace before step 3 and purge it.
+- A `daytona` sandbox config made or edited on the new version has no `options.mountAwsS3Buckets`, without which the old version mounts no workspace on Daytona. Set it to `true` again, and `options.s3Endpoint` if it had one.
 
 After the next way forward Broods no longer knows which workspaces are forks. The file server still does: the purge of a workspace whose forks are left answers "The purge did not finish" and leaves it in the trash, and the forks go on working. Purge the forks first, then repeat it.
 
