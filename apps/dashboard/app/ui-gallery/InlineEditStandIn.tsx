@@ -161,12 +161,7 @@ function NameField({
           {name}
         </span>
       )}
-      <Button
-        variant="outline"
-        size="sm"
-        className="cursor-pointer"
-        onClick={() => setEditing(true)}
-      >
+      <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
         Rename
       </Button>
     </div>
@@ -310,18 +305,13 @@ function PressLinks(): React.JSX.Element {
       >
         Open by link
       </Link>
-      <Button
-        variant="outline"
-        size="sm"
-        className="cursor-pointer"
-        {...handlers(buttonHref)}
-      >
+      <Button variant="outline" size="sm" {...handlers(buttonHref)}>
         Open by button
       </Button>
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <Button variant="outline" size="sm" className="cursor-pointer">
+            <Button variant="outline" size="sm">
               Projects
             </Button>
           }

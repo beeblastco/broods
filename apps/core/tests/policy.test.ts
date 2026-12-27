@@ -4,7 +4,11 @@ import {
   policyInputForTool,
   refusesInvocation,
 } from "../src/harness/policy.ts";
-import type { PolicyDecision } from "../src/shared/domain/policy.ts";
+import { POLICY_CONDITION_ATTRIBUTES } from "@broods/convex/model/policyDocument";
+import type {
+  PolicyDecision,
+  PolicyDecisionInput,
+} from "../src/shared/domain/policy.ts";
 import type { ResolvedWorkspace } from "../src/shared/workspaces.ts";
 
 const workspaces: ResolvedWorkspace[] = [
@@ -329,5 +333,14 @@ describe("refusesInvocation", () => {
     );
     expect(refusesInvocation(decision(false), true)).toBe(true);
     expect(refusesInvocation(decision(true, ["allow"]), true)).toBe(false);
+  });
+});
+
+describe("condition attributes", () => {
+  it("suggests only fields the policy input carries", () => {
+    const fields: readonly (keyof PolicyDecisionInput)[] =
+      POLICY_CONDITION_ATTRIBUTES;
+
+    expect(fields.length).toBeGreaterThan(0);
   });
 });

@@ -10,6 +10,15 @@ export const POLICY_CONDITION_OPERATORS = [
   { value: "contains", label: "contains" },
 ] as const;
 
+// Fields of core's PolicyDecisionInput; core's policy test keeps them in step.
+export const POLICY_CONDITION_ATTRIBUTES = [
+  "toolName",
+  "agentId",
+  "channelId",
+  "userId",
+  "userRoles",
+] as const;
+
 export const AGENT_POLICY_ACTIONS = [
   // Gates admitting the turn; the rest gate one action inside an admitted turn.
   "agent.invoke",

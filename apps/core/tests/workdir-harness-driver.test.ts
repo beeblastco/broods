@@ -11,6 +11,7 @@ import {
   HARNESS_FILE_MAX_BYTES,
   HARNESS_OUTPUT_MAX_BYTES,
 } from "../src/harness/sandbox/harness-shell-process.ts";
+import { stubPublicDns } from "./helpers/http.ts";
 import {
   SandboxFileTooLargeError,
   SandboxOutputTooLargeError,
@@ -67,9 +68,11 @@ describe("WorkdirHarnessDriver", () => {
     expect(
       await created.session.readFile({ path: "/workspace/missing" }),
     ).toBeNull();
+    const restoreDns = stubPublicDns();
     const portUrl = new URL(
       await created.session.getPortUrl!({ port: 4_321, protocol: "ws" }),
     );
+    restoreDns();
     expect(portUrl.origin + portUrl.pathname).toBe(
       "wss://workdir.example.test/ports/4321",
     );
@@ -83,6 +86,31 @@ describe("WorkdirHarnessDriver", () => {
     expect(executor.releases).toEqual([
       { reservationKey: "acct:agent:harness" },
     ]);
+  });
+
+  test("hands out a port URL of an account's own host only at a public address", async () => {
+    const driver = new WorkdirHarnessDriver(
+      driverOptions(),
+      fakeExecutor(fakeWorkdir().sandbox, true).value as never,
+    );
+    const { session } = await driver.createSession({
+      identity: "bootstrap-v1",
+    });
+    const portUrl = async (protocol: "http" | "ws" = "ws"): Promise<string> =>
+      await session.getPortUrl!({ port: 4_321, protocol: protocol });
+
+    let restoreDns = stubPublicDns("10.0.0.5");
+    try {
+      await expect(portUrl()).rejects.toThrow(/private address/);
+      restoreDns();
+      restoreDns = stubPublicDns();
+      expect(await portUrl()).toStartWith(
+        "wss://workdir.example.test/ports/4321",
+      );
+      await expect(portUrl("http")).rejects.toThrow(/needs TLS/);
+    } finally {
+      restoreDns();
+    }
   });
 
   test("refuses a symlinked file over the harness read cap before buffering it", async () => {

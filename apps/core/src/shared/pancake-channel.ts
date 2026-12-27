@@ -115,7 +115,10 @@ export function createPancakeActions(
   return {
     sendText: async function (text): Promise<void> {
       for (const chunk of chunkChannelText(text, PANCAKE_TEXT_LIMIT)) {
-        await sendPancakeMessage(pageAccessToken, source, chunk, senderId);
+        await postPancakeMessage(pageAccessToken, source, {
+          message: chunk,
+          ...(senderId ? { sender_id: senderId } : {}),
+        });
       }
     },
     sendFiles: sendAttachments,
@@ -170,26 +173,6 @@ export function createPancakeChannel(
       );
     },
   };
-}
-
-async function sendPancakeMessage(
-  pageAccessToken: string,
-  source: PancakeSource,
-  text: string,
-  senderId?: string,
-): Promise<void> {
-  logDebug("Pancake send message request", {
-    pageId: source.pageId,
-    conversationId: source.conversationId,
-    messageType: source.messageType,
-    replyToMessageId: source.messageId,
-    hasSenderId: Boolean(senderId),
-    textLength: text.length,
-  });
-  await postPancakeMessage(pageAccessToken, source, {
-    message: text,
-    ...(senderId ? { sender_id: senderId } : {}),
-  });
 }
 
 // Pancake takes one uploaded content id per message, so each file is its own message.
@@ -280,23 +263,10 @@ async function postPancakeMessage(
   const body = parseJsonBody(bodyText);
 
   if (!response.ok || body?.success === false) {
-    logWarn("Pancake send message failed", {
-      pageId: source.pageId,
-      conversationId: source.conversationId,
-      status: response.status,
-      error: formatPancakeError(body, bodyText),
-    });
     throw new Error(
       `Pancake send message failed (${response.status}): ${formatPancakeError(body, bodyText)}`,
     );
   }
-
-  logDebug("Pancake send message succeeded", {
-    pageId: source.pageId,
-    conversationId: source.conversationId,
-    status: response.status,
-    responseMessage: body?.message,
-  });
 }
 
 function pancakeApiUrl(path: string, pageAccessToken: string): URL {

@@ -1,9 +1,5 @@
 import Spec.Twin
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign8/channels8a.tsv`.
--/
-
 namespace Spec.Channels.Wavechannels8a
 
 open Lean Spec
@@ -18,9 +14,6 @@ def comparable : Nat → Json → Json
 
 def stateChange (path : String) (before after : Json) : Prog Unit :=
   if comparable 64 before == comparable 64 after then pure () else Prog.setState path after
-
-def socketTimer : Json :=
-  Json.mkObj [("$opaque", .str "Timeout")]
 
 def socketFields (self : Json) (changes : List (String × Json)) : Prog Unit := do
   for (name, value) in changes do
@@ -151,7 +144,7 @@ private def routeIncomingEvent (call : Json) : Prog Json := do
   let _ ← Prog.effect "createIncomingEventRouter" [Twin.param call 2]
   Prog.effect "createIncomingEventRouter(options)" [Twin.callArg call 0, Twin.callArg call 1]
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/shared/telegram-channel.ts#callTelegramBotApi" callTelegramBotApi,
    Twin.traced "apps/core/src/shared/discord-channel.ts#callDiscordApi" callDiscordApi,

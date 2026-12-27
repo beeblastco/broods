@@ -154,7 +154,6 @@ def vectors : List Json := Id.run do
       out := out ++ [row "providerSettings" settings.json result]
   return out
 
-/-- Kept compatible with the shared replay entrypoint without editing it. -/
 def run (_args : List String) : IO Unit := do
   for v in vectors do IO.println v.compress
 end Spec.Config.Replay

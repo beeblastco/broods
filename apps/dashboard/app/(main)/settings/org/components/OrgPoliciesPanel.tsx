@@ -45,6 +45,7 @@ import type { SortKey } from "@/app/lib/tableState";
 import { parseAsId } from "@/app/lib/urlState";
 import { api } from "@broods/convex/_generated/api";
 import type { Id } from "@broods/convex/_generated/dataModel";
+import { POLICY_CONDITION_ATTRIBUTES } from "@broods/convex/model/policyDocument";
 import {
   POLICY_CONDITION_OPERATORS,
   type PolicyConditionOperator,
@@ -700,7 +701,7 @@ function AddRuleDialog({
                 <Input
                   value={attribute}
                   onChange={(event) => setAttribute(event.target.value)}
-                  placeholder="agent.public"
+                  placeholder={POLICY_CONDITION_ATTRIBUTES[0]}
                   aria-label="Condition attribute"
                   className="font-mono"
                 />
@@ -735,14 +736,13 @@ function AddRuleDialog({
                 <Input
                   value={value}
                   onChange={(event) => setValue(event.target.value)}
-                  placeholder="true"
+                  placeholder="bash"
                   aria-label="Condition value"
                   className="font-mono"
                 />
               </div>
               <p className="text-xs text-muted-foreground">
-                Attributes available: agent.public, agent.name, stage.kind,
-                sandbox.provider.
+                Attributes available: {POLICY_CONDITION_ATTRIBUTES.join(", ")}.
               </p>
             </div>
             {error && (

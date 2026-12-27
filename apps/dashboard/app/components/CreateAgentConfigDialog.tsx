@@ -205,10 +205,7 @@ export function CreateAgentConfigDialog({
                 autoCorrect="off"
                 value={modelId}
                 onChange={(event) => setModelId(event.target.value)}
-                placeholder={
-                  providerOptions.find((option) => option.value === provider)
-                    ?.modelPlaceholder ?? "gpt-4.1-mini"
-                }
+                placeholder={MODEL_PROVIDERS[provider].modelPlaceholder}
               />
             </div>
             {provider === "custom" && (

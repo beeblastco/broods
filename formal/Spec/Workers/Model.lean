@@ -2,14 +2,21 @@ import Spec.Statements
 
 /-!
 The in-process worker queue: `apps/core/src/harness/worker-queue.ts`. Every agent run takes a slot
-here. `running`, `places` and the run phases are ghost state: the code keeps only the two counters
-and the pending list, and the proofs show the counters agree with the ghost state.
+here. `running`, `places` and the run phases are ghost state: the code keeps only the counters
+and the pending list, and the proofs show the counters agree with the ghost state. `activeByAccount`
+is read off `running` here (`slotsHeld`), so nothing proves the code's map agrees; replay does.
 -/
 
 namespace Spec.Workers
 
-/-- A run's name. The code has no id: each `dispatchInProcessWorker` call is one run. -/
-abbrev RunId := Nat
+/-- A run's name. The code has no id: each `dispatchInProcessWorker` call is one run. Its account is
+read from its lease and never changes; runs without a lease share one. -/
+structure RunId where
+  id : Nat
+  account : Nat := 0
+  deriving DecidableEq, Repr
+
+instance (n : Nat) : OfNat RunId n := ⟨{ id := n }⟩
 
 /-- A `withQueuePlace` call's name. -/
 abbrev PlaceId := Nat
@@ -25,6 +32,10 @@ structure Limits where
 limits with `0 < maxSlots`. -/
 def Limits.default : Limits :=
   { maxWorkers := 8, maxPending := 1000, maxSlots := 6 }
+
+/-- `MAX_ACCOUNT_SLOTS`: one slot stays free for another account, unless the pod has only one. -/
+def Limits.accountSlots (L : Limits) : Nat :=
+  max 1 (L.maxWorkers - 1)
 
 /-- Where a run is. The number counts the slots it has held so far. -/
 inductive Phase where
@@ -86,11 +97,15 @@ def start (s : State) (r : RunId) (used : Nat) : State × List Effect :=
       running := r :: s.running },
     [.started r (used + 1)])
 
-/-- `enqueueWorker`: run now if a slot is free, otherwise wait, refusing a sheddable run when the
-queue is full. -/
+/-- `activeByAccount.get(account) ?? 0`: the slots an account holds. -/
+def State.slotsHeld (s : State) (a : Nat) : Nat :=
+  s.running.countP fun x => x.account == a
+
+/-- `enqueueWorker`: run now if a slot is free and the account may take one more, otherwise wait,
+refusing a sheddable run when the queue is full. -/
 def enqueue (L : Limits) (s : State) (r : RunId) (used : Nat) (loadShed : Bool) :
     State × List Effect :=
-  if s.active < L.maxWorkers then
+  if s.active < L.maxWorkers ∧ s.slotsHeld r.account < L.accountSlots then
     start s r used
   else if loadShed && full L s then
     (s.setPhase r .refused, [.refused r])
@@ -108,14 +123,27 @@ def State.free (s : State) (r : RunId) : State :=
 def State.withPending (s : State) (rest : List RunId) : State :=
   { s with pending := rest }
 
-/-- `releaseSlot` with `startNextWorker`: the slot goes to the head of the queue, if there is one. -/
-def release (s : State) (r : RunId) : State × List Effect :=
-  match s.pending with
-  | [] => (s.free r, [])
-  | next :: rest =>
-    match s.phase next with
-    | .waiting used => start ((s.free r).withPending rest) next used
-    | _ => ((s.free r).withPending rest, [])
+/-- `fairestPendingRun`: the first run in the queue whose account holds the fewest slots. The code
+also checks that this account may take one more, which `release` does here. -/
+def fairest (s : State) : List RunId → Option RunId
+  | [] => none
+  | r :: rest =>
+    match fairest s rest with
+    | none => some r
+    | some later =>
+      if s.slotsHeld later.account < s.slotsHeld r.account then some later else some r
+
+/-- `releaseSlot` with `startNextWorker`: the slot goes to the fairest waiting run, if one waits
+whose account may take one more. -/
+def release (L : Limits) (s : State) (r : RunId) : State × List Effect :=
+  match fairest (s.free r) s.pending with
+  | none => (s.free r, [])
+  | some next =>
+    if (s.free r).slotsHeld next.account < L.accountSlots then
+      match s.phase next with
+      | .waiting used => start ((s.free r).withPending (s.pending.erase next)) next used
+      | _ => ((s.free r).withPending (s.pending.erase next), [])
+    else (s.free r, [])
 
 /-- One input. An input that names a run or place in the wrong phase does nothing: the code cannot
 reach it, because the handle to call only exists in the right phase. -/
@@ -140,19 +168,19 @@ def step (L : Limits) (s : State) : Input → State × List Effect
     | _ => (s, [])
   | .settle r =>
     match s.phase r with
-    | .running _ => release s r
+    | .running _ => release L s r
     | _ => (s, [])
   | .overrun r =>
     match s.phase r with
     | .running _ =>
-      let done := release s r
+      let done := release L s r
       (done.1, .aborted r :: done.2)
     | _ => (s, [])
   | .yieldSlot r =>
     match s.phase r with
     | .running used =>
       if used < L.maxSlots then
-        let freed := release s r
+        let freed := release L s r
         let queued := enqueue L freed.1 r used false
         (queued.1, freed.2 ++ queued.2)
       else (s, [])
