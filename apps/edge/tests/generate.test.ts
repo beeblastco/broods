@@ -13,7 +13,7 @@ test("the self-hosting guide's command writes a file Traefik can load", async ()
   const directory = await mkdtemp(join(tmpdir(), "edge-guide-"));
   const written = join(directory, "edge.yaml");
   try {
-    await Bun.$`sh -c ${command.replace("> edge.yaml", `> ${written}`)}`
+    await Bun.$`sh -c ${command.replace("> edge.yaml", `> '${written}'`)}`
       .cwd(ROOT)
       .quiet();
     const file = Bun.YAML.parse(await Bun.file(written).text()) as {
