@@ -39,7 +39,7 @@ export default function ProjectsPage(): React.JSX.Element {
   const projects = useQuery(
     api.dashboardReads.projects,
     signedIn ? {} : "skip",
-  ) as Doc<"projects">[] | undefined;
+  );
   const runsSince = useRunWindow();
   const projectRuns = useOptionalQuery(
     api.logs.fetchProjectRuns,
@@ -124,7 +124,7 @@ export default function ProjectsPage(): React.JSX.Element {
                     ?.hours
                 }
                 runsSince={runsSince}
-                updated={formatAge(project.updatedAt, now)}
+                updated={formatAge(project.updatedAt, now, true)}
                 canWrite={canWrite}
                 onRename={async (name): Promise<void> => {
                   setRenameError(null);

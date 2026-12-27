@@ -434,6 +434,18 @@ test("workspace files: upload unwraps the file, rename and delete return object 
   );
 });
 
+test("a missing workspace file has no url, and renaming it says the path may be gone", async (): Promise<void> => {
+  const { client } = mockClient([
+    { status: 404, body: {} },
+    { status: 404, body: {} },
+  ]);
+
+  expect(await client.getWorkspaceFileUrl("ws_1", "gone.md")).toBeNull();
+  await expect(
+    client.renameWorkspaceFile("ws_1", "gone.md", "kept.md"),
+  ).rejects.toThrow("Workspace or path not found");
+});
+
 test("resource usage asks the usage route for the resources view and skips unset filters", async (): Promise<void> => {
   const { client, calls } = mockClient([
     { status: 200, body: { rows: [] } },

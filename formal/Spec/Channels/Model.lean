@@ -285,9 +285,6 @@ structure RecordOverlay where
   instructions : String
   partition : Option String
 
-/-- Media tickets are symbolic authenticated bearer capabilities under A1, checked on every read. -/
-def ticketValid (authentic : Bool) (expiry now : Nat) : Bool := authentic && now < expiry
-
 /-- Bearer observers see status, and with a valid existing small object its metadata and GET body. -/
 def mediaView (valid present head : Bool) (size : Nat) (metadata body : String) : Nat × String × String :=
   let status := mediaStatus valid present size
@@ -298,19 +295,16 @@ def cronEnvelope (fields : List String) : Bool :=
   fields.length == 6 && fields.getLast? == some "*" &&
     !(fields.take 5).any (fun f => f.toUpper.contains 'L' || f.toUpper.contains 'W' || f.contains '#')
 
-/-- connections.ts consists of one configured OAuth type and its metadata. -/
-def connectionType (s : String) : Bool := s == "chatgpt"
-
 /-- identify-budget.ts uses a strict sliding-window cutoff, separately for each token. -/
 def identifyAllowed (stamps : List Nat) (now window limit : Nat) : Bool :=
   (stamps.filter (fun stamp => stamp + window > now)).length < limit
 
-/-- config.ts plane names are case-preserving ASCII alphanumeric/hyphen, unique as strings. -/
+/-- config.ts plane names are ASCII alphanumeric/hyphen, unique in the upper case that names the key. -/
 def planeNameValid (s : String) : Bool :=
   !s.isEmpty && s.toList.all (fun c => c.isAlphanum && c.toNat < 128 || c == '-')
 
 def planeNamesValid (names : List String) : Bool :=
-  !names.isEmpty && names.all planeNameValid && names.eraseDups.length == names.length
+  !names.isEmpty && names.all planeNameValid && (names.map String.toUpper).eraseDups.length == names.length
 
 /-- socket resume host permits one ASCII label on the literal discord.gg suffix. -/
 def resumeLabelValid (s : String) : Bool :=

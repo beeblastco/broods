@@ -37,14 +37,12 @@ export async function getOrgMembership(
   orgId: Id<"orgs">,
   userId: Id<"users">,
 ): Promise<Doc<"orgMembers"> | null> {
-  const membership = await ctx.db
+  return await ctx.db
     .query("orgMembers")
     .withIndex("by_orgId_and_userId", (q) =>
       q.eq("orgId", orgId).eq("userId", userId),
     )
     .unique();
-
-  return membership ?? null;
 }
 
 // Falls back to the oldest membership, most likely the user's own org.
@@ -68,9 +66,8 @@ export async function getActiveOrgForUser(
   }
 
   const oldest = memberships.sort((a, b) => a.createdAt - b.createdAt)[0];
-  const org = await ctx.db.get(oldest.orgId);
 
-  return org ?? null;
+  return await ctx.db.get(oldest.orgId);
 }
 
 // The dashboard shell already watches the user row, so the invitation notice costs no extra

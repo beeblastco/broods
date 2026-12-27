@@ -132,6 +132,7 @@ import {
 import {
   attemptRecordingMiddleware,
   cacheBreakpointFromProviderOptions,
+  downloadPromptMedia,
   markedForCache,
   modelOutputFromModelConfig,
   modelSettingsFromModelConfig,
@@ -161,7 +162,11 @@ import {
   type PendingQuestionSummary,
   type RunOpenWork,
 } from "./questions.ts";
-import { serializeToolCalls, wrapToolsWithOwnerFence } from "./tool-execute.ts";
+import {
+  serializeToolCalls,
+  wrapToolsWithOwnerFence,
+  wrapToolsWithSecretMask,
+} from "./tool-execute.ts";
 import {
   hashedErrorText,
   hashTraceContent,
@@ -556,8 +561,9 @@ export async function runAgentLoop(
             : {}),
         })
       : {};
-  if (tracingActive) {
-    otelRootSpan.setAttributes(rootRunningAttributes);
+  const publishRootRunning = (
+    attributes: Record<string, string | number | boolean>,
+  ): void => {
     void publishSpan({
       traceId: traceId,
       spanId: rootSpanId,
@@ -570,8 +576,12 @@ export async function runAgentLoop(
       endpointId: session.endpointId,
       agentId: session.agentId,
       conversationKey: session.conversationKey,
-      attributes: rootRunningAttributes,
+      attributes: attributes,
     });
+  };
+  if (tracingActive) {
+    otelRootSpan.setAttributes(rootRunningAttributes);
+    publishRootRunning(rootRunningAttributes);
   }
 
   if (turnContext.timings) {
@@ -774,11 +784,15 @@ export async function runAgentLoop(
   }
   const { tools, reserve: reserveComputerTurn } = serializeToolCalls(
     wrapToolsWithOwnerFence(
-      wrapToolsWithHooks(
-        builtTools,
-        hooks,
+      wrapToolsWithSecretMask(
+        wrapToolsWithHooks(
+          builtTools,
+          hooks,
+          sandboxStandIns,
+          agentConfig.runTools?.requireHook,
+        ),
+        [...sandboxes, ...resolvedWorkspaces],
         sandboxStandIns,
-        agentConfig.runTools?.requireHook,
       ),
       session,
     ),
@@ -965,20 +979,7 @@ export async function runAgentLoop(
       "agent.tool_count": Object.keys(tools).length,
     });
     otelRootSpan.setAttributes(rootRunningAttributes);
-    void publishSpan({
-      traceId: traceId,
-      spanId: rootSpanId,
-      name: rootSpanName,
-      kind: rootSpanKind,
-      startTimeMs: runStartedAt,
-      endTimeMs: runStartedAt,
-      durationMs: 0,
-      status: "running",
-      endpointId: session.endpointId,
-      agentId: session.agentId,
-      conversationKey: session.conversationKey,
-      attributes: rootRunningAttributes,
-    });
+    publishRootRunning(rootRunningAttributes);
   }
 
   const attemptTrackedModel = wrapLanguageModel({
@@ -1044,6 +1045,7 @@ export async function runAgentLoop(
     maxOutputTokens: 16000,
     ...modelSettings,
     model: attemptTrackedModel,
+    experimental_download: downloadPromptMedia,
     instructions: turnContext.system,
     // The live environment goes last so everything before it stays a cached prefix.
     messages: withEnvironment(
@@ -1424,20 +1426,7 @@ export async function runAgentLoop(
         }
         const liveRoleCpu = sandboxCpu.roleAttributes();
         if (Object.keys(liveRoleCpu).length > 0) {
-          void publishSpan({
-            traceId: traceId,
-            spanId: rootSpanId,
-            name: rootSpanName,
-            kind: rootSpanKind,
-            startTimeMs: runStartedAt,
-            endTimeMs: runStartedAt,
-            durationMs: 0,
-            status: "running",
-            endpointId: session.endpointId,
-            agentId: session.agentId,
-            conversationKey: session.conversationKey,
-            attributes: { ...rootRunningAttributes, ...liveRoleCpu },
-          });
+          publishRootRunning({ ...rootRunningAttributes, ...liveRoleCpu });
         }
       }
       stepTiming.endActiveStep(stepNumber);
@@ -1631,37 +1620,14 @@ export async function runAgentLoop(
         // its caller reads it off `parentQuestion()` and records it.
         if (parentQuestion !== undefined) return;
 
-        if (modelOutput) {
-          finalResponse = (await modelOutput.parseCompleteOutput(
-            { text: text },
-            { response: response, usage: usage, finishReason: finishReason },
-          )) as JSONValue;
-          finalResponse = await foldAgentFinished(
-            hooks,
-            finalResponse,
-            finishReason,
-          );
-          await reply?.onFinalText(finalResponse);
-          await lifecycle.emit("agent.finished", {
-            finishReason: finishReason,
-            stepCount: stepCount,
-            toolCallCount: toolCallCount,
-            toolsUsed: toLifecycleValue(tools.toolsUsed),
-            toolUsage: toLifecycleValue(tools.toolUsage),
-            toolCalls: toLifecycleValue(tools.toolCalls),
-            response: toLifecycleValue(finalResponse),
-          });
-          await autoCompact(
-            steps.at(-1)?.usage.inputTokens,
-            false,
-            unpersisted,
-            cursors?.at(-1),
-          );
-
-          return;
-        }
-
-        finalResponse = await foldAgentFinished(hooks, finalText, finishReason);
+        const answer = modelOutput
+          ? ((await modelOutput.parseCompleteOutput(
+              { text: text },
+              { response: response, usage: usage, finishReason: finishReason },
+            )) as JSONValue)
+          : finalText;
+        if (modelOutput) finalResponse = answer;
+        finalResponse = await foldAgentFinished(hooks, answer, finishReason);
         await reply?.onFinalText(finalResponse);
         await lifecycle.emit("agent.finished", {
           finishReason: finishReason,
@@ -1838,6 +1804,7 @@ export async function runAgentLoop(
         broodsSession: session,
         nativeSession: activeHarnessSession,
         sandboxSession: harnessTurn.sandboxSession,
+        machine: harnessTurn.machine,
         reservationKey: harnessTurn.reservationKey,
         openApprovals: harnessStream?.openApprovals() ?? [],
         settled: settled,

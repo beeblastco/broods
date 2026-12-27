@@ -41,6 +41,7 @@ interface Result {
   traced: boolean;
   compared: number;
   mismatches: number;
+  unsupported: number;
   stateUnmodelled: number;
 }
 
@@ -262,25 +263,35 @@ async function damagedVerdict(
   source: string,
   damage: Damage,
 ): Promise<boolean | undefined> {
-  const encoded = `${encodeURIComponent(source)}.jsonl`;
-  const path = join(TRACES, encoded);
+  const path = tracePath(source);
   if (!existsSync(path)) return undefined;
   const lines = readFileSync(path, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Line)
-    .map(damage)
-    .filter((line): line is Line => line !== undefined);
+    .filter((line) => damage(line) !== undefined);
   if (lines.length === 0) return undefined;
+  const damaged = await conformLines(
+    source,
+    lines.map((line) => damage(line)!),
+  );
+  if (damaged.mismatches > 0 || damaged.stateUnmodelled > 0) return true;
+  const plain = await conformLines(source, lines);
+
+  // The twin refuses these very calls undamaged too, so there is nothing to catch.
+  return plain.unsupported === lines.length ? undefined : false;
+}
+
+async function conformLines(source: string, lines: Line[]): Promise<Result> {
   const directory = mkdtempSync(join(tmpdir(), "spec-twin-control-"));
   writeFileSync(
-    join(directory, encoded),
+    join(directory, `${encodeURIComponent(source)}.jsonl`),
     `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
   );
   const result = await conform(source, directory);
   rmSync(directory, { recursive: true, force: true });
 
-  return result.mismatches > 0 || result.stateUnmodelled > 0;
+  return result;
 }
 
 // Each run writes its own result file, so runs beside each other do not overwrite one another.
@@ -313,6 +324,7 @@ async function conform(
       traced: true,
       compared: 0,
       mismatches: 0,
+      unsupported: 0,
     }
   );
 }

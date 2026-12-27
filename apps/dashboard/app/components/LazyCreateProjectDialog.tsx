@@ -8,7 +8,10 @@ import type { CreateProjectDialog as Dialog } from "./CreateProjectDialog";
 const loadCreateProjectDialog = (): Promise<typeof Dialog> =>
   import("./CreateProjectDialog").then((mod) => mod.CreateProjectDialog);
 
-const CreateProjectDialog = dynamic(loadCreateProjectDialog);
+// Without its own fallback the load suspends the whole page, header included.
+const CreateProjectDialog = dynamic(loadCreateProjectDialog, {
+  loading: (): null => null,
+});
 
 /**
  * The new-project dialog, fetched the first time it opens, so its repo picker is not in every

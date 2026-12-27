@@ -34,6 +34,24 @@ test("the gateway reads the stream core writes, in the same environment", async 
   );
 });
 
+test("a closed conversation reader deletes its consumer", async (): Promise<void> => {
+  process.env.DEPLOYMENT_ENVIRONMENT = "production";
+  const { connection, used } = recordingConnection();
+
+  const messages = await readConversationStream({
+    connection: connection,
+    accountId: "acct1",
+    agentId: "agent1",
+    conversationKey: "conv-1",
+  });
+  await Bun.sleep(0);
+  expect(used.deleted).toBe(0);
+
+  await messages.close();
+  await Bun.sleep(0);
+  expect(used.deleted).toBe(1);
+});
+
 test("the gateway spends terminal tickets in its own environment's bucket", async (): Promise<void> => {
   const { connection, used } = recordingConnection();
   const spentTickets = natsSpentTickets(
@@ -57,11 +75,13 @@ function recordingConnection(): {
   used: {
     buckets: string[];
     consumed: { stream: string; subject: string }[];
+    deleted: number;
   };
 } {
   const used = {
     buckets: [] as string[],
     consumed: [] as { stream: string; subject: string }[],
+    deleted: 0,
   };
   const connection = {
     jetstreamManager: async (): Promise<unknown> => ({
@@ -83,7 +103,19 @@ function recordingConnection(): {
             subject: options.filterSubjects,
           });
 
-          return { consume: async (): Promise<unknown> => ({}) };
+          const closed = Promise.withResolvers<void>();
+
+          return {
+            consume: async (): Promise<unknown> => ({
+              close: async (): Promise<void> => closed.resolve(),
+              closed: (): Promise<void> => closed.promise,
+            }),
+            delete: async (): Promise<boolean> => {
+              used.deleted += 1;
+
+              return true;
+            },
+          };
         },
       },
       views: {

@@ -18,7 +18,10 @@ import {
 import { collectEnvPlaceholderNames } from "../../model/agentConfigCodec";
 import type { ScopedPolicy } from "../../model/access";
 import { stableJson } from "../../model/objects";
-import type { StageScopedRef } from "../../model/projectScope";
+import type {
+  ProjectStageScope,
+  StageScopedRef,
+} from "../../model/projectScope";
 import type { AuditActor, AuditResource } from "../../model/auditEvents";
 import { RUN_TOKEN_PREFIX } from "../../model/principal";
 import { ROLE_SESSION_TOKEN_PREFIX } from "../../model/roleRules";
@@ -267,17 +270,34 @@ export async function requireSelfAccount(
   return auth;
 }
 
+const requestLogins = new WeakMap<Request, Promise<AccountLogin | null>>();
+
+// Keyed on the request, never the token: the refusals and route auth share one resolve.
+export function requestAccountLogin(
+  ctx: ActionCtx,
+  req: Request,
+): Promise<AccountLogin | null> {
+  const token = bearerToken(req);
+  if (!token?.startsWith(CLI_TOKEN_PREFIX)) return Promise.resolve(null);
+  const cached = requestLogins.get(req);
+  if (cached) return cached;
+  const login = sha256Hex(token).then(
+    async (tokenHash): Promise<AccountLogin | null> =>
+      await ctx.runMutation(internal.cli.auth.resolveAccountLogin, {
+        tokenHash: tokenHash,
+      }),
+  );
+  requestLogins.set(req, login);
+
+  return login;
+}
+
 // A login lent to the agent dies with its user token: nothing it mints may outlive it.
 export async function lentLoginRefusal(
   ctx: ActionCtx,
   req: Request,
 ): Promise<Response | null> {
-  const token = bearerToken(req);
-  if (!token?.startsWith(CLI_TOKEN_PREFIX)) return null;
-  const login: AccountLogin | null = await ctx.runMutation(
-    internal.cli.auth.resolveAccountLogin,
-    { tokenHash: await sha256Hex(token) },
-  );
+  const login = await requestAccountLogin(ctx, req);
 
   return login?.lentToAgent
     ? jsonError(
@@ -292,12 +312,8 @@ export async function observedLoginRefusal(
   ctx: ActionCtx,
   req: Request,
 ): Promise<Response | null> {
-  const token = bearerToken(req);
-  if (req.method === "GET" || !token?.startsWith(CLI_TOKEN_PREFIX)) return null;
-  const login: AccountLogin | null = await ctx.runMutation(
-    internal.cli.auth.resolveAccountLogin,
-    { tokenHash: await sha256Hex(token) },
-  );
+  if (req.method === "GET") return null;
+  const login = await requestAccountLogin(ctx, req);
 
   return login?.observed ? readOnlyAfterLogs() : null;
 }
@@ -315,6 +331,31 @@ export function runTokenRefusal(req: Request): Response | null {
   return bearerToken(req)?.startsWith(RUN_TOKEN_PREFIX)
     ? jsonError(401, "run tokens cannot reach the config plane")
     : null;
+}
+
+// The stage `?project=<slug>&stage=<name>` names, or the refusal to send back.
+export async function resolveStageScope(
+  ctx: ActionCtx,
+  req: Request,
+  accountId: Id<"accounts">,
+  resources: string,
+): Promise<ProjectStageScope | Response> {
+  const params = new URL(req.url).searchParams;
+  const project = params.get("project")?.trim();
+  const stage = params.get("stage")?.trim();
+  if (!project || !stage) {
+    return jsonError(
+      400,
+      `${resources} are scoped to a stage: pass ?project=<slug>&stage=<name>`,
+    );
+  }
+  const scope = await ctx.runQuery(internal.account.mcp.resolveScope, {
+    accountId: accountId,
+    project: project,
+    stage: stage,
+  });
+
+  return scope ?? jsonError(404, "Project or stage not found");
 }
 
 // Best-effort, through core: it holds the provider credentials. Ephemeral rows are removed
@@ -516,7 +557,7 @@ async function resolveBearerAuth(
   }
 
   if (token.startsWith(CLI_TOKEN_PREFIX)) {
-    return await resolveCliLoginAuth(ctx, tokenHash);
+    return await resolveCliLoginAuth(ctx, req);
   }
   if (token.startsWith(RUNTIME_KEY_PREFIX)) {
     const deployment: {
@@ -548,12 +589,9 @@ async function resolveBearerAuth(
 
 async function resolveCliLoginAuth(
   ctx: ActionCtx,
-  tokenHash: string,
+  req: Request,
 ): Promise<ConfigAuth | null> {
-  const login: AccountLogin | null = await ctx.runMutation(
-    internal.cli.auth.resolveAccountLogin,
-    { tokenHash: tokenHash },
-  );
+  const login = await requestAccountLogin(ctx, req);
 
   if (!login) return null;
   const cliLogin = { authId: login.authId, lentToAgent: login.lentToAgent };

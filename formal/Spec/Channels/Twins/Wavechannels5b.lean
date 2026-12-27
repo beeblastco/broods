@@ -159,11 +159,10 @@ private def storeAttachment (c : Json) : Prog Json := do
       ("failure", .str message), ("receivedBytes", toJson received)]
   let size := get att "size"
   if !isUndef size then
-    let limit ← Prog.effect "limitForMediaType" [claimed]
-    if int size > int limit then
-      let again ← Prog.effect "limitForMediaType" [claimed]
-      let shown ← Prog.effect "formatBytes" [again]
-      return failed s!"file is larger than {text shown}" 0
+    match ← Prog.attempt "assertWithinLimit" [size, if nullish claimed then .null else claimed] with
+    | .pending => Prog.unsupported "the size check never finished"
+    | .threw error _ => return failed (← errorMessage error) 0
+    | .ok _ => pure ()
   match ← Prog.attempt "readAttachmentBytes" [att] with
   | .pending => Prog.unsupported "the read never finished"
   | .threw error _ => return failed (← errorMessage error) 0
@@ -214,6 +213,8 @@ private def createSlackChannel (c : Json) : Prog Json := do
   let logger ← loggerFor "slack"
   let _ ← Prog.effect "new SlackAdapter"
     [obj (present "apiUrl" (Twin.param c 5) ++
+      (if live (Twin.param c 5) then
+        [("webClientOptions", obj [("requestInterceptor", fnValue "withPublicHostFetch")])] else []) ++
       [("botToken", a c 0), ("signingSecret", a c 1), ("mode", .str "webhook"), ("logger", logger)])]
   return obj ([("name", .str "slack")] ++
     fns ["rehydrateAttachment", "canHandle", "authenticate", "parse", "actions", "applyReplyIn"])

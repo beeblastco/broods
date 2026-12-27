@@ -20,7 +20,7 @@ export function ProposedNode({
     <div
       data-proposed-node={failed ? "failed" : "add"}
       className={cn(
-        "relative flex h-(--card-height) w-44 flex-col rounded-lg border border-dashed bg-card",
+        "relative flex h-(--card-height) w-56 flex-col rounded-lg border border-dashed bg-card",
         failed ? "border-destructive" : "border-canvas-mount",
       )}
       style={{ "--card-height": `${NODE_HEIGHT}px` }}
@@ -39,11 +39,11 @@ export function ProposedNode({
         className={HANDLE_CLASS}
       />
       <div className="px-3 pt-2.5">
-        <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium">
+        <div className="flex min-w-0 items-center gap-1.5 text-sm font-medium">
           {Icon && <Icon className="size-3.5 shrink-0 text-muted-foreground" />}
           <span className="min-w-0 truncate text-foreground">{label}</span>
         </div>
-        <div className="mt-1 truncate text-2xs text-muted-foreground">
+        <div className="mt-0.5 truncate text-xs leading-4 text-muted-foreground">
           {template?.label}
         </div>
       </div>

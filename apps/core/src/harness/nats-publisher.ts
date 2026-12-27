@@ -1,6 +1,5 @@
 // Apart from shared/nats.ts, which the gateway also compiles: anything that logs stays here.
 
-import { headers as natsHeaders } from "nats.ws";
 import {
   logError,
   redactWithRunSecrets,
@@ -19,8 +18,7 @@ import {
 
 const DEFAULT_MAX_PAYLOAD_BYTES = 1024 * 1024;
 const ENCODER = new TextEncoder();
-// Headers (Nats-Msg-Id) count against max_payload too.
-const HEADER_ALLOWANCE_BYTES = 1024;
+const FLUSH_TIMEOUT_MS = 2_000;
 const TRUNCATED_FRAME_KEPT_FIELDS = [
   "id",
   "toolCallId",
@@ -59,7 +57,8 @@ export class LiveNatsPublisher implements NatsPublisher {
     if (!this.connectionPromise) return;
     try {
       const connection = await this.connectionPromise;
-      await connection.flush();
+      // The shared connection still sends what is queued, so a cut-off flush loses no frame.
+      await Promise.race([connection.flush(), Bun.sleep(FLUSH_TIMEOUT_MS)]);
     } catch {
       // The connect failure was already logged once.
     }
@@ -81,14 +80,11 @@ export class LiveNatsPublisher implements NatsPublisher {
       }
 
       this.sequence++;
-      // Core publish for live-subscriber speed; the bound stream still captures it,
-      // and Nats-Msg-Id dedupes a retry within the stream's duplicate_window.
-      const hdrs = natsHeaders();
-      hdrs.set("Nats-Msg-Id", `${this.headers.eventId}:${this.sequence}`);
+      // Core publish for live-subscriber speed; the bound stream still captures it. No
+      // Nats-Msg-Id: a background job's answer reuses its run's event id and would be deduped.
       connection.publish(
         this.subject,
         this.encodeWithinLimit(connection, this.redactPayload(data)),
-        { headers: hdrs },
       );
     } catch (err) {
       logError("NATS response publish failed", {
@@ -107,7 +103,7 @@ export class LiveNatsPublisher implements NatsPublisher {
     const encoded = ENCODER.encode(JSON.stringify(this.envelope(data)));
     const maxPayload =
       connection.info?.max_payload ?? DEFAULT_MAX_PAYLOAD_BYTES;
-    if (encoded.byteLength <= maxPayload - HEADER_ALLOWANCE_BYTES) {
+    if (encoded.byteLength <= maxPayload) {
       return encoded;
     }
     logError("NATS response frame over max_payload; payload dropped", {

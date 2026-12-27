@@ -9,11 +9,13 @@ import { useQuery } from "convex/react";
 import { usePathname } from "next/navigation";
 import { useMemo } from "react";
 
-// A null project subscribes to nothing: the shell passes null until the palette or dock is
-// first wanted, since most pages never read the index.
+// Subscribes to nothing until `awake`: most pages never open the palette or the dock.
+// Outside a project the rows are the projects alone.
 export function useDashboardIndex(
-  projectId: Id<"projects"> | null,
+  openProjectId: Id<"projects"> | null,
+  awake: boolean,
 ): readonly SearchItem[] {
+  const projectId = awake ? openProjectId : null;
   const pathname = usePathname();
   const { stageId, stageArgs } = useStage();
   const projectArgs = projectId ? { projectId: projectId } : "skip";
@@ -27,14 +29,21 @@ export function useDashboardIndex(
     api.environmentVariables.list,
     projectId && stageId ? { projectId: projectId, stageId: stageId } : "skip",
   );
-  const projects = useQuery(
-    api.dashboardReads.projects,
-    projectId ? {} : "skip",
-  );
+  const projects = useQuery(api.dashboardReads.projects, awake ? {} : "skip");
   const stages = useQuery(api.dashboardReads.stages, projectArgs);
 
   return useMemo(() => {
-    if (!projectId) return [];
+    const projectItems = (projects ?? [])
+      .filter((project) => project._id !== projectId)
+      .map((project): SearchItem => ({
+        detail: "project",
+        group: "Projects",
+        id: `project:${project._id}`,
+        keywords: ["project", project.slug],
+        target: { href: `/${project._id}`, type: "navigate" },
+        title: project.name,
+      }));
+    if (!projectId) return projectItems;
     const items: SearchItem[] = [];
 
     for (const item of NAV_ITEMS) {
@@ -122,18 +131,6 @@ export function useDashboardIndex(
       });
     }
 
-    for (const project of projects ?? []) {
-      if (project._id === projectId) continue;
-      items.push({
-        detail: "project",
-        group: "Projects",
-        id: `project:${project._id}`,
-        keywords: ["project", project.slug],
-        target: { href: `/${project._id}`, type: "navigate" },
-        title: project.name,
-      });
-    }
-
-    return items;
+    return [...items, ...projectItems];
   }, [canvas, crons, envVars, pathname, projectId, projects, stageId, stages]);
 }

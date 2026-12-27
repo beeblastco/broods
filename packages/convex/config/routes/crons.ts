@@ -153,7 +153,7 @@ async function handleCronRunsRoute(
   accountId: Id<"accounts">,
   cronId: string,
 ): Promise<Response> {
-  if (req.method !== "GET") return methodNotAllowed(["GET"]);
+  if (req.method !== "GET") return methodNotAllowed(["GET", "POST"]);
   const ownedCronId = cronId as Id<"crons">;
 
   // A cron id that is not a real id reads as an empty list, not a 500.

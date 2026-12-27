@@ -4,7 +4,9 @@ import type { MutationCtx } from "../_generated/server";
 import { internalQuery, mutation } from "../_generated/server";
 import { authKit } from "../auth";
 import { orgDoc } from "../dashboardReads";
+import { requireAuthUser } from "../model/authUser";
 import { purgeOrg } from "../model/cascade";
+import { signedInUser } from "./members";
 import { uniqueOrgSlug } from "../lib/slug";
 import { ClientError } from "../model/clientError";
 import { hasDashboardPermission } from "../model/access";
@@ -30,15 +32,8 @@ export const create = mutation({
   handler: async (ctx, args): Promise<Id<"orgs">> => {
     const { name } = args;
 
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
-
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_authId", (q) => q.eq("authId", authUser.id))
-      .unique();
+    const authUser = await requireAuthUser(ctx);
+    const user = await userByAuthId(ctx, authUser.id);
     if (!user) {
       throw new Error("User row not found; webhook sync pending");
     }
@@ -81,10 +76,7 @@ export const getOrCreate = mutation({
   args: {},
   returns: orgBootstrapValidator,
   handler: async (ctx): Promise<OrgBootstrap> => {
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
+    const authUser = await requireAuthUser(ctx);
 
     return await getOrCreateActiveOrg(ctx, authUser.id);
   },
@@ -96,18 +88,7 @@ export const remove = mutation({
   handler: async (ctx, args): Promise<null> => {
     const { orgId } = args;
 
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
-
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_authId", (q) => q.eq("authId", authUser.id))
-      .unique();
-    if (!user) {
-      throw new Error("User row not found");
-    }
+    const { caller: user } = await signedInUser(ctx);
 
     await requireOrgMember(ctx, orgId, user._id, "owner");
 
@@ -123,18 +104,7 @@ export const setActive = mutation({
   handler: async (ctx, args): Promise<null> => {
     const { orgId } = args;
 
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
-
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_authId", (q) => q.eq("authId", authUser.id))
-      .unique();
-    if (!user) {
-      throw new Error("User row not found");
-    }
+    const { caller: user } = await signedInUser(ctx);
 
     await requireOrgMember(ctx, orgId, user._id);
 
@@ -154,18 +124,7 @@ export const update = mutation({
   handler: async (ctx, args): Promise<null> => {
     const { orgId, name } = args;
 
-    const authUser = await authKit.getAuthUser(ctx);
-    if (!authUser) {
-      throw new Error("User not found or not authenticated");
-    }
-
-    const user = await ctx.db
-      .query("users")
-      .withIndex("by_authId", (q) => q.eq("authId", authUser.id))
-      .unique();
-    if (!user) {
-      throw new Error("User row not found");
-    }
+    const { caller: user } = await signedInUser(ctx);
 
     await requireOrgMember(ctx, orgId, user._id, "admin");
 

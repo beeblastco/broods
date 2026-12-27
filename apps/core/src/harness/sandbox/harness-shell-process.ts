@@ -156,19 +156,24 @@ export class HarnessShellProcess {
       `rm -f ${q(`${root}.exit`)} ${q(`${root}.pid`)}`,
       `setsid bash -c "$(printf %s ${q(wrapperBase64)} | base64 -d)" < /dev/null > /dev/null 2>&1 &`,
       "__attempt=0",
-      `while [ ! -f ${q(`${root}.pid`)} ] && [ "$__attempt" -lt 100 ]; do sleep 0.01; __attempt=$((__attempt + 1)); done`,
-      `[ -f ${q(`${root}.pid`)} ]`,
+      `while [ ! -s ${q(`${root}.pid`)} ] && [ "$__attempt" -lt 100 ]; do sleep 0.01; __attempt=$((__attempt + 1)); done`,
+      // The wrapper goes first, so a launch reported as failed can no longer start its command.
+      `[ -s ${q(`${root}.pid`)} ] || { { kill -KILL "$!" -"$!"; wait "$!"; } 2>/dev/null; rm -f ${q(root)}.*; exit 1; }`,
     ].join("\n");
-    const result = await options.executor.exec(launch, {
-      ...(options.env ? { env: options.env } : {}),
-      ...(options.abortSignal ? { abortSignal: options.abortSignal } : {}),
-    });
+    // No abort signal: a launch dropped halfway leaves a command that nothing can kill.
+    const result = await options.executor.exec(
+      launch,
+      options.env ? { env: options.env } : undefined,
+    );
     if (result.exitCode !== 0) {
       throw shellProcessError("spawn command", result);
     }
 
     const process = new HarnessShellProcess(options.executor, root, options);
-    if (options.abortSignal) void process.wait().catch(() => {});
+    if (options.abortSignal) {
+      void process.wait().catch(() => {});
+      options.abortSignal.throwIfAborted();
+    }
 
     return process;
   }
@@ -215,24 +220,22 @@ export class HarnessShellProcess {
   }
 
   async #waitForExit(): Promise<{ exitCode: number }> {
-    for (;;) {
-      const status = await this.#status();
-      if (status.state !== "running") {
-        const result = {
-          exitCode: status.state === "done" ? status.exitCode : 1,
-        };
-        await Promise.all([this.#stdoutDone, this.#stderrDone]);
-        await this.#executor
-          .exec(
-            `rm -f ${PROCESS_FILES.map((extension) =>
-              shellQuote(`${this.#root}.${extension}`),
-            ).join(" ")}`,
-          )
-          .catch(() => {});
-
-        return result;
+    try {
+      let status = await this.#status();
+      while (status.state === "running") {
+        await delay(PROCESS_POLL_INTERVAL_MS);
+        status = await this.#status();
       }
-      await delay(PROCESS_POLL_INTERVAL_MS);
+      await Promise.all([this.#stdoutDone, this.#stderrDone]);
+      // A kill still running would write its exit file again after the cleanup.
+      await this.#killPromise?.catch(() => {});
+      await this.#removeFiles().catch(() => {});
+
+      return { exitCode: status.state === "done" ? status.exitCode : 1 };
+    } catch (error) {
+      // Nothing looks at a killed command again, so its files go here too.
+      void this.#killPromise?.then(() => this.#removeFiles()).catch(() => {});
+      throw error;
     }
   }
 
@@ -241,13 +244,22 @@ export class HarnessShellProcess {
     const result = await this.#executor.exec(
       [
         `if [ -f ${q(`${this.#root}.pid`)} ]; then kill -TERM -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; sleep 0.05; kill -KILL -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; fi`,
-        `[ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
+        // Without `.running` the command already ended, and its files may be gone.
+        `[ ! -f ${q(`${this.#root}.running`)} ] || [ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
         `rm -f ${q(`${this.#root}.running`)}`,
       ].join("; "),
     );
     if (result.exitCode !== 0) {
       throw shellProcessError("kill command", result);
     }
+  }
+
+  async #removeFiles(): Promise<void> {
+    await this.#executor.exec(
+      `rm -f ${PROCESS_FILES.map((extension) =>
+        shellQuote(`${this.#root}.${extension}`),
+      ).join(" ")}`,
+    );
   }
 
   #status(): Promise<
@@ -279,8 +291,9 @@ export class HarnessShellProcess {
     const q = shellQuote;
     const result = await this.#executor.exec(
       [
-        `if [ -f ${q(`${this.#root}.exit`)} ]; then echo "done $(cat ${q(`${this.#root}.exit`)})"`,
-        `elif [ -f ${q(`${this.#root}.running`)} ] && { [ ! -f ${q(`${this.#root}.pid`)} ] || kill -0 "$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null; }; then echo running`,
+        // The exit code lands before `.running` goes, so it is read last and never while empty.
+        `if [ ! -s ${q(`${this.#root}.exit`)} ] && [ -f ${q(`${this.#root}.running`)} ] && { [ ! -f ${q(`${this.#root}.pid`)} ] || kill -0 "$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null; }; then echo running`,
+        `elif [ -s ${q(`${this.#root}.exit`)} ]; then echo "done $(cat ${q(`${this.#root}.exit`)})"`,
         "else echo unknown",
         "fi",
       ].join("; "),
@@ -438,6 +451,7 @@ function raceWithAbort<T>(
 ): Promise<T> {
   if (!abortSignal) return promise;
   if (abortSignal.aborted) {
+    void promise.catch(() => {});
     void Promise.resolve(onAbort()).catch(() => {});
 
     return Promise.reject(

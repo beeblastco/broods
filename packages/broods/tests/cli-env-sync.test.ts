@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const CLI = new URL("../src/cli/index.ts", import.meta.url).pathname;
+import { runCliProcess } from "./fixtures/run-cli.ts";
 const RESOURCES_MODULE = join(import.meta.dir, "..", "src", "resources.ts");
 
 const LOCAL_VALUES = {
@@ -182,11 +182,8 @@ async function runCli(
   baseUrl: string,
   args: string[],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn({
-    cmd: [process.execPath, CLI, ...args],
+  return await runCliProcess(args, {
     cwd: cwd,
-    stdout: "pipe",
-    stderr: "pipe",
     // Minimal env: the runner's own BROODS_* vars would shadow `.env.local`.
     env: {
       PATH: process.env.PATH ?? "",
@@ -196,13 +193,6 @@ async function runCli(
       NO_COLOR: "1",
     },
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-
-  return { exitCode: exitCode, stdout: stdout, stderr: stderr };
 }
 
 function sha256Hex(value: string): string {

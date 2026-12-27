@@ -104,9 +104,9 @@ export const support = defineAgent({
 `,
   );
   await writeFile(join(cwd, ".env.local"), 'BROODS_PROJECT="demo-app"\n');
-  const run = async (command: string): Promise<string> => {
+  const run = async (...command: string[]): Promise<string> => {
     const proc = Bun.spawn({
-      cmd: [process.execPath, CLI, command, "--overwrite"],
+      cmd: [process.execPath, CLI, ...command],
       cwd: cwd,
       stdout: "pipe",
       stderr: "pipe",
@@ -127,7 +127,7 @@ export const support = defineAgent({
     return stdout + stderr;
   };
 
-  const deployed = await run("deploy");
+  const deployed = await run("deploy", "--overwrite");
   const listed = await run("deploys");
 
   expect(sent).toHaveLength(1);

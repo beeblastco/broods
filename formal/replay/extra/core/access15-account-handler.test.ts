@@ -131,7 +131,7 @@ describe("handleAccountRequest", (): void => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toMatchObject({
-      error: { message: "Account not found" },
+      error: { message: "Account not found", code: "account_not_found" },
     });
   });
 

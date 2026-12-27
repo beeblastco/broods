@@ -35,7 +35,7 @@ import { useStage } from "@/app/hooks/useStage";
 import { toErrorMessage } from "@/app/lib/errors";
 import { cn } from "@/app/lib/utils";
 import { api } from "@broods/convex/_generated/api";
-import type { Doc, Id } from "@broods/convex/_generated/dataModel";
+import type { Id } from "@broods/convex/_generated/dataModel";
 import {
   LIVE_DEPLOYMENT_REGIONS,
   type DeploymentRegion,
@@ -69,7 +69,7 @@ export function StageSelector(): React.JSX.Element | null {
   const stages = useQuery(
     api.dashboardReads.stages,
     projectId ? { projectId: projectId } : "skip",
-  ) as Doc<"stages">[] | undefined;
+  );
   const ensureDefault = useMutation(api.stage.ensureDefault);
   const createStage = useMutation(api.stage.create);
   const initializeProduction = useMutation(api.stage.initializeProduction);
@@ -102,10 +102,10 @@ export function StageSelector(): React.JSX.Element | null {
     const defaultStage = stages.find((stage) => stage.isDefault);
     const hasDevelopmentDefault =
       defaultStage && defaultStage.kind === "development";
-    if (stages.length === 0 || !developmentStage || !hasDevelopmentDefault) {
+    if (!hasDevelopmentDefault) {
       ensureDefault({ projectId: projectId }).catch(console.error);
     }
-  }, [projectId, stages, developmentStage, ensureDefault]);
+  }, [projectId, stages, ensureDefault]);
 
   if (!projectId) {
     return null;
@@ -120,7 +120,7 @@ export function StageSelector(): React.JSX.Element | null {
     return null;
   }
 
-  const selectedStage = stages.find((e: Doc<"stages">) => e._id === stageId);
+  const selectedStage = stages.find((e) => e._id === stageId);
 
   async function handleCreate(): Promise<void> {
     if (!newName.trim() || !projectId) return;
@@ -194,7 +194,7 @@ export function StageSelector(): React.JSX.Element | null {
             <DropdownMenuLabel variant="muted">Stages</DropdownMenuLabel>
 
             <div className="min-h-0 flex-1 fade-block overflow-y-auto">
-              {stages.map((stage: Doc<"stages">) => (
+              {stages.map((stage) => (
                 <DropdownMenuItem
                   key={stage._id}
                   inset
@@ -275,6 +275,7 @@ export function StageSelector(): React.JSX.Element | null {
                 <div className="grid gap-2">
                   <button
                     type="button"
+                    aria-pressed={createMode === "empty"}
                     onClick={() => setCreateMode("empty")}
                     className={cn(
                       "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors",
@@ -294,6 +295,7 @@ export function StageSelector(): React.JSX.Element | null {
 
                   <button
                     type="button"
+                    aria-pressed={createMode === "duplicate"}
                     onClick={() => setCreateMode("duplicate")}
                     className={cn(
                       "flex cursor-pointer items-start gap-3 rounded-lg border p-3 text-left transition-colors",
@@ -319,7 +321,7 @@ export function StageSelector(): React.JSX.Element | null {
                     Copy from
                   </Label>
                   <Select
-                    items={stages.map((stage: Doc<"stages">) => ({
+                    items={stages.map((stage) => ({
                       label: stage.name,
                       value: stage._id,
                     }))}
@@ -328,11 +330,11 @@ export function StageSelector(): React.JSX.Element | null {
                       setDuplicateFromId((val || null) as Id<"stages"> | null)
                     }
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger id="dup-source" className="w-full">
                       <SelectValue placeholder="Select stage…" />
                     </SelectTrigger>
                     <SelectContent>
-                      {stages.map((stage: Doc<"stages">) => (
+                      {stages.map((stage) => (
                         <SelectItem key={stage._id} value={stage._id}>
                           {stage.name}
                         </SelectItem>

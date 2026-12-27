@@ -42,11 +42,22 @@ const envValueSecretsCache = new Map<string, readonly string[]>();
 const compiledSecretsCache = new WeakMap<readonly string[], CompiledSecrets>();
 let cachedEnvValues: string[] = [];
 let cachedEnvSnapshot = new Map<string, string>();
-let lastCompiledInput: readonly string[] | undefined;
-let lastCompiledResult: CompiledSecrets | undefined;
 
 export function collectSecretValues(value: unknown): string[] {
   const secrets = new Set<string>();
+  const addEnvValue = (
+    envName: string | undefined,
+    envValue: unknown,
+  ): void => {
+    if (
+      typeof envValue === "string" &&
+      (!envName ||
+        isSecretKey(envName) ||
+        !PUBLIC_ENV_NAME_PATTERN.test(envName))
+    ) {
+      secrets.add(envValue);
+    }
+  };
 
   const visit = (current: unknown): void => {
     if (!current || typeof current !== "object") return;
@@ -68,39 +79,19 @@ export function collectSecretValues(value: unknown): string[] {
 
     for (const key in record) {
       const nested = record[key];
-      const isEnvContainer =
-        key === "env" ||
-        key === "envVars" ||
-        key === "environmentVariables" ||
-        key === "runtimeVariables" ||
-        ENV_CONTAINER_NAMES.has(key.toLowerCase().replace(/[-_]/g, ""));
+      const isEnvContainer = ENV_CONTAINER_NAMES.has(
+        key.toLowerCase().replace(/[-_]/g, ""),
+      );
       if (isEnvContainer && nested && typeof nested === "object") {
         if (Array.isArray(nested)) {
           for (const entry of nested) {
-            if (!entry || typeof entry !== "object" || !("value" in entry)) {
-              continue;
-            }
-            const envName = entryName(entry);
-            const envValue = entry.value;
-            if (
-              typeof envValue === "string" &&
-              (!envName ||
-                isSecretKey(envName) ||
-                !PUBLIC_ENV_NAME_PATTERN.test(envName))
-            ) {
-              secrets.add(envValue);
+            if (entry && typeof entry === "object" && "value" in entry) {
+              addEnvValue(entryName(entry), entry.value);
             }
           }
         } else {
           for (const [envName, envValue] of Object.entries(nested)) {
-            if (
-              typeof envValue === "string" &&
-              (!envName ||
-                isSecretKey(envName) ||
-                !PUBLIC_ENV_NAME_PATTERN.test(envName))
-            ) {
-              secrets.add(envValue);
-            }
+            addEnvValue(envName, envValue);
           }
         }
       }
@@ -315,20 +306,10 @@ const compiledSerializedCache = new WeakMap<
 
 function compileSecrets(secretValues: readonly string[]): CompiledSecrets {
   if (secretValues.length === 0) return EMPTY_COMPILED_SECRETS;
-  if (secretValues === lastCompiledInput && lastCompiledResult) {
-    return lastCompiledResult;
-  }
   const cached = compiledSecretsCache.get(secretValues);
-  if (cached) {
-    lastCompiledInput = secretValues;
-    lastCompiledResult = cached;
-
-    return cached;
-  }
+  if (cached) return cached;
   const compiled = buildCompiledSecrets(matchableSecrets(secretValues));
   compiledSecretsCache.set(secretValues, compiled);
-  lastCompiledInput = secretValues;
-  lastCompiledResult = compiled;
 
   return compiled;
 }
@@ -433,8 +414,6 @@ function matchableSecrets(secretValues: readonly string[]): string[] {
   for (const secret of secretValues) {
     if (secret.length >= 4) unique.add(secret);
   }
-  if (unique.size <= 1) return [...unique];
-
   return [...unique].sort((left, right) => right.length - left.length);
 }
 

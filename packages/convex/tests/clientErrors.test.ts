@@ -24,7 +24,12 @@ test("a malformed hook answers 400", async () => {
   const t = errorTest();
   await seed(t);
 
-  const response = await send(t, "POST", "/v1/hooks", { events: [] });
+  const response = await send(
+    t,
+    "POST",
+    "/v1/hooks?project=demo-app&stage=development",
+    { events: [] },
+  );
 
   expect(response.status).toBe(400);
   expect(await errorOf(response)).toEqual({
@@ -101,7 +106,8 @@ test("an unexpected CLI failure answers a generic 500", async () => {
 
   expect(response.status).toBe(500);
   expect(await errorOf(response)).toEqual({
-    message: "CLI request failed",
+    message:
+      "The server hit an unexpected error. Try again. On a self-hosted server, the Convex logs have the cause.",
     type: "api_error",
     code: "internal_error",
   });

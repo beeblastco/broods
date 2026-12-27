@@ -260,6 +260,15 @@ describe("MCP connections", () => {
     expect((await send("GET", "ticket-read")).status).toBe(200);
   });
 
+  it("names the allowed methods when it refuses one", async () => {
+    const response = await handleMcpConnectionRequest(
+      request("PATCH", "/v1/mcp-connections/server_1"),
+    );
+
+    expect(response.status).toBe(405);
+    expect(response.headers.get("Allow")).toBe("GET, POST, DELETE");
+  });
+
   it("answers a malformed escape in the server id as not found", async () => {
     const response = await handleMcpConnectionRequest(
       request("GET", "/v1/mcp-connections/%E0"),

@@ -49,6 +49,9 @@ function DetailsFixture({
 }): React.JSX.Element {
   const [editName, setEditName] = useState(AGENT.name);
   const noop = async (): Promise<void> => {};
+  const refuse = async (): Promise<void> => {
+    throw new Error("Channel config refused.");
+  };
 
   return (
     <section data-fixture={name} className="w-96 rounded-md border">
@@ -57,7 +60,7 @@ function DetailsFixture({
         locked={locked}
         projectId={undefined}
         stageId={undefined}
-        activeDeployment={undefined}
+        activeDeployment={null}
         editName={editName}
         setEditName={setEditName}
         onSaveName={noop}
@@ -65,7 +68,7 @@ function DetailsFixture({
         modelKeyMissing={null}
         onSaveModelSettings={noop}
         onUpdateToolConfig={noop}
-        onUpdateChannelConfig={noop}
+        onUpdateChannelConfig={locked ? noop : refuse}
         onUpdateModelReasoning={noop}
         onUpdatePublicAccess={noop}
         onUpdateBrowser={noop}

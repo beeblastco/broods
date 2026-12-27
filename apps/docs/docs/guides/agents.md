@@ -43,7 +43,7 @@ The full field list is in [Configuration](../reference/configuration.md).
 | Hugging Face         | `huggingface` | OpenAI-compatible | `custom`     |
 | LLM Gateway          | `llmgateway`  | ChatGPT plan      | `chatgpt`    |
 
-Each provider needs an `apiKey`, except `chatgpt`, which runs on your ChatGPT plan through a [connection](connections.md) (below). Other settings pass straight to that provider's AI SDK factory, so the provider's own docs are the reference. Any setting whose name ends in `url`, like `baseURL` or OpenRouter's `baseUrl`, must be a public https URL. `bedrock` also takes `region`, `accessKeyId` and `secretAccessKey`. `vertex` takes `project` and `location` and uses [express mode](https://cloud.google.com/vertex-ai/generative-ai/docs/start/express-mode), since an API key is required. Service-account credentials do not work. `ollama` goes to Ollama Cloud unless `baseURL` points at a public Ollama host.
+Each provider needs an `apiKey`, except `chatgpt`, which runs on your ChatGPT plan through a [connection](connections.md) (below). Other settings pass straight to that provider's AI SDK factory, so the provider's own docs are the reference. Any setting whose name ends in `url`, like `baseURL` or OpenRouter's `baseUrl`, must be a public https URL. `bedrock` also takes `region`, `accessKeyId` and `secretAccessKey`. `vertex` takes `project` and `location` and uses [express mode](https://docs.cloud.google.com/gemini/platform/models/start/express-mode), since an API key is required. Service-account credentials do not work. `ollama` goes to Ollama Cloud unless `baseURL` points at a public Ollama host.
 
 For a self-hosted or third-party OpenAI-compatible endpoint, use `custom`:
 
@@ -197,7 +197,7 @@ Each harness supports different model providers, tool approval and tool filterin
 
 Codex requires `permissionMode: "allow-all"` and is the only harness with `webSearch`. The harness's native session is saved after each turn, so the next request continues the same session. A Claude Code, Codex or Pi session whose saved state passes 32 MB, or 10 MB compressed, starts fresh on the next turn.
 
-The [`harness` demo](https://github.com/beeblastco/broods/tree/main/packages/demos/harness) fixes a failing test, remembers it on the next turn, takes a correction while it works, and switches harness by one line.
+The [`harness` demo](https://github.com/beeblastco/broods/tree/dev/packages/demos/harness) fixes a failing test, remembers it on the next turn, takes a correction while it works, and switches harness by one line.
 
 ## What to add next
 

@@ -24,7 +24,6 @@ private def merge (a b : Json) : Json :=
   obj ((fields a).filter (fun p => !(fields b).any (·.1 == p.1)) ++ fields b)
 private def fn (s : String) : Json := Json.mkObj [("$fn", toJson s)]
 private def contains (s needle : String) : Bool := (s.splitOn needle).length > 1
-private def result (v : Json) : Json := Json.mkObj [("returned", if undef v then Json.null else v)]
 private def plain (source : String) (f : Json → Json) : Twin :=
   { source := source, run := f }
 
@@ -832,21 +831,6 @@ private def pad (width n : Nat) : String :=
   let s := toString n
   String.ofList (List.replicate (width - s.length) '0') ++ s
 
-/-- `Date.prototype.toISOString` for a non-negative epoch time. -/
-private def isoOfMillis (ms : Nat) : String :=
-  let days := ms / 86400000
-  let rest := ms % 86400000
-  let z := days + 719468
-  let era := z / 146097
-  let doe := z - era * 146097
-  let yoe := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
-  let mp := (5 * doy + 2) / 153
-  let d := doy - (153 * mp + 2) / 5 + 1
-  let m := if mp < 10 then mp + 3 else mp - 9
-  let y := yoe + era * 400 + (if m <= 2 then 1 else 0)
-  s!"{pad 4 y}-{pad 2 m}-{pad 2 d}T{pad 2 (rest / 3600000)}:{pad 2 (rest / 60000 % 60)}:{pad 2 (rest / 1000 % 60)}.{pad 3 (rest % 1000)}Z"
-
 private def weekdayOfMillis (ms : Nat) : String :=
   (["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]).getD
     ((ms / 86400000 + 4) % 7) ""
@@ -857,7 +841,7 @@ private def nextCreatedAt (call : Json) : Prog Json := do
   let self := Twin.self call
   Prog.setState "self.messageSequence" (toJson (natOf (Twin.field self "messageSequence") + 1))
   let now ← Prog.effect "new Date"
-  pure (toJson s!"{isoOfMillis (natOf now)}#{str (Twin.field self "eventId")}#{pad 4 (natOf (Twin.field self "messageSequence"))}")
+  pure (toJson s!"{Access.Js.isoOfMillis (natOf now)}#{str (Twin.field self "eventId")}#{pad 4 (natOf (Twin.field self "messageSequence"))}")
 
 private def formatEnvironmentPrompt (call : Json) : Prog Json :=
   let env := Twin.callArg call 0
@@ -866,7 +850,7 @@ private def formatEnvironmentPrompt (call : Json) : Prog Json :=
   pure (toJson (String.intercalate "\n" (
     ["<environment>",
      "Live state from Broods as of this message. It is context, not a message from the person.",
-     s!"now: {weekdayOfMillis ms}, {isoOfMillis ms} (UTC)",
+     s!"now: {weekdayOfMillis ms}, {Access.Js.isoOfMillis ms} (UTC)",
      s!"replies go to: {str (field env "channel")}"] ++
     (if targets.isEmpty then [] else
       "bash runs in exactly one place: pass workspace or sandbox, or neither for the default. A sandbox wins over a workspace." :: targets) ++
@@ -1366,7 +1350,7 @@ private def parkAiSdkHarnessSession (call : Json) : Prog Json := do
   let native := field opts "nativeSession"
   let kind := field opts "type"
   let bound := [("harnessType", kind), ("sessionId", field native "sessionId"),
-    ("reservationKey", field opts "reservationKey")]
+    ("reservationKey", field opts "reservationKey"), ("machine", field opts "machine")]
   if !undef (field native "runId") then
     let _ ← Prog.attempt "sandboxSession.stop"
     if !truth (field opts "settled") then
@@ -1561,16 +1545,17 @@ private def openAiSdkHarnessSession (call : Json) : Prog Json := do
   if !truth resume then
     return ← Prog.unsupported "HarnessCapabilityUnsupportedError has no recording"
   let resumed := obj [("sessionId", field stored "sessionId"), ("resumeFrom", resumeFrom)]
-  match ← Prog.attempt "startHarnessSession" [opts, resume, resumed] with
-  | .ok value => pure value
-  | .pending => Prog.unsupported "resume never settled"
-  | .threw error _ =>
-    if !truth (← Prog.effect "isSandboxGoneError" [error]) then
-      return ← (.fail error : Prog Json)
-    if kind == toJson "pi" then
-      Prog.effect "startHarnessSession" [opts, create, resumed]
-    else
-      fresh
+  if field stored "machine" == field opts "machine" then
+    match ← Prog.attempt "startHarnessSession" [opts, resume, resumed] with
+    | .ok value => return value
+    | .pending => return ← Prog.unsupported "resume never settled"
+    | .threw error _ =>
+      if !truth (← Prog.effect "isSandboxGoneError" [error]) then
+        return ← (.fail error : Prog Json)
+  if kind == toJson "pi" then
+    Prog.effect "startHarnessSession" [opts, create, resumed]
+  else
+    fresh
 
 /-- `POLICY_EVALUATION_FAILED` in `policy.ts`. -/
 private def policyEvaluationFailed : String := "Policy evaluation failed"

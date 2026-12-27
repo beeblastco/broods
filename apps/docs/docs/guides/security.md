@@ -4,7 +4,7 @@ Who can see and change what, which credential to use where, and how your data is
 
 ## Dashboard roles
 
-Access follows organization membership. A member reads, an admin or owner writes. Removing or demoting someone takes effect on their next request, and their `broods login` stops working.
+Access follows organization membership. A member reads, an admin or owner writes. The one exception is the dashboard agent's Apply, Revert and Sync: a member may deploy any stage with them except Production, which takes an admin or owner. Removing or demoting someone takes effect on their next request, and their `broods login` stops working.
 
 Nobody joins an organization without saying yes. Someone with `members:write` invites an email under Organization settings, Members; no email is sent, so tell the person. The invitation shows as Pending invitations under the members table and gives no access of any kind until it is accepted. An email that has never signed in to Broods can be invited too: the invitation waits on that address and appears once its owner signs in with it, verified. The invited person sees a line under the header on every page and accepts or declines it there, once their email is verified. Only the address an invitation went to accepts it: if the invited person's sign-in email changes, they can still decline but no longer accept, and an admin revokes it and invites the new address. An invitation and its seat go when its sender leaves, is removed or deletes their account; it lapses at accept when its sender can no longer grant its role. Revoke on a pending row withdraws it. Any member except the owner leaves from their own row in Members; the owner deletes the organization instead.
 
@@ -19,13 +19,15 @@ A custom role, made under Organization settings, Roles, sits on the member tier 
 | Reveal or rotate the runtime key                                                        | no     | yes          |
 | Generate or rotate the user token signing secret                                        | no     | yes          |
 | Turn an agent's user token requirement on or off                                        | no     | yes          |
+| Apply, revert or sync the dashboard agent's edits on a stage other than Production      | yes    | yes          |
+| Apply, revert or sync the dashboard agent's edits on Production                         | no     | yes          |
 | Create, clone or promote a stage. Create or delete a project.                           | no     | yes          |
 | Manage agent webhooks and scheduled jobs                                                | no     | yes          |
 | Exec, open a terminal, snapshot, suspend or terminate a sandbox                         | no     | yes          |
 | Call an MCP tool from the explorer. Create or revoke project keys and roles.            | no     | yes          |
 | Reveal a sensitive trace step (see [Sensitive tools](observability.md#sensitive-tools)) | no     | yes          |
 
-The CLI and `/mcp` sign in any member. Owners and admins get everything above. Another member gets the account API routes their custom role's policies allow (`agents:read`, `env:write` and the like), a stage session where it allows `runs:read` (read-only, starting no run, unless it also allows `runs:write`), and `broods trace --reveal` where it also grants "See sensitive trace content". What has no policy action (deploys, env sync, keys, roles, projects, stages, `broods org`, machines, connections, GitHub) stays with owners and admins.
+The CLI and `/mcp` sign in any member. Owners and admins get everything above. Another member gets the account API routes their custom role's policies allow (`agents:read`, `env:write` and the like), a stage session where it allows `runs:read` (read-only, starting no run, unless it also allows `runs:write`), and `broods trace --reveal` where it also grants "See sensitive trace content". What has no policy action (deploys from the CLI, env sync, keys, roles, projects, stages, `broods org`, machines, connections, GitHub) stays with owners and admins. A role with `keys:write` on a stage can make a project key, and that key deploys the stage from the CLI, Production included.
 
 ## Credentials
 
@@ -161,7 +163,7 @@ const scoped = new BroodsAccountClient({ sessionToken: session.token }); // can 
 
 - Actions are `<resource>:read` and `<resource>:write` for `account`, `agents`, `audit`, `channels`, `crons`, `env`, `hooks`, `mcp`, `policies`, `sandboxes`, `skills` and `workspaces`.
 - `resources.resourceIds` limits a rule to specific ids, `"*"` for all. A deny beats an allow, and no matching allow means `403`.
-- `projectId` and `stageId` pin a role to one stage. A pinned session reaches only agents, crons, channels, MCP servers, policies, sandboxes and workspaces on that stage. Lists, creates, and account-wide resources such as the account, audit, env, hooks and skills answer `403`. A write that points one of its resources at another stage's, such as a production sandbox on a development agent or a cron moved to a production agent, answers `400`. So does an agent or workspace write that names an account env var as `${NAME}` the session may not read with `env:read` (a workspace's R2 keys are such names), which a pinned session never may, or that repoints an MCP server (its URL, transport, bundle or OAuth) whose agents send it such a name.
+- `projectId` and `stageId` pin a role to one stage. A pinned session reaches only agents, crons, channels, hooks, MCP servers, policies, sandboxes and workspaces on that stage. Lists, creates, and account-wide resources such as the account, audit, env and skills answer `403`. A write that points one of its resources at another stage's, such as a production sandbox on a development agent or a cron moved to a production agent, answers `400`. So does an agent or workspace write that names an account env var as `${NAME}` the session may not read with `env:read` (a workspace's R2 keys are such names), which a pinned session never may, or that repoints an MCP server (its URL, transport, bundle or OAuth) whose agents send it such a name.
 - Sessions last 1 hour by default, 12 at most. Only a hash is stored, and the token is shown once.
 - The account key, a CLI login, or a runtime key can assume a role. A runtime key may only assume roles pinned to its own stage.
 - Sessions cannot mint sessions, rotate the account key, or manage roles.

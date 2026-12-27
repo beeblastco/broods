@@ -13,7 +13,10 @@ import {
 } from "../model/agentSync";
 import { syncApiAgentCanvasWiring } from "../model/apiCanvasSync";
 import type { CanvasNode } from "../model/canvasShapes";
-import { refreshAccountChannelEndpoints } from "../model/channelEndpoints";
+import {
+  refreshAccountChannelEndpoints,
+  refreshWrittenAgentChannelEndpoints,
+} from "../model/channelEndpoints";
 import { getProjectForRole } from "../model/ownership/project";
 import {
   agentsInProject,
@@ -88,7 +91,7 @@ export const create = internalMutation({
     });
 
     await backSyncCanvasFromAgentRow(ctx, agentRowId);
-    await refreshAccountChannelEndpoints(ctx, args.accountId);
+    await refreshWrittenAgentChannelEndpoints(ctx, null, args);
 
     return agentRowId;
   },
@@ -455,8 +458,9 @@ export const update = internalMutation({
 
     await ctx.db.patch(normalized, {
       ...(patch.name !== undefined && { name: patch.name }),
+      // Routes clear with an empty string: an undefined argument never arrives.
       ...(patch.description !== undefined && {
-        description: patch.description,
+        description: patch.description || undefined,
       }),
       ...(patch.encryptedConfig !== undefined && {
         encryptedConfig: patch.encryptedConfig,
@@ -485,7 +489,10 @@ export const update = internalMutation({
     });
 
     await mirrorAgentRowOntoConfig(ctx, normalized);
-    await refreshAccountChannelEndpoints(ctx, args.accountId);
+    await refreshWrittenAgentChannelEndpoints(ctx, agent, {
+      ...agent,
+      ...patch,
+    });
 
     return null;
   },

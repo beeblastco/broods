@@ -25,17 +25,17 @@ Only `provider` is required. Without a workspace every `bash` call gets a fresh 
 
 ## Providers
 
-| Provider     | What it is                   | Workspace mount | Persistent            | Background jobs         | Network enforcement            |
-| ------------ | ---------------------------- | --------------- | --------------------- | ----------------------- | ------------------------------ |
-| `sandbox`    | Broods-hosted Firecracker VM | yes             | yes, pause and resume | yes, with logs and stop | all modes, domain + CIDR lists |
-| `lambda`     | AWS Lambda MicroVM           | yes             | yes, 8 h max per VM   | yes, with logs and stop | `allow-all` or no internet     |
-| `daytona`    | Daytona sandbox              | yes             | yes, native auto-stop | yes, with logs and stop | all modes, CIDR lists only     |
-| `e2b`        | E2B template                 | no              | yes, pause on timeout | yes, no logs or stop    | `allow-all` only               |
-| `vercel`     | Vercel Sandbox               | yes             | yes, named sandbox    | yes, with logs and stop | all modes, domain + CIDR lists |
-| `cloudflare` | Cloudflare Container         | no              | yes, while warm       | no                      | `allow-all` or no internet     |
-| `worker`     | Fast Cloudflare V8 Worker    | no              | yes, files in storage | no                      | `allow-all` or no internet     |
-| `machine`    | Your own computer            | no              | no                    | no                      | `allow-all` only               |
-| `custom`     | Your own server over HTTP    | no              | no                    | no                      | `allow-all` only               |
+| Provider     | What it is                 | Workspace mount | Persistent            | Background jobs         | Network enforcement            |
+| ------------ | -------------------------- | --------------- | --------------------- | ----------------------- | ------------------------------ |
+| `sandbox`    | Self-hosted Firecracker VM | yes             | yes, pause and resume | yes, with logs and stop | all modes, domain + CIDR lists |
+| `lambda`     | AWS Lambda MicroVM         | yes             | yes, 8 h max per VM   | yes, with logs and stop | `allow-all` or no internet     |
+| `daytona`    | Daytona sandbox            | yes             | yes, native auto-stop | yes, with logs and stop | all modes, domain + CIDR lists |
+| `e2b`        | E2B template               | no              | yes, pause on timeout | yes, no logs or stop    | `allow-all` only               |
+| `vercel`     | Vercel Sandbox             | yes             | yes, named sandbox    | yes, with logs and stop | all modes, domain + CIDR lists |
+| `cloudflare` | Cloudflare Container       | no              | yes, while warm       | no                      | `allow-all` or no internet     |
+| `worker`     | Fast Cloudflare V8 Worker  | no              | yes, files in storage | no                      | `allow-all` or no internet     |
+| `machine`    | Your own computer          | no              | no                    | no                      | `allow-all` only               |
+| `custom`     | Your own server over HTTP  | no              | no                    | no                      | `allow-all` only               |
 
 Pick by where the code should run, then by whether files must outlive a call:
 
@@ -49,7 +49,7 @@ flowchart TD
   V --> E[e2b]
   V --> VC[vercel]
   V --> CF[cloudflare]
-  B -->|Text tools only, fastest| I["isolate<br/>V8 isolate, just-bash"]
+  B -->|Text tools only, fastest| I["worker<br/>V8 isolate, just-bash"]
   B -->|Your laptop or screen| M["machine<br/>broods machine"]
   B -->|Your own server| C["custom<br/>POST /exec"]
   L --> W{Files must survive?}
@@ -60,12 +60,12 @@ flowchart TD
   W -->|no| NB[bash only, scratch disk]
   E -.->|no workspace| NB
   CF -.->|no workspace| NB
-  I -.->|no workspace| NB
+  I -.->|no mounted workspace| NB
   M -.->|no workspace| NB
   C -.->|no workspace| NB
 ```
 
-`lambda` is the provider a sandbox gets when the API or the dashboard creates one without naming it. `sandbox` is not on the hosted service yet. Attaching a workspace to an `e2b`, `cloudflare`, `worker`, `machine` or `custom` sandbox is rejected rather than falling back to provider storage. Setup, options and quirks per provider are on [Providers](providers.md). `machine` and `custom` have their own pages, [Your computer](machine.md) and [Your own server](custom.md).
+`lambda` is the provider a sandbox gets when the API or the dashboard creates one without naming it. `sandbox` is not on the hosted service yet. Attaching a workspace to an `e2b`, `cloudflare`, `worker`, `machine` or `custom` sandbox is rejected rather than falling back to provider storage. The one exception is a [disk workspace](../workspaces.md#disk-workspaces), which runs only on a persistent `worker`. Setup, options and quirks per provider are on [Providers](providers.md). `machine` and `custom` have their own pages, [Your computer](machine.md) and [Your own server](custom.md).
 
 ## Configuration
 
@@ -88,6 +88,10 @@ flowchart TD
 | `onCreate`, `onResume` | none                   | Setup commands. Need `persistent: true`, not supported on `e2b`, `cloudflare`, `worker`                                                           |
 
 `envVars` cannot override the runtime's reserved names. Those are `PATH`, `HOME`, `LD_*`, `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, the background-job slots and the run identity `BROODS_RUN_TOKEN`, `BROODS_AGENT_ID`, `BROODS_ACCOUNT_ID`, `BROODS_BASE_URL`. Those entries are dropped. The host environment, including any cloud credentials, never reaches a run.
+
+When a tool prints the value of a secret `envVars` entry, Broods replaces it with `[redacted]` before the model sees it, so it stays out of the reply and the stored conversation too. An entry is secret when its name says so, such as `API_TOKEN` or `DB_PASSWORD`, and its value has at least 8 characters. While an agent has such an entry, Broods keys in tool results are replaced as well.
+
+This stops accidents, not a determined prompt. The value still gets through when its name does not say it is secret (`DATABASE_URL`), when a command encodes it, when the `read` tool or Anthropic's text editor opens a file that holds it, or when a [harness](../agents.md) runs its own built-in tools.
 
 Every command that blocks also receives that run identity: `BROODS_RUN_TOKEN` is a short-lived bearer that reads this agent's runs, `BROODS_AGENT_ID` and `BROODS_ACCOUNT_ID` say who it is, and `BROODS_BASE_URL` is the API base when the deployment publishes one. See [Calling the API from a sandbox](../../reference/http-api.md#calling-the-api-from-a-sandbox).
 
@@ -119,17 +123,17 @@ network: {
 },
 ```
 
-| Provider     | `allow-all` | `deny-all` | `restricted`                                                 |
-| ------------ | ----------- | ---------- | ------------------------------------------------------------ |
-| `sandbox`    | allowed     | denied     | domain and CIDR allowlist                                    |
-| `lambda`     | allowed     | denied     | same as `deny-all`. Allowlists are rejected at validation    |
-| `daytona`    | allowed     | denied     | CIDR allowlist only. Domain lists are ignored with a warning |
-| `vercel`     | allowed     | denied     | domain and CIDR allowlist                                    |
-| `cloudflare` | allowed     | denied     | rejected                                                     |
-| `worker`     | allowed     | denied     | rejected                                                     |
-| `e2b`        | allowed     | rejected   | rejected                                                     |
-| `machine`    | allowed     | rejected   | rejected                                                     |
-| `custom`     | allowed     | rejected   | rejected                                                     |
+| Provider     | `allow-all` | `deny-all` | `restricted`                                              |
+| ------------ | ----------- | ---------- | --------------------------------------------------------- |
+| `sandbox`    | allowed     | denied     | domain and CIDR allowlist                                 |
+| `lambda`     | allowed     | denied     | same as `deny-all`. Allowlists are rejected at validation |
+| `daytona`    | allowed     | denied     | domain and CIDR allowlist, CIDR only with an S3 mount     |
+| `vercel`     | allowed     | denied     | domain and CIDR allowlist                                 |
+| `cloudflare` | allowed     | denied     | rejected                                                  |
+| `worker`     | allowed     | denied     | rejected                                                  |
+| `e2b`        | allowed     | rejected   | rejected                                                  |
+| `machine`    | allowed     | rejected   | rejected                                                  |
+| `custom`     | allowed     | rejected   | rejected                                                  |
 
 A provider that cannot enforce a mode rejects the config instead of quietly granting more access. Background jobs report back to the platform over the network, so under `deny-all` a job still runs but its result has to be polled. See [Persistent sandboxes](persistent.md#background-jobs).
 

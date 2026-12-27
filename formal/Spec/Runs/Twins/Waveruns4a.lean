@@ -2,10 +2,6 @@ import Spec.Twin
 import Spec.Access.Twins.Js
 import Spec.Access.Twins.Crypto
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign4/runs4a.tsv`.
--/
-
 namespace Spec.Runs.Waveruns4a
 
 open Lean Spec
@@ -124,8 +120,10 @@ private def refundIfNoRun (event plan admission : Json) : Prog Unit := do
       (field admission "outcome") then
     let _ ← Prog.effect "refundRun" [plan, field event "accountId"]
 
-/-- The `acceptIngress` argument both request kinds build, `senderFields` spread last. -/
-private def ingressRequest (event delivery : Json) : Prog Json := do
+/-- `directIngressCandidate`: the `acceptIngress` argument for a direct event. -/
+private def directIngressCandidate (call : Json) : Prog Json := do
+  let event := Twin.callArg call 0
+  let delivery := Twin.callArg call 1
   let sender ← Prog.effect "senderFields" [event]
   let senderEntries := match sender with
     | .obj kvs => (kvs.toList.filter (·.1 != "$keys"))
@@ -170,7 +168,8 @@ def handleDirectRequest (call : Json) : Prog Json := do
       [("kind", .str "http")] ++ publicIds event
   let delivery := obj (head ++ statusEntry ++
     whenTruthy "publicDeploymentIngress" (field event "publicDeploymentIngress"))
-  let admission ← Prog.effect "acceptIngress" [← ingressRequest event delivery]
+  let candidate ← Prog.effect "directIngressCandidate" [event, delivery]
+  let admission ← Prog.effect "acceptIngress" [candidate]
   let _ ← Prog.effect "dispatchRecoveredIngress" [event, admission]
   refundIfNoRun event plan admission
   if text (field admission "outcome") != "owner" then
@@ -203,7 +202,8 @@ def handleAsyncRequest (call : Json) : Prog Json := do
   let delivery := obj ([("kind", .str "async")] ++ publicIds event ++
     [("statusUrl", field event "statusUrl")] ++
     whenTruthy "publicDeploymentIngress" (field event "publicDeploymentIngress"))
-  let admission ← Prog.effect "acceptIngress" [← ingressRequest event delivery]
+  let candidate ← Prog.effect "directIngressCandidate" [event, delivery]
+  let admission ← Prog.effect "acceptIngress" [candidate]
   let _ ← Prog.effect "dispatchRecoveredIngress" [event, admission]
   refundIfNoRun event plan admission
   if text (field admission "outcome") != "owner" then
@@ -830,11 +830,12 @@ def createRunSpanTracker (_call : Json) : Prog Json :=
   pure (obj (["close", "closeOrphans", "get", "late", "open", "phase", "retry"].map
     fun name => (name, named name)))
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced "apps/core/src/harness/handler.ts#commandOutcome" commandOutcome,
    Twin.traced "apps/core/src/harness/apply-runs.ts#handleApplyRunRequest" handleApplyRunRequest,
    Twin.traced "apps/core/src/harness/handler.ts#prepareDirectTurn" prepareDirectTurn,
+   Twin.traced "apps/core/src/harness/handler.ts#directIngressCandidate" directIngressCandidate,
    Twin.traced "apps/core/src/harness/handler.ts#handleDirectRequest" handleDirectRequest,
    Twin.traced "apps/core/src/harness/handler.ts#handleAsyncRequest" handleAsyncRequest,
    Twin.traced "apps/core/src/harness/handler.ts#handleChannelRequest" handleChannelRequest,

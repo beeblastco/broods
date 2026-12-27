@@ -4,7 +4,7 @@ import { javascript } from "@codemirror/lang-javascript";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import CodeMirror, { EditorView } from "@uiw/react-codemirror";
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 
 export type CodeLanguage = "javascript" | "typescript" | "plain";
 
@@ -97,12 +97,6 @@ export function CodeEditor({
   language?: CodeLanguage;
   height?: string;
 }): React.JSX.Element {
-  const handleChange = useCallback(
-    (next: string) => {
-      onChange(next);
-    },
-    [onChange],
-  );
   const basicSetup = useMemo(
     () => ({
       lineNumbers: true,
@@ -118,7 +112,7 @@ export function CodeEditor({
     <div className="h-full overflow-hidden rounded-md border border-input bg-code-background">
       <CodeMirror
         value={value}
-        onChange={handleChange}
+        onChange={onChange}
         readOnly={readOnly}
         editable={!readOnly}
         theme={THEME}

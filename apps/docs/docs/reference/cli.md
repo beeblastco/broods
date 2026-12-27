@@ -30,7 +30,7 @@ Next
 
 Commands
   Develop   dev  diff  run  logs  stream
-  Ship      deploy  env  stage  github
+  Ship      deploy  deploys  env  stage  github
   Resources workspace  sandbox
   Inspect   agent  runs  trace  audit  usage  whoami
   Account   login  logout  connect  disconnect  org  project  keys
@@ -83,6 +83,8 @@ Every command except `mcp`, `update` and `completion` accepts these:
 | `--verbose`             | Also print each HTTP request's method, path, status and time on stderr          |
 | `-h`, `--help`          | Show the command's help                                                         |
 
+An option that the command's help does not list is refused before anything runs.
+
 `broods -v` prints the CLI version. `org`, `stage`, `env`, `agent`, `project` and `machine` print their help page when run without a subcommand.
 
 Subcommands accept short aliases. `ls` means `list`, `select` means `use`, `new` means `create`, `rm` means `delete`, and `remove` means `env rm`. In `workspace`, `ls`, `put`, `cat`, `mv` and `rm` act on the workspace's files instead.
@@ -98,11 +100,11 @@ broods init [--region <region>] [--force]
 broods init --example <name>
 ```
 
-| Flag                | Description                                                             |
-| ------------------- | ----------------------------------------------------------------------- |
-| `--example <name>`  | Copy this demo into a new `<name>/` folder instead                      |
-| `--region <region>` | Service region preference, `eu-west-1`, `us-east-1` or `ap-southeast-1` |
-| `--force`           | Overwrite existing starter files                                        |
+| Flag                | Description                                               |
+| ------------------- | --------------------------------------------------------- |
+| `--example <name>`  | Copy this demo into a new `<name>/` folder instead        |
+| `--region <region>` | Service region preference. Only `eu-west-1` is open today |
+| `--force`           | Overwrite existing starter files                          |
 
 `--example` downloads one of the [demos](https://github.com/beeblastco/broods/tree/main/packages/demos) from GitHub, as it was when your CLI version was released, and sets it up to run on its own with the published `broods` package. `broods init --example` with no name lists them.
 
@@ -116,7 +118,7 @@ Authenticates through the dashboard in your browser and stores the token in `~/.
 broods login [--region <region>]
 ```
 
-It prints a link and a short code, then waits. Open the link on any device, check the page shows the same code as your terminal, and approve: the terminal logs in by itself. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
+It prints a link and a short code, then waits. Open the link on any device, type the code from your terminal on the page, and approve: the terminal logs in by itself. Never type a code from a login you did not start. The browser never has to reach the machine the CLI runs on, so it works over SSH and in a container. The wait ends after 10 minutes.
 
 The hand-off uses PKCE, so only the CLI that started the login can collect it. Any org member can log in; the token is re-checked against their membership and role on every request. Owners and admins get every command. Another member gets only what their role allows (see [Security](../guides/security.md)). Remove the user and it stops working.
 
@@ -194,7 +196,7 @@ broods dev [--once] [--level <lvl>] [--all] [--region <region>]
 | `--all`             | Tail `INFO` and up. DEBUG lines are only in the dashboard              |
 | `--region <region>` | Region preference used when `dev` onboards a new project               |
 
-The first run in an empty folder does the setup. It opens the browser like `login`, asks for an organization, project, stage and service region, creates `broods/` like `init`, asks for each `env("NAME")` value that neither `.env.local` nor the stage holds yet (the starter's `OPENAI_API_KEY`, typed hidden and saved to `.env.local`), pushes referenced secrets from `.env.local`, syncs, and writes `BROODS_API_KEY` and `BROODS_USER_TOKEN_SECRET` to `.env.local`. Only a terminal is asked; a piped or CI run fails the sync and names the missing variables.
+The first run in an empty folder does the setup. It creates `broods/` like `init`, opens the browser like `login`, asks for an organization, project and stage, then for each `env("NAME")` value that neither `.env.local` nor the stage holds yet (the starter's `OPENAI_API_KEY`, typed hidden and saved to `.env.local`), pushes referenced secrets from `.env.local`, syncs, and writes `BROODS_API_KEY` and `BROODS_USER_TOKEN_SECRET` to `.env.local`. Only a terminal is asked; a piped or CI run fails the sync and names the missing variables.
 
 On every sync `dev`:
 
@@ -202,6 +204,7 @@ On every sync `dev`:
 - asks about each remote resource you removed from code and deletes only the ones you confirm
 - sends the stage revision it read, so a sync from another session in between refuses the write instead of overwriting it; `dev` then reads the stage again, reprints the diff and tries again, three attempts in all, and asks again before any delete
 - uploads each skill too large to send inline when anything in its definition changed since this stage last synced it, its files or a moved skill folder alike, or when the account no longer holds exactly those files (another stage or the dashboard may have replaced them); when the server names skills it does not hold, `dev` uploads only those and sends the manifest once more
+- sends each hosted MCP server's bundle only when the stage does not hold it already, as `deploy` does; an older server that does not say what it holds gets every bundle on every sync
 - regenerates `broods/_generated/`
 - writes a new user token signing secret to `.env.local` as `BROODS_USER_TOKEN_SECRET` when the stage has none yet, and warns when the stage has one this checkout does not hold (see [Signing secret](#signing-secret))
 - prints each channel's webhook URL
@@ -266,7 +269,7 @@ Nothing was deployed.
 - The list starts at the stage's last sync of any kind, a `dev` sync or a dashboard Apply included. The copy of the repo Broods stores after a GitHub deploy does not restart it. Apply itself always goes ahead: its change is the one you just approved in the dashboard.
 - Not listed, because nothing records them against the stage: an edit made on the Architecture canvas to a sandbox or workspace that already existed, a connection drawn or removed there, and an API call made with a `broods login` token or a project key.
 
-The read is `GET /v1/account/projects/{project}/stages/{stage}/hand-changes`, and SDK callers use `BroodsSyncClient.handChanges`. The check lives in the CLI: `putManifest` itself never refuses for this.
+The read is `GET /v1/account/projects/{project}/stages/{stage}/hand-changes`. The check lives in the CLI: the server never refuses a deploy for this.
 
 ### Deploy history
 
@@ -291,15 +294,15 @@ broods deploys [--json] [--stage <name>]
 - `dev` syncs are not deploys and are not listed.
 - After a deploy the CLI prints a link that opens the list on the dashboard's Architecture page. There, the history icon under the zoom buttons opens it, and picking a deploy shows the canvas as that deploy left it.
 
-The read is `GET /v1/account/projects/{project}/stages/{stage}/deploys`, SDK callers use `BroodsSyncClient.listDeploys`, and the MCP server has `list-deploys`. A sync is a deploy when its body carries `deploy`: pass it as the last argument of `putManifest`.
+The read is `GET /v1/account/projects/{project}/stages/{stage}/deploys`, and the MCP server has `list-deploys`.
 
 ### Production region
 
-The first deploy to `production` that syncs its manifest pins its region, so data stays where you chose for GDPR. It takes `--region`, else `eu-west-1`, the only region live today; `BROODS_REGION` in `.env.local` is not read. A region Initialize Production set in the dashboard counts the same. A later deploy that names another region is refused with 409 and Production stays put; one that names none keeps the pinned region. `--region` on any other stage is an error. SDK callers set `region` on the manifest they pass to `BroodsSyncClient.putManifest`. A Production stage made this way opens directly in the dashboard, with no Initialize Production step.
+The first deploy to `production` that syncs its manifest pins its region, so data stays where you chose for GDPR. It takes `--region`, else `eu-west-1`, the only region live today; `BROODS_REGION` in `.env.local` is not read. A region Initialize Production set in the dashboard counts the same. A later deploy that names another region is refused with 409 and Production stays put; one that names none keeps the pinned region. `--region` on any other stage is an error. A Production stage made this way opens directly in the dashboard, with no Initialize Production step.
 
 Like `dev`, it writes the stage's user token signing secret as `BROODS_USER_TOKEN_SECRET` when the stage has none yet, and never rotates an existing one. See [Signing secret](#signing-secret). With `CI` set, as in GitHub Actions, it writes neither the runtime key nor the signing secret, since the checkout is thrown away; the next local `dev` or `deploy` mints the secret where you can read it.
 
-`deploy` ignores `BROODS_STAGE`. Unlike `dev`, it never pushes secrets from `.env.local`. Set production values with `broods env set` or `broods env sync --stage production`, so a stale local value cannot ride a deploy. It warns when an agent lists a policy the deploy does not declare. `--prune` fails when an agent or channel record still references a policy it would remove, and names them. It removes skills, hooks and MCP servers only when this stage created them, never ones another stage manages or you made on the dashboard, and only after the rest of the deploy is accepted, so a manifest rejected before synchronization removes nothing. A later failure can leave committed changes; the deploy is not rolled back. A removed agent takes its cron jobs with it. A cron job is removed only when code declared it: one an agent scheduled at runtime, or you made on the dashboard, survives every prune. `deploy` sends no stage revision, so it can replace the last completed sync. An overlapping manifest PUT receives 409 `manifest_conflict`; retry after the active sync finishes. SDK callers pass `prune: true` to `BroodsSyncClient.putManifest` to remove every undeclared resource, or a list of `{ kind, name }` to remove only those, as `broods dev` does after asking.
+`deploy` ignores `BROODS_STAGE`. Unlike `dev`, it never pushes secrets from `.env.local`. Set production values with `broods env set` or `broods env sync --stage production`, so a stale local value cannot ride a deploy. It warns when an agent lists a policy the deploy does not declare. `--prune` fails when an agent or channel record still references a policy it would remove, and names them. It removes skills, hooks and MCP servers only when this stage created them, never ones another stage manages or you made on the dashboard, and only after the rest of the deploy is accepted, so a manifest rejected before synchronization removes nothing. A later failure can leave committed changes; the deploy is not rolled back. A removed agent takes its cron jobs with it. A cron job is removed only when code declared it: one an agent scheduled at runtime, or you made on the dashboard, survives every prune. `deploy` sends no stage revision, so it can replace the last completed sync. An overlapping manifest PUT receives 409 `manifest_conflict`; retry after the active sync finishes.
 
 ### Signing secret
 
@@ -368,7 +371,7 @@ broods run my-agent "ping" > answer.txt   # plain text, no UI
 
 ## agent
 
-Inspects the agents in the current project and stage.
+Inspects the agents this project's code declares, and shows whether each is deployed to the current stage. An agent built only in the dashboard is not listed.
 
 ```bash
 broods agent list          # name, public or private, model, deploy status
@@ -380,16 +383,16 @@ broods agent get my-agent  # model, sandboxes, workspaces, tools, channels, webh
 Backfills recent logs, then live-tails. Needs a `broods login` token and a deployed stage.
 
 ```bash
-broods logs [-n <n>] [--level <lvl>] [--all] [--json] [--sandbox <id>]
+broods logs [-n <n>] [--level <lvl>] [--all] [--json] [--sandbox <all|id>]
 ```
 
-| Flag             | Description                                                                                           |
-| ---------------- | ----------------------------------------------------------------------------------------------------- |
-| `-n`, `--limit`  | Backfill line count. Default 100                                                                      |
-| `--level <lvl>`  | Minimum level, `DEBUG`, `INFO`, `WARN` or `ERROR`. Default `WARN`                                     |
-| `--all`          | Every level. DEBUG comes from the backfill only                                                       |
-| `--json`         | Print each log line as JSON                                                                           |
-| `--sandbox <id>` | Tail one sandbox instance's guest output instead. The id is the UUID in the dashboard Instances sheet |
+| Flag                  | Description                                                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `-n`, `--limit`       | Backfill line count. Default 100                                                                                                                                               |
+| `--level <lvl>`       | Minimum level, `DEBUG`, `INFO`, `WARN` or `ERROR`. Default `WARN`                                                                                                              |
+| `--all`               | Every level. DEBUG comes from the backfill only                                                                                                                                |
+| `--json`              | Print each log line as JSON                                                                                                                                                    |
+| `--sandbox <all\|id>` | Tail what background jobs print in this stage's sandboxes instead. An id, the UUID in the dashboard Instances sheet, tails what one `lambda` machine itself logs, not its jobs |
 
 The CLI trades your login token for a 15-minute stage session ticket and refreshes it on reconnect. The runtime key in `BROODS_API_KEY` cannot open logs, because logs carry every end user's chats. Code hook `console.*` lines appear here too, tagged `source: "user-code"`.
 
@@ -486,7 +489,7 @@ Adds a sandbox to the current stage without writing code.
 - `--agent` works for an agent built in the dashboard. An agent defined in code takes its sandboxes from its code, so the command refuses it.
 - A name already used by a sandbox in the stage is refused.
 
-The route is `POST /v1/account/projects/{project}/stages/{stage}/sandboxes`. SDK callers use `BroodsSyncClient.addSandbox`, which also takes a `config`.
+The route is `POST /v1/account/projects/{project}/stages/{stage}/sandboxes`, which also takes a `config`.
 
 ## audit
 
@@ -609,15 +612,15 @@ broods stage use staging
 broods stage delete staging [--yes]
 ```
 
-| Flag             | Description                                                                    |
-| ---------------- | ------------------------------------------------------------------------------ |
-| `--from <stage>` | Deep-copy agent configs, MCP servers, canvas and every env var from that stage |
-| `--use`          | Switch to the new stage right away                                             |
-| `--yes`          | Skip the `delete` confirmation prompt                                          |
+| Flag             | Description                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------- |
+| `--from <stage>` | Deep-copy agent configs, hooks, MCP servers, canvas and every env var from that stage |
+| `--use`          | Switch to the new stage right away                                                    |
+| `--yes`          | Skip the `delete` confirmation prompt                                                 |
 
 - Without `--from` the new stage is empty. Cloned secrets live in both stages, so removing one later means removing it twice.
 - `use` writes `BROODS_STAGE` and refreshes `BROODS_API_KEY`, since the runtime key is per stage. Run `broods dev` afterwards to sync your resources there.
-- `delete` removes the stage with its agent configs, canvas, environment variables, keys, MCP servers, sandboxes and workspace files. Skills and hooks the stage deployed stay in the account, and another stage can manage them again on its next deploy. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
+- `delete` removes the stage with its agent configs, canvas, environment variables, keys, hooks, MCP servers, sandboxes and workspace files. Skills the stage deployed stay in the account. Another stage takes them over on its next deploy with a `broods login` or the account key; a project key deploy is [refused](../guides/deploying.md#skills-shared-by-the-account) until then. It needs the org admin role and refuses the default stage. There is no undo. `--yes` skips the prompt. Without a TTY the prompt answers no, so a CI run without `--yes` deletes nothing.
 - `development` and `production` are reserved names. Other names must be lowercase letters, digits and dashes, such as `staging` or `qa-2`, because they appear in URLs and log labels.
 
 ## machine
@@ -627,7 +630,13 @@ Connects this computer to a `machine` sandbox, so agents on it run `bash` here a
 ```bash
 broods machine <sandbox> [--cwd <dir>] [--computer] [--mcp <file>] [--force]
 broods machine --doctor [--request]
+broods machine setup [name]
+broods machine <status|start|stop|uninstall>
+broods machine no-sleep <on|off>
+broods machine agents [list | add <agentId>... | remove <agentId>...]
 ```
+
+`setup` registers this computer and installs a background service, and the other subcommands manage that service. The flags below are for `broods machine <sandbox>`, which connects only while it runs. `no-sleep` works on macOS only. `broods machine --help` lists the `setup` options.
 
 | Flag                   | Description                                                                                                 |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -658,11 +667,11 @@ With a stored `broods login`, it also registers `list-orgs`, `create-org`, `sele
 
 The server reads credentials from the environment once, at startup.
 
-| Credential                               | What the agent can reach                 |
-| ---------------------------------------- | ---------------------------------------- |
-| `BROODS_SESSION_TOKEN`, a role session   | What the role's policy allows. Preferred |
-| `BROODS_ACCOUNT_SECRET`, the account key | The whole account                        |
-| Stored `broods login` only               | Org, project and stage tools only        |
+| Credential                               | What the agent can reach                                                        |
+| ---------------------------------------- | ------------------------------------------------------------------------------- |
+| `BROODS_SESSION_TOKEN`, a role session   | What the role's policy allows. Preferred                                        |
+| `BROODS_ACCOUNT_SECRET`, the account key | The whole account                                                               |
+| Stored `broods login` only               | Org, project and stage tools, plus run, log, trace, usage, bill and audit reads |
 
 The server enforces these guards itself.
 
@@ -708,4 +717,4 @@ broods completion fish > ~/.config/fish/completions/broods.fish
 | `BROODS_CONTROL_URL`, `--control-url` | Removed. `BROODS_BASE_URL` serves both the CLI and the SDK |
 | `/api/cli/*` routes                   | `/v1/account/*`                                            |
 
-`status`, `--env` and `BROODS_ENVIRONMENT` fail with an error that names the replacement. `BROODS_CONTROL_URL`, `--control-url` and the `/api/cli/*` routes no longer exist, so they do nothing. Environment-based auth needs both `BROODS_TOKEN` and `BROODS_BASE_URL`. Logins from before the base URL change need `broods login` again.
+`status`, `--env` and `BROODS_ENVIRONMENT` fail with an error that names the replacement. `BROODS_CONTROL_URL` does nothing, `--control-url` is refused as an unknown option, and the `/api/cli/*` routes no longer exist. Environment-based auth needs both `BROODS_TOKEN` and `BROODS_BASE_URL`. Logins from before the base URL change need `broods login` again.

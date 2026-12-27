@@ -1,9 +1,5 @@
 import Spec.Channels.Twins.Support
 
-/-!
-Twins for the functions listed in `.lake/worklist/assign5/channels5a.tsv`.
--/
-
 namespace Spec.Channels.Wavechannels5a
 
 open Lean Spec Spec.Channels
@@ -390,7 +386,7 @@ private def watchChannelConnections (c : Json) : Prog Json := do
     latest ← drainPlane c plane 64 latest
   pure (obj [("close", Json.mkObj [("$fn", .str "close")])])
 
-/-- This author's twins. -/
+/-- The twins in this file. -/
 def twins : List Spec.Twin :=
   [Twin.traced (integrations "createTelegramChannelFromConfig") createTelegram,
    Twin.traced (integrations "createGoogleChatChannelFromConfig") createGoogleChat,

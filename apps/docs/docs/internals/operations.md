@@ -85,11 +85,17 @@ flowchart TB
 | Knob                                                     | Default | Effect                                                                              |
 | -------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------- |
 | `MAX_INPROCESS_WORKERS`                                  | 8       | Runs in flight per pod, streamed runs too. The rest queue, with their lease renewed |
+| `MAX_ACCOUNT_SUBAGENTS`                                  | 50      | Subagents one account runs at once. Four times as many wait in order; more fail     |
+| `MAX_ACCOUNT_SANDBOXES`                                  | 200     | Sandboxes one account runs at once. One more is refused with an error that says so  |
 | `WORKER_TIMEOUT_BUDGET_MS`                               | 600000  | A run still going 5 s past this loses its slot and fails                            |
 | `MODEL_FIRST_CHUNK_TIMEOUT_MS`, `MODEL_CHUNK_TIMEOUT_MS` | 300000  | No text, reasoning, tool input or file from the model for this long fails the run   |
 | `REQUEST_TIMEOUT_BUDGET_MS`                              | 600000  | Work deadline of one request                                                        |
 | `SHUTDOWN_DEADLINE_MS`                                   | 25000   | Drain time on `SIGTERM` before live runs are failed                                 |
 | `SANDBOX_SWEEP_INTERVAL_SECONDS`                         | 3600    | How often core releases reserved sandboxes whose conversation never came back       |
+
+A freed slot goes to the longest-waiting run of the account that holds the fewest slots. One account can hold all slots but one, so one busy account alone never makes another wait. With the default of 8, a single account runs 7 at a time. If your pod serves one account, raise `MAX_INPROCESS_WORKERS` by one to get the full number.
+
+Both `MAX_ACCOUNT_*` ceilings are the same for every plan and keep one account from taking the whole deployment. Core counts them in memory, which is exact while it runs as one replica. Size the pod for the accounts you expect to be busy together.
 
 Time inside a tool call does not count toward the chunk timeouts, except a tool the model provider runs itself (such as its web search).
 
@@ -241,6 +247,7 @@ stateDiagram-v2
 ```
 
 - Discord resets a token after 1000 IDENTIFYs in 24 hours. `DISCORD_IDENTIFY_LIMIT` (default 500) parks the socket first. The counter is in memory, so a crash loop defeats it.
+- The backoff starts over only after a connection outlasts `DISCORD_BACKOFF_CEILING_MS`. Six failed resume dials in a row make the forwarder drop the session and identify on Discord's main gateway. From a fresh backoff that takes about 1 minute when dials fail at once and about 4 when each times out; after several short connections it takes longer.
 - A RESUME spends no IDENTIFY and only dials a host under `.discord.gg`, so the bot token cannot be sent elsewhere.
 - Events go out as `GATEWAY_MESSAGE_CREATE` with a credential derived from the bot token (`discordForwarderToken` in `apps/core/src/shared/discord-wire.ts`) in `x-discord-gateway-token`, plus `thread` for a message in a thread. The bot token itself never crosses the edge, and core refuses it there.
 

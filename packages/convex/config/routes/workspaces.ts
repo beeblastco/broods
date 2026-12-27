@@ -3,6 +3,7 @@ import { internal } from "../../_generated/api";
 import type { Doc, Id } from "../../_generated/dataModel";
 import type { RolePrincipal } from "../../model/apiAuthorization";
 import { auditDetailsJson, type AuditActor } from "../../model/auditEvents";
+import { reservedBy } from "../../model/cliSyncResources";
 import { toPublicWorkspaceConfigResponse } from "../../model/responses";
 import {
   normalizeCreateWorkspaceConfigInput,
@@ -56,7 +57,7 @@ export async function handleWorkspaceConfigRoute(
         },
       );
       const created: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-        internal.workspace.configs.getById,
+        internal.runtimeLookups.workspaceConfigById,
         {
           accountId: accountId,
           workspaceId: createdId,
@@ -82,7 +83,7 @@ export async function handleWorkspaceConfigRoute(
 
   if (req.method === "GET") {
     const record: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -95,7 +96,7 @@ export async function handleWorkspaceConfigRoute(
   }
   if (req.method === "PATCH") {
     const existing: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -112,12 +113,12 @@ export async function handleWorkspaceConfigRoute(
       workspaceId: workspaceId,
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(patch.description !== undefined
-        ? { description: patch.description ?? undefined }
+        ? { description: patch.description ?? "" }
         : {}),
       config: patch.config,
     });
     const updated: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -142,7 +143,7 @@ export async function handleWorkspaceConfigRoute(
   }
   if (req.method === "DELETE") {
     const existing: Doc<"workspaceConfigs"> | null = await ctx.runQuery(
-      internal.workspace.configs.getById,
+      internal.runtimeLookups.workspaceConfigById,
       {
         accountId: accountId,
         workspaceId: workspaceId,
@@ -158,12 +159,8 @@ export async function handleWorkspaceConfigRoute(
       });
     }
     const namespace = await workspaceNamespace(accountId, existing._id);
-    await terminateReservedInstances(
-      ctx,
-      accountId,
-      (instance) =>
-        instance.reservationKey === namespace ||
-        instance.reservationKey.startsWith(`${namespace}/`),
+    await terminateReservedInstances(ctx, accountId, (instance) =>
+      reservedBy(instance, { namespace: namespace }),
     ).catch(() => undefined);
     await ctx.runMutation(internal.workspace.configs.remove, {
       accountId: accountId,

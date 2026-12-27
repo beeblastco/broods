@@ -20,8 +20,10 @@ import { deployHistory } from "./deploy-history.ts";
 import { handChanges } from "./hand-changes.ts";
 import { harnessCheckpoint } from "./harness-checkpoint.ts";
 import { workerSandbox } from "./worker-sandbox.ts";
+import { heldMcpBundle } from "./held-mcp-bundle.ts";
 import { largeSkillSync } from "./large-skill-sync.ts";
 import { manifestSync } from "./manifest-sync.ts";
+import { manyAgentSync } from "./many-agent-sync.ts";
 import { stageSource } from "./stage-source.ts";
 import { applyTicket } from "./apply-ticket.ts";
 import { observabilityTicket } from "./observability-ticket.ts";
@@ -42,11 +44,14 @@ import { queuedFollowup } from "./queued-followup.ts";
 import { refusedKeys } from "./refused-keys.ts";
 import { runToken } from "./run-token.ts";
 import { sandboxAdd } from "./sandbox-add.ts";
+import { sandboxJobLogs } from "./sandbox-job-logs.ts";
 import { scopedAccountKey } from "./scoped-account-key.ts";
+import { secretMask } from "./secret-mask.ts";
 import { sensitiveMcp } from "./sensitive-mcp.ts";
 import { snapshotStage } from "./snapshot-stage.ts";
 import { stageBill } from "./stage-bill.ts";
 import { stageDelete } from "./stage-delete.ts";
+import { stageHooks } from "./stage-hooks.ts";
 import { projectCreate } from "./project-create.ts";
 import { statusReadHandback } from "./status-read-handback.ts";
 import { steerAtBoundary } from "./steer-at-boundary.ts";
@@ -97,6 +102,7 @@ export const verifyCases: readonly VerifyCase[] = [
   machineSandbox,
   machineKey,
   bashTimeout,
+  secretMask,
   providerTools,
   ownBucketSandbox,
   snapshotStage,
@@ -109,13 +115,17 @@ export const verifyCases: readonly VerifyCase[] = [
   trailingSlash,
   edgeHeaders,
   credentialPrefixes,
+  sandboxJobLogs,
   scopedAccountKey,
   manifestSync,
+  manyAgentSync,
   handChanges,
   deployHistory,
   largeSkillSync,
+  heldMcpBundle,
   stageSource,
   stageDelete,
+  stageHooks,
   sandboxAdd,
   projectCreate,
   applyTicket,
