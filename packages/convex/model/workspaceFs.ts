@@ -1,7 +1,6 @@
 // Buckets, namespaces and limits match core's workdir mount, own buckets included.
 // Node runtime only: import from `"use node"` actions alone.
 
-import { isDeepStrictEqual } from "node:util";
 import { internal } from "../_generated/api";
 import type { ActionCtx } from "../_generated/server";
 import { assumeScopedS3Credentials, type S3Access } from "./aws";
@@ -228,14 +227,18 @@ export async function renameWorkspacePath(
       );
     } else if (!to.endsWith("/")) {
       const now = await Promise.all(
-        [from, copy].map(async (file) =>
-          isDeepStrictEqual(
-            await findS3Object(target.bucket, file.key, target.access),
-            file,
-          ),
+        [from, copy].map((file) =>
+          findS3Object(target.bucket, file.key, target.access),
         ),
       );
-      if (now.includes(false))
+      if (
+        [from, copy].some(
+          (file, at) =>
+            now[at]?.size !== file.size ||
+            now[at]?.etag !== file.etag ||
+            now[at]?.lastModified !== file.lastModified,
+        )
+      )
         throw new ClientError(
           `${from.key.slice(target.prefix.length)} or its copy changed during the move. Check both, delete one and run it again`,
           "conflict",
