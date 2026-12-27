@@ -1,5 +1,10 @@
 import { beforeEach, expect, test, vi } from "vitest";
-import { copyS3Object, readS3Bytes, type S3ObjectInfo } from "../model/s3";
+import {
+  copyS3Object,
+  findS3Object,
+  readS3Bytes,
+  type S3ObjectInfo,
+} from "../model/s3";
 import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 
@@ -8,7 +13,11 @@ const heads = vi.hoisted(
   () =>
     new Map<
       string,
-      { ContentType?: string; Metadata?: Record<string, string> }
+      {
+        ContentEncoding?: string;
+        ContentType?: string;
+        Metadata?: Record<string, string>;
+      }
     >(),
 );
 const clock = vi.hoisted(() => ({ lastModified: "" }));
@@ -187,6 +196,28 @@ test("a folder is refused before anything moves when a new path is too long to s
   expect(files()).toEqual(before);
 });
 
+test("a new path that is too long itself is refused before any lookup", async () => {
+  fill({ x: "x" });
+  vi.mocked(findS3Object).mockClear();
+
+  await expect(
+    renameWorkspacePath(REF, "x", "a/".repeat(10_000) + "x"),
+  ).rejects.toThrow("The new path is over 1024 bytes");
+
+  expect(findS3Object).not.toHaveBeenCalled();
+});
+
+test("an empty file whose mode changes during the move stops it", async () => {
+  fill({ "a/a.txt": "x", "a/run.sh": "", "b/run.sh": "" });
+  vi.mocked(copyS3Object).mockImplementationOnce(async () => {
+    clock.lastModified = "after";
+  });
+
+  await expect(renameWorkspacePath(REF, "a", "b")).rejects.toThrow(
+    "a/run.sh or its copy changed during the move",
+  );
+});
+
 test("a file moves within a folder that shares its name with a file", async () => {
   fill({ a: "file", "a/x.txt": "x" });
 
@@ -278,6 +309,7 @@ test("a file already copied is only deleted, and not read when its ETag says so"
 test.each([
   ["mode", { Metadata: { "file-permissions": "0100777" } }],
   ["content type", { ContentType: "text/html" }],
+  ["content encoding", { ContentEncoding: "gzip" }],
 ])(
   "a file is not dropped for an equal one with another %s",
   async (_name, head) => {
