@@ -363,8 +363,8 @@ export async function budgetUsage(
       ? await latestStorageGb(ctx, accountId, month, meter)
       : (meter?.storageGb ?? null),
   );
-  const enforced = isManagedService();
-  const caps = capsFor(org, plan);
+  const enforced = limitsApply(org);
+  const caps = PLAN_LIMITS[plan].caps;
   const orgShares = enforced ? capShares(totals, caps) : costShares(usage);
   // An account no org owns is its own pool.
   const pool =
@@ -558,17 +558,6 @@ function billedSize(
   };
 }
 
-// `BROODS_SANDBOX_HOURS` is `<owner auth id>=<hours>`, comma separated: our own accounts only.
-function capsFor(org: Doc<"orgs"> | null, plan: Plan): ResourceCaps {
-  const caps = PLAN_LIMITS[plan].caps;
-  const own = process.env.BROODS_SANDBOX_HOURS?.split(",")
-    .map((entry) => entry.trim().split("="))
-    .find(([owner]) => org !== null && owner === org.ownerAuthId);
-  const hours = Number(own?.[1]);
-
-  return hours > 0 ? { ...caps, sandboxHours: hours } : caps;
-}
-
 function capShares(
   amounts: UsageAmounts,
   caps: ResourceCaps,
@@ -653,6 +642,14 @@ async function addPoolUsage(
   });
 }
 
+// `BROODS_UNLIMITED_OWNERS` lists owner auth ids, comma separated: our own developers.
+function limitsApply(org: Doc<"orgs"> | null): boolean {
+  if (!isManagedService()) return false;
+  const unlimited = process.env.BROODS_UNLIMITED_OWNERS?.split(",") ?? [];
+
+  return !unlimited.some((owner) => owner.trim() === org?.ownerAuthId);
+}
+
 async function readBudget(
   ctx: QueryCtx,
   accountId: Id<"accounts">,
@@ -664,12 +661,12 @@ async function readBudget(
   const pool = await readPool(ctx, accountId, org, month, true);
   const shares = capShares(
     toAmounts(pool.usage, pool.storageGb),
-    capsFor(org, plan),
+    PLAN_LIMITS[plan].caps,
   );
 
   return {
     status: {
-      enforced: isManagedService(),
+      enforced: limitsApply(org),
       plan: plan,
       month: month,
       usedPercent: closestShare(shares),

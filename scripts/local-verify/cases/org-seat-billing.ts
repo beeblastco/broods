@@ -2,7 +2,6 @@ import { rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PLAN_LIMITS } from "../../../packages/convex/model/planLimits.ts";
 import {
   SELF_HOST_ADMIN,
   SELF_HOST_ISSUER,
@@ -188,43 +187,42 @@ export async function orgSeatBilling(context: VerifyContext): Promise<void> {
       );
     });
 
-    await context.measure("one owner has their own sandbox hours", async () => {
+    await context.measure("a listed owner has no limits", async () => {
       must(
         asAdmin("org/lifecycle:provision", { orgId: String(secondOrgId) }),
         "give the active org its account",
       );
-      const hoursFor = (owner: string): unknown => {
+      const enforcedWith = (owner: string): unknown => {
         must(
-          context.convex([
-            "env",
-            "set",
-            "BROODS_SANDBOX_HOURS",
-            `${owner}=100`,
-          ]),
-          `give ${owner} 100 sandbox hours`,
+          context.convex(["env", "set", "BROODS_UNLIMITED_OWNERS", owner]),
+          `list ${owner} as unlimited`,
         );
         const usage = result(
           must(
             asAdmin("account/budget:getForActiveOrg", {}),
             "read the owner's usage",
           ),
-        ) as { caps: { sandboxHours: number } | null } | null;
+        ) as { enforced: boolean } | null;
 
-        return usage?.caps?.sandboxHours;
+        return usage?.enforced;
       };
       try {
-        const own = hoursFor(SELF_HOST_ADMIN.subject);
-        assertStep("the named owner has 100 hours", own === 100, String(own));
-        const plan = hoursFor("another-owner");
+        const listed = enforcedWith(SELF_HOST_ADMIN.subject);
         assertStep(
-          "naming another owner leaves this one the plan's hours",
-          plan === PLAN_LIMITS.pro.caps.sandboxHours,
-          String(plan),
+          "the listed owner has no limits",
+          listed === false,
+          String(listed),
+        );
+        const unlisted = enforcedWith("another-owner");
+        assertStep(
+          "listing another owner leaves this one's limits on",
+          unlisted === true,
+          String(unlisted),
         );
       } finally {
         must(
-          context.convex(["env", "remove", "BROODS_SANDBOX_HOURS"]),
-          "remove BROODS_SANDBOX_HOURS",
+          context.convex(["env", "remove", "BROODS_UNLIMITED_OWNERS"]),
+          "remove BROODS_UNLIMITED_OWNERS",
         );
       }
     });

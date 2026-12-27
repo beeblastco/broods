@@ -112,9 +112,9 @@ Deployment environment variables:
   core's.
 - `ANALYTICS_ID_SECRET`: optional, keys the dashboard's PostHog user id (`user.analyticsId`);
   same value as core's. Never rotate it: a new value makes every user look new.
-- `BROODS_SANDBOX_HOURS`: `<owner auth id>=<hours>`, comma separated: our own
-  accounts with their own monthly sandbox hours. Unset, every owner gets the
-  plan's hours.
+- `BROODS_UNLIMITED_OWNERS`: owner auth ids (`users.authId`), comma separated:
+  our own developers, who have no usage limits. Unset, every owner has the
+  plan's.
 
 ## Workflow
 

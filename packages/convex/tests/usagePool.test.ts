@@ -5,8 +5,6 @@ import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { purgeOrg } from "../model/cascade";
 import { PLAN_LIMITS, type Plan } from "../model/planLimits";
-import { EMPTY_USAGE } from "../model/pricing";
-import { meterMonth } from "../model/usageMeter";
 import schema from "../schema";
 import { stubCoreAccountDelete } from "./coreAccountDelete";
 
@@ -261,42 +259,39 @@ test("an account no org owns is metered on its own", async () => {
   ).toEqual([]);
 });
 
-test("only the owner BROODS_SANDBOX_HOURS names gets its own sandbox hours", async () => {
+test("only the owners BROODS_UNLIMITED_OWNERS lists have no limits, in every org they own", async () => {
   vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
-  vi.stubEnv("BROODS_SANDBOX_HOURS", `auth_first=50, ${PAYER}=100`);
+  vi.stubEnv("BROODS_UNLIMITED_OWNERS", `auth_first, ${PAYER}`);
   vi.useFakeTimers({ now: NOW });
   const t = poolTest();
-  const own = await seedOrg(t, PAYER, "pro", "Own");
+  const a = await seedOrg(t, PAYER, "pro", "A");
+  const b = await seedOrg(t, PAYER, "pro", "B");
   const other = await seedOrg(t, "auth_other", "pro", "Other");
-  await useSandboxHours(t, PAYER, 25);
-  await useSandboxHours(t, "auth_other", 25);
+  await record(t, a.accountId, { egressGb: PRO_EGRESS * 2 });
+  await record(t, other.accountId, { egressGb: PRO_EGRESS * 2 });
 
-  expect(await status(t, own.accountId)).toMatchObject({
+  expect((await status(t, a.accountId))?.enforced).toBe(false);
+  expect((await status(t, b.accountId))?.enforced).toBe(false);
+  expect(await status(t, other.accountId)).toMatchObject({
     enforced: true,
-    usedPercent: 25,
+    usedPercent: 200,
   });
-  expect((await status(t, other.accountId))?.usedPercent).toBeGreaterThan(100);
-  await activate(t, PAYER, own.orgId);
-  expect(await t.query(api.account.budget.getForActiveOrg, {})).toMatchObject({
-    usedPercent: 25,
-    caps: { ...PLAN_LIMITS.pro.caps, sandboxHours: 100 },
-  });
-
-  await useSandboxHours(t, PAYER, 75);
-  expect((await status(t, own.accountId))?.usedPercent).toBe(100);
+  await activate(t, PAYER, a.orgId);
+  const usage = await t.query(api.account.budget.getForActiveOrg, {});
+  expect(usage).toMatchObject({ enforced: false, caps: null, level: "ok" });
+  expect(usage?.totals.egressGb).toBe(PRO_EGRESS * 2);
 });
 
-test.each([undefined, "", PAYER, `${PAYER}=`, `${PAYER}=many`, `${PAYER}=0`])(
-  "BROODS_SANDBOX_HOURS set to %j leaves the plan's hours",
+test.each([undefined, "", ",", "auth_pay", `${PAYER}_2`, `x${PAYER}`])(
+  "BROODS_UNLIMITED_OWNERS set to %j leaves the owner's limits on",
   async (value) => {
     vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
-    vi.stubEnv("BROODS_SANDBOX_HOURS", value);
+    vi.stubEnv("BROODS_UNLIMITED_OWNERS", value);
     vi.useFakeTimers({ now: NOW });
     const t = poolTest();
     const { accountId } = await seedOrg(t, PAYER, "pro", "A");
-    await useSandboxHours(t, PAYER, PLAN_LIMITS.pro.caps.sandboxHours);
 
-    expect((await status(t, accountId))?.usedPercent).toBe(100);
+    expect((await status(t, accountId))?.enforced).toBe(true);
   },
 );
 
@@ -410,36 +405,4 @@ async function userId(
       plan: plan,
     }))
   );
-}
-
-// Adds to the pool, where a sandbox's own accrual lands. One hour is 1 vCPU and 2 GB.
-async function useSandboxHours(
-  t: T,
-  owner: string,
-  hours: number,
-): Promise<void> {
-  await t.run(async (ctx) => {
-    const month = meterMonth(NOW);
-    const pool = await ctx.db
-      .query("usagePools")
-      .withIndex("by_ownerAuthId_and_month", (q) =>
-        q.eq("ownerAuthId", owner).eq("month", month),
-      )
-      .unique();
-    const usage = {
-      sandboxVcpuSeconds: (pool?.sandboxVcpuSeconds ?? 0) + hours * 3600,
-      sandboxGbSeconds: (pool?.sandboxGbSeconds ?? 0) + hours * 7200,
-      updatedAt: NOW,
-    };
-    if (pool) {
-      await ctx.db.patch(pool._id, usage);
-    } else {
-      await ctx.db.insert("usagePools", {
-        ...EMPTY_USAGE,
-        ...usage,
-        ownerAuthId: owner,
-        month: month,
-      });
-    }
-  });
 }
