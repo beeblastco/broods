@@ -200,6 +200,11 @@ const CHANNEL_AGENT_LIST_RELOAD_AFTER_MS = 1_000;
 const CHANNEL_AGENT_LIST_CACHE_LIMIT = 256;
 // How often a closed conversation's folder is tried while a run of before the close still writes.
 const CLOSE_PASSES = 3;
+const KEPT_IN_TRASH = {
+  nowhere: undefined,
+  purging: "its purge has not ended yet",
+  trashed: "its workspace is in the trash",
+};
 // A day longer than GitHub lets a webhook be delivered again.
 const CLOSE_CLAIM_SECONDS = 4 * 24 * 60 * 60;
 export const READ_ONLY_SESSION_MESSAGE =
@@ -1892,8 +1897,10 @@ async function deleteClosedFolder(
   let released = 0;
   for (let pass = 0; pass < CLOSE_PASSES; pass++) {
     const mark = await disk.mark();
-    if (await isReopened())
-      return { deleted: deleted, released: released, kept: "it is used again" };
+    const kept = (await isReopened())
+      ? "it is used again"
+      : !mark && KEPT_IN_TRASH[(await disk.inTrash()) ?? "nowhere"];
+    if (kept) return { deleted: deleted, released: released, kept: kept };
     released += await releaseReservedSandboxes(
       accountId,
       await accountReservationKeys(accountId, namespace),
@@ -1902,12 +1909,12 @@ async function deleteClosedFolder(
     if (!storage?.bucket) deleted += await deleteLegacyFiles(namespace);
     // A purge, as a conversation that opens again gets an empty disk and not one in the trash.
     const isGone = mark
-      ? await disk.destroy({
+      ? (await disk.destroy({
           purge: true,
           before: closedAt,
           since: mark,
           files: Boolean(storage?.bucket),
-        })
+        })) !== "overtaken"
       : !(await disk.mark());
     if (isGone) return { deleted: deleted, released: released };
   }

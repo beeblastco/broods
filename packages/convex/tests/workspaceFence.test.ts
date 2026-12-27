@@ -215,6 +215,47 @@ test("a fork whose call dies is taken away with its disk, also one the branch ma
   expect(files(seeded.disk)).toEqual(["kept.txt"]);
 });
 
+test("a folder a close purges while its workspace goes to the trash is not missed by a restore", async () => {
+  const folder = await fileSystemDisk(
+    `${seeded.disk}/issue/fs-${"c".repeat(40)}`,
+  );
+  await folder.create();
+  const mark = (await folder.mark())!;
+  const late = hold("DELETE", `/v1/disks/${seeded.disk}?`);
+  const deleting = call(t, "DELETE", path);
+  await late.reached;
+  await folder.destroy({ purge: true, since: mark });
+  late.release();
+  await deleting;
+  await passes(HOUR);
+
+  expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+  expect(files(seeded.disk)).toEqual(["kept.txt"]);
+});
+
+test("a folder whose purge stopped halfway does not keep its workspace from being restored", async () => {
+  const folder = await fileSystemDisk(
+    `${seeded.disk}/issue/fs-${"c".repeat(40)}`,
+  );
+  await folder.create();
+  fileSystem.stopsPurge = true;
+  await fileSystem.handle(
+    new Request(`http://file-system.test/v1/disks/${folder.id}?purge=1`, {
+      method: "DELETE",
+    }),
+  );
+  await call(t, "DELETE", path);
+  await passes(HOUR);
+
+  expect((await call(t, "POST", `${path}/undelete`)).status).toBe(200);
+  expect([...fileSystem.disks.keys()]).toEqual([seeded.disk]);
+  expect([...fileSystem.trash.keys()]).toEqual([folder.id]);
+
+  fileSystem.stopsPurge = false;
+  expect((await call(t, "DELETE", `${path}?purge=1`)).status).toBe(200);
+  expect([fileSystem.disks.size, fileSystem.trash.size]).toEqual([0, 0]);
+});
+
 test("a restore whose call dies leaves the workspace in the trash, whole", async () => {
   await call(t, "DELETE", path);
   const late = hold("POST", `/v1/disks/${seeded.disk}/undelete`);

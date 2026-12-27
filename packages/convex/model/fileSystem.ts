@@ -183,8 +183,11 @@ export interface FileSystemDiskListing {
   disks: string[];
   /** Disk id to the folder an isolated disk holds. */
   labels: Record<string, string>;
-  /** Disks in the trash, which `disks` leaves out, with when each was deleted (Unix seconds). */
-  trash: Record<string, { deleted_at: number }>;
+  /**
+   * Disks in the trash, which `disks` leaves out, with when each was deleted (Unix seconds). One
+   * whose purge began is `purging`: it never comes back.
+   */
+  trash: Record<string, { deleted_at: number; purging?: boolean }>;
   /** Disk id to the bytes it holds, when asked for; a disk never measured is not in it. */
   usage: Record<string, { bytes: number }>;
 }
@@ -225,6 +228,9 @@ export interface FileSystemDiskMark {
   seq: number;
   identity: string;
 }
+
+/** What a delete did: `missing` had no disk to delete, `overtaken` did nothing. */
+export type FileSystemDestroyed = "deleted" | "missing" | "overtaken";
 
 /** A file's bytes and the version a conditional write names. */
 export interface FileSystemVersioned {
@@ -430,9 +436,11 @@ export class FileSystemDisk {
   /**
    * Moves the disk to the file server's trash, undoable for 7 days; `purge` deletes it now. No
    * other disk shows an isolated own-bucket folder after either: what is left of it stays in the
-   * bucket. False, with nothing done, once a restore came after it or it changed since `since`.
+   * bucket. `overtaken` once a restore came after it, or, with `since`, a write or the trash did.
    */
-  async destroy(options: FileSystemDestroyOptions = {}): Promise<boolean> {
+  async destroy(
+    options: FileSystemDestroyOptions = {},
+  ): Promise<FileSystemDestroyed> {
     await this.revoke(options.before ?? Date.now() + 1).catch((): void => {});
     const query = [
       ...(options.purge ? ["purge=1"] : []),
@@ -448,13 +456,13 @@ export class FileSystemDisk {
     const deadline = Date.now() + WRITER_GRACE_MS;
     for (;;) {
       const response = await this.#call("DELETE", query && `?${query}`);
-      if (response.status === 404) return true;
+      if (response.status === 404) return "missing";
       if (response.status === 409 && (await isOvertaken(response.clone())))
-        return false;
+        return "overtaken";
       if (response.status !== 409 || Date.now() >= deadline) {
         await settled(response, "delete disk");
 
-        return true;
+        return "deleted";
       }
       await response.body?.cancel();
       await new Promise((resolve): void => {
@@ -519,6 +527,14 @@ export class FileSystemDisk {
     const status = await this.#status();
 
     return status && { seq: status.head_seq, identity: status.identity };
+  }
+
+  /** Where a disk without a mark is: in the trash, there while its purge ends, or nowhere. */
+  async inTrash(): Promise<"trashed" | "purging" | null> {
+    const { trash } = await listFileSystemDisks(this.#server, this.id);
+    const held = trash[this.id];
+
+    return held ? (held.purging ? "purging" : "trashed") : null;
   }
 
   /** Null when there is no file. Past `maxBytes` it throws, by the header or by what came. */
@@ -1383,13 +1399,13 @@ export function fileSystemServer(): FileSystemServer {
 
 /**
  * Deletes a workspace's disk and the disk of each of its isolated namespaces, to the trash.
- * `purge` deletes them now, those already in the trash too. `onlyIf` is told how many there are
- * before the first goes. Answers how many are deleted, those in the trash before included.
+ * `purge` deletes them now, those already in the trash too. `onlyIf` is asked once they are listed.
+ * Answers how many are deleted now: without `purge`, those that a restore can bring back.
  */
 export async function destroyFileSystemWorkspace(
   baseNamespace: string,
   options: Pick<FileSystemDestroyOptions, "purge" | "fence"> & {
-    onlyIf?: (disks: number) => Promise<boolean>;
+    onlyIf?: () => Promise<boolean>;
   } = {},
 ): Promise<number> {
   const server = fileSystemServer();
@@ -1398,22 +1414,26 @@ export async function destroyFileSystemWorkspace(
   const { disks, trash } = await listFileSystemDisks(server, baseNamespace);
   const live = workspaceDiskIds(baseNamespace, disks);
   const trashed = workspaceDiskIds(baseNamespace, Object.keys(trash));
-  if (options.onlyIf && !(await options.onlyIf(live.length + trashed.length)))
-    return 0;
-  for (const id of options.purge ? [...live, ...trashed] : live)
-    await new FileSystemDisk(server, id).destroy({
+  if (options.onlyIf && !(await options.onlyIf())) return 0;
+  let deleted = options.purge
+    ? 0
+    : trashed.filter((id): boolean => !trash[id]?.purging).length;
+  for (const id of options.purge ? [...live, ...trashed] : live) {
+    const destroyed = await new FileSystemDisk(server, id).destroy({
       purge: options.purge,
       fence: options.fence,
       before: before,
     });
+    if (destroyed === "deleted") deleted++;
+  }
 
-  return live.length + trashed.length;
+  return deleted;
 }
 
 /**
  * Gives every disk of a workspace this restore's `fence`, those in the file server's trash and
  * those a delete never reached, and ends its tokens issued up to `before`. Brings back none when
- * there are fewer than `expected`.
+ * there are fewer than `expected`; one whose purge began is gone.
  */
 export async function undeleteFileSystemWorkspace(
   baseNamespace: string,
@@ -1424,7 +1444,7 @@ export async function undeleteFileSystemWorkspace(
   const { disks, trash } = await listFileSystemDisks(server, baseNamespace);
   const owned = workspaceDiskIds(baseNamespace, [
     ...disks,
-    ...Object.keys(trash),
+    ...Object.keys(trash).filter((id): boolean => !trash[id]?.purging),
   ]);
   const found = owned.length;
   if (found < expected)
@@ -1739,13 +1759,13 @@ function ackOf(saves: WorkspaceSaves | undefined): "store" | "local" {
 }
 
 // The file server's refusal of a delete or a restore that a later one overtook, or of a purge that
-// a write did.
+// a write or the delete of the disk's workspace did.
 async function isOvertaken(refusal: Response): Promise<boolean> {
   const body = (await refusal.json().catch(() => null)) as {
     code?: string;
   } | null;
 
-  return body?.code === "fenced" || body?.code === "changed";
+  return ["changed", "fenced", "trashed"].includes(body?.code ?? "");
 }
 
 // `fetch` with a deadline on the answer, so a server that takes a call and hangs holds no turn.

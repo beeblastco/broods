@@ -179,15 +179,15 @@ export const suite: Suite = {
     {
       name: "nobody asks for a new message after the look",
       file: INTEGRATIONS,
-      find: "    if (await isReopened())\n",
-      replace: "    if (pass < 0 && (await isReopened()))\n",
+      find: "const kept = (await isReopened())",
+      replace: "const kept = pass < 0 && (await isReopened())",
     },
     {
       name: "a message is looked for before the disk's state is read",
       file: INTEGRATIONS,
-      find: "    const mark = await disk.mark();\n    if (await isReopened())",
+      find: "    const mark = await disk.mark();\n    const kept = (await isReopened())",
       replace:
-        "    const again = await isReopened();\n    const mark = await disk.mark();\n    if (again)",
+        "    const again = await isReopened();\n    const mark = await disk.mark();\n    const kept = again",
     },
     {
       name: "a changed folder is not looked at again",

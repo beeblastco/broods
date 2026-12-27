@@ -429,22 +429,21 @@ async function deleteAll(
   ctx: ActionCtx,
   { purge, ...of }: DisksOfDelete,
 ): Promise<boolean> {
+  const claim = (disks: number): Promise<boolean> =>
+    ctx.runMutation(internal.workspace.configs.claimDelete, {
+      ...of,
+      disks: disks,
+    });
   let stands = false;
-  await destroyFileSystemWorkspace(
+  const deleted = await destroyFileSystemWorkspace(
     await workspaceNamespace(of.accountId, of.workspaceId),
     {
       purge: purge,
       fence: of.fence,
-      onlyIf: async (disks): Promise<boolean> => {
-        stands = await ctx.runMutation(internal.workspace.configs.claimDelete, {
-          ...of,
-          disks: disks,
-        });
-
-        return stands;
-      },
+      onlyIf: async (): Promise<boolean> => (stands = await claim(0)),
     },
   );
+  if (stands && !purge) stands = await claim(deleted);
   const { fence, ...ref } = of;
   if (stands && purge && fence !== undefined)
     await ctx.runMutation(internal.workspace.configs.finishPurge, {

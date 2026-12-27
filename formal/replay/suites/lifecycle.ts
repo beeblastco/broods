@@ -43,8 +43,8 @@ export const suite: Suite = {
     {
       name: "a restore skips the disks that are not in the trash",
       file: FILE_SYSTEM,
-      find: "    ...disks,\n    ...Object.keys(trash),\n",
-      replace: "    ...Object.keys(trash),\n",
+      find: "    ...disks,\n    ...Object.keys(trash).filter(",
+      replace: "    ...Object.keys(trash).filter(",
     },
     {
       name: "a restore is live before its disks answered",

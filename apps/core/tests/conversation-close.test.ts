@@ -1,7 +1,11 @@
 // A conversation that closes while a run of it, or of a message that reopens it, still writes.
 
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { fileSystemDisk } from "@broods/convex/model/fileSystem";
+import {
+  destroyFileSystemWorkspace,
+  fileSystemDisk,
+  undeleteFileSystemWorkspace,
+} from "@broods/convex/model/fileSystem";
 import * as log from "../src/shared/log.ts";
 import * as sandboxes from "../src/shared/sandbox-cleanup.ts";
 import { resetStorageForTests } from "../src/shared/storage.ts";
@@ -108,6 +112,37 @@ test("a folder that a run of the closed conversation writes to all the time is l
   fileSystem.before = undefined;
   await closing.run();
   expect(fileSystem.disks.has(id)).toBe(false);
+});
+
+test("a workspace that is deleted while a close runs comes back from the trash whole", async () => {
+  const closing = closeIssue(undefined, () => latest);
+  const id = await folderWith(closing.namespace, "old.md");
+  const base = closing.namespace.slice(0, closing.namespace.indexOf("/"));
+  await folderWith(base, "shared.md");
+  let trashed = 0;
+  onFirst("GET", id, async (): Promise<void> => {
+    fileSystem.before = async (method, path): Promise<undefined> => {
+      if (method !== "DELETE" || !path.includes("if_seq")) return;
+      fileSystem.before = undefined;
+      trashed = await destroyFileSystemWorkspace(base, {
+        fence: 1,
+      });
+    };
+  });
+
+  await closing.run();
+
+  expect(trashed).toBe(2);
+  await undeleteFileSystemWorkspace(base, {
+    fence: 2,
+    before: Date.now(),
+    expected: trashed,
+  });
+  expect([...fileSystem.disks.keys()].sort()).toEqual([base, id].sort());
+  expect(log.logWarn).toHaveBeenCalledWith(
+    "Channel cleanup left a conversation's folder",
+    expect.objectContaining({ reason: "its workspace is in the trash" }),
+  );
 });
 
 test("a folder that was deleted and made again since a close looked at it stays", async () => {

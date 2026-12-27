@@ -77,7 +77,7 @@ private def cleanupChannelPartitions (call : Json) : Prog Json := do
   return Twin.undefinedJson
 
 /-- `deleteClosedFolder`: reads which disk it is and how often it changed, asks for a new message, and
-purges the disk only as it was then. A run of before the close may write past that, so it is tried
+purges the disk only as it was then. One in the trash stays, and is said so. A run of before the close may write past that, so it is tried
 again, `closePasses` times in all. -/
 private def deleteClosedFolder (call : Json) : Prog Json := do
   let accountId := Twin.callArg call 0
@@ -93,12 +93,17 @@ private def deleteClosedFolder (call : Json) : Prog Json := do
     let mark ← Prog.effect "disk.mark" []
     if (← Prog.effect "isReopened" []) == .bool true then
       return answer deleted released [("kept", toJson "it is used again")]
+    if mark == .null then
+      match ← Prog.effect "disk.inTrash" [] with
+      | .str "purging" => return answer deleted released [("kept", toJson "its purge has not ended yet")]
+      | .str _ => return answer deleted released [("kept", toJson "its workspace is in the trash")]
+      | _ => pure ()
     let keys ← Prog.effect "accountReservationKeys" [accountId, ns]
     released := released + number (← Prog.effect "releaseReservedSandboxes" [accountId, keys])
     if !own then
       deleted := deleted + number (← Prog.effect "deleteLegacyFiles" [ns])
     let isGone ← if mark == .null then (· == .null) <$> Prog.effect "disk.mark" [] else
-      (· == .bool true) <$> Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true),
+      (· != toJson "overtaken") <$> Prog.effect "disk.destroy" [Json.mkObj [("purge", .bool true),
         ("before", Twin.callArg call 3), ("since", mark), ("files", .bool own)]]
     if isGone then
       return answer deleted released []

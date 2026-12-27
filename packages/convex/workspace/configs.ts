@@ -399,8 +399,9 @@ export const finishPurge = internalMutation({
 });
 
 /**
- * Whether a pass may still delete the `disks` it found: its workspace is gone, or nothing came
- * after the delete that gave `fence`. A restore needs them all, so a repeat never lowers the count.
+ * Whether a pass may still delete: its workspace is gone, or nothing came after the delete that
+ * gave `fence`. `disks` are those it put in the trash: a restore needs them all, so a repeat never
+ * lowers the count. Told only then, as a conversation that closes may purge its folder before.
  */
 export const claimDelete = internalMutation({
   args: {
