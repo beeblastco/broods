@@ -2197,7 +2197,7 @@ describe("createSandboxExecutor", () => {
       posts += 1;
       if (posts === 1) {
         throw Object.assign(new TypeError("connection refused"), {
-          code: "ConnectionRefused",
+          code: "ECONNREFUSED",
         });
       }
 

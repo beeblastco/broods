@@ -1356,6 +1356,7 @@ export declare const api: {
         "public",
         {},
         Array<{
+          disabled: boolean;
           name: string;
           orgId: Id<"orgs">;
           provisioned: boolean;
@@ -5914,6 +5915,12 @@ export declare const internal: {
         stage: string;
       },
       { nodeId: string; sandboxId: Id<"sandboxConfigs"> }
+    >;
+    retidyLayouts: FunctionReference<
+      "mutation",
+      "internal",
+      { cursor?: string; dryRun?: boolean },
+      { cursor: string | null; moved: number }
     >;
   };
   channel: {
