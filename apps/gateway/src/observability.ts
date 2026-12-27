@@ -259,7 +259,7 @@ export async function relayNatsMessages(
   },
   stream: "logs" | "traces",
   state: Pick<ObservabilitySocketState, "logsMinLevel">,
-  turns?: Pick<TraceTurns, "replaying" | "rowRoom">,
+  turns?: Pick<TraceTurns, "listing" | "rowRoom">,
 ): Promise<void> {
   const run = obsState.get(socket)?.runs[stream];
   const isReplaced = (): boolean => obsState.get(socket)?.runs[stream] !== run;
@@ -298,7 +298,7 @@ export async function relayNatsMessages(
             socket,
             (): number => turns?.rowRoom() ?? OBS_SHED_BUFFERED_BYTES,
             (): boolean => isReplaced() || isQueueFull(),
-            turns?.replaying ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
+            turns?.listing ? OBS_LIST_MAX_WAIT_MS : OBS_DRAIN_MAX_WAIT_MS,
           )) &&
           socket.getBufferedAmount() > OBS_SHED_BUFFERED_BYTES
         );
@@ -312,7 +312,7 @@ export async function relayNatsMessages(
           ...(whole ? sealedSeq(socket, msg.seq) : {}),
         });
         whole &&= sent;
-        if (!sent && turns?.replaying) return closeIncompleteList(socket);
+        if (!sent && turns?.listing) return closeIncompleteList(socket);
       } catch {
         continue;
       }
@@ -855,6 +855,7 @@ async function sendBackfill(
   if (state.runs[stream] !== run) return;
   if (!sendObs(socket, closer) && stream === "traces")
     closeIncompleteList(socket);
+  if (turns) turns.listing = false;
 }
 
 async function sendTrace(
@@ -1202,10 +1203,13 @@ async function startLiveSubscription(
   }
 }
 
-// Orders one traces subscribe: history and the replay take turns, then the closer. After a trace,
-// as many bytes of replay may go. Out of turn, a side goes only on an idle link.
+// Orders one traces subscribe: until history is out it takes turns with the replay and the live
+// rows after it, then the closer. After a trace, as many bytes of rows may go. Out of turn, a side
+// goes only on an idle link.
 // A client takes a trace it has not seen by the closer as missing.
 class TraceTurns {
+  /** Until the closer went: a row lost before it closes the socket. */
+  listing = true;
   replaying = true;
   private historyPending = true;
   private bytesOwed = 0;
@@ -1227,12 +1231,10 @@ class TraceTurns {
   }
 
   historyRoom(): number {
-    return this.replaying && this.bytesOwed > 0
-      ? 0
-      : OBS_HISTORY_BUFFERED_BYTES;
+    return this.bytesOwed > 0 ? 0 : OBS_HISTORY_BUFFERED_BYTES;
   }
 
-  // Not added up: a replay that comes late gets one turn, not a long run.
+  // Not added up: rows that come late get one turn, not a long run.
   historySent(bytes: number): void {
     this.bytesOwed = bytes;
   }
@@ -1245,9 +1247,7 @@ class TraceTurns {
   rowRoom(): number {
     if (!this.historyPending) return OBS_SHED_BUFFERED_BYTES;
 
-    return this.replaying && this.bytesOwed === 0
-      ? 0
-      : OBS_HISTORY_BUFFERED_BYTES;
+    return this.bytesOwed === 0 ? 0 : OBS_HISTORY_BUFFERED_BYTES;
   }
 
   replayed(): void {

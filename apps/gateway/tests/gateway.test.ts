@@ -3026,8 +3026,15 @@ test("on a busy link trace history and the replay take turns, and a row publishe
   }) as unknown as typeof fetch;
   const key = cursorKey("secret", TEST_SCOPE);
   const { socket, sent } = observabilitySocket(key);
+  let looks = 0;
+  socket.getBufferedAmount = (): number => (looks++ < 4 ? 1 : 0);
+  const send = socket.send.bind(socket);
+  socket.send = (value: string): number => {
+    looks = 0;
 
-  socket.getBufferedAmount = (): number => 1;
+    return send(value);
+  };
+
   openObservabilitySocket(socket);
   try {
     await handleObservabilityMessage(
@@ -3405,15 +3412,22 @@ test("history goes out while live rows keep the client's buffer from getting emp
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
   globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const live = liveTraceStream([], 0);
   const { socket, sent } = observabilitySocket();
   socket.getBufferedAmount = (): number => 100 * 1024;
+  const send = socket.send.bind(socket);
+  socket.send = (value: string): number => {
+    if (sent.length < 200) live.publish("busy");
+
+    return send(value);
+  };
 
   openObservabilitySocket(socket);
   try {
     await handleObservabilityMessage(
       socket,
       JSON.stringify({ type: "subscribe", stream: "traces", backfill: 10 }),
-      idleNats,
+      live.nats,
     );
     await waitForGatewayMessage(
       sent,
@@ -3428,6 +3442,82 @@ test("history goes out while live rows keep the client's buffer from getting emp
     process.env.TEMPO_URL = originalTempoUrl;
   }
 });
+
+test.each([
+  { name: "waits for one trace at most", traceKb: 40, traces: 20 },
+  { name: "is not lost behind a huge trace", traceKb: 1_300, traces: 2 },
+])(
+  "on a quiet stage and a slow link a live row $name",
+  async ({ traceKb, traces }) => {
+    jest.useFakeTimers();
+    const originalFetch = globalThis.fetch;
+    const originalTempoUrl = process.env.TEMPO_URL;
+    process.env.TEMPO_URL = "http://tempo.example";
+    const search = tempoFetch(tempoSearchHits(traces));
+    globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+      const url = requestUrl(input);
+      if (url.includes("/api/search")) return search(input);
+
+      return json({
+        batches: [
+          tempoBatch({
+            traceId: url.slice(url.lastIndexOf("/") + 1),
+            spanId: "root",
+            name: "x".repeat(traceKb * 1_000),
+          }),
+        ],
+      });
+    }) as typeof fetch;
+    const live = liveTraceStream([], 0);
+    const { socket, sent } = observabilitySocket();
+    const bytesPerMs = 125;
+    const published: number[] = [];
+    const waits: number[] = [];
+    let emptyAt = 0;
+    socket.getBufferedAmount = (): number =>
+      Math.max(0, emptyAt - Date.now()) * bytesPerMs;
+    const send = socket.send.bind(socket);
+    socket.send = (value: string): number => {
+      emptyAt = Math.max(emptyAt, Date.now()) + value.length / bytesPerMs;
+      const count = send(value);
+      if (sent.at(-1)?.type === "span")
+        waits.push(emptyAt - published[waits.length]!);
+
+      return count;
+    };
+    const isOver = (): boolean =>
+      sent.some((message) => message.type === "backfill" && !message.more);
+
+    openObservabilitySocket(socket);
+    try {
+      await handleObservabilityMessage(
+        socket,
+        JSON.stringify({ type: "subscribe", stream: "traces", backfill: 50 }),
+        live.nats,
+      );
+      const isDone = (): boolean =>
+        isOver() && waits.length === published.length;
+      for (let step = 0; step < 2_000 && !isDone(); step += 1) {
+        if (step % 25 === 0 && !isOver()) {
+          published.push(Date.now());
+          live.publish(`live${step}`);
+        }
+        await settleMicrotasks();
+        jest.advanceTimersByTime(20);
+      }
+
+      expect(isOver()).toBe(true);
+      expect(waits).toHaveLength(published.length);
+      expect(Math.max(...waits)).toBeLessThan(
+        (traceKb * 1_000) / bytesPerMs + 100,
+      );
+    } finally {
+      cleanupObservabilitySocket(socket);
+      globalThis.fetch = originalFetch;
+      process.env.TEMPO_URL = originalTempoUrl;
+    }
+  },
+);
 
 test("a replaced page stops loading, also while none of its traces has a row", async () => {
   const originalFetch = globalThis.fetch;
@@ -4903,7 +4993,7 @@ test("a replaced subscribe lets go of its replay while the socket is still full"
       messages(),
       "traces",
       { logsMinLevel: "INFO" },
-      { replaying: true, rowRoom: () => 0 },
+      { listing: true, rowRoom: () => 0 },
     );
     await settleMicrotasks();
     jest.advanceTimersByTime(20);
