@@ -220,26 +220,22 @@ export class HarnessShellProcess {
   }
 
   async #waitForExit(): Promise<{ exitCode: number }> {
-    for (;;) {
-      const status = await this.#status();
-      if (status.state !== "running") {
-        const result = {
-          exitCode: status.state === "done" ? status.exitCode : 1,
-        };
-        await Promise.all([this.#stdoutDone, this.#stderrDone]);
-        // A kill still running would write its exit file again after the cleanup.
-        await this.#killPromise?.catch(() => {});
-        await this.#executor
-          .exec(
-            `rm -f ${PROCESS_FILES.map((extension) =>
-              shellQuote(`${this.#root}.${extension}`),
-            ).join(" ")}`,
-          )
-          .catch(() => {});
-
-        return result;
+    try {
+      let status = await this.#status();
+      while (status.state === "running") {
+        await delay(PROCESS_POLL_INTERVAL_MS);
+        status = await this.#status();
       }
-      await delay(PROCESS_POLL_INTERVAL_MS);
+      await Promise.all([this.#stdoutDone, this.#stderrDone]);
+      // A kill still running would write its exit file again after the cleanup.
+      await this.#killPromise?.catch(() => {});
+      await this.#removeFiles().catch(() => {});
+
+      return { exitCode: status.state === "done" ? status.exitCode : 1 };
+    } catch (error) {
+      // Nothing looks at a killed command again, so its files go here too.
+      void this.#killPromise?.then(() => this.#removeFiles()).catch(() => {});
+      throw error;
     }
   }
 
@@ -248,13 +244,22 @@ export class HarnessShellProcess {
     const result = await this.#executor.exec(
       [
         `if [ -f ${q(`${this.#root}.pid`)} ]; then kill -TERM -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; sleep 0.05; kill -KILL -"$(cat ${q(`${this.#root}.pid`)})" 2>/dev/null || true; fi`,
-        `[ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
+        // Without `.running` the command already ended, and its files may be gone.
+        `[ ! -f ${q(`${this.#root}.running`)} ] || [ -f ${q(`${this.#root}.exit`)} ] || echo 143 > ${q(`${this.#root}.exit`)}`,
         `rm -f ${q(`${this.#root}.running`)}`,
       ].join("; "),
     );
     if (result.exitCode !== 0) {
       throw shellProcessError("kill command", result);
     }
+  }
+
+  async #removeFiles(): Promise<void> {
+    await this.#executor.exec(
+      `rm -f ${PROCESS_FILES.map((extension) =>
+        shellQuote(`${this.#root}.${extension}`),
+      ).join(" ")}`,
+    );
   }
 
   #status(): Promise<
@@ -446,6 +451,7 @@ function raceWithAbort<T>(
 ): Promise<T> {
   if (!abortSignal) return promise;
   if (abortSignal.aborted) {
+    void promise.catch(() => {});
     void Promise.resolve(onAbort()).catch(() => {});
 
     return Promise.reject(

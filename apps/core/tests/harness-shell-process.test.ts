@@ -254,6 +254,72 @@ describe("harness shell process", () => {
     },
   );
 
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "cleans up a stopped launch when its status checks fail, with no unhandled rejection",
+    async () => {
+      const controller = new AbortController();
+      const removed = Promise.withResolvers<void>();
+      const unhandled: unknown[] = [];
+      const onUnhandled = (error: unknown): void => void unhandled.push(error);
+      process.on("unhandledRejection", onUnhandled);
+      let root = "";
+      try {
+        const launch = HarnessShellProcess.start({
+          executor: {
+            exec: async function (command) {
+              root = /[^']*broods-harness-process-[^.]*/.exec(command)![0];
+              if (command.includes("echo running")) {
+                throw new Error("status check lost");
+              }
+              const result = await bash.exec(command);
+              if (command.includes("setsid")) {
+                controller.abort(new Error("run stopped"));
+              }
+              if (command.startsWith("rm -f")) removed.resolve();
+
+              return result;
+            },
+          },
+          command: "sleep 60",
+          workingDirectory: "/",
+          abortSignal: controller.signal,
+        });
+
+        await expect(launch).rejects.toThrow("run stopped");
+        await removed.promise;
+        await Bun.sleep(0);
+        expect(unhandled).toEqual([]);
+        expect((await bash.exec(`ls ${root}.*`)).stdout).toBe("");
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+  );
+
+  // skip: needs `setsid`, which macOS lacks; CI runs it.
+  test.skipIf(!Bun.which("setsid"))(
+    "a kill after the files are removed leaves none behind",
+    async () => {
+      let root = "";
+      const command = await HarnessShellProcess.start({
+        executor: {
+          exec: function (script) {
+            root = /[^']*broods-harness-process-[^.]*/.exec(script)![0];
+
+            return bash.exec(script);
+          },
+        },
+        command: "exit 0",
+        workingDirectory: "/",
+      });
+      await command.wait();
+      await command.kill();
+
+      expect((await bash.exec(`ls ${root}.*`)).stdout).toBe("");
+    },
+  );
+
   test("stamps a symlinked file with the size of the file it points to", async () => {
     const dir = await mkdtemp(join(tmpdir(), "harness-shell-"));
     try {

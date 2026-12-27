@@ -370,13 +370,14 @@ def harnessKill (call : Json) : Prog Json := do
   let pid1 ← q ".pid"
   let pid2 ← q ".pid"
   let pid3 ← q ".pid"
+  let running1 ← q ".running"
   let exit1 ← q ".exit"
   let exit2 ← q ".exit"
-  let running ← q ".running"
+  let running2 ← q ".running"
   let command := "; ".intercalate
     [s!"if [ -f {pid1} ]; then kill -TERM -\"$(cat {pid2})\" 2>/dev/null || true; sleep 0.05; kill -KILL -\"$(cat {pid3})\" 2>/dev/null || true; fi",
-     s!"[ -f {exit1} ] || echo 143 > {exit2}",
-     s!"rm -f {running}"]
+     s!"[ ! -f {running1} ] || [ -f {exit1} ] || echo 143 > {exit2}",
+     s!"rm -f {running2}"]
   let result ← Prog.effect "this.#executor.exec" [toJson command]
   if field result "exitCode" != toJson (0 : Nat) then
     let error ← Prog.effect "shellProcessError" [toJson "kill command", result]
