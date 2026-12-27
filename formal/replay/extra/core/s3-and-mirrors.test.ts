@@ -133,10 +133,16 @@ describe("S3 wrappers", () => {
     expect(sent[0]?.input).toEqual({ Bucket: "bucket", Key: "key" });
   });
 
-  test("ensureS3DirectoryMarkers writes one marker per parent", async (): Promise<void> => {
-    await s3.ensureS3DirectoryMarkers("bucket", "a/b/file.txt");
-    expect(sent.map((command) => command.input.Key)).toEqual(["a/", "a/b/"]);
-  });
+  test.each([
+    ["", ["a/", "a/b/", "a/b/c/"]],
+    ["a/b/", ["a/b/", "a/b/c/"]],
+  ])(
+    "ensureS3DirectoryMarkers writes one marker per parent under %p",
+    async (root, keys): Promise<void> => {
+      await s3.ensureS3DirectoryMarkers("bucket", "a/b/c/file.txt", root);
+      expect(sent.map((command) => command.input.Key)).toEqual(keys);
+    },
+  );
 
   test.each([
     ["both fields", { ContentLength: 3, ContentType: "text/plain" }],
