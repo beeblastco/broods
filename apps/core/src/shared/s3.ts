@@ -162,9 +162,11 @@ export async function deleteS3Prefix(
   return deleted;
 }
 
+// `root` ends in "/" or is empty. Keys scoped to a customer's prefix cannot write above it.
 export async function ensureS3DirectoryMarkers(
   bucket: string,
   key: string,
+  root: string,
   access?: S3Access,
 ): Promise<void> {
   const parts = key.split("/").filter(Boolean);
@@ -173,6 +175,7 @@ export async function ensureS3DirectoryMarkers(
   let prefix = "";
   for (const part of parts) {
     prefix = prefix ? `${prefix}/${part}` : part;
+    if (!`${prefix}/`.startsWith(root)) continue;
     await putS3Object(bucket, `${prefix}/`, "", {
       contentType: "application/x-directory",
       metadata: posixMetadata("directory"),
