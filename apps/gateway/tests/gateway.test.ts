@@ -3616,34 +3616,92 @@ test.each(["throw", "end"] as const)(
   },
 );
 
-test("a page of older traces gets through while live rows keep the buffer half full", async () => {
+test.each([
+  { name: "live rows go between its traces", liveBytes: 0, waitMs: 1_000 },
+  // Never idle: a trace, like a row, waits 5 s, and then has up to 512 KiB (4.2 s) before it.
+  {
+    name: "it ends beside live rows that fill the link",
+    liveBytes: 62_500,
+    waitMs: 10_000,
+  },
+])("on a slow link a page of older traces: $name", async (load) => {
+  jest.useFakeTimers();
   const originalFetch = globalThis.fetch;
   const originalTempoUrl = process.env.TEMPO_URL;
   process.env.TEMPO_URL = "http://tempo.example";
-  globalThis.fetch = tempoFetch(tempoSearchHits(3));
+  const startedS = Math.floor(Date.now() / 1_000) - 60;
+  const search = tempoFetch(tempoSearchHits(6, startedS));
+  globalThis.fetch = (async (input: RequestInfo | URL): Promise<Response> => {
+    const url = requestUrl(input);
+    if (url.includes("/api/search")) return search(input);
+
+    return json({
+      batches: [
+        tempoBatch({
+          traceId: url.slice(url.lastIndexOf("/") + 1),
+          spanId: "root",
+          name: "x".repeat(100_000),
+        }),
+      ],
+    });
+  }) as typeof fetch;
+  const live = liveTraceStream([], 0);
   const { socket, sent } = observabilitySocket();
-  socket.getBufferedAmount = (): number => 400 * 1024;
+  const bytesPerMs = 125;
+  const published: number[] = [];
+  const waits: number[] = [];
+  let emptyAt = 0;
+  socket.getBufferedAmount = (): number =>
+    Math.max(0, emptyAt - Date.now()) * bytesPerMs;
+  const send = socket.send.bind(socket);
+  socket.send = (value: string): number => {
+    emptyAt = Math.max(emptyAt, Date.now()) + value.length / bytesPerMs;
+    const count = send(value);
+    if (sent.at(-1)?.type === "span")
+      waits.push(emptyAt - published[waits.length]!);
+
+    return count;
+  };
+  const isOver = (): boolean =>
+    sent.some((message) => message.type === "backfill" && !message.more);
 
   openObservabilitySocket(socket);
   try {
     await handleObservabilityMessage(
+      socket,
+      JSON.stringify({ type: "subscribe", stream: "traces" }),
+      live.nats,
+    );
+    const page = handleObservabilityMessage(
       socket,
       JSON.stringify({
         type: "subscribe",
         stream: "traces",
         backfill: 10,
         historyOnly: true,
+        range: { from: startedS * 1_000, to: Date.now() },
       }),
-      idleNats,
+      live.nats,
     );
-    await waitForCondition(() => sent.length === 5);
-    expect(sent.map((message) => message.more ?? false)).toEqual([
-      false,
-      true,
-      true,
-      true,
-      false,
-    ]);
+    for (let step = 0; step < 3_000 && !isOver(); step += 1) {
+      if (step % 25 === 0) {
+        published.push(Date.now());
+        live.publish({
+          traceId: `live${step}`,
+          spanId: "root",
+          name: "x".repeat(load.liveBytes),
+        });
+      }
+      await settleMicrotasks();
+      jest.advanceTimersByTime(20);
+    }
+    await page;
+
+    expect(
+      sent.filter((message) => message.type === "backfill" && message.more),
+    ).toHaveLength(6);
+    expect(isOver()).toBe(true);
+    expect(Math.max(...waits)).toBeLessThan(load.waitMs);
   } finally {
     cleanupObservabilitySocket(socket);
     globalThis.fetch = originalFetch;

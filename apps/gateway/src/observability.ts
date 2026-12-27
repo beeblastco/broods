@@ -802,6 +802,7 @@ async function sendBackfill(
         }
         // One trace per message, each after a wait: a send past the backpressure limit closes it.
         for (const rows of traces.values()) {
+          const idleUntil = Date.now() + OBS_DRAIN_MAX_WAIT_MS;
           const sent = await sendWithRoom(
             socket,
             {
@@ -811,7 +812,10 @@ async function sendBackfill(
               entries: rows,
               more: true,
             },
-            (): number => turns?.historyRoom() ?? OBS_SHED_BUFFERED_BYTES,
+            // Without turns it waits for an idle link first, so live rows go between two traces.
+            (): number =>
+              turns?.historyRoom() ??
+              (Date.now() < idleUntil ? 0 : OBS_SHED_BUFFERED_BYTES),
             isReplaced,
             OBS_LIST_MAX_WAIT_MS,
           );
@@ -1308,6 +1312,7 @@ async function* runningTasks(
     if (left > 0 && message.info.pending > 0) continue;
     // Before the loop ends: leaving it waits until the replay's own reader is done too.
     yield* running.values();
+    running.clear();
 
     return;
   }
