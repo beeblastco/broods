@@ -9,7 +9,8 @@ const posthogUiHost = process.env.NEXT_PUBLIC_POSTHOG_UI_HOST;
 
 // Search boxes write what users type into the URL (`?q=`): keep only these opaque params.
 const URL_PARAMS_KEPT = new Set(["node", "stage", "tab"]);
-const WEB_URL = /^https?:\/\//;
+// Any scheme with a host, so plain text such as `Error: x` is left alone.
+const ADDRESS = /^[a-z][a-z0-9+.-]*:\/\//i;
 
 // posthog-js exports no type for its `$exception_list` entries.
 interface CapturedException {
@@ -69,7 +70,7 @@ function anonymized(capture: CaptureResult | null): CaptureResult | null {
 function withKnownUrlParams(properties: Properties): void {
   for (const key of Object.keys(properties)) {
     const url: unknown = properties[key];
-    if (typeof url !== "string" || !WEB_URL.test(url) || !URL.canParse(url))
+    if (typeof url !== "string" || !ADDRESS.test(url) || !URL.canParse(url))
       continue;
     const parsed = new URL(url);
     parsed.search = new URLSearchParams(
