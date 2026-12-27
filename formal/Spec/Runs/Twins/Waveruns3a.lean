@@ -551,7 +551,7 @@ def waitAndDrainAsyncWork (call : Json) : Prog Json := do
   let pending := if undef pending then field coordinator "pendingCount" else pending
   if nat pending == 0 then
     return ← Prog.effect "subagentCoordinator.drainCompletionsToParent"
-  let status ← Prog.effect "subagentCoordinator.waitForIdle" [Twin.param call 1]
+  let status ← Prog.effect "subagentCoordinator.waitForIdle" [Twin.callArg call 1]
   if status == "timeout" then
     Prog.effect "subagentCoordinator.drainCompletionsAndDetachToParent"
   else
