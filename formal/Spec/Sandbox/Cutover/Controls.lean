@@ -89,8 +89,9 @@ theorem no_verify_deletes_early :
     (step { verifies := false } s (.deleteSource none)).1.bucket = [⟨notes, 1⟩] ∧
       (step {} s (.deleteSource none)).1.bucket = old := by decide
 
-/-- The end of the shared folder's conversation, its requests all answered. -/
-def ends (requests : Nat) : List Input := .cleanup 0 (some []) :: List.replicate requests (.sweep 0 .ok)
+/-- The end of the shared folder's conversation: nobody writes there again, and so many requests more are
+answered. -/
+def ends (requests : Nat) : List Input := .cleanup 0 (some []) :: List.replicate (requests + 1) (.sweep 0 .ok)
 
 /-- After a run a new command on the shared folder shows an old file of it. -/
 def shows (R : Rules) (settings : Proc → Settings) (trace : List Input) (requests : Nat) : Bool :=

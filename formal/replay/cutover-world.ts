@@ -85,7 +85,7 @@ export class World {
   async fetch(input: string, init: RequestInit = {}): Promise<Response> {
     const url = new URL(input);
     const method = init.method ?? "GET";
-    // It ends old mounts, changes no file, and nobody waits for how it went.
+    // It ends old mounts and changes no file; that it may get lost is left out.
     if (url.pathname.endsWith("/revoke")) return Response.json({});
     const [, , , id = "", ...rest] = url.pathname.split("/");
     const route = rest.join("/");

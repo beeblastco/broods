@@ -158,9 +158,11 @@ structure Call where
   wait : Wait := .openStatus
   deriving DecidableEq, Repr
 
-/-- The next request of a cleanup. `look` is the search for old files of a core without the setting;
+/-- The next request of a cleanup. `inUse` asks whether a message since the end writes to the folder, which
+no input here does, so it goes on: `cleanupChannelPartitions`'s twin has the other answer. `look` is the search for old files of a core without the setting;
 `list` asks for the page after the keys `seen`, and `delete` takes the page it got. -/
 inductive Sweep where
+  | inUse
   | look (bucket : Setting)
   | keys (bucket : Setting)
   | list (bucket : Setting) (seen : List Key)
@@ -549,6 +551,12 @@ def sweepObjects (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × Lis
 def objectsFailed (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
   if c.tries = 0 then objectsStay R s id c else sweepKeys R s id { c with tries := c.tries - 1 }
 
+/-- A cleanup up to its first request: only the folder of a conversation may be in use again. -/
+def cleanupStart (R : Rules) (s : State) (id : Nat) (c : Cleanup) : State × List Effect :=
+  if !R.objectsFirst then sweepDisks s id c
+  else if c.account then sweepObjects R s id c
+  else s.sweeps id c .inUse
+
 /-- The disks left to delete, or the end of that part. -/
 def sweepDrops (R : Rules) (s : State) (id : Nat) (c : Cleanup) : List Folder → State × List Effect
   | [] => if R.objectsFirst then s.close id (.cleaned id) else sweepObjects R s id c
@@ -590,6 +598,8 @@ def sweep (R : Rules) (s : State) (id : Nat) (c : Cleanup) (net : Net) : State �
     else s.sweeps id c (.list (if bucket = c.bucket then bucket else .unset) [])
   | .list bucket seen =>
     if net = .lost || net = .late then objectsFailed R s id c else nextPage R s id c bucket seen
+  | .inUse =>
+    if net = .lost || net = .late then s.close id (.cleanupFailed id) else sweepObjects R s id c
 
 /-- `verify` and `deleteSource` up to the reports: none when a disk cannot be verified yet. -/
 def reports (s : State) : Option (List Bool) :=
@@ -656,7 +666,7 @@ def step (R : Rules) (s : State) : Input → State × List Effect
       let s := { s with ended := match folder with
         | some f => set s.ended f true
         | none => fun _ => true }
-      if R.objectsFirst then sweepObjects R s id c else sweepDisks s id c
+      cleanupStart R s id c
   | .sweep id net =>
     match s.cleanups id with
     | some c => sweep R s id c net

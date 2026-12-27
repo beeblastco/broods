@@ -134,6 +134,7 @@ def waitJson : Wait → Json
   | .file => toJson ["file"]
 
 def sweepJson : Sweep → Json
+  | .inUse => toJson ["status"]
   | .look b => toJson ["folders", settingText b]
   | .keys b => toJson ["keys", settingText b]
   | .list _ _ => toJson ["list"]
@@ -294,10 +295,11 @@ def vector (name : String) (settings : Proc → Settings) (old : List Object) (s
 /-- `n` answers without a fault. -/
 def answers (id n : Nat) : List Step := List.replicate n (.input (.answer id .ok))
 
-/-- A cleanup's first requests, or its next ones, without a fault. -/
+/-- The next requests of a cleanup, without a fault. -/
 def sweeps (n : Nat) : List Step := List.replicate n (.input (.sweep 0 .ok))
 
-def cleanup (f : Option Folder) (n : Nat) : List Step := .input (.cleanup 0 f) :: sweeps n
+def cleanup (f : Option Folder) (n : Nat) : List Step :=
+  .input (.cleanup 0 f) :: sweeps (if f.isSome then n + 1 else n)
 
 /-- Three tries whose delete does not go through. -/
 def failing : List Step := (List.replicate 3 (sweeps 2 ++ [.input (.sweep 0 .lost)])).flatten
@@ -369,6 +371,9 @@ def directed : List (String × (Proc → Settings) × List Object × List Step) 
     ("a conversation opens again while its end runs", both, all,
       call 0 .core ending .mount ++ cleanup (some ending) 2 ++ call 0 .core ending .mount ++ sweeps 1 ++
         [.input (.purge ending)] ++ call 0 .convex ending .list ++ sweeps 1 ++ call 0 .core ending .mount),
+    ("an end that never hears who writes to its folder", both, all,
+      call 0 .core ending .mount ++ [.input (.cleanup 0 (some ending)), .input (.sweep 0 .lost)] ++
+        [.input (.cleanup 0 (some ending)), .input (.sweep 0 .late)] ++ call 0 .core ending .mount),
     ("core stops in the middle of an end", both, all,
       call 0 .core ending .mount ++ cleanup (some ending) 3 ++ [.input (.restart .core)] ++
         call 0 .core ending .mount ++ cleanup (some ending) 4),

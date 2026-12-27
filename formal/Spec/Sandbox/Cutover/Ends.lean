@@ -23,6 +23,7 @@ def SweepOk (s : State) (c : Cleanup) : Prop :=
   | .disks => clear ∧ c.account = true
   | .drop folders => clear ∧ folders ≠ [] ∧ (∀ f ∈ folders, c.covers f = true) ∧
       ∀ f d, c.covers f = true → s.disk f = some d → f ∈ folders ∨ d.items = []
+  | .inUse => True
 
 /-- Whose cleanup it is. -/
 def Owns (s : State) (c : Cleanup) : Prop :=
@@ -90,6 +91,7 @@ theorem SweepOk.later {s t : State} {c : Cleanup} (own : Owns s c) (h : SweepOk 
       · exact some_ ((h.2.2.2 f d' covers hd').resolve_left there)
       · have := h.1 o ho
         rw [covered_inside own covers t] at this; cases this
+  · trivial
 
 theorem Owns.later {s t : State} {c : Cleanup} (own : Owns s c) (l : Later s t) : Owns t c :=
   ⟨fun f h => l.ended f (own.1 f h), own.2⟩
@@ -158,6 +160,13 @@ theorem sweepObjects_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (o
   · split
     · exact close_whole w id _
     · exact sweeps_whole w id c _ own (looks_right w.inv .core (by simp_all))
+
+theorem cleanupStart_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (own : Owns s c) :
+    Whole (cleanupStart {} s id c).1 := by
+  simp only [cleanupStart, Bool.not_true, Bool.false_eq_true, ite_false]
+  split
+  · exact sweepObjects_whole w id c own
+  · exact sweeps_whole w id c _ own trivial
 
 theorem objectsFailed_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (own : Owns s c)
     (bucket : Named s c.bucket) : Whole (objectsFailed {} s id c).1 := by
@@ -312,6 +321,9 @@ theorem sweep_whole {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.c
           · intro short o ho i
             rw [List.take_of_length_le (by simpa using short)]
             exact all o ho i
+  · split
+    · exact close_whole w id _
+    · exact sweepObjects_whole w id c own
 
 /-- A cleanup that goes on to its next request touches nothing, and ends only as failed. -/
 def Holds (s : State) (id : Nat) (r : State × List Effect) : Prop :=
@@ -358,6 +370,12 @@ theorem sweepObjects_holds (s : State) (id : Nat) (c : Cleanup) : Holds s id (sw
   · exact sweepStart_holds s id c
   · exact failed_holds s id
   · exact sweeps_holds s id _ _
+
+theorem cleanupStart_holds (s : State) (id : Nat) (c : Cleanup) : Holds s id (cleanupStart {} s id c) := by
+  simp only [cleanupStart, Bool.not_true, Bool.false_eq_true, ite_false]
+  split
+  · exact sweepObjects_holds s id c
+  · exact sweeps_holds s id c _
 
 theorem objectsFailed_holds (s : State) (id : Nat) (c : Cleanup) : Holds s id (objectsFailed {} s id c) := by
   unfold objectsFailed
@@ -419,6 +437,9 @@ theorem sweep_holds (s : State) (id : Nat) (c : Cleanup) (net : Net) (disks : c.
       | exact still (objectsFailed_holds s id c)
       | exact still (objectsGone_holds s id c)
       | exact still (sweeps_holds s id c _)
+  · split
+    · exact still (failed_holds s id)
+    · exact still (sweepObjects_holds s id c)
 
 theorem sweepDrops_later (s : State) (id : Nat) (c : Cleanup) (left : List Folder) :
     Later s (sweepDrops {} s id c left).1 := by
@@ -471,6 +492,9 @@ theorem sweep_later (s : State) (id : Nat) (c : Cleanup) (net : Net) : Later s (
       | exact (objectsFailed_holds s id c).2.2.2
       | exact (objectsGone_holds s id c).2.2.2
       | exact (sweeps_holds s id c _).2.2.2
+  · split
+    · exact (failed_holds s id).2.2.2
+    · exact (sweepObjects_holds s id c).2.2.2
 
 /-- What a cleanup did for a folder once it says so, or once the folder's disk went. -/
 theorem sweep_gone {s : State} (w : Whole s) (id : Nat) (c : Cleanup) (hc : s.cleanups id = some c) (net : Net)
@@ -705,8 +729,7 @@ theorem step_both {s : State} (w : Whole s) (i : Input) (fits : Fits s i) :
     simp only [step]
     split
     · exact w.stays
-    · simp only [ite_true]
-      have more : ∀ f, s.ended f = true → (match folder with
+    · have more : ∀ f, s.ended f = true → (match folder with
           | some f => set s.ended f true
           | none => fun _ => true : Folder → Bool) f = true := by
         intro f hf
@@ -718,7 +741,7 @@ theorem step_both {s : State} (w : Whole s) (i : Input) (fits : Fits s i) :
           · simp only [set_other _ _ e]; exact hf
       obtain ⟨w', l⟩ := w.next (ended_inv h _ more) ⟨fun _ a => a, more, fun a => a, (Later.refl s).items⟩
         fun _ _ a => a
-      refine ⟨sweepObjects_whole w' id _ ⟨fun f covers => ?_, fun a => ?_⟩, l.trans (sweepObjects_holds _ id _).2.2.2⟩
+      refine ⟨cleanupStart_whole w' id _ ⟨fun f covers => ?_, fun a => ?_⟩, l.trans (cleanupStart_holds _ id _).2.2.2⟩
       · cases folder with
         | none => rfl
         | some g => simp [Cleanup.covers] at covers; subst covers; exact set_same _ _ _
