@@ -3476,14 +3476,17 @@ async function dreams(args: string[]): Promise<void> {
   for (const dream of found) {
     const cost =
       dream.costUsd === undefined ? "" : `, $${dream.costUsd.toFixed(4)}`;
+    const subject = dream.subject ? ` ${dream.subject}:` : "";
     const state = dream.undoneAt ? "undone" : (dream.error ?? dream.status);
     console.log(
       stripVTControlCharacters(
-        `${dream.startedAt} ${dream.chatsRead} chats read, ${dream.changes.length} changes${cost} (${state})`,
+        `${dream.startedAt}${subject} ${dream.chatsRead} chats read, ${dream.changes.length} changes${cost} (${state})`,
       ),
     );
-    for (const { kind, note } of dream.changes)
-      console.log(stripVTControlCharacters(`  ${kind.padEnd(8)} ${note}`));
+    for (const { kind, note, title } of dream.changes)
+      console.log(
+        stripVTControlCharacters(`  ${kind.padEnd(8)} ${title}: ${note}`),
+      );
   }
 }
 

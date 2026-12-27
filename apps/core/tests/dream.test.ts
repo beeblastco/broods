@@ -201,6 +201,7 @@ describe("a dream", () => {
     objects.set(key("returns.md"), "Returns take 14 days.");
     answer = (): string =>
       `Here it is: ${JSON.stringify({
+        subject: "Returns",
         save: [
           {
             file: "returns.md",
@@ -223,7 +224,14 @@ describe("a dream", () => {
       status: "completed",
       chatsRead: 1,
       inputTokens: 10,
-      changes: [{ kind: "fixed", note: "Returns are 30 days, not 14." }],
+      subject: "Returns",
+      changes: [
+        {
+          kind: "fixed",
+          title: "Returns",
+          note: "Returns are 30 days, not 14.",
+        },
+      ],
     });
     const spans = exporter.getFinishedSpans();
     expect(spans.map(({ name }) => name)).toEqual([
@@ -234,14 +242,19 @@ describe("a dream", () => {
     expect(new Set(spans.map((span) => span.spanContext().traceId)).size).toBe(
       1,
     );
-    expect(spans[0]?.attributes).toMatchObject({ "model.input_tokens": 10 });
-    expect(spans[1]?.attributes["dream.change"]).toBe(
-      "Returns are 30 days, not 14.",
-    );
+    expect(outcome.traceId).toBe(spans[0]?.spanContext().traceId);
+    expect(spans[0]?.attributes).toMatchObject({
+      "agent.step_name": "Decide what to keep",
+      "model.input_tokens": 10,
+    });
+    expect(spans[1]?.attributes).toMatchObject({
+      "phase.name": "Returns",
+      "dream.change": "Returns are 30 days, not 14.",
+    });
     expect(spans[2]?.attributes).toMatchObject({
       agent_id: AGENT,
       conversation_key: `acct:${ACCOUNT}:agent:${AGENT}:dream:dream-1`,
-      "task.input": "Dream: 1 chat read, 1 fixed",
+      "task.input": "Returns",
       "task.kind": "dream",
       "model.id": "gpt-test",
     });
@@ -274,7 +287,10 @@ describe("a dream", () => {
         ],
       });
 
-    await dream([ann, bob]);
+    const outcome = await dream([ann, bob]);
+
+    // No subject in the reply: a memory's title stands in.
+    expect(outcome.subject).toBe("Code");
 
     expect(prompts).toHaveLength(2);
     expect(prompts.some((p) => p.includes("teal") && p.includes("rust"))).toBe(
@@ -303,7 +319,7 @@ describe("a dream", () => {
       .getFinishedSpans()
       .find(({ name }) => name === "agent.dream");
     expect(root?.status.code).toBe(SpanStatusCode.ERROR);
-    expect(root?.attributes["task.input"]).toBe("Dream: did not finish");
+    expect(root?.attributes["task.input"]).toBe("Dream");
     expect(outcome.status).toBe("failed");
     expect(outcome.inputTokens).toBe(20);
     expect(objects.size).toBe(0);

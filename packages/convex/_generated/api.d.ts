@@ -1017,16 +1017,17 @@ export declare const api: {
       >;
     };
     dreams: {
-      latest: FunctionReference<
+      recent: FunctionReference<
         "query",
         "public",
         { configId: Id<"agentConfigs"> },
-        {
+        Array<{
           agentId: Id<"agents">;
           canUndo: boolean;
           changes: Array<{
             kind: "learned" | "fixed" | "merged" | "removed";
             note: string;
+            title: string;
           }>;
           chatsRead: number;
           costUsd?: number;
@@ -1035,8 +1036,10 @@ export declare const api: {
           finishedAt?: string;
           startedAt: string;
           status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
           undoneAt?: string;
-        } | null
+        }>
       >;
       undo: FunctionReference<
         "action",
@@ -5207,6 +5210,7 @@ export declare const internal: {
           changes: Array<{
             kind: "learned" | "fixed" | "merged" | "removed";
             note: string;
+            title: string;
           }>;
           chatsRead: number;
           dreamId: Id<"dreams">;
@@ -5216,6 +5220,8 @@ export declare const internal: {
           modelProvider?: string;
           outputTokens: number;
           status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
         },
         null
       >;
@@ -5235,6 +5241,7 @@ export declare const internal: {
           changes: Array<{
             kind: "learned" | "fixed" | "merged" | "removed";
             note: string;
+            title: string;
           }>;
           chatsRead: number;
           costUsd?: number;
@@ -5243,6 +5250,8 @@ export declare const internal: {
           finishedAt?: string;
           startedAt: string;
           status: "running" | "completed" | "failed";
+          subject?: string;
+          traceId?: string;
           undoneAt?: string;
         }>
       >;

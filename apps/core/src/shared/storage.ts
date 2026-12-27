@@ -168,8 +168,11 @@ export interface DreamOutcome {
   dreamId: string;
   status: "completed" | "failed";
   chatsRead: number;
+  subject?: string;
+  traceId?: string;
   changes: {
     kind: "learned" | "fixed" | "merged" | "removed";
+    title: string;
     note: string;
   }[];
   modelProvider?: string;

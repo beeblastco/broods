@@ -1417,6 +1417,7 @@ export const dreamChangeValidator = v.object({
     v.literal("merged"),
     v.literal("removed"),
   ),
+  title: v.string(),
   note: v.string(),
 });
 
@@ -1427,6 +1428,8 @@ export const dreamsFields = {
   startedAt: v.number(),
   finishedAt: v.optional(v.number()),
   chatsRead: v.number(),
+  subject: v.optional(v.string()),
+  traceId: v.optional(v.string()),
   changes: v.array(dreamChangeValidator),
   modelProvider: v.optional(v.string()),
   modelId: v.optional(v.string()),

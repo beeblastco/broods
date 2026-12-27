@@ -120,7 +120,7 @@ test("only the newest dream that changed memory can be undone, once", async (): 
       ...EMPTY,
       dreamId: dreamId,
       status: "completed",
-      changes: [{ kind: "learned", note: "A fact." }],
+      changes: [{ kind: "learned", title: "Fact", note: "A fact." }],
     });
 
     return dreamId;

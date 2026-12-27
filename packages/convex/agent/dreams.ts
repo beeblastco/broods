@@ -77,6 +77,8 @@ const dreamResponseValidator = v.object({
   startedAt: v.string(),
   finishedAt: v.optional(v.string()),
   chatsRead: v.number(),
+  subject: v.optional(v.string()),
+  traceId: v.optional(v.string()),
   changes: v.array(dreamChangeValidator),
   costUsd: v.optional(v.number()),
   error: v.optional(v.string()),
@@ -288,20 +290,16 @@ export const list = internalQuery({
   },
 });
 
-/** The newest dream to show on a dashboard agent, passing over nights that changed nothing. */
-export const latest = query({
+/** A dashboard agent's last dreams, newest first. */
+export const recent = query({
   args: { configId: v.id("agentConfigs") },
-  returns: v.union(dreamResponseValidator, v.null()),
-  handler: async (ctx, { configId }): Promise<DreamResponse | null> => {
+  returns: v.array(dreamResponseValidator),
+  handler: async (ctx, { configId }): Promise<DreamResponse[]> => {
     const agent = await dashboardAgent(ctx, configId);
-    if (!agent) return null;
-    const recent = await recentDreams(ctx, agent.accountId, agent._id);
-    const dream =
-      recent.find(
-        ({ changes, status }) => changes.length > 0 || status !== "completed",
-      ) ?? recent[0];
+    if (!agent) return [];
+    const dreams = await recentDreams(ctx, agent.accountId, agent._id);
 
-    return dream ? await toResponse(ctx, dream) : null;
+    return await Promise.all(dreams.map((dream) => toResponse(ctx, dream)));
   },
 });
 
@@ -591,6 +589,8 @@ async function toResponse(
       ? { finishedAt: new Date(dream.finishedAt).toISOString() }
       : {}),
     chatsRead: dream.chatsRead,
+    ...(dream.subject ? { subject: dream.subject } : {}),
+    ...(dream.traceId ? { traceId: dream.traceId } : {}),
     changes: dream.changes,
     ...(cost ? { costUsd: cost.total } : {}),
     ...(dream.error || dead ? { error: dream.error ?? DEAD_DREAM_ERROR } : {}),

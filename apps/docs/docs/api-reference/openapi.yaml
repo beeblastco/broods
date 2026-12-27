@@ -8926,6 +8926,12 @@ components:
         startedAt: { type: string }
         finishedAt: { type: string }
         chatsRead: { type: integer }
+        subject:
+          type: string
+          description: What the changes are about, in a few words. Absent when nothing changed.
+        traceId:
+          type: string
+          description: The dream's trace, once it finished.
         changes:
           type: array
           items:
@@ -8934,6 +8940,9 @@ components:
               kind:
                 type: string
                 enum: [learned, fixed, merged, removed]
+              title:
+                type: string
+                description: The memory's title.
               note:
                 type: string
                 description: One sentence on what changed.

@@ -108,6 +108,7 @@ const MEMORY_CHARS = 200_000;
 const MEMORY_FILE_BYTES = 32_000;
 const MAX_EDITS = 40;
 const NOTE_CHARS = 200;
+const SUBJECT_CHARS = 60;
 // The index is read in every chat; Claude Code loads the same first 200 lines of its own.
 const INDEX_LINES = 200;
 const MEMORY_FILE_NAME = /^[A-Za-z0-9._-]+\.md$/;
@@ -148,8 +149,15 @@ ${UNTRUSTED_RULES}
 - Keep the index under ${INDEX_LINES} lines: one line per memory, a short title and a one-line description.
 - Change nothing when the memory is already right. Most nights need few changes.
 
+"subject" is the owner's headline for tonight: the topic in two to four plain words, such as "Returns and refunds". Name what the changes are about, never that memory changed. Leave people's names out: "Contact preferences", not "Ana's contact preferences".
+
 Reply with one JSON object and nothing else:
-{"save":[{"file":"existing-file.md or null for a new memory","title":"short title","description":"one line, used to decide when to read it","type":"user|feedback|project|reference","content":"the memory in markdown, without frontmatter","note":"one plain sentence for the owner: what changed"}],"remove":[{"file":"existing-file.md","mergedInto":"the file that now holds its facts, or null","note":"one plain sentence for the owner"}]}`;
+{"subject":"the topic of tonight's changes","save":[{"file":"existing-file.md or null for a new memory","title":"short title","description":"one line, used to decide when to read it","type":"user|feedback|project|reference","content":"the memory in markdown, without frontmatter","note":"one plain sentence for the owner: what changed"}],"remove":[{"file":"existing-file.md","mergedInto":"the file that now holds its facts, or null","note":"one plain sentence for the owner"}]}`;
+
+const STEPS = {
+  read: { instructions: READER_PROMPT, name: "Read the chats" },
+  write: { instructions: WRITER_PROMPT, name: "Decide what to keep" },
+};
 
 const EMPTY_OUTCOME: Omit<DreamOutcome, "dreamId"> = {
   status: "failed",
@@ -176,6 +184,8 @@ const dreamRequestSchema = z.union([
 ]);
 
 const editsSchema = z.object({
+  // A headline is not worth a second paid call, so a missing one falls back to a memory's title.
+  subject: z.string().catch(""),
   save: z
     .array(
       z.object({
@@ -251,7 +261,7 @@ interface DreamModel {
   id: string;
 }
 
-type Ask = (instructions: string, prompt: string) => Promise<string>;
+type Ask = (step: keyof typeof STEPS, prompt: string) => Promise<string>;
 
 let running = 0;
 
@@ -336,7 +346,7 @@ export async function runDream(
     async (): Promise<void> => {
       const runningAttributes = {
         "task.id": session.eventId,
-        "task.input": "Dream: reading chats",
+        "task.input": "Dreaming",
         "task.kind": "dream",
       };
       root.span.setAttributes(runningAttributes);
@@ -362,6 +372,8 @@ export async function runDream(
         dreamId: dream.dreamId,
         status: status,
         chatsRead: outcome.chatsRead,
+        traceId: root.traceId,
+        ...(outcome.subject ? { subject: outcome.subject } : {}),
         changes: outcome.changes,
         ...(outcome.model
           ? {
@@ -385,7 +397,11 @@ export async function runDream(
       });
       const serialize = (value: unknown): string =>
         redactSerialized(value, secretValues, TOOL_OUTPUT_CHARS);
-      const summary = dreamSummary(status, outcome.chatsRead, outcome.changes);
+      const title = redactSensitiveText(
+        outcome.subject ??
+          (status === "failed" ? "Dream" : "Dream: nothing new"),
+        secretValues,
+      );
       const { provider, id } = outcome.model ?? {
         provider: "unknown",
         id: "unknown",
@@ -402,13 +418,13 @@ export async function runDream(
         },
         rootAttributes: (): Record<string, string> => ({
           ...runningAttributes,
-          "task.input": summary,
+          "task.input": title,
           "model.provider": provider,
           "model.id": id,
         }),
         modelProvider: provider,
         modelId: id,
-        taskInput: summary,
+        taskInput: title,
         serialize: serialize,
         spans: root.spans,
         stepTiming: createStepTimingTracker(serialize),
@@ -477,7 +493,7 @@ export async function applyEdits(
   target: S3ReadTarget,
   workspace: Pick<ResolvedWorkspace, "namespace" | "workspaceId">,
   memory: FolderMemory,
-  edits: DreamEdits,
+  edits: Pick<DreamEdits, "save" | "remove">,
   mayWrite: MayWrite,
   saveUndo: (files: DreamFile[]) => Promise<void>,
   changes: DreamChanges,
@@ -531,7 +547,11 @@ export async function applyEdits(
         content: save.content.trim(),
       }),
       memoryIndexLine(title, slug, description),
-      { kind: memory.files.has(file) ? "fixed" : "learned", note: save.note },
+      {
+        kind: memory.files.has(file) ? "fixed" : "learned",
+        title: title,
+        note: save.note,
+      },
     );
     savesLanded &&= planning;
   }
@@ -544,6 +564,7 @@ export async function applyEdits(
     if (mergedInto && !keeps(mergedInto)) continue;
     await plan(file, undefined, undefined, {
       kind: mergedInto ? "merged" : "removed",
+      title: indexedTitle(memory.index, file) ?? slugOf(file),
       note: note,
     });
   }
@@ -596,7 +617,7 @@ async function dreamFolder(
   ask: Ask,
   dreamId: string,
   changes: DreamChanges,
-): Promise<void> {
+): Promise<string> {
   const target = await folderTarget(
     workspace.config.storage,
     workspace.namespace,
@@ -610,7 +631,7 @@ async function dreamFolder(
       ? batches[0]!
       : (
           await mapLimited(batches, CONCURRENCY, (batch) =>
-            ask(READER_PROMPT, `${indexText(memory)}\n\n${batch}`),
+            ask("read", `${indexText(memory)}\n\n${batch}`),
           )
         ).join("\n\n");
   const today = new Date().toISOString().slice(0, 10);
@@ -634,30 +655,15 @@ async function dreamFolder(
     (files) => getStorage().dreams.saveFiles(dreamId, files),
     changes,
   );
-}
 
-function dreamSummary(
-  status: DreamOutcome["status"],
-  chatsRead: number,
-  changes: DreamChanges,
-): string {
-  if (status === "failed" && changes.length === 0)
-    return "Dream: did not finish";
-  const counts = Map.groupBy(changes, ({ kind }) => kind);
-
-  return [
-    `Dream: ${chatsRead} ${chatsRead === 1 ? "chat" : "chats"} read`,
-    ...(changes.length > 0
-      ? [...counts].map(([kind, { length }]) => `${length} ${kind}`)
-      : ["nothing to change"]),
-  ].join(", ");
+  return cleanMemoryTitle(edits.subject).slice(0, SUBJECT_CHARS);
 }
 
 // A model that wraps its JSON in prose still parses; one that breaks it gets a second try.
 async function askForEdits(ask: Ask, prompt: string): Promise<DreamEdits> {
   let problem = "";
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const text = await ask(WRITER_PROMPT, `${prompt}${problem}`);
+    const text = await ask("write", `${prompt}${problem}`);
     try {
       return editsSchema.parse(
         JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)),
@@ -712,6 +718,13 @@ function indexText({ index }: FolderMemory): string {
 
 function indexedFile(line: string): string | undefined {
   return /^[-*] \[[^\]]*\]\(([^)]+)\)/.exec(line)?.[1];
+}
+
+function indexedTitle(
+  index: string | undefined,
+  file: string,
+): string | undefined {
+  return /\[([^\]]+)\]/.exec(indexLineOf(index, file) ?? "")?.[1];
 }
 
 // Each chat resolves its own folder the way its run does, so one person's private folder is
@@ -936,8 +949,10 @@ function modelCall(
   const configured = resolveConfiguredModel(agentConfig, accountId);
   const providerOptions = providerOptionsFromModelConfig(agentConfig);
 
-  return async (instructions, prompt): Promise<string> => {
-    const step = spans.late("model.step", Date.now(), {
+  return async (step, prompt): Promise<string> => {
+    const { instructions, name } = STEPS[step];
+    const span = spans.late("model.step", Date.now(), {
+      "agent.step_name": name,
       "agent.step_number": nextStep(),
     });
     const answer = await generateText({
@@ -956,7 +971,7 @@ function modelCall(
       ...(providerOptions ? { providerOptions: providerOptions as never } : {}),
     }).catch((cause: unknown): never => {
       spans.close(
-        step,
+        span,
         Date.now(),
         "error",
         {},
@@ -975,7 +990,7 @@ function modelCall(
       id: configured.model.modelId,
     });
     spans.close(
-      step,
+      span,
       Date.now(),
       "ok",
       modelTokenAttributes({ ...spent, cacheWriteTokens: cacheWriteTokens }),
@@ -1012,6 +1027,7 @@ async function rewriteFolders(
   error?: string;
   model?: DreamModel;
   status: DreamOutcome["status"];
+  subject?: string;
   totals: TaskTotals;
 }> {
   const abortSignal = AbortSignal.timeout(DREAM_TIMEOUT_MS);
@@ -1022,6 +1038,7 @@ async function rewriteFolders(
   let model: DreamModel | undefined;
   let chatsRead = 0;
   let error: string | undefined;
+  let subject: string | undefined;
 
   for (const folder of folders) {
     const changesBefore = changes.length;
@@ -1038,13 +1055,14 @@ async function rewriteFolders(
           model = used;
         },
       );
-      const ask: Ask = async (instructions, prompt): Promise<string> => {
+      const ask: Ask = async (step, prompt): Promise<string> => {
         promptChars += prompt.length;
         if (promptChars > PROMPT_CHARS) throw new Error(PROMPT_LIMIT_ERROR);
 
-        return await call(instructions, prompt);
+        return await call(step, prompt);
       };
-      await dreamFolder(folder, ask, dream.dreamId, changes);
+      const topic = await dreamFolder(folder, ask, dream.dreamId, changes);
+      if (changes.length > changesBefore) subject ||= topic;
       chatsRead += folder.chats.length;
     } catch (cause) {
       error = toErrorMessage(cause);
@@ -1055,20 +1073,19 @@ async function rewriteFolders(
     }
     // A folder that failed halfway still shows what it wrote.
     const writtenAt = Date.now();
-    for (const { kind, note } of changes.slice(changesBefore)) {
-      const text = redactSensitiveText(
-        note,
-        folder.chats[0]?.session.secretValues(),
-      );
+    const secretValues = folder.chats[0]?.session.secretValues();
+    for (const { kind, note, title } of changes.slice(changesBefore)) {
       spans.phase(
         `phase.dream.${kind}`,
-        `${kind}: ${text}`,
+        redactSensitiveText(title, secretValues),
         writtenAt,
         writtenAt,
-        { "dream.change": text },
+        { "dream.change": redactSensitiveText(note, secretValues) },
       );
     }
   }
+
+  subject ||= changes[0]?.title;
 
   // One failing folder must not make the others pay again; out of time, the rest goes unread.
   return {
@@ -1080,6 +1097,7 @@ async function rewriteFolders(
       (chatsRead > 0 || !error) && !abortSignal.aborted
         ? "completed"
         : "failed",
+    ...(subject ? { subject: subject } : {}),
     totals: totals,
   };
 }
