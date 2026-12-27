@@ -191,7 +191,9 @@ export async function renameWorkspacePath(
     throw new ClientError(
       "A file cannot move between an isolated agent's or user's folder and the shared files",
     );
-  const renamed = await from.disk.rename(from.path, to.path);
+  const renamed = await from.disk.rename(from.path, to.path, {
+    replace: false,
+  });
   if (renamed === 0)
     throw new ClientError("Workspace path not found", "not_found");
 

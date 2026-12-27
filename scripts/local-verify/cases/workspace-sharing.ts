@@ -145,6 +145,25 @@ export async function workspaceSharing(context: VerifyContext): Promise<void> {
     "notes/moved.txt",
   );
   const afterRename = await listed();
+  await context.account.uploadWorkspaceFile(workspaceId, {
+    path: "notes/taken.txt",
+    contentBase64: btoa("taken"),
+  });
+  const refusals = await Promise.all(
+    ["notes/taken.txt", "notes", "notes/taken.txt/below.txt"].map((newPath) =>
+      context.account
+        .renameWorkspaceFile(workspaceId, "notes/moved.txt", newPath)
+        .then(String, String),
+    ),
+  );
+  assertStep(
+    "a files API rename to a taken name is refused and changes nothing",
+    refusals.every((refusal) => refusal.includes("already exists")) &&
+      (await admin.read(disk, "notes/moved.txt")) === UPLOADED &&
+      (await admin.read(disk, "notes/taken.txt")) === "taken",
+    JSON.stringify(refusals),
+  );
+  await context.account.deleteWorkspaceFile(workspaceId, "notes/taken.txt");
   const deleted = await context.account.deleteWorkspaceFile(
     workspaceId,
     "notes/moved.txt",

@@ -5429,9 +5429,10 @@ paths:
       tags: [Workspaces]
       summary: Rename a workspace file or folder
       description: >-
-        A file replaces the file at `newPath`. A folder moves only to an unused name or an empty
-        folder, or it is refused with 409 and nothing moves. For example, `a/b` cannot move to `a`:
-        rename it to an unused name first, then move it.
+        Refused with 409, and nothing moves, when `newPath` is taken or lies below a file. The
+        message names what is in the way. A folder can take the name of an empty folder, not of one
+        with files. For example, `a/b` cannot move to `a`: rename it to an unused name first, then
+        move it.
       security: [{ BearerAuth: [] }]
       parameters:
         - {
@@ -5469,7 +5470,7 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: "`newPath` is a folder with files in it"
+          description: "Something already has the name `newPath`, or a file is above it"
           content:
             application/json:
               schema:

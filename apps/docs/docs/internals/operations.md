@@ -263,6 +263,8 @@ Core and Convex need a file system build that knows `exclude_patterns`, on `plai
 
 The build must also take `before` with a `sub` in `POST /v1/disks/{id}/revoke`. An older one ignores it and ends the whole session, so after a snapshot a sandbox could not mount its workspace again.
 
+The build must take `replace` in `POST /v1/disks/{id}/rename` as well. An older one ignores it, so a rename through the API or the dashboard would overwrite the file that has the new name.
+
 A server does not read the store of a file system from before `file-system session`: start it with an empty data dir and store.
 
 ## A closed `lambda` network

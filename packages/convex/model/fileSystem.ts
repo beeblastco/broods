@@ -554,11 +554,22 @@ export class FileSystemDisk {
     return true;
   }
 
-  /** Moves a file or a folder in one commit. Answers how many files went. */
-  async rename(path: string, newPath: string): Promise<number> {
+  /**
+   * Moves a file or a folder in one commit. Answers how many files went. Without `replace` a taken
+   * name is refused; an empty folder is not in a folder's way.
+   */
+  async rename(
+    path: string,
+    newPath: string,
+    options: { replace: boolean } = { replace: true },
+  ): Promise<number> {
     const inside = await this.list(path);
     const response = await this.#call("POST", "/rename", {
-      body: JSON.stringify({ from: path, to: newPath }),
+      body: JSON.stringify({
+        from: path,
+        to: newPath,
+        ...(options.replace ? {} : { replace: false }),
+      }),
       headers: JSON_HEADERS,
     });
     if (response.status === 404) return 0;
@@ -1776,10 +1787,16 @@ export async function settled(
   const body = (await response.json().catch(() => null)) as {
     error?: string | { message: string };
     code?: string;
+    path?: string;
   } | null;
   const error = body?.error;
   const message = typeof error === "string" ? error : error?.message;
   if (body?.code === "listing") throw bucketUnlisted();
+  if (body?.code === "exists")
+    throw new ClientError(
+      `${body.path?.replace(/^\//, "") || "The new name"} already exists, so this move changed nothing`,
+      "conflict",
+    );
   if (response.status === 412) throw new FileSystemChangedError();
   if (response.status === 507)
     throw new ClientError(

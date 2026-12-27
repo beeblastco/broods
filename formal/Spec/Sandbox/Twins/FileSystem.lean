@@ -254,6 +254,12 @@ def settled (call : Json) : Prog Json := do
   let message := match error with | .str _ => error | _ => field error "message"
   if same (field body "code") (.str "listing") then
     return ← Prog.fail (← Prog.effect "bucketUnlisted")
+  if same (field body "code") (.str "exists") then
+    let path := str (field body "path")
+    let name := if path.startsWith "/" then (path.drop 1).toString else path
+    let shown := if isUndef (field body "path") || name.isEmpty then "The new name" else name
+    return ← Prog.fail (← Prog.effect "new ClientError"
+      [.str s!"{shown} already exists, so this move changed nothing", .str "conflict"])
   if code == 412 then return ← Prog.fail (← Prog.effect "new FileSystemChangedError" [])
   if code == 507 && ((str message).splitOn "--max-snapshots").length > 1 then
     return ← Prog.fail (← Prog.effect "new ClientError" [message, .str "conflict"])

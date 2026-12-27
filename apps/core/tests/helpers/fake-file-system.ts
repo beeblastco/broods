@@ -202,7 +202,11 @@ async function answer(
     case "POST rename":
       return rename(
         disk.files,
-        (await request.json()) as { from: string; to: string },
+        (await request.json()) as {
+          from: string;
+          to: string;
+          replace?: false;
+        },
       );
     case "GET files":
       return listFiles(disk, url.searchParams);
@@ -559,13 +563,30 @@ function refuse(statusCode: number, error: string): Response {
   return Response.json({ error: error }, { status: statusCode });
 }
 
-function rename(files: Files, body: { from: string; to: string }): Response {
+// With `replace: false` a taken name, or a file above it, answers `exists` and what is in the way.
+function rename(
+  files: Files,
+  body: { from: string; to: string; replace?: false },
+): Response {
   const moved = [...files.keys()].filter(
     (name) => name === body.from || name.startsWith(`${body.from}/`),
   );
   if (moved.length === 0) return missing();
-  if ([...files.keys()].some((name) => name.startsWith(`${body.to}/`)))
-    return refuse(409, "destination directory is not empty");
+  const parts = body.to.split("/");
+  const above = parts
+    .map((_, index) => parts.slice(0, index + 1).join("/"))
+    .find((name) => files.has(name));
+  const full = [...files.keys()].some((name) => name.startsWith(`${body.to}/`));
+  if (body.replace === false && (above !== undefined || full))
+    return Response.json(
+      {
+        error: "something has that name",
+        code: "exists",
+        path: `/${above ?? body.to}`,
+      },
+      { status: 409 },
+    );
+  if (full) return refuse(409, "destination directory is not empty");
   for (const name of moved) {
     files.set(`${body.to}${name.slice(body.from.length)}`, files.get(name)!);
     files.delete(name);

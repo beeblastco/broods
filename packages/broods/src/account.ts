@@ -1613,6 +1613,7 @@ export class BroodsAccountClient {
     return result.file;
   }
 
+  /** Moves a file or folder. Refused with 409, and nothing moves, when the new name is taken. */
   async renameWorkspaceFile(
     workspaceId: string,
     path: string,

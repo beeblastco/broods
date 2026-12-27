@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { clientErrorData } from "../model/clientError";
 import { renameWorkspacePath } from "../model/workspaceFs";
 import { workspaceNamespace } from "../model/workspaceRules";
 import {
@@ -28,14 +29,66 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("a move up that would overwrite its own file is refused and changes nothing", async () => {
-  fill({ "a/b/x.txt": "outer", "a/b/b/x.txt": "inner" });
+test.each<{
+  name: string;
+  files: Record<string, string>;
+  move: [string, string];
+  taken: string;
+}>([
+  {
+    name: "a file onto a file",
+    files: { "x.txt": "new", "y.txt": "old" },
+    move: ["x.txt", "y.txt"],
+    taken: "y.txt",
+  },
+  {
+    name: "a file onto a folder",
+    files: { x: "file", "b/y.txt": "old" },
+    move: ["x", "b"],
+    taken: "b",
+  },
+  {
+    name: "a folder onto a file",
+    files: { "a/x.txt": "new", b: "old" },
+    move: ["a", "b"],
+    taken: "b",
+  },
+  {
+    name: "a folder into one that has files, also without a clash",
+    files: { "a/x.txt": "new", "b/z.txt": "other" },
+    move: ["a", "b"],
+    taken: "b",
+  },
+  {
+    name: "a folder up onto its parent",
+    files: { "a/b/x.txt": "outer", "a/b/b/x.txt": "inner" },
+    move: ["a/b", "a"],
+    taken: "a",
+  },
+  {
+    name: "a file into a folder whose name is a file",
+    files: { "x.txt": "new", notes: "old" },
+    move: ["x.txt", "notes/x.txt"],
+    taken: "notes",
+  },
+  {
+    name: "a folder two levels below a file",
+    files: { "a/x.txt": "new", b: "old" },
+    move: ["a", "b/c/d"],
+    taken: "b",
+  },
+])("moving $name is refused and changes nothing", async (row) => {
+  fill(row.files);
 
-  await expect(renameWorkspacePath(REF, "a/b", "a")).rejects.toThrow(
-    "destination directory is not empty",
+  const refused = await renameWorkspacePath(REF, ...row.move).catch(
+    (error: unknown) => error,
   );
 
-  expect(files()).toEqual({ "a/b/x.txt": "outer", "a/b/b/x.txt": "inner" });
+  expect(clientErrorData(refused)).toEqual({
+    code: "conflict",
+    message: `${row.taken} already exists, so this move changed nothing`,
+  });
+  expect(files()).toEqual(row.files);
 });
 
 test("two renames through an unused name keep both files", async () => {
