@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { S3Client } from "@aws-sdk/client-s3";
+import {
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import { handler } from "../src/accounts/handler.ts";
 import type { CoreRequest } from "../src/shared/http.ts";
 import { hashAccountSecret } from "../src/shared/domain/accounts.ts";
+import { workspaceNamespace } from "../src/shared/workspaces.ts";
 import {
   resetStorageForTests,
   setStorageForTests,
@@ -13,14 +18,19 @@ import * as sandboxIndex from "../src/harness/sandbox/index.ts";
 import * as sandboxAudit from "../src/shared/convex/sandbox-audit-events.ts";
 import * as sandboxInstances from "../src/shared/convex/sandbox-instances.ts";
 import * as sandboxSnapshots from "../src/shared/convex/sandbox-snapshots.ts";
-import { workspaceNamespace } from "../src/shared/workspaces.ts";
+import {
+  type FakeFileSystem,
+  startFakeFileSystem,
+} from "./helpers/file-system.ts";
 
 const originalAdminSecret = process.env.ADMIN_ACCOUNT_SECRET;
 const originalServiceSecret = process.env.SERVICE_AUTH_SECRET;
+const originalFilesystemBucketName = process.env.FILESYSTEM_BUCKET_NAME;
 const originalSkillsBucketName = process.env.SKILLS_BUCKET_NAME;
 const originalToolBundlesBucketName = process.env.TOOL_BUNDLES_BUCKET_NAME;
 const originalRuntimeMutate = runtime.mutate.bind(runtime);
 const originalRuntimeQuery = runtime.query.bind(runtime);
+let fileSystem: FakeFileSystem | undefined;
 
 afterEach(() => {
   if (originalAdminSecret === undefined) {
@@ -33,12 +43,27 @@ afterEach(() => {
   } else {
     process.env.SERVICE_AUTH_SECRET = originalServiceSecret;
   }
+  if (originalFilesystemBucketName === undefined)
+    delete process.env.FILESYSTEM_BUCKET_NAME;
+  else process.env.FILESYSTEM_BUCKET_NAME = originalFilesystemBucketName;
   if (originalSkillsBucketName === undefined)
     delete process.env.SKILLS_BUCKET_NAME;
   else process.env.SKILLS_BUCKET_NAME = originalSkillsBucketName;
   if (originalToolBundlesBucketName === undefined)
     delete process.env.TOOL_BUNDLES_BUCKET_NAME;
   else process.env.TOOL_BUNDLES_BUCKET_NAME = originalToolBundlesBucketName;
+  fileSystem?.stop();
+  fileSystem = undefined;
+  for (const name of [
+    "FILE_SYSTEM_URL",
+    "FILE_SYSTEM_ADMIN_SECRET",
+    "FILE_SYSTEM_TOKEN_SECRET",
+    "FILE_SYSTEM_MOUNT_ADDRESS",
+    "LEGACY_WORKSPACE_BUCKET",
+    "LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID",
+    "LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY",
+  ])
+    delete process.env[name];
   runtime.mutate = originalRuntimeMutate;
   runtime.query = originalRuntimeQuery;
   mock.restore();
@@ -363,8 +388,72 @@ describe("account management HTTP handler", () => {
     expect(
       events.filter((event) => event === `POST /v1/disks/${namespace}/revoke`),
     ).toHaveLength(4);
-    delete process.env.FILE_SYSTEM_URL;
-    delete process.env.FILE_SYSTEM_ADMIN_SECRET;
+  });
+
+  it("deletes the files Broods stores for an account and no customer bucket's", async () => {
+    process.env.ADMIN_ACCOUNT_SECRET = "admin-secret";
+    fileSystem = startFakeFileSystem();
+    process.env.LEGACY_WORKSPACE_BUCKET = "test-files";
+    process.env.LEGACY_WORKSPACE_BUCKET_ACCESS_KEY_ID = "key";
+    process.env.LEGACY_WORKSPACE_BUCKET_SECRET_ACCESS_KEY = "secret";
+    stubAccountDeletionDependencies();
+    process.env.FILESYSTEM_BUCKET_NAME = "test-files";
+    const deleted: string[] = [];
+    spyOn(S3Client.prototype, "send").mockImplementation((async (
+      command: ListObjectsV2Command | DeleteObjectsCommand,
+    ) => {
+      if (command instanceof ListObjectsV2Command) {
+        return { Contents: [{ Key: `${command.input.Prefix}file` }] };
+      }
+      for (const { Key } of command.input.Delete?.Objects ?? []) {
+        deleted.push(`${command.input.Bucket}/${Key}`);
+      }
+
+      return {};
+    }) as never);
+    setStorageForTests(
+      createFakeStorage({
+        accounts: {
+          getById: async function () {
+            return { ...fakeAccount(), status: "disabled" as const };
+          },
+        },
+        workspaceConfigs: {
+          list: async function (_accountId: string, trashed?: boolean) {
+            if (trashed) return [];
+
+            return [
+              { workspaceId: "ws_managed", config: {} },
+              {
+                workspaceId: "ws_own",
+                config: { storage: { bucket: "customer", prefix: "team/" } },
+              },
+              {
+                workspaceId: "ws_disk",
+                config: { storage: { provider: "disk" } },
+              },
+            ];
+          },
+        },
+      }),
+    );
+
+    const response = await handler(
+      createEvent("DELETE", "/v1/accounts/acct_test", {
+        authorization: "Bearer admin-secret",
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleted.toSorted()).toEqual([
+      "test-files/attachments/acct_test/file",
+      ...["ws_managed", "ws_own", "ws_disk"]
+        .map((id) => `test-files/${workspaceNamespace("acct_test", id)}/file`)
+        .toSorted(),
+      "test-skills/acct_test/file",
+      "test-tool-bundles/account-hooks/acct_test/file",
+      "test-tool-bundles/account-mcp/acct_test/file",
+    ]);
   });
 
   it("keeps admin deletion available for an already-disabled account", async () => {

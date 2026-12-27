@@ -95,17 +95,18 @@ test.each([
   expect(objects.size).toBe(1);
 });
 
-test("an account delete takes the old objects of its managed workspaces, the trash included", async () => {
+test("an account delete takes the old objects of all its workspaces, the trash included", async () => {
   accountToDelete([record("live"), record("own", "acme")], [record("trashed")]);
   const key = (accountId: string, workspaceId: string): string =>
     `${workspaceNamespace(accountId, workspaceId)}/file.txt`;
-  const kept = [key("acct_1", "own"), key("acct_2", "live")];
-  for (const one of [key("acct_1", "live"), key("acct_1", "trashed"), ...kept])
-    objects.add(one);
+  const kept = key("acct_2", "live");
+  for (const workspaceId of ["live", "own", "trashed"])
+    objects.add(key("acct_1", workspaceId));
+  objects.add(kept);
 
   await deleteAccountRuntimeData({ accountId: "acct_1" } as never);
 
-  expect([...objects]).toEqual(kept);
+  expect([...objects]).toEqual([kept]);
 });
 
 test("a disk that a late call makes during an account delete takes no old file in, and goes too", async () => {

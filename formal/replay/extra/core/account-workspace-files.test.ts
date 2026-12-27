@@ -137,6 +137,7 @@ describe("account workspace filesystems", (): void => {
     for (const id of [own, `${own}-0123456789abcdef0123`, managed, other])
       fileSystem.disks.set(id, new Map([["a.txt", new Uint8Array([1])]]));
     install([
+      { workspaceId: "ws_disk", config: { storage: { provider: "disk" } } },
       {
         workspaceId: "ws_own",
         config: { storage: { bucket: "own-bucket", prefix: "tenant/" } },

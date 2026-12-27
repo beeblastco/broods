@@ -1,5 +1,6 @@
 import { STATUS_TONE_BG } from "@/app/components/StatusDot";
 import type { WorkspaceSandboxState } from "@/app/lib/canvasRuntimeRefs";
+import { formatAge } from "@/app/lib/formatTime";
 import {
   MACHINE_STATE_LABEL,
   MACHINE_TONE,
@@ -9,8 +10,8 @@ import type { AgentCanvasBadge } from "@broods/convex/model/agentConfigCodec";
 import type { Id } from "@broods/convex/_generated/dataModel";
 import { configObject, parseOr } from "@broods/convex/model/storedJson";
 
-// A card's status and its failed counts share one line: "Healthy" beside "12 of 99" just fits.
-const STATUS_LINE_MAX_CHARS = 15;
+// A card's status and its failed counts share one line: "Config missing" beside "3 of 41" fits.
+const STATUS_LINE_MAX_CHARS = 21;
 
 const IDLE_COLOR = "bg-muted-foreground";
 
@@ -114,8 +115,15 @@ export function failedRunsLabel(
   return `${fits ? counts : failed} failed`;
 }
 
-/** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
+/** An agent card's second line; `at` is null when nothing finished in the last 24 hours. */
+export function lastRunLabel(at: number | null, now: number): string {
+  if (at === null) return "No runs in 24h";
+  const age = formatAge(at, now);
 
+  return age === "now" ? "Last run just now" : `Last run ${age} ago`;
+}
+
+/** Disabled wins; a server on a computer not connected says so in amber, as its card does. */
 export function mcpMemberStatus(
   server: { disabled?: boolean; sandbox?: string | null } | null | undefined,
   machine: MachineState | undefined,

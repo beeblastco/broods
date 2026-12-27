@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import cronsComponent from "@convex-dev/crons/test";
 import { convexTest } from "convex-test";
-import { describe, expect, test, vi, type Mock } from "vitest";
+import { afterEach, describe, expect, test, vi, type Mock } from "vitest";
 import { internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { sha256Hex } from "../model/accountSecrets";
@@ -843,6 +843,10 @@ describe("translateScheduleExpression", () => {
 });
 
 describe("create/update/remove", () => {
+  afterEach((): void => {
+    vi.unstubAllEnvs();
+  });
+
   test("create registers a component cron named by the row id", async () => {
     const tt = t();
     const { accountId, agentId } = await seed(tt);
@@ -865,6 +869,63 @@ describe("create/update/remove", () => {
       ms: 3_600_000,
     });
     expect(registration?.args).toMatchObject({ cronId: created.cronId });
+  });
+
+  test("stops Hobby at 1,000 jobs, paused ones included, and leaves Pro and self-host alone", async (): Promise<void> => {
+    vi.stubEnv("BROODS_MANAGED_SERVICE", "true");
+    const tt = t();
+    const { accountId, agentId } = await seed(tt);
+    const orgId = await tt.run(async (ctx) => {
+      const id = await ctx.db.insert("orgs", {
+        name: "Acme",
+        slug: "acme",
+        ownerAuthId: "owner",
+        plan: "free",
+        createdAt: 0,
+      });
+      await ctx.db.patch(accountId, { orgId: id });
+      // `seed` wrote two; this leaves room for one more.
+      for (let index = 0; index < 997; index += 1) {
+        await ctx.db.insert("crons", {
+          accountId: accountId,
+          name: `job-${index}`,
+          agentId: agentId,
+          events: [],
+          scheduleExpression: "rate(1 day)",
+          status: "paused",
+          createdAt: 0,
+          updatedAt: 0,
+        });
+      }
+
+      return id;
+    });
+    const create = (name: string): Promise<CronResponse> =>
+      tt.mutation(internal.agent.crons.create, {
+        accountId: accountId,
+        input: {
+          name: name,
+          agentId: agentId,
+          input: "run",
+          scheduleExpression: "rate(1 hour)",
+        },
+      });
+
+    const { cronId } = await create("job 1,000");
+    await expect(create("one too many")).rejects.toThrow(
+      "This organization has 1,000 scheduled jobs, the most Hobby allows.",
+    );
+    await tt.mutation(internal.agent.crons.update, {
+      accountId: accountId,
+      cronId: cronId,
+      patch: { status: "paused" },
+    });
+
+    await tt.run((ctx) => ctx.db.patch(orgId, { plan: "pro" }));
+    await create("on Pro");
+    await tt.run((ctx) => ctx.db.patch(orgId, { plan: "free" }));
+    vi.stubEnv("BROODS_MANAGED_SERVICE", "");
+    await create("self-hosted");
   });
 
   test("rejects a timezone Intl does not know, even on a paused job", async () => {
